@@ -301,3 +301,13 @@ Running log of ticket work, decisions and deviations, newest first.
   - LSP cost per keystroke: p50 1.1–1.4 µs, or about 250 µs p95 with 129 diagnostics, because gpui-base clears its set on each edit.
   - `s2f.diag` about 250–275 ms, almost all Expert; the IDE's share is 0.3–15 ms. No startup regression.
   - Left: HEEx completion test, snippet tab stops, rename and code actions, the Problems column counts bytes, an `s2f.diag` perf-e2e scenario. Windows is compile-checked only.
+- **Phase D ExUnit core** merged (ADRs 0250–0256). tickets.md §7.4: the epics are now tickets D-01 to D-04, each with core and GUI parts.
+  - D-01: static discovery plus a `Catalog` with stable test identities, reconciled with runtime events.
+  - D-02: `Target`s with their exact commands; `TestJob` goes through the C-05 queue, and a cancel is never a pass.
+  - D-03: `FailureView` with a bounded diff, classified frames, truncated output and a reproduction line.
+  - D-04: `StaleScheduler`, off by default, 150 ms debounce, deferring to user runs, never untrusted.
+  - Real Elixir: all 72 node and failed-only targets on library/umbrella select exactly their tests, and the 15 gated tests pass.
+  - 5,000-test stream: about 1.4 µs per event, 0 allocations per known test. Discovery: hexpm's 5,857 tests in 16.6 ms, 0.31 ms when unchanged.
+  - Lead applied the ADR 0256 budget `s2f.test.ide` p95 ≤ 200 ms on `library`, plus its manifest entry.
+  - Lead also stopped two `mix run` nodes an earlier lane had leaked; they had been orphaned for 4.5 h in `scratchpad/dist`.
+  - Left: all D GUI work (9-step checklist in the ide-exunit README).

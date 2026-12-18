@@ -21,7 +21,10 @@
 //! recovery); this scanner is for cold indexing of files on disk. `tests/scan_diff.rs`
 //! checks both produce identical facts on the fixtures and the conformance corpus.
 
+mod exunit;
 mod lex;
+
+pub use exunit::{ExUnitDecl, ExUnitDeclKind};
 
 use crate::extract::{
     AttrKind, AttributeDecl, Clause, DefKind, DepElement, DepsDecl, FileSymbols, FunctionDef,

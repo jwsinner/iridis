@@ -9,6 +9,7 @@
 //! not a version bump; a changed meaning is).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::etf::{self, EtfError, Term};
 
@@ -61,8 +62,9 @@ pub enum Event {
     ModuleFinished(ModuleResult),
     /// [`method::TEST_STARTED`].
     TestStarted(TestId),
-    /// [`method::TEST_FINISHED`].
-    TestFinished(TestResult),
+    /// [`method::TEST_FINISHED`]. Shared (`Arc`) so the run model and the catalog keep the
+    /// result without copying it.
+    TestFinished(Arc<TestResult>),
     /// [`method::MAX_FAILURES_REACHED`].
     MaxFailuresReached,
     /// [`method::SIGQUIT`]: the tests that were running.
@@ -395,7 +397,7 @@ impl Event {
                     Some(other) => TestState::Unknown(other.to_owned()),
                     None => return Err(DecodeError::Field("state")),
                 };
-                Event::TestFinished(TestResult {
+                Event::TestFinished(Arc::new(TestResult {
                     id: test_id(t)?,
                     state,
                     time_us: uint(t, "time_us").unwrap_or(0),
@@ -413,7 +415,7 @@ impl Event {
                     failures: failures(t),
                     formatted: text(t, "formatted"),
                     truncated: truncated(t),
-                })
+                }))
             }
             method::MAX_FAILURES_REACHED => Event::MaxFailuresReached,
             method::SIGQUIT => Event::Sigquit(

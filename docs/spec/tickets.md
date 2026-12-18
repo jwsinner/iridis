@@ -28,7 +28,7 @@
 
 **Ticket status:** `ready` (fully specified), `blocked` (dependency or founder decision open), `epic` (to be split into `ready` tickets after its prerequisites land). Only `ready` tickets are worked.
 
-**Detail level.** Phase A is fully specified. Phases B–C are specified with the frontend decision (A-06) as their main open dependency. Phases D–F are epics, refined after A-14.
+**Detail level.** Phase A is fully specified. Phases B–C are specified with the frontend decision (A-06) as their main open dependency. Phase D is refined into tickets (ADR 0250); Phases E–F are epics, refined after A-14.
 
 ---
 
@@ -592,14 +592,86 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 **Acceptance:** G14 and G15 pass; snapshot/restore follows W12 step 8 exactly, including the external-edit-during-fetch fixture.
 
-### 7.4 Phase D — ExUnit cockpit (W2) ◆ — epics
+### 7.4 Phase D — ExUnit cockpit (W2) ◆
 
-| Epic | Spec | Notes for refinement |
-|---|---|---|
-| D-01 Test model and discovery | TE-01 | ST-01 discovery; reconciliation with A-11 events; runtime-discovered labels |
-| D-02 Runner and reruns | TE-02, TE-04 | Gutter/tree/palette; both rerun actions with exact commands; cancel never reported as pass |
-| D-03 Failure cockpit | TE-03, W2 | Assertion panel, bounded diff, frames, captured output, copy reproduction |
-| D-04 Stale tests on save (T6) | — | Opt-in `mix test --stale` on save with debounce; never overlaps a running user test; budget `s2f.test` |
+Refined from the epics by [ADR 0250](../adr/0250-phase-d-ticket-refinement.md). Each ticket has
+a **core** part (`ide-exunit`, plus small additive APIs elsewhere) and a **GUI** part
+(`ide-ui`, scheduled by the lead). The core part is done when its acceptance lines marked
+*core* pass; the ticket is done when the *GUI* lines pass too. The GUI order is in
+`crates/ide-exunit/README.md`.
+
+### D-01 — Test model and discovery
+**Depends on:** A-10, A-11, C-02 · **Crates:** `ide-exunit` (core), `ide-index` (additive read-only helper), `ide-ui` (GUI) · **Spec:** TE-01, ST-01, §8.6 TestCase, §8.7 · **Budgets:** `ttw.s2` (test tree part); measured: discovery time per test tree, reconciliation cost per event
+
+**Goal:** A test tree (app → file → module → describe → test) from source before any run, which runtime events then confirm, extend and annotate, with one identity per test that survives edits and runs.
+
+**Scope:**
+- *Core.* Static discovery from file text through ide-index's cold scanner: modules, `describe`/`test` blocks, `@tag`/`@describetag`/`@moduletag` (ExUnit's accumulation rules), `use ExUnit.Case, async:`, `doctest` declarations. Tests ExUnit will generate that the text cannot name (interpolated names, `for` comprehensions, `doctest`, other macros) are flagged *unknown until runtime*. Works untrusted (text only).
+- *Core.* A catalog keyed by a stable test identity: app + module + ExUnit test name (the name ExUnit builds: `"test <describe> <name>"`). Source lines are attributes, not identity, so edits above a test keep it. Interned strings; integer node IDs.
+- *Core.* Reconciliation with A-11 events: statically known tests are confirmed; tests seen only at runtime are added as *runtime-discovered*; tests whose file or line cannot be mapped to a discovered location say so. Rediscovering a file after an edit keeps results and runtime-discovered children of unchanged identities.
+- *GUI.* Tests navigator (spec §2.3 "Left navigator") rendered from the catalog; origin labels; gutter markers from per-file lines.
+
+**Out of scope:** Expert-derived tests; flaky history (P1).
+
+**Acceptance:**
+- *core:* the library and umbrella fixtures' static trees list every literal test with its describe, line and tags; the generated (`for`) test and the `doctest` are flagged unknown; after a run they are runtime-discovered with their real names, and no test appears twice.
+- *core:* editing a file (lines shift, a test renamed, a test added) keeps the identity and last result of every unchanged test.
+- *core:* discovery time and per-event reconciliation cost measured on a generated tree of ≥ 5,000 tests and on `phoenix-with-deps`; the reconciliation path allocates nothing per event for known tests.
+- *GUI:* tree populated within `ttw.s2` on the Phoenix fixture.
+
+### D-02 — Runner and reruns
+**Depends on:** D-01, C-05 · **Crates:** `ide-exunit` (core), `ide-mix`/`ide-proc` (additive only), `ide-ui` (GUI) · **Spec:** TE-02, TE-04, §8.7, W2, G5 · **Budgets:** spec §8.8.2 "ExUnit event → rendered result p95 ≤ 250 ms"; `s2f.test` (IDE overhead)
+
+**Goal:** Run any part of the tree with the exact `mix test` command shown, through the C-05 queue, with both TE-04 rerun actions and "rerun all failed"; a cancel is never a pass.
+
+**Scope:**
+- *Core.* Run targets → exact commands: suite (project or umbrella root), umbrella app, file, line (test or describe line), describe block, failed only (the catalog's current failures, as explicit locations). Each from the right directory (the file's app in an umbrella), paths relative to it, `/` separators.
+- *Core.* Rerun actions per TE-04 for a failure: **Rerun test (same seed)**, **Rerun original selection (same seed)**, **Rerun all failed**, each with its command and `RERUN_CAVEAT`.
+- *Core.* Runs go through `JobQueue::reserve` (`JobKind::Test`): queued and "waiting for Mix" states surface; the run is attached to the reservation; stderr is forwarded for Mix-lock detection; cancelling a queued run withdraws it.
+- *Core.* Results fold into the catalog: finished results replace the previous ones; a cancelled, interrupted or blocked run leaves earlier failures in place (TE-03). Requires `TrustedProject` (ADR 0191).
+- *GUI.* Gutter run buttons, tree context menu and palette commands; "remember last target"; Stop; queued/waiting states in the test dock.
+
+**Out of scope:** Partitioned runs, coverage, run configurations beyond env and args.
+
+**Acceptance:**
+- *core:* for every target kind on the umbrella fixture the command runs exactly the intended tests from the right directory (checked against real Mix); failed-only reruns only failures; a cancelled queued or running run ends `Cancelled` and never reports passed; previous failures survive a cancelled rerun.
+- *core:* a run started while another test job holds the same build root is queued and starts after it.
+- *GUI:* G5 passes; event → rendered result p95 ≤ 250 ms on a 1,000-test run.
+
+### D-03 — Failure cockpit
+**Depends on:** D-01, D-02 · **Crates:** `ide-exunit` (core), `ide-ui` (GUI) · **Spec:** TE-03, W2, §8.7 failure rendering, G5, G10 · **Budgets:** none new (bounded work per failure)
+
+**Goal:** Everything W2's panel shows, as plain data, bounded.
+
+**Scope:**
+- *Core.* Per failure: header (module, test, file:line, status, duration, seed, tags, run identity), assertion message and expression, left/right values with a bounded diff (token-level, size and time capped; falls back to "no diff" with the reason), ExUnit's formatted failure when the shape is not an assertion.
+- *Core.* Stack frames classified as project (which app), dependency, toolchain (Elixir/OTP) or unknown, with the resolved file path where it exists.
+- *Core.* Captured logs and the run's console output around the test, bounded with visible truncation markers; "Copy reproduction" text (`cd <dir> && MIX_ENV=test mix test …`).
+- *GUI.* The panel, jump to code, frame navigation, copy buttons.
+
+**Out of scope:** Structural term diff (needs an additive schema field, ADR 0091), failure grouping, recipes.
+
+**Acceptance:**
+- *core:* the umbrella fixture's failures produce left/right/diff, frames with the right class and existing paths for project and dependency frames, logs for the captured-log test, and a reproduction string that reproduces the failure (same seed) when run in a shell.
+- *core:* inputs at the formatter's bounds produce output within the documented caps, with truncation marked.
+- *GUI:* G5 "frames navigate correctly".
+
+### D-04 — Stale tests on save (T6, TE-05)
+**Depends on:** D-02, C-05 · **Crates:** `ide-exunit` (core), `ide-ui` (GUI) · **Spec:** T6 (ADR 0004), TE-02, §9.2 · **Budgets:** `s2f.test` (IDE overhead; value proposed in ADR 0256, applied by the lead)
+
+**Goal:** Opt-in `mix test --stale` after saves, never in the way of the user's own test runs.
+
+**Scope:**
+- *Core.* A scheduler with an injected clock: saves of `.ex`/`.exs` files under the project start a debounce window; when it ends, one `mix test --stale` run from the project (or umbrella) root, through the queue. Saves during a stale run cause one follow-up run. A user test run, queued or running, defers the stale run; a user run requested while a stale run is active cancels the stale run (the user's run is not delayed). Off by default; never in untrusted projects (no token, no run).
+- *Core.* IDE overhead from save to result measured and split from toolchain time.
+- *GUI.* Setting (off by default), status item while running, results in the test tree marked "stale run".
+
+**Out of scope:** Running only the tests affected by unsaved buffers.
+
+**Acceptance:**
+- *core:* scheduler tests (debounce, coalescing, deferral, cancel on user run, disabled, untrusted) with a fake clock; a real `--stale` run on the library fixture after editing one module runs only that module's tests.
+- *core:* `s2f.test` IDE overhead measured and the budget value proposed with the exact TOML.
+- *GUI:* enabled setting survives restart; `s2f.test` IDE overhead within budget in perf-e2e.
 
 ### 7.5 Phase E — BEAM workspace (W1) — epics
 

@@ -21,7 +21,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ide_mix::{ToolKind, Toolchain};
-use ide_proc::{ExitInfo, OwnedProcess, StdioMode, StopOptions, Supervisor};
+use ide_proc::{
+    ExitInfo, OutputRing, OutputView, OwnedProcess, RunId, StdioMode, StopOptions, Supervisor,
+};
 use ide_runtime::channel::{
     ChannelConfig, ChannelError, Encoding, ErrorCode, Incoming, Listener, Overflow,
 };
@@ -78,6 +80,9 @@ pub struct RunOptions {
     /// How long the run waits for the formatter to connect after `mix test` exits before
     /// it concludes there will be no events (default 500 ms).
     pub connect_grace: Duration,
+    /// Console bytes (stdout and stderr interleaved) the run keeps for [`Run::console`];
+    /// older output is dropped and counted (default 1 MiB).
+    pub console_capacity: usize,
 }
 
 impl Default for RunOptions {
@@ -88,6 +93,7 @@ impl Default for RunOptions {
             erl_aflags: None,
             cancel_grace: Duration::from_secs(2),
             connect_grace: Duration::from_millis(500),
+            console_capacity: 1 << 20,
         }
     }
 }
@@ -214,6 +220,7 @@ impl ExUnitRunner {
         }
         let run_id = listener.session_id();
         let process = project.spawn(&self.sup, &spec)?;
+        let process_run_id = process.run_id();
 
         let (tx, rx) = mpsc::sync_channel::<Internal>(4096);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -245,6 +252,8 @@ impl ExUnitRunner {
             formatters,
             argv,
             prepared,
+            process_run_id,
+            console: OutputRing::new(opts.console_capacity),
             exited: None,
             channel_done: false,
             finished: false,
@@ -304,6 +313,8 @@ pub struct Run {
     formatters: ProjectFormatters,
     argv: Vec<String>,
     prepared: Prepared,
+    process_run_id: RunId,
+    console: OutputRing,
     exited: Option<(ExitInfo, bool)>,
     channel_done: bool,
     finished: bool,
@@ -338,6 +349,19 @@ impl Run {
     /// The formatter build used (cache directory; whether this run compiled it).
     pub fn prepared(&self) -> &Prepared {
         &self.prepared
+    }
+
+    /// The supervisor's run ID of the `mix test` process (for the C-05 queue:
+    /// `Reservation::attach_run`, and for revocation lists).
+    pub fn process_run_id(&self) -> RunId {
+        self.process_run_id
+    }
+
+    /// The console output kept so far (stdout and stderr interleaved, in arrival order),
+    /// from absolute offset `since`; offsets match [`crate::ConsoleSpan`]. Output older than
+    /// [`RunOptions::console_capacity`] is gone, and the view's `truncated` says how much.
+    pub fn console(&self, since: u64) -> OutputView<'_> {
+        self.console.since(since)
     }
 
     /// A handle that cancels this run from another thread.
@@ -385,7 +409,11 @@ impl Run {
                 }
             };
             match item {
-                Internal::Output(stream, bytes) => return Some(RunEvent::Output { stream, bytes }),
+                Internal::Output(stream, bytes) => {
+                    self.console.push(&bytes);
+                    self.model.note_output(bytes.len());
+                    return Some(RunEvent::Output { stream, bytes });
+                }
                 Internal::Event(event, received_us) => {
                     self.model.apply(&event);
                     return Some(RunEvent::Test { event, received_us });

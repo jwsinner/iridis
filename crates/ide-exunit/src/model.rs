@@ -12,7 +12,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use ide_index::{Interner, NameId};
 use ide_proc::ExitInfo;
 
 use crate::event::{
@@ -92,8 +94,29 @@ pub struct TestRecord {
     pub describe: Option<String>,
     /// Status.
     pub status: Status,
-    /// The finished event (state, duration, tags, failures, logs), once finished.
-    pub result: Option<TestResult>,
+    /// The finished event (state, duration, tags, failures, logs), once finished. Shared
+    /// with the event and the catalog (no copy).
+    pub result: Option<Arc<TestResult>>,
+    /// Which console bytes arrived while the test ran, once it started.
+    pub console: Option<ConsoleSpan>,
+}
+
+/// The console bytes (offsets into the run's interleaved stdout and stderr, as counted by
+/// [`TestRun::note_output`]) that arrived between the host receiving the test's start and
+/// its finish.
+///
+/// Output and events travel on different channels (pipes and the framed socket), so this is
+/// an approximation of what the test printed: with `alone == false` other tests ran at the
+/// same time and the bytes may be theirs; bytes the test printed just before finishing can
+/// arrive after `end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsoleSpan {
+    /// Offset when the start was received.
+    pub start: u64,
+    /// Offset when the finish was received (`None` while running, or interrupted).
+    pub end: Option<u64>,
+    /// No other test of the run was running at any point in between.
+    pub alone: bool,
 }
 
 impl TestRecord {
@@ -188,7 +211,10 @@ pub struct TestRun {
     /// Final outcome, once finished.
     pub outcome: Option<Outcome>,
     tests: Vec<TestRecord>,
-    index: HashMap<(usize, String, String), usize>,
+    names: Interner,
+    index: HashMap<(u32, NameId, NameId), usize>,
+    running: Vec<usize>,
+    console_offset: u64,
 }
 
 impl TestRun {
@@ -207,7 +233,10 @@ impl TestRun {
             exit: None,
             outcome: None,
             tests: Vec::new(),
+            names: Interner::new(),
             index: HashMap::new(),
+            running: Vec::new(),
+            console_offset: 0,
         }
     }
 
@@ -218,9 +247,14 @@ impl TestRun {
 
     /// The test with `module` and `name` in suite `suite`.
     pub fn find(&self, suite: usize, module: &str, name: &str) -> Option<&TestRecord> {
-        self.index
-            .get(&(suite, module.to_owned(), name.to_owned()))
-            .map(|&i| &self.tests[i])
+        let k = (suite as u32, self.names.get(module)?, self.names.get(name)?);
+        self.index.get(&k).map(|&i| &self.tests[i])
+    }
+
+    /// Index into [`TestRun::tests`] of the test with `module` and `name` in suite `suite`.
+    pub fn find_index(&self, suite: usize, module: &str, name: &str) -> Option<usize> {
+        let k = (suite as u32, self.names.get(module)?, self.names.get(name)?);
+        self.index.get(&k).copied()
     }
 
     /// The test with this key (any suite).
@@ -258,7 +292,8 @@ impl TestRun {
         c
     }
 
-    /// Folds one event into the model.
+    /// Folds one event into the model. For a test the run already knows, this allocates
+    /// nothing: names are looked up interned, and a finished result is shared, not copied.
     pub fn apply(&mut self, event: &Event) {
         match event {
             Event::VmStarted(vm) => {
@@ -282,13 +317,7 @@ impl TestRun {
             }
             Event::ModuleStarted(m) => {
                 for d in &m.tests {
-                    let key = TestKey {
-                        module: m.module.clone(),
-                        name: d.name.clone(),
-                        file: m.file.clone(),
-                        line: d.line,
-                    };
-                    let i = self.upsert(key);
+                    let i = self.upsert(&m.module, &d.name, m.file.as_deref(), d.line);
                     let t = &mut self.tests[i];
                     if t.describe.is_none() {
                         t.describe = d.describe.clone();
@@ -301,25 +330,32 @@ impl TestRun {
                 }
             }
             Event::TestStarted(id) => {
-                let i = self.upsert(TestKey {
-                    module: id.module.clone(),
-                    name: id.name.clone(),
-                    file: id.file.clone(),
-                    line: id.line,
-                });
+                let i = self.upsert(&id.module, &id.name, id.file.as_deref(), id.line);
+                let at = self.console_offset;
+                let alone = self.running.is_empty();
+                for &r in &self.running {
+                    if let Some(c) = &mut self.tests[r].console {
+                        c.alone = false;
+                    }
+                }
+                self.running.push(i);
                 let t = &mut self.tests[i];
-                t.describe = id.describe.clone();
+                set_describe(&mut t.describe, id.describe.as_deref());
                 t.status = Status::Running;
+                t.console = Some(ConsoleSpan {
+                    start: at,
+                    end: None,
+                    alone,
+                });
             }
             Event::TestFinished(r) => {
-                let i = self.upsert(TestKey {
-                    module: r.id.module.clone(),
-                    name: r.id.name.clone(),
-                    file: r.id.file.clone(),
-                    line: r.id.line,
-                });
+                let i = self.upsert(&r.id.module, &r.id.name, r.id.file.as_deref(), r.id.line);
+                if let Some(p) = self.running.iter().position(|&x| x == i) {
+                    self.running.swap_remove(p);
+                }
+                let at = self.console_offset;
                 let t = &mut self.tests[i];
-                t.describe = r.id.describe.clone();
+                set_describe(&mut t.describe, r.id.describe.as_deref());
                 t.status = match &r.state {
                     TestState::Passed => Status::Passed,
                     TestState::Failed => Status::Failed,
@@ -328,7 +364,10 @@ impl TestRun {
                     TestState::Invalid(s) => Status::Invalid(s.clone()),
                     TestState::Unknown(s) => Status::Unknown(s.clone()),
                 };
-                t.result = Some(r.clone());
+                if let Some(c) = &mut t.console {
+                    c.end = Some(at);
+                }
+                t.result = Some(Arc::clone(r));
             }
             Event::SuiteAborted(reason) => {
                 if let Some(s) = self.suites.last_mut() {
@@ -345,35 +384,69 @@ impl TestRun {
         }
     }
 
-    /// Inserts or finds the test; updates file and line from the newer report.
-    fn upsert(&mut self, key: TestKey) -> usize {
-        let suite = self.suites.len().saturating_sub(1);
-        let ik = (suite, key.module.clone(), key.name.clone());
-        if let Some(&i) = self.index.get(&ik) {
+    /// Notes `len` bytes of console output (stdout and stderr, in arrival order), so tests
+    /// can say which part of the console was written while they ran ([`ConsoleSpan`]).
+    /// [`crate::Run`] calls it for every chunk.
+    pub fn note_output(&mut self, len: usize) {
+        self.console_offset += len as u64;
+    }
+
+    /// Console bytes noted so far.
+    pub fn console_len(&self) -> u64 {
+        self.console_offset
+    }
+
+    /// Index of the test `module`/`name` in the current suite, inserting it if new; takes
+    /// file and line from the newer report. Allocates only for a new test or a changed file.
+    fn upsert(
+        &mut self,
+        module: &str,
+        name: &str,
+        file: Option<&Path>,
+        line: Option<u32>,
+    ) -> usize {
+        let suite = self.suites.len().saturating_sub(1) as u32;
+        let key = match (self.names.get(module), self.names.get(name)) {
+            (Some(m), Some(n)) => Some((suite, m, n)),
+            _ => None,
+        };
+        if let Some(k) = key
+            && let Some(&i) = self.index.get(&k)
+        {
             let t = &mut self.tests[i];
-            if key.file.is_some() {
-                t.key.file = key.file;
+            if let Some(f) = file
+                && t.key.file.as_deref() != Some(f)
+            {
+                t.key.file = Some(f.to_owned());
             }
-            if key.line.is_some() {
-                t.key.line = key.line;
+            if line.is_some() {
+                t.key.line = line;
             }
             return i;
         }
+        let k = (suite, self.names.intern(module), self.names.intern(name));
         let i = self.tests.len();
         self.tests.push(TestRecord {
-            key,
-            suite,
+            key: TestKey {
+                module: module.to_owned(),
+                name: name.to_owned(),
+                file: file.map(Path::to_owned),
+                line,
+            },
+            suite: suite as usize,
             describe: None,
             status: Status::Pending,
             result: None,
+            console: None,
         });
-        self.index.insert(ik, i);
+        self.index.insert(k, i);
         i
     }
 
     /// Ends the run: `exit` is how `mix test` exited, `cancelled` whether the user stopped
     /// it. Sets [`TestRun::outcome`] and converts unfinished tests (module invariants).
     pub fn finish(&mut self, exit: ExitInfo, cancelled: bool) -> Outcome {
+        self.running.clear();
         for t in &mut self.tests {
             t.status = match t.status {
                 Status::Running => Status::Interrupted,
@@ -419,6 +492,12 @@ impl TestRun {
         let file = t.key.file.as_deref()?;
         let base = self.suites.get(t.suite).map(|s| s.app_dir.as_path());
         Some(relative_slash(file, base))
+    }
+}
+
+fn set_describe(slot: &mut Option<String>, describe: Option<&str>) {
+    if slot.as_deref() != describe {
+        *slot = describe.map(str::to_owned);
     }
 }
 

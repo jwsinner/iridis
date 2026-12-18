@@ -87,3 +87,15 @@ percentile = 95
 unit = "ms"
 threshold = 2.0
 
+# Save → result of the stale set (or the selected test) shown, IDE overhead above Mix
+# (D-04, ADR 0256): the stale-run debounce (150 ms), queue grant, formatter cache check and
+# spawn, then decode, model and catalog update of each result and the render of the last one;
+# toolchain time (mix test, compile) excluded (ADR 0111). Measured by the ide-exunit gated test
+# `phase_d::perf_ide_overhead_5000_tests` until a perf-e2e scenario records the GUI span.
+[[budget]]
+metric = "s2f.test.ide"
+fixture = "library"
+percentile = 95
+unit = "ms"
+threshold = 200.0
+

@@ -107,18 +107,21 @@ impl RerunCommand {
     /// quoted for the platform's usual shell (POSIX `sh`; on Windows, PowerShell and cmd
     /// both accept the double-quoted form). For "Copy reproduction" (W2).
     pub fn display(&self) -> String {
-        let mut s = String::new();
-        for (i, a) in self.argv().iter().enumerate() {
-            if i > 0 {
-                s.push(' ');
-            }
-            push_quoted(&mut s, a);
-        }
-        s
+        display_mix_test(&self.request.args)
     }
 }
 
-fn push_quoted(out: &mut String, arg: &str) {
+/// `mix test <args>` quoted for the platform's usual shell (see [`RerunCommand::display`]).
+pub(crate) fn display_mix_test(args: &[String]) -> String {
+    let mut s = String::from("mix test");
+    for a in args {
+        s.push(' ');
+        push_quoted(&mut s, a);
+    }
+    s
+}
+
+pub(crate) fn push_quoted(out: &mut String, arg: &str) {
     let plain = !arg.is_empty()
         && arg
             .bytes()
@@ -533,7 +536,7 @@ mod model_tests {
     }
 
     fn finished(id: TestId, state: TestState) -> Event {
-        Event::TestFinished(TestResult {
+        Event::TestFinished(std::sync::Arc::new(TestResult {
             id,
             state,
             time_us: 10,
@@ -542,7 +545,7 @@ mod model_tests {
             failures: vec![],
             formatted: None,
             truncated: vec![],
-        })
+        }))
     }
 
     /// A run with: a.exs:3 failed, a.exs:7 passed, g.exs:5 three generated tests (2 failed).
