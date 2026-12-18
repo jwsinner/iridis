@@ -11,9 +11,10 @@
 //! byte-identical to `cargo xtask fixtures fetch`).
 //!
 //! Reports p50/p95/p99 per operation on generated 3k- and 50k-line files:
-//! single-character edit + incremental reparse (budget `index.reparse` p95 ≤ 2 ms on the
-//! 3k-line file), extraction alone, a 60-line highlight window, and `tree-sitter-highlight`
-//! on the same file for comparison.
+//! single-character edit + incremental reparse + symbols (budget `index.reparse` p95 ≤ 2 ms
+//! on the 3k-line file), reparse alone, the editor's whole keystroke path (ADR 0150), the
+//! typing-pause refresh (edit-local, ADR 0201) and the full extraction, a 60-line highlight
+//! window, and `tree-sitter-highlight` on the same file for comparison.
 
 // HOT-OK: development tool output, not a hot path.
 #![allow(clippy::disallowed_macros)]
@@ -39,7 +40,7 @@ fn stats(name: &str, mut samples: Vec<Duration>, budget_ms: Option<f64>) {
         )
     });
     println!(
-        "{name:<58} n={:<5} p50 {p50:>8.3} ms  p95 {p95:>8.3} ms  p99 {p99:>8.3} ms{budget}",
+        "{name:<74} n={:<5} p50 {p50:>8.3} ms  p95 {p95:>8.3} ms  p99 {p99:>8.3} ms{budget}",
         samples.len()
     );
 }
@@ -142,9 +143,68 @@ fn main() {
             None,
         );
 
+        // The editor's keystroke path (B-02, ADR 0150; ide-ui `editor/syntax.rs`): reparse
+        // the tree only, folds for the edited lines, the visible window's highlighting, the
+        // bracket pair and auto-pair context at the cursor. Symbols wait for a pause.
         let mut f = ParsedFile::new(text.clone());
-        let samples = time(iters, || f.bench_reextract());
-        stats("symbol extraction (whole file)", samples, None);
+        let mut h = Highlighter::new();
+        let mut out: Vec<HighlightSpan> = Vec::new();
+        let mut folds = Vec::new();
+        let mut inserted = false;
+        let samples = time(iters, || {
+            if inserted {
+                f.edit_deferred(at, at + 1, "");
+            } else {
+                f.edit_deferred(at, at, "x");
+            }
+            inserted = !inserted;
+            let line = f.pos(at).line;
+            f.folds_into(line..=line, &mut folds);
+            let first = line.saturating_sub(30);
+            let r0 = f.lines().line_start(first).unwrap() as usize;
+            let r1 = f
+                .lines()
+                .line_start(first + 60)
+                .map_or(f.text().len(), |b| b as usize);
+            h.highlight(&f, r0..r1, &mut out);
+            std::hint::black_box((f.matching_pair(at), f.context_at(at), out.len()));
+        });
+        stats(
+            "keystroke, editor path (reparse, folds, 60-line highlight, pair, context)",
+            samples,
+            None,
+        );
+
+        // Typing paused: the editor refreshes symbols and the outline. After keystrokes in a
+        // body the refresh is edit-local (ADR 0201); the full extraction is the fallback.
+        let mut rows = Vec::new();
+        let samples: Vec<Duration> = (0..iters)
+            .map(|i| {
+                if i % 2 == 0 {
+                    f.edit_deferred(at, at, "x");
+                } else {
+                    f.edit_deferred(at, at + 1, "");
+                }
+                let t = Instant::now();
+                f.refresh_symbols();
+                f.outline_into(&mut rows);
+                t.elapsed()
+            })
+            .collect();
+        stats(
+            "pause: refresh_symbols + outline (after a body edit)",
+            samples,
+            None,
+        );
+        let samples = time(iters, || {
+            f.bench_reextract();
+            f.outline_into(&mut rows);
+        });
+        stats(
+            "full symbol extraction + outline (open, reload, fallback)",
+            samples,
+            None,
+        );
 
         let f = ParsedFile::new(text.clone());
         let mut h = Highlighter::new();
