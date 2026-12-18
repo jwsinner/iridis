@@ -18,13 +18,15 @@ use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
+    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleWindow,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
@@ -181,8 +183,16 @@ impl Tree {
     pub(crate) fn members(&self) -> io::Result<Vec<Member>> {
         let pids = job_pids(&self.job)?;
         let mut out = Vec::with_capacity(pids.len());
+        let mut unnamed = false;
         for pid in pids {
-            let (name, console_host) = image(pid).unwrap_or_default();
+            let (name, console_host) = match probe(pid) {
+                Probe::Gone => continue,
+                Probe::Live(Some(image)) => image,
+                Probe::Live(None) => {
+                    unnamed = true;
+                    (String::new(), false)
+                }
+            };
             out.push(Member {
                 pid,
                 group: 0,
@@ -190,6 +200,9 @@ impl Tree {
                 console_host,
                 name,
             });
+        }
+        if unnamed {
+            name_from_snapshot(&mut out);
         }
         Ok(out)
     }
@@ -386,10 +399,34 @@ fn job_pids(job: &Handle) -> io::Result<Vec<u32>> {
     }
 }
 
+/// What a PID from the job's list turned out to be.
+enum Probe {
+    /// Exited (or already gone). A terminated process can stay in the job's PID list while
+    /// a handle to it is open (std's `Child` keeps the root's), so the list alone is not
+    /// proof of life.
+    Gone,
+    /// Running; image name and console-host flag if the image could be queried.
+    Live(Option<(String, bool)>),
+}
+
+fn probe(pid: u32) -> Probe {
+    let h = match open_process(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, pid) {
+        Ok(h) => h,
+        // No such process any more.
+        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Probe::Gone,
+        // Alive but not ours to open (e.g. access denied): keep it, name it from a snapshot.
+        Err(_) => return Probe::Live(None),
+    };
+    // SAFETY: valid handle with SYNCHRONIZE access.
+    if unsafe { WaitForSingleObject(h.raw(), 0) } == WAIT_OBJECT_0 {
+        return Probe::Gone;
+    }
+    Probe::Live(image(&h))
+}
+
 /// Image file name (e.g. `epmd.exe`) of a process, and whether the image is the system
 /// console host (`%SystemRoot%\System32\conhost.exe`), if it can be queried.
-fn image(pid: u32) -> Option<(String, bool)> {
-    let h = open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid).ok()?;
+fn image(h: &Handle) -> Option<(String, bool)> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: valid handle; buffer and length describe `buf`.
@@ -408,6 +445,38 @@ fn image(pid: u32) -> Option<(String, bool)> {
         .to_string_lossy()
         .into_owned();
     Some((name, is_console_host(path)))
+}
+
+/// Fallback for members whose image could not be queried: the executable name from a
+/// Toolhelp process snapshot (no handle to the process needed). Without a full path the
+/// console host is recognized by file name alone.
+fn name_from_snapshot(members: &mut [Member]) {
+    // SAFETY: plain call.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return;
+    }
+    let snap = Handle(snap);
+    // SAFETY: zeroed is valid for PROCESSENTRY32W; dwSize set as required.
+    let mut pe: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: valid snapshot handle and entry pointer.
+    let mut more = unsafe { Process32FirstW(snap.raw(), &mut pe) } != 0;
+    while more {
+        if let Some(m) = members
+            .iter_mut()
+            .find(|m| m.pid == pe.th32ProcessID && m.name.is_empty())
+        {
+            let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(260);
+            m.name = OsString::from_wide(&pe.szExeFile[..len])
+                .to_string_lossy()
+                .into_owned();
+            m.never_owned = is_never_owned(&m.name);
+            m.console_host = m.name.eq_ignore_ascii_case("conhost.exe");
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.raw(), &mut pe) } != 0;
+    }
 }
 
 /// True if `path` is the system console host. Compared by full path (ASCII case-insensitive,

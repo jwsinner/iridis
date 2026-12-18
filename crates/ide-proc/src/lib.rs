@@ -484,7 +484,7 @@ impl OwnedProcess {
                     self.tree.force(&remaining)?;
                     self.poll_leader()?;
                     remaining = self.tree.members()?;
-                    let done = self.exit.is_some() && !remaining.iter().any(sys::Member::owned);
+                    let done = self.exit.is_some() && forced_done(&remaining);
                     if done || !backoff.sleep_until(deadline) {
                         break;
                     }
@@ -685,6 +685,16 @@ impl Drop for PtyProcess {
         self.process.kill_on_drop();
         sys::pty_close(&mut self.master, &mut self.process.tree);
     }
+}
+
+/// After a forced stop: everything that was killed has exited. That includes console hosts
+/// (Windows), which die with the job, except when epmd is in the tree: then they are left
+/// running (epmd may be a client) and exit by themselves.
+fn forced_done(members: &[sys::Member]) -> bool {
+    let epmd = members.iter().any(|m| m.never_owned);
+    members
+        .iter()
+        .all(|m| m.never_owned || (epmd && m.console_host))
 }
 
 fn info(m: sys::Member) -> ProcessInfo {

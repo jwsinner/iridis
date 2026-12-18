@@ -57,6 +57,47 @@ fn kill(pid: u32) {
     }
 }
 
+/// Diagnostic description of a PID from a Toolhelp snapshot: name, parent, liveness.
+fn describe(pid: u32) -> String {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut found = None;
+    // SAFETY: plain calls; the snapshot handle is closed below.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap != INVALID_HANDLE_VALUE {
+            let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+            pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snap, &mut pe) != 0;
+            while more {
+                if pe.th32ProcessID == pid {
+                    let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(260);
+                    found = Some((
+                        String::from_utf16_lossy(&pe.szExeFile[..len]),
+                        pe.th32ParentProcessID,
+                    ));
+                }
+                more = Process32NextW(snap, &mut pe) != 0;
+            }
+            CloseHandle(snap);
+        }
+    }
+    match found {
+        Some((name, ppid)) => format!("{pid}={name}(parent {ppid}, alive {})", alive(pid)),
+        None => format!("{pid}=<not in snapshot>(alive {})", alive(pid)),
+    }
+}
+
+fn describe_all(pids: &[u32]) -> String {
+    pids.iter()
+        .map(|&p| describe(p))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn priority_class(pid: u32) -> u32 {
     // SAFETY: plain calls on a handle we close.
     unsafe {
@@ -76,6 +117,7 @@ fn grandchildren_are_stopped() {
         .unwrap();
     assert!(eventually(LONG, || p.live_processes().unwrap().len() >= 3));
     let pids: Vec<u32> = p.live_processes().unwrap().iter().map(|i| i.pid).collect();
+    let before = describe_all(&pids);
     let r = p
         .stop(StopOptions::with_grace(Duration::from_secs(2)))
         .unwrap();
@@ -84,8 +126,13 @@ fn grandchildren_are_stopped() {
     assert_ne!(r.terminated_by, TerminatedBy::Exited, "{r:?}");
     assert!(r.remaining.is_empty(), "{r:?}");
     assert!(p.live_processes().unwrap().is_empty());
-    for pid in pids {
-        assert!(!alive(pid), "pid {pid} survived");
+    for &pid in &pids {
+        assert!(
+            !alive(pid),
+            "pid {pid} survived; root {}; before stop: {before}; now: {}; report: {r:?}",
+            p.pid(),
+            describe_all(&pids)
+        );
     }
 }
 
@@ -123,12 +170,14 @@ fn exited_tree_reports_exited() {
     let mut p = sup.spawn(&cmd("exit 3")).unwrap();
     assert_eq!(p.wait().unwrap(), ExitInfo::Code(3));
     let live = p.live_processes().unwrap();
+    let described = describe_all(&live.iter().map(|i| i.pid).collect::<Vec<_>>());
     let rec = sup.audit().records()[0].clone();
     let r = p.stop(StopOptions::default()).unwrap();
     assert_eq!(
         r.terminated_by,
         TerminatedBy::Exited,
-        "live after wait: {live:?}; report: {r:?}"
+        "root {}; live after wait: {live:?} = {described}; report: {r:?}",
+        p.pid()
     );
     assert!(
         matches!(
