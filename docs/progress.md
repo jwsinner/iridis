@@ -390,3 +390,12 @@ Running log of ticket work, decisions and deviations, newest first.
   - Lead applied the ADR 0304 budget `open.warm` (p95 ≤ 1.0 ms, phoenix-with-deps). 18 budgets.
   - Lead fixed a race in the ide-runtime test `drop_policy_discards_and_marks`: the last event
     was sent after the request whose reply the test waits on.
+- **Founder questioned the startup numbers (2026-12-18):** about 100 ms to open a file is about 300 M cycles.
+  - Lead measured the same release binary on this laptop's Intel iGPU (ANV under Xvfb with
+    `MESA_VK_WSI_DEBUG=sw`, warm driver shader cache). The window is ready at ~50 ms instead
+    of ~94 ms on lavapipe, but the file still shows at ~103–113 ms.
+  - The gap is tree-sitter's `Query::new` for the 4 KB, 38-pattern Elixir `highlights.scm`:
+    82–99 ms (~250–300 M cycles). Software rendering hid it behind the window, and the old
+    floor included it.
+  - New ticket P-05 (tickets.md §7.7), lane started (ADRs 0330–0339): no run-time query
+    compile, a GPU mode for perf-e2e, a stricter floor, and a GPUI init/window breakdown.
