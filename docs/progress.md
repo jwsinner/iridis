@@ -465,3 +465,28 @@ Running log of ticket work, decisions and deviations, newest first.
   artifact). The lead applied ADR 0332's floor redefinition to perf/e2e.toml. GPUI's own
   startup costs and upstream recommendations are in ADR 0333 (not filed yet). New ticket
   P-06: put the P-01/P-03 caches on the app's open path.
+- **P-06** caches on the app's open path (branch `ticket/p-06-caches`, ADRs 0350–0354,
+  `docs/perf/p-06-caches.md`):
+  - Folders open from the saved tree (`open_with(…, Persist)`, re-stat, ADR 0350). The
+    tree is saved on close and on quit. Tree and index caches follow `IRIDIS_DATA_DIR`.
+  - The Linux warm open published only after one inotify watch per directory, which cost
+    4.4 ms against 0.9 ms of validation. Now it publishes the validated tree, then watches
+    and re-stats (ADR 0354). Fresh-process warm open on phoenix-with-deps: 6.5 → 0.7–2.1 ms
+    (a cold walk is 5.3–6.6 ms). With 100 k generated files on the Intel GPU, `ttw.s1` is
+    46.8 ms warm against 144.2 ms cold.
+  - Workspace index in the GUI (ADR 0351): one worker per folder, started after `ttw.s1`,
+    ≤ 4 threads, one app-wide `DepCache` with the project entry. It rebuilds on
+    `mix.lock`, `mix deps.*` jobs and sources, and is published by one pointer swap; new
+    phase `index.workspace_ready`. Warm reopen: 153 locked + 3 stat dependency hits, 1,110
+    project hits, 0 files scanned, 12–14 ms (bench 6–8 ms). Ready 36 ms after `ttw.s1` on
+    Intel.
+  - Ctrl+T searches project + deps symbols, and go to definition falls back to a syntactic
+    match labelled as such when Expert is not ready or finds nothing (ADR 0352).
+  - Intel, 6 interleaved rounds, quiet rounds: `launch.cold` −0.3, `ttw.s1.cold` −1.0,
+    `ttw.s1.warm` −3.4 ms against main. Software: 0 to +3 ms. `edit.input` work p95 is
+    0.38–0.41 frames with or without a continuously rebuilding index.
+  - perf-e2e gains `fixture_project`, `--config` and a 2.1 s racy wait for warm scenarios.
+    Proposed for the lead: `ttw-phoenix-cold`/`ttw-phoenix-warm` (exact TOML in ADR 0353).
+    No budget change.
+  - `Phase::WorkspaceIndexReady` takes discriminant 25. A parallel lane appending a phase
+    must renumber on merge.
