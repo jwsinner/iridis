@@ -399,6 +399,42 @@ Running log of ticket work, decisions and deviations, newest first.
     floor included it.
   - New ticket P-05 (tickets.md §7.7), lane started (ADRs 0330–0339): no run-time query
     compile, a GPU mode for perf-e2e, a stricter floor, and a GPUI init/window breakdown.
+- **Phase C GUI** on `ticket/c-gui` (ADRs 0320–0328, docs/perf/c-gui.md). This covers C-09
+  GUI, C-11/C-12 GUI and the B-06 leftovers.
+  - Git (all 12 checklist steps in the ide-git README). The repository is discovered off the
+    UI thread, and the status service is fed the first tree and the P-03 stat cache.
+  - Files shows coloured names, letters and folder dots. The status bar has the branch with
+    "n changed". The CHANGES navigator lists every changed path.
+  - Open files have change bars in the gutter and marks in the scrollbar, and they follow
+    typing. Alt+F5 / Shift+Alt+F5 jump between changes.
+  - A diff view shows the index against the buffer (or `HEAD` against the index), side by
+    side or unified, with Copy as Patch. Filter drivers follow trust.
+  - Hex (ide-hex README steps 1–8 and 10). The PACKAGES navigator has debounced search,
+    sort, More results and Retry, the declared dependencies with Open source and Docs, and
+    provenance on every list.
+  - The package view chooses release, requirement (checked live), `only:`, Runtime and the
+    target `mix.exs`. It previews the whole-file diff.
+  - Add Dependency is trusted only. It makes one undoable editor edit, or an atomic write
+    when `mix.exs` is not open, then opens `mix.exs` at the new line. The work stops there:
+    `Workspace::dependency_added` is the C-13 hook.
+  - Not done: native rendering of installed docs. Docs opens HexDocs at the locked version
+    instead.
+  - B-06: the session (files, cursors, selections, scroll, active tab, navigator, bottom
+    panel, expanded folders) goes through `SessionStore`, and the legacy files still load.
+  - B-06: Compare for a file changed on disk, with Reload from Disk and Keep Mine.
+  - B-06: a Files context menu with Reveal, Copy Path, Copy Relative Path and Open Changes.
+    The navigator tabs are icons with tooltips.
+  - No startup or `edit.input` regression (6 interleaved rounds). With a `.git`, `ttw.s1`
+    p50 was 113.5 ms against 117.6 ms on main (20 alternating launches each).
+  - On `big100k` the badges and rows build in 0.7–1.1 ms off the UI thread.
+  - Stripped binary +6.97 MB (gix and the new UI).
+  - Proposed for the lead: ADR 0328's `ttw-library-git` scenario (exact TOML). The harness
+    support (`git`, `git_modify`) is already in xtask.
+- **Phase C GUI merged** (C-09, C-11/C-12 GUI, B-06 leftovers; ADRs 0320–0328). The lead
+  applied ADR 0328's `ttw-library-git` scenario to perf/e2e.toml (no budget yet: `ttw.s1`
+  has none) and marked 0328 accepted. Open: native rendering of installed docs (C-11), a
+  `hex.search` perf span, the C-13 GUI at the `dependency_added` hook. Watch the binary:
+  +6.97 MB stripped from gix and the new UI. Phase E GUI lane started (ADRs 0340–0349).
 - **P-05** startup critical path on a real GPU (branch `ticket/p-05-startup`, ADRs 0330–0333,
   `docs/perf/p-05-startup.md`):
   - Highlighting compiles no query (ADR 0330). `highlights.scm` is written as Rust rules over

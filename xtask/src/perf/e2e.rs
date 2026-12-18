@@ -13,6 +13,8 @@
 //! prime_args = ["{project}"]      # args of the unmeasured warm-up runs (default: args)
 //! project = "fixtures/library"    # copied to <target>/perf/e2e/<name>/project
 //! empty_project = false           # true: an empty folder as the project
+//! git = false                     # true: the copy becomes a git repository (one commit)
+//! git_modify = ["lib/x.ex"]       # with `git`: files changed after the commit (a line added)
 //! state = "cold"                  # none | cold | warm (see below)
 //! env = { IRIDIS_TRUST_FOR_PERF = "1" }
 //! gui = true                      # Linux without a display: run under a private Xvfb
@@ -155,6 +157,13 @@ pub struct Scenario {
     /// Use an empty folder as the project.
     #[serde(default)]
     pub empty_project: bool,
+    /// Make the project copy a git repository: `git init`, everything committed once.
+    #[serde(default)]
+    pub git: bool,
+    /// With `git`: project-relative files that get a line appended after the commit, so the
+    /// repository has working-tree changes.
+    #[serde(default)]
+    pub git_modify: Vec<String>,
     /// State handling between runs.
     #[serde(default)]
     pub state: State,
@@ -230,6 +239,12 @@ pub fn load(root: &Path) -> Res<Vec<Scenario>> {
                 "scenario {}: set `project` or `empty_project`, not both",
                 s.name
             ));
+        }
+        if s.git && s.project.is_none() {
+            return Err(format!("scenario {}: `git` needs a `project`", s.name));
+        }
+        if !s.git_modify.is_empty() && !s.git {
+            return Err(format!("scenario {}: `git_modify` needs `git`", s.name));
         }
     }
     Ok(f.scenario)
@@ -727,6 +742,55 @@ fn sync_dir(from: &Path, to: &Path) -> Res<()> {
     Ok(())
 }
 
+/// Makes `dir` a fresh git repository with everything committed once, then appends a line
+/// to each of `modify`. The user's and system git configuration are ignored, the identity
+/// and dates are fixed, so every machine builds the same repository.
+fn git_init(dir: &Path, modify: &[String]) -> Res<()> {
+    remove_dir(&dir.join(".git"))?;
+    let git = |args: &[&str]| -> Res<()> {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "perf-e2e")
+            .env("GIT_AUTHOR_EMAIL", "perf-e2e@example.invalid")
+            .env("GIT_COMMITTER_NAME", "perf-e2e")
+            .env("GIT_COMMITTER_EMAIL", "perf-e2e@example.invalid")
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git {} in {}: {}",
+                args.join(" "),
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-q", "-m", "fixture"])?;
+    for rel in modify {
+        let p = dir.join(rel);
+        let mut text = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        text.extend_from_slice(b"# perf-e2e: uncommitted change\n");
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
 /// Removes `dir` if it exists.
 fn remove_dir(dir: &Path) -> Res<()> {
     match std::fs::remove_dir_all(dir) {
@@ -898,6 +962,9 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
         let project = if let Some(src) = &s.project {
             let p = dir.join("project");
             sync_dir(&root.join(src), &p)?;
+            if s.git {
+                git_init(&p, &s.git_modify)?;
+            }
             Some(p)
         } else if s.empty_project {
             let p = dir.join("project");
@@ -1307,6 +1374,38 @@ mod tests {
             assert!(phase_rs.contains(&format!("=> \"{event}\"")), "{event}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_init_commits_once_then_modifies() {
+        if Command::new("git").arg("--version").output().is_err() {
+            eprintln!("no git on PATH: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("xtask-git-{}", std::process::id()));
+        remove_dir(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("lib/a.ex"), "a\n").unwrap();
+        std::fs::write(dir.join("lib/b.ex"), "b\n").unwrap();
+        // Twice: the second run starts over from the files, not from the old repository.
+        for _ in 0..2 {
+            std::fs::write(dir.join("lib/a.ex"), "a\n").unwrap();
+            git_init(&dir, &["lib/a.ex".to_owned()]).unwrap();
+        }
+        let out = Command::new("git")
+            .current_dir(&dir)
+            .args(["status", "--porcelain"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), " M lib/a.ex\n");
+        let log = Command::new("git")
+            .current_dir(&dir)
+            .args(["rev-list", "--count", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "1");
+        remove_dir(&dir).unwrap();
     }
 
     #[test]

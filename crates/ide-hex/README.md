@@ -82,6 +82,14 @@ into `mix format`ted fixtures stay formatted.
 
 ## GUI integration checklist (C-11/C-12 GUI half; ide-ui is not touched here)
 
+Done in `crates/ide-ui/src/hex_ui/` and `workspace_hex.rs` (ADRs 0326–0327), steps 1–8 and
+10 as written, with these differences: the client is created on the first background call,
+not at startup (step 1); the `hex.search` measurement is logged per search, not yet a perf
+span (step 3); step 9's Docs opens HexDocs at the locked version in the browser for every
+project (the native rendering of `fetch_installed_docs` for trusted, built projects is not
+wired). Applying stops at the edit: `Workspace::dependency_added` is the C-13 hook
+(`DepTransaction::begin` before the write in `hex_apply`).
+
 In order. Decisions: ADRs 0230–0235.
 
 1. **One client.** At startup create `HexClient::new()` and keep it (it is `Send + Sync`)

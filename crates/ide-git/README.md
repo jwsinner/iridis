@@ -45,7 +45,11 @@ Performance: [docs/perf/c-09-git.md](../../docs/perf/c-09-git.md):
 
 ## GUI integration checklist (in order)
 
-The GUI lane does this; ide-ui is not touched by C-09.
+All twelve are done in `crates/ide-ui` (`workspace_git.rs`, `git_ui/`, `editor/git_marks.rs`,
+`diff_view.rs`; ADRs 0320–0322, measurements in `docs/perf/c-gui.md`). Differences: step 9's
+hover is a click on the gutter bar (gpui-base 1.0.0 exposes clicks on the decoration strip,
+not hover), which opens the diff view at the hunk; step 11 (settings) keeps the defaults;
+the service gets `ServiceConfig::stat_cache` (P-03). Filter drivers follow trust.
 
 1. **Discover on project open.** Off the UI thread, call
    `Repo::discover(&root, &OpenOptions::default())`.

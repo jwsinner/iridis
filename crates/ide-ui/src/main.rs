@@ -10,6 +10,7 @@
 
 mod actions;
 mod assets;
+mod diff_view;
 mod editor;
 mod exunit_ui;
 mod file_tree;
@@ -17,6 +18,8 @@ mod floor;
 mod fsws;
 #[cfg(test)]
 mod g9;
+mod git_ui;
+mod hex_ui;
 mod languages;
 mod logging;
 mod lsp;

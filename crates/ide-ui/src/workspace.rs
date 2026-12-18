@@ -35,7 +35,7 @@ use crate::editor::{Editors, EditorsEvent};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::outline::adapter::{self, OutlineSource};
 use crate::outline::{OutlineEvent, OutlineView};
-use crate::paths::{Session, Startup};
+use crate::paths::Startup;
 use crate::perf::{self, Phase};
 use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode, PickerSource};
 use crate::prefetch::{self, Outlined, Prefetch, Walked};
@@ -44,12 +44,19 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 
 #[path = "workspace_files.rs"]
 mod file_ops;
+#[path = "workspace_git.rs"]
+mod git_flow;
+#[path = "workspace_hex.rs"]
+mod hex_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
+#[path = "workspace_session.rs"]
+mod session_flow;
 #[path = "workspace_tests.rs"]
 mod tests_flow;
 #[path = "workspace_trust.rs"]
 mod trust_flow;
+use git_flow::GitUi;
 use lsp_ui::LspUi;
 use tests_flow::TestsUi;
 use trust_flow::TrustUi;
@@ -60,6 +67,21 @@ enum NavTab {
     Outline,
     Search,
     Tests,
+    Changes,
+    Packages,
+}
+
+/// What the editor area shows instead of the editors (ADR 0321): a diff or compare view.
+/// Closing it (its X or Escape) brings the editors back as they were.
+pub(crate) enum Aux {
+    Diff {
+        view: Entity<crate::diff_view::DiffView>,
+        _sub: Subscription,
+    },
+    Package {
+        view: Entity<crate::hex_ui::detail::PackageView>,
+        _sub: Subscription,
+    },
 }
 
 /// The main window's root view.
@@ -67,6 +89,15 @@ pub struct Workspace {
     root: Option<PathBuf>,
     project_name: SharedString,
     tree: Option<Arc<ProjectTree>>,
+    /// The folder's git repository (C-09). Declared before `fs` so the status service is
+    /// dropped (and its thread joined) before the file workspace (README step 12).
+    git: GitUi,
+    /// A diff view shown in place of the editors.
+    aux: Option<Aux>,
+    /// Hex packages: PACKAGES navigator and package view (C-11/C-12).
+    hex: hex_flow::HexUi,
+    /// Session saving and the startup session (B-06).
+    session: session_flow::SessionUi,
     /// The open folder's walk + watcher (B-03; ADR 0193).
     fs: Option<FsWorkspace>,
     fs_task: Option<Task<()>>,
@@ -137,6 +168,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::file_tree::bind_keys(cx);
+        crate::diff_view::bind_keys(cx);
+        crate::hex_ui::detail::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|_| OutlineView::new());
         let editors = cx.new(Editors::new);
@@ -148,6 +181,8 @@ impl Workspace {
         editors.update(cx, |e, _| e.set_lsp(client));
         let lsp_ui = LspUi::new(window, cx);
         let tests_ui = TestsUi::new(window, cx);
+        let git = GitUi::new(window, cx);
+        let hex = hex_flow::HexUi::new(window, cx);
 
         let subs = vec![
             cx.subscribe_in(
@@ -159,6 +194,10 @@ impl Workspace {
                         if let Some(fs) = &this.fs {
                             fs.load_subtree(*id);
                         }
+                    }
+                    FileTreeEvent::Expanded => this.save_session(cx),
+                    FileTreeEvent::Menu(cmd, path) => {
+                        this.file_menu(*cmd, path.clone(), window, cx)
                     }
                 },
             ),
@@ -203,6 +242,7 @@ impl Workspace {
                     EditorsEvent::Saved(path) => {
                         this.services.update(cx, |s, cx| s.file_changed(path, cx));
                         this.tests_saved(path, cx);
+                        this.hex_file_changed(path, cx);
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -212,6 +252,16 @@ impl Workspace {
                     EditorsEvent::References(symbol, locs) => {
                         this.show_references(symbol.clone(), locs, cx)
                     }
+                    EditorsEvent::TabOpened(path) => this.git_read_bases(vec![path.clone()], cx),
+                    EditorsEvent::GitHunk(path, line) => this.git_open_diff(
+                        path.clone(),
+                        crate::git_ui::changes::DiffKind::Unstaged,
+                        Some(*line),
+                        window,
+                        cx,
+                    ),
+                    EditorsEvent::Compare(path) => this.open_compare(path.clone(), window, cx),
+                    EditorsEvent::SessionChanged => this.save_session(cx),
                 },
             ),
             cx.subscribe_in(
@@ -228,6 +278,7 @@ impl Workspace {
                         this.outline
                             .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx));
                         this.tests_model(model, cx);
+                        this.hex_model(model, cx);
                     }
                     ServicesEvent::Runnable => this.tests_services_changed(cx),
                     ev @ ServicesEvent::ExpertConsent { .. } => {
@@ -249,12 +300,17 @@ impl Workspace {
                         this.lsp_ui.bottom = Some(lsp_ui::Bottom::Run);
                         cx.notify();
                     }
+                    StatusEvent::Git => {
+                        this.show_nav(NavTab::Changes, cx);
+                        this.git_refresh(cx);
+                    }
                 },
             ),
             // Another window may have trusted or revoked this folder (ADR 0135).
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.reload_trust(cx);
+                    this.git_window_activated();
                 }
             }),
         ];
@@ -269,6 +325,10 @@ impl Workspace {
             root: None,
             project_name: SharedString::new_static(""),
             tree: None,
+            git,
+            aux: None,
+            session: session_flow::SessionUi::default(),
+            hex,
             file_tree,
             outline,
             search: None,
@@ -311,6 +371,7 @@ impl Workspace {
         cx.defer_in(window, |this, window, cx| {
             this.offer_trust_store_reset(window, cx)
         });
+        this.session.startup = Some(startup.session);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
@@ -380,6 +441,17 @@ impl Workspace {
             .as_mut()
             .map(|p| (std::mem::take(&mut p.tabs), p.active.take()))
             .unwrap_or_default();
+        // The startup session belongs to the startup folder only (B-06).
+        let saved = self
+            .session
+            .startup
+            .take()
+            .filter(|s| s.folder.as_ref() == Some(&root));
+        let restore_later = pf.is_none() && saved.is_none();
+        let layout = saved.as_ref().map(|s| s.layout.clone()).unwrap_or_default();
+        if let Some(s) = saved {
+            self.editors.update(cx, |e, _| e.set_restore_views(s.views));
+        }
         self.editors
             .update(cx, |e, _| e.set_root(Some(root.clone())));
         if tabs.is_empty() {
@@ -401,6 +473,12 @@ impl Workspace {
         );
         self.root = Some(root.clone());
         self.tree = None;
+        self.aux = None;
+        self.apply_layout(&layout, cx);
+        if restore_later {
+            self.restore_saved(root.clone(), window, cx);
+        }
+        self.git_open(root.clone(), cx);
         self.symbol_items = None;
         self.file_items = Rc::from(Vec::new());
         self.file_cands = Rc::new(ide_search::Candidates::new());
@@ -542,6 +620,8 @@ impl Workspace {
         self.file_tree
             .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
         self.tree = Some(tree.clone());
+        // Before the batch that follows this snapshot (C-09 step 4).
+        self.git_tree(&tree, cx);
         self.rebuild_file_items(tree, cx);
     }
 
@@ -598,6 +678,12 @@ impl Workspace {
     /// Files changed on disk: re-probe triggers, open documents (reload / conflict /
     /// moved / deleted), and the Application view for Elixir files that are not open.
     fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_disk_changed(&batch);
+        for c in &batch.changes {
+            for p in c.paths() {
+                self.hex_file_changed(p, cx);
+            }
+        }
         self.tests_disk_changed(&batch, cx);
         let services = self.services.clone();
         services.update(cx, |s, cx| {
@@ -692,19 +778,6 @@ impl Workspace {
         }
     }
 
-    /// Writes the session (folder, tabs, active tab) off the UI thread.
-    fn save_session(&mut self, cx: &mut Context<Self>) {
-        let (tabs, active) = self.editors.read(cx).session_tabs();
-        let session = Session {
-            folder: self.root.clone(),
-            tabs,
-            active,
-        };
-        cx.background_executor()
-            .spawn(async move { session.save() })
-            .detach();
-    }
-
     /// The restored active file is in its tab and focused (`EditorsEvent::RestoredDrawn`
     /// follows once it is drawn).
     fn restored_active(&mut self, path: PathBuf, text: SharedString, cx: &mut Context<Self>) {
@@ -755,6 +828,7 @@ impl Workspace {
             .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
         self.rebuild_file_items(tree.clone(), cx);
         self.tree = Some(tree.clone());
+        self.git_tree(&tree, cx);
         // `render` marks `workspace.restored` after the frame showing the tree.
         cx.notify();
         self.build_outline(tree, outline_rx, window, cx);
@@ -1039,8 +1113,73 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.aux = None;
         self.editors
             .update(cx, |e, cx| e.open(path, line, window, cx));
+    }
+
+    /// Back from a diff view to the editors.
+    fn close_aux(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.aux.take().is_some() {
+            self.editors.update(cx, |e, cx| e.focus_active(window, cx));
+            if self.editors.read(cx).is_empty() {
+                window.focus(&self.focus.clone(), cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Shows a navigator tab.
+    fn show_nav(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        self.nav_visible = true;
+        self.nav_tab = tab;
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Selects `path` in the Files navigator.
+    fn reveal_in_files(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_nav(NavTab::Files, cx);
+        self.file_tree.update(cx, |t, cx| t.reveal(&path, cx));
+        let f = self.file_tree.read(cx).focus_handle().clone();
+        window.focus(&f, cx);
+    }
+
+    /// The Files context menu (B-06). The entry is already selected, so the file commands
+    /// act on it as their keyboard shortcuts do.
+    fn file_menu(
+        &mut self,
+        cmd: crate::file_tree::MenuCommand,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::file_tree::MenuCommand as M;
+        match cmd {
+            M::NewFile => self.ask_name(file_ops::NameOp::NewFile, window, cx),
+            M::NewFolder => self.ask_name(file_ops::NameOp::NewFolder, window, cx),
+            M::Rename => self.ask_name(file_ops::NameOp::Rename, window, cx),
+            M::Delete => self.ask_delete(window, cx),
+            M::RevealInFileManager => cx.reveal_path(&path),
+            M::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                self.status
+                    .update(cx, |s, cx| s.notice("Path copied".into(), cx));
+            }
+            M::CopyRelativePath => {
+                let rel = self.rel_display(&path);
+                cx.write_to_clipboard(ClipboardItem::new_string(rel.to_string()));
+                self.status
+                    .update(cx, |s, cx| s.notice("Relative path copied".into(), cx));
+            }
+            M::OpenChanges => self.git_open_diff(
+                path,
+                crate::git_ui::changes::DiffKind::Unstaged,
+                None,
+                window,
+                cx,
+            ),
+        }
     }
 
     fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1086,6 +1225,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The session as it is at quit (B-06; synchronous, a few hundred bytes).
+        self.write_session(true, cx);
         let dirty = self.editors.update(cx, |e, _| e.dirty_count());
         if dirty == 0 {
             // Nothing unsaved: drop the (clean) documents' snapshots, if any.
@@ -1336,7 +1477,11 @@ impl Workspace {
             theme.foreground,
             theme.muted_foreground,
         );
+        // Icon tabs (ADR 0324): six navigators do not fit as words in a 300 px column.
+        // The active one's name is written next to them; each icon has a tooltip.
+        let hover = theme.list_hover;
         let tab = |id: &'static str,
+                   icon: Icon,
                    label: &'static str,
                    which: NavTab,
                    active: NavTab,
@@ -1344,19 +1489,26 @@ impl Workspace {
             let is_active = which == active;
             div()
                 .id(id)
-                .px_2()
-                .py_1()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .w(px(28.))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
                 .cursor_pointer()
                 .text_color(if is_active { fg } else { muted })
+                .hover(move |s| s.bg(hover))
                 .when(is_active, |d| d.border_b_2().border_color(fg))
-                .child(label)
+                .child(icon.small())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.nav_tab = which;
                     if which == NavTab::Search {
                         this.ensure_search(window, cx);
                     }
+                    this.save_session(cx);
                     cx.notify();
                 }))
         };
@@ -1369,7 +1521,18 @@ impl Workspace {
                 None => self.file_tree.clone().into(),
             },
             NavTab::Tests => self.tests_ui.nav.clone().into(),
+            NavTab::Changes => self.git.changes.clone().into(),
+            NavTab::Packages => self.hex.panel.clone().into(),
         };
+        let title = match active {
+            NavTab::Files => "FILES",
+            NavTab::Outline => "APPLICATION",
+            NavTab::Search => "SEARCH",
+            NavTab::Tests => "TESTS",
+            NavTab::Changes => "CHANGES",
+            NavTab::Packages => "PACKAGES",
+        };
+        use gpui_kit::assets::IconName as X;
         div()
             .size_full()
             .flex()
@@ -1382,21 +1545,68 @@ impl Workspace {
                     .h(px(34.))
                     .flex_none()
                     .flex()
-                    .items_end()
-                    .gap_1()
-                    .px_2()
+                    .items_center()
+                    .gap_0p5()
+                    .px_1()
                     .border_b_1()
                     .border_color(border)
-                    .child(tab("nav-files", "FILES", NavTab::Files, active, cx))
+                    .child(tab(
+                        "nav-files",
+                        Icon::new(X::Files),
+                        "Files (Ctrl+Shift+E)",
+                        NavTab::Files,
+                        active,
+                        cx,
+                    ))
                     .child(tab(
                         "nav-outline",
-                        "APPLICATION",
+                        Icon::new(IconName::Network),
+                        "Application (Ctrl+Shift+A)",
                         NavTab::Outline,
                         active,
                         cx,
                     ))
-                    .child(tab("nav-search", "SEARCH", NavTab::Search, active, cx))
-                    .child(tab("nav-tests", "TESTS", NavTab::Tests, active, cx)),
+                    .child(tab(
+                        "nav-search",
+                        Icon::new(IconName::Search),
+                        "Search (Ctrl+Shift+F)",
+                        NavTab::Search,
+                        active,
+                        cx,
+                    ))
+                    .child(tab(
+                        "nav-tests",
+                        Icon::new(X::FlaskConical),
+                        "Tests",
+                        NavTab::Tests,
+                        active,
+                        cx,
+                    ))
+                    .child(tab(
+                        "nav-changes",
+                        Icon::new(X::GitCompare),
+                        "Changes (Ctrl+Shift+G)",
+                        NavTab::Changes,
+                        active,
+                        cx,
+                    ))
+                    .child(tab(
+                        "nav-packages",
+                        Icon::new(X::Package),
+                        "Packages (hex.pm)",
+                        NavTab::Packages,
+                        active,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .pl_2()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .truncate()
+                            .child(title),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(content))
     }
@@ -1431,9 +1641,14 @@ impl Render for Workspace {
             theme.foreground,
             theme.font_family.clone(),
         );
+        let center: AnyElement = match &self.aux {
+            Some(Aux::Diff { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Package { view, .. }) => view.clone().into_any_element(),
+            None => self.editors.clone().into_any_element(),
+        };
         let editors: AnyElement = match self.render_bottom(cx) {
             Some(bottom) => v_resizable("editor-bottom-split")
-                .child(resizable_panel().child(self.editors.clone()))
+                .child(resizable_panel().child(center))
                 .child(
                     resizable_panel()
                         .size(px(220.))
@@ -1441,7 +1656,7 @@ impl Render for Workspace {
                         .child(bottom),
                 )
                 .into_any_element(),
-            None => self.editors.clone().into_any_element(),
+            None => center,
         };
         let main: AnyElement = if self.nav_visible {
             let nav = self.render_nav(cx);
@@ -1526,6 +1741,41 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowChanges, _, cx| this.show_nav(NavTab::Changes, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenChanges, window, cx| this.git_diff_active(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenStagedChanges, window, cx| {
+                if let Some(path) = this.editors.read(cx).active().map(|t| t.path.clone()) {
+                    this.git_open_diff(
+                        path,
+                        crate::git_ui::changes::DiffKind::Staged,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextChange, window, cx| {
+                this.git_goto_change(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousChange, window, cx| {
+                this.git_goto_change(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RefreshGit, _, cx| this.git_refresh(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowPackages, window, cx| this.show_packages(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SearchHexPackages, window, cx| {
+                    this.show_packages(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &AddDependency, window, cx| this.show_packages(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &RefreshProject, window, cx| {
                 if let Some(root) = this.root.clone() {
                     this.open_folder(root, window, cx);
