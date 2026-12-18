@@ -127,3 +127,11 @@ Running log of ticket work, decisions and deviations, newest first.
   trust switch to mint a token from a throwaway store. **Open P0:** the GUI status bar still
   runs `elixir --version` on open for untrusted projects (violates §9.2/G9); fixing it is the
   first item of the C-01 GUI lane. ide-exunit/ide-runtime should also require the token.
+- **B-03/B-06 core, held back from merge:** the lane delivered ide-fs (getdents walk at
+  1.48–1.60× floor, stable entry IDs, notify watcher with storm bounds, conflict-decision
+  API, session file, file ops; ADRs 0140–0147). Its ignore matcher was a line-by-line port of
+  git's `wildmatch.c`/`dir.c` (GPL-2.0), which is a derivative work and breaks T8. The lead
+  rejected it, so the lane is replacing the matcher with `gix-ignore`/`gix-glob`
+  (MIT OR Apache-2.0), with `ignore` as the fallback, and keeping the black-box parity tests
+  that run git. tickets.md T8 now says ports and translations are banned too. Nothing else
+  on main says it is a port.
