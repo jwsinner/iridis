@@ -1,5 +1,5 @@
 //! Status bar: project, trust state, file path, line:col, language, Elixir toolchain,
-//! transient notices. The trust item is always visible while a folder is open (G1: "trust
+//! Expert's state and the Problems counts (C-04), transient notices. The trust item is always visible while a folder is open (G1: "trust
 //! state clear"; ADR 0135); clicking it emits [`StatusEvent::Trust`].
 //!
 //! Its own entity so that cursor movement (which notifies the editor) re-renders only this
@@ -10,6 +10,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_mix::toolchain::ElixirProbe;
+
+use crate::lsp::ExpertState;
+use crate::problems::Counts;
 
 /// Elixir toolchain state shown in the status bar.
 #[derive(Clone, Debug)]
@@ -42,6 +45,10 @@ pub enum TrustBadge {
 pub enum StatusEvent {
     /// The trust item was clicked.
     Trust,
+    /// The Expert item was clicked.
+    Expert,
+    /// The problem counts were clicked.
+    Problems,
 }
 
 /// The status bar.
@@ -55,6 +62,8 @@ pub struct StatusBar {
     notice: Option<SharedString>,
     notice_task: Option<Task<()>>,
     _editor_sub: Option<Subscription>,
+    expert: ExpertState,
+    problems: Counts,
 }
 
 impl StatusBar {
@@ -70,6 +79,24 @@ impl StatusBar {
             notice: None,
             notice_task: None,
             _editor_sub: None,
+            expert: ExpertState::Off("folder not trusted".into()),
+            problems: Counts::default(),
+        }
+    }
+
+    /// Expert's state.
+    pub fn set_expert(&mut self, s: ExpertState, cx: &mut Context<Self>) {
+        if self.expert != s {
+            self.expert = s;
+            cx.notify();
+        }
+    }
+
+    /// The Problems counts.
+    pub fn set_problems(&mut self, c: Counts, cx: &mut Context<Self>) {
+        if self.problems != c {
+            self.problems = c;
+            cx.notify();
         }
     }
 
@@ -185,6 +212,55 @@ impl Render for StatusBar {
             )),
         };
         let hover = cx.theme().list_hover;
+        let danger = cx.theme().danger;
+        // Expert: hidden while off (the trust item already says why nothing runs).
+        let expert = (!matches!(self.expert, ExpertState::Off(_))).then(|| {
+            let (icon, color) = match &self.expert {
+                ExpertState::Ready => (IconName::CircleCheck, muted),
+                ExpertState::Crashed { .. } | ExpertState::Failed(_) => (IconName::CircleX, danger),
+                ExpertState::NeedsConsent => (IconName::TriangleAlert, warn),
+                _ => (IconName::LoaderCircle, muted),
+            };
+            div()
+                .id("status-expert")
+                .px_2()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .text_color(color)
+                .hover(move |s| s.bg(hover))
+                .child(Icon::new(icon).xsmall())
+                .child(self.expert.label())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Expert)))
+        });
+        let c = self.problems;
+        let problems = (!matches!(self.expert, ExpertState::Off(_)) || c.errors + c.warnings > 0)
+            .then(|| {
+                div()
+                    .id("status-problems")
+                    .px_2()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        Icon::new(IconName::CircleX)
+                            .xsmall()
+                            .text_color(if c.errors > 0 { danger } else { muted }),
+                    )
+                    .child(format!("{}", c.errors))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .xsmall()
+                            .text_color(if c.warnings > 0 { warn } else { muted }),
+                    )
+                    .child(format!("{}", c.warnings))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Problems)))
+            });
         div()
             .h(px(24.))
             .flex_none()
@@ -220,6 +296,7 @@ impl Render for StatusBar {
                     .child(label)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Trust)))
             }))
+            .children(problems)
             .child(item(self.path.clone()).truncate())
             .children(
                 self.notice
@@ -243,5 +320,6 @@ impl Render for StatusBar {
                         .child(tc_text),
                 )
             })
+            .children(expert)
     }
 }

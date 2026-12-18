@@ -20,6 +20,13 @@
 //! 30 fps; under this driver the window opts out of that cap (`main.rs`), as a focused
 //! window being typed in is not capped either.
 //!
+//! `IRIDIS_PERF_EDIT_DIR=<dir>` generates the files in `dir` instead (C-04: a directory
+//! inside a trusted project, so the files are Expert documents and every keystroke goes
+//! through the language client). The language client's own cost is then reported too:
+//! `lsp_keystroke_us`, its work inside each keystroke (scheduling the flush, moving
+//! diagnostics), and `lsp_flush_us`, each throttled `didChange` flush (reading the change
+//! log, building the change, posting it to the session thread).
+//!
 //! Results are written as JSON; then the app deletes the generated files, discards the
 //! edits (no recovery snapshots) and quits. Software-rendered on CI (llvmpipe under Xvfb).
 
@@ -34,6 +41,7 @@ use crate::editor::Editors;
 
 const ENV_OUT: &str = "IRIDIS_PERF_EDIT";
 const ENV_LINES: &str = "IRIDIS_PERF_EDIT_LINES";
+const ENV_DIR: &str = "IRIDIS_PERF_EDIT_DIR";
 const OPENS: usize = 15;
 const KEYS: usize = 200;
 const KEY_GAP: Duration = Duration::from_millis(30);
@@ -62,6 +70,39 @@ struct Probe {
     /// Dispatch → end of the paint showing it, and that frame's draw time.
     key_painted: Option<(Duration, Duration)>,
     key_frame: Option<Duration>,
+    /// Language client work inside keystrokes, and per flush (µs).
+    lsp_key: Vec<f64>,
+    lsp_flush: Vec<f64>,
+    /// Most diagnostics the typed-in file had while typing.
+    lsp_diags: usize,
+}
+
+/// Records how many diagnostics the edited file has (the per-keystroke cost grows with it).
+pub fn lsp_diagnostics(n: usize) {
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        p.lsp_diags = p.lsp_diags.max(n);
+    });
+}
+
+/// What a language client sample measured.
+pub enum LspSample {
+    /// Its work inside one keystroke's edit handling.
+    Keystroke,
+    /// One throttled flush.
+    Flush,
+}
+
+/// Records a language client sample (only while the benchmark runs).
+pub fn lsp_sample(kind: LspSample, d: Duration) {
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        let us = d.as_secs_f64() * 1e6;
+        match kind {
+            LspSample::Keystroke => p.lsp_key.push(us),
+            LspSample::Flush => p.lsp_flush.push(us),
+        }
+    });
 }
 
 thread_local!(static PROBE: RefCell<Probe> = RefCell::new(Probe::default()));
@@ -164,7 +205,10 @@ async fn wait_for(
 }
 
 async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowContext) -> String {
-    let dir = std::env::temp_dir().join(format!("iridis-perf-edit-{}", std::process::id()));
+    let dir = std::env::var_os(ENV_DIR)
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("iridis-perf-edit-{}", std::process::id()));
     let mut json = String::from("{\n  \"rendering\": \"");
     json.push_str(if cfg!(target_os = "linux") {
         "linux (software under Xvfb when run by the perf container)"
@@ -214,6 +258,8 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"input_work_ms\": {},\
              \n     \"input_painted_ms\": {},\
              \n     \"input_next_frame_ms\": {},\
+             \n     \"lsp_keystroke_us\": {},\
+             \n     \"lsp_flush_us\": {}, \"lsp_diagnostics\": {},\
              \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}}}",
             r.open_first,
             stats(&r.opens),
@@ -226,6 +272,9 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             stats(&r.work),
             stats(&r.painted),
             stats(&r.frame),
+            stats(&r.lsp_key),
+            stats(&r.lsp_flush),
+            r.lsp_diags,
             frames(&r.work),
             frames(&r.painted),
             r.lost,
@@ -249,6 +298,9 @@ struct Run {
     handled: Vec<f64>,
     painted: Vec<f64>,
     frame: Vec<f64>,
+    lsp_key: Vec<f64>,
+    lsp_flush: Vec<f64>,
+    lsp_diags: usize,
     lost: usize,
 }
 
@@ -334,6 +386,12 @@ async fn measure(
     })
     .ok();
     sleep(cx, Duration::from_millis(200)).await;
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        p.lsp_key.clear();
+        p.lsp_flush.clear();
+        p.lsp_diags = 0;
+    });
     let keys: Vec<Keystroke> = TYPED
         .chars()
         .filter_map(|c| {
@@ -394,6 +452,14 @@ async fn measure(
             _ => r.lost += 1,
         }
     }
+    // The last throttled flush.
+    sleep(cx, Duration::from_millis(100)).await;
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        r.lsp_key = std::mem::take(&mut p.lsp_key);
+        r.lsp_flush = std::mem::take(&mut p.lsp_flush);
+        r.lsp_diags = std::mem::take(&mut p.lsp_diags);
+    });
     cx.update(|window, cx| editors.update(cx, |e, cx| e.perf_close(path, window, cx)))
         .ok();
     sleep(cx, Duration::from_millis(100)).await;

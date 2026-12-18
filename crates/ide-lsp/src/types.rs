@@ -104,6 +104,10 @@ pub struct Diagnostic {
     pub source: Option<String>,
     /// Code, as text.
     pub code: Option<String>,
+    /// `range` as UTF-8 byte offsets into the open document's text at the set's
+    /// [`FileDiagnostics::doc_version`] (`None` when the file is not open). A client that
+    /// edited the document since can map these through its own edits (C-04, ADR 0242).
+    pub offsets: Option<std::ops::Range<usize>>,
 }
 
 /// The full set of diagnostics the server currently reports for one file; replaces any
@@ -121,6 +125,9 @@ pub struct FileDiagnostics {
     pub doc_version: Option<i32>,
     /// The diagnostics.
     pub diagnostics: Vec<Diagnostic>,
+    /// When the server's notification reached the session thread (for the `s2f.diag`
+    /// split between Expert's time and the IDE's).
+    pub received: std::time::Instant,
 }
 
 /// Work-done progress from the server (`$/progress`): "Building sample_bank", "Indexing
@@ -332,4 +339,16 @@ impl TextChange {
             text: text.into(),
         }
     }
+}
+
+/// How a file changed on disk (`FileChangeType`; [`crate::Session::files_changed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FileChange {
+    /// Created.
+    Created = 1,
+    /// Changed.
+    Changed = 2,
+    /// Deleted.
+    Deleted = 3,
 }

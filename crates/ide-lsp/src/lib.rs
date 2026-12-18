@@ -44,8 +44,8 @@ pub use session::{
 };
 pub use types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionTrigger, Diagnostic, Event,
-    Failure, FileDiagnostics, Hover, Location, LspError, MessageLevel, Progress, Severity, Status,
-    TextChange,
+    Failure, FileChange, FileDiagnostics, Hover, Location, LspError, MessageLevel, Progress,
+    Severity, Status, TextChange,
 };
 
 /// The LSP protocol types this crate uses (for [`Session::request_raw`] callers and

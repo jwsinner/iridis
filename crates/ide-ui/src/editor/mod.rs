@@ -16,15 +16,17 @@
 
 pub mod breadcrumbs;
 pub mod elixir;
+mod lsp_sync;
 pub mod syntax;
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEditsEvent, Position, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle,
+    Editor, EditorState, InputEditsEvent, LineDecorationCollection, Position, RangeDecoration,
+    RangeDecorationCollection, RangeDecorationStyle,
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,6 +36,7 @@ use ide_fs::watch::{FsBatch, FsChange};
 use ide_index::ParsedFile;
 
 use crate::languages::{self, Lang};
+use crate::lsp::providers::{self, TabLsp};
 use crate::outline::adapter::{self, FileOutline};
 use breadcrumbs::Breadcrumbs;
 use syntax::{DocParse, SharedParse};
@@ -99,6 +102,15 @@ pub struct Tab {
     /// Cursor and parse version the cursor facts were last computed for.
     facts_at: Option<(usize, u64, bool)>,
     bracket_pair: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    /// Open in the Expert session (C-04): its sync cursor.
+    lsp: Option<lsp_sync::TabSync>,
+    /// Hover / definition / completion providers (Elixir files in the project).
+    providers: Option<TabLsp>,
+    /// Expert's diagnostics, in byte offsets of the current text.
+    diags: Vec<lsp_sync::Diag>,
+    /// `diags` moved with edits since Problems last saw them.
+    diags_moved: bool,
+    gutter: Option<(LineDecorationCollection, Rc<lsp_sync::DiagGutter>)>,
     _subs: [Subscription; 1],
 }
 
@@ -121,6 +133,10 @@ pub enum EditorsEvent {
     Outline(PathBuf, FileOutline),
     /// A file was written to disk by a save (re-probe triggers: ADR 0134).
     Saved(PathBuf),
+    /// The Problems store changed (C-04).
+    Problems,
+    /// Find-references results: the symbol and its locations.
+    References(SharedString, Rc<Vec<ide_lsp::Location>>),
 }
 
 /// The tabbed editor area.
@@ -141,6 +157,22 @@ pub struct Editors {
     saving: Vec<DocId>,
     recheck: Vec<DocId>,
     _tick: Task<()>,
+    /// The language client (C-04), shared with the services.
+    lsp: Option<crate::lsp::Shared>,
+    /// The pending `didChange` flush.
+    lsp_flush: Option<Task<()>>,
+    /// Diagnostics of every file Expert reported (one source for Problems: LS-03).
+    problems: crate::problems::Store,
+    /// Where jumps started (path, byte offset), for Navigate Back.
+    nav_back: Vec<(PathBuf, usize)>,
+    /// A jump waiting for its file to open: the exact position.
+    pending_jump: Option<(PathBuf, ide_lsp::TextPos)>,
+    references_task: Option<Task<()>>,
+    /// Files saved and waiting for their first diagnostics since (`s2f.diag`).
+    awaiting_diag: Vec<(PathBuf, Instant)>,
+    /// The last diagnostics of files that were not open when they arrived (shown when the
+    /// file opens; Expert's positions are for the file on disk).
+    closed_diags: std::collections::HashMap<PathBuf, Vec<ide_lsp::Diagnostic>>,
 }
 
 /// One open document to compare with its file (off the UI thread).
@@ -186,6 +218,14 @@ impl Editors {
             saving: Vec::new(),
             recheck: Vec::new(),
             _tick: tick,
+            lsp: None,
+            lsp_flush: None,
+            problems: crate::problems::Store::default(),
+            nav_back: Vec::new(),
+            pending_jump: None,
+            references_task: None,
+            awaiting_diag: Vec::new(),
+            closed_diags: std::collections::HashMap::new(),
         }
     }
 
@@ -525,6 +565,12 @@ impl Editors {
                 }
             }
         };
+        let providers = (!read_only && self.lsp_wanted(&path)).then(|| {
+            let p = TabLsp::new(cx.entity().downgrade(), doc);
+            let show = providers::show_document(cx.entity().downgrade());
+            state.update(cx, |s, _| p.install(s.lsp_mut(), show));
+            p
+        });
         if read_only {
             state.update(cx, |s, cx| s.set_readonly(true, cx));
             cx.emit(EditorsEvent::Notice(
@@ -556,10 +602,17 @@ impl Editors {
             brackets: None,
             facts_at: None,
             bracket_pair: None,
+            lsp: None,
+            providers,
+            diags: Vec::new(),
+            diags_moved: false,
+            gutter: None,
             _subs: [sub],
         };
         let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
         self.tabs.insert(ix, tab);
+        self.lsp_open_tab(ix);
+        self.diags_from_closed(ix, cx);
         if partial {
             self.start_full_parse(ix, cx);
         }
@@ -582,6 +635,7 @@ impl Editors {
         if let Some(line) = line {
             self.goto_line(line, window, cx);
         }
+        self.finish_pending_jump(ix, window, cx);
     }
 
     /// Every editor change: the store adopts the editor's rope; dirty state; pause timer.
@@ -617,7 +671,26 @@ impl Editors {
             cx.emit(EditorsEvent::DirtyChanged);
             cx.notify();
         }
+        let snippet = tab
+            .providers
+            .as_ref()
+            .is_some_and(|p| !p.snippets.borrow().is_empty());
         let state = state.clone();
+        // The language client's share of the keystroke (C-04; ADR 0241): a timer at most
+        // once per FLUSH, and moving diagnostics when the file has any.
+        let t0 = crate::perf_edit::active().then(Instant::now);
+        self.lsp_note_edit(ix, cx);
+        self.diags_follow_edits(ix, ev.edits(), cx);
+        if snippet && let [(e, after)] = ev.edits() {
+            let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
+            self.select_snippet_placeholder(ix, e.start_byte, &inserted, cx);
+        }
+        if let Some(t0) = t0
+            && self.tabs[ix].lsp.is_some()
+        {
+            crate::perf_edit::lsp_sample(crate::perf_edit::LspSample::Keystroke, t0.elapsed());
+        }
+        let tab = &mut self.tabs[ix];
         tab.pause = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             this.update(cx, |this, cx| this.on_pause(&state, cx)).ok();
@@ -657,6 +730,7 @@ impl Editors {
                 cx.emit(EditorsEvent::Outline(tab.path.clone(), outline));
             }
         }
+        self.diags_pause(ix, cx);
         if self.active == Some(ix) {
             self.update_cursor_facts(cx);
         }
@@ -938,6 +1012,10 @@ impl Editors {
         let state = tab.state.clone();
         let doc_id = tab.doc;
         self.saving.push(doc_id);
+        // Expert has the text being saved before it hears of the save.
+        self.lsp_flush_tab(ix);
+        crate::perf::mark(crate::perf::Phase::SaveIssued);
+        let issued = Instant::now();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -958,8 +1036,11 @@ impl Editors {
                         }
                         tab.conflict = None;
                         tab.deleted = false;
+                        let saved = tab.path.clone();
+                        this.lsp_saved(ix, issued);
+                        let tab = &this.tabs[ix];
                         cx.emit(EditorsEvent::DirtyChanged);
-                        cx.emit(EditorsEvent::Saved(tab.path.clone()));
+                        cx.emit(EditorsEvent::Saved(saved));
                         cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
                         cx.notify();
                         if then_close.is_some() && !this.tabs[ix].dirty {
@@ -1068,6 +1149,10 @@ impl Editors {
                 tab.read_only = lossy;
                 tab.conflict = None;
                 tab.deleted = false;
+                // Expert gets the new text now; the old diagnostics no longer apply.
+                tab.diags.clear();
+                self.lsp_flush_tab(ix);
+                self.apply_diags(ix, cx);
                 cx.emit(EditorsEvent::DirtyChanged);
                 cx.notify();
             }
@@ -1097,6 +1182,7 @@ impl Editors {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.lsp_files_changed(batch);
         let mut busy = Vec::new();
         for t in &self.tabs {
             if batch.touches(&t.path) && self.saving.contains(&t.doc) {
@@ -1215,6 +1301,7 @@ impl Editors {
             }
             DiskState::Deleted => match c.moved {
                 Some(to) => {
+                    self.lsp_close_tab(ix);
                     if let Some(doc) = self.store.get_mut(c.doc) {
                         doc.set_path(Some(to.clone()));
                     }
@@ -1226,6 +1313,7 @@ impl Editors {
                         .unwrap_or_else(|| tab.title.clone());
                     tab.display_path = display;
                     tab.path = to;
+                    self.lsp_open_tab(ix);
                     cx.emit(EditorsEvent::ActiveChanged);
                     cx.notify();
                 }
@@ -1302,6 +1390,7 @@ impl Editors {
     }
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.lsp_close_tab(ix);
         let tab = self.tabs.remove(ix);
         // Closing deletes the document's recovery snapshot.
         self.store.close(tab.doc);

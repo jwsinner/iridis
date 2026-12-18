@@ -2,9 +2,9 @@
 
 This is the first runnable Iridis: the A-04 GUI spike (GPUI + gpui-component) grown into a
 small demo. **It is a spike, not the alpha.** It shows the shell, the editor and the first
-Elixir-aware view. In a trusted folder it starts the language server (Expert) in the
-background, but doesn't show its results yet, and it doesn't run Mix tasks, tests or IEx. It
-makes no stability promises. Please break it and tell us how.
+Elixir-aware view. In a trusted folder it starts the language server (Expert) and shows
+diagnostics, hover, completion, go to definition and find references. It doesn't run Mix
+tasks, tests or IEx yet. It makes no stability promises. Please break it and tell us how.
 
 ## Run it
 
@@ -164,6 +164,43 @@ toolchain verified and Expert start.
   - Elixir toolchain: version and OTP release, or "Elixir not found". In a trusted folder it
     is checked by running Elixir in the background (it never blocks the UI). In restricted
     mode it is the version found on `PATH`, marked "(not verified)".
+- **Language features (trusted folders, Expert).** The first time, Iridis asks before it
+  downloads Expert (the download is checked against its published SHA-256). After that,
+  Expert starts in the background when you open a trusted folder. The status bar shows
+  what it is doing: *starting*, the step it is busy with (for example *Building
+  sample_bank*), *ready*, or *crashed: restarting in N s*. Click it for details and a
+  **Restart Expert** button. Editing never waits for Expert.
+  - **Diagnostics.** Save a file and errors and warnings appear as squiggles, with an icon
+    in the gutter. Hover a squiggle for the message. **Problems** (Ctrl+Shift+M, or click
+    the error/warning counts in the status bar) lists them per file. Click one to jump
+    there. While you type, squiggles move with the text, and those on text you changed
+    disappear. A file you have edited since Expert checked it is marked "edited since
+    Expert checked it".
+
+    ![Squiggles, gutter icons and the Problems list](img/c04-diagnostics-problems.png)
+  - **Hover.** Rest the mouse on a function or module to see its documentation and spec
+    (Ctrl+K Ctrl+I at the cursor).
+
+    ![Hover documentation](img/c04-hover.png)
+  - **Completion** opens as you type a name or after `.` (Ctrl+Space to open it
+    yourself). Use ↑/↓, Enter or Tab, and Esc. Items narrow on every keystroke, with the
+    same fuzzy matching as Go to File. Inserting a function fills in its arguments and
+    selects the first one.
+
+    ![Completion after Money.](img/c04-completion.png)
+  - **Go to definition**: F12, or Ctrl+click a name, including into `deps/` and Elixir's
+    own source. **Alt+Left** goes back.
+
+    ![F12 on JasonV.encode_to_iodata! opens deps/jason_v](img/c04-definition-into-deps.png)
+  - **Find references**: Shift+F12 lists every use in the **References** tab of the bottom
+    panel, grouped by file. Click one to jump there.
+
+    ![References](img/c04-references.png)
+  - If Expert crashes, Iridis restarts it after a short wait (longer each time, up to 15 s;
+    it stops after 5 crashes in a row). The details show the reason and Expert's last
+    output.
+
+    ![Expert status after a crash](img/c04-expert-status-crash.png)
 - **About / Performance** (palette) shows startup timings, project-walk and outline timings,
   and where the log file is.
 
@@ -174,6 +211,10 @@ toolchain verified and Expert start.
 | Go to file | Ctrl+P |
 | Command palette | Ctrl+Shift+P, F1 |
 | Go to symbol | Ctrl+Shift+O, Ctrl+T |
+| Go to definition / back | F12 (or Ctrl+click) / Alt+Left |
+| Find references | Shift+F12 |
+| Completion / hover | Ctrl+Space / Ctrl+K Ctrl+I |
+| Problems panel | Ctrl+Shift+M |
 | Open folder | Ctrl+O |
 | Save | Ctrl+S |
 | Close tab | Ctrl+W |
@@ -190,8 +231,13 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 ## Known limitations
 
-- **No Mix tasks, tests, IEx or terminal yet.** Expert starts in a trusted folder, but there
-  are no diagnostics, completion, hover or go-to-definition yet. Those are later tickets.
+- **No Mix tasks, tests, IEx or terminal yet.**
+- **Language features need a trusted folder** and Expert. Expert builds the project the
+  first time, which can take a minute or more on a large project with many dependencies.
+  Until it is ready, hover and completion stay empty, and the status bar says what it is
+  doing. Diagnostics come from Expert's build, so most appear when you save. Rename,
+  code actions, formatting and signature help are not wired up yet. Tab moving through a
+  completion's later arguments is not supported (the first one is selected).
 - **The Application view is syntactic.** It comes from the structural index (`ide-index`):
   modules, protocols and implementations, then functions with arity and clause counts. It is
   built when the project opens, updated for an open file a moment after you stop typing, and

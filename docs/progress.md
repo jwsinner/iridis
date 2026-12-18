@@ -290,3 +290,14 @@ Running log of ticket work, decisions and deviations, newest first.
   journal replay, re-stat on Linux); P-04 is tree snapshots that share structure. They are
   queued and must not add agents: each starts only when an existing lane frees up, P-01 and
   P-02 first.
+- **C-04 language features** merged (ADRs 0240–0245).
+  - Expert client in the GUI:
+    - incremental `didChange` batched every 40 ms on ide-doc versions
+    - diagnostics: squiggles, gutter, one Problems list (Ctrl+Shift+M), mapped through edits
+    - F12 / Ctrl+click definition into `deps/`, Navigate Back, Shift+F12 references
+    - hover, and completion (Ctrl+Space, snippets, filtered on the client with ide-search); docs sanitized via ide-hex (ADR 0234)
+    - Expert status with a crash countdown and Restart; recovered 0.8 s after a kill -9
+  - Locale fix: Expert gets a UTF-8 locale plus `+fnu`. The test passes in 2.9 s; the negative control hangs 60 s.
+  - LSP cost per keystroke: p50 1.1–1.4 µs, or about 250 µs p95 with 129 diagnostics, because gpui-base clears its set on each edit.
+  - `s2f.diag` about 250–275 ms, almost all Expert; the IDE's share is 0.3–15 ms. No startup regression.
+  - Left: HEEx completion test, snippet tab stops, rename and code actions, the Problems column counts bytes, an `s2f.diag` perf-e2e scenario. Windows is compile-checked only.
