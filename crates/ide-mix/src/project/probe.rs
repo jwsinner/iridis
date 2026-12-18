@@ -472,20 +472,7 @@ pub fn parse(bytes: &[u8], root: &Path) -> Result<ProjectModel, ProbeError> {
             detail: e.detail,
         });
     }
-    // Mix paths use `/`; join component-wise so Windows paths get native separators.
-    let abs = |p: &str| -> PathBuf {
-        let p = Path::new(p);
-        if p.is_absolute() {
-            return p.to_owned();
-        }
-        let mut out = root.to_owned();
-        for c in p.to_str().unwrap_or_default().split('/') {
-            if !c.is_empty() && c != "." {
-                out.push(c);
-            }
-        }
-        out
-    };
+    let abs = |p: &str| super::join_mix_path(root, p);
     let mut warnings = Vec::new();
     let deps_of = |list: Vec<DepV1>, warnings: &mut Vec<String>| -> Vec<Dep> {
         list.into_iter()

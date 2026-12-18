@@ -98,13 +98,31 @@ pub struct App {
 impl App {
     /// Absolute Elixir source directories of the app.
     pub fn source_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.source_paths.iter().map(|p| self.dir.join(p))
+        self.source_paths
+            .iter()
+            .map(|p| join_mix_path(&self.dir, p))
     }
 
     /// Absolute test directories of the app.
     pub fn test_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.test_paths.iter().map(|p| self.dir.join(p))
+        self.test_paths.iter().map(|p| join_mix_path(&self.dir, p))
     }
+}
+
+/// Joins a Mix path (`/`-separated, relative or absolute) to `base` component-wise, so
+/// Windows paths get native separators throughout.
+pub fn join_mix_path(base: &Path, p: &str) -> PathBuf {
+    if Path::new(p).is_absolute() {
+        return PathBuf::from(p);
+    }
+    let mut out = base.to_owned();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// A dependency declaration as Mix sees it (probe) or as written (provisional).

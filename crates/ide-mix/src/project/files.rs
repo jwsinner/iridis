@@ -34,9 +34,8 @@ const MAX_DEPTH: u32 = 4;
 /// Detects the provisional model of the project at `root`. Never fails: missing or
 /// unreadable files lead to [`Origin::FileMode`] or flagged guesses. Spawns nothing.
 pub fn detect(root: &Path) -> ProjectModel {
-    let root = std::fs::canonicalize(root)
-        .map(crate::search::strip_verbatim)
-        .unwrap_or_else(|_| root.to_owned());
+    // The same canonical form as the trust store's roots and the probe's model.
+    let root = crate::trust::canonical_root(root).unwrap_or_else(|_| root.to_owned());
     let Some(top) = read_mix_exs(&root) else {
         return ProjectModel {
             origin: Origin::FileMode(FileModeReason::NoMixProject {
