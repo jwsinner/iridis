@@ -1265,7 +1265,7 @@ impl Workspace {
     }
 
     /// Ask about unsaved files before closing. Returns whether the window may close now.
-    fn confirm_close(
+    pub(crate) fn confirm_close(
         &mut self,
         then_quit: bool,
         window: &mut Window,
@@ -2076,7 +2076,10 @@ fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
                 .bg(theme.primary)
                 .text_color(theme.primary_foreground)
                 .cursor_pointer()
-                .child("Open Folder…  (Ctrl+O)")
+                .child(SharedString::from(format!(
+                    "Open Folder…  ({})",
+                    crate::actions::shortcut_label("Ctrl+O")
+                )))
                 .on_click(cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx))),
         )
 }
@@ -2115,7 +2118,7 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
             label_start: 0,
             label: SharedString::new_static(c.name),
             detail: SharedString::new_static(""),
-            right: SharedString::new_static(c.shortcut),
+            right: crate::actions::shortcut_label(c.shortcut),
             badge: "",
             payload: Payload::Command(i),
             disabled: match c.name {
@@ -2175,7 +2178,7 @@ fn symbol_items(
     (Arc::from(items), Arc::new(cands))
 }
 
-/// Resident memory of this process in MiB (Linux; `None` elsewhere for now).
+/// Resident memory of this process in MiB (Linux, macOS; `None` elsewhere for now).
 fn resident_memory_mib() -> Option<f64> {
     #[cfg(target_os = "linux")]
     {
@@ -2183,7 +2186,11 @@ fn resident_memory_mib() -> Option<f64> {
         let pages: f64 = statm.split_whitespace().nth(1)?.parse().ok()?;
         Some(pages * 4096.0 / (1024.0 * 1024.0))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::resident_memory_mib()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         None
     }

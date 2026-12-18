@@ -4,6 +4,30 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **macOS test build prep** (ADRs 0370–0374; no Mac here, so nothing has run yet):
+  - `cargo xtask check-macos` type-checks and runs clippy `-D warnings` for
+    aarch64- and x86_64-apple-darwin on Linux, with no Apple SDK (stub `cc`/`ar`, empty
+    Metal placeholders). The whole workspace with all targets is clean on both, as is ide-ui
+    with `macos-runtime-shaders`. No macOS compile error existed.
+  - `cargo xtask demo macos [--smoke]` runs on the Mac. It checks the prerequisites (CLT, SDK,
+    Rust target, a Metal compiler probe), release-builds for the host arch (arm64 default;
+    x86_64/universal optional), and assembles `Iridis.app` (min macOS 12.0, notices,
+    sample project beside it). It then signs ad hoc, zips with ditto and optionally runs a
+    trace smoke start. The plist and layout are unit-tested on Linux. Metal shaders are
+    compiled at build time; `--runtime-shaders` is the opt-in without Xcode (ADR 0371).
+  - Fixes from reading the macOS paths:
+    - Finder launches get the missing `path_helper`/Homebrew/MacPorts/Nix/`~/.local/bin`
+      PATH entries and a UTF-8 `LC_CTYPE`, from files at startup (`ide_mix::launch_env`,
+      ADR 0370; C-14 extends it).
+    - macOS application and Edit menus; Quit asks about unsaved files.
+    - ⌘K ⌘I, and ⌘⌫ deletes in Files.
+    - Palette shortcuts shown as Mac glyphs.
+    - Resident memory on macOS.
+    - `sample_project` is found beside `Iridis.app` (ADRs 0372, 0374).
+    - The notices name the Metal shaders for darwin targets.
+  - Docs: docs/demo/README-macos.md (the founder's steps) and build-macos-locally.md (first-build
+    troubleshooting, and what only a Mac can verify).
+
 - **A-10** structural index (`ide-index`): tree-sitter 0.27 + tree-sitter-elixir 0.3.5 +
   tree-sitter-heex 0.8.1 (ADR 0008). `ParsedFile` with incremental edits, syntactic extraction
   (modules, functions with clauses and arity ranges, typespec names, ExUnit blocks, `~H`

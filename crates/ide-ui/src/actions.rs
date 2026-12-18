@@ -75,6 +75,10 @@ actions!(
         RefreshRuntime,
         ShowConsole,
         Quit,
+        // The macOS application menu (ADR 0372).
+        HideApp,
+        HideOtherApps,
+        ShowAllApps,
     ]
 );
 
@@ -133,7 +137,15 @@ pub fn init(cx: &mut App) {
         // Language features (C-04). F12 and Ctrl+Space go straight to the editor's actions.
         KeyBinding::new("f12", input::GoToDefinition, Some(EDITOR)),
         KeyBinding::new("ctrl-space", input::ShowCompletions, Some(EDITOR)),
-        KeyBinding::new(sk!("k ctrl-i"), input::ShowHover, Some(EDITOR)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-i"
+            } else {
+                "ctrl-k ctrl-i"
+            },
+            input::ShowHover,
+            Some(EDITOR),
+        ),
         KeyBinding::new("shift-f12", FindReferences, ws),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -160,13 +172,79 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
+/// `s`, a shortcut in Windows/Linux notation (`Ctrl+Shift+P`), as this OS shows it. On
+/// macOS that is Apple's glyph order (⌃⌥⇧⌘) with the keys [`init`] binds there: `Ctrl`
+/// becomes ⌘, except for the chords that stay on Control (Ctrl+Tab, Ctrl+Space); Alt+Left
+/// (back) is ⌃- and Del in Files is ⌘⌫ (ADR 0372).
+pub fn shortcut_label(s: &'static str) -> SharedString {
+    if cfg!(target_os = "macos") {
+        SharedString::from(mac_label(s))
+    } else {
+        SharedString::new_static(s)
+    }
+}
+
+fn mac_label(s: &str) -> String {
+    match s {
+        "Alt+Left" => return "⌃-".to_owned(),
+        "" => return String::new(),
+        _ => {}
+    }
+    let (keys, rest) = match s.find(" (") {
+        Some(i) => s.split_at(i),
+        None => (s, ""),
+    };
+    let chords: Vec<String> = keys
+        .split(' ')
+        .map(|chord| {
+            let parts: Vec<&str> = chord.split('+').collect();
+            let (key, mods) = match parts.split_last() {
+                // "Ctrl++" style chords do not occur; a lone "+" is the key.
+                Some((k, m)) => (*k, m),
+                None => (chord, &[][..]),
+            };
+            let stays_ctrl = matches!(key, "Tab" | "Space" | "PgUp" | "PgDn");
+            let has = |m: &str| mods.contains(&m);
+            let mut out = String::new();
+            if has("Ctrl") && stays_ctrl {
+                out.push('⌃');
+            }
+            if has("Alt") {
+                out.push('⌥');
+            }
+            if has("Shift") {
+                out.push('⇧');
+            }
+            if has("Ctrl") && !stays_ctrl {
+                out.push('⌘');
+            }
+            match key {
+                "Del" => {
+                    out.push('⌘');
+                    out.push('⌫');
+                }
+                "Left" => out.push('←'),
+                "Right" => out.push('→'),
+                "Up" => out.push('↑'),
+                "Down" => out.push('↓'),
+                k => out.push_str(k),
+            }
+            out
+        })
+        .collect();
+    let mut out = chords.join(" ");
+    out.push_str(rest);
+    out
+}
+
 /// A command shown in the command palette.
 pub struct CommandSpec {
     /// Display name.
     pub name: &'static str,
     /// Extra words the palette matches on.
     pub aliases: &'static str,
-    /// Shortcut shown next to the name (Windows/Linux notation).
+    /// Shortcut shown next to the name (Windows/Linux notation; [`shortcut_label`] turns
+    /// it into this OS's).
     pub shortcut: &'static str,
     /// Builds the action to dispatch.
     pub action: fn() -> Box<dyn Action>,
@@ -571,3 +649,36 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(Quit),
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{COMMANDS, mac_label};
+
+    #[test]
+    fn mac_labels_follow_the_macos_bindings() {
+        for (win, mac) in [
+            ("Ctrl+P", "⌘P"),
+            ("Ctrl+Shift+P", "⇧⌘P"),
+            ("Ctrl+K Ctrl+I", "⌘K ⌘I"),
+            ("Ctrl+Tab", "⌃Tab"),
+            ("Ctrl+Shift+Tab", "⌃⇧Tab"),
+            ("Ctrl+Space", "⌃Space"),
+            ("Shift+Alt+F5", "⌥⇧F5"),
+            ("Alt+Left", "⌃-"),
+            ("Del (in Files)", "⌘⌫ (in Files)"),
+            ("F12", "F12"),
+            ("Ctrl+/", "⌘/"),
+            ("", ""),
+        ] {
+            assert_eq!(mac_label(win), mac, "{win}");
+        }
+    }
+
+    #[test]
+    fn every_palette_shortcut_has_a_mac_label() {
+        for c in COMMANDS {
+            let l = mac_label(c.shortcut);
+            assert!(!l.contains("Ctrl") && !l.contains("Alt"), "{}: {l}", c.name);
+        }
+    }
+}

@@ -1,5 +1,6 @@
 //! `cargo xtask demo …`: build the Windows demo package on Linux, without a Windows machine
-//! or hosted CI (ADR 0280, docs/demo/build-windows-locally.md).
+//! or hosted CI (ADR 0280, docs/demo/build-windows-locally.md), and the macOS app on a Mac
+//! (`demo macos`, ADR 0374, docs/demo/build-macos-locally.md).
 //!
 //! GPUI's D3D11 renderer embeds HLSL compiled by `fxc.exe`, which only runs on Windows. Its
 //! build script accepts precompiled `.cso` files in `GPUI_SHADERS_DIR`, so we take them out of
@@ -17,6 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::util::{self, Res};
 
 pub mod dxbc;
+pub mod macos;
 pub mod pe;
 pub mod zip;
 
@@ -39,8 +41,16 @@ pub const USAGE: &str = "usage: cargo xtask demo <command>
       --allow-dirty          package uncommitted changes (the zip is then not one commit)
   check <exe> [--shaders <dir>] [--reference <exe>]
         the checks `windows` runs on its output, for any exe
+  macos [opts]          (on a Mac)
+        release-build Iridis.app for this Mac, ad-hoc sign it and package
+        Iridis-demo-macos-<arch>.zip with the README, notices and sample project
+      --arch arm64|x86_64|universal   default: this Mac's architecture
+      --runtime-shaders      no Xcode: GPUI compiles its Metal shaders at app startup
+      --smoke                start the built app once and wait for the sample file
+      --out <dir>            where the package goes (default target/demo)
+      --allow-dirty          package uncommitted changes
 
-See docs/demo/build-windows-locally.md.";
+See docs/demo/build-windows-locally.md and docs/demo/build-macos-locally.md.";
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const ZIP_NAME: &str = "Iridis-demo-windows-x86_64.zip";
@@ -64,6 +74,12 @@ pub struct Opts {
     pub reference: Option<PathBuf>,
     /// `--allow-dirty`.
     pub allow_dirty: bool,
+    /// `--arch` (macos).
+    pub arch: Option<String>,
+    /// `--runtime-shaders` (macos).
+    pub runtime_shaders: bool,
+    /// `--smoke` (macos).
+    pub smoke: bool,
     /// Positional arguments.
     pub rest: Vec<String>,
 }
@@ -78,6 +94,21 @@ pub fn cmd(sub: &str, o: Opts) -> Res<()> {
             extract(&from, &out)
         }
         "windows" => windows(o),
+        "macos" => {
+            if !o.rest.is_empty() {
+                return Err(format!("unexpected arguments: {:?}\n\n{USAGE}", o.rest));
+            }
+            macos::run(&macos::MacOpts {
+                arch: match &o.arch {
+                    Some(a) => macos::Arch::parse(a)?,
+                    None => macos::Arch::host(),
+                },
+                runtime_shaders: o.runtime_shaders,
+                smoke: o.smoke,
+                out: o.out,
+                allow_dirty: o.allow_dirty,
+            })
+        }
         "check" => {
             let [exe] = o.rest.as_slice() else {
                 return Err(format!("demo check needs one exe\n\n{USAGE}"));

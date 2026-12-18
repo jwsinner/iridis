@@ -15,6 +15,7 @@ check:
     cargo deny check
     cargo xtask perf check-budgets
     cargo xtask perf check-waivers
+    cargo xtask check-macos
 
 # Run the Iridis desktop app (debug).
 run *ARGS:

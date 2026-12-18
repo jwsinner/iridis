@@ -206,11 +206,31 @@ impl Startup {
     }
 }
 
-/// The `sample_project` folder next to the executable (the unzipped demo layout).
+/// The `sample_project` folder next to the executable (the unzipped demo layout), or next
+/// to the app bundle on macOS (`…/Iridis.app/Contents/MacOS/iridis`; ADR 0374).
 fn sample_next_to_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let p = exe.parent()?.join("sample_project");
-    p.is_dir().then_some(p)
+    sample_candidates(&exe).into_iter().find(|p| p.is_dir())
+}
+
+/// Where a demo's `sample_project` may sit for the executable at `exe`.
+fn sample_candidates(exe: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Some(dir) = exe.parent() else {
+        return out;
+    };
+    out.push(dir.join("sample_project"));
+    let contents = dir
+        .parent()
+        .filter(|_| dir.file_name() == Some("MacOS".as_ref()));
+    let bundle = contents.filter(|c| c.file_name() == Some("Contents".as_ref()));
+    if let Some(app) = bundle.and_then(Path::parent)
+        && app.extension().is_some_and(|e| e == "app")
+        && let Some(beside) = app.parent()
+    {
+        out.push(beside.join("sample_project"));
+    }
+    out
 }
 
 /// Startup state from the command line `iridis [FOLDER] [FILE…]` and the saved `session`.
@@ -304,6 +324,26 @@ mod tests {
         assert_eq!(s.folder.as_deref(), Some(Path::new("/x")));
         assert_eq!(s.tabs, vec![PathBuf::from("/x/a")]);
         assert_eq!(s.active, None, "active must be one of the tabs");
+    }
+
+    #[test]
+    fn sample_project_beside_the_exe_or_the_app_bundle() {
+        assert_eq!(
+            sample_candidates(Path::new("/d/Iridis/iridis.exe")),
+            [PathBuf::from("/d/Iridis/sample_project")]
+        );
+        assert_eq!(
+            sample_candidates(Path::new("/d/Iridis/Iridis.app/Contents/MacOS/iridis")),
+            [
+                PathBuf::from("/d/Iridis/Iridis.app/Contents/MacOS/sample_project"),
+                PathBuf::from("/d/Iridis/sample_project"),
+            ]
+        );
+        // Not a bundle: no second candidate.
+        assert_eq!(
+            sample_candidates(Path::new("/d/x/Contents/MacOS/iridis")).len(),
+            1
+        );
     }
 
     #[test]

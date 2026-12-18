@@ -23,6 +23,8 @@ mod hex_ui;
 mod languages;
 mod logging;
 mod lsp;
+#[cfg(target_os = "macos")]
+mod macos;
 mod outline;
 mod paths;
 mod perf;
@@ -56,8 +58,24 @@ fn main() {
         floor::run();
         return;
     }
+    // What a Finder/Dock launch lacks (macOS; nothing elsewhere): PATH entries the login
+    // shell would have, and a UTF-8 locale. Set in this process so every process Iridis
+    // starts inherits it (ADR 0370).
+    let launch_env = ide_mix::launch_env::for_current_process();
+    for (k, v) in launch_env.vars() {
+        // SAFETY: no other thread exists yet (perf::start and the floor check spawn none,
+        // and nothing below has run), so nothing reads the environment concurrently.
+        unsafe { std::env::set_var(k, v) };
+    }
     logging::init();
     log::info!("Iridis {} starting", env!("CARGO_PKG_VERSION"));
+    if !launch_env.is_empty() {
+        log::info!(
+            "launch environment: appended to PATH {:?}; LC_CTYPE {:?}",
+            launch_env.added,
+            launch_env.lc_ctype
+        );
+    }
 
     let session = paths::Session::load();
     perf::mark(perf::Phase::SessionRead);
@@ -87,6 +105,8 @@ fn main() {
             editor::elixir::init(cx);
             theme::init(cx);
             actions::init(cx);
+            #[cfg(target_os = "macos")]
+            macos::init(cx);
 
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

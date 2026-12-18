@@ -15,6 +15,9 @@
 //!   Linux (ADR 0280, docs/demo/build-windows-locally.md).
 //! - `cargo xtask notices [--target <triple>] [--out <file>] [--check <file>]`: third-party
 //!   notices for ide-ui's dependency graph (ticket F-02, ADR 0281).
+//! - `cargo xtask demo macos`: build and package `Iridis.app` on a Mac (ADR 0374).
+//! - `cargo xtask check-macos`: type-check and clippy the workspace for macOS from Linux,
+//!   without Apple's SDK (ADR 0373).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -23,6 +26,7 @@ use std::process::ExitCode;
 
 use serde::Deserialize;
 
+mod check_macos;
 mod demo;
 mod fixtures;
 mod notices;
@@ -267,6 +271,9 @@ const USAGE: &str = "usage: cargo xtask <command>
                              fixtures/manifest.toml: fetch pinned projects, generate files
   demo shaders|windows|check [opts]
                              build the Windows demo zip on Linux (`cargo xtask demo help`)
+  demo macos [opts]          on a Mac: build, sign and package Iridis.app
+  check-macos [opts]         type-check + clippy for macOS from Linux, no Apple SDK
+                             (`cargo xtask check-macos --help`)
   notices [--target <t>] [--out <f>] [--check <f>]
                              third-party notices for ide-ui on <t> (F-02, ADR 0281)
 
@@ -339,6 +346,9 @@ fn demo_cmd(sub: &str, mut a: Args) -> Res<()> {
         host: a.flag("--host"),
         reference: path(a.value("--reference")?),
         allow_dirty: a.flag("--allow-dirty"),
+        arch: a.value("--arch")?,
+        runtime_shaders: a.flag("--runtime-shaders"),
+        smoke: a.flag("--smoke"),
         rest: Vec::new(),
     };
     if let Some(bad) = a.rest.iter().find(|x| x.starts_with("--")) {
@@ -351,6 +361,27 @@ fn demo_cmd(sub: &str, mut a: Args) -> Res<()> {
             ..opts
         },
     )
+}
+
+fn check_macos_cmd(mut a: Args) -> Res<()> {
+    if a.flag("--help") || a.flag("help") {
+        println!("{}", check_macos::USAGE);
+        return Ok(());
+    }
+    let o = check_macos::Opts {
+        target: a.value("--target")?,
+        check_only: a.flag("--check"),
+        skip_runtime_shaders: a.flag("--skip-runtime-shaders"),
+        target_dir: a.value("--target-dir")?.map(PathBuf::from),
+    };
+    if !a.rest.is_empty() {
+        return Err(format!(
+            "unexpected arguments: {:?}\n\n{}",
+            a.rest,
+            check_macos::USAGE
+        ));
+    }
+    check_macos::cmd(o)
 }
 
 fn bench_cmd(kind: &str, mut a: Args) -> Res<()> {
@@ -556,6 +587,7 @@ fn main() -> ExitCode {
         ("fixtures", s) => fixtures_cmd(s, a),
         ("demo", s) => demo_cmd(s, a),
         ("notices", _) => notices::cmd(&a.rest),
+        ("check-macos", _) => check_macos_cmd(a),
         _ => Err(USAGE.into()),
     };
     match result {
