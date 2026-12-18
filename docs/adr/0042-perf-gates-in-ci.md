@@ -22,6 +22,14 @@ comparison must be built and measured somewhere.
   git worktree for the base sharing the target directory (dependencies built once; the base's
   workspace crates get their own artifacts because their paths differ); (c) a base result
   committed to the repository (stale as soon as main moves, and a second source of truth).
+- Found while testing (b): cargo hashes a path package's artifacts by its path relative to
+  the workspace root, so the base worktree and the working tree map `crates/ide-perf` to the
+  same artifact slot, and cargo's mtime freshness check handed the base run the head's
+  binary. Appending build metadata to the base checkout's package versions
+  (`0.0.1+iridis-base`) gives base packages their own artifacts (verified: distinct hashes,
+  only workspace crates rebuilt, registry dependencies shared); version requirements ignore
+  build metadata. A separate target directory would also work but builds every dependency
+  twice (gigabytes once the GUI has benchmarks).
 - Nightly results must accumulate for the ratchet's seven-run window. Committing them to
   `main` needs a PR per night (noise) or a bot with push rights to `main`.
 - GitHub: `if:` on a job using `vars.*` skips it without consuming minutes; `runs-on` accepts
@@ -51,6 +59,8 @@ Option A.
 - Allocation tests run in the normal `linux` test job (they are ordinary tests).
 - `check-budgets` and `check-waivers` run in the `linux` job, so an expired waiver fails CI.
 - Locally (Tier 0) the same commands run; Valgrind comes from Docker when not installed.
+- The base is built from a worktree at `target/perf/base-src` whose package versions are
+  tagged `+iridis-base`, sharing the target directory; its counts are cached per commit.
 
 ## Reasoning
 Performance: the gate that can be trusted on any machine (instructions) is on from the first

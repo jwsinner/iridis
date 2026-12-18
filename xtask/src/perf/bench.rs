@@ -130,7 +130,17 @@ pub fn resolve_base(root: &Path, spec: &BaseSpec) -> Res<Option<String>> {
     Ok(Some(base))
 }
 
+/// Build metadata appended to the base checkout's package versions (see [`checkout_base`]).
+pub const BASE_VERSION_TAG: &str = "iridis-base";
+
 /// Checks out `commit` at `target/perf/base-src` (a detached git worktree) and returns it.
+///
+/// Cargo hashes a path package's artifacts by its path *relative to the workspace root*, so
+/// without help the base checkout and the working tree would share artifact slots, and
+/// cargo's mtime-based freshness check could hand the base run the head's binary (or the
+/// reverse). Appending build metadata to every workspace package version in the base
+/// checkout (`0.0.1+iridis-base`) gives its packages their own artifacts while registry
+/// dependencies stay shared; version requirements ignore build metadata.
 pub fn checkout_base(root: &Path, commit: &str) -> Res<PathBuf> {
     let dir = util::target_dir().join("perf/base-src");
     let _ = output(git(root).args(["worktree", "prune"]));
@@ -151,7 +161,53 @@ pub fn checkout_base(root: &Path, commit: &str) -> Res<PathBuf> {
             "git worktree add (base)",
         )?;
     }
+    tag_versions(&dir)?;
     Ok(dir)
+}
+
+/// Appends `+iridis-base` to `workspace.package.version` and to literal `package.version`s in
+/// the manifests up to two levels below `dir` (the workspace layout, tickets.md §4).
+fn tag_versions(dir: &Path) -> Res<()> {
+    let mut manifests = vec![dir.join("Cargo.toml")];
+    for level1 in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let p = level1.path();
+        let name = level1.file_name();
+        if !p.is_dir() || name == "target" || name == ".git" {
+            continue;
+        }
+        manifests.push(p.join("Cargo.toml"));
+        for level2 in std::fs::read_dir(&p).map_err(|e| e.to_string())?.flatten() {
+            if level2.path().is_dir() {
+                manifests.push(level2.path().join("Cargo.toml"));
+            }
+        }
+    }
+    for m in manifests.into_iter().filter(|m| m.is_file()) {
+        let text = std::fs::read_to_string(&m).map_err(|e| e.to_string())?;
+        let mut doc: toml_edit::DocumentMut =
+            text.parse().map_err(|e| format!("{}: {e}", m.display()))?;
+        let mut changed = false;
+        for table in ["workspace", "package"] {
+            let version = if table == "workspace" {
+                doc.get_mut("workspace")
+                    .and_then(|w| w.get_mut("package"))
+                    .and_then(|p| p.get_mut("version"))
+            } else {
+                doc.get_mut("package").and_then(|p| p.get_mut("version"))
+            };
+            if let Some(v) = version
+                && let Some(s) = v.as_str()
+                && !s.contains('+')
+            {
+                *v = toml_edit::value(format!("{s}+{BASE_VERSION_TAG}"));
+                changed = true;
+            }
+        }
+        if changed {
+            std::fs::write(&m, doc.to_string()).map_err(|e| format!("{}: {e}", m.display()))?;
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1052,6 +1108,30 @@ mod tests {
             !wall_regressed(&c(0.04, 0.02), 5.0),
             "significant but small"
         );
+    }
+
+    #[test]
+    fn base_versions_get_build_metadata() {
+        let dir = std::env::temp_dir().join(format!("xtask-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("crates/a")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"0.0.1\" # keep\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"1.2.3\"\n",
+        )
+        .unwrap();
+        tag_versions(&dir).unwrap();
+        tag_versions(&dir).unwrap(); // idempotent
+        let root = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        assert!(root.contains("version = \"0.0.1+iridis-base\""), "{root}");
+        let a = std::fs::read_to_string(dir.join("crates/a/Cargo.toml")).unwrap();
+        assert!(a.contains("version = \"1.2.3+iridis-base\""), "{a}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
