@@ -23,10 +23,17 @@ saved file must contain the formatted text).
    compiled, timeout or a buffer changed meanwhile, the file is saved as typed and the
    status bar says "Saved without formatting: …" (that notice replaces the save's own
    "Saved x"). Success says "Saved x, formatted (N changes, Expert)".
+   The save runs at the end of the effect cycle that applied the edit (`defer_in`): the
+   document adopts the editor's text from the edit event delivered then, and a save in the
+   same cycle wrote the text from before the format (found in the GUI run: the tab stayed
+   dirty after "Saved").
 4. **Deadline 5 s** for the whole format on save (the runner is stopped at the deadline).
    Typing during the wait wins: the plan is not applied (version check) and the current
    text is saved.
-5. **Only the explicit save formats.** Save All, save-before-run and the close/quit prompts
+5. **A Ctrl+S is never lost.** A new format (say Format Document right after Ctrl+S)
+   replaces the one in flight; if that one was going to save, its file is saved first, as
+   typed.
+6. **Only the explicit save formats.** Save All, save-before-run and the close/quit prompts
    do not: they save many files or happen as a side effect, where a slow or
    failing formatter would surprise. Untrusted folders: Ctrl+S saves without formatting
    (G9).

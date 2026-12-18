@@ -59,6 +59,9 @@ pub(super) struct FormatUi {
     save_note: Option<(PathBuf, SharedString)>,
     /// Set when that save lands: the next editor notice (its "Saved …") becomes this.
     next_notice: Option<SharedString>,
+    /// The file the format in flight saves when it ends (format on save). A new format
+    /// replaces the task, so it saves this file first: a Ctrl+S is never lost.
+    pending_save: Option<PathBuf>,
 }
 
 /// Where a formatted text came from.
@@ -145,10 +148,10 @@ impl Workspace {
     /// A save landed: if format on save started it, its outcome replaces the "Saved …"
     /// notice that follows.
     pub(super) fn format_saved(&mut self, path: &std::path::Path) {
-        if let Some((p, msg)) = self.format.save_note.take() {
-            if p == path {
-                self.format.next_notice = Some(msg);
-            }
+        if let Some((p, msg)) = self.format.save_note.take()
+            && p == path
+        {
+            self.format.next_notice = Some(msg);
         }
     }
 
@@ -178,6 +181,12 @@ impl Workspace {
         // A note left by a save that never landed (a conflict) must not label a later one.
         self.format.save_note = None;
         self.format.next_notice = None;
+        if let Some(p) = self.format.pending_save.take()
+            && save.as_ref() != Some(&p)
+        {
+            self.format.task = None;
+            self.editors.update(cx, |e, cx| e.save_path(&p, window, cx));
+        }
         let ctx = self.services.read(cx).mix_context();
         let (token, toolchain) = match ctx {
             Ok(c) => c,
@@ -224,6 +233,7 @@ impl Workspace {
             .unwrap_or_default()
             .into();
         let prep = t_start.elapsed();
+        self.format.pending_save = save.clone();
 
         self.format.task = Some(cx.spawn_in(window, async move |this, cx| {
             let bg = cx.background_executor().clone();
@@ -452,11 +462,18 @@ impl Workspace {
                         }
                     }
                 };
+                this.format.pending_save = None;
                 match &save {
                     Some(p) => {
                         this.format.save_note =
                             (!msg.is_empty()).then(|| (p.clone(), msg.clone()));
-                        this.editors.update(cx, |e, cx| e.save_path(p, window, cx));
+                        // After this effect cycle: the document adopts the formatted text
+                        // from the editor's edit event, which is delivered then; saving now
+                        // would write the text from before the format.
+                        let p = p.clone();
+                        cx.defer_in(window, move |this, window, cx| {
+                            this.editors.update(cx, |e, cx| e.save_path(&p, window, cx))
+                        });
                     }
                     None if !msg.is_empty() => this.notice(msg, cx),
                     None => {}
