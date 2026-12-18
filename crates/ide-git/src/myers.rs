@@ -31,6 +31,33 @@ impl Myers {
     /// (66,049 `i32`, 264 KB).
     pub(crate) const MAX_D: usize = 256;
 
+    /// A side this short is matched in order instead of searched.
+    const SMALL_SIDE: usize = 8;
+    /// ... when the other side is longer than this (below it the search is cheap and
+    /// minimal).
+    const LONG_SIDE: usize = 64;
+
+    /// Marks lines for a common subsequence found greedily: each line of the shorter side
+    /// matches the first equal line of the longer side after the previous match.
+    fn match_in_order(&mut self, a: &[u64], b: &[u64]) {
+        self.removed.clear();
+        self.removed.resize(a.len(), true);
+        self.added.clear();
+        self.added.resize(b.len(), true);
+        let a_short = a.len() <= b.len();
+        let (short, long) = if a_short { (a, b) } else { (b, a) };
+        let mut from = 0;
+        for (i, h) in short.iter().enumerate() {
+            if let Some(j) = long[from..].iter().position(|x| x == h) {
+                let j = from + j;
+                let (ai, bj) = if a_short { (i, j) } else { (j, i) };
+                self.removed[ai] = false;
+                self.added[bj] = false;
+                from = j + 1;
+            }
+        }
+    }
+
     /// Diffs `a` against `b` and appends the changed runs (offset by `a_off`, `b_off`) to
     /// `out`. Returns `false` (and appends nothing) if the distance exceeds [`Self::MAX_D`].
     pub(crate) fn diff(
@@ -64,10 +91,22 @@ impl Myers {
             });
             return true;
         }
-        let Some(d_end) = self.search(a, b) else {
-            return false;
-        };
-        self.backtrack(a, b, d_end);
+        if a.len().min(b.len()) <= Self::SMALL_SIDE && a.len().max(b.len()) > Self::LONG_SIDE {
+            // A few lines against many (one base line retyped as a long insertion): the
+            // search costs about D² steps with D ≥ |N − M|, so it would be slow or fail.
+            // Matching the short side in order is O(N·M) with N ≤ SMALL_SIDE, and exact
+            // when the short side is one line.
+            self.match_in_order(a, b);
+        } else {
+            if a.len().abs_diff(b.len()) > Self::MAX_D {
+                // D ≥ |N − M|: the bounded search cannot succeed.
+                return false;
+            }
+            let Some(d_end) = self.search(a, b) else {
+                return false;
+            };
+            self.backtrack(a, b, d_end);
+        }
         collect_runs(&self.removed, &self.added, a_off, b_off, out);
         true
     }
@@ -240,5 +279,29 @@ mod tests {
         let mut out = Vec::new();
         assert!(!m.diff(&a, &b, 0, 0, &mut out));
         assert!(out.is_empty());
+        // Length difference beyond the bound: refused without searching.
+        let a: Vec<u64> = (0..20).collect();
+        let b: Vec<u64> = (1000..1300).collect();
+        assert!(!m.diff(&a, &b, 0, 0, &mut out));
+    }
+
+    #[test]
+    fn short_side_against_long() {
+        // One base line split by a long insertion typed in the middle of it.
+        let a = [7u64];
+        let mut b: Vec<u64> = (100..400).collect();
+        b.insert(150, 7);
+        assert_eq!(check(&a, &b), 300);
+        assert_eq!(check(&b, &a), 300);
+        // A few lines, some kept, against many.
+        let a = [1u64, 2, 3, 4, 5];
+        let mut b: Vec<u64> = (100..600).collect();
+        b[10] = 2;
+        b[300] = 4;
+        assert_eq!(check(&a, &b), 3 + 498);
+        // No common line: one replaced block.
+        let a = [1u64, 2];
+        let b: Vec<u64> = (100..200).collect();
+        assert_eq!(check(&a, &b), 102);
     }
 }
