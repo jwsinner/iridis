@@ -402,6 +402,19 @@ pub fn record(phase: Phase) {
     RING.push(ts, phase, thread_number());
 }
 
+/// Records `phase` at `at`, an earlier time taken on another thread (clamped to the trace's
+/// start), from the calling thread: a worker's end stamped on the UI thread when its result
+/// is applied. The event then sits out of time order in the ring (a phase marked once per
+/// run, as these are, reads the same).
+#[inline]
+pub fn record_at(phase: Phase, at: Instant) {
+    let Some(state) = STATE.get() else {
+        return;
+    };
+    let ts = at.saturating_duration_since(state.anchor).as_nanos() as u64;
+    RING.push(ts, phase, thread_number());
+}
+
 /// Records what the app renders with (for a GUI: the GPU adapter and driver), once per
 /// process; later calls are ignored. Written as `otherData.renderer`, so a perf run reports
 /// which renderer its numbers come from (ticket P-05).
