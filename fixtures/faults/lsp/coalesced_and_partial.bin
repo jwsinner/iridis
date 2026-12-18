@@ -1,0 +1,5 @@
+Content-Length: 104
+
+{"jsonrpc":"2.0","method":"$/progress","params":{"token":1,"value":{"kind":"begin","title":"Indexing"}}}Content-Length: 83
+
+{"jsonrpc":"2.0","method":"$/progress","params":{"token":1,"value":{"kind":"end"}}}Content-Len
