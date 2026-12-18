@@ -314,7 +314,7 @@ impl Render for ConfigForm {
                 "a program on the toolchain's PATH (or a path in the project) and its arguments; no shell"
             }
         };
-        let label = |t: &'static str| div().w(px(90.)).flex_none().text_color(muted).child(t);
+        let label = |t: &'static str| div().w(px(104.)).flex_none().text_color(muted).child(t);
         let mut env = div().flex().flex_col().gap_1();
         for r in &self.env {
             let (i, secret) = (r.id, r.secret);
@@ -389,7 +389,7 @@ impl Render for ConfigForm {
                     .child(label("Command"))
                     .child(div().flex_1().child(Input::new(&self.command))),
             )
-            .child(div().pl(px(90.)).text_xs().text_color(muted).child(hint))
+            .child(div().pl(px(104.)).text_xs().text_color(muted).child(hint))
             .child(
                 div()
                     .flex()
@@ -402,7 +402,7 @@ impl Render for ConfigForm {
                     .flex()
                     .items_center()
                     .child(label("Environment"))
-                    .child(div().flex_1().text_xs().text_color(muted).child(
+                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(
                         "Set on top of the toolchain's. Secret values are never saved: they \
                          are asked for once per session and kept in memory only.",
                     )),
