@@ -311,6 +311,7 @@ version = "0.0.1"
 name = "ide-index"
 version = "0.0.1"
 dependencies = [
+ "gungraun",
  "memchr",
  "tree-sitter",
  "tree-sitter-elixir",

@@ -74,6 +74,12 @@ sees a PR only when a budget can be tightened.
 - The founder enables the runner jobs with repository variables (`perf/machines.md`).
 - Hosted `bench-instr` adds one job per PR (estimated 3–5 min, mostly the bench-profile
   build, cached by `rust-cache`); it builds only packages that have `instr_*` benchmarks.
+- ADR 0012's A-10 scenarios now have instruction-count benchmarks
+  (`crates/ide-index/benches/instr_index.rs`: one-character reparse, deferred reparse,
+  whole-file extraction, 60-line highlight window; deterministic across runs). The
+  percentile example `bench_index` stays for wall-clock p95 against `index.reparse` until a
+  `wall_*` port; ide-index's allocation test keeps its own allocator because it also counts
+  tree-sitter's C allocations, which `ide_perf::alloc` doesn't hook.
 - When the repository becomes public, nothing changes here: performance stays on the runner
   except the deterministic instruction gate.
 

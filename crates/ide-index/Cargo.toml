@@ -19,3 +19,9 @@ workspace = true
 
 [dev-dependencies]
 tree-sitter-highlight = "0.27"
+gungraun = "0.20.1"
+
+# Instruction counts for the steady-state index operations (perf/README.md, ADR 0012).
+[[bench]]
+name = "instr_index"
+harness = false
