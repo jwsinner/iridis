@@ -4,6 +4,41 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **U-01 + B-07** visual design pass, themes, fonts and keys (ADRs 0450–0455,
+  `docs/design/README.md`, `docs/perf/u-01-design.md`, screenshots `docs/demo/img/u01-*.png`):
+  - Research ADR (IntelliJ New UI / Int UI, Xcode / HIG, Fluent 2, Nova, Zed): 4 px grid,
+    13 px system UI text, a 40 px unified toolbar, flat panels with hairlines, one accent,
+    inset rounded selections, Lucide icons; no bundled fonts, blur or Mica.
+  - `crates/ide-ui/src/design/`: tokens (space, size, radius, icon, opacity), a type scale
+    with explicit line heights, light and dark palettes that fill every gpui-kit theme
+    colour, shared chrome (panel header, icon button, sticky footer, banner, kbd, badge,
+    empty state). Tests: WCAG AA for both palettes (text 4.5:1 on every surface and
+    composite, focus and controls 3:1) and a token lint with a shrink-only allowlist
+    (27 files / 86 uses left; the Hex views are clean).
+  - Fonts per OS, probed not bundled (SF / SF Mono / Menlo; Segoe UI Variable / Cascadia
+    Mono / Consolas; Linux unchanged). Settings `ui.theme system|light|dark`,
+    `ui.font_family`, `ui.font_size`, `editor.font_family`, `editor.font_size`, applied on
+    save; Theme: Light / Dark / Follow System, Zoom In / Out / Reset (Ctrl/Cmd = - 0), Open
+    Settings File (Ctrl/Cmd ,); the window follows the OS appearance.
+  - Keys: `keymap.txt` (`<keys> <action> [context]`, `none` unbinds) over the defaults at
+    startup; palette shortcut chips from the live keymap; tests that every `iridis::`
+    action is reachable by keyboard and that palette shortcuts are the default bindings.
+  - Restyled: unified toolbar (macOS title bar with traffic lights; native caption on
+    Windows/Linux), navigator header and icon tabs, file and test trees, editor tabs, bottom
+    dock, status bar, toolchain doctor and installer, palette and quick open, banners,
+    welcome and empty states, runtime header; phase 2: Hex package, remove and fetch views.
+    Primary actions sit in sticky footers, the primary button trailing: toolchain install,
+    Replace in Project, Hex add/remove, fetch panel (Cancel, Compile).
+  - Founder decision: the trust prompt is a modal dialog (ADR 0455), opened after the first
+    frame, focus on Open in Restricted Mode, Escape = restricted; the status item and every
+    action that needs trust reopen it; no dialog under perf drivers.
+  - Perf (paired, 50 pairs per renderer, load 4–9): first-frame work +0.5 ms on both
+    renderers; `launch.cold`/`ttw.s1` median +0.9 ms (llvmpipe) / +1.6 ms (Intel) with equal
+    p25s; `edit.input` unchanged. Stripped binary +260 KB (+0.37 %). Nothing proposed for
+    protected files.
+  - Not done: screenshots of the Hex add/remove/fetch footers and of the replace footer
+    (the driver could not reach them), macOS shots (founder), Mica/vibrancy (rejected).
+
 - **C-15** remove a dependency, core and GUI (ADRs 0440–0445, `docs/perf/c-15-remove-dep.md`;
   founder request "being able to remove dependencies from that panel would be helpful"):
   - Planner (`ide_hex::plan_remove`): deletes the one `deps` element with exactly one

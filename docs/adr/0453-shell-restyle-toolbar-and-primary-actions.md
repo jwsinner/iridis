@@ -34,7 +34,7 @@ founder missed the Hex panel's Add button the same way.
   close button.
 - **Status bar:** 26 px `chrome` strip of rounded hover items; project and branch moved to
   the toolbar; "line:col".
-- **Banners:** trust and toolchain banners are tinted (warning tint over the panel) with
+- **Banners:** the toolchain banner (and, until ADR 0455 made it a dialog, the trust banner) is tinted (warning tint over the panel) with
   an icon, a title, body text and actions.
 - **Toolchain doctor and installer:** a hero card with a tinted health icon, sections in
   cards, a centred 52 rem column, and a sticky footer.
@@ -46,11 +46,17 @@ founder missed the Hex panel's Add button the same way.
   `design::ui::footer`, which never scrolls; the primary button is last (trailing edge on
   macOS and Windows alike), Cancel before it; a destructive or irreversible action has a
   confirm step whose footer states what will happen ("12 replacements in 3 files";
-  "Install" and the exact Elixir and Erlang/OTP versions). Applied to the toolchain installer and to
-  Replace in Project. The Hex views (C-15) follow in phase 2.
-- **Phase 2 (after P-08 and C-15 merge):** editor gutter and scroll bar, the Hex package
-  views and the dependency fetch panel. Until then those files got only mechanical token
-  switches where they were safe, and sit in the lint allowlist.
+  "Install" and the exact Elixir and Erlang/OTP versions). Applied to the toolchain installer, Replace in
+  Project, the Hex add and remove views and the fetch panel.
+- **Phase 2 (after P-08 and C-15 merged):** the Hex package view, the remove view (C-15's
+  structure kept) and the dependency fetch panel use the tokens: Title Case section labels
+  instead of upper case, `size::TAB_STRIP` headers, `size::ROW` rows, named layout
+  constants, and `ui::footer` with the note leading, Cancel, then the primary action at the
+  trailing edge. The fetch panel's Cancel (while running) and Compile (once resolved) moved
+  from the scrolling top into its footer. Their "Trust this folder…" buttons open the trust
+  dialog (ADR 0455). The editor gutter and scroll bars draw from the palette (`Palette::apply`
+  sets gpui-kit's gutter, line-number, scroll-bar and thumb colours; the gutter matches the
+  editor surface), so they needed no view code.
 
 ## Consequences
 - Every restyled surface has before/after screenshots in both themes
