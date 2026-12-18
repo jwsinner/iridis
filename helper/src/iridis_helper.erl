@@ -33,7 +33,7 @@
 %% Largest payload accepted from the host. Requests are small maps.
 -define(MAX_PAYLOAD, 65536).
 -define(ENCODING_ETF, 1).
--define(VSN, <<"0.1.0">>).
+-define(VSN, <<"0.2.0">>).
 
 -define(KIND_HELLO, 1).
 -define(KIND_WELCOME, 2).

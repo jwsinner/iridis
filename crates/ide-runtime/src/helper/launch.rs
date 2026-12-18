@@ -21,7 +21,7 @@ use ide_proc::CommandSpec;
 use super::protocol::ENV_PREFIX;
 
 /// Helper version (also in its HELLO agent string).
-pub const HELPER_VSN: &str = "0.1.0";
+pub const HELPER_VSN: &str = "0.2.0";
 
 /// Variable holding the original `ERL_AFLAGS` for the helper to restore: `1<value>` or `0`.
 pub const RESTORE_VAR: &str = "IRIDIS_RUNTIME_ERL_AFLAGS";

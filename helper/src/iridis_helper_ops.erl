@@ -31,7 +31,7 @@
 -define(E_STATE_CHANGED, 16#8006).
 
 -define(SCHEMA, 1).
--define(VSN, <<"0.1.0">>).
+-define(VSN, <<"0.2.0">>).
 
 %% Spec §8.8.2 defaults, plus the scale guards.
 -define(PROCESS_ROWS, 2000).
