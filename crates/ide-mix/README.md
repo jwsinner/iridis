@@ -233,8 +233,10 @@ In order; decisions in ADRs 0170–0172.
    Cancel button (`JobHandle::cancel`); a running row shows Stop. Finished rows keep the
    record: exit code, duration, `queue_wait`, `mix_lock_wait` when non-zero, toolchain, env
    var *names*, and the retained output (`JobHandle::output(since)`; show the `Truncation`
-   line when present). While `queue.user_work_running() > 0` the Expert status item can say
-   "Expert yields to your build".
+   line when present). "Waiting for Mix (held by process N)" ends with `Resumed` or with
+   `Finished`: real Mix often prints nothing after it gets the lock. While
+   `queue.user_work_running() > 0` the Expert status item can say "Expert yields to your
+   build".
 6. **Disabled, not hidden, when untrusted.** `SubmitError::Untrusted` → the command shows
    disabled with "Trust this folder to run project code" (ADR 0135).
 7. **Revoke.** In the revoke flow (§4 above) call `queue.revoke(&revocation)` first; it

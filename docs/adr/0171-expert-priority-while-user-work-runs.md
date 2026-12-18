@@ -67,7 +67,6 @@ All of this was measured on this machine (Linux 6.8, Ubuntu, 16 cores, no sudo; 
   reversible without privilege, and children inherit BELOW_NORMAL/IDLE (ADR 0011).
   `PROCESS_MODE_BACKGROUND_BEGIN` applies only to the calling process. Two options for
   later: job-object CPU rate control (a weight) and EcoQoS (`ProcessPowerThrottling`).
-- **Effect on the acceptance scenario.** See *Measurements* below.
 
 ## Alternatives
 
@@ -92,26 +91,44 @@ All of this was measured on this machine (Linux 6.8, Ubuntu, 16 cores, no sudo; 
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. `Low` (nice 10 / BELOW_NORMAL / Darwin BG)** | Measured below. A nice-0 thread gets about 10× the CPU of a nice-10 one (CFS weights 1024 vs 110) | — | Completion and hover stay responsive (the LSP still gets CPU) | — |
-| B. `Idle` (nice 19 / IDLE) | Slightly more for the user's job (weight 15) | — | Under sustained load Expert can starve and diagnostics stall | — |
+| **A. `Low` (nice 10 / BELOW_NORMAL / Darwin BG)** | Test at 1.10–1.11× solo against 1.18–1.21× with no control (Measurements) | — | While the user's job saturates the CPU, Expert's LSP replies (completion, hover) still get about 110/1024 of a CPU's share, against 15/1024 at nice 19 (CFS weights). Latency was not measured | — |
+| B. `Idle` (nice 19 / IDLE) | Test at 1.05–1.08× solo, 3–6 points better | — | During a long, saturating test run, Expert's replies may queue behind it (not measured) | — |
+
+Low is chosen because both latencies matter. The test is the user's main task, and
+completion while it runs is the second. Switching to Idle is a one-line change (see *How to
+overrule*).
 
 ## Decision
 D1 A, D2 A, D3 A. User CPU work is a `User`-origin job whose task compiles: `compile`,
-`test`, `run` and so on, including test runs through `reserve`. Warm-on-open jobs (C-06) are
+`test`, `run` and so on, including test runs through `reserve`. Warm-on-open jobs (C-08) are
 themselves lowered after spawn. `ide-proc` now lowers every thread (Linux) and every
 `setsid` descendant (Unix) of the tree.
 
 ## Measurements
-_Filled from `docs/perf/c-05-priority.md`._
+From `docs/perf/c-05-priority.md`: the Phoenix fixture with a CPU-bound test load, pinned to 4
+logical CPUs on a shared machine, 7 interleaved trials. The figure is the test's wall time ÷ the
+same trial's solo time (median):
+
+| policy | off | low | idle | Expert CPU during the test (off → low) |
+|---|---:|---:|---:|---:|
+| Fixed (default here) | 1.18 | 1.11 | 1.05 | 10.9 s → 5.4 s |
+| Dynamic (`--dynamic`) | 1.21 | 1.10 | 1.08 | 10.0 s → 6.4 s |
+| Dynamic, before the per-thread fix (4 trials) | 1.16 | 1.15 | – | 9.7 s → 8.7 s |
+
+Every `low` and `idle` trial beat the `off` run of its own trial. Lowering does not get the test
+all the way back to solo, because `mix test` leaves CPUs idle at times and Expert uses them.
 
 ## Reasoning
-1. **Performance.** A compile or test the user is waiting for is the only latency that
-   matters while it runs. Expert's build is background work whose result appears later
-   anyway. Lowering is free when there is no contention. The per-thread and per-descendant
-   fixes are what make lowering reach the engine's schedulers at all.
+1. **Performance.** A compile or test the user is waiting for is the latency that matters
+   most while it runs. Expert's build is background work whose result appears later
+   anyway. Lowering is free when there is no contention. The per-descendant fix makes lowering
+   reach the engine node at all. The per-thread fix makes lowering reach a node that is
+   already running: Expert CPU during the test went from 8.7 s before it to 6.4 s after it,
+   against 9.7–10.0 s with no control.
 2. **Developer experience.** One registration call. The policy is chosen from a capability
    check instead of a failed restore. No new crate edges and no systemd dependency.
-3. **UI polish.** The LSP stays responsive at nice 10, whereas Idle could stall diagnostics.
+3. **UI polish.** At nice 10 the LSP keeps a larger CPU share than at Idle, so it is less
+   likely to stall diagnostics.
    The run dock can show "Expert yielding" from `JobQueue::user_work_running()`.
 
 ## Consequences
