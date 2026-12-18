@@ -635,6 +635,7 @@ All B tickets: **Status** `blocked (A-14)` until the frontend is chosen, then `r
 | §5 | Move stale-test-on-save into alpha if T6 is confirmed (new P0 TE-05). |
 | §8.4 | Add opt-in warm-on-open (C-08). |
 | §9.1 | Replace the budget table with a pointer to `perf/budgets.toml`; add TTW and S2F as headline metrics; add comparator rule (T4). |
+| §8.7 | Formatter loaded via `ERL_AFLAGS` plus a boot hook, not `ELIXIR_ERL_OPTIONS -pa`, which Mix's code-path pruning defeats (ADR 0092); payload encoding is ETF (ADR 0090). |
 | §10.1 | Replace the ticket table with a pointer to this document. |
 | §12 | Add risks: GPUI pre-1.0 churn and upstream priorities (if chosen); comparator drift; AI-authored code copyright uncertainty. |
 | §13.1 D2 | Record the licensing direction once decided (open source timing, license family). |

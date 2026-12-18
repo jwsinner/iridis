@@ -74,3 +74,12 @@ Running log of ticket work, decisions and deviations, newest first.
   diagnostics appear/clear, definition/hover on an unsaved buffer, kill mid-request → restart.
   ttw.s3: cold 23–33 s locally (Expert builds its engine), warm 2.0–2.3 s. Expert advertises
   references, signature help, code actions, document symbols; no rename; HEEx untested.
+- **A-11** merged (ADRs 0090–0094): `formatter/` (`Iridis.ExUnitFormatter`, compiled lazily
+  per Elixir minor/OTP major into the IDE cache, loaded via `ERL_AFLAGS` + boot hook because
+  Mix's code-path pruning defeats `ELIXIR_ERL_OPTIONS -pa`) and `crates/ide-exunit` (runs,
+  event model, cancel, both TE-04 rerun commands plus rerun-failed). Payload: ETF (1.6 µs vs
+  23.5 µs for JSON per event in the VM). All four cells pass locally; Linux and Windows on CI.
+  Overhead 5–12 µs/test; event→host p95 ≤ 3.1 ms (budget 250 ms end to end).
+  `fixtures/umbrella` added. Lead: merged its CI jobs with A-09's into one `changes` filter.
+  Known flake routed to A-12: `ide-runtime` crash test sees ConnectionReset (decision: reset
+  = peer closed).

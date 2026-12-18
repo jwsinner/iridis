@@ -38,3 +38,8 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0080](0080-lsp-client-core.md) | LSP client core: lsp-types, one session thread, envelope-first JSON, caller-supplied versions, UTF-8 byte positions in the API | accepted |
 | [0081](0081-expert-provisioning.md) | Expert provisioning: ureq on each OS's TLS stack, consent, SHA-256-verified per-version cache | accepted |
 | [0082](0082-expert-process-and-restart.md) | Running Expert: toolchain via PATH without login shell; restart with exponential backoff | accepted |
+| [0090](0090-exunit-payload-encoding-etf.md) | ExUnit event payloads in Erlang external term format; Rust decoder (input to A-12) | accepted |
+| [0091](0091-exunit-event-schema-and-outcomes.md) | ExUnit event schema (protocol 1 v1), additive versioning, bounds, run outcomes | accepted |
+| [0092](0092-exunit-formatter-build-and-loading.md) | ExUnit formatter compiled per toolchain on first use; loaded via ERL_AFLAGS and a boot hook (spec §8.7 deviation) | accepted |
+| [0093](0093-exunit-project-formatters.md) | Project ExUnit formatters read statically and passed with `--formatter` | accepted |
+| [0094](0094-exunit-rerun-commands.md) | Exact rerun commands for TE-04 and rerun all failed (explicit locations) | accepted |

@@ -15,8 +15,13 @@
 #    against the pinned Expert on the library fixture, one cell (1.20/OTP 29); the test gives
 #    download consent itself. Windows also runs ide-lsp's unit tests and the real download
 #    (SChannel TLS path). Only when ide-lsp (or what it is built from) changes, or on dispatch.
-#  - workflow_dispatch with `jobs: toolchain` runs only linux + the toolchain jobs;
-#    `jobs: lsp` only linux + the expert jobs.
+#  - exunit, exunit-windows: ticket A-11 (ADRs 0090-0094). The ide-exunit `elixir` tests
+#    (formatter events and seed on the library and umbrella fixtures, project untouched,
+#    cancel, host vanishing, compile errors) on the oldest and newest cell, plus one Windows
+#    cell. Run on dispatch and weekly, and on pull requests and pushes only when the
+#    formatter, ide-exunit or what it builds on changes.
+#  - workflow_dispatch with `jobs: toolchain`, `jobs: lsp` or `jobs: exunit` runs only linux
+#    plus that group's jobs.
 name: ci
 
 on:
@@ -28,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "all, toolchain (linux + toolchain matrix only) or lsp (linux + expert jobs only)"
+        description: "all, toolchain, lsp or exunit (linux plus that group's jobs only)"
         required: false
         default: all
 
@@ -139,6 +144,7 @@ jobs:
     outputs:
       toolchain: ${{ steps.diff.outputs.toolchain }}
       lsp: ${{ steps.diff.outputs.lsp }}
+      exunit: ${{ steps.diff.outputs.exunit }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -149,38 +155,34 @@ jobs:
           JOBS: ${{ inputs.jobs || 'all' }}
           BEFORE: ${{ github.event.before }}
         run: |
-          lsp_paths='^(crates/ide-lsp/|crates/ide-mix/|crates/ide-proc/|fixtures/library/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          toolchain='^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          lsp='^(crates/ide-lsp/|crates/ide-mix/|crates/ide-proc/|fixtures/library/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          exunit='^(crates/ide-exunit/|formatter/|fixtures/umbrella/|fixtures/library/|crates/ide-runtime/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          matches() { eval "re=\$$1"; echo "$files" | grep -qE "$re"; }
           case "${{ github.event_name }}" in
             pull_request)
               files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")
-              if echo "$files" | grep -qE '^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'; then
-                echo "toolchain=true" >> "$GITHUB_OUTPUT"
-              else
-                echo "toolchain=false" >> "$GITHUB_OUTPUT"
-              fi
-              if echo "$files" | grep -qE "$lsp_paths"; then
-                echo "lsp=true" >> "$GITHUB_OUTPUT"
-              else
-                echo "lsp=false" >> "$GITHUB_OUTPUT"
-              fi
-              ;;
-            workflow_dispatch)
-              [ "$JOBS" = "lsp" ] && echo "toolchain=false" >> "$GITHUB_OUTPUT" || echo "toolchain=true" >> "$GITHUB_OUTPUT"
-              [ "$JOBS" = "toolchain" ] && echo "lsp=false" >> "$GITHUB_OUTPUT" || echo "lsp=true" >> "$GITHUB_OUTPUT"
-              ;;
+              for k in toolchain lsp exunit; do
+                if matches $k; then emit $k true; else emit $k false; fi
+              done ;;
             push)
-              echo "toolchain=true" >> "$GITHUB_OUTPUT"
+              all=false
               if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
-                  || git diff --name-only "$BEFORE" "${{ github.sha }}" | grep -qE "$lsp_paths"; then
-                echo "lsp=true" >> "$GITHUB_OUTPUT"
-              else
-                echo "lsp=false" >> "$GITHUB_OUTPUT"
+                  || ! files=$(git diff --name-only "$BEFORE" "${{ github.sha }}" 2>/dev/null); then
+                all=true
               fi
-              ;;
+              emit toolchain true
+              for k in lsp exunit; do
+                if [ "$all" = true ] || matches $k; then emit $k true; else emit $k false; fi
+              done ;;
+            workflow_dispatch)
+              for k in toolchain lsp exunit; do
+                if [ "$JOBS" = all ] || [ "$JOBS" = "$k" ]; then emit $k true; else emit $k false; fi
+              done ;;
             *)
-              echo "toolchain=true" >> "$GITHUB_OUTPUT"
-              echo "lsp=false" >> "$GITHUB_OUTPUT"
-              ;;
+              # Weekly schedule.
+              emit toolchain true; emit lsp false; emit exunit true ;;
           esac
 
   # Cells must match capabilities/matrix.toml `cells` and `[window.tested]` (the test reads
@@ -321,3 +323,65 @@ jobs:
           name: expert-report-windows
           path: ${{ runner.temp }}/expert-report.json
           if-no-files-found: ignore
+
+  # The ExUnit formatter end to end (ticket A-11): oldest and newest cell on Linux. The test
+  # checks IRIDIS_CELL against the toolchain it finds on PATH.
+  exunit:
+    needs: changes
+    if: needs.changes.outputs.exunit == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cell: "elixir-1.20/otp-29", elixir: "1.20.5", otp: "29.2" }
+          - { cell: "elixir-1.19/otp-27", elixir: "1.19.7", otp: "27.3.4.21" }
+    name: exunit (${{ matrix.cell }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-exunit
+          save-if: ${{ matrix.cell == 'elixir-1.20/otp-29' }}
+      - name: Formatter and umbrella fixture are mix-formatted
+        if: matrix.cell == 'elixir-1.20/otp-29'
+        run: |
+          (cd formatter && mix format --check-formatted)
+          (cd fixtures/umbrella && mix format --check-formatted)
+      - name: Formatter events, seed, reruns, cancel, host vanishing
+        env:
+          IRIDIS_CELL: ${{ matrix.cell }}
+        run: cargo test -p ide-exunit --test elixir -- --ignored --nocapture --test-threads=1
+
+  exunit-windows:
+    needs: changes
+    if: needs.changes.outputs.exunit == 'true'
+    name: exunit (windows, elixir-1.20/otp-29)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29.2"
+          elixir-version: "1.20.5"
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-exunit-windows
+      - name: Formatter events via elixir.bat and ERL_AFLAGS; cancel; host vanishing
+        env:
+          IRIDIS_CELL: elixir-1.20/otp-29
+        run: cargo test -p ide-exunit --test elixir -- --ignored --nocapture --test-threads=1

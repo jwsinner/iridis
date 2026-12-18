@@ -3734,6 +3734,11 @@ version = "0.0.1"
 [[package]]
 name = "ide-exunit"
 version = "0.0.1"
+dependencies = [
+ "ide-mix",
+ "ide-proc",
+ "ide-runtime",
+]
 
 [[package]]
 name = "ide-fs"
