@@ -43,6 +43,9 @@ let toolchain = resolve(&sup, &Request::trusted(&trusted));
 runner.prepare(&toolchain)?;
 
 // `mix test test/accounts_test.exs:42` in the app directory (umbrella: the app's dir).
+// `start` returns `StartError::Untrusted` unless the toolchain was resolved with a token
+// covering that directory (ADR 0191), and spawns through the token, so revoking trust lists
+// and stops the run. `prepare` refuses an untrusted toolchain the same way.
 let request = RunRequest::new(project, ["test/accounts_test.exs:42"]);
 let mut run = runner.start(&toolchain, request, &RunOptions::default())?;
 let cancel = run.canceller();                 // Send + Clone: give it to the Stop button

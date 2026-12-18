@@ -1,0 +1,81 @@
+//! Spec §9.2 / G9 (ADR 0131): test runs and the formatter compile need a trusted
+//! toolchain. Runs without Elixir: every refusal happens before anything is spawned.
+
+use std::path::Path;
+
+use ide_exunit::{ExUnitRunner, FormatterCache, PrepareError, RunOptions, RunRequest, StartError};
+use ide_mix::toolchain::{Request, resolve};
+use ide_mix::{HostEnv, TrustStore};
+use ide_proc::Supervisor;
+
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("exunit-trust-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(d.join("project")).unwrap();
+    d
+}
+
+#[test]
+fn untrusted_and_no_project_toolchains_start_no_test_run() {
+    let dir = scratch("start");
+    let project = dir.join("project");
+    let sup = Supervisor::new();
+    let runner = ExUnitRunner::new(sup.clone(), FormatterCache::new(dir.join("cache")));
+    let empty = HostEnv::from_vars([("PATH", dir.join("no-bin").into_os_string())]);
+
+    let mut untrusted = Request::untrusted(&project);
+    untrusted.env = empty.clone();
+    let mut no_project = Request::no_project();
+    no_project.env = empty.clone();
+    for req in [untrusted, no_project] {
+        let tc = resolve(&sup, &req);
+        let r = runner.start(
+            &tc,
+            RunRequest::new(&project, Vec::<String>::new()),
+            &RunOptions::default(),
+        );
+        assert!(matches!(r, Err(StartError::Untrusted)), "{:?}", r.err());
+    }
+
+    // A token for another folder does not cover this one.
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let token = TrustStore::in_memory().trust(&other, None).unwrap();
+    let mut req = Request::trusted(&token);
+    req.env = empty;
+    let tc = resolve(&sup, &req);
+    let r = runner.start(
+        &tc,
+        RunRequest::new(&project, Vec::<String>::new()),
+        &RunOptions::default(),
+    );
+    assert!(matches!(r, Err(StartError::Untrusted)), "{:?}", r.err());
+
+    assert_eq!(sup.spawn_attempts(), 0, "{:?}", sup.audit().records());
+}
+
+#[test]
+fn revoked_trust_starts_nothing() {
+    let dir = scratch("revoked");
+    let project = dir.join("project");
+    let sup = Supervisor::new();
+    let runner = ExUnitRunner::new(sup.clone(), FormatterCache::new(dir.join("cache")));
+    let mut store = TrustStore::in_memory();
+    let token = store.trust(&project, None).unwrap();
+    let mut req = Request::trusted(&token);
+    req.env = HostEnv::from_vars([("PATH", dir.join("no-bin").into_os_string())]);
+    let tc = resolve(&sup, &req);
+    assert!(tc.trusted_for(&project).is_some());
+    store.revoke(&project).unwrap().expect("was trusted");
+    assert!(tc.trusted_for(&project).is_none());
+    let r = runner.start(
+        &tc,
+        RunRequest::new(&project, Vec::<String>::new()),
+        &RunOptions::default(),
+    );
+    assert!(matches!(r, Err(StartError::Untrusted)), "{:?}", r.err());
+    // The formatter compile is refused too.
+    let p = runner.prepare(&tc);
+    assert!(matches!(p, Err(PrepareError::Untrusted)), "{p:?}");
+    assert_eq!(sup.spawn_attempts(), 0, "{:?}", sup.audit().records());
+}

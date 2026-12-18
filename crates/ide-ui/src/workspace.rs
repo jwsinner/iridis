@@ -3,8 +3,11 @@
 //! State model (ADR 0030): one `Workspace` entity owns the project and child entities
 //! (`FileTree`, `OutlineView`, `Editors`, `StatusBar`, optional `Picker`). Children never reach
 //! into each other; they emit events and the workspace routes them. Background work (walk,
-//! outline, toolchain probe, file I/O) runs on GPUI's background executor and is applied back on
-//! the UI thread; the UI thread never blocks on disk or child processes.
+//! outline, toolchain resolution, file I/O) runs on GPUI's background executor and is applied
+//! back on the UI thread; the UI thread never blocks on disk or child processes.
+//!
+//! Trust (spec §9.2, G9; ADRs 0131, 0135, 0190): opening a folder spawns nothing unless the
+//! trust store holds a token for it; executing services start only with that token.
 //!
 //! Time-to-work markers (ADR 0110): `workspace.restored` is the first frame showing the
 //! project tree; `editor.file_visible` (`ttw.s1`) the first frame showing both the tree and
@@ -14,7 +17,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{
@@ -22,7 +25,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_fs::{ProjectTree, WalkOptions};
+use ide_fs::ProjectTree;
+use ide_fs::service::{FsWorkspace, WorkspaceEvent};
+use ide_fs::watch::FsBatch;
 
 use crate::actions::{self, *};
 use crate::editor::{Editors, EditorsEvent};
@@ -31,15 +36,22 @@ use crate::outline::adapter::{self, OutlineSource};
 use crate::outline::{OutlineEvent, OutlineView};
 use crate::paths::{Session, Startup};
 use crate::perf::{self, Phase};
-use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode};
+use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode, PickerSource};
 use crate::prefetch::{self, Outlined, Prefetch, Walked};
 use crate::services::{ProjectServices, ServicesEvent};
-use crate::status::{StatusBar, Toolchain};
+use crate::status::{StatusBar, StatusEvent, Toolchain};
+
+#[path = "workspace_files.rs"]
+mod file_ops;
+#[path = "workspace_trust.rs"]
+mod trust_flow;
+use trust_flow::TrustUi;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Files,
     Outline,
+    Search,
 }
 
 /// The main window's root view.
@@ -47,21 +59,34 @@ pub struct Workspace {
     root: Option<PathBuf>,
     project_name: SharedString,
     tree: Option<Arc<ProjectTree>>,
+    /// The open folder's walk + watcher (B-03; ADR 0193).
+    fs: Option<FsWorkspace>,
+    fs_task: Option<Task<()>>,
+    file_items_task: Option<Task<()>>,
+    /// The open name dialog's input subscription.
+    op_sub: Option<Subscription>,
+    name_op: Option<file_ops::PendingName>,
     file_tree: Entity<FileTree>,
     outline: Entity<OutlineView>,
+    /// The SEARCH tab, created when first shown (nothing of it on the startup path).
+    search: Option<(Entity<crate::search_panel::SearchPanel>, Subscription)>,
     editors: Entity<Editors>,
     status: Entity<StatusBar>,
     picker: Option<(Entity<Picker>, Subscription)>,
     nav_visible: bool,
     nav_tab: NavTab,
     file_items: Rc<[PickerItem]>,
-    symbol_items: Option<Rc<[PickerItem]>>,
-    command_items: Rc<[PickerItem]>,
+    file_cands: Rc<ide_search::Candidates>,
+    symbol_items: Option<(Rc<[PickerItem]>, Rc<ide_search::Candidates>)>,
     outline_source: Arc<dyn OutlineSource>,
     walk_ms: f64,
     /// Per-file outlines as last built (kept to patch one file on save).
     outline_files: Vec<(String, PathBuf, adapter::FileOutline)>,
     services: Entity<ProjectServices>,
+    /// The trust store (the only issuer of `TrustedProject` tokens).
+    trust: crate::trust::Shared,
+    /// The open folder's trust state (banner, status item).
+    trust_ui: TrustUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -89,6 +114,7 @@ impl Workspace {
     /// Build the workspace and start opening `startup`'s folder (or ask for one).
     pub fn new(
         startup: Startup,
+        trust: crate::trust::Shared,
         prefetch: Option<Prefetch>,
         recovery: Option<std::sync::mpsc::Receiver<Vec<crate::recovery::Offer>>>,
         window: &mut Window,
@@ -100,6 +126,8 @@ impl Workspace {
         let editors = cx.new(Editors::new);
         let status = cx.new(|_| StatusBar::new());
         let services = cx.new(ProjectServices::new);
+        let consent = crate::trust::expert_consent(&crate::trust::lock(&trust));
+        services.update(cx, |s, _| s.set_download_consent(consent));
 
         let subs = vec![
             cx.subscribe_in(
@@ -107,6 +135,11 @@ impl Workspace {
                 window,
                 |this, _, ev: &FileTreeEvent, window, cx| match ev {
                     FileTreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                    FileTreeEvent::Load(id) => {
+                        if let Some(fs) = &this.fs {
+                            fs.load_subtree(*id);
+                        }
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -115,6 +148,11 @@ impl Workspace {
                 |this, _, ev: &OutlineEvent, window, cx| match ev {
                     OutlineEvent::Jump(path, line) => {
                         this.open_file(path.clone(), Some(*line), window, cx)
+                    }
+                    OutlineEvent::OpenFolder(path) => this.open_folder(path.clone(), window, cx),
+                    OutlineEvent::RetryProbe => this.services.update(cx, |s, cx| s.reprobe_now(cx)),
+                    OutlineEvent::ProbeDetails(message, detail) => {
+                        this.show_probe_details(message.clone(), detail.clone(), window, cx)
                     }
                 },
             ),
@@ -125,6 +163,7 @@ impl Workspace {
                     EditorsEvent::ActiveChanged => {
                         this.sync_active(window, cx);
                         this.save_session(cx);
+                        this.sync_keep_watching(cx);
                     }
                     EditorsEvent::RestoredActive(path, text) => {
                         this.restored_active(path.clone(), text.clone(), cx)
@@ -140,14 +179,40 @@ impl Workspace {
                     EditorsEvent::Outline(path, outline) => {
                         this.patch_outline(path.clone(), outline.clone(), cx)
                     }
+                    EditorsEvent::Saved(path) => {
+                        this.services.update(cx, |s, cx| s.file_changed(path, cx))
+                    }
                 },
             ),
-            cx.subscribe(&services, |this, _, ev: &ServicesEvent, cx| match ev {
-                ServicesEvent::Toolchain(probe) => this.status.update(cx, |s, cx| {
-                    s.set_toolchain(Toolchain::Done(probe.clone()), cx)
-                }),
-                ServicesEvent::Notice(msg) => {
-                    this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+            cx.subscribe_in(
+                &services,
+                window,
+                |this, _, ev: &ServicesEvent, window, cx| match ev {
+                    ServicesEvent::Toolchain(t) => this
+                        .status
+                        .update(cx, |s, cx| s.set_toolchain(t.clone(), cx)),
+                    ServicesEvent::Notice(msg) => {
+                        this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                    }
+                    ServicesEvent::Model { model, probing } => this
+                        .outline
+                        .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx)),
+                    ev @ ServicesEvent::ExpertConsent { .. } => {
+                        this.trust_services_event(ev, window, cx)
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &status,
+                window,
+                |this, _, ev: &StatusEvent, window, cx| match ev {
+                    StatusEvent::Trust => this.trust_clicked(window, cx),
+                },
+            ),
+            // Another window may have trusted or revoked this folder (ADR 0135).
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.reload_trust(cx);
                 }
             }),
         ];
@@ -164,34 +229,48 @@ impl Workspace {
             tree: None,
             file_tree,
             outline,
+            search: None,
             editors,
             status,
             picker: None,
             nav_visible: true,
             nav_tab: NavTab::Files,
             file_items: Rc::from(Vec::new()),
+            file_cands: Rc::new(ide_search::Candidates::new()),
             symbol_items: None,
-            command_items: command_items(),
             outline_source: adapter::default_source(),
             walk_ms: 0.0,
             outline_files: Vec::new(),
             services,
+            trust,
+            trust_ui: TrustUi::default(),
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
             tasks: Vec::new(),
+            fs: None,
+            fs_task: None,
+            file_items_task: None,
+            op_sub: None,
+            name_op: None,
             first_render: true,
             window: window.window_handle(),
             focus: cx.focus_handle(),
             _subs: subs,
         };
+        // Focus the workspace so its key bindings (Ctrl+P, Ctrl+Shift+P, ...) work before any
+        // file is open; a restored file takes focus when it is drawn.
+        window.focus(&this.focus.clone(), cx);
         if let Some(rx) = recovery {
             this.await_recovery(rx, window, cx);
         }
+        cx.defer_in(window, |this, window, cx| {
+            this.offer_trust_store_reset(window, cx)
+        });
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
-                this.probe_toolchain(cx);
+                // No folder: nothing is resolved or run (status shows no toolchain).
                 // Let the window appear first, then ask.
                 cx.defer_in(window, |this, window, cx| {
                     this.prompt_open_folder(window, cx)
@@ -199,28 +278,6 @@ impl Workspace {
             }
         }
         this
-    }
-
-    /// The demo's status-bar probe (untrusted projects): the user's own `elixir`, no project.
-    /// Trusted projects get the project's toolchain from [`ProjectServices`] instead.
-    fn probe_toolchain(&mut self, cx: &mut Context<Self>) {
-        if self.services.read(cx).trusted() {
-            return;
-        }
-        let status = self.status.clone();
-        let task = cx.spawn(async move |_, cx| {
-            let t0 = Instant::now();
-            let probe = cx
-                .background_executor()
-                .spawn(async move { ide_mix::toolchain::probe_elixir(Duration::from_secs(20)) })
-                .await;
-            log::info!(
-                "toolchain probe: {probe:?} in {:.0} ms",
-                t0.elapsed().as_secs_f64() * 1000.0
-            );
-            status.update(cx, |s, cx| s.set_toolchain(Toolchain::Done(probe), cx));
-        });
-        self.tasks.push(task);
     }
 
     fn prompt_open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,9 +310,26 @@ impl Workspace {
         let mut pf = self.prefetch.take().filter(|p| p.root == root);
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
+        let token = match pf.as_mut() {
+            Some(p) => p.token.take(),
+            None => crate::trust::lock(&self.trust).get(&root),
+        };
+        self.trust_ui = TrustUi::for_folder(&root, token.as_ref());
+        log::info!(
+            "folder is {}",
+            if token.is_some() {
+                "trusted"
+            } else {
+                "not trusted: restricted mode, nothing in it runs"
+            }
+        );
+        self.status
+            .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
         let services_root = root.clone();
-        self.services
-            .update(cx, |s, cx| s.open(services_root, toolchain, cx));
+        let services_token = token.clone();
+        self.services.update(cx, |s, cx| {
+            s.open(services_root, services_token, toolchain, cx)
+        });
         let (tabs, active) = pf
             .as_mut()
             .map(|p| (std::mem::take(&mut p.tabs), p.active.take()))
@@ -283,8 +357,10 @@ impl Workspace {
         self.tree = None;
         self.symbol_items = None;
         self.file_items = Rc::from(Vec::new());
+        self.file_cands = Rc::new(ide_search::Candidates::new());
         let name = self.project_name.clone();
         self.status.update(cx, |s, cx| s.set_project(name, cx));
+        self.refresh_trust_badge(cx);
         self.editors
             .update(cx, |e, _| e.set_root(Some(root.clone())));
         self.outline.update(cx, |o, cx| o.clear(cx));
@@ -292,38 +368,249 @@ impl Workspace {
         cx.notify();
 
         let walk_rx = pf.as_mut().and_then(|p| p.walk.take());
+        let fs_rx = pf.as_mut().and_then(|p| p.fs.take());
         let outline_rx = pf.as_mut().and_then(|p| p.outline.take());
         self.tasks.retain(|_| false);
-        // Usually the prefetched walk is done by now: the tree goes into the first frame.
-        if let Some(rx) = &walk_rx
-            && let Ok(walked) = rx.try_recv()
-        {
-            self.walked(walked, outline_rx, window, cx);
-        } else {
-            let task = cx.spawn_in(window, async move |this, cx| {
-                let walk_root = root.clone();
-                let walked: Walked = cx
-                    .background_executor()
-                    .spawn(async move {
-                        if let Some(w) = walk_rx.and_then(|rx| rx.recv().ok()) {
-                            return w;
+        self.close_fs(cx);
+        match (walk_rx, fs_rx) {
+            (Some(walk_rx), Some(fs_rx)) => {
+                // Usually the prefetched walk is done by now: the tree goes into the first
+                // frame.
+                if let Ok(walked) = walk_rx.try_recv() {
+                    self.walked(walked, outline_rx, window, cx);
+                } else {
+                    let task = cx.spawn_in(window, async move |this, cx| {
+                        let walked = cx
+                            .background_executor()
+                            .spawn(async move { walk_rx.recv().ok() })
+                            .await;
+                        if let Some(walked) = walked {
+                            this.update_in(cx, |this, window, cx| {
+                                this.walked(walked, outline_rx, window, cx)
+                            })
+                            .ok();
                         }
-                        let t0 = Instant::now();
-                        let tree = ide_fs::walk(&walk_root, &tree_walk_options())
-                            .map(Arc::new)
-                            .map_err(|e| e.to_string());
-                        (tree, t0.elapsed().as_secs_f64() * 1000.0)
-                    })
-                    .await;
-                this.update_in(cx, |this, window, cx| {
-                    this.walked(walked, outline_rx, window, cx)
-                })
-                .ok();
-            });
-            self.tasks.push(task);
+                    });
+                    self.tasks.push(task);
+                }
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    let h = cx
+                        .background_executor()
+                        .spawn(async move { fs_rx.recv().ok() })
+                        .await;
+                    if let Some((h, early)) = h {
+                        this.update_in(cx, |this, window, cx| this.adopt_fs(h, early, window, cx))
+                            .ok();
+                    }
+                });
+                self.tasks.push(task);
+            }
+            _ => {
+                // The workspace's first tree arrives through its events (`fs_event`).
+                let h = crate::fsws::open(&root);
+                self.adopt_fs(h, Vec::new(), window, cx);
+            }
         }
-        self.probe_toolchain(cx);
         self.save_session(cx);
+    }
+
+    /// Drops the previous folder's workspace off the UI thread (its drop joins its thread).
+    fn close_fs(&mut self, cx: &mut Context<Self>) {
+        self.fs_task = None;
+        if let Some(fs) = self.fs.take() {
+            cx.background_executor()
+                .spawn(async move { drop(fs) })
+                .detach();
+        }
+    }
+
+    /// Takes over the folder's workspace: handles `early` events, then drains its events
+    /// each time its thread wakes us.
+    fn adopt_fs(
+        &mut self,
+        h: crate::fsws::FsHandle,
+        early: Vec<WorkspaceEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let crate::fsws::FsHandle {
+            ws,
+            wake,
+            opened,
+            root,
+        } = h;
+        if self.root.as_ref() != Some(&root) {
+            cx.background_executor()
+                .spawn(async move { drop(ws) })
+                .detach();
+            return;
+        }
+        self.fs = Some(ws);
+        self.sync_keep_watching(cx);
+        for ev in early {
+            self.fs_event(ev, opened, window, cx);
+        }
+        self.drain_fs(opened, window, cx);
+        self.fs_task = Some(cx.spawn_in(window, async move |this, cx| {
+            while wake.recv().await.is_ok() {
+                if this
+                    .update_in(cx, |this, window, cx| this.drain_fs(opened, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn drain_fs(&mut self, opened: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(ev) = self.fs.as_ref().and_then(FsWorkspace::try_recv) {
+            self.fs_event(ev, opened, window, cx);
+        }
+    }
+
+    fn fs_event(
+        &mut self,
+        ev: WorkspaceEvent,
+        opened: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            WorkspaceEvent::Tree(tree) if self.tree.is_none() => {
+                let ms = opened.elapsed().as_secs_f64() * 1000.0;
+                self.walked((Ok(tree), ms), None, window, cx);
+            }
+            WorkspaceEvent::Tree(tree) => self.tree_updated(tree, cx),
+            WorkspaceEvent::Changes(batch) => self.disk_changed(batch, window, cx),
+            WorkspaceEvent::Warning(w) => {
+                log::warn!("files: {w}");
+                self.status.update(cx, |s, cx| s.notice(w.into(), cx));
+            }
+        }
+    }
+
+    /// A later snapshot of the open folder (files added, removed, renamed, a folder
+    /// loaded): the navigator keeps its state; quick-open's list is rebuilt off-thread.
+    fn tree_updated(&mut self, tree: Arc<ProjectTree>, cx: &mut Context<Self>) {
+        self.file_tree
+            .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
+        self.tree = Some(tree.clone());
+        self.rebuild_file_items(tree, cx);
+    }
+
+    /// The SEARCH tab's panel, created on first use with the current tree.
+    fn ensure_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::search_panel::SearchPanel> {
+        use crate::search_panel::{SearchEvent, SearchPanel};
+        if let Some((s, _)) = &self.search {
+            return s.clone();
+        }
+        let editors = self.editors.clone();
+        let panel = cx.new(|cx| SearchPanel::new(editors, window, cx));
+        if let (Some(tree), Some(root)) = (self.tree.clone(), self.root.clone()) {
+            panel.update(cx, |p, _| p.set_tree(tree, root));
+        }
+        let sub = cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, ev: &SearchEvent, window, cx| match ev {
+                SearchEvent::Open(path, line) => {
+                    this.open_file(path.clone(), Some(*line), window, cx)
+                }
+                SearchEvent::Notice(msg) => {
+                    this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                }
+            },
+        );
+        self.search = Some((panel.clone(), sub));
+        panel
+    }
+
+    fn rebuild_file_items(&mut self, tree: Arc<ProjectTree>, cx: &mut Context<Self>) {
+        if let (Some(root), Some((search, _))) = (self.root.clone(), &self.search) {
+            let t = tree.clone();
+            search.update(cx, |p, _| p.set_tree(t, root));
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let items = cx
+                .background_executor()
+                .spawn(async move { file_items(&tree) })
+                .await;
+            this.update(cx, |this, _| {
+                this.file_items = Rc::from(items.0);
+                this.file_cands = Rc::new(items.1);
+            })
+            .ok();
+        });
+        self.file_items_task = Some(task);
+    }
+
+    /// Files changed on disk: re-probe triggers, open documents (reload / conflict /
+    /// moved / deleted), and the Application view for Elixir files that are not open.
+    fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        services.update(cx, |s, cx| {
+            for c in &batch.changes {
+                for p in c.paths() {
+                    s.file_changed(p, cx);
+                }
+            }
+            for r in &batch.rescan {
+                s.file_changed(&r.join("mix.exs"), cx);
+            }
+        });
+        let open = self.editors.read(cx).session_tabs().0;
+        let changed: Vec<PathBuf> = batch
+            .changes
+            .iter()
+            .flat_map(|c| c.paths())
+            .filter(|p| {
+                p.to_str().is_some_and(crate::languages::is_elixir_source)
+                    && !open.iter().any(|o| o == p)
+            })
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        self.editors
+            .update(cx, |e, cx| e.on_disk_changes(&batch, window, cx));
+        if changed.is_empty() {
+            return;
+        }
+        let source = self.outline_source.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let outlines = cx
+                .background_executor()
+                .spawn(async move {
+                    changed
+                        .into_iter()
+                        .map(|p| {
+                            let outline = match ide_fs::read_text(&p) {
+                                Ok(r) => source.outline(&p, &r.text),
+                                Err(_) => adapter::FileOutline::default(),
+                            };
+                            (p, outline)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                for (p, o) in outlines {
+                    this.patch_outline(p, o, cx);
+                }
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Open documents are reported even under unloaded folders (`deps/`).
+    fn sync_keep_watching(&mut self, cx: &mut Context<Self>) {
+        if let Some(fs) = &self.fs {
+            fs.keep_watching(self.editors.read(cx).session_tabs().0);
+        }
     }
 
     fn walked(
@@ -333,6 +620,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tree.is_some() {
+            return; // a later snapshot from the workspace got here first
+        }
         match result {
             Ok(tree) => {
                 log::info!(
@@ -416,7 +706,7 @@ impl Workspace {
     ) {
         self.file_tree
             .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
-        self.file_items = file_items(&tree);
+        self.rebuild_file_items(tree.clone(), cx);
         self.tree = Some(tree.clone());
         // `render` marks `workspace.restored` after the frame showing the tree.
         cx.notify();
@@ -803,25 +1093,35 @@ impl Workspace {
             self.close_picker(window, cx);
             return;
         }
-        let items = match mode {
-            PickerMode::Files => self.file_items.clone(),
-            PickerMode::Commands => self.command_items.clone(),
+        let source = match mode {
+            PickerMode::Files => {
+                PickerSource::Quick(self.file_items.clone(), self.file_cands.clone())
+            }
+            PickerMode::Commands => {
+                let trusted = self.trust_ui.trusted;
+                PickerSource::Palette(
+                    command_items(trusted),
+                    actions::COMMANDS.iter().map(|c| c.aliases).collect(),
+                )
+            }
             PickerMode::Symbols => {
-                if self.symbol_items.is_none() {
+                let (items, cands) = self.symbol_items.get_or_insert_with(|| {
                     let symbols = self.outline.read(cx).symbols();
-                    self.symbol_items = Some(symbol_items(symbols));
-                }
-                self.symbol_items
-                    .clone()
-                    .unwrap_or_else(|| Rc::from(Vec::new()))
+                    symbol_items(symbols)
+                });
+                PickerSource::Quick(items.clone(), cands.clone())
             }
         };
-        let picker = cx.new(|cx| Picker::new(mode, items, window, cx));
+        let picker = cx.new(|cx| Picker::new(mode, source, window, cx));
         let sub = cx.subscribe_in(
             &picker,
             window,
             |this, _, ev: &PickerEvent, window, cx| match ev {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
+                PickerEvent::Disabled(why) => {
+                    let why = why.clone();
+                    this.status.update(cx, |s, cx| s.notice(why, cx));
+                }
                 PickerEvent::Confirm(payload) => {
                     let payload = payload.clone();
                     this.close_picker(window, cx);
@@ -904,7 +1204,9 @@ impl Workspace {
             lines.push(("Memory (RSS)".into(), format!("{rss:.0} MiB").into()));
         }
         let tc = match self.status.read(cx).toolchain() {
+            Toolchain::NoProject => "no folder open".to_owned(),
             Toolchain::Checking => "checking…".to_owned(),
+            Toolchain::Unverified(s) => format!("{s} (read from files, not run)"),
             Toolchain::Done(ide_mix::toolchain::ElixirProbe::Found { path, version, otp }) => {
                 format!(
                     "Elixir {version} (OTP {}) at {}",
@@ -921,6 +1223,20 @@ impl Workspace {
         };
         lines.push(("Elixir".into(), tc.into()));
         lines.extend(self.services.read(cx).about());
+        let store = crate::trust::lock(&self.trust);
+        if store.is_perf() {
+            lines.push((
+                "Trust store".into(),
+                format!(
+                    "throwaway ({}=1, perf runs only)",
+                    crate::trust::ENV_TRUST_FOR_PERF
+                )
+                .into(),
+            ));
+        } else if let Some(p) = store.problem() {
+            lines.push(("Trust store".into(), p.to_owned().into()));
+        }
+        drop(store);
         if let Some(p) = crate::logging::log_path() {
             lines.push(("Log file".into(), p.display().to_string().into()));
         }
@@ -979,8 +1295,11 @@ impl Workspace {
                 .text_color(if is_active { fg } else { muted })
                 .when(is_active, |d| d.border_b_2().border_color(fg))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.nav_tab = which;
+                    if which == NavTab::Search {
+                        this.ensure_search(window, cx);
+                    }
                     cx.notify();
                 }))
         };
@@ -988,6 +1307,10 @@ impl Workspace {
         let content: AnyView = match active {
             NavTab::Files => self.file_tree.clone().into(),
             NavTab::Outline => self.outline.clone().into(),
+            NavTab::Search => match &self.search {
+                Some((s, _)) => s.clone().into(),
+                None => self.file_tree.clone().into(),
+            },
         };
         div()
             .size_full()
@@ -1013,7 +1336,8 @@ impl Workspace {
                         NavTab::Outline,
                         active,
                         cx,
-                    )),
+                    ))
+                    .child(tab("nav-search", "SEARCH", NavTab::Search, active, cx)),
             )
             .child(div().flex_1().min_h_0().child(content))
     }
@@ -1106,6 +1430,13 @@ impl Render for Workspace {
                 window.focus(&f, cx);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &FindInProject, window, cx| {
+                this.nav_visible = true;
+                this.nav_tab = NavTab::Search;
+                let search = this.ensure_search(window, cx);
+                crate::search_panel::SearchPanel::focus(&search, window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ShowOutline, _, cx| {
                 this.nav_visible = true;
                 this.nav_tab = NavTab::Outline;
@@ -1133,6 +1464,42 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &AboutPerformance, window, cx| this.show_about(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &TrustFolder, window, cx| {
+                if this.trust_ui.trusted {
+                    this.status.update(cx, |s, cx| {
+                        s.notice("This folder is already trusted".into(), cx)
+                    });
+                } else {
+                    this.trust_ui.banner_hidden = false;
+                    this.trust_folder(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RevokeTrust, window, cx| {
+                if let Some(root) = this.root.clone() {
+                    this.revoke_trust(root, window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ManageTrustedFolders, window, cx| {
+                this.manage_trusted_folders(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewFile, window, cx| {
+                this.ask_name(file_ops::NameOp::NewFile, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
+                this.ask_name(file_ops::NameOp::NewFolder, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                this.ask_name(file_ops::NameOp::Rename, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| this.ask_delete(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenIex, _, cx| {
+                let why = if this.trust_ui.trusted {
+                    "IEx comes with the run dock (not in this build)"
+                } else {
+                    "Trust this folder to run project code"
+                };
+                this.status.update(cx, |s, cx| s.notice(why.into(), cx));
+            }))
             .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
                 if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1168,6 +1535,7 @@ impl Render for Workspace {
                     cx.quit();
                 }
             }))
+            .children(self.render_trust_banner(cx))
             .child(div().flex_1().min_h_0().child(if no_project {
                 welcome(cx).into_any_element()
             } else {
@@ -1204,60 +1572,79 @@ fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
         )
 }
 
-fn file_items(tree: &ProjectTree) -> Rc<[PickerItem]> {
-    tree.file_rel_paths()
+/// Quick-open's rows and candidate set for `tree`'s ordinary files (built off the UI thread).
+fn file_items(tree: &ProjectTree) -> (Vec<PickerItem>, ide_search::Candidates) {
+    let bytes: usize = tree.file_rel_paths().map(str::len).sum();
+    let mut cands = ide_search::Candidates::with_capacity(tree.file_count(), bytes);
+    let items = tree
+        .file_rel_paths()
         .enumerate()
         .map(|(n, rel)| {
+            cands.push(ide_search::CandidateKind::Path, rel);
             let base = rel.rfind('/').map_or(0, |i| i + 1);
             PickerItem {
-                search: SharedString::from(rel.to_owned()),
                 label_start: base as u32,
                 label: SharedString::from(rel[base..].to_owned()),
                 detail: SharedString::from(rel[..base.saturating_sub(1)].to_owned()),
                 right: SharedString::new_static(""),
                 badge: "",
                 payload: Payload::File(tree.path(tree.file_entry(n))),
+                disabled: None,
             }
         })
-        .collect()
+        .collect();
+    (items, cands)
 }
 
-fn command_items() -> Rc<[PickerItem]> {
+/// Palette rows. Commands that run project code are shown disabled, with the reason, in
+/// an untrusted folder (ADR 0135; C-05 step 6).
+fn command_items(trusted: bool) -> Rc<[PickerItem]> {
     actions::COMMANDS
         .iter()
         .enumerate()
         .map(|(i, c)| PickerItem {
-            search: SharedString::from([c.name, "  ", c.aliases].concat()),
             label_start: 0,
             label: SharedString::new_static(c.name),
             detail: SharedString::new_static(""),
             right: SharedString::new_static(c.shortcut),
             badge: "",
             payload: Payload::Command(i),
+            disabled: match c.name {
+                "Open IEx" if !trusted => Some("Trust this folder to run project code".into()),
+                "Open IEx" => Some("Comes with the run dock (not in this build)".into()),
+                _ => None,
+            },
         })
         .collect()
 }
 
-fn symbol_items(symbols: Vec<crate::outline::Symbol>) -> Rc<[PickerItem]> {
+fn symbol_items(
+    symbols: Vec<crate::outline::Symbol>,
+) -> (Rc<[PickerItem]>, Rc<ide_search::Candidates>) {
     use adapter::DefKind;
-    symbols
+    let mut cands = ide_search::Candidates::with_capacity(symbols.len(), symbols.len() * 24);
+    let items: Vec<PickerItem> = symbols
         .into_iter()
-        .map(|s| PickerItem {
-            search: s.label.clone(),
-            label_start: 0,
-            badge: match s.kind {
-                None => "M",
-                Some(DefKind::Defp) => "p",
-                Some(DefKind::Defmacro | DefKind::Defmacrop) => "m",
-                Some(DefKind::Defguard | DefKind::Defguardp) => "g",
-                Some(_) => "f",
-            },
-            label: s.label,
-            detail: s.detail,
-            right: SharedString::new_static(""),
-            payload: Payload::Symbol(s.path, s.line),
+        .map(|s| {
+            cands.push(ide_search::CandidateKind::Symbol, &s.label);
+            PickerItem {
+                label_start: 0,
+                badge: match s.kind {
+                    None => "M",
+                    Some(DefKind::Defp) => "p",
+                    Some(DefKind::Defmacro | DefKind::Defmacrop) => "m",
+                    Some(DefKind::Defguard | DefKind::Defguardp) => "g",
+                    Some(_) => "f",
+                },
+                label: s.label,
+                detail: s.detail,
+                right: SharedString::new_static(""),
+                payload: Payload::Symbol(s.path, s.line),
+                disabled: None,
+            }
         })
-        .collect()
+        .collect();
+    (Rc::from(items), Rc::new(cands))
 }
 
 /// Resident memory of this process in MiB (Linux; `None` elsewhere for now).
@@ -1271,20 +1658,5 @@ fn resident_memory_mib() -> Option<f64> {
     #[cfg(not(target_os = "linux"))]
     {
         None
-    }
-}
-
-/// Walk options for the file tree until the B-03 GUI work lands (ide-fs README): hide
-/// `deps/` and `_build/` and drop ignored entries, as the tree did before ide-fs started
-/// listing them as lazy, flagged folders.
-pub(crate) fn tree_walk_options() -> WalkOptions {
-    WalkOptions {
-        skip_dirs: ide_fs::DEFAULT_SKIP_DIRS
-            .iter()
-            .chain(&["deps", "_build"])
-            .map(|s| s.to_string())
-            .collect(),
-        show_ignored: false,
-        ..WalkOptions::default()
     }
 }

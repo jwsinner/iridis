@@ -1,4 +1,6 @@
-//! Status bar: project, file path, line:col, language, Elixir toolchain, transient notices.
+//! Status bar: project, trust state, file path, line:col, language, Elixir toolchain,
+//! transient notices. The trust item is always visible while a folder is open (G1: "trust
+//! state clear"; ADR 0135); clicking it emits [`StatusEvent::Trust`].
 //!
 //! Its own entity so that cursor movement (which notifies the editor) re-renders only this
 //! strip, not the workspace.
@@ -12,15 +14,40 @@ use ide_mix::toolchain::ElixirProbe;
 /// Elixir toolchain state shown in the status bar.
 #[derive(Clone, Debug)]
 pub enum Toolchain {
-    /// Probe running.
+    /// No folder is open: nothing to resolve (and nothing is run for "no project").
+    NoProject,
+    /// Resolution running.
     Checking,
-    /// Probe finished.
+    /// Untrusted project: found and declared versions read from files, never run (ADR 0131).
+    Unverified(SharedString),
+    /// The toolchain was run (trusted project).
     Done(ElixirProbe),
+}
+
+/// The open folder's trust state, as the status bar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrustBadge {
+    /// No folder open.
+    None,
+    /// Untrusted: restricted mode.
+    Restricted,
+    /// Trusted; `via` names the trusted ancestor when the trust is inherited.
+    Trusted {
+        /// The ancestor whose trust covers the folder.
+        via: Option<SharedString>,
+    },
+}
+
+/// Events for the workspace.
+pub enum StatusEvent {
+    /// The trust item was clicked.
+    Trust,
 }
 
 /// The status bar.
 pub struct StatusBar {
     project: SharedString,
+    trust: TrustBadge,
     path: SharedString,
     language: SharedString,
     editor: Option<Entity<EditorState>>,
@@ -35,10 +62,11 @@ impl StatusBar {
     pub fn new() -> Self {
         Self {
             project: SharedString::new_static(""),
+            trust: TrustBadge::None,
             path: SharedString::new_static(""),
             language: SharedString::new_static(""),
             editor: None,
-            toolchain: Toolchain::Checking,
+            toolchain: Toolchain::NoProject,
             notice: None,
             notice_task: None,
             _editor_sub: None,
@@ -49,6 +77,14 @@ impl StatusBar {
     pub fn set_project(&mut self, name: SharedString, cx: &mut Context<Self>) {
         self.project = name;
         cx.notify();
+    }
+
+    /// Set the trust state.
+    pub fn set_trust(&mut self, t: TrustBadge, cx: &mut Context<Self>) {
+        if self.trust != t {
+            self.trust = t;
+            cx.notify();
+        }
     }
 
     /// Follow the active editor (or none).
@@ -96,6 +132,8 @@ impl StatusBar {
     }
 }
 
+impl EventEmitter<StatusEvent> for StatusBar {}
+
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -112,7 +150,9 @@ impl Render for StatusBar {
             format!("Ln {}, Col {}", p.line + 1, p.character + 1)
         });
         let (tc_text, tc_color): (SharedString, Hsla) = match &self.toolchain {
+            Toolchain::NoProject => ("".into(), muted),
             Toolchain::Checking => ("Elixir: checking…".into(), muted),
+            Toolchain::Unverified(s) => (format!("{s} (not verified)").into(), muted),
             Toolchain::Done(ElixirProbe::Found { version, otp, .. }) => (
                 match otp {
                     Some(otp) => format!("Elixir {version} · OTP {otp}").into(),
@@ -126,6 +166,25 @@ impl Render for StatusBar {
             Toolchain::Done(ElixirProbe::NotFound) => ("Elixir not found".into(), warn),
         };
         let item = |s: SharedString| div().px_2().child(s);
+        let trust = match &self.trust {
+            TrustBadge::None => None,
+            TrustBadge::Restricted => Some((
+                IconName::TriangleAlert,
+                SharedString::new_static("Restricted"),
+                warn,
+            )),
+            TrustBadge::Trusted { via: None } => Some((
+                IconName::CircleCheck,
+                SharedString::new_static("Trusted"),
+                fg,
+            )),
+            TrustBadge::Trusted { via: Some(v) } => Some((
+                IconName::CircleCheck,
+                SharedString::from(format!("Trusted (via {v})")),
+                fg,
+            )),
+        };
+        let hover = cx.theme().list_hover;
         div()
             .h(px(24.))
             .flex_none()
@@ -146,6 +205,21 @@ impl Render for StatusBar {
                     .child(Icon::new(IconName::FolderOpen).xsmall())
                     .child(self.project.clone()),
             )
+            .children(trust.map(|(icon, label, color)| {
+                div()
+                    .id("status-trust")
+                    .px_2()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(color)
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(icon).xsmall())
+                    .child(label)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Trust)))
+            }))
             .child(item(self.path.clone()).truncate())
             .children(
                 self.notice
@@ -157,15 +231,17 @@ impl Render for StatusBar {
             .when(!self.language.is_empty(), |d| {
                 d.child(item(self.language.clone()))
             })
-            .child(
-                div()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_color(tc_color)
-                    .child(Icon::new(IconName::SquareTerminal).xsmall())
-                    .child(tc_text),
-            )
+            .when(!tc_text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(tc_color)
+                        .child(Icon::new(IconName::SquareTerminal).xsmall())
+                        .child(tc_text),
+                )
+            })
     }
 }

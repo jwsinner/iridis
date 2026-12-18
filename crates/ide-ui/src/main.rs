@@ -12,6 +12,9 @@ mod actions;
 mod editor;
 mod file_tree;
 mod floor;
+mod fsws;
+#[cfg(test)]
+mod g9;
 mod languages;
 mod logging;
 mod outline;
@@ -21,10 +24,17 @@ mod perf_edit;
 mod picker;
 mod prefetch;
 mod recovery;
+mod search_panel;
 mod services;
 mod status;
 mod theme;
+mod trust;
 mod workspace;
+
+// Per-thread allocation counting for `assert_allocs!` in tests (no effect on other threads).
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: ide_perf::alloc::CountingAlloc = ide_perf::alloc::CountingAlloc::system();
 
 use gpui_kit::*;
 
@@ -57,7 +67,12 @@ fn main() {
         .name("iridis-queries".into())
         .spawn(ide_index::prepare_highlighting);
     let recovery = recovery::start();
-    let prefetch = prefetch::start(&startup, services::trusted_for_perf());
+    // One small file read (ADR 0130). Only a trusted folder's toolchain work starts here;
+    // an untrusted one runs nothing (G9).
+    let trust = trust::Store::open(startup.folder.as_deref());
+    let token = startup.folder.as_deref().and_then(|r| trust.get(r));
+    let prefetch = prefetch::start(&startup, token, trust::expert_consent(&trust));
+    let trust: trust::Shared = std::sync::Arc::new(std::sync::Mutex::new(trust));
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -93,7 +108,9 @@ fn main() {
             }
             gpui_kit::open_window(options, cx, move |window, cx| {
                 perf::mark(perf::Phase::WindowOpened);
-                cx.new(|cx| workspace::Workspace::new(startup, prefetch, recovery, window, cx))
+                cx.new(|cx| {
+                    workspace::Workspace::new(startup, trust, prefetch, recovery, window, cx)
+                })
             })
             .detach_and_log_err(cx);
             cx.activate(true);

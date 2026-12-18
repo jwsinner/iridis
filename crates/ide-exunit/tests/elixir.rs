@@ -22,7 +22,7 @@ use ide_exunit::{
     ExUnitRunner, FormatterCache, FormatterSource, Outcome, RerunKind, RunEvent, RunOptions,
     RunRequest, Status, TestRun,
 };
-use ide_mix::toolchain::{LoginShell, MethodConfig, Request, Trust, resolve};
+use ide_mix::toolchain::{LoginShell, MethodConfig, Request, resolve};
 use ide_mix::{ToolKind, Toolchain};
 use ide_proc::Supervisor;
 
@@ -39,8 +39,17 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The toolchain, resolved trusted for this test binary's scratch directory: every test
+/// project lives below it (`copy_fixture`, `generated_project`), and runs require a token
+/// covering their directory (ADR 0131). The token comes from an in-memory store, as the
+/// IDE's comes from its file store.
 fn toolchain(sup: &Supervisor) -> Toolchain {
-    let mut req = Request::new(None, Trust::NoProject);
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(scratch).unwrap();
+    let token = ide_mix::TrustStore::in_memory()
+        .trust(scratch, None)
+        .expect("trust the scratch directory");
+    let mut req = Request::trusted(&token);
     req.method = MethodConfig::Inherited;
     req.login_shell = LoginShell::Never;
     let tc = resolve(sup, &req);

@@ -1,6 +1,7 @@
 //! Startup work that needs no window, started in `main()` before the UI framework (ADR 0110,
 //! `docs/perf/a-13-ttw.md`): the project walk and its outline, the read of the file to
-//! restore, and (trusted projects only) the toolchain resolution.
+//! restore, and (trusted projects only: the caller passes the trust token) the toolchain
+//! pipeline. For an untrusted folder nothing here spawns a process (G9).
 //!
 //! UI init and the first frame take most of `ttw.s1` (tens of milliseconds); the walk, the
 //! outline and the file read (and parse) take a few. Running them on plain threads during UI init means the
@@ -12,7 +13,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ide_fs::ProjectTree;
 
@@ -34,12 +35,17 @@ pub struct Prefetch {
     pub tabs: Vec<PathBuf>,
     /// The active tab.
     pub active: Option<PathBuf>,
-    /// The walk.
+    /// The walk (the workspace's first tree).
     pub walk: Option<Receiver<Walked>>,
+    /// The folder's `FsWorkspace`, handed over after its first tree, with any events that
+    /// came before it.
+    pub fs: Option<Receiver<(crate::fsws::FsHandle, Vec<ide_fs::service::WorkspaceEvent>)>>,
     /// The outline of the walked tree.
     pub outline: Option<Receiver<Outlined>>,
     /// The active file's read (and, for Elixir, its parse: ADR 0150).
     pub file: Option<Receiver<std::io::Result<Loaded>>>,
+    /// The trust token the folder had at startup (`None`: untrusted).
+    pub token: Option<ide_mix::TrustedProject>,
     /// The toolchain pipeline (trusted only).
     pub toolchain: Option<Pipeline>,
 }
@@ -65,23 +71,32 @@ pub fn outline_tree(tree: &ProjectTree, source: &dyn adapter::OutlineSource) -> 
     (out, source.name(), t0.elapsed().as_secs_f64() * 1000.0)
 }
 
-/// Starts the work for `startup`'s folder, if it has one.
-pub fn start(startup: &Startup, trusted: bool) -> Option<Prefetch> {
+/// How long the startup walk may take before the folder opens without a tree.
+const FIRST_TREE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Starts the work for `startup`'s folder, if it has one. The toolchain pipeline starts only
+/// with a `token` covering that folder.
+pub fn start(
+    startup: &Startup,
+    token: Option<ide_mix::TrustedProject>,
+    consent: ide_lsp::DownloadConsent,
+) -> Option<Prefetch> {
     let root = startup.folder.clone()?;
     let (tabs, active) = startup.restore_plan(&root);
     let (walk_tx, walk) = channel();
+    let (fs_tx, fs) = channel();
     let (outline_tx, outline) = channel();
     let walk_root = root.clone();
     let spawned = std::thread::Builder::new()
         .name("iridis-prefetch-walk".into())
         .spawn(move || {
-            let t0 = Instant::now();
-            let tree = ide_fs::walk(&walk_root, &crate::workspace::tree_walk_options())
-                .map(Arc::new)
-                .map_err(|e| e.to_string());
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            // The workspace walks on its own thread; this one waits for the first tree,
+            // passes it on for the first frame, then outlines it.
+            let h = crate::fsws::open(&walk_root);
+            let ((tree, ms), early) = crate::fsws::first_tree(&h, FIRST_TREE_TIMEOUT);
             let ok = tree.as_ref().ok().cloned();
             let _ = walk_tx.send((tree, ms));
+            let _ = fs_tx.send((h, early));
             if let Some(tree) = ok {
                 let source = adapter::default_source();
                 let _ = outline_tx.send(outline_tree(&tree, source.as_ref()));
@@ -98,14 +113,17 @@ pub fn start(startup: &Startup, trusted: bool) -> Option<Prefetch> {
             .ok()
             .map(|_| rx)
     });
-    let toolchain = trusted.then(|| Pipeline::start(root.clone()));
+    let token = token.filter(|t| t.covers(&root));
+    let toolchain = token.clone().map(|t| Pipeline::start(t, consent));
     Some(Prefetch {
         root,
         tabs,
         active,
         walk: spawned.then_some(walk),
+        fs: spawned.then_some(fs),
         outline: spawned.then_some(outline),
         file,
+        token,
         toolchain,
     })
 }

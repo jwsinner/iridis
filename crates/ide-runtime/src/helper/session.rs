@@ -2,9 +2,11 @@
 //! node events, detach (ADR 0101).
 
 use std::io;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use ide_proc::CommandSpec;
+use ide_mix::TrustedProject;
+use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
@@ -67,6 +69,34 @@ impl std::fmt::Display for AttachError {
 
 impl std::error::Error for AttachError {}
 
+/// Why [`RuntimeListener::launch`] started nothing.
+#[derive(Debug)]
+pub enum LaunchError {
+    /// The working directory is not inside the project `project` trusts, or its trust was
+    /// revoked (spec §9.2: runtime sessions run in trusted projects only). Nothing was
+    /// spawned.
+    Untrusted,
+    /// The helper could not be injected into the command.
+    Inject(InjectError),
+    /// The spawn failed.
+    Io(io::Error),
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LaunchError::Untrusted => f.write_str(
+                "this folder is not trusted: trust it to start a runtime session (nothing was \
+                 started)",
+            ),
+            LaunchError::Inject(e) => write!(f, "{e}"),
+            LaunchError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {}
+
 impl RuntimeListener {
     /// Binds `127.0.0.1:<ephemeral>` with a fresh one-time token.
     pub fn bind() -> io::Result<RuntimeListener> {
@@ -85,7 +115,38 @@ impl RuntimeListener {
         &self.listener
     }
 
-    /// `spec` with the helper injected (see [`instrument`]).
+    /// Starts a development VM with the helper for a **trusted** project: checks that
+    /// `project` (the token from the IDE's trust store) is valid and covers `cwd`, injects
+    /// the helper into `spec` (an `iex -S mix`, `mix run`, `mix phx.server`, `elixir` or
+    /// `erl` command from the project's trusted toolchain), sets `cwd` and spawns it through
+    /// the token, so revoking trust lists the VM for stopping (ADR 0131, ADR 0191). Then
+    /// [`accept`](Self::accept). This is the crate's only entry point that starts a process.
+    pub fn launch(
+        &self,
+        sup: &Supervisor,
+        project: &TrustedProject,
+        cwd: &Path,
+        spec: CommandSpec,
+        dist: &HelperDist,
+    ) -> Result<OwnedProcess, LaunchError> {
+        if !project.covers(cwd) {
+            return Err(LaunchError::Untrusted);
+        }
+        let spec = self
+            .instrument(spec.cwd(cwd), dist)
+            .map_err(LaunchError::Inject)?;
+        project.spawn(sup, &spec).map_err(|e| {
+            if e.kind() == io::ErrorKind::PermissionDenied && !project.is_valid() {
+                LaunchError::Untrusted
+            } else {
+                LaunchError::Io(e)
+            }
+        })
+    }
+
+    /// `spec` with the helper injected (see [`instrument`]). Pure: spawns nothing. Start
+    /// the result through [`launch`](Self::launch) (or a [`TrustedProject`]), never for an
+    /// untrusted project.
     pub fn instrument(
         &self,
         spec: CommandSpec,

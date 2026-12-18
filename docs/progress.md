@@ -237,3 +237,19 @@ Running log of ticket work, decisions and deviations, newest first.
   per sibling at 200k lines (12–40 ms keystroke), `outline_into` takes about 22 ms at 200k, and an
   upstream report is drafted in docs/upstream/ but not filed. The lane's download of the
   tree-sitter CLI was refused by the permission classifier, and it did not work around that.
+- **C-01 GUI lane** merged (ADRs 0190–0195). **P0 closed:** an untrusted folder spawns nothing;
+  the g9 test with tripwires, the audit log and the process table passes. Trust banner with
+  the §9.2 wording, restricted mode, trusted-folders list, revoke (calls `queue.revoke`
+  first). ide-exunit and ide-runtime now require the token. Provisional → probed
+  Application view. ide-fs in the GUI: dimmed ignored/deps/build entries, lazy `deps/`,
+  file ops with a delete confirmation, changed-on-disk prompt. The interim
+  `tree_walk_options` is gone. Quick-open and palette run on ide-search (p95 3.4 ms on 50k,
+  0 allocations per keystroke) with aliases; disabled commands show their reason. Project
+  search panel (Ctrl+Shift+F) with a replace preview: per-edit toggles, conflicts, one undo
+  per open file. Perf: `ttw.s1.cold` 113 → 102 ms (1.16× floor), launch about 91 ms. A perf-only
+  trust store fsync regression was found and fixed. `edit.open` 10k reads 18–20 ms p95 under
+  Xvfb for base and new alike: the work is ≤ 3.5 ms each phase and the rest is frame pacing,
+  so it needs a real-GPU/CI check. Left: SessionStore restore, the compare view, a Files
+  context menu, search niceties, and C-05 GUI steps 3–5, 8 and 9. Requests: a cancel handle
+  for `probe::run` (ide-mix), stop-by-run-id (ide-proc). Windows native tests and demo
+  wait for Actions.

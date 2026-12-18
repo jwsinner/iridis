@@ -10,9 +10,10 @@
 //! # Lifecycle
 //!
 //! 1. [`HelperDist::install`] puts the embedded beams in a cache directory (once).
-//! 2. [`RuntimeListener::bind`], then [`RuntimeListener::instrument`] a
-//!    [`CommandSpec`](ide_proc::CommandSpec) (`mix run`, `iex -S mix`, `mix phx.server`) and
-//!    spawn it through [`ide_proc::Supervisor`].
+//! 2. [`RuntimeListener::bind`], then [`RuntimeListener::launch`] a
+//!    [`CommandSpec`](ide_proc::CommandSpec) (`mix run`, `iex -S mix`, `mix phx.server`) for
+//!    a trusted project: it requires the project's [`ide_mix::TrustedProject`] token (spec
+//!    §9.2, G9), injects the helper and spawns through the token.
 //! 3. [`RuntimeListener::accept`] → [`RuntimeSession`] (with the VM's [`NodeInfo`]).
 //!    If it fails, the app keeps running uninstrumented; show [`AttachError`].
 //! 4. Requests through [`RuntimeSession::client`]: `applications`, `children`, `processes`,
@@ -43,6 +44,7 @@ pub use protocol::{
     RuntimeError, StateOptions, StateSnapshot, Target, code, method,
 };
 pub use session::{
-    AttachError, PendingReply, RuntimeClient, RuntimeListener, RuntimeSession, channel_config,
+    AttachError, LaunchError, PendingReply, RuntimeClient, RuntimeListener, RuntimeSession,
+    channel_config,
 };
 pub use term::{AtomId, CutReason, DecodeError, NodeId, Pid, Port, Term, TermKind, TermTree};

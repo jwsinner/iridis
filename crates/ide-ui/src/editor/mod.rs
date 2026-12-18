@@ -29,7 +29,8 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_doc::{DocId, DocStore, LoadedFile, Recovered, SaveError, ViewEdit};
+use ide_doc::{DiskStamp, DiskState, DocId, DocStore, LoadedFile, Recovered, SaveError, ViewEdit};
+use ide_fs::watch::{FsBatch, FsChange};
 use ide_index::ParsedFile;
 
 use crate::languages::{self, Lang};
@@ -87,6 +88,11 @@ pub struct Tab {
     pub dirty: bool,
     /// Opened lossily (not UTF-8): saving is disabled.
     pub read_only: bool,
+    /// The file changed on disk while the buffer had unsaved changes: the banner offers
+    /// Reload / Keep mine (ADR 0143). The stamp is the file's new state.
+    conflict: Option<DiskStamp>,
+    /// The file was deleted on disk (the text stays; saving asks to recreate it).
+    deleted: bool,
     pause: Option<Task<()>>,
     full_parse: Option<Task<()>>,
     brackets: Option<RangeDecorationCollection>,
@@ -113,6 +119,8 @@ pub enum EditorsEvent {
     /// An open Elixir file's symbols were refreshed after an edit (typing paused or its full
     /// parse landed): the Application view patches that file.
     Outline(PathBuf, FileOutline),
+    /// A file was written to disk by a save (re-probe triggers: ADR 0134).
+    Saved(PathBuf),
 }
 
 /// The tabbed editor area.
@@ -128,7 +136,20 @@ pub struct Editors {
     pending_recovery: Vec<Recovered>,
     observe_active: Option<Subscription>,
     scratch: String,
+    /// Documents with a save in flight, and those a disk change touched meanwhile (checked
+    /// again when the save ends: ide-fs's `Deferred`).
+    saving: Vec<DocId>,
+    recheck: Vec<DocId>,
     _tick: Task<()>,
+}
+
+/// One open document to compare with its file (off the UI thread).
+struct DiskCheck {
+    doc: DocId,
+    path: PathBuf,
+    stamp: DiskStamp,
+    /// The watcher paired a rename of this path.
+    moved: Option<PathBuf>,
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -162,6 +183,8 @@ impl Editors {
             pending_recovery: Vec::new(),
             observe_active: None,
             scratch: String::new(),
+            saving: Vec::new(),
+            recheck: Vec::new(),
             _tick: tick,
         }
     }
@@ -174,6 +197,86 @@ impl Editors {
     /// The active tab.
     pub fn active(&self) -> Option<&Tab> {
         self.active.and_then(|i| self.tabs.get(i))
+    }
+
+    /// Snapshots of every open document (O(1) each: rope clones), for project search
+    /// overlays: what is searched is the text in the editor, saved or not.
+    pub fn open_snapshots(&self) -> Vec<(PathBuf, ide_doc::Snapshot)> {
+        self.tabs
+            .iter()
+            .filter_map(|t| Some((t.path.clone(), self.store.get(t.doc)?.snapshot())))
+            .collect()
+    }
+
+    /// Whether `path` is open in a tab.
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.tabs.iter().any(|t| t.path == path)
+    }
+
+    /// Applies a project-replace plan's enabled edits to the open tab for `path` as one
+    /// editor edit (one undo step), after checking the buffer is still what was planned.
+    pub fn apply_file_plan(
+        &mut self,
+        path: &Path,
+        plan: &ide_search::FilePlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
+            return Err("closed since the preview".to_owned());
+        };
+        if tab.read_only {
+            return Err("opened read-only (not UTF-8)".to_owned());
+        }
+        let Some(doc) = self.store.get(tab.doc) else {
+            return Err("closed since the preview".to_owned());
+        };
+        let version = doc.version().get();
+        let checked = match plan.source {
+            // The version identifies the text: no copy needed.
+            ide_search::Source::Buffer { .. } => plan.check_buffer(version, &[]),
+            ide_search::Source::Disk { .. } => {
+                let rope = doc.snapshot().rope;
+                let mut text = String::with_capacity(rope.len());
+                for c in rope.chunks() {
+                    text.push_str(c);
+                }
+                plan.check_buffer(version, text.as_bytes())
+            }
+        };
+        if checked.is_err() {
+            return Err("edited since the preview".to_owned());
+        }
+        let Ok(original) = std::str::from_utf8(plan.original()) else {
+            return Err("not UTF-8".to_owned());
+        };
+        let enabled: Vec<_> = plan.edits().iter().filter(|e| e.enabled).collect();
+        let (Some(first), Some(last)) = (enabled.first(), enabled.last()) else {
+            return Ok(());
+        };
+        let span = first.range.start as usize..last.range.end as usize;
+        let mut text = String::with_capacity(span.len());
+        let mut at = span.start;
+        for e in &enabled {
+            let Some(r) = plan.replacement_str(e) else {
+                return Err("the replacement is not UTF-8".to_owned());
+            };
+            text.push_str(&original[at..e.range.start as usize]);
+            text.push_str(r);
+            at = e.range.end as usize;
+        }
+        text.push_str(&original[at..span.end]);
+        let state = tab.state.clone();
+        state.update(cx, |s, cx| {
+            let keep = s.selected_range();
+            s.set_selected_range(span.clone(), cx);
+            s.replace(text, window, cx);
+            // Leave the cursor where it was when it was before the edited span.
+            if keep.end <= span.start {
+                s.set_selected_range(keep, cx);
+            }
+        });
+        Ok(())
     }
 
     /// Number of tabs with unsaved changes (re-checking each against its saved text, so an
@@ -446,6 +549,8 @@ impl Editors {
             parse,
             dirty: false,
             read_only,
+            conflict: None,
+            deleted: false,
             pause: None,
             full_parse: None,
             brackets: None,
@@ -831,11 +936,15 @@ impl Editors {
         };
         let path = tab.path.clone();
         let state = tab.state.clone();
+        let doc_id = tab.doc;
+        self.saving.push(doc_id);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { job.run() })
                 .await;
+            this.update_in(cx, |this, window, cx| this.save_ended(doc_id, window, cx))
+                .ok();
             match result {
                 Ok(done) => {
                     this.update_in(cx, |this, window, cx| {
@@ -847,7 +956,10 @@ impl Editors {
                             doc.finish_save(done);
                             tab.dirty = doc.is_dirty();
                         }
+                        tab.conflict = None;
+                        tab.deleted = false;
                         cx.emit(EditorsEvent::DirtyChanged);
+                        cx.emit(EditorsEvent::Saved(tab.path.clone()));
                         cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
                         cx.notify();
                         if then_close.is_some() && !this.tabs[ix].dirty {
@@ -909,10 +1021,35 @@ impl Editors {
         .detach();
     }
 
-    /// Replace tab `ix`'s text with the file on disk (discarding edits).
+    /// Replace tab `ix`'s text with the file on disk (discarding edits), read off the UI
+    /// thread.
     fn reload(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
-        match LoadedFile::read(&tab.path) {
+        let (doc, path) = (tab.doc, tab.path.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { LoadedFile::read(&path) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(ix) = this.tabs.iter().position(|t| t.doc == doc) {
+                    this.apply_reload(ix, read, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_reload(
+        &mut self,
+        ix: usize,
+        read: std::io::Result<LoadedFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        match read {
             Ok(file) => {
                 let state = tab.state.clone();
                 let lossy = file.is_lossy();
@@ -929,6 +1066,8 @@ impl Editors {
                 }
                 tab.dirty = false;
                 tab.read_only = lossy;
+                tab.conflict = None;
+                tab.deleted = false;
                 cx.emit(EditorsEvent::DirtyChanged);
                 cx.notify();
             }
@@ -936,6 +1075,186 @@ impl Editors {
                 format!("Could not reload: {e}").into(),
             )),
         }
+    }
+
+    fn save_ended(&mut self, doc: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        self.saving.retain(|d| *d != doc);
+        if let Some(i) = self.recheck.iter().position(|d| *d == doc) {
+            self.recheck.swap_remove(i);
+            let checks = self.checks_for(|t| t.doc == doc, None);
+            self.check_disk(checks, window, cx);
+        }
+    }
+
+    /// Files changed on disk (B-06, ADR 0143's table): for each open document the batch
+    /// touches, compare its file with what the buffer was loaded from, off the UI thread;
+    /// then a clean buffer reloads silently, an edited one gets the conflict banner, a
+    /// renamed file is followed and a deleted one is marked. Our own saves are checked
+    /// again when they end.
+    pub fn on_disk_changes(
+        &mut self,
+        batch: &FsBatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut busy = Vec::new();
+        for t in &self.tabs {
+            if batch.touches(&t.path) && self.saving.contains(&t.doc) {
+                busy.push(t.doc);
+            }
+        }
+        self.recheck.extend(busy.iter().copied());
+        let checks = self.checks_for(
+            |t| batch.touches(&t.path) && !busy.contains(&t.doc),
+            Some(batch),
+        );
+        self.check_disk(checks, window, cx);
+    }
+
+    fn checks_for(&self, want: impl Fn(&Tab) -> bool, batch: Option<&FsBatch>) -> Vec<DiskCheck> {
+        self.tabs
+            .iter()
+            .filter(|t| want(t))
+            .filter_map(|t| {
+                let stamp = self.store.get(t.doc)?.disk_stamp()?;
+                let moved = batch.and_then(|b| {
+                    b.changes.iter().find_map(|c| match c {
+                        FsChange::Renamed { from, to } if *from == t.path => Some(to.clone()),
+                        _ => None,
+                    })
+                });
+                Some(DiskCheck {
+                    doc: t.doc,
+                    path: t.path.clone(),
+                    stamp,
+                    moved,
+                })
+            })
+            .collect()
+    }
+
+    fn check_disk(&mut self, checks: Vec<DiskCheck>, window: &mut Window, cx: &mut Context<Self>) {
+        if checks.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    checks
+                        .into_iter()
+                        .map(|c| {
+                            let state = ide_doc::disk_state(&c.path, &c.stamp);
+                            // Read the new content here, so a clean reload does no I/O on
+                            // the UI thread.
+                            let file = match &state {
+                                Ok(DiskState::Modified(_)) => Some(LoadedFile::read(&c.path)),
+                                _ => None,
+                            };
+                            (c, state, file)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                for (c, state, file) in results {
+                    this.apply_disk_state(c, state, file, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_disk_state(
+        &mut self,
+        c: DiskCheck,
+        state: std::io::Result<DiskState>,
+        file: Option<std::io::Result<LoadedFile>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| t.doc == c.doc && t.path == c.path)
+        else {
+            return;
+        };
+        if self.saving.contains(&c.doc) {
+            self.recheck.push(c.doc);
+            return;
+        }
+        let Ok(state) = state else { return }; // unreadable now: the next batch retries
+        let title = self.tabs[ix].title.clone();
+        match state {
+            DiskState::Unchanged => {}
+            DiskState::Touched(s) => {
+                if let Some(doc) = self.store.get_mut(c.doc) {
+                    doc.set_disk_stamp(Some(s));
+                }
+                self.tabs[ix].deleted = false;
+            }
+            DiskState::Modified(s) => {
+                let dirty = self.store.get(c.doc).is_some_and(|d| d.is_dirty());
+                if dirty {
+                    log::info!(
+                        "{} changed on disk with unsaved edits: asking",
+                        c.path.display()
+                    );
+                    self.tabs[ix].conflict = Some(s);
+                    self.tabs[ix].deleted = false;
+                    cx.notify();
+                } else if let Some(read) = file {
+                    log::info!("{} changed on disk: reloaded", c.path.display());
+                    self.apply_reload(ix, read, window, cx);
+                    cx.emit(EditorsEvent::Notice(
+                        format!("Reloaded {title}: it changed on disk").into(),
+                    ));
+                }
+            }
+            DiskState::Deleted => match c.moved {
+                Some(to) => {
+                    if let Some(doc) = self.store.get_mut(c.doc) {
+                        doc.set_path(Some(to.clone()));
+                    }
+                    let display = self.display_path(&to);
+                    let tab = &mut self.tabs[ix];
+                    tab.title = to
+                        .file_name()
+                        .map(|n| SharedString::from(n.to_string_lossy().into_owned()))
+                        .unwrap_or_else(|| tab.title.clone());
+                    tab.display_path = display;
+                    tab.path = to;
+                    cx.emit(EditorsEvent::ActiveChanged);
+                    cx.notify();
+                }
+                None => {
+                    if !self.tabs[ix].deleted {
+                        self.tabs[ix].deleted = true;
+                        cx.emit(EditorsEvent::Notice(
+                            format!("{title} was deleted on disk; saving recreates it").into(),
+                        ));
+                        cx.notify();
+                    }
+                }
+            },
+        }
+    }
+
+    /// The conflict banner's answers for the active tab.
+    fn resolve_conflict(&mut self, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else { return };
+        let Some(stamp) = self.tabs[ix].conflict.take() else {
+            return;
+        };
+        if reload {
+            self.reload(ix, window, cx);
+        } else if let Some(doc) = self.store.get_mut(self.tabs[ix].doc) {
+            // Keep mine: the next save overwrites the file with the buffer.
+            doc.set_disk_stamp(Some(stamp));
+        }
+        cx.notify();
     }
 
     /// Close the active tab, asking first if it has unsaved changes.
@@ -1143,8 +1462,18 @@ impl Editors {
             .child(
                 div()
                     .child(tab.title.clone())
-                    .when(tab.read_only, |d| d.italic()),
+                    .when(tab.read_only, |d| d.italic())
+                    .when(tab.deleted, |d| {
+                        d.line_through().text_color(theme.muted_foreground)
+                    }),
             )
+            .when(tab.conflict.is_some(), |d| {
+                d.child(
+                    Icon::new(IconName::TriangleAlert)
+                        .xsmall()
+                        .text_color(theme.warning),
+                )
+            })
             .child(
                 div()
                     .id(("tab-close", ix))
@@ -1225,6 +1554,7 @@ impl Render for Editors {
                 .into_any_element();
         };
         let active_path = active.path.clone();
+        let conflict = active.conflict.is_some().then(|| active.title.clone());
         let editor = Editor::new(&active.state).bordered(false).h_full();
         let tabs: Vec<_> = (0..self.tabs.len())
             .map(|ix| self.render_tab(ix, cx))
@@ -1247,6 +1577,7 @@ impl Render for Editors {
                     .children(tabs),
             )
             .child(self.breadcrumbs.clone())
+            .children(conflict.map(|title| self.render_conflict(title, cx)))
             .child(div().flex_1().min_h_0().child(editor))
             .when(crate::perf_edit::active(), |d| {
                 // Painted after the editor: the end of the frame's editor paint (ADR 0153).
@@ -1260,6 +1591,49 @@ impl Render for Editors {
                     .size_0(),
                 )
             })
+            .into_any_element()
+    }
+}
+
+impl Editors {
+    /// "<name> changed on disk." with Reload / Keep mine (the buffer has unsaved edits).
+    fn render_conflict(&self, title: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        let theme = cx.theme();
+        let (warn, border) = (theme.warning, theme.border);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .text_sm()
+            .border_b_1()
+            .border_color(border)
+            .bg(warn.opacity(0.12))
+            .child(Icon::new(IconName::TriangleAlert).small().text_color(warn))
+            .child(div().flex_1().min_w_0().child(format!(
+                "{title} changed on disk. Your unsaved edits are still here."
+            )))
+            .child(
+                Button::new("conflict-reload")
+                    .label("Reload")
+                    .outline()
+                    .small()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.resolve_conflict(true, window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("conflict-keep")
+                    .label("Keep mine")
+                    .primary()
+                    .small()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.resolve_conflict(false, window, cx)),
+                    ),
+            )
             .into_any_element()
     }
 }

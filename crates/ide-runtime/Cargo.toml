@@ -12,10 +12,10 @@ publish = false
 getrandom = "0.4.4"
 # CommandSpec, to instrument the dev VM's launch (ADR 0011).
 ide-proc = { path = "../ide-proc" }
+# TrustedProject: a runtime session launches only in a trusted project (spec §9.2, ADR 0191).
+ide-mix = { path = "../ide-mix" }
 
 [dev-dependencies]
-# Toolchain resolution for the Elixir-gated helper tests.
-ide-mix = { path = "../ide-mix" }
 # JSON side of the payload-encoding benchmark (examples/payload_bench.rs, ADR 0100).
 serde_json = "1"
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }

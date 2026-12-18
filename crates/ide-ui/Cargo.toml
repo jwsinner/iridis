@@ -22,6 +22,8 @@ gpui-kit = { version = "=1.0.0", features = ["tree-sitter-elixir"] }
 tree-sitter-heex = "=0.8.1"
 log = "0.4"
 ide-fs = { path = "../ide-fs" }
+# Wakes the UI thread from ide-fs's workspace thread (already in the tree via gpui).
+async-channel = "2"
 ide-index = { path = "../ide-index" }
 ide-doc = { path = "../ide-doc" }
 regex = "1"
@@ -40,3 +42,7 @@ gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# assert_allocs! in the picker test (counting allocator, test builds only).
+ide-perf = { path = "../ide-perf", features = ["trace", "counting-alloc"] }

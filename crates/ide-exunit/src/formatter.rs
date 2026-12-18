@@ -108,6 +108,9 @@ pub enum PrepareError {
     },
     /// The compile did not finish in time.
     Timeout,
+    /// The toolchain may not run (resolved for an untrusted project, or its trust was
+    /// revoked): nothing was spawned (ADR 0131).
+    Untrusted,
     /// File system or spawn error.
     Io(io::Error),
 }
@@ -124,6 +127,9 @@ impl std::fmt::Display for PrepareError {
                 )
             }
             Self::Timeout => f.write_str("compiling the ExUnit formatter timed out"),
+            Self::Untrusted => f.write_str(
+                "the folder is not trusted: its toolchain does not run (nothing was started)",
+            ),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -176,13 +182,21 @@ impl FormatterCache {
     /// `elixirc` if this cache has none yet. Safe to call concurrently (also from two IDE
     /// processes): each compile writes a private directory and renames it into place.
     /// Blocks for the compile (about a second); call it from a background thread, ideally
-    /// when the toolchain is resolved, so the first test run does not wait.
+    /// when the toolchain is resolved, so the first test run does not wait. Refused with
+    /// [`PrepareError::Untrusted`] for a toolchain that may not run (resolved for an
+    /// untrusted project, or revoked); a trusted project's compile is spawned through its
+    /// token.
     pub fn ensure(
         &self,
         sup: &Supervisor,
         toolchain: &Toolchain,
     ) -> Result<Prepared, PrepareError> {
         let t0 = Instant::now();
+        // A toolchain that may not run (untrusted, revoked) gets nothing, cached or not:
+        // the formatter is only ever loaded into that toolchain's runs (ADR 0131).
+        if !toolchain.trust.may_run() {
+            return Err(PrepareError::Untrusted);
+        }
         let key = Self::key(toolchain).ok_or(PrepareError::UnknownVersion)?;
         let dir = self.root.join(&key);
         let ebin = dir.join("ebin");
@@ -226,7 +240,7 @@ impl FormatterCache {
             .cwd(&tmp)
             .stdout(StdioMode::Piped)
             .stderr(StdioMode::Piped);
-        let result = run_bounded(sup, &spec, Duration::from_secs(120));
+        let result = run_bounded(sup, toolchain, &spec, Duration::from_secs(120));
         let result = result.and_then(|()| {
             if BEAMS.iter().all(|b| tmp_ebin.join(b).is_file()) {
                 std::fs::write(tmp_ebin.join(STAMP), key.as_bytes())?;
@@ -283,11 +297,21 @@ fn elixirc_next_to(elixir: &Path) -> PathBuf {
 
 fn run_bounded(
     sup: &Supervisor,
+    toolchain: &Toolchain,
     spec: &CommandSpec,
     timeout: Duration,
 ) -> Result<(), PrepareError> {
     use std::io::Read;
-    let mut p = sup.spawn(spec)?;
+    // The project's toolchain (its version manager's environment) runs only for a trusted
+    // project or for no project at all (ADR 0131); a trusted compile is recorded under the
+    // grant so revoking trust lists it.
+    if !toolchain.trust.may_run() {
+        return Err(PrepareError::Untrusted);
+    }
+    let mut p = match toolchain.trust.project() {
+        Some(project) => project.spawn(sup, spec)?,
+        None => sup.spawn(spec)?,
+    };
     fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut s = Vec::new();

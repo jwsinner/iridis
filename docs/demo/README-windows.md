@@ -2,8 +2,9 @@
 
 This is the first runnable Iridis: the A-04 GUI spike (GPUI + gpui-component) grown into a
 small demo. **It is a spike, not the alpha.** It shows the shell, the editor and the first
-Elixir-aware view. It isn't wired to Mix, Expert or the BEAM yet, and it makes no stability
-promises. Please break it and tell us how.
+Elixir-aware view. In a trusted folder it starts the language server (Expert) in the
+background, but doesn't show its results yet, and it doesn't run Mix tasks, tests or IEx. It
+makes no stability promises. Please break it and tell us how.
 
 ## Run it
 
@@ -22,14 +23,55 @@ Requirements: Windows 10 or 11 on x86_64, with a GPU that supports Direct3D 11 (
 from the last decade). Elixir is optional: if `elixir` is on your `PATH`, the status bar shows
 its version.
 
+## Restricted mode and trust
+
+Opening a folder never runs anything in it. A folder you haven't trusted opens in
+**restricted mode**: a banner across the top asks **Trust this folder?** and says what would
+run (`docs/demo/img/trust-banner.png`). In restricted mode you can browse, edit, save, search
+and use the outline and Application view. Iridis doesn't start Elixir, Mix, Expert or any
+version manager (`.tool-versions`, `mise.toml`) for that folder. The status bar shows
+**⚠ Restricted**, and the Elixir version found on `PATH` carries "(not verified)".
+
+- **Trust folder** remembers the folder (and every folder inside it) and starts the project's
+  toolchain and the language server (Expert). The status bar turns to **✓ Trusted**, and the
+  Elixir version is checked by running it. The first time, Iridis asks before downloading
+  Expert.
+- **Keep restricted** hides the banner until you open the folder again. Click **Restricted** in
+  the status bar to bring it back.
+- **What is restricted mode?** shows what is allowed with and without trust
+  (`docs/demo/img/trust-restricted-mode.png`).
+- To take trust back, click **Trusted** in the status bar and choose **Revoke Trust**, or use
+  **Revoke Trust for This Folder** in the palette. If something of the project is running
+  (the language server), Iridis asks first and stops it. **Manage Trusted Folders…** in the
+  palette lists every trusted folder with a Revoke button
+  (`docs/demo/img/trusted-folders.png`).
+- Trusted folders are stored in `%LOCALAPPDATA%\Iridis\trust.json`. If that file is
+  damaged, every folder is treated as untrusted and Iridis offers to reset it. Trusting or
+  revoking in one window applies to other Iridis windows when you switch to them.
+
+The bundled `sample_project` opens restricted too. Click **Trust folder** to see the
+toolchain verified and Expert start.
+
 ## What works
 
 - **Window and theme.** The window is titled Iridis and starts in a dark theme. Light/dark is in
   the command palette.
-- **Files navigator.** A virtualized tree of the project. `_build`, `deps`, `.git`,
-  `node_modules` and `.elixir_ls` are hidden. Click a folder to expand or collapse it, and a
-  file to open it. In the tree, arrow keys move the selection, ← and → collapse and expand,
-  and Enter opens.
+- **Files navigator.** A virtualized tree of the project
+  (`docs/demo/img/files-dimmed.png`). `.git` is hidden. Files your `.gitignore` ignores,
+  `deps` and `_build` are shown dimmed, and `deps`/`_build` carry a badge. Their contents load
+  when you expand them. Click a folder to expand or collapse it, and a file to open it. In
+  the tree, arrow keys move the selection, ← and → collapse and expand, Enter opens, F2
+  renames and Del deletes.
+- **The tree follows the disk.** Files created, renamed or deleted outside Iridis appear
+  within a moment, without losing what you had expanded. If an open file changes on disk
+  and you have no unsaved edits, it reloads by itself. If you do have unsaved edits, a bar
+  says so and offers **Reload** or **Keep mine** (`docs/demo/img/changed-on-disk.png`):
+  Iridis never replaces your unsaved text by itself. A file renamed on disk stays open under
+  its new name, and a deleted one is shown struck through.
+- **File operations** in the palette: **New File…** (type `accounts/ledger.ex` to create the
+  folder too), **New Folder…**, **Rename…** and **Delete…**. They act on the selected entry
+  in Files, or on the open file. Delete says how many files and folders it removes and asks
+  first (`docs/demo/img/delete-confirm.png`).
 - **Editor.** Tabs show a dirty dot for unsaved changes, and undoing back to the saved
   text clears it. Middle-click a tab to close it. Highlighting uses tree-sitter in three
   modes:
@@ -59,21 +101,69 @@ its version.
   asks whether to **Overwrite**, **Reload from Disk** or **Cancel**. It never overwrites a
   file silently. Closing a tab or the window with unsaved changes asks first.
 - **Quick open** (Ctrl+P) does fuzzy file search. Matches in the file name rank above matches
-  spread over the path.
+  spread over the path, and typing stays fast on projects with tens of thousands of files.
+  It works as soon as the window opens, before you open a file.
+
+  ![Quick open](img/quick-open.png)
 - **Command palette** (Ctrl+Shift+P or F1) lists every command with its shortcut, and matches
-  aliases: try `theme`, `outline` or `perf`.
+  aliases: try `theme`, `outline`, `perf`, `trust`, `repl` or `console`. A row found through
+  an alias shows that alias in grey ("— repl").
+- **Commands that can't run yet are greyed, not hidden.** They say why on the row: **Open
+  IEx** says "Trust this folder to run project code" in restricted mode, and "Comes with the
+  run dock (not in this build)" once trusted. Pressing Enter on one shows the reason in the
+  status bar.
+
+  ![Palette: "repl" finds Open IEx, disabled in restricted mode](img/palette-alias-disabled.png)
 - **Application view.** The second navigator tab, APPLICATION, implements spec §3.2 (NV-01).
-  - Its tree is Modules / Tests → modules → `function/arity` with clause counts → clauses.
+  - Its tree is applications → Modules / Tests → modules → `function/arity` with clause
+    counts → clauses. An umbrella lists each app under `apps/`, and modules outside every
+    app go under "Other files".
+  - The line under the header says where the apps come from. **Provisional · read from
+    files** means Iridis read `mix.exs` without running it, in restricted mode or before
+    Mix answers. An app marked "guessed" has a name, paths or dependencies that weren't
+    written literally (hover for which). In a trusted folder, Mix reads the project in the
+    background ("Reading project with Mix…",
+    `docs/demo/img/application-view-probing.png`), and the line becomes **Mix · dev**.
+    Saving `mix.exs`, `mix.lock`, a config file or `.tool-versions` reads it again.
+  - If Mix can't load the project, a warning says why, with **Show details** (Mix's output)
+    and **Retry**; the apps read from files stay
+    (`docs/demo/img/application-view-probe-failed.png`). A folder without `mix.exs` offers
+    to open the subfolders that have one.
   - Every entry is labeled **syntactic**: it comes from parsing, not compilation.
   - Nested modules, `defprotocol`, and `defimpl` (shown as `Proto.Type`) are listed as parsed.
   - Click any entry to jump to its line.
 - **Go to symbol** (Ctrl+Shift+O or Ctrl+T) does fuzzy search over modules and functions.
   `sbad` finds `SampleBank.Account.deposit/2`.
+- **Find in Project** (Ctrl+Shift+F, or the navigator's third tab, SEARCH) searches every
+  file of the folder, including unsaved text in open tabs.
+  - Results stream in as they're found, grouped by file. Click a line to jump to it.
+  - The buttons in the search field turn on **Aa** (match case; when it is off, an
+    all-lowercase query ignores case and a query with a capital letter matches case exactly), **W** (whole word) and **.\*** (regular
+    expression).
+  - **Files to include** takes globs such as `lib/**, *.ex`.
+  - `deps/` is skipped unless you tick **Include deps/**. `_build/` and `.git` are always
+    skipped.
+
+  ![Project search](img/project-search.png)
+- **Replace in Project.** Type a replacement, then **Preview Replace**. Each change shows
+  the old text struck through in red and the new text in green. Every change has its own
+  checkbox, and each file has a checkbox for all of its changes. **Replace N** applies the
+  ticked changes.
+  - Open files change in the editor, unsaved. One Ctrl+Z undoes all of a file's
+    replacements.
+  - Closed files are written to disk.
+  - A file that changed after the search is not touched. It is listed at the top with the
+    reason, for example "changed on disk since the search". Search again to include it.
+  - With `.*` on, `$1` and `${name}` in the replacement insert capture groups.
+
+  ![Replace preview](img/project-replace-preview.png)
 - **Status bar.** It shows:
   - project, file path and line:column
   - language
-  - Elixir toolchain: version and OTP release, or "Elixir not found". It is probed in the
-    background and never blocks the UI.
+  - trust state: **Restricted** or **Trusted** (see "Restricted mode and trust")
+  - Elixir toolchain: version and OTP release, or "Elixir not found". In a trusted folder it
+    is checked by running Elixir in the background (it never blocks the UI). In restricted
+    mode it is the version found on `PATH`, marked "(not verified)".
 - **About / Performance** (palette) shows startup timings, project-walk and outline timings,
   and where the log file is.
 
@@ -91,6 +181,7 @@ its version.
 | Toggle line comment | Ctrl+/ |
 | Toggle navigator | Ctrl+B |
 | Show files / Application view | Ctrl+Shift+E / Ctrl+Shift+A |
+| Find in project | Ctrl+Shift+F |
 | Find in file | Ctrl+F |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Quit | Ctrl+Q |
@@ -99,20 +190,23 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 ## Known limitations
 
-- **No Mix, Expert, tests, IEx or terminal yet.** No diagnostics, completion, hover or
-  go-to-definition. Those are later tickets.
+- **No Mix tasks, tests, IEx or terminal yet.** Expert starts in a trusted folder, but there
+  are no diagnostics, completion, hover or go-to-definition yet. Those are later tickets.
 - **The Application view is syntactic.** It comes from the structural index (`ide-index`):
   modules, protocols and implementations, then functions with arity and clause counts. It is
   built when the project opens, updated for an open file a moment after you stop typing, and
   rebuilt in full by **Refresh Project**. Macro-generated functions don't appear, by design:
   they're syntactic facts only.
-- **No file watching.** Files added or removed outside Iridis show up after Refresh Project.
-  Changed files are caught at save time (see above).
+- **No compare view yet** for a file that changed on disk while you edited it: choose
+  Reload or Keep mine. There is no right-click menu in Files yet; use the palette or F2/Del.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
   `end` (planned); in CRLF files new lines are LF (existing line endings are kept). HEEx files
   get no auto-pair context, and the first `.heex` file you open costs a short pause.
-- **One window, one editor group.** No splits, session restore, project-wide search, settings
-  or keybinding customization.
+- **One window, one editor group.** No splits, session restore, settings or keybinding
+  customization.
+- **Project search** shows at most 20,000 matches and skips binary files and files over
+  32 MB. There is no "replace" for a single result from the results list yet; use the
+  preview's checkboxes.
 - **Large files on Windows are unmeasured.** The numbers above are from Linux with a software
   renderer; files beyond 50k lines haven't been tried.
 - **Not measured on Windows yet:** IME composition (CJK, dead keys), screen readers and

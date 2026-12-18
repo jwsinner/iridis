@@ -1,9 +1,13 @@
 //! One picker overlay for quick-open (Ctrl+P), the command palette (Ctrl+Shift+P) and
 //! go-to-symbol (Ctrl+Shift+O / Ctrl+T).
 //!
-//! Items are built once per project (files, symbols) or once per app (commands) and shared as
-//! `Rc<[PickerItem]>`. Each keystroke runs `ide_search::FuzzyMatcher` over the items' search
-//! strings into a reused match buffer (top 200 kept); only visible rows are rendered.
+//! Items are built off the UI thread per project snapshot (files) or when first needed
+//! (symbols), with an `ide_search::Candidates` set beside them (candidate index = item
+//! index). Each keystroke runs `QuickOpen::update` (B-04: fzf-v2-style ranking, narrowing on
+//! typing, kept levels on backspace) or, for commands, `CommandPalette::update` (titles and
+//! aliases); both reuse their buffers, so a keystroke allocates nothing in the matcher
+//! (`ListMatcher`, tested with `assert_allocs!`). Only visible rows are rendered and
+//! highlighted. ADR 0194.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,7 +18,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_search::{FuzzyMatcher, Match};
+use ide_search::{Candidates, CommandPalette, PaletteMatch, QuickOpen};
 
 use crate::actions::{PICKER, picker as pa};
 
@@ -31,9 +35,7 @@ pub enum Payload {
 
 /// One row.
 pub struct PickerItem {
-    /// Text matched against the query.
-    pub search: SharedString,
-    /// Byte offset of `label` inside `search` (for highlighting).
+    /// Byte offset of `label` inside the candidate text (for highlighting).
     pub label_start: u32,
     /// Main text.
     pub label: SharedString,
@@ -45,6 +47,138 @@ pub struct PickerItem {
     pub badge: &'static str,
     /// Action.
     pub payload: Payload,
+    /// Shown but not runnable, with the reason (e.g. "Trust this folder to run project
+    /// code": ADR 0135, C-05 step 6).
+    pub disabled: Option<SharedString>,
+}
+
+/// What a picker matches over.
+pub enum PickerSource {
+    /// Quick-open style: files or symbols, with their candidate set.
+    Quick(Rc<[PickerItem]>, Rc<Candidates>),
+    /// Commands: titles and aliases (`aliases` per item: the command's alias words).
+    Palette(Rc<[PickerItem]>, Vec<&'static str>),
+}
+
+/// One result row: the item and, for commands matched through an alias, which one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// Item (= candidate / command) index.
+    pub index: u32,
+    /// The alias that matched (palette only).
+    pub alias: Option<u32>,
+}
+
+/// The matching half of the picker, without UI: every keystroke goes through
+/// [`update`](Self::update), highlights through [`positions`](Self::positions). Both reuse
+/// their buffers (no allocation per keystroke after warm-up).
+pub struct ListMatcher {
+    kind: MatcherKind,
+    hits: Vec<Hit>,
+    total: usize,
+}
+
+// One matcher lives per open picker, so the size gap between variants costs
+// nothing; boxing would add a pointer hop on every keystroke.
+#[allow(clippy::large_enum_variant)]
+enum MatcherKind {
+    Quick(Rc<Candidates>, QuickOpen),
+    Palette(CommandPalette),
+}
+
+impl ListMatcher {
+    /// Over a candidate set.
+    pub fn quick(cands: Rc<Candidates>) -> Self {
+        ListMatcher {
+            kind: MatcherKind::Quick(cands, QuickOpen::new(LIMIT)),
+            hits: Vec::with_capacity(LIMIT),
+            total: 0,
+        }
+    }
+
+    /// Over commands: `titles[i]` with the space-separated words of `aliases[i]`.
+    pub fn palette<'a>(titles: impl Iterator<Item = &'a str>, aliases: &[&str]) -> Self {
+        let mut p = CommandPalette::new();
+        for (i, t) in titles.enumerate() {
+            let words: Vec<&str> = aliases
+                .get(i)
+                .map(|a| a.split_whitespace().collect())
+                .unwrap_or_default();
+            p.add(t, &words);
+        }
+        ListMatcher {
+            kind: MatcherKind::Palette(p),
+            hits: Vec::with_capacity(LIMIT),
+            total: 0,
+        }
+    }
+
+    /// Runs `query`; the results are [`hits`](Self::hits), best first.
+    pub fn update(&mut self, query: &str) {
+        self.hits.clear();
+        match &mut self.kind {
+            MatcherKind::Quick(cands, quick) => {
+                let r = quick.update(cands, query);
+                self.hits.extend(r.iter().map(|m| Hit {
+                    index: m.index,
+                    alias: None,
+                }));
+                self.total = quick.total_matches();
+            }
+            MatcherKind::Palette(p) => {
+                let r = p.update(query, LIMIT);
+                self.hits.extend(r.iter().map(|m| Hit {
+                    index: m.command,
+                    alias: m.alias,
+                }));
+                self.total = r.len();
+            }
+        }
+    }
+
+    /// The current results.
+    pub fn hits(&self) -> &[Hit] {
+        &self.hits
+    }
+
+    /// How many candidates match (more than [`hits`](Self::hits) when over the limit).
+    pub fn total_matches(&self) -> usize {
+        self.total
+    }
+
+    /// Matched byte offsets of `hit` in its candidate text (the path, symbol label or
+    /// command title; empty for an alias match).
+    pub fn positions(&mut self, hit: Hit, out: &mut Vec<u32>) {
+        out.clear();
+        match &mut self.kind {
+            MatcherKind::Quick(cands, quick) => {
+                quick.positions(cands, hit.index, out);
+            }
+            MatcherKind::Palette(p) => {
+                if hit.alias.is_none() {
+                    let m = PaletteMatch {
+                        command: hit.index,
+                        score: 0,
+                        alias: None,
+                    };
+                    p.positions(&m, out);
+                }
+            }
+        }
+    }
+
+    /// For an alias match: the alias, to show as a hint ("Open IEx — repl").
+    pub fn hint(&self, hit: Hit) -> Option<&str> {
+        let MatcherKind::Palette(p) = &self.kind else {
+            return None;
+        };
+        hit.alias?;
+        Some(p.matched_text(&PaletteMatch {
+            command: hit.index,
+            score: 0,
+            alias: hit.alias,
+        }))
+    }
 }
 
 /// Which list the picker shows.
@@ -64,6 +198,8 @@ pub enum PickerEvent {
     Confirm(Payload),
     /// Closed without choosing.
     Dismiss,
+    /// A disabled row was chosen: say why.
+    Disabled(SharedString),
 }
 
 const LIMIT: usize = 200;
@@ -74,8 +210,7 @@ pub struct Picker {
     mode: PickerMode,
     items: Rc<[PickerItem]>,
     input: Entity<InputState>,
-    matcher: FuzzyMatcher,
-    matches: Vec<Match>,
+    matcher: ListMatcher,
     selected: usize,
     scroll: UniformListScrollHandle,
     positions: Vec<u32>,
@@ -88,10 +223,17 @@ impl Picker {
     /// A picker over `items`, focused.
     pub fn new(
         mode: PickerMode,
-        items: Rc<[PickerItem]>,
+        source: PickerSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (items, matcher) = match source {
+            PickerSource::Quick(items, cands) => (items, ListMatcher::quick(cands)),
+            PickerSource::Palette(items, aliases) => {
+                let m = ListMatcher::palette(items.iter().map(|i| i.label.as_ref()), &aliases);
+                (items, m)
+            }
+        };
         let placeholder = match mode {
             PickerMode::Files => "Go to file…",
             PickerMode::Commands => "Type a command…",
@@ -115,8 +257,7 @@ impl Picker {
             mode,
             items,
             input,
-            matcher: FuzzyMatcher::default(),
-            matches: Vec::with_capacity(LIMIT),
+            matcher,
             selected: 0,
             scroll: UniformListScrollHandle::new(),
             positions: Vec::new(),
@@ -132,19 +273,14 @@ impl Picker {
     }
 
     fn set_query(&mut self, q: &str, cx: &mut Context<Self>) {
-        self.matcher.set_query(q);
-        self.matcher.filter(
-            self.items.iter().map(|i| i.search.as_ref()),
-            LIMIT,
-            &mut self.matches,
-        );
+        self.matcher.update(q);
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
     fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = self.matches.len();
+        let n = self.matcher.hits().len();
         if n == 0 {
             return;
         }
@@ -155,9 +291,12 @@ impl Picker {
     }
 
     fn confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(m) = self.matches.get(self.selected) {
-            let payload = self.items[m.index as usize].payload.clone();
-            cx.emit(PickerEvent::Confirm(payload));
+        if let Some(m) = self.matcher.hits().get(self.selected) {
+            let item = &self.items[m.index as usize];
+            match &item.disabled {
+                Some(why) => cx.emit(PickerEvent::Disabled(why.clone())),
+                None => cx.emit(PickerEvent::Confirm(item.payload.clone())),
+            }
         }
     }
 
@@ -183,12 +322,17 @@ impl Picker {
         let items = self.items.clone();
         let mut out = Vec::with_capacity(range.len());
         for ix in range {
-            let Some(m) = self.matches.get(ix) else { break };
+            let Some(&m) = self.matcher.hits().get(ix) else {
+                break;
+            };
             let item = &items[m.index as usize];
             let selected = ix == self.selected;
+            let hint = self
+                .matcher
+                .hint(m)
+                .map(|a| SharedString::from(format!("— {a}")));
             // Highlight matched characters that fall inside the label.
-            self.matcher
-                .match_positions(&item.search, &mut self.positions);
+            self.matcher.positions(m, &mut self.positions);
             let start = item.label_start as usize;
             let label_len = item.label.len();
             let label: &str = &item.label;
@@ -255,6 +399,19 @@ impl Picker {
                             .text_color(muted)
                             .child(item.detail.clone()),
                     )
+                    .when_some(hint, |d, h| {
+                        d.child(div().flex_none().text_xs().text_color(muted).child(h))
+                    })
+                    .when_some(item.disabled.clone(), |d, why| {
+                        d.text_color(muted).child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(muted)
+                                .italic()
+                                .child(why),
+                        )
+                    })
                     .when(!item.right.is_empty(), |d| {
                         d.child(
                             div()
@@ -279,7 +436,8 @@ impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (popover, border, muted) = (theme.popover, theme.border, theme.muted_foreground);
-        let count = self.matches.len();
+        let count = self.matcher.hits().len();
+        let matching = self.matcher.total_matches();
         let list_h = (count.min(14) as f32 * ROW_H + 8.).max(40.);
         let total = self.items.len();
         div()
@@ -372,12 +530,172 @@ impl Render for Picker {
                                 PickerMode::Commands => "commands",
                                 PickerMode::Symbols => "symbols · syntactic",
                             })
-                            .child(div().ml_auto().child(if count >= LIMIT {
-                                format!("top {LIMIT} of {total}")
+                            .child(div().ml_auto().child(if matching > count {
+                                format!("top {count} of {matching} matches · {total}")
                             } else {
                                 format!("{count} of {total}")
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use ide_perf::assert_allocs;
+    use ide_search::{CandidateKind, Candidates};
+
+    use super::ListMatcher;
+
+    /// 50k candidates like a large project's files and symbols.
+    fn set_50k() -> Candidates {
+        let mut c = Candidates::new();
+        let dirs = [
+            "lib/accounts",
+            "lib/billing/invoices",
+            "test/support",
+            "lib/web/live",
+        ];
+        for i in 0..20_000u32 {
+            c.push_with(CandidateKind::Path, |s| {
+                s.push_str(dirs[(i % 4) as usize]);
+                s.push_str("/module_");
+                s.push_str(&i.to_string());
+                s.push_str(if i % 3 == 0 { "_test.exs" } else { ".ex" });
+            });
+        }
+        for i in 0..30_000u32 {
+            c.push_with(CandidateKind::Symbol, |s| {
+                s.push_str("App.Accounts.Ledger");
+                s.push_str(&(i % 97).to_string());
+                s.push_str(".deposit_");
+                s.push_str(&i.to_string());
+                s.push_str("/2");
+            });
+        }
+        c
+    }
+
+    /// B-04 acceptance in the GUI: after one warm-up pass, typing (and backspacing) in
+    /// quick-open and the command palette allocates nothing in the matcher, highlights for
+    /// the visible rows included.
+    #[test]
+    fn keystrokes_allocate_nothing_after_warmup() {
+        let mut m = ListMatcher::quick(Rc::new(set_50k()));
+        let mut pos = Vec::with_capacity(64);
+        let typing = [
+            "a", "ac", "acc", "acco", "accou", "accoun", "accou", "acc", "led", "ledg",
+        ];
+        let pass = |m: &mut ListMatcher, pos: &mut Vec<u32>| {
+            for q in typing {
+                m.update(q);
+                for i in 0..m.hits().len().min(20) {
+                    let h = m.hits()[i];
+                    m.positions(h, pos);
+                }
+            }
+        };
+        pass(&mut m, &mut pos);
+        assert!(m.total_matches() > 0);
+        for q in typing {
+            assert_allocs!(0, || m.update(q));
+            for i in 0..m.hits().len().min(20) {
+                let h = m.hits()[i];
+                assert_allocs!(0, || m.positions(h, &mut pos));
+            }
+        }
+
+        let titles = [
+            "Open IEx",
+            "Go to File…",
+            "Toggle Theme",
+            "Trust This Folder",
+        ];
+        let aliases = [
+            "repl console iex shell",
+            "quick open",
+            "dark light",
+            "security",
+        ];
+        let mut p = ListMatcher::palette(titles.into_iter(), &aliases);
+        p.update("repl");
+        assert_eq!(p.hits()[0].index, 0, "repl finds Open IEx");
+        assert_eq!(p.hint(p.hits()[0]), Some("repl"));
+        p.update("console");
+        assert_eq!(p.hits()[0].index, 0);
+        for q in ["r", "re", "rep", "repl", "t", "tr", "tru"] {
+            p.update(q);
+        }
+        for q in ["r", "re", "rep", "repl", "t", "tr", "tru"] {
+            assert_allocs!(0, || p.update(q));
+        }
+    }
+
+    /// Keystroke time over 50k candidates (matcher plus highlights for 20 visible rows).
+    /// Timing only means something in a release build:
+    /// `cargo test -p ide-ui --release -- --ignored --nocapture quick_open_keystroke_time`.
+    #[test]
+    #[ignore = "timing; run in release"]
+    fn quick_open_keystroke_time_on_50k() {
+        let mut m = ListMatcher::quick(Rc::new(set_50k()));
+        let mut pos = Vec::with_capacity(64);
+        let typing = [
+            "a",
+            "ac",
+            "acc",
+            "acco",
+            "accou",
+            "accoun",
+            "account",
+            "accoun",
+            "accou",
+            "acco",
+            "l",
+            "le",
+            "led",
+            "ledg",
+            "ledge",
+            "ledger",
+            "d",
+            "de",
+            "dep",
+            "depo",
+            "m",
+            "mo",
+            "mod",
+            "modu",
+            "modul",
+            "module",
+            "module_1",
+            "module_12",
+            "test",
+            "tst",
+        ];
+        let mut times = Vec::new();
+        for round in 0..20 {
+            for q in typing {
+                let t = std::time::Instant::now();
+                m.update(q);
+                for i in 0..m.hits().len().min(20) {
+                    let h = m.hits()[i];
+                    m.positions(h, &mut pos);
+                }
+                if round > 0 {
+                    times.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        let p = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
+        println!(
+            "quick-open 50k keystroke: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms (n={})",
+            p(0.5),
+            p(0.95),
+            p(1.0),
+            times.len()
+        );
+        assert!(p(0.95) <= 16.0);
     }
 }
