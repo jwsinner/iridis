@@ -44,6 +44,13 @@ cargo test -p ide-git --test no_writes               # the no-write proof
   mkdir -p _build/dev && for i in $(seq 1 200); do echo b > _build/dev/f$i.beam; done
   ```
 
+  Note (P-02): in bash, `printf %04d 08` and `09` fail ("invalid octal number"), so the
+  "changed" and "untracked" loops skip directories 08 and 09, and the repository gets 77
+  changes, not 81.
+  Write `$(printf %04d $((10#$d)))` to get all 81. The P-02 measurements below use the
+  corrected repository (81 entries). If the C-09 numbers came from bash, they were taken
+  on the 77-change repository; the difference is negligible at this size.
+
 ## Speed-of-light analysis
 
 **Full status** reads the index, compares `HEAD^{tree}` with it, `lstat`s every tracked
@@ -160,3 +167,41 @@ runs every ide-git operation, including the service with its watcher, and then c
 - a recursive watcher saw no event other than access.
 
 See ADR 0223.
+
+## P-02: untracked files from the project tree
+
+Ticket P-02, ADR 0263. A whole-worktree pass can take untracked files from ide-fs's
+`ProjectTree`, which the file tree already holds, instead of walking the worktree again.
+gix then checks only tracked files (stat comparison) plus the directories the tree did not
+load.
+
+Command: `status_vs_git -- <repo> 21`. Values are the median (min–max). The ide-fs walk is
+reported separately because the file tree pays for it anyway.
+
+| big100k (81 changes) | gix full walk (before) | **tree (after)** | git |
+|---|---:|---:|---:|
+| first status, load 3–6 | 63.9 ms (62.4–74.7) | **37.3 ms (35.6–41.9)** | 50.0 ms (48.0–56.9) |
+| first status, load 9.5 | 67.8 ms (66.6–81.4) | **38.7 ms (37.3–44.2)** | 64.0 ms (55.6–139.6) |
+| ide-fs walk (paid by the file tree) | — | 28.3–30.3 ms | — |
+
+The tree path's split:
+- index read: 11.0 ms;
+- `HEAD` tree vs index: 29.2 ms, in parallel with the rest;
+- tracked stat pass plus the untracked merge: 17.4 ms;
+- 0 scoped directories.
+
+The remaining floor gap is the `HEAD`-tree diff, which still does not use the cache-tree
+extension.
+
+| phoenix copy (1.5k files) | gix full walk | tree | git |
+|---|---:|---:|---:|
+| stat-dirty | 11.7 ms | 11.6 ms | 68.9 ms |
+| clean | 3.14 ms (min 2.06) | **1.34 ms (1.24–2.19)** | 3.03 ms |
+
+Equivalence:
+- Every status test asserts that the tree path equals gix's full walk.
+- `tests/untracked_tree.rs` (randomized, git as the oracle) matched git in 600 of 600
+  cases.
+- In 13 of those cases, gix's own walk differs from git. It does not collapse an
+  untracked directory whose subdirectory holds an ignored file (ADR 0263); the tree path
+  matches git there.

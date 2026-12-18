@@ -11,11 +11,15 @@ Decisions: [0220](../../docs/adr/0220-git-backend.md) backend (gix),
 [0222](../../docs/adr/0222-git-status-refresh.md) status refresh,
 [0223](../../docs/adr/0223-git-no-writes.md) no writes,
 [0224](../../docs/adr/0224-git-service-and-watching.md) service and watching,
-[0225](../../docs/adr/0225-ide-git-hot-crate-proposal.md) hot crate.
+[0225](../../docs/adr/0225-ide-git-hot-crate-proposal.md) hot crate,
+[0263](../../docs/adr/0263-git-untracked-from-project-tree.md) untracked files from the
+project tree (P-02).
 Performance: [docs/perf/c-09-git.md](../../docs/perf/c-09-git.md):
 - status takes 2.2 ms on a clean 1.5k-file checkout (git: 3.0 ms) and 11.5 ms on a
   stat-dirty one (git: 69 ms);
 - one-path refreshes take under 1.5 ms;
+- with ide-fs's project tree (P-02), the first status on a 100k-file repository takes
+  37 ms (gix's own walk: 64 ms; git: 50 ms);
 - a keystroke costs about 4k instructions for the gutter, with zero allocations.
 
 ## API
@@ -26,9 +30,11 @@ Performance: [docs/perf/c-09-git.md](../../docs/perf/c-09-git.md):
 | `Repo::rel_path(abs)`, `abs_path(rel)` | Repository-relative paths are `BString`s with `/` |
 | `Repo::read_base(abs, BaseSide)` → `BaseRead` | The index (default) or `HEAD` blob in worktree form (eol/attributes applied, BOM stripped), or `Missing`, `Conflicted`, `NotAFile` or `Binary` |
 | `StatusEngine::new(&repo, StatusOptions)`, `.refresh(&Refresh)` → `Status` | Status computation, scoped by `Refresh` (ADR 0222) |
+| `StatusEngine::refresh_with_tree(&Refresh, &ProjectTree)` | The same result; a whole-worktree pass takes untracked files from ide-fs's walk instead of walking again (ADR 0263). Falls back to `refresh` when the tree is not usable. `last_stats().untracked_from_tree` says which path ran |
 | `Status` | `head` (branch, detached or unborn), `upstream` (ahead/behind, `capped`), `operation` (merge, rebase, …), `generation`, `bases_changed`. Lookups: `entries()` (sorted by path), `get(path)`, `state_of(path)`, `dir_state(dir)` (strongest state below, for tree badges), `counts()` |
 | `Entry` | `path`, `orig_path` (renames), `staged`, `unstaged`, `kind`. `state()` gives one `FileState` for badges; `xy()` gives porcelain-v2 letters |
 | `GitService::start(repo, ServiceConfig, sink)` | Background thread, git-dir watcher, coalesced scoped refreshes. The sink receives `GitUpdate::{Status(Arc<Status>), Error, WatchUnavailable}`. Calls: `worktree_changed(&FsBatch)`, `paths_changed`, `worktree_rescan`, `refresh` |
+| `GitService::start_with_tree(repo, config, Arc<ProjectTree>, sink)`, `tree_changed(Arc<ProjectTree>)` | The service with ide-fs's tree: whole-worktree passes use it while it is current (ADR 0263) |
 | `BaseLines::new(Arc<[u8]>)` | Base text split into hashed lines; share one per file between tabs |
 | `LineMarkers::new(base, &rope)` | Gutter state. `update(&rope, ByteChange)` per edit; `markers(rows)` per paint; `hunks()`, `hunk_at`, `next_hunk`, `prev_hunk`. `needs_recompute()` → `recompute(&rope)`; `set_base` when the base changes |
 | `ByteChange::from_edits(old_len, [(start, old_end, inserted_len)])`, `from_doc_edits` | The edit summary `update` takes |
@@ -48,6 +54,17 @@ The GUI lane does this; ide-ui is not touched by C-09.
      (ide-mix, ADRs 0190–0191). After a trust grant or revoke, rediscover and restart the
      service.
 2. **Start the service.** Call `GitService::start(repo.clone(), ServiceConfig::default(), sink)`.
+   With the project tree (P-02, preferred), wait for the ide-fs service's first
+   `WorkspaceEvent::Tree(tree)` and call
+   `GitService::start_with_tree(repo.clone(), ServiceConfig::default(), tree.clone(), sink)`
+   instead. Use it only when the tree's root is the repository's top level
+   (`repo.info().workdir`), with no `project_prefix`. For a project in a subdirectory of
+   the repository, use `start`: the tree does not cover the whole worktree, and
+   `refresh_with_tree` would fall back anyway. Waiting for the tree puts the first status
+   after the walk, which the file tree needs anyway. It saves the second walk's CPU and
+   I/O (about 27 ms on 100k files), not wall time from open to the first status. Either
+   order is correct: `start` followed by `tree_changed` also works, and only later
+   whole-worktree passes then use the tree.
    The sink runs on the `ide-git` thread: post each `GitUpdate` to the UI event loop and
    do nothing else there. Keep the `GitService` in the workspace; dropping it stops the
    thread and the watcher. On `WatchUnavailable(reason)`, log it once and call
@@ -56,6 +73,11 @@ The GUI lane does this; ide-ui is not touched by C-09.
    (the tree's watcher; ide-ui has none yet, so start one with the tree) goes to
    `git.worktree_changed(&batch)`. Editor saves are seen there too, so no separate call
    is needed.
+   With the project tree: forward every later `WorkspaceEvent::Tree(tree)` with
+   `git.tree_changed(tree.clone())` **before** the `WorkspaceEvent::Changes(batch)` that
+   follows it. That way a `.gitignore` edit is classified against the tree that already
+   applies the new rules. Check that the first status reports
+   `last_stats().untracked_from_tree == true` (for example in a debug log line).
 4. **Status bar: branch.** From `Status::head`:
    - `Branch{name}`: the name;
    - `Detached{commit}`: the short id (first 7 hex characters of `commit`);
@@ -112,6 +134,7 @@ The GUI lane does this; ide-ui is not touched by C-09.
 | Test | What |
 |---|---|
 | `tests/status_parity.rs` | Results equal `git status --porcelain=v2` (git as oracle): changes, ignore rules, conflicts, detached/unborn, modes, symlinks, submodules, partial refreshes, ahead/behind |
+| `tests/untracked_tree.rs` | The project-tree path equals `git status` (git as oracle) on randomized repositories, both untracked modes; fallbacks (`.ignore` files, another root) |
 | `tests/no_writes.rs` | Every operation leaves mtimes, lengths and contents unchanged, and no file-system events occur; a sensitivity test shows plain `git status` writes |
 | `tests/service.rs` | External `add`, `commit`, `checkout -b`, `stash`, `reset`, `fetch`, merge and foreign `git status` are picked up; linked worktree |
 | `tests/discovery.rs` | Repository kinds, bases (BOM, `eol=crlf`, binary, missing), filter drivers never run |

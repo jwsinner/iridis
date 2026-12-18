@@ -13,6 +13,10 @@ tree-sitter-elixir = "=0.3.5" # exact: src/grammar/reserved_end.rs patches its A
 tree-sitter-heex = "0.8.1"
 tree-sitter-language = "0.1"
 memchr = "2"
+# Dependency index cache (P-01, ADR 0260): keys from `mix.lock` entries (ADR 0261) and
+# xxh3 checksums of cache files (same crate and version as ide-doc and ide-git).
+ide-mixlock = { path = "../ide-mixlock" }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [lints]
 workspace = true
@@ -29,4 +33,10 @@ harness = false
 # Instruction counts for the cold-index scanner (ticket A-10b).
 [[bench]]
 name = "instr_scan"
+harness = false
+
+# Instruction counts for the dependency index cache (ticket P-01): open with deps, fresh
+# scan vs warm cache.
+[[bench]]
+name = "instr_depcache"
 harness = false

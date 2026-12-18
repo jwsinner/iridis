@@ -320,3 +320,21 @@ Running log of ticket work, decisions and deviations, newest first.
   has not been run on Windows; no Wine here. Published as the pre-release `demo-local`
   (product code = 32f35b9). Gap: the zip has no third-party licence notices (also true of
   the CI zip), which must be fixed before any public build (F-02).
+- **P-01/P-02 incremental work** merged (ADRs 0260–0263).
+  - P-01: a dependency index cache in the user cache directory, keyed by each `mix.lock`
+    entry plus the scanner/grammar revision. It lives in the new leaf crate `ide-mixlock`
+    (ADR 0261). Path, git and override deps are stat-validated, and corrupt files are
+    discarded. Warm open of `phoenix-with-deps`: 5.96 ms against 12.8 ms cold, with
+    results identical to a fresh scan. Lead applied the ADR 0262 budget
+    `index.open_cached` (p95 ≤ 10 ms on `phoenix-with-deps`) and its manifest entry.
+  - Merge fix: D's `Scanner::exunit_decls_into` changed the scanner's output, so the
+    lead bumped `FACTS_REVISION` to 2 and updated the source-hash guard. That guard
+    exists to catch exactly this.
+  - P-02: untracked files come from the ide-fs `ProjectTree`, with a scoped gix walk
+    only for directories the tree did not load. First status on the 100k synthetic repo:
+    37 ms against 50 ms for git (was 64 ms). Identical to git in a randomized
+    oracle test; still no repository writes. Case-insensitive filesystems fall back to
+    the full walk.
+  - Found: gix 0.91 collapses untracked directories differently from git in one
+    case (ADR 0263 lists it); it can be reported upstream.
+  - Windows clippy passes for ide-fs, ide-index, ide-git and ide-mixlock (cargo xwin).

@@ -1319,6 +1319,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[allow(clippy::disallowed_macros)] // HOT-OK: test only (builds long verbatim paths)
     fn windows_paths() {
         let r = Path::new(r"C:\Proj");
         assert_eq!(

@@ -99,3 +99,14 @@ percentile = 95
 unit = "ms"
 threshold = 200.0
 
+# Cold structural index with a warm dependency cache (P-01, ADR 0260/0262): dependency
+# rows from the on-disk cache (lock entry or stat fingerprint), project files scanned.
+# Measured by `cargo run --release -p ide-index --example depcache_report` ("cached,
+# warm") until the perf driver records it.
+[[budget]]
+metric = "index.open_cached"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 10.0
+

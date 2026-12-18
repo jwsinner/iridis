@@ -698,7 +698,7 @@ a **core** part (`ide-exunit`, plus small additive APIs elsewhere) and a **GUI**
 Asked for by the founder: stop re-checking everything when only a little changed. While a project is open the walk, git status and index are already incremental (watcher events act as dirty bits). These tickets remove the full re-checks that remain. Start them only when a lane is free: the founder asked not to add agents for them. Each ticket measures before and after and records an ADR.
 
 ### P-01 — Dependency index cache keyed by `mix.lock`
-**Status:** queued · **Depends on:** A-10b, B-03 · **Crates:** `ide-index`, `ide-fs` · **Spec:** ST-01 · **Budgets:** `index.cold`; new `index.open_cached` (proposed by the ticket)
+**Status:** done (ADRs 0260–0262) · **Depends on:** A-10b, B-03 · **Crates:** `ide-index`, `ide-fs` · **Spec:** ST-01 · **Budgets:** `index.cold`; new `index.open_cached` (proposed by the ticket)
 
 **Goal:** A dependency's source never changes while its `mix.lock` entry (package, version, checksum) stays the same, so store its index once and reuse it across opens and projects instead of scanning `deps/` on every open. Most of the 37,289 symbols in `phoenix-with-deps` come from `deps/`.
 
@@ -707,7 +707,7 @@ Asked for by the founder: stop re-checking everything when only a little changed
 **Acceptance:** opening `phoenix-with-deps` with a warm cache scans only project files (report cold vs cached `index.cold`); results identical to a fresh scan on every fixture (comparison test); a changed lock entry or a scanner version bump invalidates the cache.
 
 ### P-02 — Git status from ide-fs's tree and watcher events
-**Status:** queued · **Depends on:** C-09, B-03 · **Crates:** `ide-git`, `ide-fs` · **Spec:** VC-01 · **Budgets:** none new (ADR 0220 follow-up)
+**Status:** done (ADR 0263) · **Depends on:** C-09, B-03 · **Crates:** `ide-git`, `ide-fs` · **Spec:** VC-01 · **Budgets:** none new (ADR 0220 follow-up)
 
 **Goal:** Stop the second walk. Untracked files come from ide-fs's `ProjectTree`, and only paths the watcher reports, or whose stat changed, are compared against the index, the way git's fsmonitor integration works.
 
