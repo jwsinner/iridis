@@ -1614,8 +1614,11 @@ impl Reservation {
 
     /// Records the run the holder started for this reservation (so
     /// [`JobQueue::scan_audit`] knows it was requested, and the record names it), and takes
-    /// its argument vector from the audit log.
+    /// its argument vector from the audit log. Marks [`Phase::JobSpawned`] (the holder just
+    /// spawned it), as the queue does for its own jobs, so perf-e2e can count the run as
+    /// toolchain time.
     pub fn attach_run(&self, run_id: RunId) {
+        ide_perf::mark(Phase::JobSpawned);
         let argv = self
             .inner
             .sup
@@ -1648,8 +1651,26 @@ impl Reservation {
     }
 
     /// The holder's process ended with `exit`: records the job and frees the build root.
+    /// Marks [`Phase::JobExited`] when a run was attached (the end of the toolchain span
+    /// [`attach_run`](Self::attach_run) began).
     pub fn finish(mut self, exit: Option<ExitInfo>) {
+        if self.attached() {
+            ide_perf::mark(Phase::JobExited);
+        }
         self.release(Outcome::Completed { exit });
+    }
+
+    fn attached(&self) -> bool {
+        self.inner.lock().active.iter().any(|a| {
+            a.id == self.id
+                && matches!(
+                    a.phase,
+                    ActivePhase::Running {
+                        run_id: Some(_),
+                        ..
+                    }
+                )
+        })
     }
 
     /// Withdraws the reservation (never started, or the holder gave up).
