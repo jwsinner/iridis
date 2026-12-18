@@ -83,10 +83,11 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 - **No Mix, Expert, tests, IEx or terminal yet.** No diagnostics, completion, hover or
   go-to-definition. Those are later tickets.
-- **The Application view is a stub.** It comes from a minimal tree-sitter walk inside the UI
-  crate, until the structural index (`ide-index`, A-10) is wired in. It is rebuilt when the
-  project opens or you run **Refresh Project**, not as you type or save. Macro-generated
-  functions don't appear, by design: they're syntactic facts only.
+- **The Application view is syntactic.** It comes from the structural index (`ide-index`):
+  modules, protocols and implementations, then functions with arity and clause counts. It is
+  built when the project opens, rebuilt for a file when you save it, and rebuilt in full by
+  **Refresh Project**. It doesn't update as you type. Macro-generated functions don't appear,
+  by design: they're syntactic facts only.
 - **No file watching.** Files added or removed outside Iridis show up after Refresh Project.
   Changed files are caught at save time (see above).
 - **Dirty state isn't undo-aware.** Undoing back to the saved text still shows the file as
@@ -124,4 +125,4 @@ Open an issue on the private repository (`jwsinner/iridis`) with:
   The previous run's log is next to it as `iridis.previous.log`.
 
 Overruling a design decision works the same way. Name the ADR in `docs/adr/` (this demo's
-decisions are 0030–0033), and say what you'd rather have.
+decisions are 0030–0034), and say what you'd rather have.
