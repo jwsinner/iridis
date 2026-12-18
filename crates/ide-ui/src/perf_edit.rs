@@ -235,6 +235,35 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
     });
     let pacer = pacer(cx).await;
     let _ = write!(json, "\",\n  \"pacer_ms\": {},", stats(&pacer));
+    // The floor of `edit.open` as measured: a two-line file through the same path (read,
+    // tab, pacer wait, first draw), 15 opens.
+    let floor = dir.join("floor.ex");
+    let _ = std::fs::create_dir_all(&dir);
+    if std::fs::write(&floor, "defmodule Floor do\nend\n").is_ok() {
+        let mut total = Vec::new();
+        let mut wait = Vec::new();
+        let mut draw = Vec::new();
+        for i in 0..=OPENS {
+            let Some(o) = open_once(editors, &floor, cx).await else {
+                break;
+            };
+            if i > 0 {
+                total.push(o.total);
+                wait.push(o.wait);
+                draw.push(o.draw);
+            }
+            cx.update(|window, cx| editors.update(cx, |e, cx| e.perf_close(&floor, window, cx)))
+                .ok();
+            sleep(cx, Duration::from_millis(50)).await;
+        }
+        let _ = write!(
+            json,
+            "\n  \"floor_open_ms\": {}, \"floor_open_wait_ms\": {}, \"floor_open_draw_ms\": {},",
+            stats(&total),
+            stats(&wait),
+            stats(&draw)
+        );
+    }
     json.push_str("\n  \"files\": [");
     for (n, &lines) in sizes.iter().enumerate() {
         let path = dir.join(format!("large_{lines}.ex"));
@@ -664,6 +693,11 @@ struct Bulk {
     hunks: usize,
     /// UI-thread stalls over 2 ms during the 1.5 s after the edit (heartbeat gaps), ms.
     stalls: Vec<f64>,
+    /// The longest stall with no frame drawn in it (our handlers, other tasks), and the
+    /// longest with one (that frame's draw, then its present: raster and the WSI's copy),
+    /// with that frame's draw.
+    max_plain: f64,
+    max_frame: (f64, f64),
     /// Draws of the frames in that window, ms.
     draws: Vec<f64>,
     /// Edit → the tab's parse is exact again (background reparse landed), ms.
@@ -694,10 +728,15 @@ impl Bulk {
         }
         parts.push('}');
         format!(
-            "{{\"hunks\": {}, \"apply_ms\": {:.2}, \"parts_total_max_ms\": {parts}, \"max_stall_ms\": {:.2}, \"stalls_over_2ms\": {}, \
+            "{{\"hunks\": {}, \"apply_ms\": {:.2}, \"parts_total_max_ms\": {parts}, \
+             \"max_stall_without_frame_ms\": {:.2}, \"max_stall_with_frame_ms\": {:.2}, \
+             \"its_draw_ms\": {:.2}, \"max_stall_ms\": {:.2}, \"stalls_over_2ms\": {}, \
              \"max_draw_ms\": {:.2}, \"frames\": {}, \"draws_ms\": {}, \"settled_ms\": {:.1}}}",
             self.hunks,
             self.apply,
+            self.max_plain,
+            self.max_frame.0,
+            self.max_frame.1,
             max(&self.stalls),
             list(&self.stalls),
             max(&self.draws),
@@ -752,13 +791,23 @@ async fn record_bulk(
     let rest = Duration::from_millis(1500).saturating_sub(t0.elapsed());
     sleep(cx, rest).await;
     let rec = REC.with(|r| std::mem::take(&mut *r.borrow_mut()));
-    b.stalls = rec
-        .beats
-        .windows(2)
-        .filter(|w| w[1] >= t0)
-        .map(|w| ms(w[1] - w[0]))
-        .filter(|g| *g > 2.0)
-        .collect();
+    for w in rec.beats.windows(2).filter(|w| w[1] >= t0) {
+        let gap = ms(w[1] - w[0]);
+        if gap <= 2.0 {
+            continue;
+        }
+        b.stalls.push(gap);
+        let frame = rec
+            .frames
+            .iter()
+            .find(|(at, _)| *at >= w[0] && *at < w[1])
+            .map(|(_, d)| ms(*d));
+        match frame {
+            Some(d) if gap > b.max_frame.0 => b.max_frame = (gap, d),
+            Some(_) => {}
+            None => b.max_plain = b.max_plain.max(gap),
+        }
+    }
     b.parts = rec.parts;
     b.draws = rec
         .frames
@@ -843,6 +892,12 @@ async fn bulk_edits(
         window.dispatch_keystroke(Keystroke::parse(k).expect("key"), cx);
         0
     };
+    // Control: the same window with no edit, one redraw requested (frames as they come).
+    let idle = record_bulk(editors, &path, cx, |window, _| {
+        window.refresh();
+        0
+    })
+    .await;
     let undo = record_bulk(editors, &path, cx, key("ctrl-z")).await;
     let redo = record_bulk(editors, &path, cx, key("ctrl-y")).await;
     // Project replace in this one file (B-05): every `Generated.` → `Gen.`, planned off the
@@ -899,9 +954,10 @@ async fn bulk_edits(
         .ok();
     sleep(cx, Duration::from_millis(100)).await;
     format!(
-        "{{\"lines\": {lines}, \"reformat\": {},\n     \"undo\": {},\n     \"redo\": {},\
+        "{{\"lines\": {lines}, \"reformat\": {},\n     \"idle\": {},\n     \"undo\": {},\n     \"redo\": {},\
          \n     \"replace\": {},\n     \"replace_undo\": {}}}",
         reformat.json(),
+        idle.json(),
         undo.json(),
         redo.json(),
         replace.json(),

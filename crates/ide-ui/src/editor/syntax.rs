@@ -29,8 +29,11 @@ use ide_index::{Fold, HighlightKind, HighlightSpan, Highlighter, ParsedFile, Tex
 /// Files up to this size are parsed whole before their tab opens (a few ms); larger ones
 /// open with a parse of their first screen and parse the rest in the background.
 pub const FULL_PARSE_MAX_BYTES: usize = 48 * 1024;
-/// Lines parsed for the first screen of a large file (beyond the target line).
-const PREFIX_LINES: usize = 400;
+/// Lines parsed for the first screen of a large file (beyond the target line): a tall
+/// window's worth (~100 lines at 2160 px) with a margin; the whole file follows in the
+/// background within ~50 ms (10k lines). 400 lines cost ~1.6 ms more on the open's critical
+/// path (P-08, ADR 0430).
+const PREFIX_LINES: usize = 160;
 
 /// The parse of one open Elixir document.
 ///
