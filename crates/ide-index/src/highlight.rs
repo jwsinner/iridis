@@ -329,6 +329,15 @@ impl Highlighter {
         if !self.regions.is_empty() {
             self.paint_heex(file, r0, r1);
         }
+        if file.is_interpolated() {
+            // An interpolated tree's nodes can end inside a character (ADR 0431): a byte
+            // continuing a character takes the kind of the byte before it.
+            for i in 1..self.paint.len() {
+                if src[r0 + i] & 0xC0 == 0x80 {
+                    self.paint[i] = self.paint[i - 1];
+                }
+            }
+        }
         self.emit(r0, out);
     }
 

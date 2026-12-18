@@ -29,8 +29,11 @@ use ide_index::{Fold, HighlightKind, HighlightSpan, Highlighter, ParsedFile, Tex
 /// Files up to this size are parsed whole before their tab opens (a few ms); larger ones
 /// open with a parse of their first screen and parse the rest in the background.
 pub const FULL_PARSE_MAX_BYTES: usize = 48 * 1024;
-/// Lines parsed for the first screen of a large file (beyond the target line).
-const PREFIX_LINES: usize = 400;
+/// Lines parsed for the first screen of a large file (beyond the target line): a tall
+/// window's worth (~100 lines at 2160 px) with a margin; the whole file follows in the
+/// background within ~50 ms (10k lines). 400 lines cost ~1.6 ms more on the open's critical
+/// path (P-08, ADR 0430).
+const PREFIX_LINES: usize = 160;
 
 /// The parse of one open Elixir document.
 ///
@@ -47,9 +50,15 @@ pub struct DocParse {
     pub edits: u64,
     /// The parse was compared with the editor's text once (first highlighter update).
     verified: bool,
-    /// The editor's next edit as its changed regions (set just before a formatter's edit,
-    /// ADR 0361): see [`Split`].
+    /// The editor's next edit as its changed regions (set just before a formatter's or a
+    /// project replace's edit, ADR 0361): see [`Split`].
     pub split: Option<Split>,
+    /// Recent bulk edits as regions, and their inverses, so their undo and redo reparse
+    /// by regions too (ADR 0432). Newest last.
+    recent: Vec<Split>,
+    /// A reparse to run off the UI thread, left by the last bulk edit (ADR 0431); the tab
+    /// takes it after the edit (`Editors::on_edits`) and installs the result.
+    pub job: Option<ide_index::Reparse>,
 }
 
 /// One editor edit described as the smaller regions it changes.
@@ -69,10 +78,76 @@ pub struct Split {
 }
 
 impl Split {
-    /// Above this many regions, applying them one by one (each moves the rest of the text)
-    /// costs about what the single reparse does; the caller then sends no split.
-    pub const MAX_PIECES: usize = 256;
+    fn key(&self) -> (usize, usize, usize) {
+        (self.start, self.old_end, self.new_end)
+    }
+
+    /// Bytes of replacement text held.
+    fn bytes(&self) -> usize {
+        self.pieces.iter().map(|(_, t)| t.len()).sum()
+    }
+
+    /// The edit that undoes this one, as regions: `old` is the text before it.
+    fn inverse(&self, old: &str) -> Split {
+        let mut shift = 0isize;
+        let pieces = self
+            .pieces
+            .iter()
+            .map(|(r, t)| {
+                let at = r.start.saturating_add_signed(shift);
+                shift += t.len() as isize - r.len() as isize;
+                (at..at + t.len(), old[r.clone()].to_owned())
+            })
+            .collect();
+        Split {
+            start: self.start,
+            old_end: self.new_end,
+            new_end: self.old_end,
+            pieces,
+        }
+    }
+
+    /// Whether `after` (the editor's text after the edit) has this edit's replacement texts
+    /// where it would put them (an undo and a redo of a same-length edit share a key).
+    fn produced(&self, after: &Rope) -> bool {
+        let mut shift = 0isize;
+        self.pieces.iter().all(|(r, t)| {
+            let at = r.start.saturating_add_signed(shift);
+            shift += t.len() as isize - r.len() as isize;
+            at + t.len() <= after.len()
+                && after.is_char_boundary(at)
+                && after.is_char_boundary(at + t.len())
+                && after.slice(at..at + t.len()) == t.as_str()
+        })
+    }
+
+    /// Whether the regions are sorted, disjoint and on character boundaries of `text`.
+    fn fits(&self, text: &str) -> bool {
+        self.pieces.windows(2).all(|w| w[0].0.end <= w[1].0.start)
+            && self.pieces.iter().all(|(r, _)| {
+                r.start <= r.end
+                    && r.end <= text.len()
+                    && text.is_char_boundary(r.start)
+                    && text.is_char_boundary(r.end)
+            })
+    }
 }
+
+/// Recent bulk edits kept as regions (each with its inverse): about the undo steps a user
+/// walks back through after a format or a replace.
+const RECENT: usize = 8;
+/// ... and at most this much replacement text among them.
+const RECENT_BYTES: usize = 8 << 20;
+
+/// An edit reparses off the UI thread (ADR 0431) when the file is larger than this ...
+const DETACH_MIN_FILE: usize = FULL_PARSE_MAX_BYTES;
+/// ... and it has more regions than this, or changes more bytes (old + new) than
+/// [`DETACH_BYTES`]. Below both, the incremental reparse on the UI thread costs about a
+/// keystroke's (~1-3 ms on a 10k-line file).
+const DETACH_PIECES: usize = 16;
+const DETACH_BYTES: usize = 16 * 1024;
+/// Around the last highlighted range, the bytes a detached edit interpolates exactly.
+const FOCUS_MARGIN: usize = 16 * 1024;
 
 /// A tab's parse, shared between the tab, its highlighter and its syntax-context provider.
 pub type SharedParse = Rc<RefCell<DocParse>>;
@@ -86,6 +161,8 @@ impl DocParse {
             edits: 0,
             verified: false,
             split: None,
+            recent: Vec::new(),
+            job: None,
         }))
     }
 }
@@ -227,35 +304,72 @@ impl ElixirHighlighter {
             resync(&mut p, text);
             return;
         }
-        if let Some(split) = split.filter(|s| {
-            !p.partial
-                && (s.start, s.old_end, s.new_end) == (start, old_end, new_end)
-                && s.pieces.windows(2).all(|w| w[0].0.end <= w[1].0.start)
-                && s.pieces.iter().all(|(r, _)| {
-                    r.start <= r.end
-                        && r.end <= len
-                        && p.file.text().is_char_boundary(r.start)
-                        && p.file.text().is_char_boundary(r.end)
-                })
-        }) {
-            // Last first: each region's offsets are still those of the text before the edit.
+        // The edit as regions: the hint set for it, or a recent bulk edit it undoes or
+        // redoes (ADR 0432).
+        let key = (start, old_end, new_end);
+        let hinted = split.filter(|s| s.key() == key);
+        let regions = hinted.or_else(|| {
+            let i = p
+                .recent
+                .iter()
+                .rposition(|s| s.key() == key && s.produced(text))?;
+            Some(p.recent.remove(i))
+        });
+        if let Some(split) = regions.filter(|s| !p.partial && s.fits(p.file.text())) {
             let edits: Vec<ide_index::TextEdit<'_>> = split
                 .pieces
                 .iter()
-                .rev()
                 .map(|(r, t)| ide_index::TextEdit {
                     start: r.start,
                     old_end: r.end,
                     new_text: t,
                 })
                 .collect();
-            p.file.edit_many_deferred(&edits);
-            // The regions came from the formatter's plan, not the editor: check (~30 µs on
-            // a 10k-line file) that they produced the editor's text.
+            let changed: usize = split.pieces.iter().map(|(r, t)| r.len() + t.len()).sum();
+            let inverse = split.inverse(p.file.text());
+            if p.file.text().len() > DETACH_MIN_FILE
+                && (edits.len() > DETACH_PIECES || changed > DETACH_BYTES)
+            {
+                // Exact interpolation where the editor last asked for highlights (the
+                // visible lines), coarse elsewhere until the reparse lands.
+                let focus = self.cache.borrow().as_ref().map(|c| {
+                    let r = &c.key.2;
+                    r.start.saturating_sub(FOCUS_MARGIN)..r.end.saturating_add(FOCUS_MARGIN)
+                });
+                p.job = Some(p.file.edit_disjoint_detached(&edits, focus));
+            } else {
+                p.file.edit_disjoint_deferred(&edits);
+            }
+            drop(edits);
+            // The regions came from the formatter's plan or our own record, not the
+            // editor: check (~30 µs on a 10k-line file) that they produced its text.
             if p.file.text().len() != text.len() || *text != p.file.text() {
                 log::warn!("highlighter: split edit out of step with the editor; resyncing");
-                resync(&mut p, text);
+                resync_detached(&mut p, text);
+                return;
             }
+            // Keep both directions for undo and redo (a recent edit is put back).
+            remember(&mut p.recent, split);
+            remember(&mut p.recent, inverse);
+            return;
+        }
+        if !p.partial
+            && p.file.text().len() > DETACH_MIN_FILE
+            && (old_end - start) + (new_end - start) > DETACH_BYTES
+        {
+            // One large span (a paste, a replace without regions): reparse off the thread.
+            self.scratch.clear();
+            for chunk in text.slice(start..new_end).chunks() {
+                self.scratch.push_str(chunk);
+            }
+            p.job = Some(p.file.edit_disjoint_detached(
+                &[ide_index::TextEdit {
+                    start,
+                    old_end,
+                    new_text: &self.scratch,
+                }],
+                None,
+            ));
             return;
         }
         self.scratch.clear();
@@ -295,6 +409,41 @@ fn prefix_matches(text: &Rope, prefix: &str) -> bool {
     prefix.len() <= text.len() && text.slice(..prefix.len()) == prefix
 }
 
+/// Keeps `split` among the recent bulk edits, dropping the oldest past [`RECENT`] edits or
+/// [`RECENT_BYTES`] of text.
+fn remember(recent: &mut Vec<Split>, split: Split) {
+    recent.retain(|s| s.key() != split.key() || s.pieces != split.pieces);
+    recent.push(split);
+    while recent.len() > RECENT
+        || (recent.len() > 1 && recent.iter().map(Split::bytes).sum::<usize>() > RECENT_BYTES)
+    {
+        recent.remove(0);
+    }
+}
+
+/// [`resync`] for an edit path: a large text is reparsed off the UI thread (the tab runs
+/// `p.job`), a small one here.
+fn resync_detached(p: &mut DocParse, text: &Rope) {
+    if text.len() <= DETACH_MIN_FILE {
+        resync(p, text);
+        return;
+    }
+    let mut s = String::with_capacity(text.len());
+    for chunk in text.chunks() {
+        s.push_str(chunk);
+    }
+    let len = p.file.text().len();
+    p.job = Some(p.file.edit_disjoint_detached(
+        &[ide_index::TextEdit {
+            start: 0,
+            old_end: len,
+            new_text: &s,
+        }],
+        None,
+    ));
+    p.partial = false;
+}
+
 /// Replaces the parse with the editor's whole text (a full parse on this thread: only after
 /// a bug or for a file reloaded under the view).
 fn resync(p: &mut DocParse, text: &Rope) {
@@ -320,7 +469,13 @@ impl InputHighlighter for ElixirHighlighter {
         _cx: &mut Context<EditorState>,
     ) {
         match edit {
-            Some(e) => self.apply(e, text),
+            Some(e) => {
+                let t0 = crate::perf_edit::active().then(std::time::Instant::now);
+                self.apply(e, text);
+                if let Some(t0) = t0 {
+                    crate::perf_edit::part(crate::perf_edit::Part::Highlight, t0.elapsed());
+                }
+            }
             // A full refresh (first layout, or after `set_value`).
             None => {
                 let mut p = self.parse.borrow_mut();
@@ -426,6 +581,11 @@ impl ElixirHighlighter {
 pub fn fold_candidates(parse: &DocParse) -> Vec<FoldRange> {
     let mut folds = Vec::new();
     parse.file.folds_into(0..=u32::MAX, &mut folds);
+    fold_ranges(&folds)
+}
+
+/// ide-index's folds as the editor's (any thread).
+pub fn fold_ranges(folds: &[Fold]) -> Vec<FoldRange> {
     folds
         .iter()
         .map(|f| FoldRange::new(f.start_line as usize, f.end_line as usize))

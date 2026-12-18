@@ -16,6 +16,10 @@ fixture = "large-file-10k"
 percentile = 95
 unit = "ms"
 threshold = 16.0
+# Measured as the open's work (ADR 0430): background load + tab insert + the draw of the
+# first frame showing it (IRIDIS_PERF_EDIT `open_work_ms`). The wait for GPUI's frame tick
+# (U[0, one refresh period]) is reported beside it as `open_wait_ms` and is not budgeted:
+# a two-line file's open has p95 ~17 ms at 60 Hz (`floor_open_ms`).
 
 [[budget]]
 metric = "index.reparse"
