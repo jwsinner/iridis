@@ -101,9 +101,19 @@ toolchain verified and Expert start.
   asks whether to **Overwrite**, **Reload from Disk** or **Cancel**. It never overwrites a
   file silently. Closing a tab or the window with unsaved changes asks first.
 - **Quick open** (Ctrl+P) does fuzzy file search. Matches in the file name rank above matches
-  spread over the path.
+  spread over the path, and typing stays fast on projects with tens of thousands of files.
+  It works as soon as the window opens, before you open a file.
+
+  ![Quick open](img/quick-open.png)
 - **Command palette** (Ctrl+Shift+P or F1) lists every command with its shortcut, and matches
-  aliases: try `theme`, `outline`, `perf` or `trust`.
+  aliases: try `theme`, `outline`, `perf`, `trust`, `repl` or `console`. A row found through
+  an alias shows that alias in grey ("— repl").
+- **Commands that can't run yet are greyed, not hidden.** They say why on the row: **Open
+  IEx** says "Trust this folder to run project code" in restricted mode, and "Comes with the
+  run dock (not in this build)" once trusted. Pressing Enter on one shows the reason in the
+  status bar.
+
+  ![Palette: "repl" finds Open IEx, disabled in restricted mode](img/palette-alias-disabled.png)
 - **Application view.** The second navigator tab, APPLICATION, implements spec §3.2 (NV-01).
   - Its tree is applications → Modules / Tests → modules → `function/arity` with clause
     counts → clauses. An umbrella lists each app under `apps/`, and modules outside every

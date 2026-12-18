@@ -34,6 +34,7 @@ actions!(
         NewFolder,
         RenameEntry,
         DeleteEntry,
+        OpenIex,
         Quit,
     ]
 );
@@ -165,6 +166,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "recovery crash snapshot recover unsaved backup",
         shortcut: "",
         action: || Box::new(RestoreUnsaved),
+    },
+    CommandSpec {
+        name: "Open IEx",
+        aliases: "repl console iex shell interactive elixir",
+        shortcut: "",
+        action: || Box::new(OpenIex),
     },
     CommandSpec {
         name: "New File…",

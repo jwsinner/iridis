@@ -3987,6 +3987,7 @@ dependencies = [
 name = "ide-ui"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "gpui-kit",
  "gpui_platform",
  "ide-doc",

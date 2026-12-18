@@ -30,6 +30,11 @@ mod theme;
 mod trust;
 mod workspace;
 
+// Per-thread allocation counting for `assert_allocs!` in tests (no effect on other threads).
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: ide_perf::alloc::CountingAlloc = ide_perf::alloc::CountingAlloc::system();
+
 use gpui_kit::*;
 
 fn main() {

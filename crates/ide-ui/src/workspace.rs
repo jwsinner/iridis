@@ -36,7 +36,7 @@ use crate::outline::adapter::{self, OutlineSource};
 use crate::outline::{OutlineEvent, OutlineView};
 use crate::paths::{Session, Startup};
 use crate::perf::{self, Phase};
-use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode};
+use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode, PickerSource};
 use crate::prefetch::{self, Outlined, Prefetch, Walked};
 use crate::services::{ProjectServices, ServicesEvent};
 use crate::status::{StatusBar, StatusEvent, Toolchain};
@@ -73,8 +73,8 @@ pub struct Workspace {
     nav_visible: bool,
     nav_tab: NavTab,
     file_items: Rc<[PickerItem]>,
-    symbol_items: Option<Rc<[PickerItem]>>,
-    command_items: Rc<[PickerItem]>,
+    file_cands: Rc<ide_search::Candidates>,
+    symbol_items: Option<(Rc<[PickerItem]>, Rc<ide_search::Candidates>)>,
     outline_source: Arc<dyn OutlineSource>,
     walk_ms: f64,
     /// Per-file outlines as last built (kept to patch one file on save).
@@ -232,8 +232,8 @@ impl Workspace {
             nav_visible: true,
             nav_tab: NavTab::Files,
             file_items: Rc::from(Vec::new()),
+            file_cands: Rc::new(ide_search::Candidates::new()),
             symbol_items: None,
-            command_items: command_items(),
             outline_source: adapter::default_source(),
             walk_ms: 0.0,
             outline_files: Vec::new(),
@@ -254,6 +254,9 @@ impl Workspace {
             focus: cx.focus_handle(),
             _subs: subs,
         };
+        // Focus the workspace so its key bindings (Ctrl+P, Ctrl+Shift+P, ...) work before any
+        // file is open; a restored file takes focus when it is drawn.
+        window.focus(&this.focus.clone(), cx);
         if let Some(rx) = recovery {
             this.await_recovery(rx, window, cx);
         }
@@ -350,6 +353,7 @@ impl Workspace {
         self.tree = None;
         self.symbol_items = None;
         self.file_items = Rc::from(Vec::new());
+        self.file_cands = Rc::new(ide_search::Candidates::new());
         let name = self.project_name.clone();
         self.status.update(cx, |s, cx| s.set_project(name, cx));
         self.refresh_trust_badge(cx);
@@ -497,8 +501,11 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move { file_items(&tree) })
                 .await;
-            this.update(cx, |this, _| this.file_items = Rc::from(items))
-                .ok();
+            this.update(cx, |this, _| {
+                this.file_items = Rc::from(items.0);
+                this.file_cands = Rc::new(items.1);
+            })
+            .ok();
         });
         self.file_items_task = Some(task);
     }
@@ -1047,25 +1054,35 @@ impl Workspace {
             self.close_picker(window, cx);
             return;
         }
-        let items = match mode {
-            PickerMode::Files => self.file_items.clone(),
-            PickerMode::Commands => self.command_items.clone(),
+        let source = match mode {
+            PickerMode::Files => {
+                PickerSource::Quick(self.file_items.clone(), self.file_cands.clone())
+            }
+            PickerMode::Commands => {
+                let trusted = self.trust_ui.trusted;
+                PickerSource::Palette(
+                    command_items(trusted),
+                    actions::COMMANDS.iter().map(|c| c.aliases).collect(),
+                )
+            }
             PickerMode::Symbols => {
-                if self.symbol_items.is_none() {
+                let (items, cands) = self.symbol_items.get_or_insert_with(|| {
                     let symbols = self.outline.read(cx).symbols();
-                    self.symbol_items = Some(symbol_items(symbols));
-                }
-                self.symbol_items
-                    .clone()
-                    .unwrap_or_else(|| Rc::from(Vec::new()))
+                    symbol_items(symbols)
+                });
+                PickerSource::Quick(items.clone(), cands.clone())
             }
         };
-        let picker = cx.new(|cx| Picker::new(mode, items, window, cx));
+        let picker = cx.new(|cx| Picker::new(mode, source, window, cx));
         let sub = cx.subscribe_in(
             &picker,
             window,
             |this, _, ev: &PickerEvent, window, cx| match ev {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
+                PickerEvent::Disabled(why) => {
+                    let why = why.clone();
+                    this.status.update(cx, |s, cx| s.notice(why, cx));
+                }
                 PickerEvent::Confirm(payload) => {
                     let payload = payload.clone();
                     this.close_picker(window, cx);
@@ -1421,6 +1438,14 @@ impl Render for Workspace {
                 this.ask_name(file_ops::NameOp::Rename, window, cx)
             }))
             .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| this.ask_delete(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenIex, _, cx| {
+                let why = if this.trust_ui.trusted {
+                    "IEx comes with the run dock (not in this build)"
+                } else {
+                    "Trust this folder to run project code"
+                };
+                this.status.update(cx, |s, cx| s.notice(why.into(), cx));
+            }))
             .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
                 if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1493,60 +1518,79 @@ fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
         )
 }
 
-fn file_items(tree: &ProjectTree) -> Vec<PickerItem> {
-    tree.file_rel_paths()
+/// Quick-open's rows and candidate set for `tree`'s ordinary files (built off the UI thread).
+fn file_items(tree: &ProjectTree) -> (Vec<PickerItem>, ide_search::Candidates) {
+    let bytes: usize = tree.file_rel_paths().map(str::len).sum();
+    let mut cands = ide_search::Candidates::with_capacity(tree.file_count(), bytes);
+    let items = tree
+        .file_rel_paths()
         .enumerate()
         .map(|(n, rel)| {
+            cands.push(ide_search::CandidateKind::Path, rel);
             let base = rel.rfind('/').map_or(0, |i| i + 1);
             PickerItem {
-                search: SharedString::from(rel.to_owned()),
                 label_start: base as u32,
                 label: SharedString::from(rel[base..].to_owned()),
                 detail: SharedString::from(rel[..base.saturating_sub(1)].to_owned()),
                 right: SharedString::new_static(""),
                 badge: "",
                 payload: Payload::File(tree.path(tree.file_entry(n))),
+                disabled: None,
             }
         })
-        .collect()
+        .collect();
+    (items, cands)
 }
 
-fn command_items() -> Rc<[PickerItem]> {
+/// Palette rows. Commands that run project code are shown disabled, with the reason, in
+/// an untrusted folder (ADR 0135; C-05 step 6).
+fn command_items(trusted: bool) -> Rc<[PickerItem]> {
     actions::COMMANDS
         .iter()
         .enumerate()
         .map(|(i, c)| PickerItem {
-            search: SharedString::from([c.name, "  ", c.aliases].concat()),
             label_start: 0,
             label: SharedString::new_static(c.name),
             detail: SharedString::new_static(""),
             right: SharedString::new_static(c.shortcut),
             badge: "",
             payload: Payload::Command(i),
+            disabled: match c.name {
+                "Open IEx" if !trusted => Some("Trust this folder to run project code".into()),
+                "Open IEx" => Some("Comes with the run dock (not in this build)".into()),
+                _ => None,
+            },
         })
         .collect()
 }
 
-fn symbol_items(symbols: Vec<crate::outline::Symbol>) -> Rc<[PickerItem]> {
+fn symbol_items(
+    symbols: Vec<crate::outline::Symbol>,
+) -> (Rc<[PickerItem]>, Rc<ide_search::Candidates>) {
     use adapter::DefKind;
-    symbols
+    let mut cands = ide_search::Candidates::with_capacity(symbols.len(), symbols.len() * 24);
+    let items: Vec<PickerItem> = symbols
         .into_iter()
-        .map(|s| PickerItem {
-            search: s.label.clone(),
-            label_start: 0,
-            badge: match s.kind {
-                None => "M",
-                Some(DefKind::Defp) => "p",
-                Some(DefKind::Defmacro | DefKind::Defmacrop) => "m",
-                Some(DefKind::Defguard | DefKind::Defguardp) => "g",
-                Some(_) => "f",
-            },
-            label: s.label,
-            detail: s.detail,
-            right: SharedString::new_static(""),
-            payload: Payload::Symbol(s.path, s.line),
+        .map(|s| {
+            cands.push(ide_search::CandidateKind::Symbol, &s.label);
+            PickerItem {
+                label_start: 0,
+                badge: match s.kind {
+                    None => "M",
+                    Some(DefKind::Defp) => "p",
+                    Some(DefKind::Defmacro | DefKind::Defmacrop) => "m",
+                    Some(DefKind::Defguard | DefKind::Defguardp) => "g",
+                    Some(_) => "f",
+                },
+                label: s.label,
+                detail: s.detail,
+                right: SharedString::new_static(""),
+                payload: Payload::Symbol(s.path, s.line),
+                disabled: None,
+            }
         })
-        .collect()
+        .collect();
+    (Rc::from(items), Rc::new(cands))
 }
 
 /// Resident memory of this process in MiB (Linux; `None` elsewhere for now).

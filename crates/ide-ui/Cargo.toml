@@ -42,3 +42,7 @@ gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# assert_allocs! in the picker test (counting allocator, test builds only).
+ide-perf = { path = "../ide-perf", features = ["trace", "counting-alloc"] }
