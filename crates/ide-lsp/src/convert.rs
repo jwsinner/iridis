@@ -205,21 +205,30 @@ pub(crate) fn formatting(
     doc: &Doc,
     encoding: PositionEncoding,
 ) -> Result<Option<String>, LspError> {
+    apply_formatting(&doc.text, &doc.index, raw.get(), encoding)
+}
+
+/// A `textDocument/formatting` answer (`raw`, JSON: `TextEdit[]` or `null`) applied to
+/// `text`: the formatted text, or `None` for `null`. Overlapping edits are an error. Public
+/// for the `format.time` measurement (`examples/format_overhead.rs`, ADR 0364); the session
+/// calls it on its own document copy.
+pub fn apply_formatting(
+    text: &str,
+    index: &LineIndex,
+    raw: &str,
+    encoding: PositionEncoding,
+) -> Result<Option<String>, LspError> {
     let edits: Option<Vec<lsp::TextEdit>> =
-        serde_json::from_str(raw.get()).map_err(|e| LspError::Decode(e.to_string()))?;
+        serde_json::from_str(raw).map_err(|e| LspError::Decode(e.to_string()))?;
     let Some(edits) = edits else {
         return Ok(None);
     };
-    let text = &doc.text;
     let mut spans: Vec<(usize, usize, usize, &str)> = edits
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let a = doc.index.from_lsp(text, e.range.start.into(), encoding);
-            let b = doc
-                .index
-                .from_lsp(text, e.range.end.into(), encoding)
-                .max(a);
+            let a = index.from_lsp(text, e.range.start.into(), encoding);
+            let b = index.from_lsp(text, e.range.end.into(), encoding).max(a);
             (a, i, b, e.new_text.as_str())
         })
         .collect();

@@ -35,6 +35,7 @@ pub mod uri;
 mod tests;
 
 pub use caps::{Capabilities, Feature, Support, SyncKind};
+pub use convert::apply_formatting;
 pub use pos::{LineIndex, PositionEncoding, TextPos, TextRange};
 pub use provision::{
     BinarySource, DownloadConsent, ExpertBinary, ProvisionError, ProvisionOptions,

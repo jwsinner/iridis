@@ -198,6 +198,26 @@ impl Reformat {
         self.old_lines
     }
 
+    /// The edit as its changed regions, in order: each region's byte range in `old` (the
+    /// text the plan was made from) and its replacement, narrowed to the bytes that differ.
+    /// Applying them (last first, so earlier offsets hold) gives the same text as
+    /// [`apply`](Self::apply); a region may reach a few bytes outside
+    /// [`range`](Self::range), where the one edit's narrowing slid a repeated character
+    /// (deleting one of two blank lines). For consumers
+    /// that redo work in proportion to an edit's size, such as an incremental parser: the
+    /// one edit spans from the first change to the last, the regions only what changed.
+    pub fn pieces<'a>(
+        &'a self,
+        old: &'a str,
+    ) -> impl ExactSizeIterator<Item = (Range<usize>, &'a str)> + 'a {
+        self.hunks.iter().zip(&self.new_at).map(move |(h, &at)| {
+            let (a, b) = (&old[h.old.clone()], &self.new_text[at..at + h.new.len()]);
+            let p = common_prefix(a.as_bytes(), b.as_bytes());
+            let q = common_suffix(&a.as_bytes()[p..], &b.as_bytes()[p..]);
+            (h.old.start + p..h.old.end - q, &b[p..b.len() - q])
+        })
+    }
+
     /// `old` with the edit applied (tests, and callers without an editor).
     pub fn apply(&self, old: &str) -> String {
         let mut s = String::with_capacity(old.len() + self.text.len());

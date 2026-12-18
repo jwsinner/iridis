@@ -60,6 +60,19 @@ fn boundaries(s: &str) -> Vec<usize> {
     s.char_indices().map(|(i, _)| i).chain([s.len()]).collect()
 }
 
+/// `old` with the plan's pieces applied last first.
+fn by_pieces(r: &Reformat, old: &str) -> String {
+    let mut s = old.to_owned();
+    let pieces: Vec<_> = r.pieces(old).collect();
+    for w in pieces.windows(2) {
+        assert!(w[0].0.end <= w[1].0.start, "pieces in order and disjoint");
+    }
+    for (old_range, text) in pieces.into_iter().rev() {
+        s.replace_range(old_range, text);
+    }
+    s
+}
+
 proptest! {
     #[test]
     fn plan_reaches_the_formatted_text(
@@ -71,6 +84,7 @@ proptest! {
             None => prop_assert_eq!(&old, &new),
             Some(r) => {
                 prop_assert_eq!(r.apply(&old), new.clone());
+                prop_assert_eq!(by_pieces(&r, &old), new.clone());
                 let mut last = 0;
                 for b in boundaries(&old) {
                     let m = r.map(&old, b);
@@ -94,6 +108,7 @@ proptest! {
         let e = b[(((b.len() - 1) as f64 * (a + len)).min((b.len() - 1) as f64)) as usize].max(s);
         if let Some(r) = Reformat::plan(&old, &new, Some(s..e)) {
             let out = r.apply(&old);
+            prop_assert_eq!(by_pieces(&r, &old), out.clone());
             // Hunks apply whole: the edit may start on an earlier line only when a hunk
             // spanning both lines touches the selection; it never reaches past the text.
             prop_assert!(r.range().end <= old.len());

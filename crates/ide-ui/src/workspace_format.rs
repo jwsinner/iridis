@@ -353,18 +353,21 @@ impl Workspace {
             drop(waiting);
             drop(rx); // a late runner answer has nowhere to go
             let t_answer = Instant::now();
+            let mut planning = Duration::ZERO;
 
             let planned = match outcome {
                 Ok((route, text)) => {
                     let old = old.clone();
                     let sel = selection.clone();
-                    let plan = bg
+                    let (plan, took) = bg
                         .spawn(async move {
+                            let t = Instant::now();
                             let text = ide_doc::reformat::with_line_ending(&text, newline)
                                 .unwrap_or(text);
-                            Reformat::plan(&old, &text, sel)
+                            (Reformat::plan(&old, &text, sel), t.elapsed())
                         })
                         .await;
+                    planning = took;
                     Ok((route, plan))
                 }
                 Err(f) => Err(f),
@@ -385,16 +388,20 @@ impl Workspace {
                         if route == Route::Expert {
                             this.format.expert_ok = Some(generation);
                         }
+                        let t_apply = Instant::now();
                         let applied = this.editors.update(cx, |e, cx| {
                             e.apply_reformat(&path, version, &plan, &old, window, cx)
                         });
+                        let apply = t_apply.elapsed();
                         let ide = prep + t_answer.elapsed();
                         log::info!(
-                            "format {}: {} in {:.1} ms (IDE {:.1} ms), {} hunk(s), {} line(s) compared",
+                            "format {}: {} in {:.1} ms (IDE {:.1} ms: plan {:.1} ms, editor {:.1} ms), {} hunk(s), {} line(s) compared",
                             path.display(),
                             route.label(),
                             answered.as_secs_f64() * 1e3,
                             ide.as_secs_f64() * 1e3,
+                            planning.as_secs_f64() * 1e3,
+                            apply.as_secs_f64() * 1e3,
                             plan.hunks(),
                             plan.compared_lines()
                         );

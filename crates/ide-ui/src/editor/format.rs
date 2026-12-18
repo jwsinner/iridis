@@ -13,6 +13,7 @@ use gpui_kit::*;
 use ide_doc::{LineEnding, Reformat, Rope};
 
 use super::Editors;
+use super::syntax::Split;
 
 /// Whether `path` is a file the formatter handles: Elixir sources and scripts and HEEx
 /// templates (Phoenix's formatter plugin claims `.heex`).
@@ -112,6 +113,7 @@ impl Editors {
             return Err("This file was opened read-only (not UTF-8)".into());
         }
         let state = tab.state.clone();
+        let parse = tab.parse.clone();
         let range = plan.range();
         state.update(cx, |s, cx| {
             let selections: Vec<(Range<usize>, bool)> = s
@@ -146,8 +148,22 @@ impl Editors {
                 };
                 (added - removed) * lh
             });
+            // The highlighter reparses only the changed regions, not the whole span.
+            if let Some(parse) = &parse
+                && (2..=Split::MAX_PIECES).contains(&plan.hunks())
+            {
+                parse.borrow_mut().split = Some(Split {
+                    start: range.start,
+                    old_end: range.end,
+                    new_end: range.start + plan.text().len(),
+                    pieces: plan.pieces(old).map(|(r, t)| (r, t.to_owned())).collect(),
+                });
+            }
             s.set_selected_range(range.clone(), cx);
             s.replace(plan.text().to_owned(), window, cx);
+            if let Some(parse) = &parse {
+                parse.borrow_mut().split = None;
+            }
             s.set_selections(selections, cx);
             if let Some(dy) = shift
                 && dy != 0.0
