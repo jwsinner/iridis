@@ -21,3 +21,8 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0012](0012-interim-benchmark-harness.md) | Interim percentile benchmark harness for A-10 | accepted (interim) |
 | [0020](0020-rust-toolchain-1-100.md) | Rust toolchain pin 1.100.1 (needed by gpui 0.3) | accepted |
 | [0021](0021-license-allowlist-additions.md) | Allow 0BSD, CC0-1.0, BSL-1.0 | accepted |
+| [0030](0030-ui-shell-layout-and-state-model.md) | UI shell: Workspace entity with child entities and typed events; flat virtualized lists | accepted |
+| [0031](0031-editor-buffer-and-ide-doc.md) | Demo editor buffer owned by gpui-kit EditorState until ide-doc; conflict-checked saves | accepted (interim) |
+| [0032](0032-ui-theme.md) | UI theme: gpui-component default dark/light, dark by default | accepted |
+| [0033](0033-demo-highlighting-and-outline-source.md) | Highlighting stays on gpui-kit; Application view from ide-index | accepted |
+| [0034](0034-demo-domain-slices-fs-search-toolchain.md) | Demo domain slices in ide-fs, ide-search, ide-mix | accepted |
