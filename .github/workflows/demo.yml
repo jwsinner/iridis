@@ -8,8 +8,9 @@ on:
     branches: [main]
     paths: ["crates/**", "fixtures/**", "Cargo.toml", "Cargo.lock", ".github/workflows/demo.yml"]
 
+# Per ref: a push to main must not cancel a branch's dispatched demo build (or vice versa).
 concurrency:
-  group: demo
+  group: demo-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
