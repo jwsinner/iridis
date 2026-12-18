@@ -314,6 +314,46 @@ impl PackageView {
         }
     }
 
+    /// Why Preview Change is unavailable, other than a requirement error (shown on its row).
+    fn preview_blocked(&self) -> Option<&'static str> {
+        if self.model.is_none() {
+            Some("Reading the project's mix.exs…")
+        } else if self.targets.is_empty() {
+            Some("No mix.exs found in this project to add it to")
+        } else if self.target.is_none() {
+            Some("Choose where to add it")
+        } else if self.release.is_none() {
+            Some(if self.package.is_none() {
+                "Loading releases…"
+            } else {
+                "Choose a release"
+            })
+        } else {
+            None
+        }
+    }
+
+    /// A new project model (provisional, probed, or re-probed after `mix.exs` changed):
+    /// recompute the targets, keeping the chosen `mix.exs` when it is still one of them.
+    pub fn set_model(&mut self, model: Arc<ProjectModel>, cx: &mut Context<Self>) {
+        let chosen = self.target_path();
+        self.targets = ide_hex::planner::targets(&model);
+        for e in model.probe.iter().flat_map(|p| p.environments.iter()) {
+            if !self.envs.iter().any(|(n, _)| n == e) {
+                self.envs.push((e.clone(), false));
+            }
+        }
+        self.model = Some(model);
+        self.target = chosen
+            .as_ref()
+            .and_then(|c| self.targets.iter().position(|t| &t.mix_exs == c));
+        self.retarget();
+        if self.target_path() != chosen {
+            self.preview = None;
+        }
+        cx.notify();
+    }
+
     fn target_path(&self) -> Option<PathBuf> {
         self.targets.get(self.target?).map(|t| t.mix_exs.clone())
     }
@@ -498,11 +538,12 @@ impl PackageView {
             .and_then(|i| targets.get(i))
             .map_or_else(|| "Choose where to add it".to_owned(), |(_, l)| l.clone());
         let current_target = self.target;
+        let single_target = self.targets.len() == 1;
+        let target_text = target_label.clone();
         let target_btn = Button::new("hex-target")
             .label(target_label)
             .outline()
             .small()
-            .disabled(self.targets.len() <= 1)
             .dropdown_menu({
                 let (weak, targets) = (weak.clone(), targets.clone());
                 move |mut menu, _, _| {
@@ -524,10 +565,8 @@ impl PackageView {
                     menu
                 }
             });
-        let can_preview = self.release.is_some()
-            && self.req_error.is_none()
-            && self.target.is_some()
-            && self.model.is_some();
+        let blocked = self.preview_blocked();
+        let can_preview = blocked.is_none() && self.req_error.is_none();
         let row = |label: &'static str| {
             div()
                 .flex()
@@ -614,23 +653,39 @@ impl PackageView {
                         })),
                 ),
             )
-            .child(row("Add to").child(target_btn))
+            .child(row("Add to").map(|r| {
+                // One mix.exs: nothing to choose, so no (disabled-looking) button.
+                if single_target {
+                    r.child(div().text_sm().child(target_text))
+                } else {
+                    r.child(target_btn)
+                }
+            }))
             .child(
-                div().pl(px(104.)).flex().child(
-                    Button::new("hex-preview")
-                        .label("Preview Change")
-                        .primary()
-                        .small()
-                        .disabled(!can_preview)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.target_path() {
-                                let req = this.request(cx);
-                                this.preview = Some(PreviewState::Planning);
-                                cx.emit(PackageEvent::Preview(path, req));
-                                cx.notify();
-                            }
-                        })),
-                ),
+                div()
+                    .pl(px(104.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("hex-preview")
+                            .label("Preview Change")
+                            .primary()
+                            .small()
+                            .disabled(!can_preview)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(path) = this.target_path() {
+                                    let req = this.request(cx);
+                                    this.preview = Some(PreviewState::Planning);
+                                    cx.emit(PackageEvent::Preview(path, req));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    // Say why the button is unavailable (a bad requirement shows its own error).
+                    .when_some(blocked, |d, why| {
+                        d.child(div().text_sm().text_color(muted).child(why))
+                    }),
             )
             .into_any_element()
     }

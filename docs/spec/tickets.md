@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). Not started: B-07, C-03, C-06, C-10.
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). Not started: B-07, C-03, C-06, C-10, C-15 (queued).
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -617,6 +617,38 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Acceptance:** on a clean user account per OS (Linux checked here; macOS and Windows on the founder's machines), opening the library fixture with no Elixir installed leads to a working `mix test` through the install flow; an existing asdf/mise/Homebrew install is found and used as is; detection adds nothing to `ttw.s1`; a cancelled or failed install leaves nothing half-installed on PATH; no shell file changes without the opt-in.
 
 *Refined by ADRs 0380–0387.* New crate `ide-toolchain`: prebuilt OTP and Elixir in the official installer's layout (`~/.elixir-install`), SHA-256 verified (27 digests pinned for the window's tested pairs, the publisher's list otherwise; ADR 0381), staged and committed by rename with rollback (ADR 0382); selection from the project's version files as a suggestion (ADR 0383); doctor model (ADR 0384); resolution falls back to an installed pair only when nothing else is usable, so every spawned process gets its `PATH` from it (ADR 0385); shell-profile opt-in with exact lines, backup and remove (ADR 0386); GUI doctor view, banner, status item, Hex/Rebar step (ADR 0387). Measurements: `docs/perf/c-14-toolchain.md`. Not built: uninstall, sigstore verification, musl/source builds.
+
+### C-15 — Remove a dependency
+**Status:** ready (founder request, 2026-12-18) · **Depends on:** C-12, C-13 (core and GUI), P-06 (workspace index) · **Crates:** `ide-hex`, `ide-ui` · **Spec:** PK-02 (extended), W12 · **Budgets:** none new (planning is off the UI thread, like C-12)
+
+**Why (founder, 2026-12-18):** "being able to remove dependencies from that panel would be helpful."
+
+**Goal:** remove a declared dependency from the PACKAGES panel or the package view, with the same preview, transaction and rollback as adding one.
+
+**Scope:**
+- **Planner (ide-hex).** Removing the dependency's tuple from a literal `deps` list is a minimal, style-preserving edit. It handles:
+  - commas and trailing comments;
+  - the last entry;
+  - multi-line tuples;
+  - `only:`/`runtime:` options;
+  - umbrella apps, where removal comes from the chosen app's `mix.exs`.
+- A non-literal `deps` gets no edit: show the declaration's location.
+- The preview text must be byte-identical to the applied edit, as in C-12.
+- **Usage check.** Before removing, check the workspace index (P-06) for references to the dependency's modules in project code. Warn with the count and the first few locations, and let the user continue.
+- **Still required.** If the dependency is required by another declared dependency, warn that it stays in `mix.lock` as a transitive dependency.
+- **Lock cleanup.** Apply the edit, then run `mix deps.unlock --unused` through the C-05 queue as a user job, inside `DepTransaction` (C-13). Show the lock diff (removed and changed entries).
+- **Restore.** Restore is offered on failure, with the same conflict rules as C-13. Leave `deps/<name>` on disk unless the user ticks "also delete deps/<name>" (`mix deps.clean <name>`).
+- **Gating.** Trusted folders only, as for adding (G9).
+- **GUI.**
+  - A Remove action on declared rows in PACKAGES (context menu and button).
+  - A Remove button in the package view for a declared package.
+  - The confirm step's primary action is visible without scrolling, per U-01.
+
+**Acceptance:**
+- Fixtures cover first, middle and last entries, a commented entry, a multi-line tuple, an umbrella child, and a non-literal `deps`. Each has its preview and applied text compared byte for byte.
+- A gated test with real Mix and a local Hex repository removes a dependency, then `mix.lock` no longer has it unless another dependency needs it.
+- Restore brings back `mix.exs` and `mix.lock` byte-identical.
+- The usage warning appears when project code calls the dependency.
 
 ### 7.4 Phase D — ExUnit cockpit (W2) ◆
 
@@ -810,12 +842,7 @@ when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md
 | F-04 Comparator re-baseline | Repeat A-03 against current comparator versions; every `ttw.*` and `s2f.*` budget at or better than best comparator |
 | F-05 Private alpha | Release notes, known limitations, diagnostics export, issue template, 5–10 testers |
 
-**macOS test build (2026-12-18):** ready to build on the founder's Apple Silicon Mac with
-`cargo xtask demo macos --smoke` (docs/demo/README-macos.md; ADRs 0370–0374). It produces an
-ad-hoc-signed `Iridis.app` (min macOS 12.0) and a zip. All macOS Rust code type-checks and
-is clippy-clean from Linux (`cargo xtask check-macos`). Linking, rendering and run-time
-behaviour have not run yet: the founder's first build is the test. F-01 still owns Developer
-ID signing, notarization and installers.
+**macOS test build (2026-12-18):** built and run on the founder's Apple Silicon Mac with `cargo xtask demo macos --smoke` (docs/demo/README-macos.md; ADRs 0370–0374), after one link fix (b2ca4dc, the reaper constructor reference). Founder-verified: the build, rendering, ⌘Q asking about unsaved files and the other ⌘ shortcuts, Elixir found when started from Finder, the C-14 install, and test runs with gutter icons. Smoke `ui.first_frame` = `editor.file_visible`: 500.9 ms on the first run after the build (cold), 177.1 ms on the second; the breakdown is pending a trace (the Linux Intel GPU is ~57 ms). Not yet reported: Retina/multi-display, FSEvents, Expert on macOS, process supervision, memory.
 
 ### 7.7 Incremental work — performance backlog (queued 2026-12-18)
 
@@ -918,6 +945,38 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - `edit.open` p95 within budget on `large-file-10k` on both renderers, interleaved with main.
 - A whole-file reformat of `large-file-10k`, and its undo, drop no frame: no frame over 16.7 ms on the UI thread on the Intel GPU, reported for both renderers.
 - `edit.input` not worse.
+
+### U-01 — Visual design pass: a polished native feel
+**Status:** ready (founder feedback, 2026-12-18) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress
+
+**Why (founder, after the first macOS run):** "The UI could use some work (it's a bit utilitarian and Linux looking rather than something more polished like IntelliJ or Xcode). The Elixir install worked and felt snappy but could use UI updates." Speed and behaviour were judged good: "snappy, fast, and seems to be doing what I'd expect."
+
+**Goal:** Iridis looks and feels like a polished native IDE on macOS and Windows, comparable to the IntelliJ New UI or Xcode, without giving up any speed.
+
+**Scope:**
+- Research what makes IntelliJ's New UI, Xcode and Nova feel polished, and record the findings in an ADR. The areas are spacing scale, typography, icon set, density, colour, borders and dividers, and selection, hover and focus states.
+- Per-OS conventions:
+  - macOS: SF Pro and SF Mono, a unified title bar and toolbar with traffic-light spacing, sidebar material if GPUI allows, and native-feeling scroll bars.
+  - Windows: Segoe UI Variable and Cascadia, and Mica if available.
+  - Linux: keep its look.
+- Design tokens shared by every view (spacing, radii, type scale, colour roles) and a real icon set under a permissive licence (Codicons, Lucide or similar), with the licence recorded.
+- Light and dark themes via B-07, with the WCAG AA contrast check.
+- Then restyle every surface:
+  - the title bar and toolbar;
+  - the navigator sidebar (Files, Applications, CHANGES, PACKAGES, Tests, Runtime);
+  - editor tabs, the gutter, the status bar and bottom panels;
+  - the palette and quick open, dialogs and banners;
+  - the toolchain doctor and install flow (named by the founder);
+  - the package view: the founder did not see Add Dependency, which appears only after Preview Change, below the diff. Primary actions must be visible without scrolling, for example in a sticky footer. Apply the same rule to every view with a confirm step (fetch panel, toolchain install, search and replace);
+  - the test tree, runtime view, Hex views and the fetch panel.
+- Before and after screenshots of every surface on macOS (from the founder) and Linux.
+
+**Acceptance:**
+- The founder judges it polished on macOS.
+- Every surface uses the tokens (no ad hoc colours or sizes; a lint or test checks this).
+- Contrast passes on both themes.
+- No regression in `launch.cold`, `ttw.s1` or `edit.input` (interleaved, both renderers).
+- Binary size growth reported.
 
 ### Q-01 — Tests that fail under machine load
 **Status:** done (2026-12-18; see below) · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none

@@ -762,6 +762,26 @@ Running log of ticket work, decisions and deviations, newest first.
   object; `#[used]` keeps `INIT`). The `CTOR_RAN` check is unchanged. Linux debug and
   release reaper tests pass, so the constructor is still linked there. `check-macos` cannot
   catch this (it does not link); only the Mac build can.
+- **Founder's first macOS run** (Apple Silicon, after b2ca4dc): the build succeeded; the
+  window renders; ⌘Q asks about unsaved files and the other ⌘ shortcuts work; started
+  from Finder, the right Elixir is found; the C-14 install worked and "felt snappy"; test
+  runs are "VERY fast" with the gutter icons. Smoke: `ui.first_frame` = `editor.file_visible`
+  at 500.9 ms on the first run after the build and 177.1 ms on the second (a trace is
+  requested; Linux Intel GPU is ~57 ms). UI feedback: "a bit utilitarian and Linux looking
+  rather than something more polished like IntelliJ or Xcode", including the install flow.
+  New ticket U-01, a visual design pass, to run together with B-07.
+- **Founder report: Add Dependency "button was disabled"** (macOS, sample_project). In the
+  package view only two controls can be disabled: the **Add to** target picker, disabled by
+  design when there is one `mix.exs` (so a single-app project showed a greyed-out button),
+  and **Preview Change**, which needs a release, a valid requirement, a target and the
+  project model. The view also kept the model it was opened with, so a model that arrived
+  late or changed never reached it. Fixed: one target is plain text, Preview Change says
+  why it is unavailable, and new project models are pushed into an open package view.
+  Correction (founder): the button was not disabled, it was not seen: Add Dependency only
+  appears after Preview Change, below the diff. The fixes above stay (the stale model was
+  a real latent bug); making the action visible is part of U-01.
+- **C-15 queued** (founder request): remove a dependency from PACKAGES or the package view, with preview, usage warning from the workspace index, `mix deps.unlock --unused` in a `DepTransaction`, and Restore.
+
 - **Q-01 done.** The `ide-git` `no_writes` and `stat_cache` tests built "racy" repositories
   whose state depended on all writes landing in one clock second (git and gix compare index
   times in whole seconds); a second boundary under load broke them. They now set every
