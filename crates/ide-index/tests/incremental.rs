@@ -368,7 +368,11 @@ fn disjoint_edits(text: &str, rng: &mut Rng, n: usize) -> Vec<(usize, usize, &'s
     cuts.chunks(2)
         .map(|c| {
             let end = c[1].min(c[0] + 12);
-            (c[0], char_boundary(text, end), SNIPPETS[rng.below(SNIPPETS.len())])
+            (
+                c[0],
+                char_boundary(text, end),
+                SNIPPETS[rng.below(SNIPPETS.len())],
+            )
         })
         .collect()
 }
@@ -383,15 +387,19 @@ fn as_edits<'a>(v: &'a [(usize, usize, &'static str)]) -> Vec<TextEdit<'a>> {
         .collect()
 }
 
-fn same_as_fresh(file: &ParsedFile, what: &str) {
+fn same_as_fresh(file: &ParsedFile, what: &str, step: usize) {
     let fresh = ParsedFile::new(file.text().to_owned());
-    assert_eq!(file.dump(), fresh.dump(), "{what}: symbols differ");
+    assert_eq!(file.dump(), fresh.dump(), "{what} {step}: symbols differ");
     assert_eq!(
         file.tree().root_node().to_sexp(),
         fresh.tree().root_node().to_sexp(),
-        "{what}: trees differ"
+        "{what} {step}: trees differ"
     );
-    assert_eq!(file.lines().line_count(), fresh.lines().line_count(), "{what}");
+    assert_eq!(
+        file.lines().line_count(),
+        fresh.lines().line_count(),
+        "{what} {step}"
+    );
 }
 
 #[test]
@@ -403,7 +411,7 @@ fn disjoint_edits_match_a_fresh_parse() {
         let edits = disjoint_edits(file.text(), &mut rng, 1 + step * 3);
         file.edit_disjoint_deferred(&as_edits(&edits));
         file.refresh_symbols();
-        same_as_fresh(&file, &format!("step {step}"));
+        same_as_fresh(&file, "step", step);
     }
 }
 
@@ -426,7 +434,11 @@ fn a_detached_reparse_installs_current_or_replays_edits_since() {
         // Highlighting, folds and context work on the interpolated tree.
         let len = file.text().len();
         hl.highlight(&file, 0..len, &mut spans);
-        assert!(spans.iter().all(|s| (s.end as usize) <= len && s.start < s.end));
+        assert!(
+            spans
+                .iter()
+                .all(|s| (s.end as usize) <= len && s.start < s.end)
+        );
         let t = file.text();
         assert!(
             spans
@@ -459,7 +471,7 @@ fn a_detached_reparse_installs_current_or_replays_edits_since() {
         );
         assert!(!file.is_interpolated());
         file.refresh_symbols();
-        same_as_fresh(&file, &format!("detached step {step}"));
+        same_as_fresh(&file, "detached step", step);
     }
 }
 
@@ -470,29 +482,37 @@ fn only_the_newest_detached_reparse_installs() {
     let e1 = disjoint_edits(file.text(), &mut rng, 10);
     let first = file.edit_disjoint_detached(&as_edits(&e1), None).run();
     let e2 = disjoint_edits(file.text(), &mut rng, 10);
-    let second = file.edit_disjoint_detached(&as_edits(&e2), Some(0..100)).run();
+    let second = file
+        .edit_disjoint_detached(&as_edits(&e2), Some(0..100))
+        .run();
     assert_eq!(file.install(first).0, ide_index::Installed::Stale);
     assert!(file.is_interpolated());
     assert_eq!(file.install(second).0, ide_index::Installed::Current);
-    same_as_fresh(&file, "newest");
+    same_as_fresh(&file, "newest", 0);
     // A replaced text drops the reparse in flight.
     let e3 = disjoint_edits(file.text(), &mut rng, 4);
     let third = file.edit_disjoint_detached(&as_edits(&e3), None).run();
     file.set_text("defmodule A do\nend\n");
     assert_eq!(file.install(third).0, ide_index::Installed::Stale);
-    same_as_fresh(&file, "replaced");
+    same_as_fresh(&file, "replaced", 0);
     // Another file's reparse never installs.
     let mut other = ParsedFile::new("defmodule B do\nend\n");
-    let job = other.edit_disjoint_detached(&[TextEdit {
-        start: 0,
-        old_end: 0,
-        new_text: "# x\n",
-    }], None);
+    let job = other.edit_disjoint_detached(
+        &[TextEdit {
+            start: 0,
+            old_end: 0,
+            new_text: "# x\n",
+        }],
+        None,
+    );
     let mut file2 = ParsedFile::new("defmodule B do\nend\n");
-    file2.edit_disjoint_detached(&[TextEdit {
-        start: 0,
-        old_end: 0,
-        new_text: "# x\n",
-    }], None);
+    file2.edit_disjoint_detached(
+        &[TextEdit {
+            start: 0,
+            old_end: 0,
+            new_text: "# x\n",
+        }],
+        None,
+    );
     assert_eq!(file2.install(job.run()).0, ide_index::Installed::Stale);
 }

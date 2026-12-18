@@ -373,12 +373,7 @@ async fn pacer(cx: &mut AsyncWindowContext) -> Vec<f64> {
         TICKS.with(|t| t.borrow().len() > 30)
     })
     .await;
-    TICKS.with(|t| {
-        t.borrow()
-            .windows(2)
-            .map(|w| ms(w[1] - w[0]))
-            .collect()
-    })
+    TICKS.with(|t| t.borrow().windows(2).map(|w| ms(w[1] - w[0])).collect())
 }
 
 #[derive(Default)]
@@ -470,7 +465,6 @@ struct OpenPhases {
     /// That frame's draw (workspace render start → editor paint end).
     draw: f64,
 }
-
 
 async fn measure(
     editors: &Entity<Editors>,
@@ -754,9 +748,11 @@ async fn record_bulk(
     cx: &mut AsyncWindowContext,
     edit: impl FnOnce(&mut Window, &mut App) -> usize,
 ) -> Bulk {
-    REC.with(|r| *r.borrow_mut() = Recording {
-        on: true,
-        ..Recording::default()
+    REC.with(|r| {
+        *r.borrow_mut() = Recording {
+            on: true,
+            ..Recording::default()
+        }
     });
     cx.update(|window, cx| {
         window
@@ -884,13 +880,17 @@ async fn bulk_edits(
     let p = path.clone();
     let reformat = record_bulk(editors, &path, cx, |window, cx| {
         editors
-            .update(cx, |e, cx| e.apply_reformat(&p, version, &plan, &old, window, cx))
+            .update(cx, |e, cx| {
+                e.apply_reformat(&p, version, &plan, &old, window, cx)
+            })
             .map_or(0, |a| a.hunks)
     })
     .await;
-    let key = |k: &'static str| move |window: &mut Window, cx: &mut App| {
-        window.dispatch_keystroke(Keystroke::parse(k).expect("key"), cx);
-        0
+    let key = |k: &'static str| {
+        move |window: &mut Window, cx: &mut App| {
+            window.dispatch_keystroke(Keystroke::parse(k).expect("key"), cx);
+            0
+        }
     };
     // Control: the same window with no edit, one redraw requested (frames as they come).
     let idle = record_bulk(editors, &path, cx, |window, _| {

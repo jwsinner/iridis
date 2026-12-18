@@ -232,8 +232,8 @@ fn text_edits(edits: &[(usize, usize, String)]) -> Vec<TextEdit<'_>> {
         .collect()
 }
 
-/// The UI thread's share of a bulk edit since ADR 0431: text, line index and tree moved in
-/// one pass, no parse (that runs on a worker).
+// The UI thread's share of a bulk edit since ADR 0431: text, line index and tree moved in
+// one pass, no parse (that runs on a worker).
 #[library_benchmark]
 #[bench::reformat_10k(setup = bulk_setup)]
 fn bulk_detached((mut f, edits): BulkInput) -> (ParsedFile, ide_index::Reparse) {
@@ -243,7 +243,7 @@ fn bulk_detached((mut f, edits): BulkInput) -> (ParsedFile, ide_index::Reparse) 
     black_box((f, job))
 }
 
-/// The same edits applied in one pass and reparsed once on this thread.
+// The same edits applied in one pass and reparsed once on this thread.
 #[library_benchmark]
 #[bench::reformat_10k(setup = bulk_setup)]
 fn bulk_disjoint_deferred((mut f, edits): BulkInput) -> ParsedFile {
@@ -251,8 +251,8 @@ fn bulk_disjoint_deferred((mut f, edits): BulkInput) -> ParsedFile {
     black_box(f)
 }
 
-/// The path before ADR 0431 (ADR 0361's split): each edit moves the rest of the text, last
-/// first, then one reparse.
+// The path before ADR 0431 (ADR 0361's split): each edit moves the rest of the text, last
+// first, then one reparse.
 #[library_benchmark]
 #[bench::reformat_10k(setup = bulk_setup)]
 fn bulk_many_deferred((mut f, edits): BulkInput) -> ParsedFile {

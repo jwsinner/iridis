@@ -1900,14 +1900,11 @@ impl Editors {
 
     /// Perf driver: whether `path`'s parse is the editor's text (no reparse in flight).
     pub(crate) fn perf_parse_settled(&self, path: &Path) -> bool {
-        self.tabs
-            .iter()
-            .find(|t| t.path == path)
-            .is_none_or(|t| {
-                t.parse
-                    .as_ref()
-                    .is_none_or(|p| !p.borrow().file.is_interpolated())
-            })
+        self.tabs.iter().find(|t| t.path == path).is_none_or(|t| {
+            t.parse
+                .as_ref()
+                .is_none_or(|p| !p.borrow().file.is_interpolated())
+        })
     }
 
     /// Perf driver: close `path`'s tab, discarding its edits.
