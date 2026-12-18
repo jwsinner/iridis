@@ -4727,10 +4727,13 @@ name = "ide-git"
 version = "0.0.1"
 dependencies = [
  "gix",
+ "gungraun",
  "ide-doc",
  "ide-fs",
+ "ide-perf",
  "imara-diff",
  "memchr",
+ "notify",
  "xxhash-rust",
 ]
 

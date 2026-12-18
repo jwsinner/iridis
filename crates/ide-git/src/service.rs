@@ -345,10 +345,9 @@ fn run(
     loop {
         if !pending.is_empty() || !abs.is_empty() {
             if !abs.is_empty() {
-                let refs: Vec<&Path> = abs.iter().map(PathBuf::as_path).collect();
                 pending
                     .paths
-                    .extend(scope_paths(latest.as_deref(), &repo, &refs));
+                    .extend(scope_paths(latest.as_deref(), &repo, &abs));
                 abs.clear();
             }
             let what = std::mem::take(&mut pending);

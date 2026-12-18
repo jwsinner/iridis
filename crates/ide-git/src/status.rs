@@ -592,6 +592,7 @@ impl StatusEngine {
         let tree_changed = all || new_tree != self.head_tree;
         self.head_tree = new_tree;
         let mut index_changed = false;
+        let mut extra_paths: Vec<BString> = Vec::new();
         if all || what.index {
             stats.index_read = true;
             let index = self.local.open_index().or_else(|_| {
@@ -604,19 +605,36 @@ impl StatusEngine {
             index_changed = all || fp != self.index_fp;
             stats.index_unchanged = !index_changed;
             self.index_fp = fp;
+            if !index_changed && let Some(old) = &self.index {
+                // Same entries, but a command that restores files (`git stash`,
+                // `git checkout -- f`, `git reset --hard`) records new stat data for the
+                // files it wrote: re-check exactly those. A `git status` refresh records
+                // the stat data we already hold in memory, so it adds nothing.
+                restat_paths(old, &index, &mut extra_paths);
+            }
             // git's own refreshed stat data is at least as good as ours.
             self.index = Some(index);
         }
         bases_changed |= index_changed || tree_changed;
         stats.read_us = micros(t_read);
         let run_tree = tree_changed || index_changed;
+        let merged;
+        let what_paths: &[BString] = if extra_paths.is_empty() {
+            &what.paths
+        } else {
+            extra_paths.extend(what.paths.iter().cloned());
+            extra_paths.sort();
+            extra_paths.dedup();
+            merged = extra_paths;
+            &merged
+        };
         let whole =
-            all || index_changed || what.worktree || what.paths.iter().any(|p| p.is_empty());
+            all || index_changed || what.worktree || what_paths.iter().any(|p| p.is_empty());
         let paths: Option<&[BString]> = if whole {
             None
-        } else if !what.paths.is_empty() && what.paths.len() <= MAX_PARTIAL_PATHS {
-            Some(&what.paths)
-        } else if !what.paths.is_empty() {
+        } else if !what_paths.is_empty() && what_paths.len() <= MAX_PARTIAL_PATHS {
+            Some(what_paths)
+        } else if !what_paths.is_empty() {
             None
         } else {
             Some(&[])
@@ -763,7 +781,10 @@ impl StatusEngine {
             stats.tree_index_us = us;
         }
         if let Some((wt, us)) = wt {
-            let wt = wt?;
+            let mut wt = wt?;
+            if let Some(index) = self.index.as_ref() {
+                fix_collapsed(&self.local, index, &mut wt.items, &self.options)?;
+            }
             stats.worktree_us = us;
             stats.worktree = Some(paths.map_or(0, <[BString]>::len));
             stats.stat_updates = wt.stat_updates.len();
@@ -854,6 +875,21 @@ impl StatusEngine {
             bases_changed,
             entries,
             arena,
+        }
+    }
+}
+
+/// Paths whose stat data differs between two indexes with the same entries (capped just
+/// above [`MAX_PARTIAL_PATHS`]; more means "check everything").
+fn restat_paths(old: &gix::index::File, new: &gix::index::File, out: &mut Vec<BString>) {
+    let (ob, nb) = (old.path_backing(), new.path_backing());
+    for (o, n) in old.entries().iter().zip(new.entries()) {
+        if o.stat != n.stat {
+            debug_assert_eq!(o.path_in(ob), n.path_in(nb));
+            out.push(n.path_in(nb).to_owned());
+            if out.len() > MAX_PARTIAL_PATHS {
+                return;
+            }
         }
     }
 }
@@ -1161,6 +1197,74 @@ fn index_worktree(
     })
 }
 
+fn has_index_entries_under(index: &gix::index::File, dir: &BStr) -> bool {
+    let mut prefix = dir.to_owned();
+    prefix.push(b'/');
+    index
+        .prefixed_entries_range(prefix.as_bstr())
+        .is_some_and(|r| !r.is_empty())
+}
+
+/// git never collapses a directory that has index entries below it (e.g. all its tracked
+/// files were deleted and new ones created); gix's walk can. Such entries are replaced by
+/// their untracked files, collapsed again at the highest directory without index entries.
+fn fix_collapsed(
+    repo: &gix::Repository,
+    index: &gix::index::File,
+    items: &mut Vec<Unstaged>,
+    options: &StatusOptions,
+) -> Result<(), GitError> {
+    let wrong: Vec<BString> = items
+        .iter()
+        .filter(|e| {
+            e.kind == EntryKind::UntrackedDir && has_index_entries_under(index, e.path.as_bstr())
+        })
+        .map(|e| e.path.clone())
+        .collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    items.retain(|e| !wrong.contains(&e.path));
+    let files_opts = StatusOptions {
+        untracked: Untracked::Files,
+        ..options.clone()
+    };
+    let expanded = index_worktree(repo, index, &wrong, &files_opts)?;
+    let collapse = options.untracked == Untracked::Collapsed;
+    for e in expanded.items {
+        if e.kind != EntryKind::Untracked {
+            continue;
+        }
+        let mut path = e.path.clone();
+        let mut kind = EntryKind::Untracked;
+        if collapse {
+            // Highest ancestor (below the wrongly collapsed one) without index entries.
+            let base = wrong
+                .iter()
+                .find(|w| under(&e.path, w))
+                .map_or(0, |w| w.len() + 1);
+            let mut at = base;
+            while let Some(slash) = e.path[at..].iter().position(|&b| b == b'/') {
+                let dir = e.path[..at + slash].as_bstr();
+                if !has_index_entries_under(index, dir) {
+                    path = dir.to_owned();
+                    kind = EntryKind::UntrackedDir;
+                    break;
+                }
+                at += slash + 1;
+            }
+        }
+        items.push(Unstaged {
+            path,
+            change: None,
+            kind,
+        });
+    }
+    items.sort_by(|a, b| a.path.cmp(&b.path));
+    items.dedup_by(|a, b| a.path == b.path);
+    Ok(())
+}
+
 /// Whether `path` is `scope` or below it.
 fn under(path: &[u8], scope: &[u8]) -> bool {
     path.starts_with(scope) && (path.len() == scope.len() || path[scope.len()] == b'/')
@@ -1185,13 +1289,14 @@ fn merge_partial(cache: &mut Vec<Unstaged>, fresh: Vec<Unstaged>, paths: &[BStri
     *cache = out;
 }
 
-/// Widens changed worktree paths for a partial refresh: a path inside a collapsed
-/// untracked directory refreshes that directory (so it can collapse or disappear), and
-/// paths are made repository-relative.
-pub(crate) fn scope_paths(status: Option<&Status>, repo: &Repo, abs: &[&Path]) -> Vec<BString> {
+/// Turns changed worktree paths (absolute) into [`Refresh::paths`]: repository-relative,
+/// a path inside a collapsed untracked directory widened to that directory (so it can
+/// collapse or disappear), paths covered by another one dropped. `status` is the latest
+/// snapshot.
+pub fn scope_paths(status: Option<&Status>, repo: &Repo, abs: &[impl AsRef<Path>]) -> Vec<BString> {
     let mut out: Vec<BString> = Vec::with_capacity(abs.len());
     for p in abs {
-        let Some(rel) = repo.rel_path(p) else {
+        let Some(rel) = repo.rel_path(p.as_ref()) else {
             continue;
         };
         if rel.is_empty() {

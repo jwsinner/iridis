@@ -22,5 +22,16 @@ imara-diff = "0.2.0"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 memchr = "2"
 
+[dev-dependencies]
+ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
+gungraun = "0.20.1"
+# Records file system events in the no-write test (same version as ide-fs's).
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+
+# Instruction counts: change markers per keystroke on a 10k-line file.
+[[bench]]
+name = "instr_git"
+harness = false
+
 [lints]
 workspace = true
