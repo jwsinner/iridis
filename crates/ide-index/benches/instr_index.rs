@@ -108,7 +108,9 @@ fn highlight_setup() -> HighlightInput {
 
 /// The first 60 lines of `f`.
 fn first_screen(f: &ParsedFile) -> Range<usize> {
-    0..f.lines().line_start(60).map_or(f.text().len(), |b| b as usize)
+    0..f.lines()
+        .line_start(60)
+        .map_or(f.text().len(), |b| b as usize)
 }
 
 /// The `~H`-heavy LiveView component fixture, whole, highlighter warm (HEEx trees cached).
