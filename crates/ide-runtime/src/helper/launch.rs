@@ -92,10 +92,21 @@ impl HelperDist {
         let _ = write!(name, "runtime-helper-{HELPER_VSN}-{:016x}", beams_hash());
         let dir = cache_root.join(&name);
         let ebin = dir.join("ebin");
-        if dir.join("stamp").is_file() {
+        if is_complete(&dir) {
             return Ok(HelperDist { ebin });
         }
         fs::create_dir_all(cache_root)?;
+        // A directory without a stamp or with missing beams was damaged (cache cleaners,
+        // partial restores): installs only ever appear complete, by rename. Move it aside
+        // atomically, then delete it.
+        if dir.exists() {
+            let mut stale = String::with_capacity(64);
+            let _ = write!(stale, ".{name}.stale-{}", std::process::id());
+            let stale = cache_root.join(stale);
+            if fs::rename(&dir, &stale).is_ok() {
+                let _ = fs::remove_dir_all(&stale);
+            }
+        }
         let mut tmp_name = String::with_capacity(64);
         let _ = write!(
             tmp_name,
@@ -117,7 +128,7 @@ impl HelperDist {
         if result.is_err() {
             let _ = fs::remove_dir_all(&tmp);
             // Another process may have installed the same content first.
-            if !dir.join("stamp").is_file() {
+            if !is_complete(&dir) {
                 result?;
             }
         }
@@ -133,6 +144,14 @@ impl HelperDist {
     pub fn ebin(&self) -> &Path {
         &self.ebin
     }
+}
+
+/// Whether `dir` holds a finished install: the stamp and every beam at its embedded size.
+fn is_complete(dir: &Path) -> bool {
+    dir.join("stamp").is_file()
+        && BEAMS.iter().all(|(file, bytes)| {
+            fs::metadata(dir.join("ebin").join(file)).is_ok_and(|m| m.len() == bytes.len() as u64)
+        })
 }
 
 /// Why the helper cannot be injected.
@@ -282,6 +301,14 @@ mod tests {
         let a = HelperDist::install(&root).unwrap();
         let b = HelperDist::install(&root).unwrap();
         assert_eq!(a, b);
+        for (file, bytes) in BEAMS {
+            assert_eq!(fs::read(a.ebin().join(file)).unwrap(), bytes);
+        }
+        // A damaged install (beam missing; then stamp missing) is replaced, not trusted.
+        fs::remove_file(a.ebin().join(BEAMS[1].0)).unwrap();
+        assert_eq!(HelperDist::install(&root).unwrap(), a);
+        fs::remove_file(a.ebin().parent().unwrap().join("stamp")).unwrap();
+        assert_eq!(HelperDist::install(&root).unwrap(), a);
         for (file, bytes) in BEAMS {
             assert_eq!(fs::read(a.ebin().join(file)).unwrap(), bytes);
         }
