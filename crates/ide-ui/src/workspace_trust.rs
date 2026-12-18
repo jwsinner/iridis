@@ -163,6 +163,7 @@ impl Workspace {
         // Git filter drivers follow trust (C-09 step 1).
         self.git_trust_changed(cx);
         self.hex_trust_changed(cx);
+        self.warm_trust_changed(cx);
         let msg = if elsewhere {
             format!("{} was trusted in another window", self.project_name)
         } else {
@@ -279,6 +280,7 @@ impl Workspace {
         self.refresh_trust_badge(cx);
         self.git_trust_changed(cx);
         self.hex_trust_changed(cx);
+        self.warm_trust_changed(cx);
         let what = if stopped == 0 {
             String::new()
         } else {

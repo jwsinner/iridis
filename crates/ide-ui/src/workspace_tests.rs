@@ -89,6 +89,7 @@ impl TestsUi {
             ),
             cx.subscribe_in(&dock, window, |this, _, ev: &DockEvent, _, cx| match ev {
                 DockEvent::Notice(msg) => this.status.update(cx, |s, cx| s.notice(msg.clone(), cx)),
+                DockEvent::CancelWarmUp => this.warm_cancel(cx),
             }),
             cx.subscribe_in(
                 &results,

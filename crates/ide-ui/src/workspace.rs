@@ -42,6 +42,8 @@ use crate::prefetch::{self, Outlined, Prefetch, Walked};
 use crate::services::{ProjectServices, ServicesEvent};
 use crate::status::{StatusBar, StatusEvent, Toolchain};
 
+#[path = "workspace_fetch.rs"]
+mod fetch_flow;
 #[path = "workspace_files.rs"]
 mod file_ops;
 #[path = "workspace_format.rs"]
@@ -62,6 +64,8 @@ mod session_flow;
 mod tests_flow;
 #[path = "workspace_trust.rs"]
 mod trust_flow;
+#[path = "workspace_warm.rs"]
+mod warm_flow;
 use git_flow::GitUi;
 use lsp_ui::LspUi;
 use tests_flow::TestsUi;
@@ -93,6 +97,11 @@ pub(crate) enum Aux {
         view: Entity<crate::runtime_ui::view::RuntimeView>,
         _sub: Subscription,
     },
+    /// The dependency fetch of the last add (C-13; ADR 0402). Its subscription lives in
+    /// the workspace's fetch state: the panel outlives being shown.
+    Fetch {
+        view: Entity<crate::hex_ui::fetch::FetchPanel>,
+    },
 }
 
 /// The main window's root view.
@@ -107,6 +116,10 @@ pub struct Workspace {
     aux: Option<Aux>,
     /// Hex packages: PACKAGES navigator and package view (C-11/C-12).
     hex: hex_flow::HexUi,
+    /// Dependency fetch and rollback after an add (C-13).
+    fetch: fetch_flow::FetchUi,
+    /// Warm on open (C-08).
+    warm: warm_flow::WarmUi,
     /// Formatting: format on save, the format in flight, the last failure (C-07).
     format: format_flow::FormatUi,
     /// Session saving and the startup session (B-06).
@@ -187,6 +200,7 @@ impl Workspace {
         crate::file_tree::bind_keys(cx);
         crate::diff_view::bind_keys(cx);
         crate::hex_ui::detail::bind_keys(cx);
+        crate::hex_ui::fetch::bind_keys(cx);
         crate::runtime_ui::view::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|_| OutlineView::new());
@@ -267,6 +281,7 @@ impl Workspace {
                         this.services.update(cx, |s, cx| s.file_changed(path, cx));
                         this.tests_saved(path, cx);
                         this.hex_file_changed(path, cx);
+                        this.fetch_saved(path, window, cx);
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -303,10 +318,12 @@ impl Workspace {
                             .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx));
                         this.tests_model(model, cx);
                         this.hex_model(model, cx);
+                        this.warm_model(model, *probing, cx);
                     }
                     ServicesEvent::Runnable => {
                         this.tests_services_changed(cx);
                         this.runtime_runnable_changed(window, cx);
+                        this.warm_runnable_changed(cx);
                     }
                     ev @ ServicesEvent::ExpertConsent { .. } => {
                         this.trust_services_event(ev, window, cx)
@@ -331,6 +348,7 @@ impl Workspace {
                         this.show_nav(NavTab::Changes, cx);
                         this.git_refresh(cx);
                     }
+                    StatusEvent::Warm => this.warm_status_clicked(cx),
                 },
             ),
             // Quitting: save the project tree for the next open (P-06: the folder's
@@ -366,6 +384,8 @@ impl Workspace {
             session: session_flow::SessionUi::default(),
             index,
             hex,
+            fetch: fetch_flow::FetchUi::default(),
+            warm: warm_flow::WarmUi::new(cx),
             format: format_flow::FormatUi::default(),
             file_tree,
             outline,
@@ -455,8 +475,10 @@ impl Workspace {
         let mut pf = self.prefetch.take().filter(|p| p.root == root);
         let tests = pf.as_mut().and_then(|p| p.tests.take());
         self.tests_open(root.clone(), tests, cx);
-        // The previous folder's run ends with it.
+        // The previous folder's run ends with it, and so do its warm-up and fetch panel.
         self.runtime_shutdown(cx);
+        self.warm_open(cx);
+        self.fetch_reset();
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -1708,6 +1730,7 @@ impl Render for Workspace {
             Some(Aux::Diff { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Package { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Runtime { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Fetch { view }) => view.clone().into_any_element(),
             None => self.editors.clone().into_any_element(),
         };
         let editors: AnyElement = match self.render_bottom(cx) {
@@ -1768,6 +1791,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowFormatterOutput, window, cx| {
                 this.show_formatter_output(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &WarmUpSettings, window, cx| {
+                this.warm_settings_dialog(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CancelWarmUp, _, cx| this.warm_cancel(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowDependencyFetch, window, cx| {
+                    this.fetch_show(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.editors.update(cx, |e, cx| e.close_active(window, cx))
             }))
