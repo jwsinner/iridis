@@ -1,5 +1,5 @@
 //! Allocation discipline (tickets §3.4): counts heap allocations during steady-state
-//! reparse, extraction and highlighting.
+//! reparse, extraction, highlighting and cold scanning.
 //!
 //! Two counters: Rust's global allocator (our code) and tree-sitter's C allocator, installed
 //! through `tree_sitter::set_allocator` before any other tree-sitter call. Only the thread
@@ -11,7 +11,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ffi::c_void;
 
-use ide_index::{HighlightSpan, Highlighter, ParsedFile, testgen};
+use ide_index::{HighlightSpan, Highlighter, ParsedFile, Scanner, testgen};
 
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
@@ -166,7 +166,29 @@ fn steady_state_allocations() {
             .any(|s| s.kind == ide_index::HighlightKind::Tag)
     );
 
+    // Cold scanner (A-10b): a warmed scanner over a varied set of files (fixtures with
+    // heredocs, sigils, interpolation, `~H`, invalid code, mix.exs, plus the generated
+    // file) allocates nothing per file: token, line and frame buffers are reused.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut texts: Vec<Vec<u8>> = ide_index::list_sources(&root, true)
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| std::fs::read(p).unwrap())
+        .collect();
+    texts.push(testgen::large_file(3_000).into_bytes());
+    assert!(texts.len() > 20, "fixture set too small: {}", texts.len());
+    let mut scanner = Scanner::new();
+    let mut found = 0usize;
+    let (scan_rust, scan_c) = measure(20, || {
+        for t in &texts {
+            found += scanner.scan(t).functions.len();
+        }
+    });
+    assert!(found > 0);
+    let scan_rust = scan_rust / texts.len() as f64;
+
     println!("allocations per call (rust / tree-sitter C):");
+    println!("  cold scanner, per file:            {scan_rust:.2} / {scan_c:.2}");
     println!("  edit (1 char) + reparse + extract: {edit_rust:.2} / {edit_c:.2}");
     println!("  same edit, 50k-line file:          {big_rust:.2} / {big_c:.2}");
     println!("  extract only (unchanged tree):     {ex_rust:.2} / {ex_c:.2}");
@@ -182,6 +204,11 @@ fn steady_state_allocations() {
     assert_eq!(hl_rust, 0.0, "Rust allocations on highlight");
     assert_eq!(hx_rust, 0.0, "Rust allocations on HEEx highlight");
     assert_eq!(hx_c, 0.0, "HEEx trees must be cached between frames");
+    assert_eq!(
+        scan_rust, 0.0,
+        "Rust allocations per file in the cold scanner"
+    );
+    assert_eq!(scan_c, 0.0, "the cold scanner must not touch tree-sitter");
     // tree-sitter's own allocations are bounded (measured; see docs/perf/a-10-index.md).
     // Ceilings are 2x the measured values so regressions are caught.
     assert!(edit_c <= 800.0, "tree-sitter allocations on edit: {edit_c}");

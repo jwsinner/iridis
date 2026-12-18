@@ -144,7 +144,7 @@ pub(crate) enum Op {
     And,
     Eq,
     Neq,
-    MatchOp, // =~
+    TextMatch, // =~
     StrictEq,
     StrictNeq,
     Lt,
@@ -1210,7 +1210,6 @@ fn after_newline(src: &[u8], seg_start: usize, i: usize) -> bool {
 #[inline]
 fn utf8_len(b: u8) -> usize {
     match b {
-        0 => 0,
         0x00..=0x7f => 1,
         0xc0..=0xdf => 2,
         0xe0..=0xef => 3,
@@ -1251,7 +1250,7 @@ fn operator(s: &[u8]) -> Option<(Op, usize)> {
         b'=' => match (b(1), b(2)) {
             (b'=', b'=') => (StrictEq, 3),
             (b'=', _) => (Eq, 2),
-            (b'~', _) => (MatchOp, 2),
+            (b'~', _) => (TextMatch, 2),
             (b'>', _) => (Assoc, 2),
             _ => (Match, 1),
         },

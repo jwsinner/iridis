@@ -229,8 +229,8 @@ enum Engine {
 impl Engine {
     fn new(kind: IndexEngine) -> Self {
         match kind {
-            IndexEngine::Scanner => Engine::Scanner(Box::new(Scanner::new())),
-            IndexEngine::TreeSitter => Engine::TreeSitter(Box::new(FileIndexer::new())),
+            IndexEngine::Scanner => Engine::Scanner(Box::default()),
+            IndexEngine::TreeSitter => Engine::TreeSitter(Box::default()),
         }
     }
 

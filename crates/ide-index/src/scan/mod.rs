@@ -505,7 +505,7 @@ impl Parse<'_> {
             Match => (70, true),
             OrOr | OrOrOr | Or => (80, false),
             AndAnd | AndAndAnd | And => (90, false),
-            Eq | Neq | MatchOp | StrictEq | StrictNeq => (100, false),
+            Eq | Neq | TextMatch | StrictEq | StrictNeq => (100, false),
             Lt | Gt | Le | Ge => (110, false),
             Pipe | LShift3 | RShift3 | LShiftTilde | TildeRShift | LTilde | TildeR | LTildeR
             | LBarR => (120, false),
