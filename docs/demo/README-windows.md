@@ -414,6 +414,8 @@ What to check on Windows (please report each):
     held). In the RUN dock and the CONSOLE's app output they are underlined: a plain click
     opens them. Project files open for editing; dependency, Elixir and OTP sources open
     read-only, and the status bar says which.
+
+    ![Frames underlined in the RUN dock's output of a Mix task](img/run-dock-links.png)
   - **Run Configurations…** (palette, or the button in the TERMINAL tab): name a Mix task,
     an IEx session (`iex -S mix …`) or a program, with a folder and environment variables.
     A variable whose name or value looks like a credential (TOKEN, SECRET, PASSWORD, `_KEY`,

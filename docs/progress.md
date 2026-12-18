@@ -4,6 +4,27 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **C-06** run dock, IEx and terminal (ADRs 0410–0416):
+  - New crate `ide-term` on `alacritty_terminal` =0.26.0 (Apache-2.0; ide-proc keeps the
+    PTY): screen with reflow, bounded scrollback (10,000 lines) with a dropped-lines count,
+    selection, synchronized updates, OSC 52 copy-only, damage-driven snapshots; sessions on
+    reader/writer threads under a fair lock; xterm keys, paste, mouse and focus encoding;
+    the user's shell; stack-frame links. Parse 92–129 MB/s (vt100 52–107).
+  - TERMINAL tab: tabs, login shell on macOS, project root, toolchain PATH in trusted
+    folders; selection, copy/paste, wheel and Shift+PageUp history, a badge with "older
+    output dropped"; Ctrl+` / Ctrl+Shift+`. The CONSOLE's Run in IEx uses the same terminal
+    (vt100 and `runtime_ui::term` removed).
+  - Links (`lib/x.ex:12`, `(app vsn) lib/x.ex:3: M.f/2`, deps, Elixir and OTP sources) in
+    the RUN dock, the CONSOLE and terminals; workspace files editable, the rest read-only.
+  - Run configurations (Mix task / IEx / program, env, directory), per project in app
+    data; secret variables never written, asked once per session; Stop and Restart; through
+    trust and the job queue.
+  - Untrusted folders: no terminal starts by itself; a started one is the user's shell
+    without toolchain PATH, marked untrusted; run configurations disabled.
+  - GUI flood (50 MB): UI timer p99 ≤ 24 ms late, prepaint ~0.5 ms per frame;
+    `ttw.s1` and `edit.input` unchanged in paired A/B on both renderers.
+    Report: `docs/perf/c-06-terminal.md`. Proposed (ADR 0416, exact TOML): `ide-term` in
+    `perf/hot-crates.toml`, budget `terminal.flood.ui_lateness` p99 ≤ 33 ms.
 - **P-07** runtime refresh tail (ADRs 0390–0395):
   - Measured, not assumed (ADR 0391's per-part log lines and frame timeline). The UI-thread
     wait was real but ours: the "Waiting for :otp_lab" redraw right before `Ready` put a
