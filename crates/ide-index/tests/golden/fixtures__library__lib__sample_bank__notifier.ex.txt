@@ -1,0 +1,18 @@
+Module SampleBank.Notifier @ 1:1-44:4
+  @callback notify/2 @ 4:3-4:90
+  @callback channel/0 @ 5:3-5:32
+  @macrocallback silence/1 @ 6:3-6:57
+  @spec deliver/3 @ 10:3-10:76
+  def deliver/3 (Public) @ 11:3-13:6
+    clause/3 name@11:7-11:14 @ 11:3-13:6
+  Module Log @ 15:3-29:6
+    def notify/2 (Public) @ 22:5-25:8
+      clause/2 name@22:9-22:15 @ 22:5-25:8
+    def channel/0 (Public) @ 28:5-28:26
+      clause/0 name@28:9-28:16 @ 28:5-28:26
+  Module Inbox @ 31:3-43:6
+    def notify/2 (Public) @ 36:5-39:8
+      clause/2 name@36:9-36:15 @ 36:5-39:8
+    def channel/0 (Public) @ 42:5-42:28
+      clause/0 name@42:9-42:16 @ 42:5-42:28
+errors=0 missing=0

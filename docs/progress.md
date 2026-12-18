@@ -4,6 +4,15 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **A-10** structural index (`ide-index`): tree-sitter 0.27 + tree-sitter-elixir 0.3.5 +
+  tree-sitter-heex 0.8.1 (ADR 0008). `ParsedFile` with incremental edits, syntactic extraction
+  (modules, functions with clauses and arity ranges, typespec names, ExUnit blocks, `~H`
+  regions, `deps` literal), visible-range highlighter with a HEEx layer (ADR 0009), interned
+  `SymbolTable` and parallel cold index (ADR 0010), interim percentile harness (ADR 0012).
+  `index.reparse` p95 0.74 ms (budget 2 ms); cold index ≈ 240× warm floor, so A-10b is
+  unblocked. Fixtures `fixtures/library` (sample_bank OTP app, also the demo sample) and
+  `fixtures/parse`. Details: `docs/perf/a-10-index.md`.
+
 - **A-01** repository skeleton: Cargo workspace with the §4 crates, pinned toolchain,
   `justfile`, `deny.toml`, hot-crate clippy rules (ADR 0006), CODEOWNERS, capability matrix
   skeleton rendered by `cargo xtask matrix`, CI (ADR 0005). spec and tickets moved to `docs/spec/`.
@@ -16,3 +25,9 @@ Running log of ticket work, decisions and deviations, newest first.
   menu) pass. Windows/macOS: compile- and clippy-clean; tests run in cross-os CI.
   Open: Linux can't restore priority without RLIMIT_NICE (C-05 to handle); Unix trees survive an
   IDE crash; Phoenix-watcher acceptance test waits for the A-03 fixture.
+- **A-10** merged: `ide-index` (tree-sitter 0.27), outline/symbols, range-limited highlighting,
+  incremental and deferred edits, workspace table, `fixtures/library` (`sample_bank`) and
+  `fixtures/parse`. `index.reparse` p95 0.74 ms (budget 2 ms). Cold index ≈ 240× floor, which
+  triggers A-10b per the ticket. Keystroke path 49× floor: incremental extraction is the first
+  follow-up. Lead check: `sample_bank` compiles warning-free and `mix test` passes (22 passed,
+  1 skipped) on Elixir 1.20.5 / OTP 29.2. ADR renumbered 0011 → 0012 (collided with A-07's).

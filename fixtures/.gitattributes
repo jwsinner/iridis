@@ -1,0 +1,2 @@
+# Fixture positions are byte-exact in golden tests: never convert line endings.
+* -text

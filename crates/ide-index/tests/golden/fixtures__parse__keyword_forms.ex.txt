@@ -1,0 +1,21 @@
+Module Parse.KeywordForms @ 1:1-1:59
+  def one_liner/0 (Public) @ 1:36-1:58
+    clause/0 name@1:40-1:49 @ 1:36-1:58
+Module Parse.Operators @ 3:1-16:4
+  def <~>/2 (Public) @ 4:3-4:40
+    clause/2 name@4:12-4:15 @ 4:3-4:40
+  def -/1 (Public) @ 5:3-5:32
+    clause/1 name@5:7-5:8 @ 5:3-5:32
+  def multi/2..4 (Public) @ 8:3-8:77
+    clause/4 name@8:7-8:12 guard defaults=2 @ 8:3-8:77
+  def multi/2 (Public) @ 9:3-9:36
+    clause/2 name@9:7-9:12 @ 9:3-9:36
+  def olá/1 (Public) @ 11:3-11:29
+    clause/1 name@11:7-11:11 @ 11:3-11:29
+  def question?/1 (Public) @ 12:3-12:28
+    clause/1 name@12:7-12:16 @ 12:3-12:28
+  def bang!/1 (Public) @ 13:3-13:22
+    clause/1 name@13:7-13:12 @ 13:3-13:22
+  defp kw/1..2 (Private) @ 15:3-15:51
+    clause/2 name@15:8-15:10 defaults=1 @ 15:3-15:51
+errors=0 missing=0

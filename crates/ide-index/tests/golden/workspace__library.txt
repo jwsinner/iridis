@@ -1,0 +1,116 @@
+Module SampleBank lib/sample_bank.ex:1
+Delegate SampleBank.balance/1 lib/sample_bank.ex:23
+Delegate SampleBank.deposit/2 lib/sample_bank.ex:26
+Function SampleBank.history/0 lib/sample_bank.ex:48
+Type SampleBank.holder/0 lib/sample_bank.ex:14
+Function SampleBank.open_account/1..2 lib/sample_bank.ex:18
+Function SampleBank.transfer/3 lib/sample_bank.ex:33
+Delegate SampleBank.withdraw/2 lib/sample_bank.ex:29
+Module SampleBank.Account lib/sample_bank/account.ex:1
+Function SampleBank.Account.apply_interest/2 lib/sample_bank/account.ex:43
+Function SampleBank.Account.balance/1 lib/sample_bank/account.ex:23
+Function SampleBank.Account.deposit/2 lib/sample_bank/account.ex:27
+Function SampleBank.Account.handle_call/3 lib/sample_bank/account.ex:63
+Type SampleBank.Account.holder/0 lib/sample_bank/account.ex:12
+Function SampleBank.Account.holder/1 lib/sample_bank/account.ex:46
+Function SampleBank.Account.init/1 lib/sample_bank/account.ex:53
+Function SampleBank.Account.start_link/1 lib/sample_bank/account.ex:16
+PrivateFunction SampleBank.Account.via/1 lib/sample_bank/account.ex:48
+Function SampleBank.Account.withdraw/2 lib/sample_bank/account.ex:36
+Module SampleBank.AccountSupervisor lib/sample_bank/account_supervisor.ex:1
+Function SampleBank.AccountSupervisor.holders/0 lib/sample_bank/account_supervisor.ex:18
+Function SampleBank.AccountSupervisor.init/1 lib/sample_bank/account_supervisor.ex:25
+Function SampleBank.AccountSupervisor.start_account/2 lib/sample_bank/account_supervisor.ex:13
+Function SampleBank.AccountSupervisor.start_link/0..1 lib/sample_bank/account_supervisor.ex:8
+Module SampleBank.AccountTest test/sample_bank/account_test.exs:1
+Test SampleBank.AccountTest "applies interest in basis points" test/sample_bank/account_test.exs:17
+Test SampleBank.AccountTest "registers the process under the holder name" test/sample_bank/account_test.exs:12
+Module SampleBank.Application lib/sample_bank/application.ex:1
+Function SampleBank.Application.start/2 lib/sample_bank/application.ex:7
+Protocol SampleBank.Formattable lib/sample_bank/formattable.ex:1
+Function SampleBank.Formattable.format/1 lib/sample_bank/formattable.ex:7
+Impl SampleBank.Formattable.Any lib/sample_bank/formattable.ex:21
+Function SampleBank.Formattable.Any.format/1 lib/sample_bank/formattable.ex:22
+Impl SampleBank.Formattable.SampleBank.Money lib/sample_bank/formattable.ex:10
+Function SampleBank.Formattable.SampleBank.Money.format/1 lib/sample_bank/formattable.ex:11
+Impl SampleBank.Formattable.Tuple lib/sample_bank/formattable.ex:14
+Function SampleBank.Formattable.Tuple.format/1 lib/sample_bank/formattable.ex:15
+Module SampleBank.InterestScheduler lib/sample_bank/interest_scheduler.ex:1
+Function SampleBank.InterestScheduler.handle_call/3 lib/sample_bank/interest_scheduler.ex:46
+Function SampleBank.InterestScheduler.handle_info/2 lib/sample_bank/interest_scheduler.ex:51
+Function SampleBank.InterestScheduler.init/1 lib/sample_bank/interest_scheduler.ex:35
+PrivateFunction SampleBank.InterestScheduler.pay/1 lib/sample_bank/interest_scheduler.ex:63
+Function SampleBank.InterestScheduler.pay_now/0..1 lib/sample_bank/interest_scheduler.ex:32
+PrivateFunction SampleBank.InterestScheduler.schedule/1 lib/sample_bank/interest_scheduler.ex:59
+Function SampleBank.InterestScheduler.start_link/1 lib/sample_bank/interest_scheduler.ex:26
+Module SampleBank.InterestScheduler.State lib/sample_bank/interest_scheduler.ex:13
+Type SampleBank.InterestScheduler.State.t/0 lib/sample_bank/interest_scheduler.ex:18
+Module SampleBank.Ledger lib/sample_bank/ledger.ex:1
+Function SampleBank.Ledger.entries/0 lib/sample_bank/ledger.ex:19
+Type SampleBank.Ledger.entry/0 lib/sample_bank/ledger.ex:6
+Function SampleBank.Ledger.handle_call/3 lib/sample_bank/ledger.ex:28
+Function SampleBank.Ledger.handle_cast/2 lib/sample_bank/ledger.ex:25
+Function SampleBank.Ledger.init/1 lib/sample_bank/ledger.ex:22
+Function SampleBank.Ledger.record/1 lib/sample_bank/ledger.ex:15
+Function SampleBank.Ledger.start_link/0..1 lib/sample_bank/ledger.ex:11
+Module SampleBank.Macros lib/sample_bank/macros.ex:1
+Macro SampleBank.Macros.__using__/1 lib/sample_bank/macros.ex:19
+Function SampleBank.Macros.const_label/1 lib/sample_bank/macros.ex:39
+Macro SampleBank.Macros.defconst/2 lib/sample_bank/macros.ex:12
+Macro SampleBank.Macros.is_amount/1 lib/sample_bank/macros.ex:5
+PrivateMacro SampleBank.Macros.label/1 lib/sample_bank/macros.ex:31
+Module SampleBank.MixProject mix.exs:1
+Function SampleBank.MixProject.application/0 mix.exs:18
+PrivateFunction SampleBank.MixProject.deps/0 mix.exs:26
+Function SampleBank.MixProject.project/0 mix.exs:6
+Module SampleBank.Money lib/sample_bank/money.ex:1
+Function SampleBank.Money.add/2 lib/sample_bank/money.ex:23
+Type SampleBank.Money.currency/0 lib/sample_bank/money.ex:12
+Function SampleBank.Money.interest/2 lib/sample_bank/money.ex:39
+Function SampleBank.Money.new/1..2 lib/sample_bank/money.ex:17
+PrivateFunction SampleBank.Money.pad/1 lib/sample_bank/money.ex:51
+Function SampleBank.Money.subtract/2 lib/sample_bank/money.ex:30
+Type SampleBank.Money.t/0 lib/sample_bank/money.ex:13
+Function SampleBank.Money.to_string/1 lib/sample_bank/money.ex:45
+Module SampleBank.MoneyTest test/sample_bank/money_test.exs:1
+Test SampleBank.MoneyTest "accepts a currency" test/sample_bank/money_test.exs:13
+Describe SampleBank.MoneyTest "add/2" test/sample_bank/money_test.exs:18
+Test SampleBank.MoneyTest "adds amounts in the same currency" test/sample_bank/money_test.exs:19
+Test SampleBank.MoneyTest "converts between currencies" test/sample_bank/money_test.exs:54
+Test SampleBank.MoneyTest "defaults to USD" test/sample_bank/money_test.exs:9
+Test SampleBank.MoneyTest "fails on insufficient funds" test/sample_bank/money_test.exs:29
+Test SampleBank.MoneyTest "formats #{cents} cents as #{text}" test/sample_bank/money_test.exs:41
+Test SampleBank.MoneyTest "is_amount/1 accepts non-negative integers only" test/sample_bank/money_test.exs:47
+Describe SampleBank.MoneyTest "new/2" test/sample_bank/money_test.exs:8
+Test SampleBank.MoneyTest "refuses mixed currencies" test/sample_bank/money_test.exs:23
+Describe SampleBank.MoneyTest "subtract/2" test/sample_bank/money_test.exs:28
+Describe SampleBank.MoneyTest "to_string/1" test/sample_bank/money_test.exs:36
+Module SampleBank.Notifier lib/sample_bank/notifier.ex:1
+Callback SampleBank.Notifier.channel/0 lib/sample_bank/notifier.ex:5
+Function SampleBank.Notifier.deliver/3 lib/sample_bank/notifier.ex:11
+Callback SampleBank.Notifier.notify/2 lib/sample_bank/notifier.ex:4
+Callback SampleBank.Notifier.silence/1 lib/sample_bank/notifier.ex:6
+Module SampleBank.Notifier.Inbox lib/sample_bank/notifier.ex:31
+Function SampleBank.Notifier.Inbox.channel/0 lib/sample_bank/notifier.ex:42
+Function SampleBank.Notifier.Inbox.notify/2 lib/sample_bank/notifier.ex:36
+Module SampleBank.Notifier.Log lib/sample_bank/notifier.ex:15
+Function SampleBank.Notifier.Log.channel/0 lib/sample_bank/notifier.ex:28
+Function SampleBank.Notifier.Log.notify/2 lib/sample_bank/notifier.ex:22
+Module SampleBank.Statement lib/sample_bank/statement.ex:1
+Function SampleBank.Statement.render/1..2 lib/sample_bank/statement.ex:14
+Module SampleBank.StatementTest test/sample_bank/statement_test.exs:1
+Describe SampleBank.StatementTest "Notifier.deliver/3" test/sample_bank/statement_test.exs:11
+Test SampleBank.StatementTest "prefixes the channel" test/sample_bank/statement_test.exs:12
+Test SampleBank.StatementTest "renders entries under a title" test/sample_bank/statement_test.exs:6
+Module SampleBankTest test/sample_bank_test.exs:1
+Test SampleBankTest "deposit increases the balance" test/sample_bank_test.exs:14
+Describe SampleBankTest "deposit/2 and withdraw/2" test/sample_bank_test.exs:13
+Test SampleBankTest "interest is paid to every open account" test/sample_bank_test.exs:52
+Test SampleBankTest "moves money and records it" test/sample_bank_test.exs:37
+Test SampleBankTest "refuses the same account" test/sample_bank_test.exs:43
+Test SampleBankTest "rejects invalid amounts" test/sample_bank_test.exs:47
+Test SampleBankTest "rejects non-positive amounts" test/sample_bank_test.exs:24
+Describe SampleBankTest "transfer/3" test/sample_bank_test.exs:30
+Test SampleBankTest "withdraw cannot overdraw" test/sample_bank_test.exs:19
+Impl String.Chars.SampleBank.Money lib/sample_bank/money.ex:55
+Function String.Chars.SampleBank.Money.to_string/1 lib/sample_bank/money.ex:56

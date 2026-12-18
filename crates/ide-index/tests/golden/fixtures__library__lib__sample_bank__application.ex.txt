@@ -1,0 +1,4 @@
+Module SampleBank.Application @ 1:1-18:4
+  def start/2 (Public) @ 7:3-17:6
+    clause/2 name@7:7-7:12 @ 7:3-17:6
+errors=0 missing=0

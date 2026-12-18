@@ -1,0 +1,17 @@
+Module SampleBank.Ledger @ 1:1-29:4
+  @type entry/0 @ 6:3-9:63
+  @spec record/1 @ 14:3-14:31
+  @spec entries/0 @ 18:3-18:31
+  def start_link/0..1 (Public) @ 11:3-11:90
+    clause/1 name@11:7-11:17 defaults=1 @ 11:3-11:90
+  def record/1 (Public) @ 15:3-15:70
+    clause/1 name@15:7-15:13 @ 15:3-15:70
+  def entries/0 (Public) @ 19:3-19:56
+    clause/0 name@19:7-19:14 @ 19:3-19:56
+  def init/1 (Public) @ 22:3-22:30
+    clause/1 name@22:7-22:11 @ 22:3-22:30
+  def handle_cast/2 (Public) @ 25:3-25:80
+    clause/2 name@25:7-25:18 @ 25:3-25:80
+  def handle_call/3 (Public) @ 28:3-28:90
+    clause/3 name@28:7-28:18 @ 28:3-28:90
+errors=0 missing=0

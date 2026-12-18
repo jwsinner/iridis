@@ -1,0 +1,17 @@
+Protocol SampleBank.Formattable @ 1:1-8:4
+  @spec format/1 @ 6:3-6:32
+  def format/1 (Public) @ 7:3-7:20
+    clause/1 name@7:7-7:13 bodyless @ 7:3-7:20
+Impl SampleBank.Formattable for SampleBank.Money @ 10:1-12:4
+  def format/1 (Public) @ 11:3-11:59
+    clause/1 name@11:7-11:13 @ 11:3-11:59
+Impl SampleBank.Formattable for Tuple @ 14:1-19:4
+  def format/1 (Public) @ 15:3-18:40
+    clause/1 name@15:7-15:13 @ 15:3-15:67
+    clause/1 name@16:7-16:13 @ 16:3-16:68
+    clause/1 name@17:7-17:13 @ 17:3-17:76
+    clause/1 name@18:7-18:13 @ 18:3-18:40
+Impl SampleBank.Formattable for Any @ 21:1-23:4
+  def format/1 (Public) @ 22:3-22:40
+    clause/1 name@22:7-22:13 @ 22:3-22:40
+errors=0 missing=0

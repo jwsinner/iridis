@@ -1,0 +1,15 @@
+Module SampleBank.MoneyTest @ 1:1-55:4
+tests:
+  describe "new/2" in SampleBank.MoneyTest @ 8:3-16:6
+    test "defaults to USD" in SampleBank.MoneyTest @ 9:5-11:8
+    test "accepts a currency" in SampleBank.MoneyTest @ 13:5-15:8
+  describe "add/2" in SampleBank.MoneyTest @ 18:3-26:6
+    test "adds amounts in the same currency" in SampleBank.MoneyTest @ 19:5-21:8
+    test "refuses mixed currencies" in SampleBank.MoneyTest @ 23:5-25:8
+  describe "subtract/2" in SampleBank.MoneyTest @ 28:3-32:6
+    test "fails on insufficient funds" in SampleBank.MoneyTest @ 29:5-31:8
+  describe "to_string/1" in SampleBank.MoneyTest @ 36:3-45:6
+    test "formats #{cents} cents as #{text}" in SampleBank.MoneyTest interpolated @ 41:7-43:10
+  test "is_amount/1 accepts non-negative integers only" in SampleBank.MoneyTest @ 47:3-51:6
+  test "converts between currencies" in SampleBank.MoneyTest pending @ 54:3-54:37
+errors=0 missing=0

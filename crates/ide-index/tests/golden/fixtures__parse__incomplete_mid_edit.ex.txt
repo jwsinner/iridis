@@ -1,0 +1,11 @@
+Module Broken.MidEdit @ 1:1-26:1
+  def complete/1 (Public) @ 4:3-4:29
+    clause/1 name@4:7-4:15 @ 4:3-4:29
+  def missing_end/1 (Public) @ 8:3-8:21
+    clause/1 name@8:7-8:18 bodyless @ 8:3-8:21
+  def after_errors/1 (Public) @ 14:3-16:6
+    clause/1 name@14:7-14:19 guard @ 14:3-16:6
+  defp private_tail/1 (Private) @ 18:3-18:26
+    clause/1 name@18:8-18:20 bodyless @ 18:3-18:26
+  Module Nested @ 23:3-23:19
+errors=1 missing=0
