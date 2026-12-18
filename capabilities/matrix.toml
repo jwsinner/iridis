@@ -1,0 +1,65 @@
+# Capability matrix (spec §4.1). One row per provider-dependent capability.
+# Cells are filled from CI results once the toolchain window is fixed (A-08).
+# Cell values: "supported", "unavailable: <user-facing reason>", "untested".
+
+cells = []   # e.g. "linux-x86_64/elixir-1.19/otp-28"; fixed in A-08
+
+[[row]]
+capability = "Document sync, definition, completion, hover, diagnostics, formatting"
+provider = "Expert"
+alpha = "required"
+
+[[row]]
+capability = "References, signature help, code actions, document symbols"
+provider = "Expert"
+alpha = "dagger"
+
+[[row]]
+capability = "HEEx completion and diagnostics"
+provider = "Expert"
+alpha = "dagger"
+
+[[row]]
+capability = "Rename"
+provider = "Expert"
+alpha = "not-used"
+
+[[row]]
+capability = "Package search"
+provider = "Hex HTTP API or mix hex.package search"
+alpha = "required"
+
+[[row]]
+capability = "Documentation search (mix hex.search)"
+provider = "Hex CLI"
+alpha = "dagger"
+
+[[row]]
+capability = "Retirement and advisory metadata"
+provider = "Hex"
+alpha = "dagger"
+
+[[row]]
+capability = "ExUnit formatter events, including seed"
+provider = "ExUnit"
+alpha = "required"
+
+[[row]]
+capability = "Mix locks concurrent compilation"
+provider = "Mix"
+alpha = "informational"
+
+[[row]]
+capability = "Node.list(:hidden); net_kernel monitoring with node type info"
+provider = "OTP"
+alpha = "dagger"
+
+[[row]]
+capability = "sys:get_state for gen_server, gen_statem, supervisor"
+provider = "OTP"
+alpha = "required"
+
+[[row]]
+capability = "Screen reader reads editor content and diagnostics"
+provider = "OS + UI toolkit"
+alpha = "dagger"

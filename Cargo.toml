@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+rust-version = "1.98"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+
+# Debug builds: keep debug info small (disk budget on the dev machine) and
+# optimize dependencies so debug runs of the GUI and index stay usable.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+debug = "line-tables-only"
+
+# Profile for benchmarks and end-to-end perf runs: release plus symbols.
+[profile.bench]
+inherits = "release"
+debug = true

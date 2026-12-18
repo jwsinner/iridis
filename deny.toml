@@ -1,0 +1,40 @@
+# Dependency policy (tickets.md §2). Protected path: lead-agent decision only.
+# Anything outside the allowlist fails CI and needs a recorded decision in docs/adr/.
+
+[graph]
+all-features = false
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "MPL-2.0",
+]
+# OFL-1.1 is allowed for fonts only; grant it per crate in [[licenses.exceptions]].
+
+[licenses.private]
+# Iridis' own crates are unpublished and carry no open-source license yet (D2).
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[advisories]
+version = 2
+yanked = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

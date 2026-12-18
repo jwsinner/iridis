@@ -1,0 +1,12 @@
+[package]
+name = "ide-hex"
+description = "Hex search, metadata cache, deps edit planner, fetch and rollback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

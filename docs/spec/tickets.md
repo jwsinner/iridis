@@ -1,0 +1,671 @@
+# Iridis — Build Tickets
+
+**Revision:** 0.2 · 18 December 2026 (0.2: CI restructured into local, self-hosted and hosted tiers; Linux development machine)  
+**Companion to:** Iridis — Elixir IDE — Product & Alpha Specification, revision 0.4 (the "spec")  
+**Audience:** Founder and the coding agents implementing the IDE  
+**Pacing:** Personal project, no dates. Tickets define order, scope and exit criteria.
+
+---
+
+## 0. How to use this document
+
+**For agents.** Work one ticket per branch and pull request. Before writing code:
+
+1. Read the ticket, every spec section it cites, and §3 (Engineering standard).
+2. If the ticket touches a hot path (§3.4), write the speed-of-light analysis (§3.3) in the PR description **first** and stop for review if the floor or target looks wrong.
+3. If anything in the ticket is ambiguous or contradicts the spec, stop and record a question under the ticket's **Questions** heading instead of guessing. A spec contradiction is a spec bug; do not resolve it silently.
+
+**Definition of done (every ticket):**
+
+- `just check` passes locally (Tier 0) and the merge gate passes on the Linux runner (Tier 1). Tickets whose acceptance criteria name more than one OS (or "all OSes") are **cross-OS**: they also need Tier 2 green and, for performance or GUI criteria, a Tier 3 reference run on macOS and Windows before they count as done (§3.5).
+- All budgets the ticket names pass (§3.5); no unwaived regression on any other budget.
+- No changes to protected paths (§3.6) unless the ticket explicitly says so.
+- `cargo deny check` passes (§2).
+- New public types and modules have doc comments stating their invariants.
+- The PR description contains: ticket ID, budgets touched, benchmark table (before/after, achieved ÷ floor where applicable), and any capability-matrix rows changed.
+
+**Decision authority (founder instruction, 18 December 2026; spec §13.0).** The lead agent (Claude) makes decisions without waiting for the founder, including those this document marks "Owner: founder", "founder decision", "founder-reviewed" or lists in §9. Every decision is researched first and recorded in `docs/adr/`: the alternatives, how each scores against the priorities (**1. performance, 2. developer experience, 3. UI polish**, in that order), the choice and the reasoning. The founder can overrule any decision and ask for a specific ticket to be changed; the record is then marked *superseded*. Protected paths (§3.6) are changed only by the lead agent as a recorded decision, never by an implementing agent as a side effect of another ticket. When an implementing agent hits a question (step 3 above), the lead agent answers it with a recorded decision instead of leaving the ticket blocked.
+
+**Ticket status:** `ready` (fully specified), `blocked` (dependency or founder decision open), `epic` (to be split into `ready` tickets after its prerequisites land). Only `ready` tickets are worked.
+
+**Detail level.** Phase A is fully specified. Phases B–C are specified with the frontend decision (A-06) as their main open dependency. Phases D–F are epics, refined after A-14.
+
+---
+
+## 1. Decisions folded into this document
+
+These change or extend spec 0.4. They are folded into spec 0.5 after A-14 (§8 lists the exact spec edits).
+
+| # | Decision | Status | Effect |
+|---|---|---|---|
+| T1 | **Frontend decided by spike.** GPUI + gpui-component (native Rust) is spiked first (A-04). Tauri + CodeMirror is spiked only if GPUI fails a P0 criterion (A-05). The founder decides in A-06. | Spike | Replaces the confirmed Tauri frontend until A-06. Phase B tickets are written frontend-specific only after A-06. |
+| T2 | **Headline performance metrics are the two loops the founder feels:** time to work (open project → working) and save → feedback. Keystroke latency and footprint are secondary budgets. | Adopted | §3.2 |
+| T3 | **Performance is designed against the hardware floor**, not profiled afterwards: speed-of-light analysis before code, achieved ÷ floor reported, deterministic instruction and allocation counts in CI, hot-crate lint rules. | Adopted | §3.3–3.5 |
+| T4 | **As fast or faster than named comparators** on matched workloads: VS Code + Expert, Zed + Expert, IntelliJ IDEA + its current Elixir plugin. Baselines measured in A-03. | Adopted; comparator list to confirm (§9) | §3.2 |
+| T5 | **IDE never adds compile work.** No IDE-initiated compiles except opt-in warm-on-open; user-triggered compiles and tests take priority over Expert's background compile; VMs are kept warm (IEx `recompile`, Phoenix code reloader) rather than restarted. | Adopted | C-05, C-08, C-10 |
+| T6 | **Stale-test runs on save** (`mix test --stale`) promoted from P1 to alpha, opt-in. | Proposed; confirm (§9) | D-04 |
+| T7 | **Cold workspace index may use a purpose-built scanner** instead of tree-sitter, if A-10 shows tree-sitter is far above the floor. Tree-sitter stays for open buffers. | Conditional | A-10, A-10b |
+| T8 | **Licensing kept open for charging later:** permissive-only dependencies, no GPL/AGPL code, sole copyright until a contributor policy exists. | Adopted | §2 |
+| T9 | **UI-independent core.** All domain logic lives in crates with no UI dependency, so the frontend can change without touching the core, and a future paid module can be a separate crate. | Adopted | §4 |
+
+---
+
+## 2. Licensing guardrails (keeping every licensing option open)
+
+The project may ship as open source (permissive or copyleft), source-available (for example the Functional Source License) or a paid product. Nothing decided now may close any of those options.
+
+- **Dependency allowlist, enforced from A-01** by `cargo deny` (Rust) and an equivalent check for any JavaScript or Elixir code shipped: MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0 (unmodified, file-level), OFL-1.1 (fonts only). Anything else fails CI and needs a founder decision.
+- **No GPL, LGPL, AGPL or SSPL code in the shipped application.** In particular, Zed's editor, terminal, workspace and other GPL crates are not used or copied; GPUI itself is Apache-2.0. Agents must not paste code from GPL projects, even small excerpts.
+- **Expert is downloaded at runtime, not bundled** (spec §8.3). It's Apache-2.0 either way, but this keeps the distributable free of a separately-versioned component.
+- **Copyright stays with the founder** until a contributor policy exists. Before accepting outside contributions, choose between a CLA (allows relicensing) and DCO (does not). Until then, no outside code is merged.
+- **No license-check, account or payment infrastructure now.** Charging later needs only: clean licensing, the crate boundaries in §4, and a name the founder can register as a trademark. Building payment plumbing before a product exists is the opposite of subtraction.
+- **Third-party notices** are generated from the dependency graph at build time (F-02).
+- **Open legal question:** the copyright status of code written mostly by AI agents is unsettled in several jurisdictions, which affects how enforceable any license (including a paid one) would be. Keep the founder's design, review and edit history in the repo (ADRs, PR reviews). Get legal advice before relying on licensing revenue.
+
+---
+
+## 3. Engineering standard: performance
+
+### 3.1 Principle
+
+Every hot path is designed from the minimal work the hardware must do, and then built to stay close to that floor. Profiling confirms a design; it doesn't replace one. Rigor is scoped: it is mandatory for code on a path listed in `perf/budgets.toml` and optional elsewhere.
+
+### 3.2 Headline metrics
+
+**Time to work (TTW).** Measured from the user's intent ("open project") to each stage, cold (first-ever open, empty caches) and warm (reopen):
+
+| Metric | Stage reached when |
+|---|---|
+| `ttw.s1` | Window up, workspace restored, last file visible and editable |
+| `ttw.s2` | Syntactic navigation ready across workspace and deps: outline, symbol search, test tree, jump to module |
+| `ttw.s3` | Semantic navigation ready (Expert answers definition) |
+| `ttw.s4` | First test or app run possible |
+
+**Save → feedback (S2F):**
+
+| Metric | Measured until |
+|---|---|
+| `s2f.diag` | Diagnostics for the saved change are shown |
+| `s2f.test` | Result of the selected test (or stale set) is shown |
+| `s2f.app` | Running Phoenix app or IEx session reflects the change |
+
+**Every TTW and S2F metric is split** into *IDE overhead* (time the IDE adds) and *toolchain time* (Mix, compiler, Expert). IDE overhead is gated by budgets. Toolchain time is tracked, not gated, with one exception: a compile the IDE caused that the user didn't ask for (`compile.redundant`) is a regression.
+
+**Comparators.** A-03 measures the same TTW and S2F metrics for the comparators in T4 on the same fixtures and hardware. Budgets for `ttw.*` and `s2f.*` are then set to **no worse than the best comparator** on each metric, and tighter where the floor allows.
+
+**Secondary budgets** (initial values; provisional until A-04 measures the platform floor):
+
+| Metric | Initial budget |
+|---|---|
+| `edit.input` keystroke to pixels | p95 ≤ 1 frame at the display refresh rate |
+| `edit.open` cached 10k-line file to first highlighted paint | p95 ≤ 16 ms |
+| `index.reparse` incremental reparse, 3k-line file | p95 ≤ 2 ms |
+| `index.cold` cold structural index, Phoenix fixture incl. deps | ≤ 3× floor (floor from A-10) |
+| `search.quickopen` warm first results | p95 ≤ 16 ms |
+| `search.project` full-text project search | ≤ 2× ripgrep on the same corpus |
+| `launch.cold` process start to interactive window | ≤ 500 ms native; measured floor + 100 ms if webview |
+| `mem.idle` idle footprint, excluding BEAM and Expert | ≤ 150 MiB native; ≤ 300 MiB webview |
+| `compile.redundant` IDE-caused compiles not requested by the user | 0 |
+
+### 3.3 Speed-of-light analysis (template)
+
+Required in the PR description, before code, for any ticket touching a path in `perf/budgets.toml`:
+
+```text
+Operation:          <what, at what scale; name the fixture>
+Data volume:        <bytes, items, files>
+Minimal work:       <passes over data, bytes touched, syscalls, allocations, IPC hops>
+Hardware bounds:    <memory bandwidth, SSD sequential/random read, syscall cost,
+                     page-fault cost, cache sizes; cite the reference machine>
+Floor:              <computed lower bound, with arithmetic shown>
+Target:             <≤ k × floor, and the budget name it satisfies>
+Data layout:        <arrays/SoA/arena/interned IDs chosen, and why the hot loop
+                     touches only the bytes it needs>
+Known overheads:    <what the design adds above the floor, and why it is accepted>
+```
+
+The benchmark for the ticket reports **achieved ÷ floor**. A result that meets the absolute budget but sits far above the floor (≥ 10×) is a design review trigger.
+
+### 3.4 Hot crates and code rules
+
+Crates marked hot in `perf/hot-crates.toml` (initially `ide-doc`, `ide-index`, `ide-search`, `ide-proc`, `ide-ui` render paths) get stricter rules, enforced by clippy `disallowed-types`/`disallowed-methods` and review:
+
+- **Disallowed without a justification comment approved in review:** `HashMap`/`HashSet` with `String` keys; `Arc<Mutex<_>>` and `RwLock` on hot paths; `Box<dyn Trait>` in inner loops; `.clone()` of collections; `format!`/`to_string` in loops; per-item heap allocation; per-file task or thread spawning.
+- **Defaults:**
+  - Interned `u32` IDs for module, function, path and atom names; strings stored once in an arena.
+  - Read-mostly tables as sorted arrays with binary search; dense integer-keyed tables as plain `Vec`s.
+  - Struct-of-arrays where a loop reads one field across many items.
+  - Indices into arenas instead of pointer graphs.
+  - Files read with one syscall into a reused buffer (or memory-mapped for large cold scans); one pass where possible.
+  - Bounded work queues; batching across files rather than tasks per file.
+- **Allocation discipline:** steady-state hot operations (keystroke, reparse, delta apply, quick-open query) allocate nothing; asserted by tests using a counting allocator.
+- **Concurrency:** parallelism only where the speed-of-light analysis shows a CPU-bound floor; I/O-bound work is batched, not fanned out.
+
+### 3.5 Measurement and CI
+
+Development happens on the founder's Linux machine; the founder's macOS and Windows machines are used for testing. Hosted CI minutes are limited, so performance work never runs on hosted runners. Checks run in three tiers:
+
+| Tier | Where | What | When |
+|---|---|---|---|
+| **0 — Local** | Wherever the agent or founder works (Linux) | `just check`: format, clippy, unit tests, allocation tests, instruction counts for touched benchmarks | Before opening or updating a PR |
+| **1 — Merge gate** | Self-hosted runner on the founder's Linux machine | Authoritative instruction counts and allocation counts (base vs head), wall-clock micro-benchmarks, Linux build and tests, `cargo deny` | Every PR; required to merge |
+| **2 — Cross-OS** | Hosted runners (macOS, Windows), path-filtered, superseded runs cancelled | Build and tests only, no performance jobs | On merge to `main`, plus a weekly scheduled run |
+| **3 — Reference runs** | Founder's Linux, macOS and Windows machines via `just perf-e2e` | End-to-end traces (`ttw.*`, `s2f.*`, `launch.cold`, `edit.open`, `edit.input`), hardware counters, GUI smoke tests | Linux nightly on the runner; macOS and Windows weekly and at every milestone exit |
+
+| Measurement | Tool | Gate |
+|---|---|---|
+| Instruction counts | Callgrind-based Rust benchmarks (native on Linux) | Fail on > 1% regression vs base |
+| Allocation counts | Counting-allocator tests | Fail on any increase in steady-state allocations |
+| Wall-clock micro | Statistical benchmarks, base vs head, same machine, multiple iterations | Fail on statistically significant regression > 5% |
+| End-to-end traces | App phase markers, scripted runs on fixtures | Absolute budgets per OS |
+| Hardware counters | `perf` on Linux; Instruments on macOS; WPA/ETW on Windows | Report; investigate changes > 10% |
+| External latency | High-speed capture or a hardware latency tester | `edit.input`, at milestone exits |
+| Comparators | Same TTW/S2F scripts against T4 editors | Budgets track best comparator, at milestone exits |
+
+**Why the merge gate runs on the founder's machine:** results that block a merge must come from an environment agents don't control. Agents run Tier 0 themselves, but their reported numbers are informational only.
+
+**Runner setup on the shared Linux machine** (documented in `perf/machines.md`, protected):
+
+- The runner runs as its own OS user; agent sessions cannot write to its configuration, work directory or the benchmark harness.
+- Wall-clock jobs run on CPU cores reserved for the runner (cpuset), with the performance frequency governor and turbo disabled for the job's duration, and are queued so they never overlap each other or a heavy local build. Instruction and allocation counts are unaffected by machine load.
+- Cross-OS reference runs on macOS and Windows use the same `just perf-e2e` script and commit results to `perf/results/<os>/` through a founder-reviewed PR.
+
+**Platform parity (D1) is unchanged.** Developing on Linux does not make Linux the primary platform: Tier 2 must be green on all three OSes before a milestone exits, and A-04 must be run on all three.
+
+**Ratchet.** When a reference result beats its budget by more than 10% across seven consecutive runs, a PR is opened tightening the budget (founder approves). A regression requires a waiver entry in `perf/waivers.toml` naming the ticket that will remove it; waivers expire after 30 days.
+
+**If the repository becomes public,** Tier 2 can move to every PR, because standard hosted runners are free for public repositories. Performance stays on the founder's machines either way: hosted runners are too noisy for wall-clock results.
+
+### 3.6 Protected paths
+
+Changes to these paths require the founder's review (CODEOWNERS) and are never made by an agent as a side effect of another ticket:
+
+- `perf/` (budgets, hot-crate list, waivers, machine docs, benchmark harness configuration)
+- `benches/` thresholds and fixture sizes
+- `fixtures/`
+- `deny.toml`, `LICENSE*`, `NOTICE*`
+- `.github/workflows/` (or the CI configuration directory), `CODEOWNERS`
+- `docs/spec/` and this ticket document
+
+An agent that believes a budget is wrong records it under the ticket's **Questions** heading with measurements; it does not edit the budget.
+
+---
+
+## 4. Workspace layout
+
+UI-independent core crates, one UI crate (T9). Names are working names.
+
+| Crate | Responsibility | Depends on UI? |
+|---|---|---|
+| `ide-doc` | Document store: rope, versions, undo groups, recovery snapshots, encoding/line endings | No |
+| `ide-index` | Structural index (ST-01): tree-sitter for open buffers, cold scanner or tree-sitter for workspace, symbol tables | No |
+| `ide-search` | Quick-open fuzzy matching, project text search | No |
+| `ide-fs` | Workspace walk, ignore rules, watchers, conflict detection | No |
+| `ide-proc` | Owned-process supervision, PTY, process groups/Job Objects, priority control | No |
+| `ide-mix` | Toolchain resolution, trust store, project probe, job queue, build coordination | No |
+| `ide-lsp` | LSP client, Expert provisioning | No |
+| `ide-exunit` | Formatter injection, test model, rerun logic | No |
+| `ide-runtime` | Framed channel, runtime helper protocol, node list | No |
+| `ide-hex` | Hex search, metadata cache, `deps` edit planner, fetch/rollback | No |
+| `ide-git` | Git CLI integration | No |
+| `ide-perf` | Phase markers, trace export, counting allocator (test builds) | No |
+| `ide-ui` | Frontend chosen in A-06 | Yes |
+| `helper/` | Erlang runtime helper (spec §8.8.1) | n/a |
+| `formatter/` | ExUnit formatter, per Elixir minor (spec §8.7) | n/a |
+
+Rule: no crate except `ide-ui` may depend on a UI framework, and `ide-ui` contains no domain logic. Cross-crate APIs pass interned IDs and plain data, not UI types.
+
+---
+
+## 5. Ticket template
+
+```text
+### <ID> — <title>
+Status:      ready | blocked (<by>) | epic
+Depends on:  <ticket IDs>
+Spec:        <spec sections / P0 IDs>
+Crates:      <crates this ticket may change>   Must not touch: <paths>
+Budgets:     <budget names from perf/budgets.toml, or "none">
+Goal:        <one paragraph: what exists when this is done>
+Scope:       <bulleted list of what to build>
+Out of scope:<what not to build, even if tempting>
+Acceptance:  <commands and observable results; each must be checkable by CI or a script>
+Deliverable: <code, report, ADR, capability-matrix rows>
+Questions:   <filled in by the implementer when blocked>
+```
+
+---
+
+## 6. Phase A — Architecture spikes (fully specified)
+
+Phase A produces measurements and decisions, plus the core crates' first working slices. Spike code that fails its gate is deleted, not kept "for later".
+
+### A-01 — Repository, CI and guardrails
+**Status:** ready · **Depends on:** — · **Crates:** workspace root · **Budgets:** none
+
+**Goal:** A private repository where every later ticket's definition of done can be checked automatically on all three OSes.
+
+**Scope:**
+- Cargo workspace with the empty crates from §4; `rust-toolchain.toml` pinning stable Rust.
+- `justfile` with `check` (Tier 0) and `perf-e2e` (Tier 3, stub for now).
+- Self-hosted runner on the founder's Linux machine (Tier 1) set up per §3.5: own OS user, reserved cores for benchmark jobs, merge-required status. Runs build, `cargo fmt --check`, `cargo clippy -D warnings`, tests and `cargo deny` on every PR.
+- Hosted macOS (arm64) and Windows (x86_64) build-and-test workflow (Tier 2) on merge to `main` and weekly, with path filters and cancellation of superseded runs.
+- `deny.toml` with the §2 allowlist; `cargo deny check` in CI.
+- `CODEOWNERS` covering §3.6 protected paths.
+- `clippy.toml` with the §3.4 disallowed types/methods, applied to crates listed in `perf/hot-crates.toml`.
+- `docs/adr/` with a template; `docs/spec/` containing spec 0.4 and this document.
+- Capability matrix skeleton: `capabilities/matrix.toml` (rows from spec §4.1) and a CI job that renders it to Markdown.
+
+**Out of scope:** benchmark harness (A-02), any product code.
+
+**Acceptance:**
+- A PR adding a GPL-licensed dependency fails `cargo deny`.
+- A PR using `HashMap<String, _>` in a hot crate fails clippy.
+- A PR touching `perf/` requests the founder's review.
+- Tier 1 is green on every PR and Tier 2 is green on macOS and Windows for the empty workspace.
+- An agent session on the same machine cannot modify the runner's configuration or work directory (verified by attempting it).
+
+### A-02 — Performance harness
+**Status:** ready · **Depends on:** A-01 · **Crates:** `ide-perf`, `perf/`, `benches/` · **Budgets:** none (creates them)
+
+**Goal:** The §3.5 measurement layers exist before the first hot code does.
+
+**Scope:**
+- `perf/budgets.toml` schema: metric name, fixture, percentile, OS, threshold, floor (optional), unit; populated with §3.2 initial values.
+- Callgrind-based instruction-count benchmark runner, usable locally (Tier 0) and authoritative on the Linux runner (Tier 1): base vs head, > 1% regression fails.
+- Statistical wall-clock benchmark runner on the Linux runner, base vs head on reserved cores with the frequency governor fixed for the job.
+- Counting global allocator for test builds plus a test macro asserting allocation counts for a closure.
+- `ide-perf` phase markers: a zero-cost-when-disabled API (`mark(Phase::TtwS1)`) writing to a lock-free ring buffer; trace export to a file in a documented format.
+- `just perf-e2e`: one script that runs end-to-end scenarios on any of the three OSes and writes results to `perf/results/<os>/`; nightly on the Linux runner, manual on macOS and Windows.
+- `perf/waivers.toml` with expiry handling; ratchet job (§3.5) opening PRs.
+
+**Acceptance:**
+- A deliberately slowed sample function fails the instruction-count gate.
+- A deliberately allocating sample fails the allocation test.
+- The ratchet job produces a correct PR against synthetic nightly data.
+- `mark()` compiles to nothing with tracing disabled (checked by instruction count).
+
+### A-03 — Fixtures and comparator baselines
+**Status:** ready · **Depends on:** A-01 · **Crates:** `fixtures/`, `perf/comparators/` · **Budgets:** none (sets targets)
+
+**Goal:** Know exactly how fast the comparators are on our workloads before setting `ttw.*` and `s2f.*` budgets.
+
+**Scope:**
+- Fixtures per spec §11.1, plus two large real-world open-source Elixir projects (license-reviewed) for scale: one Phoenix application and one umbrella, each with dependencies fetched.
+- A large-file fixture (≥ 50k lines of Elixir) and a 200k-line stress file.
+- Measurement protocol for T4 comparators: scripted launch, open project, open file, first symbol search, first go-to-definition, save → diagnostics, save → single-test result. Timing via screen capture with frame timestamps or the editors' own logs where reliable. Cold (caches cleared, documented how per editor) and warm.
+- Results table in `perf/comparators/results.md` per OS on reference machines.
+
+**Acceptance:**
+- Each comparator × fixture × metric has at least 5 runs with median and spread.
+- `perf/budgets.toml` `ttw.*`/`s2f.*` entries updated (founder-reviewed) to no worse than the best comparator.
+
+### A-04 — GUI spike: GPUI + gpui-component
+**Status:** ready · **Depends on:** A-01, A-02, A-03 (fixtures); items 6–7 need A-07 and A-09 · **Crates:** `spikes/gpui/` (deleted or promoted after A-06) · **Budgets:** `launch.cold`, `edit.input`, `edit.open`, `mem.idle` (measured, not yet gated)
+
+**Goal:** Decide whether a native GPUI frontend meets the spec's P0 UI needs on all three OSes, with measurements.
+
+**Scope (each item reported pass/fail per OS):**
+1. Window, menus, native file dialog; cold launch to interactive window measured.
+2. Virtualized file tree of the large Phoenix fixture (≥ 10k entries) scrolling at display refresh rate.
+3. gpui-component editor: open Elixir and `.heex` files; Elixir highlighting via tree-sitter-elixir; HEEx and `~H` via tree-sitter-heex injection; edit, undo/redo, selection, clipboard, basic multi-cursor; 50k-line and 200k-line fixtures.
+4. IME: CJK composition and dead keys on each OS.
+5. Keystroke latency (`edit.input`) via internal markers and one external measurement per OS.
+6. Terminal: PTY via `ide-proc` (A-07) rendered with `alacritty_terminal`; run `iex`, Ctrl+C, colors, resize.
+7. LSP: hover and go-to-definition from Expert (via A-09) rendered in the editor.
+8. Screen reader probe: what VoiceOver, NVDA and Orca can read of the editor and file tree.
+9. Linux: X11 and Wayland; HiDPI and fractional scaling on all OSes.
+10. Binary size and idle memory.
+11. License check: every crate pulled in passes `cargo deny` (no Zed GPL crates).
+
+**Out of scope:** styling, theming beyond a default, any feature beyond the list.
+
+**Acceptance:** `docs/adr/0001-frontend-gpui-spike.md` with the pass/fail table, measurements vs §3.2 budgets and A-03 comparators, gaps found in gpui-component's editor (with an estimate of whether each gap is a fix, a contribution upstream, or a rebuild), and GPUI version pinned.
+
+### A-05 — GUI fallback spike: Tauri + CodeMirror
+**Status:** blocked (runs only if A-04 fails a P0 item that cannot be fixed) · **Depends on:** A-04 · **Budgets:** same as A-04
+
+**Goal:** The same measured comparison for the confirmed spec 0.4 stack.
+
+**Scope:** spec §8.2 Gate A items, measured against the same list as A-04, with WebKitGTK measured explicitly. Includes the document delta protocol prototype (spec §8.2) and binary IPC for bulk data.
+
+**Acceptance:** `docs/adr/0002-frontend-tauri-spike.md` in the same format as A-04.
+
+### A-06 — Frontend decision
+**Status:** blocked (A-04, and A-05 if run) · **Owner:** founder
+
+**Goal:** One frontend, chosen on measurements. Record in `docs/adr/0003-frontend-decision.md`: choice, why, accepted gaps and their mitigation tickets, GPUI or Tauri version pin. If GPUI is chosen, the spec's document-delta protocol (§8.2), its UI↔host contract generation (spec ticket A-10) and the Lezer/HEEx items are dropped, because editor and core share one process. If Tauri is chosen, they are added here as tickets B-02a (delta protocol and contracts) and B-02b (Lezer HEEx).
+
+### A-07 — Owned-process supervision and PTY
+**Status:** ready · **Depends on:** A-01 · **Crates:** `ide-proc` · **Budgets:** none
+
+**Goal:** Start, signal, prioritize and clean up child processes identically on three OSes. UI-independent.
+
+**Scope:**
+- Spawn with argument arrays; process group/session (macOS, Linux) and Job Object (Windows) per owned tree.
+- PTY spawn (`portable-pty` or equivalent, license-checked) with resize and Ctrl+C delivery.
+- Graceful terminate → bounded escalation → kill for the whole owned tree.
+- Process priority control (lower/restore) for an owned process (`setpriority` on Unix, priority class on Windows) for C-05.
+- `epmd` handling per spec §1.3: never killed, excluded from leak checks.
+
+**Acceptance (all OSes):**
+- Test: start `iex -S mix phx.server` on the Phoenix fixture (with esbuild/tailwind watchers), stop it, assert no owned processes remain; `epmd` still running.
+- Test: Ctrl+C in a PTY-hosted `iex` reaches the BEAM break handler.
+- Test: priority lowered and restored on a running child, verified via OS APIs.
+
+### A-08 — Toolchain resolution and window
+**Status:** ready · **Depends on:** A-07 · **Crates:** `ide-mix` · **Budgets:** none
+
+**Goal:** Resolve the project's toolchain and fix the supported-cell matrix (spec §2.4).
+
+**Scope:**
+- Resolution: explicit paths, inherited environment, mise, asdf; static parse of `.tool-versions`/`mise.toml` for untrusted projects; execution of version managers only behind a trust flag.
+- Toolchain doctor output (paths, versions, provenance, problems) as data.
+- Fix the matrix cells (Elixir N and N−1, two newest OTP majors each) and pin Expert in `capabilities/matrix.toml`.
+- Detect whether supported Mix versions lock concurrent compilation; record the row.
+- Confirm standard-library JSON encoding is available in every cell (for the project probe).
+
+**Acceptance:** CI matrix jobs install each cell and the doctor reports it correctly; an out-of-window toolchain is reported with a reason.
+
+### A-09 — Expert provisioning and LSP client core
+**Status:** ready · **Depends on:** A-07, A-08 · **Crates:** `ide-lsp` · **Budgets:** none (measured)
+
+**Goal:** A UI-independent LSP client talking to a pinned Expert.
+
+**Scope:** download with consent flag, checksum verification, per-version cache, user override path; spawn via `ide-proc`; initialize handshake; position-encoding negotiation; didOpen/didChange/didSave driven from `ide-doc` versions; definition, hover, completion, diagnostics; request cancellation and stale-response discard; crash detection and restart.
+
+**Acceptance:** integration tests against the library and Phoenix fixtures on every supported cell: definition and hover answer correctly on a dirty document; killing Expert mid-request yields a clean error and successful restart; `ttw.s3` toolchain time recorded.
+
+### A-10 — Structural index and cold-scan floor
+**Status:** ready · **Depends on:** A-01, A-02, A-03 · **Crates:** `ide-index`, `ide-doc` (minimal rope for tests) · **Budgets:** `index.reparse`, `index.cold`
+
+**Goal:** ST-01 (spec §4) working, and a measured answer to T7.
+
+**Scope:**
+- Speed-of-light analysis (§3.3) for cold indexing of the large Phoenix fixture including `deps/`: total bytes, storage read throughput, memory bandwidth, floor.
+- tree-sitter-elixir/heex incremental parsing for open documents; extraction of modules, functions/macros with arity and visibility, clauses with ranges, `defdelegate`, `@callback`/`@spec`/`@type` names, `describe`/`test` blocks, `~H` regions, `deps` list literal.
+- Symbol table with interned IDs and sorted arrays (§3.4).
+- Cold index of the whole workspace with tree-sitter, measured as achieved ÷ floor.
+- Parse-conformance corpus run (stdlib, Phoenix, Ecto and other license-permitted sources): no crashes, extraction matches expectations on a golden subset.
+
+**Acceptance:** `index.reparse` budget met; cold-index achieved ÷ floor reported; golden tests pass on all OSes; zero steady-state allocations on reparse of an unchanged region (allocation test).
+
+### A-10b — Purpose-built cold scanner
+**Status:** blocked (runs only if A-10 reports tree-sitter cold indexing above 5× floor) · **Depends on:** A-10 · **Crates:** `ide-index` · **Budgets:** `index.cold`
+
+**Goal:** A single-pass tokenizer over raw bytes that extracts the same module/function/clause/test boundaries as A-10 without building a syntax tree.
+
+**Scope:** correct handling of strings, charlists, all sigil delimiters and modifiers, heredocs, interpolation nesting, comments, `do`/`end` and `fn`/`end` nesting, keyword `do:` forms, and unicode identifiers. Batched over files with reused buffers.
+
+**Acceptance:** output identical to A-10 extraction on the full conformance corpus (differential test); `index.cold` ≤ 3× floor; instruction-count benchmark in CI.
+
+### A-11a — Framed channel library
+**Status:** ready · **Depends on:** A-01 · **Crates:** `ide-runtime` (channel module) · **Budgets:** none
+
+**Goal:** The host side of spec §8.5's framed channel, shared by the ExUnit formatter and the runtime helper.
+
+**Scope:** loopback listener on an ephemeral port; one-time token via environment variables; token-authenticated first frame; length-prefixed frames with a maximum size; version/capability handshake; request and cancellation IDs; timeouts; backpressure; explicit dropped/truncated markers; reconnect invalidating stale handles.
+
+**Acceptance:** property tests for framing (split/merged reads, oversized frames, garbage input); an unauthenticated client is dropped; a slow consumer applies backpressure without unbounded memory growth (allocation and memory tests).
+
+### A-11 — ExUnit formatter proof
+**Status:** ready · **Depends on:** A-07, A-08, A-11a · **Crates:** `ide-exunit`, `formatter/` · **Budgets:** none (measured)
+
+**Goal:** Structured test events from an unmodified project (spec §8.7).
+
+**Scope:** formatter compiled per supported Elixir minor; injection via `ELIXIR_ERL_OPTIONS -pa` and `--formatter`, alongside the project's formatters; events and seed streamed over the framed channel; run/cancel; exact rerun command reconstruction for both TE-04 rerun actions.
+
+**Acceptance:** on every supported cell, library and umbrella fixtures produce correct pass/fail/skip/invalid events with seed; the project's files are byte-identical before and after.
+
+### A-12 — Runtime helper proof
+**Status:** ready · **Depends on:** A-07, A-08, A-11a · **Crates:** `ide-runtime`, `helper/` · **Budgets:** none (measured)
+
+**Goal:** A launched dev VM reporting bounded supervision data to the host (spec §8.8).
+
+**Scope:** Erlang helper compiled with the oldest supported OTP; loaded via `-pa`, started via `-s`; loopback connection with one-time token; payload encoding decision (ETF decoded in Rust vs JSON) with a benchmark; children of one supervisor and one bounded `sys:get_state` snapshot; detach cleanup; firewall-prompt check on all OSes.
+
+**Acceptance:** OTP fixture: children list and state snapshot match `:observer`-visible truth; helper absent from the user's deps and build output; no firewall prompt on any OS; unauthenticated connection rejected.
+
+### A-13 — Time-to-work instrumentation
+**Status:** ready · **Depends on:** A-02, A-04 (or the chosen frontend's spike shell) · **Crates:** `ide-perf`, spike shell · **Budgets:** `ttw.s1`, `ttw.s2`, `launch.cold` (measured)
+
+**Goal:** TTW stages measured end to end in the spike shell, with each stage split into IDE overhead and toolchain time.
+
+**Scope:** markers at process start, first frame, workspace restored, file visible, syntactic index ready, Expert ready, first runnable; floor analysis for `ttw.s1` (process exec + UI init + session read + one-screen highlight); scripted nightly run.
+
+**Acceptance:** nightly report for all three OSes with stage timings, floor, IDE overhead and comparator best from A-03.
+
+### A-14 — Gate A decision record
+**Status:** blocked (A-01 to A-13) · **Owner:** founder
+
+Record in `docs/adr/0004-gate-a.md`: results per OS, frontend decision (A-06), supported cells, Expert pin, payload encoding, cold-scanner decision, founder answers to §9, and the list of spec 0.5 edits (§8). Phase B tickets for the chosen frontend move from `blocked` to `ready`.
+
+---
+
+## 7. Phases B–F
+
+### 7.1 Phase B — Dependable editing shell ◆
+
+All B tickets: **Status** `blocked (A-14)` until the frontend is chosen, then `ready`. Core-crate parts of B-01, B-03, B-04 and B-05 can start after A-10 because they are UI-independent.
+
+### B-01 — Document store
+**Depends on:** A-10 · **Crates:** `ide-doc` · **Spec:** ED-01, UX-02 · **Budgets:** `edit.input` (core share), `edit.open`
+
+**Goal:** The canonical text model for every open document.
+
+**Scope:** speed-of-light analysis; rope (adopt an existing permissive crate or write one, justified by the analysis); versions; undo groups; line-ending and encoding preservation; recovery snapshots written off the input path; external-change detection hooks for B-06.
+
+**Acceptance:** zero steady-state allocations per single-character insert (allocation test); recovery after a simulated crash restores unsaved text exactly; round-trip of CRLF/LF/mixed and BOM files byte-identical; `edit.open` core share within budget on the 50k-line fixture.
+
+### B-02 — Editor integration
+**Depends on:** A-14, B-01 · **Crates:** `ide-ui` · **Spec:** ED-01–ED-03, C0 · **Budgets:** `edit.input`, `edit.open`
+
+**Goal:** The chosen editor component bound to `ide-doc` and `ide-index`: Elixir and HEEx highlighting, folding, indentation, bracket matching, comment toggle, multi-cursor, breadcrumbs with clause context, gutter markers.
+
+**Acceptance:** `edit.input` and `edit.open` budgets met on all OSes on reference machines; IME tests from A-04 pass; HEEx partial-tag fixtures highlight correctly; the gaps recorded in A-04/A-06 are either fixed or have a ticket.
+
+### B-03 — Workspace walk and file tree
+**Depends on:** A-10 (core), A-14 (UI) · **Crates:** `ide-fs`, `ide-ui` · **Spec:** ED-04 · **Budgets:** `ttw.s1`, new `fs.walk` (set from speed-of-light analysis)
+
+**Goal:** Enumerate the workspace honoring ignore rules at close to the filesystem's metadata throughput, and show it in a virtualized tree.
+
+**Scope:** speed-of-light analysis (directory entries, syscalls per entry per OS); batched walk with ignore rules; `deps/` and `_build/` handled per spec; tree rendering only the visible rows; create/rename/delete/reveal.
+
+**Acceptance:** `fs.walk` ≤ 3× floor on the large fixtures; tree scrolls at display refresh rate; delete asks for confirmation; ignore rules match `git check-ignore` on the fixtures.
+
+### B-04 — Quick-open and command palette
+**Depends on:** B-03, A-10 · **Crates:** `ide-search`, `ide-ui` · **Spec:** UX-01, C0 · **Budgets:** `search.quickopen`
+
+**Goal:** File, module, function and test quick-open plus a command palette with aliases.
+
+**Scope:** speed-of-light analysis; precomputed candidate arrays (paths, interned symbol names) with a cache-friendly fuzzy matcher; incremental narrowing as the user types; ranking stable across keystrokes.
+
+**Acceptance:** `search.quickopen` met on the large fixtures; zero allocations per keystroke after warm-up; palette finds "iex" by aliases "repl" and "console".
+
+### B-05 — Project search and replace
+**Depends on:** B-03 · **Crates:** `ide-search`, `ide-ui` · **Spec:** ED-04 · **Budgets:** `search.project`
+
+**Goal:** Full-text and regex search with preview-before-replace, at ripgrep-class speed (the ripgrep crates are permissively licensed and may be used).
+
+**Acceptance:** `search.project` ≤ 2× ripgrep CLI on the same corpus; replace shows a full preview and applies as one undoable operation per file; dirty buffers are searched from `ide-doc`, not disk.
+
+### B-06 — Session restore, watchers and conflicts
+**Depends on:** B-01, B-03 · **Crates:** `ide-fs`, `ide-doc`, `ide-ui` · **Spec:** ED-04, UX-02, G8 · **Budgets:** `ttw.s1`
+
+**Goal:** Reopen exactly where the user left off, as fast as the floor allows, and never lose a change to an external edit.
+
+**Scope:** session file read before the first frame where possible; visible file loaded and highlighted first, everything else after; OS file watchers with debounce; compare/reload/keep for externally changed dirty buffers.
+
+**Acceptance:** `ttw.s1` warm within budget and at most the A-13 floor plus the budget's allowance; G8 passes; a watcher storm (10k files changed by `git checkout`) doesn't stall the UI.
+
+### B-07 — Themes, fonts, keybindings
+**Depends on:** B-02 · **Crates:** `ide-ui` · **Spec:** C0, UX-03 · **Budgets:** none
+
+**Goal:** Light/dark themes, configurable font family/size, rebindable keys, per-OS default shortcuts, visible focus, contrast checks.
+
+**Acceptance:** contrast check on both themes passes WCAG AA for text; every command is reachable by keyboard.
+
+**Checkpoint ◆ (end of B):** a syntax-aware editor good enough to edit simple Elixir libraries daily.
+
+### 7.2 Phase C — Real Elixir workflow ◆
+
+### C-01 — Trust store and flow
+**Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
+
+**Goal:** Spec §9.2 trust table, enforced in code: untrusted projects run nothing.
+
+**Acceptance:** G9 test: opening an untrusted fixture spawns no process except the IDE's own (verified via `ide-proc` audit log and OS process listing); revoking trust stops owned processes.
+
+### C-02 — Project probe and application model
+**Depends on:** C-01, A-08 · **Crates:** `ide-mix` · **Spec:** MX-01, §8.4 · **Budgets:** `ttw.s2` (provisional view), new `probe.time` (measured)
+
+**Goal:** Provisional app model from files alone, then the trusted probe's model, re-probed on `mix.exs`/`mix.lock`/config change.
+
+**Acceptance:** umbrella and single-app fixtures produce correct app lists, source paths and deps; probe output unaffected by noisy Mix output; nonstandard project falls back to file mode.
+
+### C-03 — Application browser
+**Depends on:** C-02, A-10, B-02 · **Crates:** `ide-ui` · **Spec:** NV-01, §3.2 · **Budgets:** `ttw.s2`
+
+**Acceptance:** app → module → function/arity → clause tree for all fixtures, populated within `ttw.s2` cold; selecting opens the source; macro-generated entries labeled once Expert reports them.
+
+### C-04 — Language features
+**Depends on:** A-09, B-02 · **Crates:** `ide-lsp`, `ide-ui` · **Spec:** LS-01–LS-04 · **Budgets:** `s2f.diag` (IDE overhead)
+
+**Goal:** Definition, references †, completion, hover, signature help †, Problems panel (Expert only), code actions †, with workspace symbol search over ST-01 merged with Expert. Syntactic go-to-module from ST-01 works before Expert is ready (TTW stage 2), labeled as syntactic.
+
+**Acceptance:** G2, G3 pass; `s2f.diag` IDE overhead within budget; capability-matrix rows filled for every cell.
+
+### C-05 — Job runner and build coordination
+**Depends on:** A-07, C-01 · **Crates:** `ide-mix`, `ide-proc` · **Spec:** MX-03–MX-05, T5 · **Budgets:** `compile.redundant`, `s2f.test` (IDE overhead)
+
+**Goal:** Run Mix jobs correctly and never add or slow compile work.
+
+**Scope:** per-build-root queue; visible queued/waiting states; Expert's process priority lowered while a user-triggered compile or test runs, restored afterwards; Mix-lock awareness per A-08; job records per spec §8.4; `compile.redundant` counter (any IDE-started compile not requested by the user or warm-on-open).
+
+**Acceptance:** with a test run and an Expert recompile overlapping on the Phoenix fixture, the test's wall time is measurably closer to its solo time than without priority control (report both); `compile.redundant` = 0 across the end-to-end suite.
+
+### C-06 — Run dock, IEx and terminal
+**Depends on:** A-07, B-02 · **Crates:** `ide-ui`, `ide-proc` · **Spec:** RE-01, RE-02, MX-04 · **Budgets:** none new
+
+**Acceptance:** G4 passes; stack-frame links open the right file and line in workspace and dependency sources; output buffers bounded with visible truncation (G10); run configs never persist secret values.
+
+### C-07 — Formatting
+**Depends on:** C-04, C-01 · **Crates:** `ide-lsp`, `ide-mix` · **Spec:** ED-05 · **Budgets:** new `format.time` (IDE overhead)
+
+**Acceptance:** Expert formatting by default; `mix format -` fallback with stdin filename picks the right `.formatter.exs` in umbrella subdirectories and with `import_deps`/plugins; failure leaves the buffer unchanged.
+
+### C-08 — Warm on open
+**Depends on:** C-01, C-02, C-05 · **Crates:** `ide-mix` · **Spec:** T5 · **Budgets:** `ttw.s4`
+
+**Goal:** Opt-in setting: for a trusted project, start `deps.get` (if needed) and a background dev compile as soon as the project opens, at reduced priority, so the first run doesn't wait.
+
+**Acceptance:** with warm-on-open enabled, `ttw.s4` on the cold Phoenix fixture is reduced by at least the compile time when the user starts their first run after normal orientation time (scripted delay documented); disabled by default; never runs on untrusted projects.
+
+### C-09 — Git basics
+**Depends on:** B-02, B-03 · **Crates:** `ide-git`, `ide-ui` · **Spec:** VC-01 · **Budgets:** none new
+
+**Acceptance:** branch, dirty files, gutter change markers, diff view; status refresh after external `git` commands; no repository writes.
+
+### C-10 — Fast iteration loop
+**Depends on:** C-06 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** T5 · **Budgets:** `s2f.app`
+
+**Goal:** Saving never restarts a running VM. "Recompile" action in an IEx session sends `recompile` to that session; Phoenix dev servers rely on their code reloader; the IDE shows when the running app has picked up the change (via helper events where instrumented, or reloader log output).
+
+**Acceptance:** on the Phoenix fixture, save → app reflects change measured for `s2f.app`; no VM restart in the end-to-end suite unless the user requested it.
+
+**Checkpoint ◆ (end of C):** daily driver for a real Phoenix project.
+
+### 7.3 Phase C2 — Package explorer (W12)
+
+### C-11 — Hex discovery and docs
+**Depends on:** C-01, B-02 · **Crates:** `ide-hex`, `ide-ui` · **Spec:** PK-01, W12 steps 1–3, 5 · **Budgets:** new `hex.search` (IDE overhead above network)
+
+**Acceptance:** package search, release list, metadata with fetch time; version-specific HexDocs open in the system browser (native frontend) or an isolated no-capability webview (Tauri); installed-dependency docs from `Code.fetch_docs` rendered as sanitized Markdown; default requirement verified against the hex.pm configuration snippet for ≥ 1.0 and 0.x packages.
+
+### C-12 — Dependency edit planner
+**Depends on:** A-10, C-02 · **Crates:** `ide-hex`, `ide-index` · **Spec:** PK-02, W12 steps 4–6
+
+**Acceptance:** spec §11.1 package fixtures: literal `deps` lists get a style-matching insertion; already-declared packages route to the declaration; non-literal `deps` show the copyable tuple and candidate locations without editing; preview text is byte-identical to the applied edit.
+
+### C-13 — Fetch and rollback
+**Depends on:** C-12, C-05 · **Crates:** `ide-hex`, `ide-mix` · **Spec:** PK-02, W12 steps 7–8, G14, G15
+
+**Acceptance:** G14 and G15 pass; snapshot/restore follows W12 step 8 exactly, including the external-edit-during-fetch fixture.
+
+### 7.4 Phase D — ExUnit cockpit (W2) ◆ — epics
+
+| Epic | Spec | Notes for refinement |
+|---|---|---|
+| D-01 Test model and discovery | TE-01 | ST-01 discovery; reconciliation with A-11 events; runtime-discovered labels |
+| D-02 Runner and reruns | TE-02, TE-04 | Gutter/tree/palette; both rerun actions with exact commands; cancel never reported as pass |
+| D-03 Failure cockpit | TE-03, W2 | Assertion panel, bounded diff, frames, captured output, copy reproduction |
+| D-04 Stale tests on save (T6) | — | Opt-in `mix test --stale` on save with debounce; never overlaps a running user test; budget `s2f.test` |
+
+### 7.5 Phase E — BEAM workspace (W1) — epics
+
+| Epic | Spec | Notes for refinement |
+|---|---|---|
+| E-01 Runtime sessions | RT-01 | Instrumented vs plain launch from A-12; identity; stop/detach |
+| E-02 Supervision and process model | RT-02, §8.8.2 | Limits from spec table; omitted counts; restart detection on refresh |
+| E-03 State inspector | RT-03 | Lazy bounded term viewer; masking; timeouts |
+| E-04 Runtime → source | §8.8.3 | Compiled-source staleness label |
+| E-05 Node list | RT-04, §8.8.4 | Table only; generations; no connect/RPC (G13) |
+
+### 7.6 Phase F — Alpha hardening — epics
+
+| Epic | Notes for refinement |
+|---|---|
+| F-01 Packaging and signing | Signed builds per OS, notarization (macOS), installers, first-run toolchain doctor; G11 |
+| F-02 Notices and licensing | Generated third-party notices; license decision for the release (open source, source-available or other) recorded by the founder; trademark check on the chosen name |
+| F-03 Regression and soak | End-to-end journeys, soak per spec §9.1, redaction, crash recovery, G1–G16 |
+| F-04 Comparator re-baseline | Repeat A-03 against current comparator versions; every `ttw.*` and `s2f.*` budget at or better than best comparator |
+| F-05 Private alpha | Release notes, known limitations, diagnostics export, issue template, 5–10 testers |
+
+---
+
+## 8. Spec 0.5 edits (applied after A-14)
+
+| Spec section | Edit |
+|---|---|
+| §0, §1.1 | Record T1–T9 and the frontend decision from A-06. |
+| §2.3, §8.1, §8.2, §8.5 | If GPUI: replace Tauri/Svelte/CodeMirror with GPUI + gpui-component; drop the document-delta protocol, UI↔host contract generation and Lezer; HexDocs open in the system browser. If Tauri: unchanged apart from binary IPC for bulk data. |
+| §4 ED-02, ED-03 | Highlighting via tree-sitter in Rust (if GPUI). |
+| §4 ST-01 | Cold index implementation per A-10/A-10b. |
+| §4 MX-05 | Add Expert priority control while user jobs run (T5). |
+| §5 | Move stale-test-on-save into alpha if T6 is confirmed (new P0 TE-05). |
+| §8.4 | Add opt-in warm-on-open (C-08). |
+| §9.1 | Replace the budget table with a pointer to `perf/budgets.toml`; add TTW and S2F as headline metrics; add comparator rule (T4). |
+| §10.1 | Replace the ticket table with a pointer to this document. |
+| §12 | Add risks: GPUI pre-1.0 churn and upstream priorities (if chosen); comparator drift; AI-authored code copyright uncertainty. |
+| §13.1 D2 | Record the licensing direction once decided (open source timing, license family). |
+
+---
+
+## 9. Founder decisions needed
+
+None blocks A-01, A-02, A-03, A-07, A-10 or A-11a.
+
+1. **Comparators (T4):** VS Code + Expert, Zed + Expert, IntelliJ IDEA + its Elixir plugin. Add or remove any?
+2. **Reference machines:** the Linux development machine is the Linux reference and hosts the merge-gate runner. Record the hardware of all three machines in `perf/machines.md`, and say whether the macOS or Windows machine could later run as an always-on runner (that would move their reference runs from weekly to nightly).
+3. **Cold launch target:** is ≤ 500 ms to an interactive window (native) a hard target, or a goal to be set from A-04's measured floor?
+4. **Stale tests on save (T6):** promote into the alpha?
+5. **Frontend (A-06):** after the spikes.
+6. **Licensing direction (§2, F-02):** permissive open source, copyleft, or source-available; and when the repository becomes public. The guardrails keep all options open until then.
+7. **Contributor policy:** CLA or DCO, decided before the first outside contribution.
+
+---
+
+## 10. Order of work
+
+```text
+A-01 ─┬─ A-02 ─┬─ A-03 ─┬─ A-04 ──(fail?)── A-05 ─┐
+      │        │        │                         ├─ A-06 ─┐
+      │        │        └─ A-10 ─(>5× floor?)─ A-10b       │
+      │        └────────── A-13 (after A-04 shell)         │
+      ├─ A-07 ─┬─ A-08 ─┬─ A-09                            ├─ A-14 ─→ B ─→ C ─→ C2 ─→ D ─→ E ─→ F
+      │        │        ├─ A-11 (needs A-11a)              │
+      │        │        └─ A-12 (needs A-11a)              │
+      └─ A-11a ┘                                           ┘
+```
+
+Core-crate work in B-01, B-03, B-04 and B-05 may start after A-10 without waiting for A-14. UI work waits for A-14.

@@ -1,0 +1,12 @@
+[package]
+name = "ide-proc"
+description = "Owned-process supervision, PTY, process groups and Job Objects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

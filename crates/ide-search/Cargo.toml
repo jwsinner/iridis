@@ -1,0 +1,12 @@
+[package]
+name = "ide-search"
+description = "Quick-open fuzzy matching and project text search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

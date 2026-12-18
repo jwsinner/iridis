@@ -1,0 +1,14 @@
+# Decision records
+
+Every Iridis decision is researched and recorded here before it is acted on (spec §13.0).
+The founder can overrule any record; it is then marked *superseded* with the reason.
+
+Priorities, in order: **1. performance, 2. developer experience, 3. UI polish.**
+
+Numbers 0001–0004 are reserved by tickets.md for the frontend spikes, the frontend
+decision and the Gate A record. Other decisions start at 0005.
+
+| # | Decision | Status |
+|---|---|---|
+| [0005](0005-interim-ci-and-repository.md) | Interim CI tiers and private GitHub repository | accepted |
+| [0006](0006-hot-crate-lint-mechanism.md) | Hot-crate code rules via per-crate clippy.toml | accepted |

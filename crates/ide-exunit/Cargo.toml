@@ -1,0 +1,12 @@
+[package]
+name = "ide-exunit"
+description = "ExUnit formatter injection, test model and rerun logic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

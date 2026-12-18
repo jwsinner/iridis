@@ -1,0 +1,12 @@
+[package]
+name = "ide-mix"
+description = "Toolchain resolution, trust store, project probe, job queue and build coordination"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

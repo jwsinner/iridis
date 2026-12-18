@@ -1,0 +1,10 @@
+# Protected paths (tickets.md §3.6).
+/perf/                @jwsinner
+/benches/             @jwsinner
+/fixtures/            @jwsinner
+/deny.toml            @jwsinner
+/LICENSE*             @jwsinner
+/NOTICE*              @jwsinner
+/.github/workflows/   @jwsinner
+/CODEOWNERS           @jwsinner
+/docs/spec/           @jwsinner

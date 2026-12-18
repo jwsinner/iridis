@@ -1,0 +1,60 @@
+# Performance budgets (tickets.md §3.2). Protected path.
+# Initial values; provisional until A-04 measures the platform floor and A-03
+# measures comparators. Schema per ticket A-02.
+[[budget]]
+metric = "edit.input"
+fixture = "large-file"
+percentile = 95
+unit = "frames"
+threshold = 1.0
+
+[[budget]]
+metric = "edit.open"
+fixture = "large-file-10k"
+percentile = 95
+unit = "ms"
+threshold = 16.0
+
+[[budget]]
+metric = "index.reparse"
+fixture = "parse-3k"
+percentile = 95
+unit = "ms"
+threshold = 2.0
+
+[[budget]]
+metric = "index.cold"
+fixture = "phoenix-with-deps"
+unit = "x-floor"
+threshold = 3.0
+
+[[budget]]
+metric = "search.quickopen"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 16.0
+
+[[budget]]
+metric = "search.project"
+fixture = "phoenix-with-deps"
+unit = "x-ripgrep"
+threshold = 2.0
+
+[[budget]]
+metric = "launch.cold"
+fixture = "empty"
+unit = "ms"
+threshold = 500.0
+
+[[budget]]
+metric = "mem.idle"
+fixture = "phoenix-with-deps"
+unit = "MiB"
+threshold = 150.0
+
+[[budget]]
+metric = "compile.redundant"
+fixture = "e2e-suite"
+unit = "count"
+threshold = 0.0

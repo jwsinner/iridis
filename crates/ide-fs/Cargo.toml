@@ -1,0 +1,12 @@
+[package]
+name = "ide-fs"
+description = "Workspace walk, ignore rules, watchers and conflict detection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true
