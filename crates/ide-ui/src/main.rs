@@ -32,6 +32,7 @@ mod prefetch;
 mod problems;
 mod recovery;
 mod references;
+mod runtime_ui;
 mod search_panel;
 mod services;
 mod settings;

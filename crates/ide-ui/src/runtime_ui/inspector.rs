@@ -59,7 +59,10 @@ impl InspectorPane {
     /// Cancels requests in flight (their replies are dropped, which cancels them in the
     /// helper).
     pub fn cancel(&mut self) {
-        for c in [self.cancel.take(), self.part_cancel.take()].into_iter().flatten() {
+        for c in [self.cancel.take(), self.part_cancel.take()]
+            .into_iter()
+            .flatten()
+        {
             c.store(true, Ordering::Relaxed);
         }
         self.fetching = None;
@@ -124,9 +127,7 @@ impl RuntimeService {
         self.inspector.cancel = Some(cancel.clone());
         let ex = cx.background_executor().clone();
         let task = cx.background_spawn(async move {
-            polled(p, cancel, ex)
-                .await
-                .map(|r| r.map(TermView::new))
+            polled(p, cancel, ex).await.map(|r| r.map(TermView::new))
         });
         cx.notify();
         // "Loading" appears only after 100 ms (fast answers never flash it).
@@ -262,6 +263,9 @@ pub fn error_text(e: &InspectError) -> String {
 
 #[cfg(test)]
 mod tests {
+    // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
+    use core::prelude::v1::test;
+
     use super::*;
 
     #[test]
@@ -277,6 +281,9 @@ mod tests {
             })
             .contains("80.0 MB")
         );
-        assert_eq!(error_text(&InspectError::ProcessExited), "The process exited");
+        assert_eq!(
+            error_text(&InspectError::ProcessExited),
+            "The process exited"
+        );
     }
 }

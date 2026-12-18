@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
+use ide_mix::jobs::{JobKind, JobRequest, Reservation};
 use ide_mix::toolchain::Toolchain;
 use ide_mix::{ToolKind, TrustedProject};
 use ide_proc::{PtySize, StopOptions};
@@ -51,7 +52,7 @@ use ide_runtime::helper::{
 };
 
 use crate::perf::{self, Phase};
-use crate::services::supervisor;
+use crate::services::{job_queue, supervisor};
 use inspector::InspectorPane;
 use log::LogBuf;
 use rows::TreeRow;
@@ -98,6 +99,46 @@ pub fn is_phoenix(mix_exs: &str) -> bool {
         .any(|l| l.contains("{:phoenix,"))
 }
 
+/// The project's OTP application (`app: :name` in `mix.exs`); `None` for umbrellas and
+/// files that do not say.
+pub fn project_app(mix_exs: &str) -> Option<String> {
+    for l in mix_exs.lines() {
+        let l = l.split('#').next().unwrap_or("");
+        let Some(i) = l.find("app:") else { continue };
+        // Not `apps_path:` or `extra_app:`: `app:` starts a keyword.
+        if i > 0 && (l.as_bytes()[i - 1].is_ascii_alphanumeric() || l.as_bytes()[i - 1] == b'_') {
+            continue;
+        }
+        let rest = l[i + 4..].trim_start().strip_prefix(':')?;
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        return (!name.is_empty()).then_some(name);
+    }
+    None
+}
+
+/// How long a Run waits for the build root (another compile of the same project and
+/// `MIX_ENV` in the queue) before it gives up.
+const BOOT_QUEUE_WAIT: Duration = Duration::from_secs(600);
+
+/// The Mix task a run's command line runs, and its arguments, for the job queue's record
+/// (`iex -S mix` runs `run`).
+fn boot_task(args: &'static [&'static str]) -> (&'static str, &'static [&'static str]) {
+    let mix_args = match args {
+        ["-S", "mix", rest @ ..] => rest,
+        _ => args,
+    };
+    match mix_args {
+        [] => ("run", &[]),
+        [task, rest @ ..] => (task, rest),
+    }
+}
+
+/// How long the first look waits for the project's application after attach.
+pub const APP_WAIT: Duration = Duration::from_secs(20);
+
 /// What the service asks the workspace or its views for.
 pub enum RuntimeEvent {
     /// A transient message for the status bar.
@@ -106,8 +147,14 @@ pub enum RuntimeEvent {
     Started,
     /// Open a source location (E-04).
     Open(OpenRequest),
-    /// A measured refresh's models are applied: end its span when they are drawn.
+    /// A measured refresh's models are applied (its end phase is marked): the workspace
+    /// marks `drawn` after the frame that shows them.
     Measured(Span),
+    /// The helper attached and the project's application has started (or did not within
+    /// [`APP_WAIT`]): the first look at the tree is complete.
+    Ready,
+    /// A Stop finished (the run's tree is gone, or `remaining` says what is left).
+    Stopped,
 }
 
 /// A runtime → source navigation result (E-04).
@@ -152,10 +199,15 @@ pub enum Busy {
 /// The run of the open folder.
 pub struct Slot {
     pub serial: u64,
-    pub kind: RunKind,
     /// `mix phx.server`, `iex -S mix`.
     pub command: SharedString,
-    pub cwd: PathBuf,
+    /// The project's application, waited for after attach.
+    pub app: Option<String>,
+    /// Waiting for `app` to start (attached, before [`RuntimeEvent::Ready`]).
+    pub waiting_for_app: bool,
+    /// The job queue's hold on the build root while the VM boots (it compiles first);
+    /// released once the run leaves `Starting` (ADR 0340).
+    boot: Option<Reservation>,
     run: Option<RuntimeRun>,
     pub busy: Option<Busy>,
     /// The RT-01 header as of the last tick.
@@ -221,6 +273,7 @@ pub struct TreeModel {
     pub last: Option<TreeRefresh>,
     queue: Vec<TreeOp>,
     queued_refresh: bool,
+    queued_group: u64,
     /// Expansions refused by the scale guard were confirmed (for the rest of the run).
     pub confirm_large: bool,
 }
@@ -243,6 +296,7 @@ pub struct ProcModel {
     pub error: Option<SharedString>,
     pub last: Option<(ApplyStats, Duration)>,
     queued: bool,
+    queued_group: u64,
 }
 
 /// Node list state (E-05): a copy of the session's table.
@@ -256,10 +310,20 @@ pub struct NodeModel {
     pub error: Option<SharedString>,
 }
 
+/// The parts of one Refresh (tree, process table) in flight. Each part's model is swapped in
+/// when it arrives, but the view is notified once, when the last part is in: one redraw,
+/// and a frame drawing the first part never delays applying the second.
+struct Group {
+    id: u64,
+    left: u8,
+    span: Option<Span>,
+}
+
 /// A refresh measured for perf-e2e (ADR 0346): its start and end phases.
 #[derive(Clone, Copy, Debug)]
 pub struct Span {
     pub end: Phase,
+    pub drawn: Phase,
     pub started: Instant,
 }
 
@@ -276,7 +340,9 @@ pub struct RuntimeService {
     pub starting: Option<RunKind>,
     /// Session of the models (a new run resets them).
     models_session: u64,
-    span: Option<(Span, u8)>,
+    /// Parts of one Refresh still running; their models are drawn together.
+    group: Option<Group>,
+    group_serial: u64,
     ticker: Option<Task<()>>,
     term_size: PtySize,
     last_uptime_s: u64,
@@ -294,6 +360,7 @@ fn empty_tree() -> TreeModel {
         last: None,
         queue: Vec::new(),
         queued_refresh: false,
+        queued_group: 0,
         confirm_large: false,
     }
 }
@@ -306,6 +373,7 @@ fn empty_procs() -> ProcModel {
         error: None,
         last: None,
         queued: false,
+        queued_group: 0,
     }
 }
 
@@ -330,9 +398,13 @@ impl RuntimeService {
             inspector: InspectorPane::default(),
             starting: None,
             models_session: 0,
-            span: None,
+            group: None,
+            group_serial: 0,
             ticker: None,
-            term_size: PtySize { rows: 24, cols: 100 },
+            term_size: PtySize {
+                rows: 24,
+                cols: 100,
+            },
             last_uptime_s: 0,
             _quit: Some(quit),
         }
@@ -399,6 +471,21 @@ impl RuntimeService {
                 command.push(' ');
                 command.push_str(a);
             }
+            // The VM compiles the project before it boots: take the build root through the
+            // job queue like any user compile (queued behind one, recorded, Expert yields;
+            // not a `compile.redundant`), until the run leaves Starting.
+            let task = boot_task(args);
+            let req =
+                JobRequest::new(JobKind::Task(task.0.into()), &root).args(task.1.iter().copied());
+            let boot = job_queue()
+                .reserve(&token, &toolchain, req)
+                .map_err(|e| format!("could not start `{command}`: {e}"))?;
+            if !boot.wait_granted(BOOT_QUEUE_WAIT) {
+                boot.cancel();
+                return Err(format!(
+                    "could not start `{command}`: the build directory stayed busy (see RUN)"
+                ));
+            }
             let opts = RunOptions {
                 mode: if kind == RunKind::Plain {
                     LaunchMode::Plain
@@ -412,18 +499,24 @@ impl RuntimeService {
                 },
                 ..RunOptions::default()
             };
-            let run = RuntimeRun::start(&supervisor(), &token, &root, spec, &dist, opts)
-                .map_err(|e| format!("could not start `{command}`: {e}"))?;
-            Ok::<_, String>((run, dist, command, root))
+            let run = match RuntimeRun::start(&supervisor(), &token, &root, spec, &dist, opts) {
+                Ok(r) => r,
+                Err(e) => {
+                    boot.cancel();
+                    return Err(format!("could not start `{command}`: {e}"));
+                }
+            };
+            boot.attach_run(run.status().identity.run_id);
+            Ok::<_, String>((run, dist, command, root, project_app(&mix_exs), boot))
         });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             this.update(cx, |this, cx| {
                 this.starting = None;
                 match r {
-                    Ok((run, dist, command, root)) => {
+                    Ok((run, dist, command, root, app, boot)) => {
                         this.dist = Some(dist);
-                        this.install(kind, run, command, root, cx);
+                        this.install(kind, run, command, root, app, boot, cx);
                     }
                     Err(e) => {
                         ::log::warn!("runtime: {e}");
@@ -437,14 +530,18 @@ impl RuntimeService {
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn install(
         &mut self,
         kind: RunKind,
         mut run: RuntimeRun,
         command: String,
         cwd: PathBuf,
+        app: Option<String>,
+        boot: Reservation,
         cx: &mut Context<Self>,
     ) {
+        let boot = Some(boot);
         self.serial += 1;
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
         let diag = Arc::new(Mutex::new(DiagFeed::default()));
@@ -467,8 +564,13 @@ impl RuntimeService {
                         .ok();
                 }
                 if let Some(reader) = pty.take_reader() {
-                    let (t, d, wd, wk, reply) =
-                        (term.clone(), diag.clone(), wanted.clone(), wake_tx, tx.clone());
+                    let (t, d, wd, wk, reply) = (
+                        term.clone(),
+                        diag.clone(),
+                        wanted.clone(),
+                        wake_tx,
+                        tx.clone(),
+                    );
                     spawn_reader("iridis-pty-read", reader, move |chunk| {
                         let replies = lock(&t).feed(chunk);
                         if !replies.is_empty() {
@@ -489,7 +591,8 @@ impl RuntimeService {
                 ];
                 for (i, r) in outs.into_iter().enumerate() {
                     let Some(r) = r else { continue };
-                    let (b, d, wd, wk) = (buf.clone(), diag.clone(), wanted.clone(), wake_tx.clone());
+                    let (b, d, wd, wk) =
+                        (buf.clone(), diag.clone(), wanted.clone(), wake_tx.clone());
                     let name = if i == 0 {
                         "iridis-run-stdout"
                     } else {
@@ -514,9 +617,10 @@ impl RuntimeService {
         );
         self.slot = Some(Slot {
             serial: self.serial,
-            kind,
             command: command.into(),
-            cwd,
+            app,
+            waiting_for_app: false,
+            boot,
             run: Some(run),
             busy: None,
             status,
@@ -539,7 +643,7 @@ impl RuntimeService {
         self.procs = empty_procs();
         self.nodes = NodeModel::default();
         self.inspector = InspectorPane::default();
-        self.span = None;
+        self.group = None;
     }
 
     fn ensure_ticker(&mut self, cx: &mut Context<Self>) {
@@ -584,6 +688,9 @@ impl RuntimeService {
             );
             if slot.status.state != RunState::Starting {
                 slot.diag_wanted.store(false, Ordering::Relaxed);
+                if let Some(r) = slot.boot.take() {
+                    r.finish(None);
+                }
             }
             if slot.status.state == RunState::Attached {
                 self.attached(cx);
@@ -629,53 +736,120 @@ impl RuntimeService {
         })
     }
 
-    /// The helper attached: the first look at the tree and the node list (both cheap: the
-    /// application list, the top supervisors' children, `nodes()`). The process table waits
-    /// for the user (spec §8.8.2).
+    /// The helper attached. It is loaded before the project's applications start, so the
+    /// first look waits (on a worker: APPLICATIONS with backoff, 50 ms → 1 s, at most
+    /// [`APP_WAIT`]) until the project's application runs; then the tree and the node list
+    /// (both cheap: the application list, the top supervisors' children, `nodes()`). The
+    /// process table waits for the user (spec §8.8.2).
     fn attached(&mut self, cx: &mut Context<Self>) {
         perf::mark(Phase::RuntimeAttached);
-        if crate::perf::runtime_driver() {
+        let (Some(client), Some(slot)) = (self.client(), self.slot.as_mut()) else {
             return;
-        }
-        self.tree_job(vec![TreeOp::ExpandAll], true, Some(1), cx);
-        self.refresh_nodes(cx);
+        };
+        slot.waiting_for_app = slot.app.is_some();
+        let app = slot.app.clone();
+        let serial = slot.serial;
+        let task = cx.background_spawn(async move {
+            let Some(app) = app else { return true };
+            let t0 = Instant::now();
+            let mut every = Duration::from_millis(50);
+            loop {
+                let up = client
+                    .applications()
+                    .and_then(|p| p.wait())
+                    .map(|a| a.apps.iter().any(|x| x.name == app));
+                match up {
+                    Ok(true) => return true,
+                    // The session is gone: the run's state says why.
+                    Err(_) => return false,
+                    Ok(false) if t0.elapsed() >= APP_WAIT => return true,
+                    Ok(false) => {}
+                }
+                std::thread::sleep(every);
+                every = (every * 2).min(Duration::from_secs(1));
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let ok = task.await;
+            this.update(cx, |this, cx| {
+                let Some(slot) = this.slot.as_mut().filter(|s| s.serial == serial) else {
+                    return;
+                };
+                slot.waiting_for_app = false;
+                cx.notify();
+                if !ok {
+                    return;
+                }
+                cx.emit(RuntimeEvent::Ready);
+                if crate::perf::runtime_driver() {
+                    return;
+                }
+                this.tree_job(vec![TreeOp::ExpandAll], true, Some(1), cx);
+                this.refresh_nodes(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Refresh: the tree (as expanded), the process table if it was loaded, the node list.
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
-        self.tree_job(Vec::new(), true, None, cx);
-        if self.procs.loaded {
-            self.refresh_procs(cx);
-        }
+        let procs = self.procs.loaded;
+        self.refresh_group(None, None, procs, cx);
         self.refresh_nodes(cx);
     }
 
-    /// A refresh for the perf-e2e scenario (ADR 0346): every supervisor expanded and the
-    /// process table, ending `end` once both are applied and drawn.
-    pub fn refresh_measured(&mut self, end: Phase, cx: &mut Context<Self>) {
-        self.span = Some((
-            Span {
-                end,
-                started: Instant::now(),
-            },
-            2,
-        ));
-        self.tree_job(Vec::new(), true, Some(8), cx);
-        self.refresh_procs(cx);
+    /// A refresh for the perf-e2e scenario (ADR 0346): every supervisor expanded to depth 8
+    /// and the process table; `end` is marked once both models are applied, `drawn` after
+    /// the frame that shows them.
+    pub fn refresh_measured(&mut self, end: Phase, drawn: Phase, cx: &mut Context<Self>) {
+        let span = Span {
+            end,
+            drawn,
+            started: Instant::now(),
+        };
+        self.refresh_group(Some(span), Some(8), true, cx);
     }
 
-    /// One part of a measured refresh is applied; when both are, the workspace ends the
-    /// span with the frame that draws them ([`RuntimeEvent::Measured`]).
-    fn span_part_done(&mut self, cx: &mut Context<Self>) {
-        let Some((_, left)) = self.span.as_mut() else {
-            return;
-        };
-        *left -= 1;
-        if *left > 0 {
-            return;
+    fn refresh_group(
+        &mut self,
+        span: Option<Span>,
+        expand_depth: Option<u32>,
+        procs: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.group_serial += 1;
+        let id = self.group_serial;
+        let mut left = u8::from(self.tree_job_in(id, Vec::new(), true, expand_depth, cx));
+        if procs {
+            left += u8::from(self.refresh_procs_in(id, cx));
         }
-        let (span, _) = self.span.take().expect("span");
-        cx.emit(RuntimeEvent::Measured(span));
+        self.group = (left > 0).then_some(Group { id, left, span });
+    }
+
+    /// A part of group `id` is applied. Returns whether to notify the view: no group, a
+    /// replaced group, or its last part.
+    fn part_done(&mut self, id: u64, part: &str, worker: Duration, cx: &mut Context<Self>) -> bool {
+        let Some(g) = self.group.as_mut().filter(|g| id != 0 && g.id == id) else {
+            return true;
+        };
+        if let Some(span) = &g.span {
+            ::log::info!(
+                "perf: {}: {part} applied at {:.2} ms (worker {:.2} ms)",
+                span.end.name(),
+                span.started.elapsed().as_secs_f64() * 1e3,
+                worker.as_secs_f64() * 1e3
+            );
+        }
+        g.left -= 1;
+        if g.left > 0 {
+            return false;
+        }
+        if let Some(span) = self.group.take().and_then(|g| g.span) {
+            ide_perf::mark(span.end);
+            cx.emit(RuntimeEvent::Measured(span));
+        }
+        true
     }
 
     /// Changes the tree (on a worker), then refreshes it when `refresh`.
@@ -687,13 +861,29 @@ impl RuntimeService {
         expand_depth: Option<u32>,
         cx: &mut Context<Self>,
     ) {
+        self.tree_job_in(0, ops, refresh, expand_depth, cx);
+    }
+
+    /// [`tree_job`](Self::tree_job) as part of group `group` (0: none). Returns whether a
+    /// completion will be reported for it (started or queued).
+    fn tree_job_in(
+        &mut self,
+        group: u64,
+        ops: Vec<TreeOp>,
+        refresh: bool,
+        expand_depth: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(client) = self.client() else {
-            return;
+            return false;
         };
         if self.tree.busy {
             self.tree.queue.extend(ops);
             self.tree.queued_refresh |= refresh;
-            return;
+            if group != 0 {
+                self.tree.queued_group = group;
+            }
+            return true;
         }
         self.tree.busy = true;
         let base = self.tree.tree.clone();
@@ -706,6 +896,7 @@ impl RuntimeService {
         }
         opts.confirm = self.tree.confirm_large;
         let task = cx.background_spawn(async move {
+            let t0 = Instant::now();
             let mut t = (*base).clone();
             let mut needs_fetch = refresh;
             for op in ops {
@@ -738,10 +929,10 @@ impl RuntimeService {
             };
             let mut rows = Vec::new();
             rows::flatten(&t, &mut rows);
-            (t, rows, r)
+            (t, rows, r, t0.elapsed())
         });
         cx.spawn(async move |this, cx| {
-            let (t, rows, r) = task.await;
+            let (t, rows, r, took) = task.await;
             this.update(cx, |this, cx| {
                 if this.models_session != session {
                     return;
@@ -757,27 +948,50 @@ impl RuntimeService {
                     Some(Err(e)) => this.tree.error = Some(e.to_string().into()),
                     None => {}
                 }
-                this.span_part_done(cx);
+                if this.group.as_ref().is_some_and(|g| g.span.is_some())
+                    && let Some(r) = &this.tree.last
+                {
+                    ::log::info!(
+                        "perf: tree: refresh_tree {:.2} ms, {} answers, {} unchanged, {} rows",
+                        r.elapsed.as_secs_f64() * 1e3,
+                        r.stats.answers,
+                        r.stats.unchanged,
+                        r.stats.rows
+                    );
+                }
+                let notify = this.part_done(group, "tree", took, cx);
                 if !this.tree.queue.is_empty() || this.tree.queued_refresh {
                     let ops = std::mem::take(&mut this.tree.queue);
                     let refresh = std::mem::take(&mut this.tree.queued_refresh);
-                    this.tree_job(ops, refresh, None, cx);
+                    let g = std::mem::take(&mut this.tree.queued_group);
+                    this.tree_job_in(g, ops, refresh, None, cx);
                 }
-                cx.notify();
+                if notify {
+                    cx.notify();
+                }
             })
             .ok();
         })
         .detach();
+        true
     }
 
     /// Refreshes the process table (2,000 rows, incremental after the first; ADR 0292).
     pub fn refresh_procs(&mut self, cx: &mut Context<Self>) {
+        self.refresh_procs_in(0, cx);
+    }
+
+    /// [`refresh_procs`](Self::refresh_procs) as part of group `group` (0: none).
+    fn refresh_procs_in(&mut self, group: u64, cx: &mut Context<Self>) -> bool {
         let Some(client) = self.client() else {
-            return;
+            return false;
         };
         if self.procs.busy {
             self.procs.queued = true;
-            return;
+            if group != 0 {
+                self.procs.queued_group = group;
+            }
+            return true;
         }
         self.procs.busy = true;
         self.procs.loaded = true;
@@ -809,15 +1023,19 @@ impl RuntimeService {
                     }
                     Err(e) => this.procs.error = Some(e.to_string().into()),
                 }
-                this.span_part_done(cx);
+                let notify = this.part_done(group, "processes", took, cx);
                 if std::mem::take(&mut this.procs.queued) {
-                    this.refresh_procs(cx);
+                    let g = std::mem::take(&mut this.procs.queued_group);
+                    this.refresh_procs_in(g, cx);
                 }
-                cx.notify();
+                if notify {
+                    cx.notify();
+                }
             })
             .ok();
         })
         .detach();
+        true
     }
 
     /// Reconciles the node list with a NODES snapshot (the run goes to a worker for it:
@@ -881,10 +1099,11 @@ impl RuntimeService {
     }
 
     fn blocking(&mut self, what: Busy, cx: &mut Context<Self>) {
-        let Some(slot) = self.slot.as_mut() else {
+        let Some(slot) = self.slot.as_mut().filter(|s| s.alive()) else {
+            cx.emit(RuntimeEvent::Notice("The app is not running".into()));
             return;
         };
-        if slot.busy.is_some() || !slot.alive() {
+        if slot.busy.is_some() {
             return;
         }
         // Wait for a node refresh to bring the run back.
@@ -945,6 +1164,9 @@ impl RuntimeService {
                         cx.emit(RuntimeEvent::Notice(msg.into()));
                     }
                     Err(e) => slot.stop_error = Some(e.into()),
+                }
+                if what == Busy::Stopping {
+                    cx.emit(RuntimeEvent::Stopped);
                 }
                 this.ensure_ticker(cx);
                 cx.notify();
@@ -1142,16 +1364,55 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
+    use core::prelude::v1::test;
+
     use super::*;
+
+    #[test]
+    fn project_app_reads_the_app_keyword() {
+        assert_eq!(
+            project_app("  def project do\n    [\n      app: :otp_lab,\n").as_deref(),
+            Some("otp_lab")
+        );
+        assert_eq!(
+            project_app("[apps_path: \"apps\", version: \"0.1.0\"]"),
+            None
+        );
+        assert_eq!(project_app("# app: :commented\n"), None);
+        assert_eq!(
+            project_app("[app: :my_app2, version: \"1.0.0\"]").as_deref(),
+            Some("my_app2")
+        );
+    }
+
+    #[test]
+    fn boot_task_names_the_mix_task() {
+        assert_eq!(
+            boot_task(&["run", "--no-halt"]),
+            ("run", &["--no-halt"][..])
+        );
+        assert_eq!(boot_task(&["phx.server"]), ("phx.server", &[][..]));
+        assert_eq!(boot_task(&["-S", "mix"]), ("run", &[][..]));
+        assert_eq!(
+            boot_task(&["-S", "mix", "phx.server"]),
+            ("phx.server", &[][..])
+        );
+    }
 
     #[test]
     fn commands_follow_the_project() {
         assert_eq!(command_for(RunKind::Run, false).1, ["run", "--no-halt"]);
         assert_eq!(command_for(RunKind::Plain, true).1, ["phx.server"]);
         assert_eq!(command_for(RunKind::Iex, false).0, ToolKind::Iex);
-        assert_eq!(command_for(RunKind::Iex, true).1, ["-S", "mix", "phx.server"]);
+        assert_eq!(
+            command_for(RunKind::Iex, true).1,
+            ["-S", "mix", "phx.server"]
+        );
         assert!(is_phoenix("  defp deps do\n [{:phoenix, \"~> 1.8\"},"));
-        assert!(!is_phoenix("# {:phoenix, \"~> 1.8\"}\n{:phoenix_html, \"~> 4.0\"}"));
+        assert!(!is_phoenix(
+            "# {:phoenix, \"~> 1.8\"}\n{:phoenix_html, \"~> 4.0\"}"
+        ));
     }
 
     #[test]

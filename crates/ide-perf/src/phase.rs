@@ -71,17 +71,22 @@ pub enum Phase {
     /// The first measured runtime-workspace refresh started (perf-e2e driver; ADR 0346):
     /// a new tree with every supervisor expanded and a new 2,000-row process table.
     RuntimeRefreshFullStart = 26,
-    /// That refresh's tree and table are applied and drawn. Ends `runtime.refresh.full`.
+    /// That refresh's tree and table are applied on the UI thread (the budget's "request to
+    /// applied model"). Ends `runtime.refresh.full`.
     RuntimeRefreshFullEnd = 27,
     /// The second measured refresh started (incremental: stamps and deltas, ADR 0292).
     RuntimeRefreshIncrementalStart = 28,
-    /// Its models are applied and drawn. Ends `runtime.refresh.incremental`.
+    /// Its models are applied. Ends `runtime.refresh.incremental`.
     RuntimeRefreshIncrementalEnd = 29,
+    /// The frame showing the full refresh's models was drawn (informational).
+    RuntimeRefreshFullDrawn = 30,
+    /// The frame showing the incremental refresh's models was drawn (informational).
+    RuntimeRefreshIncrementalDrawn = 31,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 30] = [
+    pub const ALL: [Phase; 32] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -112,6 +117,8 @@ impl Phase {
         Phase::RuntimeRefreshFullEnd,
         Phase::RuntimeRefreshIncrementalStart,
         Phase::RuntimeRefreshIncrementalEnd,
+        Phase::RuntimeRefreshFullDrawn,
+        Phase::RuntimeRefreshIncrementalDrawn,
     ];
 
     /// The stable name written to trace files.
@@ -147,6 +154,8 @@ impl Phase {
             Phase::RuntimeRefreshFullEnd => "runtime.refresh.full.end",
             Phase::RuntimeRefreshIncrementalStart => "runtime.refresh.incremental.start",
             Phase::RuntimeRefreshIncrementalEnd => "runtime.refresh.incremental.end",
+            Phase::RuntimeRefreshFullDrawn => "runtime.refresh.full.drawn",
+            Phase::RuntimeRefreshIncrementalDrawn => "runtime.refresh.incremental.drawn",
         }
     }
 

@@ -15,8 +15,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_runtime::helper::model::{ChildState, NodeKind, PidKey, ProcRow, ProcessTable, TreeNodeId};
 use ide_runtime::helper::inspect::RowKind;
+use ide_runtime::helper::model::{ChildState, NodeKind, PidKey, ProcRow, ProcessTable, TreeNodeId};
 use ide_runtime::helper::{Connection, OwnedPid, PeerKind, RunState, StateOptions, Target};
 
 use super::inspector::{InspectTarget, PaneState, error_text};
@@ -24,6 +24,11 @@ use super::rows::{self, TreeRow};
 use super::{RunKind, RuntimeService, Slot, TreeOp};
 
 const ROW_H: f32 = 22.;
+/// Process table columns (Name and Current function share the rest).
+const COL_PID: f32 = 84.;
+const COL_MEM: f32 = 64.;
+const COL_MBOX: f32 = 52.;
+const COL_REDS: f32 = 84.;
 
 actions!(runtime_view, [CloseRuntime]);
 
@@ -142,9 +147,8 @@ impl RuntimeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search name, PID or function")
-        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search name, PID or function"));
         let subs = vec![
             cx.observe(&service, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, s, ev: &InputEvent, cx| {
@@ -173,7 +177,12 @@ impl RuntimeView {
     }
 
     /// Trust or the toolchain changed.
-    pub fn set_runnable(&mut self, trusted: bool, blocked: Option<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_runnable(
+        &mut self,
+        trusted: bool,
+        blocked: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.trusted = trusted;
         self.blocked = blocked;
         cx.notify();
@@ -243,7 +252,10 @@ impl RuntimeView {
                 let n = t.get(id)?;
                 let pid = n.pid?;
                 let mut label = String::new();
-                rows::module_text(t.sym(n.name.unwrap_or(n.label)), &mut label);
+                match n.name {
+                    Some(name) => rows::module_text(t.sym(name), &mut label),
+                    None => label.push_str(t.sym(n.label)),
+                }
                 label.push(' ');
                 pid.write(&mut label);
                 Some((pid, label.into()))
@@ -277,7 +289,10 @@ impl RuntimeView {
         }
         let (r, t) = row?;
         let i = r.initial.or(r.current)?;
-        Some((t.sym(i.module).to_owned(), Some((t.sym(i.function).to_owned(), i.arity))))
+        Some((
+            t.sym(i.module).to_owned(),
+            Some((t.sym(i.function).to_owned(), i.arity)),
+        ))
     }
 
     // ---- header -------------------------------------------------------------------------
@@ -338,7 +353,10 @@ impl RuntimeView {
         let node: SharedString = if st.distribution_disabled {
             "distribution disabled".into()
         } else {
-            st.node.clone().unwrap_or_else(|| "node unknown".into()).into()
+            st.node
+                .clone()
+                .unwrap_or_else(|| "node unknown".into())
+                .into()
         };
         let mut versions = String::new();
         if let Some(o) = &st.otp {
@@ -480,7 +498,12 @@ impl RuntimeView {
     /// The start buttons (no run, or the last one ended).
     fn start_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.list_hover);
+        let (muted, border, hover, warning) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.list_hover,
+            theme.warning,
+        );
         let can = self.trusted && self.blocked.is_none();
         let starting = self.service.read(cx).starting.is_some();
         let run = |id, kind: RunKind, cx: &mut Context<Self>| {
@@ -526,7 +549,7 @@ impl RuntimeView {
                         .items_center()
                         .gap_2()
                         .text_xs()
-                        .child(div().text_color(theme.warning).child(why))
+                        .child(div().text_color(warning).child(why))
                         .when(!self.trusted, |d| {
                             d.child(button(
                                 "runtime-trust",
@@ -571,28 +594,29 @@ impl RuntimeView {
             format!("NODES  {}", svc.nodes.peers.len())
         };
         let busy = svc.tree.busy || svc.procs.busy || svc.nodes.busy;
-        let tab = |id: &'static str, label: String, which: Tab, this: &Self, cx: &mut Context<Self>| {
-            let on = this.tab == which;
-            div()
-                .id(id)
-                .px_3()
-                .h_full()
-                .flex()
-                .items_center()
-                .text_xs()
-                .cursor_pointer()
-                .text_color(if on { fg } else { muted })
-                .when(on, |d| d.border_b_2().border_color(fg))
-                .hover(move |s| s.bg(hover))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| match which {
-                    Tab::Processes => this.show_processes(cx),
-                    _ => {
-                        this.tab = which;
-                        cx.notify();
-                    }
-                }))
-        };
+        let tab =
+            |id: &'static str, label: String, which: Tab, this: &Self, cx: &mut Context<Self>| {
+                let on = this.tab == which;
+                div()
+                    .id(id)
+                    .px_3()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(if on { fg } else { muted })
+                    .when(on, |d| d.border_b_2().border_color(fg))
+                    .hover(move |s| s.bg(hover))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| match which {
+                        Tab::Processes => this.show_processes(cx),
+                        _ => {
+                            this.tab = which;
+                            cx.notify();
+                        }
+                    }))
+            };
         div()
             .h(px(30.))
             .flex_none()
@@ -600,15 +624,32 @@ impl RuntimeView {
             .items_center()
             .border_b_1()
             .border_color(border)
-            .child(tab("rt-tab-tree", "SUPERVISION".to_owned(), Tab::Tree, self, cx))
+            .child(tab(
+                "rt-tab-tree",
+                "SUPERVISION".to_owned(),
+                Tab::Tree,
+                self,
+                cx,
+            ))
             .child(tab("rt-tab-procs", procs_label, Tab::Processes, self, cx))
             .child(tab("rt-tab-nodes", nodes_label, Tab::Nodes, self, cx))
             .child(div().flex_1())
             .when(busy, |d| {
-                d.child(div().px_2().text_xs().text_color(muted).child("refreshing…"))
+                d.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("refreshing…"),
+                )
             })
             .when(self.tab == Tab::Processes, |d| {
-                d.child(div().w(px(260.)).px_1().child(Input::new(&self.search).small()))
+                d.child(
+                    div()
+                        .w(px(260.))
+                        .px_1()
+                        .child(Input::new(&self.search).small()),
+                )
             })
             .into_any_element()
     }
@@ -639,10 +680,13 @@ impl RuntimeView {
         let selected = self.selected;
         let mut out = Vec::with_capacity(range.len());
         for i in range {
-            let Some(row) = rows_.get(i).copied() else { break };
+            let Some(row) = rows_.get(i).copied() else {
+                break;
+            };
             let indent = px(10. + 16. * row.depth() as f32);
             let base = div()
                 .id(("rt-tree-row", i))
+                .w_full()
                 .h(px(ROW_H))
                 .flex()
                 .items_center()
@@ -658,9 +702,7 @@ impl RuntimeView {
                         continue;
                     };
                     let expandable = n.is_supervisor && n.kind != NodeKind::Application;
-                    let arrow = if n.kind == NodeKind::Application {
-                        IconName::ChevronDown
-                    } else if n.expanded {
+                    let arrow = if n.kind == NodeKind::Application || n.expanded {
                         IconName::ChevronDown
                     } else {
                         IconName::ChevronRight
@@ -668,7 +710,11 @@ impl RuntimeView {
                     let mut label = String::new();
                     match n.kind {
                         NodeKind::Application => label.push_str(tree.sym(n.label)),
-                        _ => rows::module_text(tree.sym(n.name.unwrap_or(n.label)), &mut label),
+                        // The registered name (an atom), else the child ID as rendered.
+                        _ => match n.name {
+                            Some(name) => rows::module_text(tree.sym(name), &mut label),
+                            None => label.push_str(tree.sym(n.label)),
+                        },
                     }
                     let pid = n.pid.map(rows::pid_text).unwrap_or_default();
                     let state = n.state;
@@ -677,7 +723,11 @@ impl RuntimeView {
                     let restarts = n.restarts;
                     let prev = n.previous_pid.map(rows::pid_text);
                     let kind_text = match n.kind {
-                        NodeKind::Application if n.pid.is_none() && tree.children(id).is_empty() => "library",
+                        NodeKind::Application
+                            if n.pid.is_none() && tree.children(id).is_empty() =>
+                        {
+                            "library"
+                        }
                         NodeKind::Application => "application",
                         _ if n.is_supervisor => "supervisor",
                         _ => "",
@@ -697,7 +747,11 @@ impl RuntimeView {
                         )
                         .child(
                             div()
-                                .text_color(if state == ChildState::Exited { muted } else { fg })
+                                .text_color(if state == ChildState::Exited {
+                                    muted
+                                } else {
+                                    fg
+                                })
                                 .when(state == ChildState::Exited, |d| d.line_through())
                                 .child(label),
                         )
@@ -710,13 +764,19 @@ impl RuntimeView {
                         .when(state != ChildState::Running, |d| {
                             d.child(
                                 div()
-                                    .text_color(if state == ChildState::Exited { bad } else { warn })
+                                    .text_color(if state == ChildState::Exited {
+                                        bad
+                                    } else {
+                                        warn
+                                    })
                                     .child(rows::state_text(state)),
                             )
                         })
                         .when(restarts > 0, |d| {
                             let tip = match prev {
-                                Some(p) => format!("Restarted {restarts}× this session; previous PID {p}"),
+                                Some(p) => {
+                                    format!("Restarted {restarts}× this session; previous PID {p}")
+                                }
                                 None => format!("Restarted {restarts}× this session"),
                             };
                             d.child(
@@ -734,12 +794,20 @@ impl RuntimeView {
                             this.selected = Some(Selected::Tree(id));
                             let toggle = ev.click_count() > 1 || ev.position().x < indent + px(16.);
                             if toggle && expandable {
-                                let op = if this.service.read(cx).tree.tree.get(id).is_some_and(|n| n.expanded) {
+                                let op = if this
+                                    .service
+                                    .read(cx)
+                                    .tree
+                                    .tree
+                                    .get(id)
+                                    .is_some_and(|n| n.expanded)
+                                {
                                     TreeOp::Collapse(id)
                                 } else {
                                     TreeOp::Expand(id)
                                 };
-                                this.service.update(cx, |s, cx| s.tree_job(vec![op], false, None, cx));
+                                this.service
+                                    .update(cx, |s, cx| s.tree_job(vec![op], false, None, cx));
                             }
                             cx.notify();
                         }))
@@ -757,7 +825,10 @@ impl RuntimeView {
                     ))
                     .into_any_element(),
                 TreeRow::Refused {
-                    parent, count, limit, ..
+                    parent,
+                    count,
+                    limit,
+                    ..
                 } => base
                     .child(div().text_color(warn).child(format!(
                         "{} children (more than {}): listing them is expensive for the VM",
@@ -814,14 +885,26 @@ impl RuntimeView {
             _ => None,
         };
         if n == 0 {
-            let text = if svc.tree.busy {
-                "Loading applications…"
+            let waiting = svc
+                .slot
+                .as_ref()
+                .filter(|s| s.waiting_for_app)
+                .and_then(|s| s.app.as_deref());
+            let text: SharedString = if let Some(app) = waiting {
+                format!("Waiting for :{app} to start…").into()
+            } else if svc.tree.busy {
+                "Loading applications…".into()
             } else if svc.client().is_some() {
-                "No applications yet: Refresh."
+                "No applications yet: Refresh.".into()
             } else {
-                "The supervision tree needs the runtime helper (Run or Run in IEx)."
+                "The supervision tree needs the runtime helper (Run or Run in IEx).".into()
             };
-            return div().p_3().text_xs().text_color(muted).child(text).into_any_element();
+            return div()
+                .p_3()
+                .text_xs()
+                .text_color(muted)
+                .child(text)
+                .into_any_element();
         }
         div()
             .flex_1()
@@ -868,8 +951,12 @@ impl RuntimeView {
         let refresh = table.refreshes();
         let mut out = Vec::with_capacity(range.len());
         for i in range {
-            let Some(&ri) = self.matches.get(i) else { break };
-            let Some(r) = table.rows().get(ri as usize) else { break };
+            let Some(&ri) = self.matches.get(i) else {
+                break;
+            };
+            let Some(r) = table.rows().get(ri as usize) else {
+                break;
+            };
             let pid = r.pid;
             let mut name = String::new();
             proc_name(&table, r, &mut name);
@@ -897,6 +984,7 @@ impl RuntimeView {
             out.push(
                 div()
                     .id(("rt-proc", i))
+                    .w_full()
                     .h(px(ROW_H))
                     .flex()
                     .items_center()
@@ -908,13 +996,24 @@ impl RuntimeView {
                     .when(is_sel, |d| d.bg(active))
                     .when(!is_sel && recent, |d| d.bg(changed_bg))
                     .hover(move |s| s.bg(hover))
-                    .child(div().flex_1().min_w(px(120.)).truncate().text_color(fg).child(name))
-                    .child(cell(110., rows::pid_text(pid), false).font_family(mono.clone()).text_color(muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(fg)
+                            .child(name),
+                    )
+                    .child(
+                        cell(COL_PID, rows::pid_text(pid), false)
+                            .font_family(mono.clone())
+                            .text_color(muted),
+                    )
                     .child(
                         div()
                             .id(("rt-proc-fn", i))
-                            .w(px(280.))
-                            .flex_none()
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
                             .text_color(link)
                             .child(current)
@@ -928,9 +1027,9 @@ impl RuntimeView {
                                 }))
                             }),
                     )
-                    .child(cell(80., rows::bytes_text(r.memory), true))
-                    .child(cell(70., rows::grouped(r.message_queue_len), true))
-                    .child(cell(100., rows::grouped(r.reductions), true))
+                    .child(cell(COL_MEM, rows::bytes_text(r.memory), true))
+                    .child(cell(COL_MBOX, rows::grouped(r.message_queue_len), true))
+                    .child(cell(COL_REDS, rows::grouped(r.reductions), true))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(Selected::Proc(pid));
                         cx.notify();
@@ -978,12 +1077,21 @@ impl RuntimeView {
             } else {
                 "The process table needs the runtime helper (Run or Run in IEx)."
             };
-            return div().p_3().text_xs().text_color(muted).child(text).into_any_element();
+            return div()
+                .p_3()
+                .text_xs()
+                .text_color(muted)
+                .child(text)
+                .into_any_element();
         }
         self.update_matches(&table);
         let n = self.matches.len();
         let head = |w: f32, t: &'static str, right: bool| {
-            div().w(px(w)).flex_none().when(right, |d| d.text_right()).child(t)
+            div()
+                .w(px(w))
+                .flex_none()
+                .when(right, |d| d.text_right())
+                .child(t)
         };
         div()
             .flex_1()
@@ -1001,12 +1109,18 @@ impl RuntimeView {
                     .text_color(muted)
                     .border_b_1()
                     .border_color(border)
-                    .child(div().flex_1().min_w(px(120.)).child("Name"))
-                    .child(head(110., "PID", false))
-                    .child(head(280., "Current function", false))
-                    .child(head(80., "Memory", true))
-                    .child(head(70., "Mailbox", true))
-                    .child(head(100., "Reductions", true)),
+                    .child(div().flex_1().min_w_0().truncate().child("Name"))
+                    .child(head(COL_PID, "PID", false))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child("Current function"),
+                    )
+                    .child(head(COL_MEM, "Memory", true))
+                    .child(head(COL_MBOX, "Mailbox", true))
+                    .child(head(COL_REDS, "Reductions", true)),
             )
             .child(
                 div()
@@ -1041,7 +1155,11 @@ impl RuntimeView {
                     } else if self.query.trim().is_empty() {
                         format!("{} processes", rows::grouped(table.rows().len() as u64))
                     } else {
-                        format!("{} of {} match", rows::grouped(n as u64), rows::grouped(total))
+                        format!(
+                            "{} of {} match",
+                            rows::grouped(n as u64),
+                            rows::grouped(total)
+                        )
                     }),
             )
             .when_some(note, |d, note| {
@@ -1064,7 +1182,8 @@ impl RuntimeView {
         let status = svc.slot.as_ref().map(|s| s.status.clone());
         let own_line = match &status {
             Some(st) if st.distribution_disabled => {
-                "This VM: distribution disabled (unnamed node; nothing can connect to it).".to_owned()
+                "This VM: distribution disabled (unnamed node; nothing can connect to it)."
+                    .to_owned()
             }
             Some(st) => format!(
                 "This VM: {}",
@@ -1080,28 +1199,24 @@ impl RuntimeView {
             s
         };
         let head = |w: f32, t: &'static str| div().w(px(w)).flex_none().child(t);
-        let mut table = div()
-            .flex()
-            .flex_col()
-            .text_xs()
-            .child(
-                div()
-                    .h(px(ROW_H))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .text_color(muted)
-                    .border_b_1()
-                    .border_color(border)
-                    .child(div().flex_1().min_w(px(160.)).child("Peer"))
-                    .child(head(70., "Visibility"))
-                    .child(head(100., "Connection"))
-                    .child(head(100., "First seen"))
-                    .child(head(100., "Last change"))
-                    .child(head(80., "Generation"))
-                    .child(head(110., "Metrics")),
-            );
+        let mut table = div().flex().flex_col().text_xs().child(
+            div()
+                .h(px(ROW_H))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .text_color(muted)
+                .border_b_1()
+                .border_color(border)
+                .child(div().flex_1().min_w_0().truncate().child("Peer"))
+                .child(head(56., "Visibility"))
+                .child(head(84., "Connection"))
+                .child(head(76., "First seen"))
+                .child(head(80., "Last change"))
+                .child(head(72., "Generation"))
+                .child(head(84., "Metrics")),
+        );
         for (i, p) in svc.nodes.peers.iter().enumerate() {
             let reason = p.last_down_reason.clone();
             table = table.child(
@@ -1113,9 +1228,16 @@ impl RuntimeView {
                     .gap_2()
                     .px_3()
                     .hover(move |s| s.bg(hover))
-                    .child(div().flex_1().min_w(px(160.)).text_color(fg).child(p.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(fg)
+                            .child(p.name.clone()),
+                    )
                     .child(head(
-                        70.,
+                        56.,
                         match p.kind {
                             PeerKind::Visible => "visible",
                             PeerKind::Hidden => "hidden",
@@ -1123,19 +1245,36 @@ impl RuntimeView {
                     ))
                     .child(
                         div()
-                            .w(px(100.))
+                            .w(px(84.))
                             .flex_none()
                             .text_color(if p.connected { fg } else { muted })
-                            .child(if p.connected { "connected" } else { "disconnected" }),
+                            .child(if p.connected {
+                                "connected"
+                            } else {
+                                "disconnected"
+                            }),
                     )
-                    .child(div().w(px(100.)).flex_none().child(ago(p.first_seen)))
-                    .child(div().w(px(100.)).flex_none().child(ago(p.last_change)))
-                    .child(div().w(px(80.)).flex_none().child(rows::grouped(p.generation as u64)))
-                    .child(div().w(px(110.)).flex_none().text_color(muted).child("not sampled"))
+                    .child(div().w(px(76.)).flex_none().child(ago(p.first_seen)))
+                    .child(div().w(px(80.)).flex_none().child(ago(p.last_change)))
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .flex_none()
+                            .child(rows::grouped(p.generation as u64)),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_none()
+                            .text_color(muted)
+                            .child("not sampled"),
+                    )
                     .when_some(reason, |d, r| {
                         d.tooltip(move |w, cx| {
-                            Tooltip::new(format!("nodedown: {r} (connectivity lost; the peer may still run)"))
-                                .build(w, cx)
+                            Tooltip::new(format!(
+                                "nodedown: {r} (connectivity lost; the peer may still run)"
+                            ))
+                            .build(w, cx)
                         })
                     }),
             );
@@ -1260,7 +1399,13 @@ impl RuntimeView {
             .text_xs()
             .border_b_1()
             .border_color(border)
-            .child(div().text_sm().text_color(fg).font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(fg)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
             .children(lines.into_iter().map(|(k, v)| {
                 div()
                     .flex()
@@ -1282,7 +1427,9 @@ impl RuntimeView {
                         attached,
                         hover,
                         border,
-                        cx.listener(|this, _, _, cx| this.inspect_selected(StateOptions::default(), cx)),
+                        cx.listener(|this, _, _, cx| {
+                            this.inspect_selected(StateOptions::default(), cx)
+                        }),
                     ))
                     .child(button(
                         "rt-open-source",
@@ -1325,7 +1472,9 @@ impl RuntimeView {
         let mut out = Vec::with_capacity(range.len());
         let mut text = String::new();
         for i in range {
-            let Some(row) = view.rows().get(i).copied() else { break };
+            let Some(row) = view.rows().get(i).copied() else {
+                break;
+            };
             text.clear();
             view.write_row(i, &mut text);
             let module = view.row_module(i).map(str::to_owned);
@@ -1348,6 +1497,7 @@ impl RuntimeView {
             out.push(
                 div()
                     .id(("rt-ins", i))
+                    .w_full()
                     .h(px(ROW_H))
                     .flex()
                     .items_center()
@@ -1367,6 +1517,7 @@ impl RuntimeView {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .text_color(match kind {
                                 RowKind::Value => fg,
@@ -1407,11 +1558,14 @@ impl RuntimeView {
                                 })),
                         )
                     })
-                    .when_some(err, |d, e| d.child(div().flex_none().text_color(bad).child(e)))
+                    .when_some(err, |d, e| {
+                        d.child(div().flex_none().text_color(bad).child(e))
+                    })
                     .when(row.expandable, |d| {
-                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            this.service.update(cx, |s, cx| s.inspect_toggle(i, cx))
-                        }))
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.service.update(cx, |s, cx| s.inspect_toggle(i, cx))
+                            }))
                     })
                     .into_any_element(),
             );
@@ -1464,10 +1618,18 @@ impl RuntimeView {
                 } else {
                     ""
                 };
-                div().p_3().text_xs().text_color(muted).child(text).into_any_element()
+                div()
+                    .p_3()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(text)
+                    .into_any_element()
             }
             PaneState::Failed(e) => {
-                let too_large = matches!(e, ide_runtime::helper::inspect::InspectError::TooLarge { .. });
+                let too_large = matches!(
+                    e,
+                    ide_runtime::helper::inspect::InspectError::TooLarge { .. }
+                );
                 let t2 = target.clone();
                 div()
                     .p_3()
@@ -1550,7 +1712,7 @@ impl RuntimeView {
                                 .gap_2()
                                 .text_xs()
                                 .child(div().text_color(warn).child(format!(
-                                    "{masked} value{} masked (best-effort: secret-named keys only)",
+                                    "{masked} value{} masked (best-effort)",
                                     if masked == 1 { "" } else { "s" }
                                 )))
                                 .child(button(
@@ -1673,6 +1835,7 @@ impl Render for RuntimeView {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .child(tabs)
@@ -1682,6 +1845,7 @@ impl Render for RuntimeView {
                             div()
                                 .w(px(400.))
                                 .flex_none()
+                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .border_l_1()

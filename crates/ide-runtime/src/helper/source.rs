@@ -264,9 +264,9 @@ pub fn unix_secs(t: SystemTime) -> i64 {
 
 /// The `defmodule` line for a module line the VM reported. Elixir's documentation chunk
 /// annotates a module with its `@moduledoc` line when it has one (one or a few lines below
-/// `defmodule`); the editor, which has the file's text anyway, calls this when it opens the
-/// file. Looks at most 8 lines up; returns `line` unchanged when no `defmodule` is found
-/// (Erlang modules: their line is the `-module` attribute already).
+/// `defmodule`), and OTP 27+ Erlang modules with their `-moduledoc` line (below
+/// `-module(...)`); the editor, which has the file's text anyway, calls this when it opens
+/// the file. Looks at most 8 lines up; returns `line` unchanged when neither is found.
 pub fn refine_module_line(text: &str, line: u32) -> u32 {
     if line == 0 {
         return line;
@@ -274,7 +274,7 @@ pub fn refine_module_line(text: &str, line: u32) -> u32 {
     let lines: Vec<&str> = text.lines().take(line as usize).collect();
     let start = lines.len().saturating_sub(9);
     for (i, l) in lines.iter().enumerate().skip(start).rev() {
-        if l.trim_start().starts_with("defmodule ") {
+        if l.trim_start().starts_with("defmodule ") || l.starts_with("-module(") {
             return i as u32 + 1;
         }
     }
@@ -291,6 +291,8 @@ mod tests {
         assert_eq!(refine_module_line(text, 2), 1);
         assert_eq!(refine_module_line(text, 1), 1);
         assert_eq!(refine_module_line("-module(a).\n", 1), 1);
+        let erl = "%% c\n-module(gen_server).\n-moduledoc \"\"\"\nx\n\"\"\".\n";
+        assert_eq!(refine_module_line(erl, 3), 2);
         let far = "defmodule A do\n\n\n\n\n\n\n\n\n\n\n  @moduledoc false\n";
         assert_eq!(refine_module_line(far, 12), 12);
     }

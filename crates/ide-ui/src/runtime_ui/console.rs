@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::term::{self, Color, Line, Mods};
-use super::{ConsoleData, RunKind, RuntimeEvent, RuntimeService, lock};
+use super::{ConsoleData, RuntimeEvent, RuntimeService, lock};
 
 const LINE_H: f32 = 17.;
 const FONT: f32 = 12.;
@@ -104,7 +104,11 @@ impl ConsoleView {
     }
 
     fn console(&self, cx: &App) -> Option<ConsoleData> {
-        self.service.read(cx).slot.as_ref().map(|s| s.console.clone())
+        self.service
+            .read(cx)
+            .slot
+            .as_ref()
+            .map(|s| s.console.clone())
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -296,7 +300,7 @@ impl ConsoleView {
                 }),
             )
             .on_key_down(cx.listener(Self::on_key))
-            .on_scroll_wheel(cx.listener(move |_, ev: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
                 let dy = ev.delta.pixel_delta(px(LINE_H)).y;
                 let rows = (f32::from(dy) / LINE_H).round() as i32;
                 if rows != 0 {
@@ -330,12 +334,12 @@ impl ConsoleView {
 /// xterm's 16 colours, a little softened for the dark theme.
 fn ansi(i: u8, dark: bool) -> Hsla {
     const DARK: [u32; 16] = [
-        0x1e1e1e, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd0d0d0,
-        0x7f848e, 0xff7a85, 0xb5e890, 0xffd68a, 0x82c4ff, 0xde9bf0, 0x7fd8e3, 0xffffff,
+        0x1e1e1e, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd0d0d0, 0x7f848e,
+        0xff7a85, 0xb5e890, 0xffd68a, 0x82c4ff, 0xde9bf0, 0x7fd8e3, 0xffffff,
     ];
     const LIGHT: [u32; 16] = [
-        0x000000, 0xc0392b, 0x2e7d32, 0x9a6700, 0x1f5fbf, 0x8e3fa8, 0x0f7c86, 0x6e6e6e,
-        0x555555, 0xe53935, 0x388e3c, 0xb7791f, 0x1e88e5, 0xab47bc, 0x00838f, 0x111111,
+        0x000000, 0xc0392b, 0x2e7d32, 0x9a6700, 0x1f5fbf, 0x8e3fa8, 0x0f7c86, 0x6e6e6e, 0x555555,
+        0xe53935, 0x388e3c, 0xb7791f, 0x1e88e5, 0xab47bc, 0x00838f, 0x111111,
     ];
     let table = if dark { &DARK } else { &LIGHT };
     let v = match i {
@@ -422,9 +426,13 @@ impl Render for ConsoleView {
                         .flex_1()
                         .min_h_0()
                         .child(
-                            uniform_list("console-lines", count, cx.processor(Self::render_log_lines))
-                                .size_full()
-                                .track_scroll(&self.scroll),
+                            uniform_list(
+                                "console-lines",
+                                count,
+                                cx.processor(Self::render_log_lines),
+                            )
+                            .size_full()
+                            .track_scroll(&self.scroll),
                         )
                         .vertical_scrollbar(&self.scroll)
                         .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
@@ -436,7 +444,6 @@ impl Render for ConsoleView {
             }
             ConsoleData::Term { .. } => self.terminal(window, cx),
         };
-        let _ = RunKind::Run;
         div()
             .size_full()
             .flex()
@@ -449,6 +456,9 @@ impl Render for ConsoleView {
 
 #[cfg(test)]
 mod tests {
+    // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
+    use core::prelude::v1::test;
+
     use super::*;
 
     #[test]

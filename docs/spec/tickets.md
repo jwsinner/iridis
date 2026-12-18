@@ -686,7 +686,7 @@ done when its *core* acceptance lines pass (the gated suite
 `crates/ide-runtime/tests/phase_e.rs`, run with `IRIDIS_ELIXIR_TESTS=1`); the ticket is done
 when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md`.
 
-**Status (2026-12-18):** the core parts of E-01 to E-05 are done and merged; the GUI parts are in progress.
+**Status (2026-12-18):** E-01 to E-05 are done, core and GUI (ADRs 0290–0299, 0340–0346). Run, Run Plain and Run in IEx are in place, IEx in a minimal terminal in the CONSOLE tab. The RUNTIME view has the RT-01 header, the supervision tree, the process table, nodes, the state inspector and source links. Open: the perf-e2e scenario `runtime-otp-lab-10k` (its TOML is proposed in ADR 0346), and a general terminal (C-06).
 
 ### E-01 — Runtime runs: instrumented or plain, identity, stop and detach
 **Depends on:** A-12, C-01 (trust tokens), C-05 · **Crates:** `ide-runtime` (core), `ide-ui` (GUI) · **Spec:** RT-01, §8.8.1, §8.5, §9.2 · **Budgets:** none new; helper overhead measured (idle reductions, memory)

@@ -10,17 +10,17 @@
 pub const LOG_CAP: usize = 4 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Esc {
+enum Lex {
     #[default]
     Text,
     /// After ESC.
-    Esc,
+    Escape,
     /// In `ESC [ …` until the final byte.
     Csi,
     /// In `ESC ] …` until BEL or ST.
     Osc,
     /// ESC seen inside an OSC (ST is `ESC \`).
-    OscEsc,
+    OscEscape,
 }
 
 /// See the module docs.
@@ -29,13 +29,12 @@ pub struct LogBuf {
     text: String,
     /// Start of each line in `text` (the last one is the open line).
     starts: Vec<u32>,
-    esc: Esc,
+    esc: Lex,
     /// An incomplete UTF-8 sequence from the end of the last chunk.
     carry: Vec<u8>,
     /// A `\r` was seen: the next byte decides between CRLF and a line rewrite.
     cr: bool,
     dropped_lines: u64,
-    version: u64,
     scratch: Vec<u8>,
 }
 
@@ -48,11 +47,6 @@ impl LogBuf {
         }
     }
 
-    /// Changes with every append.
-    pub fn version(&self) -> u64 {
-        self.version
-    }
-
     /// Lines dropped from the front (cap).
     pub fn dropped_lines(&self) -> u64 {
         self.dropped_lines
@@ -60,7 +54,10 @@ impl LogBuf {
 
     /// Lines, including a non-empty open last line.
     pub fn len(&self) -> usize {
-        let open_empty = self.starts.last().is_some_and(|&s| s as usize == self.text.len());
+        let open_empty = self
+            .starts
+            .last()
+            .is_some_and(|&s| s as usize == self.text.len());
         self.starts.len() - usize::from(open_empty)
     }
 
@@ -77,6 +74,7 @@ impl LogBuf {
     }
 
     /// The whole retained text.
+    #[cfg(test)]
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -86,34 +84,33 @@ impl LogBuf {
         if bytes.is_empty() {
             return;
         }
-        self.version += 1;
         let mut clean = std::mem::take(&mut self.scratch);
         clean.clear();
         clean.append(&mut self.carry);
         for &b in bytes {
             match self.esc {
-                Esc::Text => match b {
-                    0x1b => self.esc = Esc::Esc,
+                Lex::Text => match b {
+                    0x1b => self.esc = Lex::Escape,
                     _ => clean.push(b),
                 },
-                Esc::Esc => {
+                Lex::Escape => {
                     self.esc = match b {
-                        b'[' => Esc::Csi,
-                        b']' => Esc::Osc,
-                        _ => Esc::Text,
+                        b'[' => Lex::Csi,
+                        b']' => Lex::Osc,
+                        _ => Lex::Text,
                     }
                 }
-                Esc::Csi => {
+                Lex::Csi => {
                     if (0x40..=0x7e).contains(&b) {
-                        self.esc = Esc::Text;
+                        self.esc = Lex::Text;
                     }
                 }
-                Esc::Osc => match b {
-                    0x07 => self.esc = Esc::Text,
-                    0x1b => self.esc = Esc::OscEsc,
+                Lex::Osc => match b {
+                    0x07 => self.esc = Lex::Text,
+                    0x1b => self.esc = Lex::OscEscape,
                     _ => {}
                 },
-                Esc::OscEsc => self.esc = if b == b'\\' { Esc::Text } else { Esc::Osc },
+                Lex::OscEscape => self.esc = if b == b'\\' { Lex::Text } else { Lex::Osc },
             }
         }
         // Keep an incomplete UTF-8 sequence for the next chunk.

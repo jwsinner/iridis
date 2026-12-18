@@ -130,17 +130,20 @@ impl Term {
     }
 
     /// (rows, cols).
+    #[cfg(test)]
     pub fn size(&self) -> (u16, u16) {
         let (r, c) = self.parser.screen().size();
         (r.get(), c.get())
     }
 
     /// Changes with every feed, resize or scroll.
+    #[cfg(test)]
     pub fn version(&self) -> u64 {
         self.version
     }
 
     /// Rows scrolled back from the live screen (0: live).
+    #[cfg(test)]
     pub fn scrollback(&self) -> usize {
         self.parser.screen().scrollback()
     }
@@ -170,11 +173,6 @@ impl Term {
     /// Pastes are wrapped in `ESC [200~ … ESC [201~`.
     pub fn bracketed_paste(&self) -> bool {
         self.parser.screen().bracketed_paste()
-    }
-
-    /// The whole screen's text (tests, Copy All).
-    pub fn contents(&self) -> String {
-        self.parser.screen().contents()
     }
 
     /// Copies the visible rows into `out` (reusing its allocations), with the cursor cell

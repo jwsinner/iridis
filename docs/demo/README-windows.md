@@ -312,6 +312,49 @@ toolchain verified and Expert start.
   the open file when there is one, and offer to save unsaved files first.
 
   ![mix compile in the RUN dock](img/run-dock-mix-compile.png)
+- **Running your app and looking inside it** (trusted folders; palette **Run**, **Run in
+  IEx**, **Run Plain (without the runtime helper)**, **Show Runtime**, **Stop App**):
+  - **Run** starts `mix phx.server` (Phoenix projects) or `mix run --no-halt` with a small,
+    read-only Iridis helper loaded into the VM. **Run in IEx** starts `iex -S mix` in the
+    **CONSOLE** tab, a terminal: type at the prompt, use the arrow keys for history, Ctrl+C,
+    paste with Ctrl+Shift+V. **Run Plain** starts the same command without the helper. The
+    CONSOLE tab shows the app's output (a dot while it runs), with Stop and Detach (detach
+    removes the helper and leaves the app running).
+
+    ![IEx in the CONSOLE tab; above it, a child restarted after it was killed from IEx](img/runtime-restart-badge.png)
+  - **Show Runtime** (or **Runtime** in the CONSOLE) opens the runtime view in the editor
+    area. The header shows the run's state with a coloured dot, the node name (or
+    "distribution disabled"), the OTP, ERTS and Elixir versions and the uptime. If the
+    helper could not attach, a banner says why, and the app keeps running.
+  - **SUPERVISION** lists the running applications and their supervision trees. Click an
+    arrow, or double-click a row, to open a supervisor. Very large supervisors ask before
+    listing ("N children: confirm to list") and show the first 500 ("… N more"). Children
+    that restarted since the last refresh get a "↻ n" badge (hover it for the previous PID).
+    Rows that changed are tinted. **Refresh** updates what is open. Nothing refreshes by
+    itself.
+
+    ![Supervision tree](img/runtime-supervision.png)
+  - **PROCESSES** lists up to 2,000 processes: name, PID, current function (click it for
+    the source), memory, mailbox and reductions. Search by name, PID or function. The
+    table loads when you open the tab and on Refresh, never in the background.
+
+    ![Process table](img/runtime-processes.png)
+  - **NODES** shows this VM's node and the nodes connected to it
+    (`docs/demo/img/runtime-nodes.png`). Iridis never starts distribution or connects to a
+    node itself.
+  - Select a process for its details, then **Inspect State** for a bounded, read-only
+    snapshot of its state. Open nested values with the arrows, "load" the parts that were
+    cut, or **Expand all**. Values under secret-looking keys (password, token, api_key…)
+    are masked: "N values masked (best-effort)". **Reveal** shows them for this snapshot
+    only. Snapshots are never written to disk or to the log. **Open Source** (and the
+    "source" links) opens the module's file at its definition. Elixir and OTP sources open
+    read-only.
+
+    ![State inspector with masked values](img/runtime-inspector-masked.png)
+
+    Open Source on `OtpLab.Vault`: `docs/demo/img/runtime-open-source.png`.
+  - In a folder you have not trusted, the Run buttons are disabled and offer **Trust
+    Folder…** (`docs/demo/img/runtime-untrusted.png`).
 - **About / Performance** (palette) shows startup timings, project-walk and outline timings,
   and where the log file is.
 
@@ -344,9 +387,12 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 ## Known limitations
 
-- **No IEx, runtime console or terminal yet.** Tests and Mix tasks run, but there is no
-  input to a running task (it can be stopped), and no keyboard shortcuts for test commands
-  yet (use the palette, the TESTS header or the gutter).
+- **No general terminal yet.** The CONSOLE tab is the app's output, or IEx for Run in IEx:
+  no shell, mouse selection or several terminals. Test runs and Mix tasks take no input
+  (they can be stopped). Test commands have no keyboard shortcuts yet (use the palette,
+  the TESTS header or the gutter).
+- **Runtime view:** one app run per window. The runtime view shows nothing for a run
+  started outside Iridis. Remote nodes are listed but never sampled.
 - **Tests:** ExUnit only (no coverage, no partitioned runs, no per-test history). The failure
   panel's diff compares the printed values token by token, not as Elixir terms. "Stale tests
   on save" uses saved files only.

@@ -948,7 +948,10 @@ mod tests {
                 w.map(3);
                 w.atom("cache").atom("Elixir.OtpLab.Cache");
                 w.atom("plain").atom("ok");
-                w.atom("user").map(1).atom("__struct__").atom("Elixir.MyApp.User");
+                w.atom("user")
+                    .map(1)
+                    .atom("__struct__")
+                    .atom("Elixir.MyApp.User");
             },
             0,
         );

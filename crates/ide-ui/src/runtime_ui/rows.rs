@@ -78,14 +78,20 @@ pub fn flatten(tree: &SupervisionTree, out: &mut Vec<TreeRow>) {
         let d = depth + 1;
         if n.kind != NodeKind::Application {
             let marker = match &n.expansion {
-                Expansion::Pending => Some(TreeRow::Loading { parent: id, depth: d }),
+                Expansion::Pending => Some(TreeRow::Loading {
+                    parent: id,
+                    depth: d,
+                }),
                 Expansion::Refused { count, limit } => Some(TreeRow::Refused {
                     parent: id,
                     count: *count,
                     limit: *limit,
                     depth: d,
                 }),
-                Expansion::Failed(_) => Some(TreeRow::Failed { parent: id, depth: d }),
+                Expansion::Failed(_) => Some(TreeRow::Failed {
+                    parent: id,
+                    depth: d,
+                }),
                 Expansion::Listed if n.omitted > 0 => Some(TreeRow::More {
                     parent: id,
                     omitted: n.omitted,
@@ -261,7 +267,8 @@ pub(crate) mod tests {
             }
             w.atom(if *sup { "supervisor" } else { "worker" });
             w.list(1).atom(id).nil();
-            w.atom("undefined").atom(if *sup { "true" } else { "false" });
+            w.atom("undefined")
+                .atom(if *sup { "true" } else { "false" });
         }
         if !rows.is_empty() {
             w.nil();
@@ -289,7 +296,10 @@ pub(crate) mod tests {
         t.apply_children(
             top,
             Ok(children(
-                &[("Elixir.OtpLab.Config", 101, false), ("Elixir.OtpLab.WorkerSup", 102, true)],
+                &[
+                    ("Elixir.OtpLab.Config", 101, false),
+                    ("Elixir.OtpLab.WorkerSup", 102, true),
+                ],
                 3,
             )),
         );

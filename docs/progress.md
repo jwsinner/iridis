@@ -465,3 +465,40 @@ Running log of ticket work, decisions and deviations, newest first.
   artifact). The lead applied ADR 0332's floor redefinition to perf/e2e.toml. GPUI's own
   startup costs and upstream recommendations are in ADR 0333 (not filed yet). New ticket
   P-06: put the P-01/P-03 caches on the app's open path.
+- **Phase E GUI** on `ticket/e-gui` (ADRs 0340–0346, docs/perf/e-gui.md). This covers the
+  `crates/ide-runtime` README GUI checklist, steps 1–7, and step 8 as a proposal.
+  - Run, Run Plain and Run in IEx work in trusted folders. In untrusted ones they are
+    disabled with the trust prompt.
+  - One run per window. Changing folders or revoking trust stops the run, and so does
+    quitting (300 ms grace).
+  - The helper is installed on the first Run, off the UI thread. The VM's boot compile
+    holds the build root through the job queue (`compile.redundant` stays 0).
+  - IEx runs in a minimal terminal (vt100 0.18, MIT) in the new CONSOLE tab, instead of
+    waiting for C-06 (ADR 0341). Pipe runs write to a 4 MiB line buffer.
+  - The RUNTIME view is an editor-area aux view (ADR 0343):
+    - the RT-01 header and banners, including "uninstrumented, because …", Detach, and
+      what is left after Stop;
+    - the supervision tree: it waits for the project's application, then is virtualized,
+      with markers for refused, "… N more", restarting, not running and exited children,
+      restart badges with the previous PID, and changed rows tinted;
+    - the 2,000-row process table, with search, loaded only on demand;
+    - nodes;
+    - the state inspector on a worker: Loading after 100 ms, Snapshot anyway, masked
+      values with Reveal on click, nothing logged;
+    - source links, with toolchain files opened read-only.
+  - Core additions:
+    - `InspectError::from_runtime` and `TermView::row_module`;
+    - `refine_module_line` now handles OTP's `-moduledoc`;
+    - ide-perf phases 25–31;
+    - `perf-e2e --scenarios-file`.
+  - No regression in `launch.cold`, `ttw.s1`/`ttw.s2` (llvmpipe and Intel) or
+    `edit.input`.
+  - `runtime-otp-lab-10k` from the GUI:
+    - `runtime.refresh.full` p50 13–15 ms (budget 25);
+    - `runtime.refresh.incremental` p50 5–6 ms (budget 10);
+    - p95 within both budgets on Intel; over them on llvmpipe at load average 20+.
+  - Stripped binary +1.26 MB.
+  - Proposed for the lead:
+    - ADR 0346's perf/e2e.toml scenario;
+    - the budgets comment;
+    - the `otp-lab-10k` manifest line.
