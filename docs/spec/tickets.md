@@ -621,6 +621,40 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 | F-04 Comparator re-baseline | Repeat A-03 against current comparator versions; every `ttw.*` and `s2f.*` budget at or better than best comparator |
 | F-05 Private alpha | Release notes, known limitations, diagnostics export, issue template, 5–10 testers |
 
+### 7.7 Incremental work — performance backlog (queued 2026-12-18)
+
+Asked for by the founder: stop re-checking everything when only a little changed. While a project is open the walk, git status and index are already incremental (watcher events act as dirty bits). These tickets remove the full re-checks that remain. Start them only when a lane is free: the founder asked not to add agents for them. Each ticket measures before and after and records an ADR.
+
+### P-01 — Dependency index cache keyed by `mix.lock`
+**Status:** queued · **Depends on:** A-10b, B-03 · **Crates:** `ide-index`, `ide-fs` · **Spec:** ST-01 · **Budgets:** `index.cold`; new `index.open_cached` (proposed by the ticket)
+
+**Goal:** A dependency's source never changes while its `mix.lock` entry (package, version, checksum) stays the same, so store its index once and reuse it across opens and projects instead of scanning `deps/` on every open. Most of the 37,289 symbols in `phoenix-with-deps` come from `deps/`.
+
+**Scope:** an on-disk cache in the user cache directory, keyed by lock entry and scanner/grammar version; path, git and override deps fall back to a stat-validated cache or a scan; eviction; corrupt or partial files are discarded, never trusted.
+
+**Acceptance:** opening `phoenix-with-deps` with a warm cache scans only project files (report cold vs cached `index.cold`); results identical to a fresh scan on every fixture (comparison test); a changed lock entry or a scanner version bump invalidates the cache.
+
+### P-02 — Git status from ide-fs's tree and watcher events
+**Status:** queued · **Depends on:** C-09, B-03 · **Crates:** `ide-git`, `ide-fs` · **Spec:** VC-01 · **Budgets:** none new (ADR 0220 follow-up)
+
+**Goal:** Stop the second walk. Untracked files come from ide-fs's `ProjectTree`, and only paths the watcher reports, or whose stat changed, are compared against the index, the way git's fsmonitor integration works.
+
+**Acceptance:** first status on the 100k-file synthetic repo at or below `git status` (today 63–67 ms against 51.5 ms; ide-fs walks the tree in about 30 ms); identical results to the gix full status on every fixture and in the randomized tests; still no repository writes (ADR 0223 test).
+
+### P-03 — Session state persisted across opens
+**Status:** queued · **Depends on:** P-01, P-02, B-06 · **Crates:** `ide-fs`, `ide-git`, `ide-index` · **Spec:** T5 · **Budgets:** `ttw.s1`, new `open.warm` (proposed by the ticket)
+
+**Goal:** Save the tree snapshot, git stat cache and project index on close. On open, validate instead of rebuilding: replay macOS FSEvents (event IDs) and the Windows NTFS USN journal since the saved point; on Linux, which has no change journal, re-stat (never re-read) the saved entries.
+
+**Acceptance:** results identical to a cold open on every fixture, after scripted changes made while the IDE was closed (comparison test per OS); journal gaps or a wrapped journal fall back to a full scan; warm-open time reported against cold.
+
+### P-04 — Tree snapshots that share structure
+**Status:** queued · **Depends on:** B-03 · **Crates:** `ide-fs` · **Spec:** — · **Budgets:** `fs.walk` (unchanged)
+
+**Goal:** Publishing a refreshed `ProjectTree` copies the whole entry list (about 3 ms per 10k entries) even when one file changed. Make a refresh cost only what changed (persistent/chunked structure), keeping stable `EntryId`s and the GUI's flat-row access.
+
+**Acceptance:** one-file refresh on a 100k-entry tree is independent of tree size (report it); GUI tree scrolling and lookup not slower (`assert_allocs!` paths unchanged).
+
 ---
 
 ## 8. Spec 0.5 edits (applied after A-14)

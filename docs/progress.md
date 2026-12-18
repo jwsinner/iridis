@@ -284,3 +284,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - No-write proof: a test repo where plain `git status` would rewrite the index shows unchanged mtimes and contents and no watcher events. Filter drivers are disabled.
   - Lead applied ADR 0225, making ide-git a hot crate, and fixed a non-Linux-only clippy lint in ide-fs `sys::Buf` (`default_constructed_unit_structs`). That lint only fires for Windows and macOS targets, so local Linux checks missed it.
   - GUI checklist (12 steps) is in the ide-git README.
+- **Queued P-01–P-04 (tickets.md §7.7)** at the founder's request: remove the remaining full
+  re-checks. P-01 is the dependency index cache keyed by `mix.lock`; P-02 is git status from
+  ide-fs's tree and watcher events; P-03 is state persisted across opens (FSEvents or USN
+  journal replay, re-stat on Linux); P-04 is tree snapshots that share structure. They are
+  queued and must not add agents: each starts only when an existing lane frees up, P-01 and
+  P-02 first.
