@@ -979,3 +979,5 @@ Running log of ticket work, decisions and deviations, newest first.
   `deps.clean`, with Restore on failure. The founder's hidden Add Dependency is fixed: the
   preview and add buttons sit in a footer that never scrolls. The lead applied ADR 0445: the
   `packages` fixture description now lists the multi-line tuple shape.
+- **Debugger made an alpha must-have** (founder, 2026-12-18: "state of the art ... if we have to build our own, I'm okay with that"). Epic DBG-00 and spike DBG-01 queued next, ahead of C-17. OTP 28+ `erl_debugger` (native breakpoints, no interpretation) and WhatsApp's Apache-2.0 `edb` are the leads to evaluate against `:int`.
+- **C-18 queued** (founder idea): a live macro expansion viewer. Call-site expansion step by step; authoring mode re-expands a `defmacro` from the unsaved buffer against a chosen call; `unquote` ↔ output highlighting; hygiene shown; runs in a scratch VM, trusted folders only.
