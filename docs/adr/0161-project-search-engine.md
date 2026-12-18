@@ -45,7 +45,7 @@ must take a file list rather than walk.
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. Own loop on regex-automata + memchr** | 0.2× rg (small), 1.0× rg (large); no per-match allocation; one cache per worker | ~1,000 lines incl. tests; no new crates (all in the lock file); same code for buffers and files | Previews windowed at char boundaries; batches stream at once | We own binary detection, BOM, CRLF handling (tested) |
+| **A. Own loop on regex-automata + memchr** | 0.2× rg (small), 1.0× rg (large); no per-match allocation; one cache per worker | ~2,000 lines incl. unit tests; no new crates (all in the lock file); same code for buffers and files | Previews windowed at char boundaries; batches stream at once | We own binary detection, BOM, CRLF handling (tested) |
 | B. grep-searcher + grep-regex | Same engine; Sink callbacks; mmap heuristics | Proven line handling; 6 more crates (bstr, encoding_rs, encoding_rs_io, log, memmap2, grep-*) | Context lines for free | Its sink API is per-match callbacks; buffers vs ropes need a copy anyway |
 | C. ignore's parallel walker inside the search | Parallel walk | Duplicates ide-fs's walk and ignore rules | — | Two sources of truth for what is excluded |
 

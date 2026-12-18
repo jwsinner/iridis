@@ -47,7 +47,7 @@ committed).
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. Own DP + SoA + narrowing** | 2nd fastest; p95 3.3 ms vs 16 ms budget; 0 allocs | ~900 lines incl. tests, no dependency; ranking rules local and tested | Best samples: exact file/module first, basename preferred, symbols by segment | We own the scorer's correctness (property-tested vs a naive matcher) |
+| **A. Own DP + SoA + narrowing** | 2nd fastest; p95 3.3 ms vs 16 ms budget; 0 allocs | ~1,400 lines incl. unit tests, no dependency; ranking rules local and tested | Best samples: exact file/module first, basename preferred, symbols by segment | We own the scorer's correctness (property-tested vs a naive matcher) |
 | B. Keep fzf-v1 greedy | Similar speed, no narrowing | Exists | Greedy alignment mis-ranks; no exact-stem bonus | — |
 | C. nucleo-matcher | 1.9–2.4× slower here | One dependency (MPL-2.0 file-level obligations if modified) | Good, minus basename/stem | MPL notice handling |
 | D. frizbee | Fastest raw scoring | One dependency | Worst path ranking of the four | Allocation per call breaks §3.4 |
