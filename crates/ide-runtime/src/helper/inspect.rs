@@ -592,6 +592,22 @@ impl TermView {
         }
     }
 
+    /// The module row `i` names, for source links (E-04): an atom value that is an
+    /// Elixir module (`Elixir.MyApp.Cache`), or a struct's module. `None` otherwise.
+    pub fn row_module(&self, i: usize) -> Option<&str> {
+        let row = self.rows.get(i)?;
+        if !matches!(row.kind, RowKind::Value) {
+            return None;
+        }
+        let at = self.resolve(row.at);
+        let t = self.tree(at.part);
+        match t.get(at.node) {
+            Term::Map { pairs, .. } => struct_name(t, pairs),
+            _ => t.as_atom(at.node),
+        }
+        .filter(|a| a.starts_with("Elixir.") && a.len() > 7)
+    }
+
     /// Appends row `i` as one line: its label, then a bounded summary (collapsed
     /// collections in full up to [`SUMMARY_CHARS`], expanded ones as a header).
     pub fn write_row(&self, i: usize, out: &mut String) {
@@ -693,6 +709,13 @@ pub enum InspectError {
 }
 
 impl InspectError {
+    /// The state a failed snapshot or part request is shown as (`timeout`: the request's
+    /// `sys:get_state` timeout, for "timed out after N s"). For GUIs that poll the
+    /// [`PendingReply`] themselves (off the UI thread) instead of through an [`Inspector`].
+    pub fn from_runtime(e: RuntimeError, timeout: Duration) -> InspectError {
+        InspectError::from(e, timeout)
+    }
+
     fn from(e: RuntimeError, timeout: Duration) -> InspectError {
         match e {
             RuntimeError::Timeout(_) | RuntimeError::HostTimeout => InspectError::Timeout(timeout),
@@ -916,6 +939,31 @@ mod tests {
                 s
             })
             .collect()
+    }
+
+    #[test]
+    fn row_module_names_modules_and_structs() {
+        let snap = snapshot(
+            |w| {
+                w.map(3);
+                w.atom("cache").atom("Elixir.OtpLab.Cache");
+                w.atom("plain").atom("ok");
+                w.atom("user")
+                    .map(1)
+                    .atom("__struct__")
+                    .atom("Elixir.MyApp.User");
+            },
+            0,
+        );
+        let v = TermView::new(snap);
+        let found: Vec<Option<&str>> = (0..v.rows().len()).map(|i| v.row_module(i)).collect();
+        assert!(found.contains(&Some("Elixir.OtpLab.Cache")), "{found:?}");
+        assert!(found.contains(&Some("Elixir.MyApp.User")), "{found:?}");
+        assert_eq!(found.iter().filter(|m| m.is_some()).count(), 2, "{found:?}");
+        assert_eq!(
+            InspectError::from_runtime(RuntimeError::Busy, Duration::from_secs(2)),
+            InspectError::from(RuntimeError::Busy, Duration::from_secs(2))
+        );
     }
 
     #[test]

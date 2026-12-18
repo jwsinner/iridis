@@ -67,6 +67,30 @@ fixture = "e2e-suite"
 unit = "count"
 threshold = 0.0
 
+# First run after warm-on-open (C-08, ADRs 0310/0311/0314): the user starts `mix run` after
+# the warm-up compiled _build/dev; queue grant to the run's exit, toolchain included (the
+# work warm-on-open saves is toolchain work). Without the warm-up it is a cold compile
+# (8.2 s on phoenix). Measured by `cargo run -p ide-mix --example warm_on_open --
+# <phoenix with deps> <scratch> --delays 15 --modes on` ("wait") until the perf-e2e
+# scenario `warm-phoenix` records `run.first_run_done`.
+[[budget]]
+metric = "warm.first_run"
+fixture = "phoenix"
+percentile = 95
+unit = "ms"
+threshold = 1500.0
+
+# Hand-over to a user compile while a warm compile runs on its build root (C-08, ADR
+# 0310): from the decision to stop the warm job to the user job's spawn (SIGTERM, BEAM
+# shutdown, requeue). The example's "first run: queue_wait" with `--yield requeue
+# --delays 4`; with `Bounded` the deliberate wait before the decision is not counted.
+[[budget]]
+metric = "warm.yield.handover"
+fixture = "phoenix"
+percentile = 95
+unit = "ms"
+threshold = 500.0
+
 # Harness self-test budget (A-02): exercises the perf-e2e budget check and the ratchet on
 # the trace_demo stand-in app. Removed when A-13 adds real ttw.* scenarios.
 [[budget]]
@@ -115,9 +139,11 @@ threshold = 10.0
 # OTP_LAB_WORKERS=10000), incremental path (E-02, ADR 0292/0297): APPLICATIONS + every
 # supervisor's CHILDREN with `if_unchanged`, or a 2,000-row PROCESSES delta, request to
 # applied model, host release build. Each refresh kind is measured separately; the budget
-# applies to each. Measured by the ide-runtime gated test
-# `phase_e::e02_ten_thousand_processes_limits_and_refresh_cost` until a perf-e2e scenario
-# records the GUI's refresh span.
+# applies to each. Measured by perf-e2e scenario runtime-otp-lab-10k from the GUI's refresh
+# span (request on the UI thread to both models applied; ADR 0346); the ide-runtime gated
+# test `phase_e::e02_ten_thousand_processes_limits_and_refresh_cost` measures the core alone.
+# Known miss at merge (2026-12-18): on the software renderer the GUI's incremental p95 was
+# 24.1 ms (p50 4.9; Intel GPU p95 8.5); ticket P-07.
 [[budget]]
 metric = "runtime.refresh.incremental"
 fixture = "otp-lab-10k"

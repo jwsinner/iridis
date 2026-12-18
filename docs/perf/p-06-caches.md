@@ -30,10 +30,10 @@ Crates: `ide-ui`, `ide-fs`, `ide-perf`, `xtask` · Decisions:
    The new phase is `index.workspace_ready`.
 4. **Ctrl+T over project + deps** and **syntactic go to definition** when Expert is not
    ready or finds nothing (ADR 0352).
-5. **perf-e2e** (ADR 0353): `fixture_project`, `--config`, and a 2.1 s racy-stamp wait for
-   warm scenarios.
+5. **perf-e2e** (ADR 0353): `fixture_project` and a 2.1 s racy-stamp wait for warm
+   scenarios. Trials ran from a scenarios file, now `--scenarios-file` from main.
 
-## Time to work, phoenix-with-deps and the library (perf-e2e, `--config` trial)
+## Time to work, phoenix-with-deps and the library (perf-e2e, trial scenarios file)
 Combined trial config: `ttw-floor`, `phx-cold`, `phx-warm` (the proposed scenarios of ADR
 0353 plus `index.after_s1` = `editor.file_visible` → `index.workspace_ready`),
 `launch-empty`, `ttw-library-cold` and `ttw-library-warm`. 6 rounds × 3 runs (1–2

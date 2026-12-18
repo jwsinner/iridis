@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are in progress. Not started: B-07, C-03, C-06, C-07, C-10, and the C-13 GUI.
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are done (ADRs 0310–0314; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`); their GUI halves are not started (checklists at the end of the ide-mix and ide-hex READMEs). C-07 is in progress. Not started: B-07, C-03, C-06, C-10, C-14 (queued).
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -563,6 +563,8 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 **Acceptance:** with warm-on-open enabled, `ttw.s4` on the cold Phoenix fixture is reduced by at least the compile time when the user starts their first run after normal orientation time (scripted delay documented); disabled by default; never runs on untrusted projects.
 
+*Refined by ADRs 0310–0311, 0314.* **Core** (`ide-mix`, done): `warm::{WarmSettings, deps_check, plan, start}` takes the `TrustedProject` (no token, no spawn); `deps.get` only when files show a missing or outdated dependency; `envs` default `["dev"]` (opt-in `"test"`), one step at a time through the C-05 queue as `Origin::WarmOnOpen`; user jobs overtake queued warm jobs, and a running warm compile is promoted for a user job on its build root, or on Linux without `CAP_SYS_NICE` requeued at once if younger than 3 s, else after up to 3× its run time; a warm `deps.get` is never stopped. Measured "time to first run" (open → first `mix run` finished, scripted delay) on and off on `phoenix`: `docs/perf/c-08-c-13.md`. **GUI** (`ide-ui`): setting, start in the trusted flow, run-dock rows and the perf-e2e scenario (checklist in `crates/ide-mix/README.md`).
+
 ### C-09 — Git basics
 **Depends on:** B-02, B-03 · **Crates:** `ide-git`, `ide-ui` · **Spec:** VC-01 · **Budgets:** none new
 
@@ -593,6 +595,24 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Depends on:** C-12, C-05 · **Crates:** `ide-hex`, `ide-mix` · **Spec:** PK-02, W12 steps 7–8, G14, G15
 
 **Acceptance:** G14 and G15 pass; snapshot/restore follows W12 step 8 exactly, including the external-edit-during-fetch fixture.
+
+*Refined by ADRs 0312–0313.* **Core** (`ide-hex::fetch`, done): `DepTransaction` snapshots `mix.exs` and `mix.lock` before the edit, runs `mix deps.get` through the C-05 queue as a user job (stamps taken right before Mix starts), and returns the output, exit status, real lock diff and installed deps, or a `Rollback` that restores a file only while it is exactly what this operation left and lists downloads without removing them. G14/G15 core lines pass against real Mix and Hex with a local Hex repository (`crates/ide-hex/tests/fetch.rs`, gated), including an external `mix.exs` edit during a stalled download and a lock rewritten while the fetch is queued. **GUI** (`ide-ui`): confirm, progress, lock diff, refresh, rollback section (checklist in `crates/ide-hex/README.md`).
+
+### C-14 — Toolchain doctor and installer
+**Status:** ready (queued 2026-12-18 at the founder's request) · **Depends on:** C-01, A-07 (toolchain resolution, ADR 0051) · **Crates:** `ide-mix` (or a new `ide-toolchain`), `ide-proc`, `ide-ui` · **Spec:** §8.4, F-01 "first-run toolchain doctor" (brought forward) · **Budgets:** none on the open path (detection must not delay `ttw.s1`); new `toolchain.detect` (IDE overhead, measured)
+
+**Why (founder, 2026-12-18):** installing Elixir and Erlang/OTP correctly is a common first hurdle. The IDE should check that they are available and, if not, install them and do the PATH work so Elixir runs properly.
+
+**Goal:** a project opens with a working Elixir/OTP, or with one click to get one, on Linux, macOS and Windows, without root and without touching the user's shell files unless they ask.
+
+**Scope:**
+- Detection off the UI thread: the project's `.tool-versions` / `mise.toml` / `.elixir-version`, asdf, mise, Homebrew, the official Elixir installer's directory, then the login-shell PATH. GUI apps launched from Finder or the Start menu do not inherit the shell PATH; coordinate with the macOS prep lane's decision on this.
+- A doctor view: what was found, versions, where each came from, mismatches with the project's requested versions, and whether Expert supports that OTP.
+- Install, only with the user's consent: prebuilt OTP and Elixir, never a source compile by default. Research and record in an ADR the sources and their trust and verification: the official `install.sh` / `install.bat` flow, builds.hex.pm, erlef/otp_builds, and the erlang.org Windows installer. Install per user under the IDE's data directory or the official installer's location. Show progress, verify checksums or signatures where available, allow cancel, and roll back a partial install.
+- The IDE resolves PATH and environment for every process it starts (mix, IEx, Expert, tests, runs) from the chosen toolchain. "Add to my shell profile" is a separate opt-in that shows the exact lines first.
+- Trust: installing a toolchain is the user's action, not the project's. An untrusted project's `.tool-versions` may pick a version to suggest, but nothing is downloaded or run without an explicit click (G9).
+
+**Acceptance:** on a clean user account per OS (Linux checked here; macOS and Windows on the founder's machines), opening the library fixture with no Elixir installed leads to a working `mix test` through the install flow; an existing asdf/mise/Homebrew install is found and used as is; detection adds nothing to `ttw.s1`; a cancelled or failed install leaves nothing half-installed on PATH; no shell file changes without the opt-in.
 
 ### 7.4 Phase D — ExUnit cockpit (W2) ◆
 
@@ -686,7 +706,7 @@ done when its *core* acceptance lines pass (the gated suite
 `crates/ide-runtime/tests/phase_e.rs`, run with `IRIDIS_ELIXIR_TESTS=1`); the ticket is done
 when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md`.
 
-**Status (2026-12-18):** the core parts of E-01 to E-05 are done and merged; the GUI parts are in progress.
+**Status (2026-12-18):** E-01 to E-05 are done, core and GUI (ADRs 0290–0299, 0340–0346). Run, Run Plain and Run in IEx are in place, IEx in a minimal terminal in the CONSOLE tab. The RUNTIME view has the RT-01 header, the supervision tree, the process table, nodes, the state inspector and source links. The perf-e2e scenario `runtime-otp-lab-10k` (ADR 0346) now measures the refresh budgets from the GUI; on the software renderer its incremental p95 misses (P-07). Open: a general terminal (C-06).
 
 ### E-01 — Runtime runs: instrumented or plain, identity, stop and detach
 **Depends on:** A-12, C-01 (trust tokens), C-05 · **Crates:** `ide-runtime` (core), `ide-ui` (GUI) · **Spec:** RT-01, §8.8.1, §8.5, §9.2 · **Budgets:** none new; helper overhead measured (idle reductions, memory)
@@ -850,6 +870,17 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Scope:** open folders through `open_with` with `Persist`; build the workspace index after the first tree on a worker through `index_workspace_cached` with one app-wide `DepCache` (project cache on), rebuilt on `mix.lock` change and after `deps.get`; publish it to the UI as one pointer swap; mark a phase when it is ready (`index.workspace_ready`); syntactic workspace symbol search and go-to-module from it, labelled syntactic, merged with Expert where C-04 already does so.
 
 **Acceptance:** warm reopen of `phoenix-with-deps` with a saved snapshot: `ttw.s1` and `ttw.s2` not worse than cold-walk opens, and the tree is shown before the walk would have finished (report both). The workspace index on a warm reopen comes from the cache (hits reported) within the `index.open_cached` budget plus IDE overhead. No `edit.input` regression while the index builds. A perf-e2e scenario for warm reopen, proposed for the lead.
+
+### P-07 — Runtime refresh tail on the software renderer
+**Status:** ready · **Depends on:** E-02 GUI · **Crates:** `ide-ui`, `ide-runtime` · **Spec:** §9.1, E-02 · **Budgets:** `runtime.refresh.incremental`, `runtime.refresh.full`
+
+**Why:** the Phase E GUI's refresh span (ADR 0346, scenario `runtime-otp-lab-10k`) is within budget on the Intel GPU (incremental p95 8.5 ms, full 20.7 ms) but not on the software renderer (incremental p95 24.1 ms against 10, full 26.5 against 25), with p50s of 4.9 and 14.8 ms. The span ends when both models are applied on the UI thread, so the tail is time spent waiting for that thread while software rendering occupies it. Users in VMs and over remote desktop get the software renderer.
+
+**Goal:** both refresh spans within budget at p95 on the software renderer, without regressing the GPU path.
+
+**Scope:** break down the tail (worker decode vs the wait for the UI thread vs apply); keep the apply on the UI thread to a pointer swap; make the apply independent of frame rendering where GPUI allows; same treatment for any other off-thread result applied the same way (git status, the workspace index, test results) if the breakdown shows the same cause.
+
+**Acceptance:** `runtime-otp-lab-10k` p95 within both budgets on the software renderer and on the Intel GPU (10 runs each, interleaved with main); `edit.input` not worse.
 
 ---
 

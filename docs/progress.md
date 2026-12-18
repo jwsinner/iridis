@@ -465,6 +465,86 @@ Running log of ticket work, decisions and deviations, newest first.
   artifact). The lead applied ADR 0332's floor redefinition to perf/e2e.toml. GPUI's own
   startup costs and upstream recommendations are in ADR 0333 (not filed yet). New ticket
   P-06: put the P-01/P-03 caches on the app's open path.
+- **C-08 / C-13 core** ready on `ticket/c-08-c-13` (ADRs 0310–0314; no GUI).
+  - C-08 `ide-mix::warm`: opt-in, trusted-only warm-up (`deps.get` only when files show a
+    missing or outdated dependency, then a dev compile; `"test"` opt-in), one step at a
+    time through the C-05 queue as `Origin::WarmOnOpen` at nice 10. User jobs overtake
+    queued warm compiles; a running one is promoted where priority can be restored, else
+    requeued at once (< 3 s old) or after up to 3× its run time (`WarmYield::bounded`,
+    chosen over wait and requeue on 3 interleaved rounds). A warm `deps.get` is never
+    stopped.
+  - Time to first run on `phoenix` (click → `mix run` done, click 15 s after open): 8.19 →
+    0.45 s; with an Expert stand-in 10.05 → 0.58 s; without `deps/` 10.69 → 0.49 s.
+    Details: `docs/perf/c-08-c-13.md`. Proposed budgets (ADR 0314): `warm.first_run` p95 ≤
+    1.5 s and `warm.yield.handover` p95 ≤ 500 ms on `phoenix`, plus a GUI scenario
+    `warm-phoenix` with two new markers.
+  - C-13 `ide-hex::fetch`: `DepTransaction` snapshots mix.exs and mix.lock (bytes and
+    hash) and lists `deps/` and `_build`, applies the C-12 plan, runs `deps.get` through
+    the queue with a start hook stamping both files, and returns the lock diff, installed
+    deps and a `Rollback`. A file is restorable only while it is exactly what this operation
+    left; anything else is a conflict and is never written. G14 and G15 pass with real
+    `mix` against a local signed Hex repository (gated tests in `crates/ide-hex/tests/fetch.rs`).
+  - GUI checklists: end of `crates/ide-mix/README.md` and `crates/ide-hex/README.md`.
+- **C-08/C-13 core merged** (ADRs 0310–0314). Warm-on-open (opt-in, trusted only): first
+  `mix run` clicked 15 s after opening `phoenix` 8.19 s → 0.45 s (10.05 → 0.58 s with an
+  Expert stand-in compiling). User jobs overtake queued warm compiles; a running warm
+  compile is promoted where priority can be restored, else `WarmYield::Bounded` (requeue
+  if it started < 3 s ago, else allow up to 3× its run time). Hand-over p95 0.34 s under
+  load. C-13: dependency fetch as one transaction with rollback; G14 and G15 pass against a
+  local signed Hex repository (nothing sent to hex.pm). The lead applied ADR 0314's budgets
+  (`warm.first_run` p95 ≤ 1500 ms, `warm.yield.handover` p95 ≤ 500 ms on `phoenix`) and the
+  manifest entry. Open: the C-08/C-13 GUI halves, the `warm-phoenix` perf-e2e scenario and
+  its markers, a starvation detector (ADR 0310 option E), macOS/Windows measurements.
+- **Phase E GUI** on `ticket/e-gui` (ADRs 0340–0346, docs/perf/e-gui.md). This covers the
+  `crates/ide-runtime` README GUI checklist, steps 1–7, and step 8 as a proposal.
+  - Run, Run Plain and Run in IEx work in trusted folders. In untrusted ones they are
+    disabled with the trust prompt.
+  - One run per window. Changing folders or revoking trust stops the run, and so does
+    quitting (300 ms grace).
+  - The helper is installed on the first Run, off the UI thread. The VM's boot compile
+    holds the build root through the job queue (`compile.redundant` stays 0).
+  - IEx runs in a minimal terminal (vt100 0.18, MIT) in the new CONSOLE tab, instead of
+    waiting for C-06 (ADR 0341). Pipe runs write to a 4 MiB line buffer.
+  - The RUNTIME view is an editor-area aux view (ADR 0343):
+    - the RT-01 header and banners, including "uninstrumented, because …", Detach, and
+      what is left after Stop;
+    - the supervision tree: it waits for the project's application, then is virtualized,
+      with markers for refused, "… N more", restarting, not running and exited children,
+      restart badges with the previous PID, and changed rows tinted;
+    - the 2,000-row process table, with search, loaded only on demand;
+    - nodes;
+    - the state inspector on a worker: Loading after 100 ms, Snapshot anyway, masked
+      values with Reveal on click, nothing logged;
+    - source links, with toolchain files opened read-only.
+  - Core additions:
+    - `InspectError::from_runtime` and `TermView::row_module`;
+    - `refine_module_line` now handles OTP's `-moduledoc`;
+    - ide-perf phases 25–31;
+    - `perf-e2e --scenarios-file`.
+  - No regression in `launch.cold`, `ttw.s1`/`ttw.s2` (llvmpipe and Intel) or
+    `edit.input`.
+  - `runtime-otp-lab-10k` from the GUI:
+    - `runtime.refresh.full` p50 13–15 ms (budget 25);
+    - `runtime.refresh.incremental` p50 5–6 ms (budget 10);
+    - p95 within both budgets on Intel; over them on llvmpipe at load average 20+.
+  - Stripped binary +1.26 MB.
+  - Proposed for the lead:
+    - ADR 0346's perf/e2e.toml scenario;
+    - the budgets comment;
+    - the `otp-lab-10k` manifest line.
+- **Phase E GUI merged** (ADRs 0340–0346). Run / Run Plain / Run in IEx (minimal vt100
+  terminal in CONSOLE; the general terminal stays with C-06), the RUNTIME view (RT-01
+  header, supervision tree, process table, nodes, state inspector with masking, source
+  links including read-only toolchain sources). Refresh only on request. No startup or
+  `edit.input` regression; binary +1.26 MB. The lead applied ADR 0346's
+  `runtime-otp-lab-10k` scenario and made it the source of the `runtime.refresh.*` budgets.
+  Intel GPU: full p95 20.7 ms, incremental 8.5 ms (budgets 25 / 10). Software renderer:
+  26.5 / 24.1 ms, both over; new ticket P-07 rather than a looser budget.
+- **C-14 queued** (founder request): a toolchain doctor and installer that detects Elixir/OTP
+  (project version files, asdf, mise, Homebrew, the official installer's directory, the
+  login-shell PATH), installs prebuilt OTP and Elixir per user with consent, and sets PATH
+  for every process the IDE starts without touching shell files unless asked. Starts in
+  the next free agent slot.
 - **P-06** caches on the app's open path (branch `ticket/p-06-caches`, ADRs 0350–0354,
   `docs/perf/p-06-caches.md`):
   - Folders open from the saved tree (`open_with(…, Persist)`, re-stat, ADR 0350). The
@@ -485,8 +565,8 @@ Running log of ticket work, decisions and deviations, newest first.
   - Intel, 6 interleaved rounds, quiet rounds: `launch.cold` −0.3, `ttw.s1.cold` −1.0,
     `ttw.s1.warm` −3.4 ms against main. Software: 0 to +3 ms. `edit.input` work p95 is
     0.38–0.41 frames with or without a continuously rebuilding index.
-  - perf-e2e gains `fixture_project`, `--config` and a 2.1 s racy wait for warm scenarios.
+  - perf-e2e gains `fixture_project` and a 2.1 s racy wait for warm scenarios.
     Proposed for the lead: `ttw-phoenix-cold`/`ttw-phoenix-warm` (exact TOML in ADR 0353).
     No budget change.
-  - `Phase::WorkspaceIndexReady` takes discriminant 25. A parallel lane appending a phase
-    must renumber on merge.
+  - `Phase::WorkspaceIndexReady` is discriminant 32. It was renumbered from 25 when
+    merging main, after Phase E's runtime phases.

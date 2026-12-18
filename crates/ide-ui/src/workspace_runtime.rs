@@ -1,0 +1,300 @@
+//! The runtime workspace in the window (Phase E GUI; `crates/ide-runtime/README.md` GUI
+//! checklist; ADRs 0340–0346): Run / Run Plain / Run in IEx, the CONSOLE tab, the RUNTIME
+//! view in the editor area, runtime → source, and the `runtime.refresh.*` perf driver.
+//!
+//! Trust (G9): runs start only with the token and toolchain from
+//! [`ProjectServices::mix_context`](crate::services::ProjectServices::mix_context), which an
+//! untrusted folder does not have; the actions are disabled there with the trust prompt.
+//! Changing folders or revoking trust stops the run.
+
+use std::time::Duration;
+
+use gpui_kit::*;
+
+use super::lsp_ui::Bottom;
+use super::{Aux, Workspace};
+use crate::perf::{self, Phase};
+use crate::runtime_ui::console::{ConsoleEvent, ConsoleView};
+use crate::runtime_ui::view::{RuntimeView, RuntimeViewEvent};
+use crate::runtime_ui::{RunKind, RuntimeEvent, RuntimeService};
+
+/// Where the perf driver is (ADR 0346).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Driver {
+    #[default]
+    Idle,
+    Started,
+    Full,
+    Incremental,
+    Stopping,
+}
+
+/// The workspace's runtime state.
+pub(super) struct RuntimeUi {
+    pub service: Entity<RuntimeService>,
+    pub console: Entity<ConsoleView>,
+    driver: Driver,
+    _subs: Vec<Subscription>,
+}
+
+impl RuntimeUi {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> RuntimeUi {
+        let service = cx.new(RuntimeService::new);
+        let console = cx.new(|cx| ConsoleView::new(service.clone(), cx));
+        let subs = vec![
+            cx.subscribe_in(
+                &service,
+                window,
+                |this, _, ev: &RuntimeEvent, window, cx| this.runtime_event(ev, window, cx),
+            ),
+            cx.subscribe_in(
+                &console,
+                window,
+                |this, _, ev: &ConsoleEvent, window, cx| match ev {
+                    ConsoleEvent::ShowRuntime => this.show_runtime(window, cx),
+                },
+            ),
+        ];
+        RuntimeUi {
+            service,
+            console,
+            driver: Driver::Idle,
+            _subs: subs,
+        }
+    }
+}
+
+impl Workspace {
+    /// Run, Run Plain, Run in IEx (palette, RUNTIME view).
+    pub(super) fn run_app(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = self.services.read(cx).mix_context();
+        let (token, toolchain) = match ctx {
+            Ok(c) => c,
+            Err(why) => {
+                if !self.trust_ui.trusted {
+                    // The trust prompt (G9: nothing runs before the user trusts the folder).
+                    self.trust_ui.banner_hidden = false;
+                }
+                self.status.update(cx, |s, cx| s.notice(why, cx));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.runtime
+            .service
+            .update(cx, |s, cx| s.start(kind, root, token, toolchain, cx));
+        self.lsp_ui.bottom = Some(Bottom::Console);
+        if kind == RunKind::Iex {
+            let f = self.runtime.console.read(cx).focus_handle().clone();
+            window.focus(&f, cx);
+        }
+        cx.notify();
+    }
+
+    /// The RUNTIME view in the editor area.
+    pub(super) fn show_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Aux::Runtime { view, .. }) = &self.aux {
+            let f = view.read(cx).focus_handle().clone();
+            window.focus(&f, cx);
+            return;
+        }
+        let (trusted, blocked) = self.runtime_runnable_state(cx);
+        let service = self.runtime.service.clone();
+        let view = cx.new(|cx| RuntimeView::new(service, trusted, blocked, window, cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &RuntimeViewEvent, window, cx| match ev {
+                RuntimeViewEvent::Close => this.close_aux(window, cx),
+                RuntimeViewEvent::Run(kind) => this.run_app(*kind, window, cx),
+                RuntimeViewEvent::Trust => {
+                    this.trust_ui.banner_hidden = false;
+                    this.trust_folder(window, cx);
+                }
+                RuntimeViewEvent::Source { module, function } => {
+                    this.runtime_source(module.clone(), function.clone(), cx)
+                }
+                RuntimeViewEvent::ShowConsole => {
+                    this.lsp_ui.bottom = Some(Bottom::Console);
+                    cx.notify();
+                }
+            },
+        );
+        let f = view.read(cx).focus_handle().clone();
+        self.aux = Some(Aux::Runtime { view, _sub: sub });
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
+    fn runtime_runnable_state(&self, cx: &App) -> (bool, Option<SharedString>) {
+        let trusted = self.trust_ui.trusted;
+        let blocked = if trusted {
+            self.services.read(cx).mix_context().err()
+        } else {
+            None
+        };
+        (trusted, blocked)
+    }
+
+    /// Trust or the toolchain changed: the views' Run buttons, the perf driver.
+    pub(super) fn runtime_runnable_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (trusted, blocked) = self.runtime_runnable_state(cx);
+        if let Some(Aux::Runtime { view, .. }) = &self.aux {
+            view.update(cx, |v, cx| v.set_runnable(trusted, blocked.clone(), cx));
+        }
+        if perf::runtime_driver()
+            && self.runtime.driver == Driver::Idle
+            && trusted
+            && blocked.is_none()
+        {
+            log::info!("perf: runtime driver: starting an instrumented Run");
+            self.runtime.driver = Driver::Started;
+            self.show_runtime(window, cx);
+            self.run_app(RunKind::Run, window, cx);
+        }
+    }
+
+    /// A new folder, or trust revoked: the run stops (nothing of it may outlive the trust).
+    pub(super) fn runtime_shutdown(&mut self, cx: &mut Context<Self>) {
+        self.runtime.service.update(cx, |s, cx| s.shutdown(cx));
+        if matches!(self.aux, Some(Aux::Runtime { .. })) {
+            self.aux = None;
+        }
+    }
+
+    fn runtime_source(
+        &mut self,
+        module: String,
+        function: Option<(String, u8)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let dirty = self.editors.read(cx).dirty_paths();
+        self.runtime
+            .service
+            .update(cx, |s, cx| s.open_source(module, function, root, dirty, cx));
+    }
+
+    fn runtime_event(&mut self, ev: &RuntimeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            RuntimeEvent::Notice(msg) => {
+                if !msg.is_empty() {
+                    self.status.update(cx, |s, cx| s.notice(msg.clone(), cx));
+                }
+            }
+            RuntimeEvent::Started => {
+                self.lsp_ui.bottom = Some(Bottom::Console);
+                cx.notify();
+            }
+            RuntimeEvent::Open(req) => {
+                let line = req.line.map(|l| l.saturating_sub(1));
+                self.aux = None;
+                if req.read_only {
+                    self.editors.update(cx, |e, cx| {
+                        e.open_read_only(req.path.clone(), line, window, cx)
+                    });
+                } else {
+                    self.editors
+                        .update(cx, |e, cx| e.open(req.path.clone(), line, window, cx));
+                }
+                let mut msg = String::new();
+                if req.read_only {
+                    msg.push_str("Toolchain source (read-only)");
+                }
+                if let Some(l) = &req.label {
+                    if !msg.is_empty() {
+                        msg.push_str(" · ");
+                    }
+                    msg.push_str(l);
+                }
+                if !msg.is_empty() {
+                    self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                }
+            }
+            RuntimeEvent::Measured(span) => {
+                // The models are applied (the end phase is marked). The outer callback runs
+                // as the frame that draws them starts, the inner one as the next frame
+                // request starts, after that frame was drawn and presented.
+                let (end, drawn, started) = (span.end, span.drawn, span.started);
+                log::info!(
+                    "perf: {} ({:.1} ms from the refresh)",
+                    end.name(),
+                    started.elapsed().as_secs_f64() * 1e3
+                );
+                let weak = cx.entity().downgrade();
+                window.on_next_frame(move |window, _| {
+                    log::info!(
+                        "perf: {}: frame start at {:.1} ms",
+                        drawn.name(),
+                        started.elapsed().as_secs_f64() * 1e3
+                    );
+                    window.on_next_frame(move |_, cx| {
+                        log::info!(
+                            "perf: {} ({:.1} ms from the refresh)",
+                            drawn.name(),
+                            started.elapsed().as_secs_f64() * 1e3
+                        );
+                        ide_perf::mark(drawn);
+                        weak.update(cx, |this, cx| this.runtime_driver_step(end, cx))
+                            .ok();
+                    });
+                });
+                cx.notify();
+            }
+            RuntimeEvent::Ready => {
+                if self.runtime.driver == Driver::Started {
+                    // The project's application (its 10,000 workers) runs: the first,
+                    // full refresh.
+                    self.runtime.driver = Driver::Full;
+                    perf::mark(Phase::RuntimeRefreshFullStart);
+                    self.runtime.service.update(cx, |s, cx| {
+                        s.refresh_measured(
+                            Phase::RuntimeRefreshFullEnd,
+                            Phase::RuntimeRefreshFullDrawn,
+                            cx,
+                        )
+                    });
+                }
+            }
+            RuntimeEvent::Stopped => {
+                if self.runtime.driver == Driver::Stopping {
+                    perf::check_exit(Phase::RuntimeRefreshIncrementalDrawn, cx);
+                }
+            }
+        }
+    }
+
+    fn runtime_driver_step(&mut self, ended: Phase, cx: &mut Context<Self>) {
+        match (self.runtime.driver, ended) {
+            (Driver::Full, Phase::RuntimeRefreshFullEnd) => {
+                self.runtime.driver = Driver::Incremental;
+                let svc = self.runtime.service.clone();
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    svc.update(cx, |s, cx| {
+                        perf::mark(Phase::RuntimeRefreshIncrementalStart);
+                        s.refresh_measured(
+                            Phase::RuntimeRefreshIncrementalEnd,
+                            Phase::RuntimeRefreshIncrementalDrawn,
+                            cx,
+                        )
+                    });
+                })
+                .detach();
+            }
+            (Driver::Incremental, Phase::RuntimeRefreshIncrementalEnd) => {
+                // Stop the run before quitting, so the scenario leaves nothing behind.
+                self.runtime.driver = Driver::Stopping;
+                self.runtime.service.update(cx, |s, cx| s.stop(cx));
+            }
+            _ => {}
+        }
+    }
+}

@@ -52,7 +52,7 @@ cached) 50–130 ms. Building the picker rows from the table takes 16–27 ms.
   the editors and the picker share). The previous `Published` is dropped on the
   background executor, so freeing 37 k rows never lands on a frame.
 - **Phase `index.workspace_ready`** (ide-perf `Phase::WorkspaceIndexReady`, discriminant
-  25, appended) is marked the first time a folder's index is published. `ttw.s2`
+  32, appended after Phase E's runtime phases 25–31) is marked the first time a folder's index is published. `ttw.s2`
   (`index.syntactic_ready`) keeps its meaning: outline of the project plus test discovery.
 - **Quit** waits up to 150 ms for a build in progress and its cache writes (inside GPUI's
   200 ms quit window), so the next start finds the cache.
@@ -85,8 +85,9 @@ cached) 50–130 ms. Building the picker rows from the table takes 16–27 ms.
   and its dependencies once the index is published; project rows come first.
 - Go to definition has a syntactic fallback when Expert is not ready or finds nothing
   (ADR 0352).
-- `Phase` gains discriminant 25. A parallel ticket that appends a phase must renumber on
-  merge.
+- `Phase` gains discriminant 32. It was 25 on the branch and was renumbered when
+  merging main, where Phase E had taken 25–31. Trace files name phases, so nothing reads
+  the number.
 - The Application view (C-03) still draws from the tree-sitter outline of `ttw.s2`
   (~0.9–2 s on phoenix-with-deps). It could draw from this index once it covers the
   outline's fields. Deferred.

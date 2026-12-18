@@ -227,7 +227,8 @@ pub fn load(root: &Path) -> Res<Vec<Scenario>> {
     load_file(&root.join("perf/e2e.toml"))
 }
 
-/// Loads a scenario file (`perf/e2e.toml`, or a trial copy passed with `--config`).
+/// Loads a scenario file (`perf/e2e.toml`, or `--scenarios-file` for trying a scenario before
+/// it is added to the protected file).
 pub fn load_file(p: &Path) -> Res<Vec<Scenario>> {
     let text =
         std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
@@ -875,8 +876,6 @@ fn remove_dir(dir: &Path) -> Res<()> {
 pub struct E2eOpts {
     /// Only these scenarios (all when empty).
     pub scenarios: Vec<String>,
-    /// A scenario file instead of `perf/e2e.toml` (trying a proposed scenario).
-    pub config: Option<PathBuf>,
     /// Override measured runs.
     pub runs: Option<u32>,
     /// Where results go (default `perf/results`); `None` with `no_write`.
@@ -893,6 +892,8 @@ pub struct E2eOpts {
     pub shader_cache: ShaderCache,
     /// Today, for waivers.
     pub today: Date,
+    /// Scenarios from this file instead of `perf/e2e.toml`.
+    pub scenarios_file: Option<PathBuf>,
 }
 
 /// Per-metric samples of a scenario (ms).
@@ -956,13 +957,14 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     let os = Os::current()?;
     let budgets = Budgets::load(&root.join("perf/budgets.toml"))?;
     let waivers = Waivers::load(&root)?;
-    let scenarios: Vec<Scenario> = match &opts.config {
-        Some(p) => load_file(p)?,
+    let all = match &opts.scenarios_file {
+        Some(f) => load_file(f)?,
         None => load(&root)?,
-    }
-    .into_iter()
-    .filter(|s| opts.scenarios.is_empty() || opts.scenarios.contains(&s.name))
-    .collect();
+    };
+    let scenarios: Vec<Scenario> = all
+        .into_iter()
+        .filter(|s| opts.scenarios.is_empty() || opts.scenarios.contains(&s.name))
+        .collect();
     if scenarios.is_empty() {
         return Err("perf-e2e: no matching scenario in perf/e2e.toml".into());
     }

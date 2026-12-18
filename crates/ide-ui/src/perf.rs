@@ -77,6 +77,16 @@ pub fn s2f_run_all() -> bool {
     *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_S2F").is_some_and(|v| v == "run-all"))
 }
 
+/// `IRIDIS_PERF_RUNTIME=1`: the `runtime.refresh.*` driver (ADR 0346). Once the folder's
+/// toolchain is ready the app starts an instrumented Run; when the helper attaches it makes
+/// a full refresh (new tree, every supervisor expanded, a new 2,000-row process table), then
+/// an incremental one, marking each from the click to the frame that draws it; then it stops
+/// the run and quits. Nothing loads automatically on attach in this mode.
+pub fn runtime_driver() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_RUNTIME").is_some_and(|v| !v.is_empty()))
+}
+
 /// Marks `phase` and quits the app if a perf run asked to stop once it was reached.
 pub fn reached(phase: Phase, cx: &mut gpui_kit::App) {
     if mark(phase) {

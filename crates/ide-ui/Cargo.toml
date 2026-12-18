@@ -39,6 +39,10 @@ ide-exunit = { path = "../ide-exunit" }
 # Git status, change markers and diffs (C-09; ADR 0320): gix, in-process and read-only.
 ide-git = { path = "../ide-git" }
 ide-proc = { path = "../ide-proc" }
+# The runtime workspace (Phase E GUI; ADRs 0340-0346): runs, tree, table, inspector, nodes.
+ide-runtime = { path = "../ide-runtime" }
+# The IEx terminal's VT screen (MIT; ADR 0341). Its parser (vte) is MIT/Apache-2.0.
+vt100 = { version = "0.18.1", default-features = false, features = ["std"] }
 # Phase markers are always compiled in and recorded (ADR 0110): ~20 marks per launch at
 # ~110 instructions each, read by the About dialog and, with IRIDIS_TRACE, written out.
 ide-perf = { path = "../ide-perf", features = ["trace"] }

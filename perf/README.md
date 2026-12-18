@@ -170,7 +170,7 @@ IRIDIS_TRACE=target/trace.json cargo run -p ide-perf --example trace_demo --feat
 just perf-e2e                                          # all scenarios in perf/e2e.toml
 cargo xtask perf-e2e --scenario ttw-library-cold,ttw-library-warm --runs 5 --no-write
 cargo xtask perf-e2e --exe path/to/iridis --scenario ttw-floor   # measure a prebuilt binary
-cargo xtask perf-e2e --config my-trial.toml --no-write # a proposed scenario, before the lead applies it
+cargo xtask perf-e2e --scenarios-file my-trial.toml --no-write # a proposed scenario, before the lead applies it
 ```
 
 Each scenario is built in release (or taken from `--exe`), run `warmup + runs` times with

@@ -52,6 +52,8 @@ mod hex_flow;
 mod index_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
+#[path = "workspace_runtime.rs"]
+mod runtime_flow;
 #[path = "workspace_session.rs"]
 mod session_flow;
 #[path = "workspace_tests.rs"]
@@ -82,6 +84,11 @@ pub(crate) enum Aux {
     },
     Package {
         view: Entity<crate::hex_ui::detail::PackageView>,
+        _sub: Subscription,
+    },
+    /// The runtime workspace (Phase E; ADR 0343).
+    Runtime {
+        view: Entity<crate::runtime_ui::view::RuntimeView>,
         _sub: Subscription,
     },
 }
@@ -134,6 +141,8 @@ pub struct Workspace {
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
     tests_ui: TestsUi,
+    /// Runs of the app, CONSOLE, the RUNTIME view (Phase E).
+    runtime: runtime_flow::RuntimeUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -174,6 +183,7 @@ impl Workspace {
         crate::file_tree::bind_keys(cx);
         crate::diff_view::bind_keys(cx);
         crate::hex_ui::detail::bind_keys(cx);
+        crate::runtime_ui::view::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|_| OutlineView::new());
         let editors = cx.new(Editors::new);
@@ -190,6 +200,7 @@ impl Workspace {
         let tests_ui = TestsUi::new(window, cx);
         let git = GitUi::new(window, cx);
         let hex = hex_flow::HexUi::new(window, cx);
+        let runtime = runtime_flow::RuntimeUi::new(window, cx);
 
         let subs = vec![
             cx.subscribe_in(
@@ -287,7 +298,10 @@ impl Workspace {
                         this.tests_model(model, cx);
                         this.hex_model(model, cx);
                     }
-                    ServicesEvent::Runnable => this.tests_services_changed(cx),
+                    ServicesEvent::Runnable => {
+                        this.tests_services_changed(cx);
+                        this.runtime_runnable_changed(window, cx);
+                    }
                     ev @ ServicesEvent::ExpertConsent { .. } => {
                         this.trust_services_event(ev, window, cx)
                     }
@@ -365,6 +379,7 @@ impl Workspace {
             trust_ui: TrustUi::default(),
             lsp_ui,
             tests_ui,
+            runtime,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -432,6 +447,8 @@ impl Workspace {
         let mut pf = self.prefetch.take().filter(|p| p.root == root);
         let tests = pf.as_mut().and_then(|p| p.tests.take());
         self.tests_open(root.clone(), tests, cx);
+        // The previous folder's run ends with it.
+        self.runtime_shutdown(cx);
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -1682,6 +1699,7 @@ impl Render for Workspace {
         let center: AnyElement = match &self.aux {
             Some(Aux::Diff { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Package { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Runtime { view, .. }) => view.clone().into_any_element(),
             None => self.editors.clone().into_any_element(),
         };
         let editors: AnyElement = match self.render_bottom(cx) {
@@ -1850,13 +1868,30 @@ impl Render for Workspace {
                 this.ask_name(file_ops::NameOp::Rename, window, cx)
             }))
             .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| this.ask_delete(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenIex, _, cx| {
-                let why = if this.trust_ui.trusted {
-                    "IEx comes with the runtime console (not in this build)"
-                } else {
-                    "Trust this folder to run project code"
-                };
-                this.status.update(cx, |s, cx| s.notice(why.into(), cx));
+            .on_action(cx.listener(|this, _: &OpenIex, window, cx| {
+                this.run_app(crate::runtime_ui::RunKind::Iex, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunApp, window, cx| {
+                this.run_app(crate::runtime_ui::RunKind::Run, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunAppPlain, window, cx| {
+                this.run_app(crate::runtime_ui::RunKind::Plain, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &StopApp, _, cx| {
+                this.runtime.service.update(cx, |s, cx| s.stop(cx))
+            }))
+            .on_action(cx.listener(|this, _: &DetachRuntime, _, cx| {
+                this.runtime.service.update(cx, |s, cx| s.detach(cx))
+            }))
+            .on_action(cx.listener(|this, _: &RefreshRuntime, _, cx| {
+                this.runtime.service.update(cx, |s, cx| s.refresh_all(cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowRuntime, window, cx| this.show_runtime(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowConsole, _, cx| {
+                this.lsp_ui.bottom = Some(lsp_ui::Bottom::Console);
+                cx.notify();
             }))
             .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
                 if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
@@ -2084,7 +2119,6 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
             badge: "",
             payload: Payload::Command(i),
             disabled: match c.name {
-                "Open IEx" if !trusted => Some("Trust this folder to run project code".into()),
                 "Run All Tests"
                 | "Run Test at Cursor"
                 | "Run Tests in Current File"
@@ -2093,11 +2127,13 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
                 | "Mix: Compile"
                 | "Mix: Get Dependencies"
                 | "Mix: Run Task…"
+                | "Run"
+                | "Run in IEx"
+                | "Run Plain (without the runtime helper)"
                     if !trusted =>
                 {
                     Some(crate::exunit_ui::UNTRUSTED.into())
                 }
-                "Open IEx" => Some("Comes with the runtime console (not in this build)".into()),
                 "Go to Definition" | "Find References" | "Show Hover" | "Trigger Suggest"
                 | "Restart Expert"
                     if !trusted =>

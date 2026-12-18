@@ -197,6 +197,8 @@ pub struct Editors {
     session_cursor: Option<(EntityId, usize)>,
     /// The workspace index (P-06): syntactic go to definition.
     index: crate::windex::Handle,
+    /// Files to open read-only (toolchain sources reached from the runtime view, E-04).
+    read_only_next: Vec<PathBuf>,
 }
 
 /// One open document to compare with its file (off the UI thread).
@@ -253,6 +255,7 @@ impl Editors {
             closed_diags: std::collections::HashMap::new(),
             session_cursor: None,
             index: crate::windex::Handle::default(),
+            read_only_next: Vec::new(),
         }
     }
 
@@ -399,6 +402,30 @@ impl Editors {
             }
         }
         self.tabs.iter().filter(|t| t.dirty).count()
+    }
+
+    /// Files with unsaved changes (cached dirty flags; for runtime source links, E-04).
+    pub fn dirty_paths(&self) -> Vec<PathBuf> {
+        self.tabs
+            .iter()
+            .filter(|t| t.dirty)
+            .map(|t| t.path.clone())
+            .collect()
+    }
+
+    /// Opens `path` read-only (saving disabled) unless it is already open: toolchain
+    /// sources reached from the runtime view (E-04).
+    pub fn open_read_only(
+        &mut self,
+        path: PathBuf,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_open(&path) {
+            self.read_only_next.push(path.clone());
+        }
+        self.open(path, line, window, cx);
     }
 
     /// Whether there are no tabs.
@@ -606,7 +633,10 @@ impl Editors {
         }
         let lang = languages::for_path(&path);
         let Loaded { file, text, parse } = loaded;
-        let mut read_only = file.is_lossy();
+        let lossy = file.is_lossy();
+        let toolchain = self.read_only_next.contains(&path);
+        let mut read_only = lossy || toolchain;
+        self.read_only_next.retain(|p| p != &path);
         let partial = parse.as_ref().is_some_and(|p| p.1);
         let parse = parse.map(|(file, partial)| DocParse::new(file, partial));
         let state = cx.new(|cx| {
@@ -644,9 +674,12 @@ impl Editors {
         });
         if read_only {
             state.update(cx, |s, cx| s.set_readonly(true, cx));
-            cx.emit(EditorsEvent::Notice(
-                "File is not valid UTF-8: opened read-only".into(),
-            ));
+            // A toolchain file says so through the runtime's own notice (ADR 0345).
+            if lossy || !toolchain {
+                cx.emit(EditorsEvent::Notice(
+                    "File is not valid UTF-8: opened read-only".into(),
+                ));
+            }
         }
         let sub = cx.subscribe(&state, |this, state, ev: &InputEditsEvent, cx| {
             this.on_edits(&state, ev, cx)

@@ -1,4 +1,4 @@
-# 0353 — perf-e2e on a project with dependencies: `fixture_project`, `--config`, a racy-stamp wait for warm scenarios, and the warm-reopen scenarios for the lead
+# 0353 — perf-e2e on a project with dependencies: `fixture_project`, a racy-stamp wait for warm scenarios, and the warm-reopen scenarios for the lead
 
 **Status:** proposed (the perf/e2e.toml scenarios below, for the lead). The harness changes are in xtask and accepted.  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for P-06, under spec §13.0 · **Tickets:** P-06
@@ -14,8 +14,8 @@ The harness could not run one:
   (ADR 0301). The warm-up runs saved racy stamps, and every measured "warm" run re-listed
   every directory, so it measured a walk. ide-index's project entry has the same 2 s rule
   for file modification times (ADR 0303).
-- **Trials.** perf/e2e.toml is protected, and the only way to try a scenario was to edit
-  it.
+- **Trials.** perf/e2e.toml is protected, and on this branch's base the only way to try a
+  scenario was to edit it.
 
 ## Decision
 - **`fixture_project = "<name>"`** (xtask `perf/e2e.rs`): the project is the fetched
@@ -28,8 +28,10 @@ The harness could not run one:
   the scenario is skipped with a note, like a metric that needs a toolchain.
 - **Racy wait:** a warm scenario with a project starts its first run 2.1 s after the copy
   (`RACY_WAIT`). This adds 2.1 s per warm scenario and nothing per run.
-- **`--config <file>`** runs the scenarios of another file instead of perf/e2e.toml, for
-  trying a proposed scenario without touching the protected file.
+- **Trial files:** the branch had a `--config <file>` option. Main gained the same thing as
+  `--scenarios-file <toml>` meanwhile (Phase E, ADR 0346), so the merge keeps main's
+  option and drops `--config`. The measurements below ran with `--config`, which behaves
+  identically.
 - **Proposed scenarios** (below): `ttw-phoenix-cold` and `ttw-phoenix-warm`. They reuse
   the `ttw.s1.*`/`ttw.s2.*` metric names with fixture `phoenix-with-deps`, so budgets keyed
   by (metric, fixture) apply to them separately from the library's. They add
@@ -43,7 +45,7 @@ The harness could not run one:
   `ttw.s1.warm` on phoenix-with-deps at the library's ratio to the floor.
 
 ## Measurements
-Mounted trial copies of the scenarios below (`--config`). Main and P-06 interleaved, order
+Mounted trial copies of the scenarios below (a scenarios file). Main and P-06 interleaved, order
 flipped each round, 6 rounds × 3 runs, Intel UHD (TGL GT1, warm shader cache). Values are
 p50s over the 5 rounds whose floor was within 10% of the lowest
 (`docs/perf/p-06-caches.md` has every metric and the software renderer):
