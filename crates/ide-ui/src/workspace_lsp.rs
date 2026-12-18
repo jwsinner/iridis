@@ -26,6 +26,8 @@ pub(super) enum Bottom {
     Results,
     /// The app's output or its IEx terminal (Phase E; ADR 0342).
     Console,
+    /// Shells and run configurations (C-06; ADRs 0410-0415).
+    Terminal,
 }
 
 /// The bottom panel's entities.
@@ -194,8 +196,12 @@ impl Workspace {
                 .when(on, |d| d.border_b_2().border_color(fg))
                 .hover(move |s| s.bg(hover))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.lsp_ui.bottom = Some(which);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if which == Bottom::Terminal {
+                        this.show_terminal(window, cx);
+                    } else {
+                        this.lsp_ui.bottom = Some(which);
+                    }
                     cx.notify();
                 }))
         };
@@ -229,6 +235,12 @@ impl Workspace {
             Bottom::Run => self.tests_ui.dock.clone().into_any_element(),
             Bottom::Results => self.tests_ui.results.clone().into_any_element(),
             Bottom::Console => self.runtime.console.clone().into_any_element(),
+            Bottom::Terminal => self.terminal.panel.clone().into_any_element(),
+        };
+        let terminal_label = if self.terminal.panel.read(cx).active_count() > 0 {
+            "TERMINAL  ●".to_owned()
+        } else {
+            "TERMINAL".to_owned()
         };
         let console_label = if self.runtime.service.read(cx).active() {
             "CONSOLE  ●".to_owned()
@@ -266,6 +278,7 @@ impl Workspace {
                             cx,
                         ))
                         .child(tab("bottom-console", console_label, Bottom::Console, cx))
+                        .child(tab("bottom-terminal", terminal_label, Bottom::Terminal, cx))
                         .child(div().flex_1())
                         .child(
                             div()

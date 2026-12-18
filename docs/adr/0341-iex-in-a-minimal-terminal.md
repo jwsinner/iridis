@@ -1,6 +1,6 @@
 # 0341 — Run in IEx gets a minimal terminal (vt100 crate) in the CONSOLE tab instead of waiting for C-06
 
-**Status:** accepted  
+**Status:** accepted; the vt100 screen is superseded by ADR 0410 (C-06: IEx runs in the `ide-term` terminal)  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for the Phase E GUI, under spec §13.0 · **Tickets:** E-01 GUI ("Run in IEx … in a terminal tab"), C-06 (terminal, not started)
 
 ## Context

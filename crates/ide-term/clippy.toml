@@ -1,0 +1,13 @@
+# Hot-crate rules (tickets.md §3.4). Copied verbatim into each hot crate's
+# directory; `cargo xtask check-hot` fails if a copy drifts.
+# A use that is genuinely needed carries `#[allow(clippy::disallowed_types)]`
+# (or _methods/_macros) with a `// HOT-OK: <reason>` comment, approved in review.
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "hot crate: use interned u32 IDs with sorted arrays or Vec tables (tickets §3.4)" },
+  { path = "std::collections::HashSet", reason = "hot crate: use interned u32 IDs with sorted arrays or bitsets (tickets §3.4)" },
+  { path = "std::sync::Mutex", reason = "hot crate: no locks on hot paths (tickets §3.4)" },
+  { path = "std::sync::RwLock", reason = "hot crate: no locks on hot paths (tickets §3.4)" },
+]
+disallowed-macros = [
+  { path = "std::format", reason = "hot crate: no formatting allocations on hot paths (tickets §3.4)" },
+]

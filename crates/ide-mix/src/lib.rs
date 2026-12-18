@@ -55,6 +55,7 @@ pub mod manager;
 pub mod probe;
 pub mod project;
 mod run;
+pub mod run_config;
 pub mod search;
 pub mod toolchain;
 pub mod trust;

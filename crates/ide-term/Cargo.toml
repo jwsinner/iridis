@@ -1,0 +1,30 @@
+[package]
+name = "ide-term"
+description = "Terminal emulation for Iridis: alacritty_terminal screen, PTY sessions, key and mouse encoding, login shell, stack-frame links"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The terminal model (Apache-2.0; ADR 0410): grid, scrollback, reflow, damage, selection.
+# Only `Term` and vte's `ansi::Processor` are used; its PTY and event loop are not
+# (ide-proc owns the processes). `default-features = false` drops serde.
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+ide-proc = { path = "../ide-proc" }
+# Cell width of zero-width characters when mapping columns to bytes (already in the tree).
+unicode-width = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+# The login shell from the password database when `$SHELL` is unset.
+libc = "0.2.191"
+
+[dev-dependencies]
+# Throughput comparison with the previous core (ADR 0341) in examples/throughput.rs.
+vt100 = { version = "0.18.1", default-features = false, features = ["std"] }
+# The G4 gated test resolves a toolchain and runs a run configuration.
+ide-mix = { path = "../ide-mix" }
+
+[lints]
+workspace = true

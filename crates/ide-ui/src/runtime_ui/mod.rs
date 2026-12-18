@@ -10,7 +10,7 @@
 //!   ([`HelperDist::install`], a few `stat`s after the first time), builds the command and
 //!   spawns it through the folder's trust token on the background executor. Untrusted
 //!   folders get no token, so nothing starts (G9).
-//! - **Output** is read on its own threads (pipes → [`log::LogBuf`], PTY → [`term::Term`]);
+//! - **Output** is read on its own threads (pipes → [`log::LogBuf`], PTY → an [`ide_term::Session`]);
 //!   they wake the console through a bounded(1) channel (no timer).
 //! - **The run's state** is advanced by a ticker that runs only while a run is alive
 //!   (50 ms while waiting for the helper, 250 ms after): [`RuntimeRun::poll`] is a few
@@ -26,13 +26,12 @@ pub mod console;
 pub mod inspector;
 pub mod log;
 pub mod rows;
-pub mod term;
 pub mod view;
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
@@ -53,10 +52,11 @@ use ide_runtime::helper::{
 
 use crate::perf::{self, Phase};
 use crate::services::{job_queue, supervisor};
+use ide_term::Session;
+use ide_term::emu::{Emu, Size as TermSize};
 use inspector::InspectorPane;
 use log::LogBuf;
 use rows::TreeRow;
-use term::Term;
 
 /// What to start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,10 +176,11 @@ pub struct OpenRequest {
 pub enum ConsoleData {
     /// Pipe output as lines.
     Log(Arc<Mutex<LogBuf>>),
-    /// A terminal (IEx): screen and the PTY's input.
+    /// A terminal (IEx; C-06, ADR 0410): the session (screen, reader and writer threads) and
+    /// the wake-up its view listens on.
     Term {
-        term: Arc<Mutex<Term>>,
-        input: mpsc::Sender<Vec<u8>>,
+        session: Arc<Session>,
+        wake: async_channel::Receiver<()>,
     },
 }
 
@@ -628,39 +629,29 @@ impl RuntimeService {
         let wanted = Arc::new(AtomicBool::new(kind != RunKind::Plain));
         let console = match run.pty_mut() {
             Some(pty) => {
-                let (rows, cols) = (self.term_size.rows, self.term_size.cols);
-                let term = Arc::new(Mutex::new(Term::new(rows, cols)));
-                let (tx, rx) = mpsc::channel::<Vec<u8>>();
-                if let Ok(mut w) = pty.writer() {
-                    std::thread::Builder::new()
-                        .name("iridis-pty-write".into())
-                        .spawn(move || {
-                            while let Ok(b) = rx.recv() {
-                                if w.write_all(&b).and_then(|_| w.flush()).is_err() {
-                                    break;
-                                }
-                            }
-                        })
-                        .ok();
+                let size = TermSize::new(self.term_size.rows, self.term_size.cols);
+                let emu = Emu::new(size, ide_term::emu::DEFAULT_SCROLLBACK);
+                let writer = pty
+                    .writer()
+                    .ok()
+                    .map(|w| Box::new(w) as Box<dyn std::io::Write + Send>);
+                let (view_wake, view_rx) = crate::terminal::wake_pair();
+                let wk = wake_tx;
+                let wake: ide_term::session::Wake = Arc::new(move || {
+                    let _ = wk.try_send(());
+                    view_wake();
+                });
+                let (d, wd) = (diag.clone(), wanted.clone());
+                let tap: ide_term::session::Tap = Box::new(move |chunk| feed_diag(&d, &wd, chunk));
+                let session = match pty.take_reader() {
+                    Some(reader) => Session::start(reader, writer, emu, wake, Some(tap)),
+                    // No reader: an empty screen that never fills.
+                    None => Session::start(std::io::empty(), writer, emu, wake, None),
+                };
+                ConsoleData::Term {
+                    session: Arc::new(session),
+                    wake: view_rx,
                 }
-                if let Some(reader) = pty.take_reader() {
-                    let (t, d, wd, wk, reply) = (
-                        term.clone(),
-                        diag.clone(),
-                        wanted.clone(),
-                        wake_tx,
-                        tx.clone(),
-                    );
-                    spawn_reader("iridis-pty-read", reader, move |chunk| {
-                        let replies = lock(&t).feed(chunk);
-                        if !replies.is_empty() {
-                            let _ = reply.send(replies);
-                        }
-                        feed_diag(&d, &wd, chunk);
-                        let _ = wk.try_send(());
-                    });
-                }
-                ConsoleData::Term { term, input: tx }
             }
             None => {
                 let buf = Arc::new(Mutex::new(LogBuf::new()));
@@ -1356,8 +1347,11 @@ impl RuntimeService {
         let Some(slot) = self.slot.as_mut() else {
             return;
         };
-        if let ConsoleData::Term { term, .. } = &slot.console {
-            lock(term).resize(size.rows, size.cols);
+        if let ConsoleData::Term { session, .. } = &slot.console {
+            session
+                .emu()
+                .lock()
+                .resize(TermSize::new(size.rows, size.cols));
         }
         if let Some(pty) = slot.run.as_mut().and_then(RuntimeRun::pty_mut) {
             let _ = pty.resize(size);

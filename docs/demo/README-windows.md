@@ -413,12 +413,48 @@ What to check on Windows (please report each):
     "Queued (next) · the warm-up finishes or makes way for it". The warm-up then either
     pauses ("Paused for your build") or, when it is nearly done, finishes at normal
     priority, whichever gets your run going sooner.
+- **Terminal, run configurations and stack-frame links** (C-06; ADRs 0410–0415):
+  - **Ctrl+`** (or **Show Terminal** in the palette) opens the **TERMINAL** tab. In a
+    trusted folder a shell starts in the project folder with the project's Elixir and
+    Erlang first on `PATH` (PowerShell 7 if installed, else Windows PowerShell, else
+    `cmd.exe`). **+ Terminal** or **Ctrl+Shift+`** opens another tab; × closes one (and
+    stops what runs in it). Ctrl+` again hides the panel when the terminal has focus.
+  - Full-screen programs work (try `vim` or `less` from Git for Windows, or `edit`).
+    Select with the mouse (double-click: word, triple: line, Alt+drag: block),
+    **Ctrl+Shift+C** copies, **Ctrl+Shift+V** or Shift+Insert pastes, Ctrl+Shift+A selects
+    all. The wheel scrolls the history (Shift+PageUp/PageDown/Home/End too); a badge
+    shows where you are, and once more than 10,000 lines went by it says "older output
+    dropped".
+
+    ![A stack trace in the terminal; Ctrl+click opened the frame at money.ex line 23](img/terminal-link-open.png)
+  - **Links:** in a terminal, Ctrl+click `lib/foo.ex:12`, `(app 0.1.0) lib/x.ex:3: Mod.fun/2`,
+    `deps/...` or `(stdlib 8.1.3) erl_eval.erl:1048` frames (they underline while Ctrl is
+    held). In the RUN dock and the CONSOLE's app output they are underlined: a plain click
+    opens them. Project files open for editing; dependency, Elixir and OTP sources open
+    read-only, and the status bar says which.
+
+    ![Frames underlined in the RUN dock's output of a Mix task](img/run-dock-links.png)
+  - **Run Configurations…** (palette, or the button in the TERMINAL tab): name a Mix task,
+    an IEx session (`iex -S mix …`) or a program, with a folder and environment variables.
+    A variable whose name or value looks like a credential (TOKEN, SECRET, PASSWORD, `_KEY`,
+    `user:pass@` in a URL) is ticked **secret**: its value is masked, never saved, and asked
+    for once per session when you run it. **Run** starts it in its own tab with **Stop** and
+    **Restart**; Mix tasks wait for other builds of the project first.
+
+    ![The run configuration editor with a secret variable](img/terminal-run-config.png)
+  - **Restricted mode:** in an untrusted folder the TERMINAL tab starts nothing by itself.
+    **Start Terminal** gives you your own shell, without Iridis's toolchain `PATH`, marked
+    "untrusted"; run configurations are disabled. Revoking trust stops the terminals started
+    while it was trusted.
+
+    ![The TERMINAL tab in an untrusted folder](img/terminal-untrusted.png)
 - **Running your app and looking inside it** (trusted folders; palette **Run**, **Run in
   IEx**, **Run Plain (without the runtime helper)**, **Show Runtime**, **Stop App**):
   - **Run** starts `mix phx.server` (Phoenix projects) or `mix run --no-halt` with a small,
     read-only Iridis helper loaded into the VM. **Run in IEx** starts `iex -S mix` in the
-    **CONSOLE** tab, a terminal: type at the prompt, use the arrow keys for history, Ctrl+C,
-    paste with Ctrl+Shift+V. **Run Plain** starts the same command without the helper. The
+    **CONSOLE** tab, in the same terminal as the TERMINAL tab (below): type at the prompt,
+    use the arrow keys for history, Ctrl+C, select with the mouse, copy with Ctrl+Shift+C,
+    paste with Ctrl+Shift+V, Ctrl+click a `lib/x.ex:12` frame to open it. **Run Plain** starts the same command without the helper. The
     CONSOLE tab shows the app's output (a dot while it runs), with Stop and Detach (detach
     removes the helper and leaves the app running).
 
@@ -482,6 +518,8 @@ What to check on Windows (please report each):
 | Next / previous change | Alt+F5 / Shift+Alt+F5 |
 | Find in project | Ctrl+Shift+F |
 | Find in file | Ctrl+F |
+| Show / hide terminal, new terminal | Ctrl+` / Ctrl+Shift+` |
+| Terminal copy / paste / select all | Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+A |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Quit | Ctrl+Q |
 
@@ -489,9 +527,11 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 ## Known limitations
 
-- **No general terminal yet.** The CONSOLE tab is the app's output, or IEx for Run in IEx:
-  no shell, mouse selection or several terminals. Test runs and Mix tasks take no input
-  (they can be stopped). Test commands have no keyboard shortcuts yet (use the palette,
+- **Terminal:** no search in the terminal, no IME composition (type with a plain keyboard
+  layout), links that wrap onto a second row are not detected, and OSC 8 hyperlinks are not
+  supported yet. Secret values are asked for again after a restart (no keychain yet). Test
+  runs and Mix tasks in the RUN dock take no input (they can be stopped; use a run
+  configuration for interactive tasks). Test commands have no keyboard shortcuts yet (use the palette,
   the TESTS header or the gutter).
 - **Runtime view:** one app run per window. The runtime view shows nothing for a run
   started outside Iridis. Remote nodes are listed but never sampled.
