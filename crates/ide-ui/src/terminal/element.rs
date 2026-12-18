@@ -107,7 +107,7 @@ pub struct TermGrid {
 }
 
 /// Prepaint totals of a terminal view (`docs/perf/c-06-terminal.md`).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FrameStats {
     pub frames: u64,
     pub shaped: u64,
@@ -115,6 +115,8 @@ pub struct FrameStats {
     pub prepaint_max_us: u32,
     /// The longest time between two prepaints, µs (a stalled UI thread shows here).
     pub max_gap_us: u64,
+    /// Gaps between prepaints, µs (the first 4,096 after a reset).
+    pub gaps_us: Vec<u32>,
     last: Option<std::time::Instant>,
 }
 
@@ -127,13 +129,11 @@ impl FrameStats {
         if let Some(l) = self.last {
             let gap = t0.duration_since(l).as_micros().min(u64::MAX as u128) as u64;
             self.max_gap_us = self.max_gap_us.max(gap);
+            if self.gaps_us.len() < 4096 {
+                self.gaps_us.push(gap.min(u64::from(u32::MAX)) as u32);
+            }
         }
         self.last = Some(t0);
-    }
-
-    /// Starts a measurement: zeroes the totals.
-    pub fn reset(&mut self) {
-        *self = FrameStats::default();
     }
 }
 

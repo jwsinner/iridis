@@ -143,11 +143,11 @@ impl TerminalView {
     /// Prepaint totals (perf driver); `reset` starts over.
     pub fn frame_stats(&self, reset: bool) -> element::FrameStats {
         let mut g = self.grid.borrow_mut();
-        let s = g.stats;
         if reset {
-            g.stats.reset();
+            std::mem::take(&mut g.stats)
+        } else {
+            g.stats.clone()
         }
-        s
     }
 
     fn woken(&mut self, cx: &mut Context<Self>) {

@@ -214,6 +214,29 @@ impl Workspace {
         let _ = view.read(cx).frame_stats(true);
         let quoted = file.display().to_string().replace('\'', "'\\''");
         let line = format!("exec cat '{quoted}'\r");
+        // UI-thread responsiveness during the flood: how late a 10 ms timer wakes on the
+        // UI thread (a keystroke waits as long).
+        let late: std::rc::Rc<std::cell::RefCell<Vec<u32>>> = Default::default();
+        let probe = late.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let t = std::time::Instant::now();
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                let us = t.elapsed().as_micros().saturating_sub(10_000) as u32;
+                let running = this
+                    .update(cx, |this, _| {
+                        matches!(this.terminal.driver, Driver::Running(..))
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+                probe.borrow_mut().push(us);
+            }
+        })
+        .detach();
         let sub = cx.subscribe(&view, move |this, view, ev: &TerminalEvent, cx| {
             if !matches!(ev, TerminalEvent::Ended) {
                 return;
@@ -225,15 +248,37 @@ impl Workspace {
             let secs = t0.elapsed().as_secs_f64();
             let bytes = view.read(cx).session().emu().lock().bytes_fed();
             let s = view.read(cx).frame_stats(false);
+            let mut gaps = s.gaps_us.clone();
+            gaps.sort_unstable();
+            let pct = |p: usize| {
+                gaps.get((gaps.len() * p / 100).min(gaps.len().saturating_sub(1)))
+                    .map_or(0., |&g| f64::from(g) / 1e3)
+            };
+            let mut l = late.borrow().clone();
+            l.sort_unstable();
+            let lp = |p: usize| {
+                l.get((l.len() * p / 100).min(l.len().saturating_sub(1)))
+                    .map_or(0., |&g| f64::from(g) / 1e3)
+            };
+            log::info!(
+                "perf: terminal.cat UI timer lateness p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms ({} samples)",
+                lp(50),
+                lp(95),
+                lp(99),
+                l.last().map_or(0., |&g| f64::from(g) / 1e3),
+                l.len()
+            );
             log::info!(
                 "perf: terminal.cat {bytes} B in {:.0} ms = {:.1} MB/s; frames {}, rows shaped {}, \
-                 prepaint mean {:.0} µs max {} µs, longest gap between frames {:.1} ms",
+                 prepaint mean {:.0} µs max {} µs; gaps between frames p50 {:.1} p95 {:.1} max {:.1} ms",
                 secs * 1e3,
                 bytes as f64 / secs / 1e6,
                 s.frames,
                 s.shaped,
                 s.prepaint_total_us as f64 / s.frames.max(1) as f64,
                 s.prepaint_max_us,
+                pct(50),
+                pct(95),
                 s.max_gap_us as f64 / 1e3,
             );
             cx.quit();
