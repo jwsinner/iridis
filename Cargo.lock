@@ -4914,6 +4914,7 @@ dependencies = [
  "libc",
  "log",
  "regex",
+ "serde_json",
  "tree-sitter-heex",
  "vt100",
 ]

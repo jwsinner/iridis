@@ -189,8 +189,10 @@ fn opening_an_untrusted_folder_spawns_nothing() {
     let t = Duration::from_secs(30);
     let (tree, _) = pf.walk.as_ref().unwrap().recv_timeout(t).unwrap();
     assert!(tree.unwrap().file_count() > 5);
-    let (outlined, _, _) = pf.outline.as_ref().unwrap().recv_timeout(t).unwrap();
-    assert!(!outlined.is_empty());
+    // The workspace index the Application view is built from (C-03): pure Rust, no
+    // process.
+    let ix = ide_index::index_workspace(&root, &ide_index::IndexOptions::default()).unwrap();
+    assert!(!ix.table.is_empty());
     assert!(pf.file.as_ref().unwrap().recv_timeout(t).unwrap().is_ok());
 
     // open_folder → ProjectServices::open without a token: the static toolchain only.

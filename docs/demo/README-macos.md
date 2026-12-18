@@ -151,6 +151,17 @@ Dependency").
   and `mix.lock`.
 - Both need Elixir and Erlang on the `PATH` that Iridis sees (ADR 0370).
 
+## Application view
+
+It works as described in README-windows.md ("Application view"): apps → modules →
+`function/arity` with clause counts → clause heads, from the workspace index, with a
+filter and keyboard navigation. On the Mac: ⇧⌘A focuses it, ⌘F focuses its filter,
+Escape clears it, the arrow keys move and open, Return opens the source. In a trusted
+folder, entries that macros made appear in italics with a **macro** tag once Expert has
+built the project. What to check: open `sample_project`, press ⇧⌘A, open a module, type
+in the filter; trust the folder and, after Expert is ready, look for *macro* entries
+(`SampleBank.InterestScheduler.max_rate_bps/0`, made by `defconst`: `docs/demo/img/c03-macro-maxrate.png`).
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |

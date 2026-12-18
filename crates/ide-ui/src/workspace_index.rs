@@ -127,6 +127,8 @@ impl Workspace {
             self.index.marked = true;
             perf::reached(Phase::WorkspaceIndexReady, cx);
         }
+        // The Application view rebuilds from it (C-03).
+        self.app_index_published(cx);
         if rebuild_forever()
             && let Some(w) = &self.index.worker
         {

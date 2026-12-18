@@ -204,3 +204,13 @@ fixture = "library"
 percentile = 95
 unit = "ms"
 threshold = 5.0
+
+# Launch to the Application view populated from the workspace index (C-03, ADRs 0420/0424):
+# perf-e2e scenario ttw-phoenix-cold (fresh data directory: tree walked, index built).
+# Measured 2026-12-18, llvmpipe: p95 151.7 ms (perf-e2e), 154.4 ms (paired runs).
+[[budget]]
+metric = "app.browser.cold"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 250.0
