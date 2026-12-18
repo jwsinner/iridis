@@ -6,6 +6,7 @@ mod pty;
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::time::Duration;
 
 use super::Member;
 use crate::record::ExitInfo;
@@ -79,7 +80,9 @@ impl Tree {
         signal_members(members, libc::SIGTERM);
     }
 
-    pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
+    /// SIGKILL to the tree. `_settle` is unused: a killed process is a zombie (filtered
+    /// from listings) as soon as the signal is delivered.
+    pub(crate) fn force(&mut self, members: &[Member], _settle: Duration) -> io::Result<()> {
         signal_members(members, libc::SIGKILL);
         Ok(())
     }

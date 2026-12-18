@@ -123,9 +123,12 @@ assert_eq!(sup.spawn_attempts(), 1);     // C-01: proves an untrusted project sp
   false). Stop BEAM nodes through the runtime helper first where possible.
 - **Windows, epmd:** `erl.exe` starts `epmd.exe` inside the node's job. It is recognized by
   name, spared by `stop`, and the job is released without killing it.
-- **Windows, console host:** without a console to share, Windows starts `conhost.exe` for a
-  console child inside its job. It is not owned: it never appears in `live_processes`,
-  never keeps a tree from reporting `Exited`, and dies with the job.
+- **Windows, leak checks** check each PID in the job for liveness (an exited process can
+  stay listed while a handle is open), and a forced stop waits for the killed processes to
+  be gone, since Windows termination is asynchronous.
+- **Windows, console host:** a system `conhost.exe` found in a job (possible when the IDE has
+  no console to share) is not owned: it never appears in `live_processes`, never keeps a
+  tree from reporting `Exited`, and dies with the job.
 - **Windows, `cmd /c` scripts:** std quotes an argument that contains `"` as `\"`, which
   `cmd.exe` does not understand. Keep quotes out of a script passed to `cmd /c` (put paths
   on `PATH` or in `cwd`), or run the program directly with an argument array.

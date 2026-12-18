@@ -481,7 +481,10 @@ impl OwnedProcess {
                 let mut backoff = Backoff::new();
                 // Repeat: processes forked between listing and killing are caught next round.
                 loop {
-                    self.tree.force(&remaining)?;
+                    self.tree.force(
+                        &remaining,
+                        deadline.saturating_duration_since(Instant::now()),
+                    )?;
                     self.poll_leader()?;
                     remaining = self.tree.members()?;
                     let done = self.exit.is_some() && forced_done(&remaining);
@@ -574,9 +577,10 @@ impl OwnedProcess {
         let members = self.tree.members().unwrap_or_default();
         let spared = members.iter().any(|m| m.never_owned);
         if members.iter().any(sys::Member::owned) || self.exit.is_none() {
-            let _ = self.tree.force(&members);
-            // Reap the root briefly so it does not linger as a zombie; never block long.
+            // Wait for the kill (Windows) and reap the root briefly so it does not linger as
+            // a zombie (Unix); never block long.
             let deadline = Instant::now() + Duration::from_millis(100);
+            let _ = self.tree.force(&members, Duration::from_millis(100));
             let mut backoff = Backoff::new();
             while self.poll_leader().ok().flatten().is_none() && backoff.sleep_until(deadline) {}
             self.tree.release(spared);

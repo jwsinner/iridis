@@ -16,6 +16,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM,
@@ -242,27 +243,42 @@ impl Tree {
     /// break menu), and a pseudoconsole closes once.
     pub(crate) fn resend_graceful(&mut self, _members: &[Member]) {}
 
-    pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
-        if members.iter().any(|m| m.never_owned) {
-            // epmd is in the job: kill everyone else one by one and leave it running. A
-            // console host is left too: epmd may be its client, and it exits by itself once
-            // its last client has.
-            for m in members.iter().filter(|m| m.owned()) {
-                // SAFETY: plain calls; a handle that fails to open means the process is gone.
-                unsafe {
-                    let h = OpenProcess(PROCESS_TERMINATE, 0, m.pid);
-                    if !h.is_null() {
-                        TerminateProcess(h, KILLED_EXIT_CODE);
-                        CloseHandle(h);
-                    }
-                }
+    /// Forced termination, then a wait of at most `settle` for the killed processes to be
+    /// gone. `TerminateJobObject` and `TerminateProcess` only start termination
+    /// ("asynchronous; it initiates termination and returns immediately", Microsoft's
+    /// `TerminateProcess` docs), and a dying process leaves the job's PID list before its
+    /// handle is signaled (observed on windows-2025: the list was empty while a killed `ping`
+    /// still ran). Handles are opened before killing so a caller that then finds the tree
+    /// empty does not find a survivor.
+    pub(crate) fn force(&mut self, members: &[Member], settle: Duration) -> io::Result<()> {
+        let epmd = members.iter().any(|m| m.never_owned);
+        // With epmd in the job, everyone else is killed one by one and epmd keeps running.
+        // A console host is left too: epmd may be its client, and it exits by itself once
+        // its last client has. Otherwise the whole job is killed, console hosts included.
+        let targets: Vec<Handle> = members
+            .iter()
+            .filter(|m| if epmd { m.owned() } else { !m.never_owned })
+            .filter_map(|m| open_process(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, m.pid).ok())
+            .collect();
+        if epmd {
+            for h in &targets {
+                // SAFETY: valid handle with PROCESS_TERMINATE access; failure means it is
+                // already exiting.
+                unsafe { TerminateProcess(h.raw(), KILLED_EXIT_CODE) };
             }
-            Ok(())
         } else {
             // Atomic with respect to new children: the whole job dies at once.
             // SAFETY: valid job handle.
-            check(unsafe { TerminateJobObject(self.job.raw(), KILLED_EXIT_CODE) })
+            check(unsafe { TerminateJobObject(self.job.raw(), KILLED_EXIT_CODE) })?;
         }
+        let deadline = Instant::now() + settle;
+        for h in &targets {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+            // SAFETY: valid handle with SYNCHRONIZE access.
+            unsafe { WaitForSingleObject(h.raw(), ms) };
+        }
+        Ok(())
     }
 
     /// CTRL_BREAK_EVENT to the root's process group (pipe mode).

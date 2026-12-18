@@ -31,11 +31,11 @@ pub(crate) struct Member {
     pub(crate) name: String,
     /// True for processes that are never owned (spec §1.3): never signalled, never leaks.
     pub(crate) never_owned: bool,
-    /// Windows only (always false on Unix): the system console host (`conhost.exe`) that
-    /// Windows starts inside the job for a console child that has no console to share. It
-    /// is an OS helper, not the user's process: it exits by itself once its last client
-    /// has, so it never counts as a leak or keeps a tree alive, and it is killed only with
-    /// the whole job (ADR 0011, Revisions).
+    /// Windows only (always false on Unix): the system console host (`conhost.exe`), which
+    /// may sit in the job when a console child gets a console of its own. It is an OS
+    /// helper, not the user's process: it exits by itself once its last client has, so it
+    /// never counts as a leak or keeps a tree alive, and it is killed only with the whole
+    /// job (ADR 0011, Revisions).
     pub(crate) console_host: bool,
 }
 
