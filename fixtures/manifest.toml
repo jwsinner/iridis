@@ -46,7 +46,7 @@ spec = "§11.1 item 3"
 description = "Small Phoenix app: router, controller, context, schema, HEEx and LiveView component with attr/slot, verified routes, tests, formatter plugin, esbuild/tailwind watchers; DB-free subset. Its deps are not committed (mix.lock is)"
 licence = "LicenseRef-Proprietary (Iridis)"
 size = "see fixtures/phoenix/README.md"
-budgets = []
+budgets = ["warm.first_run", "warm.yield.handover"]
 produced_by = "committed"
 
 [[fixture]]

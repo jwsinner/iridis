@@ -14,6 +14,9 @@ ide-perf = { path = "../ide-perf" }
 # Static `mix.exs` reading for the provisional application model (untrusted projects).
 ide-index = { path = "../ide-index" }
 tree-sitter = "0.27"
+# `mix.lock` as text for warm-on-open's "is deps.get needed" check (C-08; ADR 0311). The
+# dependency-free leaf crate ide-index already links (ADR 0261).
+ide-mixlock = { path = "../ide-mixlock" }
 # Trust store file and project-probe JSON schema.
 serde = { version = "1", features = ["derive"] }
 # Static parse of mise.toml (untrusted projects) and of capabilities/matrix.toml in tests.
