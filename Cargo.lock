@@ -3762,6 +3762,13 @@ dependencies = [
 [[package]]
 name = "ide-runtime"
 version = "0.0.1"
+dependencies = [
+ "criterion",
+ "getrandom 0.4.4",
+ "gungraun",
+ "ide-perf",
+ "proptest",
+]
 
 [[package]]
 name = "ide-search"

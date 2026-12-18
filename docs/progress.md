@@ -61,3 +61,8 @@ Running log of ticket work, decisions and deviations, newest first.
   (since 1.18) → MX-05 shows "waiting for Mix". `JSON` available in every cell. CI: one job per
   cell + out-of-window + one Windows cell. Open: no resolution cache; asdf only tested with
   fakes; GUI status bar still uses the compatibility `probe_elixir`.
+- **A-11a** merged (ADRs 0060–0063): `ide_runtime::channel`. Blocking threads; `{packet,4}`
+  framing with a 16-byte header; binary handshake; 32-byte single-use tokens compared in
+  constant time; Block or DropNewest backpressure; reconnects invalidated by generation;
+  `TestClient` stand-in. Wire format in `docs/protocol/framed-channel.md`. Within 1–3.9× of
+  measured floors; zero steady-state allocations. `ide-runtime` added to the hot crates.
