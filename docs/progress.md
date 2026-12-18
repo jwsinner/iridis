@@ -540,3 +540,8 @@ Running log of ticket work, decisions and deviations, newest first.
   `runtime-otp-lab-10k` scenario and made it the source of the `runtime.refresh.*` budgets.
   Intel GPU: full p95 20.7 ms, incremental 8.5 ms (budgets 25 / 10). Software renderer:
   26.5 / 24.1 ms, both over; new ticket P-07 rather than a looser budget.
+- **C-14 queued** (founder request): a toolchain doctor and installer that detects Elixir/OTP
+  (project version files, asdf, mise, Homebrew, the official installer's directory, the
+  login-shell PATH), installs prebuilt OTP and Elixir per user with consent, and sets PATH
+  for every process the IDE starts without touching shell files unless asked. Starts in
+  the next free agent slot.

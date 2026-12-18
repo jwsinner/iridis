@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are done (ADRs 0310–0314; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`); their GUI halves are not started (checklists at the end of the ide-mix and ide-hex READMEs). Not started: B-07, C-03, C-06, C-07, C-10.
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are done (ADRs 0310–0314; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`); their GUI halves are not started (checklists at the end of the ide-mix and ide-hex READMEs). C-07 is in progress. Not started: B-07, C-03, C-06, C-10, C-14 (queued).
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -597,6 +597,22 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Acceptance:** G14 and G15 pass; snapshot/restore follows W12 step 8 exactly, including the external-edit-during-fetch fixture.
 
 *Refined by ADRs 0312–0313.* **Core** (`ide-hex::fetch`, done): `DepTransaction` snapshots `mix.exs` and `mix.lock` before the edit, runs `mix deps.get` through the C-05 queue as a user job (stamps taken right before Mix starts), and returns the output, exit status, real lock diff and installed deps, or a `Rollback` that restores a file only while it is exactly what this operation left and lists downloads without removing them. G14/G15 core lines pass against real Mix and Hex with a local Hex repository (`crates/ide-hex/tests/fetch.rs`, gated), including an external `mix.exs` edit during a stalled download and a lock rewritten while the fetch is queued. **GUI** (`ide-ui`): confirm, progress, lock diff, refresh, rollback section (checklist in `crates/ide-hex/README.md`).
+
+### C-14 — Toolchain doctor and installer
+**Status:** ready (queued 2026-12-18 at the founder's request) · **Depends on:** C-01, A-07 (toolchain resolution, ADR 0051) · **Crates:** `ide-mix` (or a new `ide-toolchain`), `ide-proc`, `ide-ui` · **Spec:** §8.4, F-01 "first-run toolchain doctor" (brought forward) · **Budgets:** none on the open path (detection must not delay `ttw.s1`); new `toolchain.detect` (IDE overhead, measured)
+
+**Why (founder, 2026-12-18):** installing Elixir and Erlang/OTP correctly is a common first hurdle. The IDE should check that they are available and, if not, install them and do the PATH work so Elixir runs properly.
+
+**Goal:** a project opens with a working Elixir/OTP, or with one click to get one, on Linux, macOS and Windows, without root and without touching the user's shell files unless they ask.
+
+**Scope:**
+- Detection off the UI thread: the project's `.tool-versions` / `mise.toml` / `.elixir-version`, asdf, mise, Homebrew, the official Elixir installer's directory, then the login-shell PATH. GUI apps launched from Finder or the Start menu do not inherit the shell PATH; coordinate with the macOS prep lane's decision on this.
+- A doctor view: what was found, versions, where each came from, mismatches with the project's requested versions, and whether Expert supports that OTP.
+- Install, only with the user's consent: prebuilt OTP and Elixir, never a source compile by default. Research and record in an ADR the sources and their trust and verification: the official `install.sh` / `install.bat` flow, builds.hex.pm, erlef/otp_builds, and the erlang.org Windows installer. Install per user under the IDE's data directory or the official installer's location. Show progress, verify checksums or signatures where available, allow cancel, and roll back a partial install.
+- The IDE resolves PATH and environment for every process it starts (mix, IEx, Expert, tests, runs) from the chosen toolchain. "Add to my shell profile" is a separate opt-in that shows the exact lines first.
+- Trust: installing a toolchain is the user's action, not the project's. An untrusted project's `.tool-versions` may pick a version to suggest, but nothing is downloaded or run without an explicit click (G9).
+
+**Acceptance:** on a clean user account per OS (Linux checked here; macOS and Windows on the founder's machines), opening the library fixture with no Elixir installed leads to a working `mix test` through the install flow; an existing asdf/mise/Homebrew install is found and used as is; detection adds nothing to `ttw.s1`; a cancelled or failed install leaves nothing half-installed on PATH; no shell file changes without the opt-in.
 
 ### 7.4 Phase D — ExUnit cockpit (W2) ◆
 
