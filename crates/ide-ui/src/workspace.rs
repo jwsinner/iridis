@@ -58,6 +58,8 @@ mod runtime_flow;
 mod session_flow;
 #[path = "workspace_tests.rs"]
 mod tests_flow;
+#[path = "workspace_toolchain.rs"]
+mod toolchain_flow;
 #[path = "workspace_trust.rs"]
 mod trust_flow;
 use git_flow::GitUi;
@@ -89,6 +91,11 @@ pub(crate) enum Aux {
     /// The runtime workspace (Phase E; ADR 0343).
     Runtime {
         view: Entity<crate::runtime_ui::view::RuntimeView>,
+        _sub: Subscription,
+    },
+    /// The toolchain doctor and installer (C-14; ADR 0387).
+    Toolchain {
+        view: Entity<crate::toolchain_ui::ToolchainView>,
         _sub: Subscription,
     },
 }
@@ -137,6 +144,8 @@ pub struct Workspace {
     trust: crate::trust::Shared,
     /// The open folder's trust state (banner, status item).
     trust_ui: TrustUi,
+    /// The toolchain doctor's banner and demo state (C-14).
+    toolchain_ui: toolchain_flow::ToolchainUi,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
@@ -184,6 +193,7 @@ impl Workspace {
         crate::diff_view::bind_keys(cx);
         crate::hex_ui::detail::bind_keys(cx);
         crate::runtime_ui::view::bind_keys(cx);
+        crate::toolchain_ui::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|_| OutlineView::new());
         let editors = cx.new(Editors::new);
@@ -286,9 +296,11 @@ impl Workspace {
                 &services,
                 window,
                 |this, _, ev: &ServicesEvent, window, cx| match ev {
-                    ServicesEvent::Toolchain(t) => this
-                        .status
-                        .update(cx, |s, cx| s.set_toolchain(t.clone(), cx)),
+                    ServicesEvent::Toolchain(t) => {
+                        this.status
+                            .update(cx, |s, cx| s.set_toolchain(t.clone(), cx));
+                        this.toolchain_services_changed(window, cx);
+                    }
                     ServicesEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                     }
@@ -325,6 +337,7 @@ impl Workspace {
                         this.show_nav(NavTab::Changes, cx);
                         this.git_refresh(cx);
                     }
+                    StatusEvent::Toolchain => this.open_toolchain(window, cx),
                 },
             ),
             // Quitting: save the project tree for the next open (P-06: the folder's
@@ -377,6 +390,7 @@ impl Workspace {
             services,
             trust,
             trust_ui: TrustUi::default(),
+            toolchain_ui: Default::default(),
             lsp_ui,
             tests_ui,
             runtime,
@@ -456,6 +470,7 @@ impl Workspace {
             None => crate::trust::lock(&self.trust).get(&root),
         };
         self.trust_ui = TrustUi::for_folder(&root, token.as_ref());
+        self.toolchain_project_changed();
         log::info!(
             "folder is {}",
             if token.is_some() {
@@ -1700,6 +1715,7 @@ impl Render for Workspace {
             Some(Aux::Diff { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Package { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Runtime { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Toolchain { view, .. }) => view.clone().into_any_element(),
             None => self.editors.clone().into_any_element(),
         };
         let editors: AnyElement = match self.render_bottom(cx) {
@@ -1858,6 +1874,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ManageTrustedFolders, window, cx| {
                 this.manage_trusted_folders(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ToolchainDoctor, window, cx| {
+                    this.open_toolchain(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &NewFile, window, cx| {
                 this.ask_name(file_ops::NameOp::NewFile, window, cx)
             }))
@@ -2045,6 +2066,7 @@ impl Render for Workspace {
                 }
             }))
             .children(self.render_trust_banner(cx))
+            .children(self.render_toolchain_banner(cx))
             .child(div().flex_1().min_h_0().child(if no_project {
                 welcome(cx).into_any_element()
             } else {

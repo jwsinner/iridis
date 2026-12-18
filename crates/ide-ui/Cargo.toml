@@ -35,6 +35,8 @@ ide-doc = { path = "../ide-doc" }
 regex = "1"
 ide-search = { path = "../ide-search" }
 ide-mix = { path = "../ide-mix" }
+# The toolchain doctor and installer (C-14; ADRs 0380-0387).
+ide-toolchain = { path = "../ide-toolchain" }
 ide-lsp = { path = "../ide-lsp" }
 # The documentation sanitizer shared with installed-dependency docs (ADR 0234), for Expert's
 # hovers and completion docs (C-04, ADR 0243); its dependencies are already in the app.

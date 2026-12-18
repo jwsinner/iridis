@@ -4908,6 +4908,7 @@ dependencies = [
  "ide-proc",
  "ide-runtime",
  "ide-search",
+ "ide-toolchain",
  "libc",
  "log",
  "regex",

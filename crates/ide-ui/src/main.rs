@@ -40,6 +40,7 @@ mod services;
 mod settings;
 mod status;
 mod theme;
+mod toolchain_ui;
 mod trust;
 mod windex;
 mod workspace;
