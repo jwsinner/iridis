@@ -48,11 +48,7 @@ fn main() {
     perf::start();
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|a| a == "--perf-floor") {
-        let file = args
-            .nth(1)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
-        floor::run(file);
+        floor::run();
         return;
     }
     logging::init();
@@ -66,12 +62,9 @@ fn main() {
         startup.folder,
         startup.files
     );
-    // Window-independent startup work runs during UI init (ADR 0110): the Elixir highlight
-    // queries (~80 ms to compile, ADR 0150), the recovery triage (ADR 0152), and the
-    // project walk, outline and restored file.
-    let _ = std::thread::Builder::new()
-        .name("iridis-queries".into())
-        .spawn(ide_index::prepare_highlighting);
+    // Window-independent startup work runs during UI init (ADR 0110): the recovery triage
+    // (ADR 0152), and the project walk, outline and restored file. Highlighting needs no
+    // preparation since P-05 (ADR 0330: no query compile; its tables take microseconds).
     let recovery = recovery::start();
     // One small file read (ADR 0130). Only a trusted folder's toolchain work starts here;
     // an untrusted one runs nothing (G9).
