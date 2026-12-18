@@ -11,9 +11,7 @@ mod analyze;
 mod plan;
 mod targets;
 
-pub use analyze::{
-    Candidate, DepEntry, DepsAnalysis, DepsShape, ListHome, NotLiteral, analyze,
-};
+pub use analyze::{Candidate, DepEntry, DepsAnalysis, DepsShape, ListHome, NotLiteral, analyze};
 pub use plan::{
     AddRequest, Conflict, CopyReason, EditPlan, Placement, PlanOutcome, Preview, RequestError,
     TextEdit, TupleStyle, dep_tuple, plan_add,

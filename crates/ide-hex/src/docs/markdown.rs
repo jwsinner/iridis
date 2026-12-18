@@ -1,10 +1,11 @@
-//! Documentation Markdown as sanitized data (ADR 0234): parsed with `markdown` (CommonMark
-//! + GFM), then reduced to blocks and inlines the GUI renders natively. Raw HTML is
-//! dropped, images become links (nothing is loaded automatically), and links keep only
-//! `http`/`https` targets or relative HexDocs targets resolved against the version's
-//! docs URL; everything else stays as plain text. [`SanitizedDoc::to_markdown`]
-//! re-serializes the result with every HTML-significant character escaped, for a Markdown
-//! view that would otherwise interpret HTML.
+//! Documentation Markdown as sanitized data (ADR 0234).
+//!
+//! Parsed with `markdown` (CommonMark and GFM), then reduced to blocks and inlines the GUI
+//! renders natively. Raw HTML is dropped, images become links (nothing is loaded
+//! automatically), and links keep only `http`/`https` targets or relative HexDocs targets
+//! resolved against the version's docs URL; everything else stays as plain text.
+//! [`SanitizedDoc::to_markdown`] re-serializes the result with every HTML-significant
+//! character escaped, for a Markdown view that would otherwise interpret HTML.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -98,7 +99,9 @@ pub fn sanitize(md: &str, base: Option<&str>) -> SanitizedDoc {
     };
     let Ok(root) = markdown::to_mdast(md, &markdown::ParseOptions::gfm()) else {
         // GFM without MDX cannot fail; keep the text anyway.
-        s.doc.blocks.push(Block::Paragraph(vec![Inline::Text(md.to_owned())]));
+        s.doc
+            .blocks
+            .push(Block::Paragraph(vec![Inline::Text(md.to_owned())]));
         return s.doc;
     };
     collect_defs(&root, &mut s.defs);
@@ -230,7 +233,10 @@ impl Sanitizer<'_> {
                         None => out.extend(children),
                     }
                 }
-                Node::FootnoteReference(f) => push_text(&mut out, &format!("[{}]", f.label.as_deref().unwrap_or(&f.identifier))),
+                Node::FootnoteReference(f) => push_text(
+                    &mut out,
+                    &format!("[{}]", f.label.as_deref().unwrap_or(&f.identifier)),
+                ),
                 other => {
                     if let Some(c) = other.children() {
                         let inner = self.inlines(c);
@@ -365,8 +371,25 @@ fn escape(t: &str, s: &mut String) {
     for c in t.chars() {
         if matches!(
             c,
-            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '<' | '>' | '(' | ')' | '#' | '+'
-                | '-' | '.' | '!' | '|' | '&' | '~'
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '<'
+                | '>'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '-'
+                | '.'
+                | '!'
+                | '|'
+                | '&'
+                | '~'
         ) {
             s.push('\\');
         }
@@ -385,7 +408,11 @@ fn write_inlines(i: &[Inline], s: &mut String) {
             Inline::Code(t) => {
                 let n = longest_run(t, '`') + 1;
                 let fence = "`".repeat(n);
-                let pad = if t.starts_with('`') || t.ends_with('`') { " " } else { "" };
+                let pad = if t.starts_with('`') || t.ends_with('`') {
+                    " "
+                } else {
+                    ""
+                };
                 let _ = write!(s, "{fence}{pad}{}{pad}{fence}", t.replace('\n', " "));
             }
             Inline::Emphasis(c) => {
@@ -549,13 +576,17 @@ mod tests {
         );
         assert_eq!(d.blocks.len(), 4);
         assert!(matches!(&d.blocks[0], Block::Heading { level: 1, .. }));
-        let Block::Paragraph(p) = &d.blocks[1] else { panic!() };
+        let Block::Paragraph(p) = &d.blocks[1] else {
+            panic!()
+        };
         assert!(p.contains(&Inline::Link {
             url: "https://jason.hexdocs.pm/1.4.5/Jason.html#encode/2".into(),
             children: vec![Inline::Text("docs".into())]
         }));
         assert!(matches!(&d.blocks[2], Block::Code { lang: Some(l), .. } if l == "elixir"));
-        assert!(matches!(&d.blocks[3], Block::List { ordered: false, items, .. } if items.len() == 2));
+        assert!(
+            matches!(&d.blocks[3], Block::List { ordered: false, items, .. } if items.len() == 2)
+        );
     }
 
     #[test]

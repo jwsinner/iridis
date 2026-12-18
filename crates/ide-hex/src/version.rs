@@ -346,23 +346,23 @@ impl Requirement {
         Ok(Self { alternatives })
     }
 
-    /// Whether `v` satisfies the requirement, with Hex's resolver rule for pre-releases: a
-    /// pre-release matches only a clause whose operand is a pre-release of the same
-    /// `MAJOR.MINOR.PATCH` (`allow_pre: false`).
+    /// Whether `v` satisfies the requirement as `Version.match?(v, req, allow_pre: false)`
+    /// does (the resolver's rule): a pre-release satisfies a `>`, `>=` or `~>` clause only
+    /// when that clause's operand is itself a pre-release.
     pub fn matches(&self, v: &Version) -> bool {
         self.alternatives
             .iter()
             .any(|alt| alt.iter().all(|c| clause_matches(c, v)))
-            && (!v.is_prerelease()
-                || self.alternatives.iter().flatten().any(|c| {
-                    c.version.is_prerelease()
-                        && (c.version.major, c.version.minor, c.version.patch)
-                            == (v.major, v.minor, v.patch)
-                }))
     }
 }
 
 fn clause_matches(c: &Clause, v: &Version) -> bool {
+    if v.is_prerelease()
+        && !c.version.is_prerelease()
+        && matches!(c.op, Op::Gt | Op::Ge | Op::Compatible)
+    {
+        return false;
+    }
     let o = v.cmp(&c.version);
     match c.op {
         Op::Eq => o == Ordering::Equal,
@@ -424,7 +424,15 @@ mod tests {
             vec![PreId::Alpha("rc".into()), PreId::Num(1)]
         );
         assert_eq!(v("1.0.0+b.1").build.as_deref(), Some("b.1"));
-        for bad in ["1.0", "01.0.0", "1.0.0-01", "1.0.0-rc.01", "1.0.0-", "", "1.0.0.0"] {
+        for bad in [
+            "1.0",
+            "01.0.0",
+            "1.0.0-01",
+            "1.0.0-rc.01",
+            "1.0.0-",
+            "",
+            "1.0.0.0",
+        ] {
             assert!(Version::parse(bad).is_err(), "{bad}");
         }
         assert_eq!(v("1.5.0-alpha.2").to_string(), "1.5.0-alpha.2");
@@ -432,15 +440,29 @@ mod tests {
 
     #[test]
     fn orders_by_semver() {
-        let mut vs: Vec<Version> = ["1.0.0", "1.0.0-rc.1", "1.0.0-alpha", "0.9.9", "1.0.0-rc.10", "1.0.0-rc.2"]
-            .iter()
-            .map(|s| v(s))
-            .collect();
+        let mut vs: Vec<Version> = [
+            "1.0.0",
+            "1.0.0-rc.1",
+            "1.0.0-alpha",
+            "0.9.9",
+            "1.0.0-rc.10",
+            "1.0.0-rc.2",
+        ]
+        .iter()
+        .map(|s| v(s))
+        .collect();
         vs.sort();
         let s: Vec<String> = vs.iter().map(ToString::to_string).collect();
         assert_eq!(
             s,
-            ["0.9.9", "1.0.0-alpha", "1.0.0-rc.1", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0"]
+            [
+                "0.9.9",
+                "1.0.0-alpha",
+                "1.0.0-rc.1",
+                "1.0.0-rc.2",
+                "1.0.0-rc.10",
+                "1.0.0"
+            ]
         );
     }
 
@@ -472,7 +494,15 @@ mod tests {
         ] {
             assert!(Requirement::parse(ok).is_ok(), "{ok}");
         }
-        for bad in ["~> 1", ">= 1.0", "=~ 1.0", "~> 1.0 and", "", ">= 01.0.0", "and ~> 1.0"] {
+        for bad in [
+            "~> 1",
+            ">= 1.0",
+            "=~ 1.0",
+            "~> 1.0 and",
+            "",
+            ">= 01.0.0",
+            "and ~> 1.0",
+        ] {
             assert!(Requirement::parse(bad).is_err(), "{bad}");
         }
     }

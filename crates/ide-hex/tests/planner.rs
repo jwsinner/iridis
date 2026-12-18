@@ -33,10 +33,16 @@ fn edit(text: &str, r: &AddRequest) -> (String, Placement) {
     };
     // Preview is byte-identical to the applied edit.
     assert_eq!(p.preview.after, p.new_text[p.preview.after_range.clone()]);
-    let first = text.lines().nth(p.preview.first_line as usize).unwrap_or("");
+    let first = text
+        .lines()
+        .nth(p.preview.first_line as usize)
+        .unwrap_or("");
     assert!(p.preview.before.starts_with(first.trim_end_matches('\r')));
     for r in &p.preview.inserted {
-        assert!(p.preview.after[r.clone()].contains(p.tuple.as_str()) || p.preview.after[r.clone()] == *",");
+        assert!(
+            p.preview.after[r.clone()].contains(p.tuple.as_str())
+                || p.preview.after[r.clone()] == *","
+        );
     }
     assert_eq!(p.apply_to(text).unwrap(), p.new_text);
     // The editor path: the edits as one ide-doc transaction, one undo group.
@@ -54,10 +60,18 @@ fn edit(text: &str, r: &AddRequest) -> (String, Placement) {
     // The result is still a literal list with the new element and the old ones intact.
     let before = analyze(text);
     let after = analyze(&p.new_text);
-    assert!(matches!(after.shape, DepsShape::Literal { .. }), "{:?}", after.shape);
+    assert!(
+        matches!(after.shape, DepsShape::Literal { .. }),
+        "{:?}",
+        after.shape
+    );
     assert!(!after.has_errors || before.has_errors);
     assert_eq!(after.entries.len(), before.entries.len() + 1);
-    let old: Vec<&str> = before.entries.iter().map(|e| &text[e.span.bytes()]).collect();
+    let old: Vec<&str> = before
+        .entries
+        .iter()
+        .map(|e| &text[e.span.bytes()])
+        .collect();
     let kept: Vec<&str> = after
         .entries
         .iter()
@@ -69,35 +83,22 @@ fn edit(text: &str, r: &AddRequest) -> (String, Placement) {
     (p.new_text, p.placement)
 }
 
-/// The changed region between `before` and `after`, for readable expectations.
-fn region(before: &str, after: &str) -> String {
-    let pre = before
-        .bytes()
-        .zip(after.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let suf = before
-        .bytes()
-        .rev()
-        .zip(after.bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count()
-        .min(before.len() - pre);
-    let ls = after[..pre].rfind('\n').map_or(0, |p| p + 1);
-    let end = after.len() - suf;
-    let le = after[end..].find('\n').map_or(after.len(), |p| end + p);
-    after[ls..le].to_owned()
-}
-
 #[test]
 fn simple_sorted_insertion() {
     let t = fixture("simple");
     let (n, pl) = edit(&t, &req("mint", "~> 1.7"));
-    assert_eq!(pl, Placement::Sorted { before: "plug".into() });
-    assert_eq!(region(&t, &n), "      {:mint, \"~> 1.7\"},");
+    assert_eq!(
+        pl,
+        Placement::Sorted {
+            before: "plug".into()
+        }
+    );
+    assert!(n.contains(
+        "      {:jason, \"~> 1.4\"},\n      {:mint, \"~> 1.7\"},\n      {:plug, \"~> 1.16\"}\n    ]"
+    ));
     let (n, pl) = edit(&t, &req("zzz", "~> 0.3.1"));
     assert_eq!(pl, Placement::Appended);
-    assert_eq!(region(&t, &n), "      {:plug, \"~> 1.16\"},\n      {:zzz, \"~> 0.3.1\"}");
+    assert!(n.contains("      {:plug, \"~> 1.16\"},\n      {:zzz, \"~> 0.3.1\"}\n    ]"));
     let (n, _) = edit(&t, &req("ash", "~> 3.0"));
     assert!(n.contains("    [\n      {:ash, \"~> 3.0\"},\n      {:jason, \"~> 1.4\"},"));
 }
@@ -107,16 +108,25 @@ fn empty_list_expands() {
     let t = fixture("empty_deps");
     let (n, pl) = edit(&t, &req("jason", "~> 1.4"));
     assert_eq!(pl, Placement::Empty);
-    assert!(n.contains("  defp deps do\n    [\n      {:jason, \"~> 1.4\"}\n    ]\n  end"), "{n}");
+    assert!(
+        n.contains("  defp deps do\n    [\n      {:jason, \"~> 1.4\"}\n    ]\n  end"),
+        "{n}"
+    );
 }
 
 #[test]
 fn comments_are_kept_and_commented_deps_are_not_declared() {
     let t = fixture("comments");
-    // `poison` is only in a comment: it is added, above the commented line before `plug`.
+    // `poison` is only in a comment: it is added (after `plug`, keeping the order).
     let (n, _) = edit(&t, &req("poison", "~> 6.0"));
+    assert!(
+        n.contains("      {:plug, \"~> 1.16\"},\n      {:poison, \"~> 6.0\"}\n      # trailing"),
+        "{n}"
+    );
+    // Before `plug`: above the comment line attached to it.
+    let (n, _) = edit(&t, &req("mint", "~> 1.7"));
     assert!(n.contains(
-        "      {:jason, \"~> 1.4\"},\n      {:poison, \"~> 6.0\"},\n      # {:poison, \"~> 6.0\"},"
+        "      {:jason, \"~> 1.4\"},\n      {:mint, \"~> 1.7\"},\n      # {:poison, \"~> 6.0\"},"
     ), "{n}");
     // Appending keeps the trailing comment after the new last element.
     let (n, _) = edit(&t, &req("tesla", "~> 1.13"));
@@ -129,7 +139,6 @@ fn comments_are_kept_and_commented_deps_are_not_declared() {
 fn trailing_comma_style_is_kept() {
     let t = fixture("trailing_comma");
     let (n, _) = edit(&t, &req("zzz", "~> 1.0"));
-    assert_eq!(region(&t, &n), "      {:zzz, \"~> 1.0\"},");
     assert!(n.contains("      {:plug, \"~> 1.16\"},\n      {:zzz, \"~> 1.0\"},\n    ]"));
     let (n, _) = edit(&t, &req("mint", "~> 1.7"));
     assert!(n.contains("      {:mint, \"~> 1.7\"},\n      {:plug, \"~> 1.16\"},\n    ]"));
@@ -151,8 +160,11 @@ fn declared_routes_to_the_declaration() {
         panic!()
     };
     assert_eq!(entries.len(), 1);
-    assert_eq!(&t[entries[0].span.bytes()], r#"{:jason, "~> 1.2", only: [:dev, :test]}"#);
-    assert_eq!(entries[0].span.start.line, 9);
+    assert_eq!(
+        &t[entries[0].span.bytes()],
+        r#"{:jason, "~> 1.2", only: [:dev, :test]}"#
+    );
+    assert_eq!(entries[0].span.start.line, 10);
     // path:/git: deps count as declared too.
     assert!(matches!(
         plan_add(&t, &req("forked", "~> 1.0")).unwrap(),
@@ -182,7 +194,11 @@ fn non_literal_deps_are_never_edited() {
         };
         assert_eq!(tuple, r#"{:mint, "~> 1.7"}"#);
         assert_eq!(r, CopyReason::NotLiteral(reason), "{name}");
-        assert_eq!(candidates.iter().filter(|c| c.is_list).count(), lists, "{name}: {candidates:?}");
+        assert_eq!(
+            candidates.iter().filter(|c| c.is_list).count(),
+            lists,
+            "{name}: {candidates:?}"
+        );
         for c in &candidates {
             assert!(c.span.end_byte as usize <= t.len());
         }
@@ -223,12 +239,17 @@ fn conflicting_and_retired_fixtures_plan_normally() {
 
 #[test]
 fn umbrella_targets_and_scope() {
-    let root = fixture_path("umbrella");
+    let root = ide_mix::trust::canonical_root(&fixture_path("umbrella")).unwrap();
     let model = ide_mix::project::files::detect(&root);
     let ts = targets(&model);
     let labels: Vec<(String, PathBuf)> = ts
         .iter()
-        .map(|t| (t.app.clone().unwrap_or_else(|| "<root>".into()), t.mix_exs.clone()))
+        .map(|t| {
+            (
+                t.app.clone().unwrap_or_else(|| "<root>".into()),
+                t.mix_exs.clone(),
+            )
+        })
         .collect();
     assert_eq!(
         labels,
@@ -242,15 +263,19 @@ fn umbrella_targets_and_scope() {
     let runtime = req("mint", "~> 1.7");
     assert_eq!(default_target(&model, &ts, None, &runtime), None);
     let in_web = root.join("apps/web/lib/web.ex");
-    assert_eq!(default_target(&model, &ts, Some(&in_web), &runtime), Some(2));
+    assert_eq!(
+        default_target(&model, &ts, Some(&in_web), &runtime),
+        Some(2)
+    );
     // Tooling (`runtime: false`) defaults to the root.
     let mut tooling = req("dialyxir", "~> 1.4");
     tooling.only = vec!["dev".into(), "test".into()];
     tooling.runtime = false;
     assert_eq!(default_target(&model, &ts, None, &tooling), Some(0));
     let (n, _) = edit(&fixture("umbrella"), &tooling);
+    // The one-line list would pass 98 columns: laid out one element per line.
     assert!(n.contains(
-        r#"[{:credo, "~> 1.7", only: [:dev, :test], runtime: false}, {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}]"#
+        "  defp deps do\n    [\n      {:credo, \"~> 1.7\", only: [:dev, :test], runtime: false},\n      {:dialyxir, \"~> 1.4\", only: [:dev, :test], runtime: false}\n    ]\n  end"
     ), "{n}");
     // The chosen child: web's `{:core, in_umbrella: true}` list is sorted.
     let (n, _) = edit(&fixture("umbrella/apps/web"), &runtime);
@@ -258,7 +283,10 @@ fn umbrella_targets_and_scope() {
         "      {:core, in_umbrella: true},\n      {:mint, \"~> 1.7\"},\n      {:plug, \"~> 1.16\"}"
     ), "{n}");
     let (n, _) = edit(&fixture("umbrella/apps/core"), &runtime);
-    assert!(n.contains(r#"[{:jason, "~> 1.4"}, {:mint, "~> 1.7"}]"#), "{n}");
+    assert!(
+        n.contains(r#"[{:jason, "~> 1.4"}, {:mint, "~> 1.7"}]"#),
+        "{n}"
+    );
     // `mix deps.get` from the umbrella root.
     let cmd = mix_command(&model);
     assert_eq!(cmd.display(), "mix deps.get");
@@ -276,7 +304,9 @@ fn scope_options_and_app_names() {
     r.only = vec!["dev".into(), "test".into()];
     r.runtime = false;
     let (n, _) = edit(&t, &r);
-    assert!(n.contains("{:credo, \"~> 1.7\", only: [:dev, :test], runtime: false},\n      {:jason"));
+    assert!(
+        n.contains("{:credo, \"~> 1.7\", only: [:dev, :test], runtime: false},\n      {:jason")
+    );
     // Package whose OTP app differs (hex.pm's snippet adds `hex:`).
     let mut r = req("eini_beam", "~> 2.2");
     r.app = Some("eini".into());
@@ -313,30 +343,47 @@ fn synthetic_layouts() {
     );
     let (n, pl) = edit(&t, &req("jason", "~> 1.4"));
     assert_eq!(pl, Placement::Empty);
-    assert!(n.contains("tag: \"0.1.0\"}\n      {:jason, \"~> 1.4\"}\n    ]"), "{n}");
+    assert!(
+        n.contains("tag: \"0.1.0\"}\n      {:jason, \"~> 1.4\"}\n    ]"),
+        "{n}"
+    );
 
     // CRLF line endings stay CRLF.
     let t = format!("{PROJECT}  defp deps do\n    [\n      {{:a, \"~> 1.0\"}},\n      {{:b, \"~> 1.0\"}}\n    ]\n  end\nend\n")
         .replace('\n', "\r\n");
     let (n, _) = edit(&t, &req("c", "~> 1.0"));
-    assert!(n.contains("{:b, \"~> 1.0\"},\r\n      {:c, \"~> 1.0\"}\r\n    ]"), "{n:?}");
+    assert!(
+        n.contains("{:b, \"~> 1.0\"},\r\n      {:c, \"~> 1.0\"}\r\n    ]"),
+        "{n:?}"
+    );
     assert!(!n.replace("\r\n", "").contains('\n'));
 
     // Tabs.
-    let t = format!("{PROJECT}\tdefp deps do\n\t\t[\n\t\t\t{{:a, \"~> 1.0\"}}\n\t\t]\n\tend\nend\n");
+    let t =
+        format!("{PROJECT}\tdefp deps do\n\t\t[\n\t\t\t{{:a, \"~> 1.0\"}}\n\t\t]\n\tend\nend\n");
     let (n, _) = edit(&t, &req("b", "~> 1.0"));
-    assert!(n.contains("\t\t\t{:a, \"~> 1.0\"},\n\t\t\t{:b, \"~> 1.0\"}\n\t\t]"), "{n:?}");
+    assert!(
+        n.contains("\t\t\t{:a, \"~> 1.0\"},\n\t\t\t{:b, \"~> 1.0\"}\n\t\t]"),
+        "{n:?}"
+    );
     let t = format!("{PROJECT}\tdefp deps do\n\t\t[]\n\tend\nend\n");
     let (n, _) = edit(&t, &req("b", "~> 1.0"));
     assert!(n.contains("\t\t[\n\t\t\t{:b, \"~> 1.0\"}\n\t\t]"), "{n:?}");
 
     // A comment on the last element's line stays with that element.
-    let t = format!("{PROJECT}  defp deps do\n    [\n      {{:b, \"~> 1.0\"}},\n      {{:a, \"~> 1.0\"}} # web\n    ]\n  end\nend\n");
+    let t = format!(
+        "{PROJECT}  defp deps do\n    [\n      {{:b, \"~> 1.0\"}},\n      {{:a, \"~> 1.0\"}} # web\n    ]\n  end\nend\n"
+    );
     let (n, _) = edit(&t, &req("c", "~> 1.0"));
-    assert!(n.contains("      {:a, \"~> 1.0\"}, # web\n      {:c, \"~> 1.0\"}\n    ]"), "{n}");
+    assert!(
+        n.contains("      {:a, \"~> 1.0\"}, # web\n      {:c, \"~> 1.0\"}\n    ]"),
+        "{n}"
+    );
 
     // Padded tuples.
-    let t = format!("{PROJECT}  defp deps do\n    [\n      {{ :a, \"~> 1.0\" }},\n      {{ :c, \"~> 1.0\" }}\n    ]\n  end\nend\n");
+    let t = format!(
+        "{PROJECT}  defp deps do\n    [\n      {{ :a, \"~> 1.0\" }},\n      {{ :c, \"~> 1.0\" }}\n    ]\n  end\nend\n"
+    );
     let (n, _) = edit(&t, &req("b", "~> 1.0"));
     assert!(n.contains("      { :b, \"~> 1.0\" },\n      { :c"), "{n}");
 
@@ -349,13 +396,21 @@ fn synthetic_layouts() {
     assert!(n.contains(r#"deps: [{:b, "~> 1.0"}]]"#), "{n}");
 
     // Closing bracket on the last element's line.
-    let t = format!("{PROJECT}  defp deps do\n    [\n      {{:b, \"~> 1.0\"}},\n      {{:a, \"~> 1.0\"}}]\n  end\nend\n");
+    let t = format!(
+        "{PROJECT}  defp deps do\n    [\n      {{:b, \"~> 1.0\"}},\n      {{:a, \"~> 1.0\"}}]\n  end\nend\n"
+    );
     let (n, _) = edit(&t, &req("c", "~> 1.0"));
-    assert!(n.contains("      {:a, \"~> 1.0\"},\n      {:c, \"~> 1.0\"}]"), "{n}");
+    assert!(
+        n.contains("      {:a, \"~> 1.0\"},\n      {:c, \"~> 1.0\"}]"),
+        "{n}"
+    );
 
     // No `deps:` key: copy only, with project/0 highlighted.
     let t = "defmodule X.MixProject do\n  use Mix.Project\n  def project, do: [app: :x]\nend\n";
-    let PlanOutcome::CopyOnly { reason, candidates, .. } = plan_add(t, &req("b", "~> 1.0")).unwrap() else {
+    let PlanOutcome::CopyOnly {
+        reason, candidates, ..
+    } = plan_add(t, &req("b", "~> 1.0")).unwrap()
+    else {
         panic!()
     };
     assert_eq!(reason, CopyReason::NoDepsKey);
@@ -369,7 +424,8 @@ fn stale_plans_are_refused_and_disk_writes_keep_the_bom() {
         panic!()
     };
     assert!(p.apply_to(&format!("{t} ")).is_err());
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("hex-plan-{}", std::process::id()));
+    let d =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("hex-plan-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let f = d.join("mix.exs");
     std::fs::write(&f, format!("\u{feff}{t}")).unwrap();
@@ -423,7 +479,7 @@ proptest! {
             prop_assert_eq!(order, expect);
         } else {
             prop_assert_eq!(order.last(), Some(&new));
-            prop_assert!(placement != Placement::Sorted { before: String::new() });
+            prop_assert!(!matches!(placement, Placement::Sorted { .. }), "unsorted lists append");
         }
     }
 }

@@ -21,8 +21,8 @@ pub use transport::{
     HttpRequest, HttpResponse, MAX_BODY, RecordedTransport, Transport, USER_AGENT, UreqTransport,
 };
 pub use types::{
-    Configs, Downloads, Package, PackageMeta, Release, ReleaseMeta, ReleaseRef,
-    ReleaseRequirement, Retirement, SearchResults,
+    Configs, Downloads, Package, PackageMeta, Release, ReleaseMeta, ReleaseRef, ReleaseRequirement,
+    Retirement, SearchResults,
 };
 
 use crate::version::Version;
@@ -153,10 +153,9 @@ impl fmt::Display for ApiError {
         match self {
             Self::InvalidName(n) => write!(f, "`{n}` is not a valid Hex package name or version"),
             Self::NotFound { .. } => f.write_str("not found on hex.pm"),
-            Self::RateLimited { retry_after } => write!(
-                f,
-                "hex.pm rate limit reached; try again in {retry_after} s"
-            ),
+            Self::RateLimited { retry_after } => {
+                write!(f, "hex.pm rate limit reached; try again in {retry_after} s")
+            }
             Self::Network { message, .. } => write!(f, "could not reach hex.pm: {message}"),
             Self::Http { status, .. } => write!(f, "hex.pm answered HTTP {status}"),
             Self::Decode { message, .. } => write!(f, "unexpected answer from hex.pm: {message}"),
@@ -219,7 +218,9 @@ fn encode(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                o.push(b as char)
+            }
             _ => o.push_str(&format!("%{b:02X}")),
         }
     }
@@ -306,7 +307,12 @@ impl HexClient {
     }
 
     /// Searches packages by name and description (hex.pm's search syntax passes through).
-    pub fn search(&self, query: &str, page: u32, sort: Sort) -> Result<Fetched<SearchResults>, ApiError> {
+    pub fn search(
+        &self,
+        query: &str,
+        page: u32,
+        sort: Sort,
+    ) -> Result<Fetched<SearchResults>, ApiError> {
         let url = self.search_url(query, page, sort);
         let fetched = self.get_json::<Vec<Package>>(&url, self.freshness.search)?;
         let t = Instant::now();
@@ -379,7 +385,9 @@ impl HexClient {
         let now = (self.clock)();
         let cached = self.cache.get(url);
         if let Some(e) = &cached
-            && now.duration_since(e.fetched_at).is_ok_and(|age| age < fresh_for)
+            && now
+                .duration_since(e.fetched_at)
+                .is_ok_and(|age| age < fresh_for)
         {
             let timing = Timing {
                 network: Duration::ZERO,
@@ -501,7 +509,10 @@ mod tests {
         );
         assert!(matches!(c.package("../x"), Err(ApiError::InvalidName(_))));
         assert!(matches!(c.package("Jason"), Err(ApiError::InvalidName(_))));
-        assert!(matches!(c.release("jason", "1.4"), Err(ApiError::InvalidName(_))));
+        assert!(matches!(
+            c.release("jason", "1.4"),
+            Err(ApiError::InvalidName(_))
+        ));
     }
 
     #[test]
@@ -510,7 +521,13 @@ mod tests {
             name: n.to_owned(),
             ..Package::default()
         };
-        let mut ps = vec![mk("poison"), mk("jason_native"), mk("json"), mk("jason"), mk("ex_jason")];
+        let mut ps = vec![
+            mk("poison"),
+            mk("jason_native"),
+            mk("json"),
+            mk("jason"),
+            mk("ex_jason"),
+        ];
         rank("jason", &mut ps);
         let n: Vec<&str> = ps.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(n, ["jason", "jason_native", "ex_jason", "poison", "json"]);

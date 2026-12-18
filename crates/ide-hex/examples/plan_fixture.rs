@@ -13,7 +13,12 @@ fn main() {
     match ide_hex::plan_add(&text, &req) {
         Ok(ide_hex::PlanOutcome::Edit(p)) => {
             println!("EDIT {:?} {:?}", p.placement, p.edits);
-            println!("--- before (line {})\n{}\n--- after\n{}", p.preview.first_line + 1, p.preview.before, p.preview.after);
+            println!(
+                "--- before (line {})\n{}\n--- after\n{}",
+                p.preview.first_line + 1,
+                p.preview.before,
+                p.preview.after
+            );
         }
         other => println!("{other:#?}"),
     }

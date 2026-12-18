@@ -45,7 +45,8 @@ pub fn hexdocs_url(package: &str, version: Option<&str>) -> String {
 /// docs ("no docs for this version" in the UI; the package root may still have docs).
 pub fn release_docs_url(package: &Package, version: &str) -> Option<String> {
     let r = package.releases.iter().find(|r| r.version == version)?;
-    r.has_docs.then(|| hexdocs_url(&package.name, Some(version)))
+    r.has_docs
+        .then(|| hexdocs_url(&package.name, Some(version)))
 }
 
 /// What a docs anchor points at.
@@ -93,20 +94,37 @@ mod tests {
 
     #[test]
     fn hexdocs_urls() {
-        assert_eq!(hexdocs_url("jason", Some("1.4.5")), "https://jason.hexdocs.pm/1.4.5/");
+        assert_eq!(
+            hexdocs_url("jason", Some("1.4.5")),
+            "https://jason.hexdocs.pm/1.4.5/"
+        );
         assert_eq!(
             hexdocs_url("phoenix_live_view", Some("1.0.0")),
             "https://phoenix-live-view.hexdocs.pm/1.0.0/"
         );
         assert_eq!(hexdocs_url("plug", None), "https://plug.hexdocs.pm/");
-        assert_eq!(hexdocs_url("search", Some("0.1.0")), "https://hexdocs.pm/search/0.1.0/");
-        assert_eq!(hexdocs_url("Foo", Some("0.1.0")), "https://hexdocs.pm/Foo/0.1.0/");
         assert_eq!(
-            module_docs_url("https://jason.hexdocs.pm/1.4.5/", "Elixir.Jason", Anchor::Function("encode!", 2)),
+            hexdocs_url("search", Some("0.1.0")),
+            "https://hexdocs.pm/search/0.1.0/"
+        );
+        assert_eq!(
+            hexdocs_url("Foo", Some("0.1.0")),
+            "https://hexdocs.pm/Foo/0.1.0/"
+        );
+        assert_eq!(
+            module_docs_url(
+                "https://jason.hexdocs.pm/1.4.5/",
+                "Elixir.Jason",
+                Anchor::Function("encode!", 2)
+            ),
             "https://jason.hexdocs.pm/1.4.5/Jason.html#encode!/2"
         );
         assert_eq!(
-            module_docs_url("https://plug.hexdocs.pm/1.20.6", "Plug.Conn", Anchor::Type("t", 0)),
+            module_docs_url(
+                "https://plug.hexdocs.pm/1.20.6",
+                "Plug.Conn",
+                Anchor::Type("t", 0)
+            ),
             "https://plug.hexdocs.pm/1.20.6/Plug.Conn.html#t:t/0"
         );
     }

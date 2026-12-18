@@ -88,7 +88,8 @@ impl Reader<'_> {
     fn word(&mut self) -> &str {
         let st = self.i;
         while self.i < self.s.len()
-            && (self.s[self.i].is_ascii_alphanumeric() || matches!(self.s[self.i], b'_' | b'?' | b'!' | b'@'))
+            && (self.s[self.i].is_ascii_alphanumeric()
+                || matches!(self.s[self.i], b'_' | b'?' | b'!' | b'@'))
         {
             self.i += 1;
         }
@@ -107,7 +108,10 @@ impl Reader<'_> {
         };
         if let Some(k) = key
             && self.s.get(self.i) == Some(&b':')
-            && self.s.get(self.i + 1).is_some_and(|c| c.is_ascii_whitespace())
+            && self
+                .s
+                .get(self.i + 1)
+                .is_some_and(|c| c.is_ascii_whitespace())
         {
             self.i += 1;
             return Some(k);
@@ -184,7 +188,11 @@ impl Reader<'_> {
             c if c.is_ascii_digit() || c == b'-' => {
                 let st = self.i;
                 self.i += 1;
-                while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == b'_') {
+                while self
+                    .s
+                    .get(self.i)
+                    .is_some_and(|c| c.is_ascii_digit() || *c == b'_')
+                {
                     self.i += 1;
                 }
                 let t: String = std::str::from_utf8(&self.s[st..self.i])
@@ -336,7 +344,17 @@ fn entry(app: String, t: Vec<Term>) -> Option<LockEntry> {
     };
     let rest: Vec<Term> = it.collect();
     let (source, deps) = match (scm.as_str(), rest.as_slice()) {
-        ("hex", [Term::Atom(pkg), Term::Str(ver), _, _, Term::List(deps), more @ ..]) => {
+        (
+            "hex",
+            [
+                Term::Atom(pkg),
+                Term::Str(ver),
+                _,
+                _,
+                Term::List(deps),
+                more @ ..,
+            ],
+        ) => {
             let repo = match more.first() {
                 Some(Term::Str(r)) => r.clone(),
                 _ => "hexpm".to_owned(),
@@ -470,7 +488,9 @@ impl ProjectDeps {
 
 /// Status of `package` given whether a `mix.exs` declares it and the lock.
 pub fn installed_status(package: &str, declared: bool, lock: &MixLock) -> InstalledStatus {
-    let locked = lock.by_package(package).and_then(|e| e.version().map(str::to_owned));
+    let locked = lock
+        .by_package(package)
+        .and_then(|e| e.version().map(str::to_owned));
     match (declared, locked) {
         (true, locked) => InstalledStatus::Direct { locked },
         (false, Some(version)) => InstalledStatus::Transitive { version },
@@ -522,7 +542,10 @@ mod tests {
     fn garbage_is_counted_not_guessed() {
         assert_eq!(MixLock::parse("").skipped, 0);
         assert_eq!(MixLock::parse("%{oops").skipped, 1);
-        assert_eq!(MixLock::parse(r##"%{"a": {:hex, :a, "#{x}", "", [], [], "hexpm"}}"##).skipped, 1);
+        assert_eq!(
+            MixLock::parse(r##"%{"a": {:hex, :a, "#{x}", "", [], [], "hexpm"}}"##).skipped,
+            1
+        );
     }
 
     #[test]
@@ -540,7 +563,10 @@ mod tests {
                 version: "2.2.5".into()
             }
         );
-        assert_eq!(installed_status("jason", false, &l), InstalledStatus::NotInstalled);
+        assert_eq!(
+            installed_status("jason", false, &l),
+            InstalledStatus::NotInstalled
+        );
         assert_eq!(
             installed_status("jason", true, &l),
             InstalledStatus::Direct { locked: None }

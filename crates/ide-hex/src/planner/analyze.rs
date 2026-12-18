@@ -146,7 +146,9 @@ pub(crate) fn parse(text: &str) -> Tree {
     parser
         .set_language(&ide_index::elixir_language())
         .expect("the bundled grammar loads");
-    parser.parse(text, None).expect("no timeout or cancellation set")
+    parser
+        .parse(text, None)
+        .expect("no timeout or cancellation set")
 }
 
 pub(crate) fn span(n: Node<'_>) -> Span {
@@ -165,7 +167,10 @@ pub(crate) fn named(n: Node<'_>) -> Vec<Node<'_>> {
 }
 
 fn non_comment(n: Node<'_>) -> Vec<Node<'_>> {
-    named(n).into_iter().filter(|c| c.kind() != "comment").collect()
+    named(n)
+        .into_iter()
+        .filter(|c| c.kind() != "comment")
+        .collect()
 }
 
 fn text<'a>(src: &'a str, n: Node<'_>) -> &'a str {
@@ -337,13 +342,10 @@ pub(crate) fn analyze_tree(src: &str, tree: &Tree) -> DepsAnalysis {
     let root = tree.root_node();
     let has_errors = root.has_error();
     let mods = modules(src, root);
-    let module = mods
-        .iter()
-        .find(|m| m.uses_mix)
-        .or_else(|| {
-            mods.iter()
-                .find(|m| m.defs.iter().any(|d| d.name == "project" && d.arity == 0))
-        });
+    let module = mods.iter().find(|m| m.uses_mix).or_else(|| {
+        mods.iter()
+            .find(|m| m.defs.iter().any(|d| d.name == "project" && d.arity == 0))
+    });
     let mut a = DepsAnalysis {
         shape: DepsShape::NoProject,
         entries: Vec::new(),
@@ -704,7 +706,13 @@ mod tests {
     #[test]
     fn literal_inline() {
         let a = analyze(&fixture("one_line"));
-        assert!(matches!(a.shape, DepsShape::Literal { home: ListHome::Inline, .. }));
+        assert!(matches!(
+            a.shape,
+            DepsShape::Literal {
+                home: ListHome::Inline,
+                ..
+            }
+        ));
         assert_eq!(names(&a), ["jason", "plug"]);
     }
 
@@ -728,7 +736,10 @@ mod tests {
     #[test]
     fn non_literal_shapes() {
         let a = analyze(&fixture("conditional"));
-        let DepsShape::NotLiteral { reason, candidates, .. } = &a.shape else {
+        let DepsShape::NotLiteral {
+            reason, candidates, ..
+        } = &a.shape
+        else {
             panic!("{:?}", a.shape)
         };
         assert_eq!(*reason, NotLiteral::Conditional);
@@ -741,14 +752,22 @@ mod tests {
         assert_eq!(a.declarations("jason").count(), 2);
 
         let a = analyze(&fixture("concatenated"));
-        let DepsShape::NotLiteral { reason, candidates, .. } = &a.shape else {
+        let DepsShape::NotLiteral {
+            reason, candidates, ..
+        } = &a.shape
+        else {
             panic!()
         };
         assert_eq!(*reason, NotLiteral::Concatenation);
         let labels: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["`base_deps/0`", "list in `base_deps/0`", "`dev_deps/0`", "list in `dev_deps/0`"]
+            [
+                "`base_deps/0`",
+                "list in `base_deps/0`",
+                "`dev_deps/0`",
+                "list in `dev_deps/0`"
+            ]
         );
         assert_eq!(names(&a), ["jason", "credo"]);
 
@@ -772,8 +791,15 @@ mod tests {
 
     #[test]
     fn no_deps_key_and_no_project() {
-        let a = analyze("defmodule X.MixProject do\n  use Mix.Project\n  def project, do: [app: :x]\nend\n");
-        assert!(matches!(a.shape, DepsShape::NoDepsKey { project_list: Some(_) }));
+        let a = analyze(
+            "defmodule X.MixProject do\n  use Mix.Project\n  def project, do: [app: :x]\nend\n",
+        );
+        assert!(matches!(
+            a.shape,
+            DepsShape::NoDepsKey {
+                project_list: Some(_)
+            }
+        ));
         assert_eq!(analyze("defmodule X do\nend\n").shape, DepsShape::NoProject);
     }
 
@@ -784,7 +810,10 @@ mod tests {
         );
         assert!(matches!(
             a.shape,
-            DepsShape::NotLiteral { reason: NotLiteral::SyntaxError, .. } | DepsShape::NotLiteral { .. }
+            DepsShape::NotLiteral {
+                reason: NotLiteral::SyntaxError,
+                ..
+            } | DepsShape::NotLiteral { .. }
         ));
     }
 
@@ -793,7 +822,10 @@ mod tests {
         let a = analyze(
             "defmodule X.MixProject do\n  use Mix.Project\n  @deps [{:a, \"~> 1.0\"}]\n  def project, do: [deps: @deps]\nend\n",
         );
-        let DepsShape::NotLiteral { reason, candidates, .. } = &a.shape else {
+        let DepsShape::NotLiteral {
+            reason, candidates, ..
+        } = &a.shape
+        else {
             panic!()
         };
         assert_eq!(*reason, NotLiteral::Attribute);

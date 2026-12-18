@@ -1,0 +1,116 @@
+[
+ {
+  "url": "https://hex.pm/api/packages?search=http%20client&sort=recent_downloads&page=1&per_page=30",
+  "status": 200,
+  "etag": "0ab93d30856fbc1d164bda537322de90",
+  "file": "search-http-client.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages?search=jason&sort=recent_downloads&page=1&per_page=30",
+  "status": 200,
+  "etag": "cd0945ec2af982f078fa72ba65822fd9",
+  "file": "search-jason.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/jason/releases/1.4.5",
+  "status": 200,
+  "etag": "55b6335ad050877267e9865d997ffb91",
+  "file": "release-jason-1.4.5.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/jason",
+  "status": 200,
+  "etag": "84437f175b418a92d5865be17779ea3f",
+  "file": "package-jason.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/plug/releases/1.20.6",
+  "status": 200,
+  "etag": "75b50536f56405be7ffdc5a54e266fe3",
+  "file": "release-plug-1.20.6.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/plug",
+  "status": 200,
+  "etag": "1e47241eddf28894966471500287e87f",
+  "file": "package-plug.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/ex_doc/releases/0.40.5",
+  "status": 200,
+  "etag": "e582ff1b919f06ecaa560c75433802cb",
+  "file": "release-ex_doc-0.40.5.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/ex_doc",
+  "status": 200,
+  "etag": "e34056b921b3975525d43c200c9af804",
+  "file": "package-ex_doc.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/mint/releases/1.12.1",
+  "status": 200,
+  "etag": "2ea1a5e0701c7f18b89d3170dcafc693",
+  "file": "release-mint-1.12.1.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/mint",
+  "status": 200,
+  "etag": "ae17d952e79008713a2b8941a0055c82",
+  "file": "package-mint.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/phoenix/releases/1.8.19",
+  "status": 200,
+  "etag": "e4fdc8f5d45e77d681911360b6c44b41",
+  "file": "release-phoenix-1.8.19.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/phoenix",
+  "status": 200,
+  "etag": "d3e47844ad35308f08dfd83cb5ec14d6",
+  "file": "package-phoenix.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/eini_beam/releases/2.2.5",
+  "status": 200,
+  "etag": "0c74d03c93d148f3936f6352fb61128c",
+  "file": "release-eini_beam-2.2.5.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/eini_beam",
+  "status": 200,
+  "etag": "278aaaf274463a8fbdf3bb0dded1b65e",
+  "file": "package-eini_beam.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/telemetry/releases/1.4.3",
+  "status": 200,
+  "etag": "fafb1937b5457916a9f9840dbb964214",
+  "file": "release-telemetry-1.4.3.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/telemetry",
+  "status": 200,
+  "etag": "71a081e379268e280cfa3b3ea65332c7",
+  "file": "package-telemetry.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/req/releases/0.7.5",
+  "status": 200,
+  "etag": "c26838d1c8f47e3d13e4e9f447041250",
+  "file": "release-req-0.7.5.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/req",
+  "status": 200,
+  "etag": "7e17dc79df75389c2658ef68cfcdc094",
+  "file": "package-req.json"
+ },
+ {
+  "url": "https://hex.pm/api/packages/iridis_fixture_no_such_package",
+  "status": 404,
+  "etag": null,
+  "file": null
+ }
+]

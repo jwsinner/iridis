@@ -92,7 +92,8 @@ impl Transport for UreqTransport {
         let status = resp.status().as_u16();
         let etag = header("etag");
         let retry_after = header("retry-after").and_then(|v| v.trim().parse().ok());
-        let ratelimit_remaining = header("x-ratelimit-remaining").and_then(|v| v.trim().parse().ok());
+        let ratelimit_remaining =
+            header("x-ratelimit-remaining").and_then(|v| v.trim().parse().ok());
         let ratelimit_reset = header("x-ratelimit-reset").and_then(|v| v.trim().parse().ok());
         let body = if status == 304 {
             Vec::new()

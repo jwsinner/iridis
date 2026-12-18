@@ -229,8 +229,7 @@ impl std::error::Error for Conflict {}
 impl EditPlan {
     /// Refuses unless `text` is exactly what was planned against.
     pub fn check(&self, text: &str) -> Result<(), Conflict> {
-        if text.len() == self.base_len && ide_doc::content_hash(text.as_bytes()) == self.base_hash
-        {
+        if text.len() == self.base_len && ide_doc::content_hash(text.as_bytes()) == self.base_hash {
             Ok(())
         } else {
             Err(Conflict::Changed)
@@ -265,7 +264,8 @@ impl EditPlan {
 }
 
 fn apply(text: &str, edits: &[TextEdit]) -> String {
-    let mut out = String::with_capacity(text.len() + edits.iter().map(|e| e.text.len()).sum::<usize>());
+    let mut out =
+        String::with_capacity(text.len() + edits.iter().map(|e| e.text.len()).sum::<usize>());
     let mut at = 0;
     for e in edits {
         out.push_str(&text[at..e.range.start]);
@@ -420,8 +420,7 @@ fn declarations(a: &DepsAnalysis, req: &AddRequest) -> Vec<DepEntry> {
     a.entries
         .iter()
         .filter(|e| {
-            e.package() == Some(req.package.as_str())
-                || e.name.as_deref() == Some(req.app_name())
+            e.package() == Some(req.package.as_str()) || e.name.as_deref() == Some(req.app_name())
         })
         .cloned()
         .collect()
@@ -458,6 +457,9 @@ fn same_line(t: &str, a: usize, b: usize) -> bool {
     !t[a..b].contains('\n')
 }
 
+/// `mix format`'s default line length.
+const LINE_LENGTH: usize = 98;
+
 /// The insertion edits and where the element goes.
 fn insertion(
     t: &str,
@@ -470,7 +472,11 @@ fn insertion(
     let open = list.start_byte();
     let close = list.end_byte() - 1; // the `]`
     let parts = named(list);
-    let comments: Vec<Node<'_>> = parts.iter().copied().filter(|c| c.kind() == "comment").collect();
+    let comments: Vec<Node<'_>> = parts
+        .iter()
+        .copied()
+        .filter(|c| c.kind() == "comment")
+        .collect();
     let ins = |at: usize, text: String| TextEdit {
         range: at..at,
         text,
@@ -483,7 +489,10 @@ fn insertion(
         {
             let indent = indent_at(t, c.start_byte()).to_owned();
             let at = line_end(t, c.end_byte());
-            return (vec![ins(at, format!("{nl}{indent}{tuple}"))], Placement::Empty);
+            return (
+                vec![ins(at, format!("{nl}{indent}{tuple}"))],
+                Placement::Empty,
+            );
         }
         if first_on_line(t, open) {
             let li = indent_at(t, open);
@@ -527,6 +536,47 @@ fn insertion(
         })
         .filter(|s| s.trim() == ",")
         .unwrap_or(", ");
+
+    // A one-line list alone on its line (`defp deps do [ … ] end`) that would grow past
+    // the formatter's line length is laid out one element per line, as `mix format` would
+    // lay it out; only whitespace inside the brackets changes (ADR 0232).
+    let line_end_close = line_end(t, close);
+    if single_line
+        && comments.is_empty()
+        && first_on_line(t, open)
+        && t[close + 1..line_end_close].trim().is_empty()
+    {
+        let width = t[line_start(t, open)..line_end_close].chars().count()
+            + sep.chars().count()
+            + tuple.chars().count();
+        if width > LINE_LENGTH {
+            let li = indent_at(t, open);
+            let unit = if li.contains('\t') { "\t" } else { "  " };
+            let pos = sorted_pos.unwrap_or(entries.len());
+            let mut items: Vec<&str> = entries.iter().map(|e| &t[e.span.bytes()]).collect();
+            items.insert(pos, tuple);
+            let mut text = String::new();
+            for (i, it) in items.iter().enumerate() {
+                if i > 0 {
+                    text.push(',');
+                }
+                text.push_str(&format!("{nl}{li}{unit}{it}"));
+            }
+            text.push_str(nl);
+            text.push_str(li);
+            let placement = match entries.get(pos) {
+                Some(e) if sorted_pos.is_some() => Placement::Sorted {
+                    before: e.name.clone().unwrap_or_default(),
+                },
+                _ => Placement::Appended,
+            };
+            let edit = TextEdit {
+                range: open + 1..close,
+                text,
+            };
+            return (vec![edit], placement);
+        }
+    }
 
     if let Some(pos) = sorted_pos
         && (multi_line || single_line)
@@ -589,9 +639,15 @@ fn insertion(
     match comma_after_last {
         Some(c) => {
             let space = if sep.ends_with(' ') { " " } else { "" };
-            (vec![ins(c, format!("{space}{tuple},"))], Placement::Appended)
+            (
+                vec![ins(c, format!("{space}{tuple},"))],
+                Placement::Appended,
+            )
         }
-        None => (vec![ins(last_end, format!("{sep}{tuple}"))], Placement::Appended),
+        None => (
+            vec![ins(last_end, format!("{sep}{tuple}"))],
+            Placement::Appended,
+        ),
     }
 }
 

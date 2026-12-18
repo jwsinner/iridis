@@ -172,7 +172,9 @@ pub enum DocsError {
 impl std::fmt::Display for DocsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Untrusted => f.write_str("trust this folder to read docs from compiled dependencies"),
+            Self::Untrusted => {
+                f.write_str("trust this folder to read docs from compiled dependencies")
+            }
             Self::NoElixir => f.write_str("no `elixir` executable in the project's toolchain"),
             Self::Spawn(e) => write!(f, "could not start elixir: {e}"),
             Self::TimedOut(d) => write!(f, "reading docs timed out after {:.0} s", d.as_secs_f64()),
@@ -276,7 +278,9 @@ pub fn fetch_installed_docs(
     {
         return Err(DocsError::Untrusted);
     }
-    let elixir = toolchain.command(ToolKind::Elixir).ok_or(DocsError::NoElixir)?;
+    let elixir = toolchain
+        .command(ToolKind::Elixir)
+        .ok_or(DocsError::NoElixir)?;
     let out = std::env::temp_dir().join(format!(
         "iridis-hex-docs-{}-{}.json",
         std::process::id(),
@@ -398,12 +402,20 @@ mod tests {
            "moduledoc":{"unsupported":true},"docs":[]}]}"#;
         let d = parse_output(json, Some("https://demo.hexdocs.pm/1.0.0/")).unwrap();
         assert_eq!(d.modules.len(), 2);
-        assert_eq!(d.missing, [("NoDocs".to_owned(), ":chunk_not_found".to_owned())]);
+        assert_eq!(
+            d.missing,
+            [("NoDocs".to_owned(), ":chunk_not_found".to_owned())]
+        );
         let demo = &d.modules[0];
         assert_eq!(demo.module, "Demo");
-        let DocText::Markdown(md) = &demo.moduledoc else { panic!() };
+        let DocText::Markdown(md) = &demo.moduledoc else {
+            panic!()
+        };
         assert_eq!(md.dropped_html, 2);
-        assert!(md.to_markdown().contains("https://demo.hexdocs.pm/1.0.0/Other.html"));
+        assert!(
+            md.to_markdown()
+                .contains("https://demo.hexdocs.pm/1.0.0/Other.html")
+        );
         assert_eq!(demo.entries[0].since.as_deref(), Some("1.0.0"));
         assert_eq!(demo.entries[1].doc, DocText::Hidden);
         assert_eq!(demo.entries[1].deprecated.as_deref(), Some("use hi/1"));

@@ -70,15 +70,17 @@ pub fn default_target(
         return (!targets.is_empty()).then_some(0);
     }
     if let Some(app) = current_file.and_then(|f| model.app_for(f)) {
-        let hit = targets
-            .iter()
-            .position(|t| t.kind == TargetKind::UmbrellaChild && t.app.as_deref() == Some(&app.name));
+        let hit = targets.iter().position(|t| {
+            t.kind == TargetKind::UmbrellaChild && t.app.as_deref() == Some(&app.name)
+        });
         if hit.is_some() {
             return hit;
         }
     }
     if !req.runtime {
-        return targets.iter().position(|t| t.kind == TargetKind::UmbrellaRoot);
+        return targets
+            .iter()
+            .position(|t| t.kind == TargetKind::UmbrellaRoot);
     }
     let children: Vec<usize> = (0..targets.len())
         .filter(|i| targets[*i].kind == TargetKind::UmbrellaChild)
