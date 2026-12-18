@@ -3815,8 +3815,11 @@ dependencies = [
  "criterion",
  "getrandom 0.4.4",
  "gungraun",
+ "ide-mix",
  "ide-perf",
+ "ide-proc",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]

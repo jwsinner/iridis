@@ -5,5 +5,8 @@
 //!
 //! - [`channel`]: the host side of spec §8.5's framed channel (ticket A-11a), shared by the
 //!   ExUnit formatter and the runtime helper.
+//! - [`helper`]: the host side of the Erlang runtime helper (spec §8.8, ticket A-12):
+//!   launch support, typed read-only requests, bounded term trees, the node list.
 
 pub mod channel;
+pub mod helper;

@@ -10,8 +10,14 @@ publish = false
 [dependencies]
 # OS CSPRNG for the one-time channel tokens and session IDs (ADR 0060).
 getrandom = "0.4.4"
+# CommandSpec, to instrument the dev VM's launch (ADR 0011).
+ide-proc = { path = "../ide-proc" }
 
 [dev-dependencies]
+# Toolchain resolution for the Elixir-gated helper tests.
+ide-mix = { path = "../ide-mix" }
+# JSON side of the payload-encoding benchmark (examples/payload_bench.rs, ADR 0100).
+serde_json = "1"
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

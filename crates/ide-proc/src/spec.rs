@@ -137,6 +137,27 @@ impl CommandSpec {
         &self.args
     }
 
+    /// What this spec does to variable `name`: `Some(Some(v))` if it sets it (last write
+    /// wins), `Some(None)` if it removes it or clears the environment, `None` if the child
+    /// inherits the IDE's value. Names compare case-insensitively on Windows.
+    pub fn get_env(&self, name: &str) -> Option<Option<&OsStr>> {
+        let same = |n: &OsStr| {
+            if cfg!(windows) {
+                n.to_string_lossy().eq_ignore_ascii_case(name)
+            } else {
+                n == name
+            }
+        };
+        for op in self.env.iter().rev() {
+            match op {
+                EnvOp::Set(n, v) if same(n) => return Some(Some(v)),
+                EnvOp::Remove(n) if same(n) => return Some(None),
+                _ => {}
+            }
+        }
+        self.env_clear.then_some(None)
+    }
+
     /// Names of variables this spec sets or removes, sorted and deduplicated.
     pub fn env_names(&self) -> Vec<OsString> {
         let mut names: Vec<OsString> = self
