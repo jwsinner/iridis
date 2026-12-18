@@ -229,3 +229,39 @@ from = "save.issued"
 to = "save.test_result_shown"
 toolchain = [["job.spawned", "job.exited"]]
 requires_toolchain = true
+
+# ---- Time to work in a git repository (Phase C GUI, ADR 0328) -----------------------------
+# The library fixture as a git repository: one commit, then two files changed. On open the
+# app discovers the repository, starts the status service after the first tree, and builds
+# Files badges and the CHANGES list off the UI thread. ttw.s1 and ttw.s2 must not wait for
+# any of it: compare with ttw-library-cold (same project, no repository).
+[[scenario]]
+name = "ttw-library-git"
+description = "time to work, cold, in a git repository with working-tree changes"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}", "{project}/lib/sample_bank/account.ex"]
+project = "fixtures/library"
+git = true
+git_modify = ["lib/sample_bank/account.ex", "lib/sample_bank.ex"]
+state = "cold"
+env = { IRIDIS_TRUST_FOR_PERF = "1" }
+fixture = "library"
+runs = 5
+warmup = 1
+timeout_s = 120
+exit_after = ["editor.file_visible", "index.syntactic_ready"]
+
+[[scenario.metric]]
+name = "ttw.s1.git"
+from = "launch"
+to = "editor.file_visible"
+split = true
+floor = "floor.ttw_s1"
+
+[[scenario.metric]]
+name = "ttw.s2.git"
+from = "launch"
+to = "index.syntactic_ready"
+split = true

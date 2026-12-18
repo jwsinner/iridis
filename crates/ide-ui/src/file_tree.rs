@@ -8,6 +8,9 @@
 //! built; names are cached per `EntryId` the first time a row shows, so a frame clones
 //! refcounts rather than allocating strings.
 //!
+//! Git states (C-09) color names and add a letter (folders: a dot); the right-click menu
+//! has the file commands (B-06).
+//!
 //! Ignored entries and `deps/` / `_build/` are dimmed; those directories are listed without
 //! their contents (`UNLOADED`) until expanded, which asks the workspace to load them.
 
@@ -15,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -28,6 +32,31 @@ pub enum FileTreeEvent {
     Open(PathBuf),
     /// An unloaded directory was expanded: load it (`FsWorkspace::load_subtree`).
     Load(EntryId),
+    /// A folder was expanded or collapsed (the session keeps them).
+    Expanded,
+    /// A context-menu command on the (now selected) entry at this path.
+    Menu(MenuCommand, PathBuf),
+}
+
+/// The Files context menu's commands (B-06; ADR 0325).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCommand {
+    /// New File… (in the entry's folder).
+    NewFile,
+    /// New Folder…
+    NewFolder,
+    /// Rename…
+    Rename,
+    /// Delete…
+    Delete,
+    /// Show it in the system file manager.
+    RevealInFileManager,
+    /// Copy the absolute path.
+    CopyPath,
+    /// Copy the project-relative path.
+    CopyRelativePath,
+    /// Open the git diff of the file.
+    OpenChanges,
 }
 
 /// A row that stands for "the contents of entry `ix` are loading".
@@ -43,6 +72,13 @@ pub struct FileTree {
     selected: Option<EntryId>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
+    /// Git states of the current snapshot (C-09), built off the UI thread; a row looks its
+    /// entry up (O(1), or O(depth) under an untracked folder).
+    git: Option<Arc<crate::git_ui::Badges>>,
+    /// Folders to expand from the session (project-relative), for the next folder's
+    /// snapshots: those not there yet (under a folder still loading) are retried on later
+    /// snapshots of the same folder.
+    restore_expand: Vec<String>,
 }
 
 const DIMMED: EntryFlags =
@@ -81,6 +117,82 @@ impl FileTree {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
+            git: None,
+            restore_expand: Vec::new(),
+        }
+    }
+
+    /// Expand these folders (project-relative) of the folder `root` instead of `lib` and
+    /// `test` (B-06 session restore): now if its tree is shown, else when it arrives.
+    pub fn restore_expanded(&mut self, root: &Path, rels: Vec<String>, cx: &mut Context<Self>) {
+        if rels.is_empty() {
+            return;
+        }
+        self.restore_expand = rels;
+        if let Some(tree) = self.tree.clone().filter(|t| t.root() == root) {
+            self.expanded.clear();
+            self.apply_restore(&tree, cx);
+            self.rebuild_rows();
+            cx.notify();
+        }
+    }
+
+    /// The expanded folders, project-relative and sorted (for the session). O(expanded).
+    pub fn expanded_rel(&self) -> Vec<String> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = self
+            .expanded
+            .iter()
+            .filter_map(|id| tree.index_of(*id))
+            .map(|ix| tree.rel_path(ix))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Expands what of `restore_expand` this snapshot has; loads unloaded folders.
+    fn apply_restore(&mut self, tree: &ProjectTree, cx: &mut Context<Self>) {
+        let mut rest = Vec::new();
+        for rel in std::mem::take(&mut self.restore_expand) {
+            match tree.find_rel(&rel).map(|ix| (ix, tree.entry(ix))) {
+                Some((_, e)) if e.is_dir => {
+                    self.expanded.insert(e.id);
+                    if e.flags.contains(EntryFlags::UNLOADED) && self.loading.insert(e.id) {
+                        cx.emit(FileTreeEvent::Load(e.id));
+                    }
+                }
+                Some(_) => {}
+                None => rest.push(rel),
+            }
+        }
+        // Retry only those below a folder that is still loading.
+        rest.retain(|rel| {
+            let mut at = rel.as_str();
+            while let Some(i) = at.rfind('/') {
+                at = &at[..i];
+                if let Some(ix) = tree.find_rel(at) {
+                    return tree.entry(ix).flags.contains(EntryFlags::UNLOADED);
+                }
+            }
+            false
+        });
+        self.restore_expand = rest;
+    }
+
+    /// Git badges (`None`: no repository). Swapped, never copied.
+    pub fn set_git(&mut self, badges: Option<Arc<crate::git_ui::Badges>>, cx: &mut Context<Self>) {
+        // A clean tree: rows skip the lookup.
+        let badges = badges.filter(|b| !b.is_empty());
+        let same = match (&self.git, &badges) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.git = badges;
+            cx.notify();
         }
     }
 
@@ -98,13 +210,20 @@ impl FileTree {
             self.expanded.clear();
             self.loading.clear();
             self.selected = None;
-            for ix in tree.children(ide_fs::NO_PARENT) {
-                let e = tree.entry(ix);
-                if e.is_dir && matches!(tree.name(ix), "lib" | "test") {
-                    self.expanded.insert(e.id);
+            if self.restore_expand.is_empty() {
+                for ix in tree.children(ide_fs::NO_PARENT) {
+                    let e = tree.entry(ix);
+                    if e.is_dir && matches!(tree.name(ix), "lib" | "test") {
+                        self.expanded.insert(e.id);
+                    }
                 }
+            } else {
+                self.apply_restore(&tree, cx);
             }
         } else {
+            if !self.restore_expand.is_empty() {
+                self.apply_restore(&tree, cx);
+            }
             // Loads that finished (or whose directory went away).
             self.loading.retain(|id| {
                 tree.index_of(*id)
@@ -149,6 +268,7 @@ impl FileTree {
                 cx.emit(FileTreeEvent::Load(e.id));
             }
         }
+        cx.emit(FileTreeEvent::Expanded);
         self.rebuild_rows();
         cx.notify();
     }
@@ -288,6 +408,8 @@ impl FileTree {
         );
         let focused = self.focus.contains_focused(window, cx);
         let ring = theme.ring;
+        let git = self.git.clone();
+        let weak = cx.entity().downgrade();
         let mut out = Vec::with_capacity(range.len());
         for row in range {
             let Some(&raw) = self.rows.get(row) else {
@@ -323,6 +445,8 @@ impl FileTree {
                 ""
             };
             let link = e.flags.contains(EntryFlags::SYMLINK);
+            let state = git.as_ref().and_then(|g| g.state(&tree, ix));
+            let git_badge = state.map(|st| crate::git_ui::badge(st, cx));
             let name = self
                 .names
                 .entry(e.id)
@@ -358,7 +482,11 @@ impl FileTree {
                     .pl(px(6. + e.depth as f32 * INDENT))
                     .pr_2()
                     .text_sm()
-                    .text_color(if dimmed { muted } else { fg })
+                    .text_color(match git_badge {
+                        Some((_, c)) if !dimmed => c,
+                        _ if dimmed => muted,
+                        _ => fg,
+                    })
                     .when(selected, |d| d.bg(sel_bg))
                     .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
                     .when(selected && focused, |d| d.border_l_2().border_color(ring))
@@ -390,10 +518,63 @@ impl FileTree {
                                 .child(badge),
                         )
                     })
+                    .when_some(git_badge, |d, (letter, color)| {
+                        d.child(
+                            div()
+                                .when(badge.is_empty(), |d| d.ml_auto())
+                                .flex_none()
+                                .w(px(12.))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color)
+                                .child(if e.is_dir { "•" } else { letter }),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.focus.clone(), cx);
                         this.activate(ix, cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.selected = Some(e.id);
+                            cx.notify();
+                        }),
+                    )
+                    .context_menu({
+                        let (weak, path) = (weak.clone(), tree.path(ix));
+                        let changed = state.is_some() && !e.is_dir;
+                        move |menu, _, _| {
+                            let item = |label: &'static str, cmd: MenuCommand| {
+                                let (w, p) = (weak.clone(), path.clone());
+                                PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    w.update(cx, |_, cx| {
+                                        cx.emit(FileTreeEvent::Menu(cmd, p.clone()))
+                                    })
+                                    .ok();
+                                })
+                            };
+                            let menu = menu
+                                .item(item("New File…", MenuCommand::NewFile))
+                                .item(item("New Folder…", MenuCommand::NewFolder))
+                                .separator()
+                                .item(item("Rename…", MenuCommand::Rename))
+                                .item(item("Delete…", MenuCommand::Delete))
+                                .separator()
+                                .item(item(
+                                    "Reveal in File Manager",
+                                    MenuCommand::RevealInFileManager,
+                                ))
+                                .item(item("Copy Path", MenuCommand::CopyPath))
+                                .item(item("Copy Relative Path", MenuCommand::CopyRelativePath));
+                            if changed {
+                                menu.separator()
+                                    .item(item("Open Changes", MenuCommand::OpenChanges))
+                            } else {
+                                menu
+                            }
+                        }
+                    })
                     .into_any_element()
             });
         }

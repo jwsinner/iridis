@@ -509,6 +509,8 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are in progress. Not started: B-07, C-03, C-06, C-07, C-10, and the C-13 GUI.
+
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
 
@@ -684,7 +686,7 @@ done when its *core* acceptance lines pass (the gated suite
 `crates/ide-runtime/tests/phase_e.rs`, run with `IRIDIS_ELIXIR_TESTS=1`); the ticket is done
 when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md`.
 
-**Status (2026-12-18):** the core parts of E-01 to E-05 are done and merged; the GUI parts are not started.
+**Status (2026-12-18):** the core parts of E-01 to E-05 are done and merged; the GUI parts are in progress.
 
 ### E-01 — Runtime runs: instrumented or plain, identity, stop and detach
 **Depends on:** A-12, C-01 (trust tokens), C-05 · **Crates:** `ide-runtime` (core), `ide-ui` (GUI) · **Spec:** RT-01, §8.8.1, §8.5, §9.2 · **Budgets:** none new; helper overhead measured (idle reductions, memory)

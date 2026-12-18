@@ -9,8 +9,9 @@
 //! executables first on `PATH` (`elixir`, `erl`, `mix`, `iex`, `mise`, `asdf`) plus a
 //! `mise.toml` whose `_.source` would run a script.
 //!
-//! One test per process tree matters for the process-table check: no other test in this
-//! crate spawns processes.
+//! One test per process tree matters for the process-table check: the only other test in
+//! this crate that spawns processes (`git_ui`'s, which builds a repository with `git`)
+//! holds [`PROCESS_TABLE`] while it does.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -20,6 +21,9 @@ use ide_mix::HostEnv;
 use ide_mix::project::{Origin, files};
 
 use crate::paths::{Session, Startup};
+
+/// Held by tests that spawn processes, so the process-table check sees only its own.
+pub static PROCESS_TABLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn copy_dir(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
@@ -123,6 +127,7 @@ fn fired(marks: &Path) -> Vec<std::ffi::OsString> {
 
 #[test]
 fn opening_an_untrusted_folder_spawns_nothing() {
+    let _alone = PROCESS_TABLE.lock().unwrap_or_else(|e| e.into_inner());
     let base = std::env::temp_dir().join(format!("iridis-ui-g9-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let root = base.join("library");

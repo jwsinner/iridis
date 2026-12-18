@@ -16,7 +16,9 @@
 
 pub mod breadcrumbs;
 pub mod elixir;
+mod git_marks;
 mod lsp_sync;
+mod session_view;
 pub mod syntax;
 
 use std::path::{Path, PathBuf};
@@ -111,6 +113,8 @@ pub struct Tab {
     /// `diags` moved with edits since Problems last saw them.
     diags_moved: bool,
     gutter: Option<(LineDecorationCollection, Rc<lsp_sync::DiagGutter>)>,
+    /// Git change markers against the index (C-09), once the base was read.
+    git: Option<git_marks::GitMarks>,
     _subs: [Subscription; 1],
 }
 
@@ -141,6 +145,15 @@ pub enum EditorsEvent {
     TestFileEdited(PathBuf),
     /// A click on a test marker in the gutter: the file and the zero-based row (D-02).
     GutterRun(PathBuf, usize),
+    /// A tab was opened (its git base is read next).
+    TabOpened(PathBuf),
+    /// A click on a git change bar: open the file's diff at this one-based line (C-09).
+    GitHunk(PathBuf, u32),
+    /// "Compare" on the changed-on-disk banner: show the file on disk against the buffer
+    /// (B-06, G8).
+    Compare(PathBuf),
+    /// Tabs, the active tab or a cursor changed: the session is saved soon (B-06).
+    SessionChanged,
 }
 
 /// The tabbed editor area.
@@ -154,6 +167,8 @@ pub struct Editors {
     breadcrumbs: Entity<Breadcrumbs>,
     /// Recovered texts waiting for their tab to open.
     pending_recovery: Vec<Recovered>,
+    /// Session views for tabs being restored (B-06), applied as each tab opens.
+    pending_views: std::collections::HashMap<PathBuf, String>,
     observe_active: Option<Subscription>,
     scratch: String,
     /// Documents with a save in flight, and those a disk change touched meanwhile (checked
@@ -177,6 +192,8 @@ pub struct Editors {
     /// The last diagnostics of files that were not open when they arrived (shown when the
     /// file opens; Expert's positions are for the file on disk).
     closed_diags: std::collections::HashMap<PathBuf, Vec<ide_lsp::Diagnostic>>,
+    /// The active editor and cursor the session last heard of.
+    session_cursor: Option<(EntityId, usize)>,
 }
 
 /// One open document to compare with its file (off the UI thread).
@@ -217,6 +234,7 @@ impl Editors {
             restore_draw_pending: false,
             breadcrumbs: cx.new(|_| Breadcrumbs::new()),
             pending_recovery: Vec::new(),
+            pending_views: std::collections::HashMap::new(),
             observe_active: None,
             scratch: String::new(),
             saving: Vec::new(),
@@ -230,6 +248,7 @@ impl Editors {
             references_task: None,
             awaiting_diag: Vec::new(),
             closed_diags: std::collections::HashMap::new(),
+            session_cursor: None,
         }
     }
 
@@ -319,6 +338,50 @@ impl Editors {
             if keep.end <= span.start {
                 s.set_selected_range(keep, cx);
             }
+        });
+        Ok(())
+    }
+
+    /// Applies a dependency plan (C-12) to the open tab for `path` as one editor edit (one
+    /// undo step), after the plan's own check that the buffer is the text it was made
+    /// from. `Err(None)`: the buffer changed (plan again); `Err(Some(why))`: refused.
+    pub fn apply_dep_plan(
+        &mut self,
+        path: &Path,
+        plan: &ide_hex::EditPlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Option<String>> {
+        let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
+            return Err(None);
+        };
+        if tab.read_only {
+            return Err(Some("mix.exs is open read-only (not UTF-8)".to_owned()));
+        }
+        let state = tab.state.clone();
+        let Some(text) = self.text_of(path) else {
+            return Err(None);
+        };
+        if plan.check(&text).is_err() {
+            return Err(None);
+        }
+        let (Some(first), Some(last)) = (plan.edits.first(), plan.edits.last()) else {
+            return Ok(());
+        };
+        let span = first.range.start..last.range.end;
+        let mut repl = String::new();
+        let mut at = span.start;
+        for e in &plan.edits {
+            repl.push_str(&text[at..e.range.start]);
+            repl.push_str(&e.text);
+            at = e.range.end;
+        }
+        repl.push_str(&text[at..span.end]);
+        let caret = span.start + repl.len();
+        state.update(cx, |s, cx| {
+            s.set_selected_range(span.clone(), cx);
+            s.replace(repl, window, cx);
+            s.set_selected_range(caret..caret, cx);
         });
         Ok(())
     }
@@ -611,6 +674,7 @@ impl Editors {
             diags: Vec::new(),
             diags_moved: false,
             gutter: None,
+            git: None,
             _subs: [sub],
         };
         let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
@@ -631,6 +695,12 @@ impl Editors {
         if crate::perf_edit::active() {
             crate::perf_edit::tab_inserting(&path, true);
         }
+        if let Some(view) = self.pending_views.remove(&path)
+            && line.is_none()
+        {
+            session_view::apply_view(&self.tabs[ix].state.clone(), &view, cx);
+        }
+        cx.emit(EditorsEvent::TabOpened(path.clone()));
         if !activate {
             // Inserted after the active tab: the active index is unchanged.
             return;
@@ -662,6 +732,7 @@ impl Editors {
             new_end: e.new_end_byte,
             after,
         }));
+        let resynced = synced.is_err();
         if let Err(e) = synced {
             log::error!(
                 "{}: view sync failed ({e}); resyncing from the editor",
@@ -685,6 +756,11 @@ impl Editors {
         let t0 = crate::perf_edit::active().then(Instant::now);
         self.lsp_note_edit(ix, cx);
         self.diags_follow_edits(ix, ev.edits(), cx);
+        if resynced {
+            self.git_rediff(ix, cx);
+        } else {
+            self.git_follow_edits(ix, ev.edits(), cx);
+        }
         if snippet && let [(e, after)] = ev.edits() {
             let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
             self.select_snippet_placeholder(ix, e.start_byte, &inserted, cx);
@@ -800,16 +876,20 @@ impl Editors {
         let Some(hit) = tab.state.read(cx).hit_test(ev.position) else {
             return false;
         };
-        let (
+        let (column, Some(row)) = (hit.area, hit.row) else {
+            return false;
+        };
+        match column {
             InputHitArea::Gutter {
                 column: Some(GutterColumn::Icons),
                 ..
-            },
-            Some(row),
-        ) = (hit.area, hit.row)
-        else {
-            return false;
-        };
+            } => {}
+            InputHitArea::Gutter {
+                column: Some(GutterColumn::Decorations),
+                ..
+            } => return self.git_strip_press(row, cx),
+            _ => return false,
+        }
         let marked = tab
             .gutter
             .as_ref()
@@ -949,8 +1029,15 @@ impl Editors {
             let state = tab.state.clone();
             state.update(cx, |s, cx| s.focus(window, cx));
             syntax::set_focused(tab.parse.clone());
-            self.observe_active =
-                Some(cx.observe(&state, |this, _, cx| this.update_cursor_facts(cx)));
+            self.observe_active = Some(cx.observe(&state, |this, state, cx| {
+                this.update_cursor_facts(cx);
+                // The session keeps the cursor (B-06): say so only when it moved.
+                let at = (state.entity_id(), state.read(cx).cursor());
+                if this.session_cursor != Some(at) {
+                    this.session_cursor = Some(at);
+                    cx.emit(EditorsEvent::SessionChanged);
+                }
+            }));
         }
         self.update_cursor_facts(cx);
         cx.emit(EditorsEvent::ActiveChanged);
@@ -1237,6 +1324,7 @@ impl Editors {
                 tab.diags.clear();
                 self.lsp_flush_tab(ix);
                 self.apply_diags(ix, cx);
+                self.git_rediff(ix, cx);
                 cx.emit(EditorsEvent::DirtyChanged);
                 cx.notify();
             }
@@ -1417,6 +1505,35 @@ impl Editors {
     /// The conflict banner's answers for the active tab.
     fn resolve_conflict(&mut self, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active else { return };
+        self.resolve_conflict_at(ix, reload, window, cx);
+    }
+
+    /// The compare view's answers (Reload from Disk / Keep Mine) for the tab of `path`.
+    pub fn resolve_conflict_for(
+        &mut self,
+        path: &Path,
+        reload: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
+            self.resolve_conflict_at(ix, reload, window, cx);
+        }
+    }
+
+    /// The buffer of the open file at `path` (an O(1) rope clone), for diffs.
+    pub fn rope_of(&self, path: &Path) -> Option<ide_doc::Rope> {
+        let tab = self.tabs.iter().find(|t| t.path == path)?;
+        self.store.get(tab.doc).map(|d| d.rope().clone())
+    }
+
+    fn resolve_conflict_at(
+        &mut self,
+        ix: usize,
+        reload: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(stamp) = self.tabs[ix].conflict.take() else {
             return;
         };
@@ -1833,6 +1950,18 @@ impl Editors {
             .child(div().flex_1().min_w_0().child(format!(
                 "{title} changed on disk. Your unsaved edits are still here."
             )))
+            .child({
+                let path = self.active().map(|t| t.path.clone()).unwrap_or_default();
+                Button::new("conflict-compare")
+                    .label("Compare")
+                    .ghost()
+                    .small()
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            cx.emit(EditorsEvent::Compare(path.clone()))
+                        }),
+                    )
+            })
             .child(
                 Button::new("conflict-reload")
                     .label("Reload")
