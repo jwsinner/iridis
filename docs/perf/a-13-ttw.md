@@ -163,9 +163,27 @@ prefetch, tree and file arrived one to two frames after the first frame (s1 +60â
 
 ## Windows (hosted runner, informational)
 
-See the run linked in the A-13 hand-off; the demo workflow's "Time-to-work" step puts the
-table in its job summary. Hosted runners have no GPU and no Elixir (`ttw.s3`/`s4`
-skipped); numbers are not reference numbers.
+Demo workflow run <https://github.com/jwsinner/iridis/actions/runs/50224197468> (hosted
+`windows-2025`, no GPU, no Elixir: `ttw.s3`/`s4` skipped; the packaged release binary via
+`perf-e2e --exe`). p50 / p95 ms:
+
+| Metric | p50 | p95 | Ã—floor |
+|---|---:|---:|---:|
+| `floor.ttw_s1` | 246.3 | 249.8 | |
+| `floor.exec` | 28.3 | 34.8 | |
+| `floor.ui` | 164.3 | 180.3 | |
+| `floor.highlight` | 216.2 | 222.1 | |
+| `launch.cold` (budget 500) | 189.4 | 241.1 | ok |
+| `ttw.s1.cold` | 368.5 | 372.6 | 1.50 |
+| `ttw.s2.cold` | 201.8 | 203.5 | |
+| `ttw.s1.warm` | 371.4 | 374.1 | 1.51 |
+| `ttw.s2.warm` | 205.1 | 210.3 | |
+
+On this runner the floor is the highlight thread (216 ms, again dominated by the query
+compile), not the window: finding 1 applies with more weight, and the ide-index highlighter
+compile itself becomes the floor's long pole. `floor.exec` is 28 ms (process creation and
+image loading on a hosted VM, Defender state unknown). The harness, the trace exit and the
+GUI ran unchanged on Windows.
 
 ## Not covered
 
