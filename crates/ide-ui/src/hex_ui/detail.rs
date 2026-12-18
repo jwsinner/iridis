@@ -608,7 +608,7 @@ impl PackageView {
             )
             .child(row("Add to").child(target_btn))
             .child(
-                div().pl(px(104.)).child(
+                div().pl(px(104.)).flex().child(
                     Button::new("hex-preview")
                         .label("Preview Change")
                         .primary()
