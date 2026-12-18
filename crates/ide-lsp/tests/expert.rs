@@ -634,3 +634,51 @@ fn library_fixture() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Expert under a non-UTF-8 locale (A-13 finding 5, ADR 0240). With `LC_ALL=C` the project's
+/// `elixir` printed a latin1 file-name warning that Expert 0.2.6 cannot parse, so it never
+/// found the runtime and never answered. The session gives the child a UTF-8 locale and
+/// `ELIXIR_ERL_OPTIONS=+fnu`; Expert must reach Ready and answer definition.
+#[test]
+fn non_utf8_locale() {
+    if !enabled() {
+        return;
+    }
+    let sup = Supervisor::new();
+    let root = fixture_copy("locale");
+    let account = root.join("lib/sample_bank/account.ex");
+    let text = std::fs::read_to_string(&account).unwrap();
+    let token = ide_mix::TrustStore::in_memory().trust(&root, None).unwrap();
+    let mut req = Request::trusted(&token);
+    req.method = MethodConfig::Inherited;
+    let mut tc = ide_mix::resolve(&sup, &req);
+    assert!(tc.is_usable(), "{}", tc.diagnostic_text());
+    // The user's environment: the C locale everywhere, no ELIXIR_ERL_OPTIONS.
+    for (k, v) in [("LC_ALL", "C"), ("LC_CTYPE", "C"), ("LANG", "C")] {
+        tc.env.push((k.into(), v.into()));
+    }
+    let expert = ProvisionOptions {
+        cache_root: Some(expert_cache()),
+        consent: DownloadConsent::Given,
+        ..ProvisionOptions::default()
+    };
+    let t0 = Instant::now();
+    let (mut s, rx) = Session::start(&sup, SessionConfig::new(&root, tc, expert)).unwrap();
+    let mut ev = Events {
+        rx,
+        seen: Vec::new(),
+    };
+    wait_ready(&mut ev);
+    s.open(&account, 1, text.clone());
+    let call = find(&text, "Ledger.record(", 0, "Ledger.".len() as u32);
+    let defs = poll_definition(&s, &account, 1, call, LONG);
+    assert!(defs[0].path.ends_with("ledger.ex"), "{defs:?}");
+    eprintln!("LC_ALL=C: definition answered {:?} after start", t0.elapsed());
+    ev.drain();
+    assert!(
+        !ev.seen.iter().any(|l| l.contains("native name encoding of latin1")),
+        "the latin1 warning reached Expert"
+    );
+    assert!(s.stop_and_wait(Duration::from_secs(10)));
+    let _ = std::fs::remove_dir_all(&root);
+}
