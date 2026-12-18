@@ -31,3 +31,14 @@ Running log of ticket work, decisions and deviations, newest first.
   triggers A-10b per the ticket. Keystroke path 49× floor: incremental extraction is the first
   follow-up. Lead check: `sample_bank` compiles warning-free and `mix test` passes (22 passed,
   1 skipped) on Elixir 1.20.5 / OTP 29.2. ADR renumbered 0011 → 0012 (collided with A-07's).
+- **A-02** merged: `ide-perf` markers (zero-cost when the `trace` feature is off, verified by
+  Callgrind), 4096-slot ring, Chrome trace JSON, per-thread counting allocator with
+  `assert_allocs!`; gungraun instruction benches and criterion wall benches compared base vs
+  head through `cargo xtask bench`; budgets/waivers checks; ratchet; perf-e2e scaffold; CI
+  `bench-instr` job on PRs (ADRs 0040–0042). Self-hosted runner steps in `perf/machines.md`.
+  Finding: highlighting a warm 60-line window costs 8.1M instructions, more than whole-file
+  extraction (6.9M): an A-10 follow-up.
+- **A-07 fixes** merged; cross-os CI green on Windows and macOS (run 50204280651). Root causes:
+  exited PIDs still listed in a Job Object; a wrong test baseline for inherited priority class;
+  `cmd /c` quoting in a test; macOS `getpriority(PRIO_DARWIN_PROCESS)` reading the caller's
+  state (now `proc_pidinfo`). ADR 0011 revised.
