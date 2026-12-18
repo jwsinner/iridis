@@ -42,6 +42,9 @@ pub const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 /// Default bound on waiting for the tree to disappear after forced termination.
 pub const DEFAULT_KILL_WAIT: Duration = Duration::from_secs(2);
 
+/// Default interval for repeating the graceful signal (Unix); see [`StopOptions::resend`].
+pub const DEFAULT_RESEND: Duration = Duration::from_secs(1);
+
 /// Default number of job records the audit log retains.
 pub const DEFAULT_AUDIT_CAPACITY: usize = 4096;
 
@@ -98,6 +101,12 @@ pub struct StopOptions {
     pub grace: Duration,
     /// How long to wait for the tree to disappear after forcing.
     pub kill_wait: Duration,
+    /// Unix only: repeat SIGTERM at this interval during the grace period (`None`: send it
+    /// once). A signal that arrives while a program is still installing its handlers can be
+    /// lost; the BEAM drops a SIGTERM received early in boot (observed with OTP 29). A
+    /// repeated SIGTERM is harmless to a program already shutting down, and at worst makes
+    /// it exit sooner, which is the point of the request.
+    pub resend: Option<Duration>,
 }
 
 impl Default for StopOptions {
@@ -105,6 +114,7 @@ impl Default for StopOptions {
         Self {
             grace: DEFAULT_GRACE,
             kill_wait: DEFAULT_KILL_WAIT,
+            resend: Some(DEFAULT_RESEND),
         }
     }
 }
@@ -450,7 +460,18 @@ impl OwnedProcess {
             if !opts.grace.is_zero() {
                 graceful_delivered = self.tree.graceful(&remaining);
                 if graceful_delivered {
-                    remaining = self.wait_empty(Instant::now() + opts.grace)?;
+                    let deadline = Instant::now() + opts.grace;
+                    loop {
+                        let until = opts
+                            .resend
+                            .map_or(deadline, |d| deadline.min(Instant::now() + d));
+                        remaining = self.wait_empty(until)?;
+                        let done = self.exit.is_some() && remaining.iter().all(|m| m.never_owned);
+                        if done || Instant::now() >= deadline {
+                            break;
+                        }
+                        self.tree.resend_graceful(&remaining);
+                    }
                 }
             }
             if self.exit.is_some() && remaining.iter().all(|m| m.never_owned) {

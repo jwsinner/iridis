@@ -74,6 +74,11 @@ impl Tree {
         sent
     }
 
+    /// Repeats SIGTERM (see `StopOptions::resend`).
+    pub(crate) fn resend_graceful(&mut self, members: &[Member]) {
+        signal_members(members, libc::SIGTERM);
+    }
+
     pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
         signal_members(members, libc::SIGKILL);
         Ok(())

@@ -36,8 +36,8 @@ use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
     GetExitCodeProcess, GetPriorityClass, IDLE_PRIORITY_CLASS, INFINITE, NORMAL_PRIORITY_CLASS,
     OpenProcess, OpenThread, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
-    SetPriorityClass, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
+    PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    ResumeThread, SetPriorityClass, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
@@ -204,7 +204,10 @@ impl Tree {
             return true;
         }
         let mut delivered = false;
-        if self.console_shared {
+        // Only while the root lives is its PID certainly a live process-group ID: Windows
+        // treats an ID that names no group like 0 and signals the whole console, which
+        // would include the IDE itself.
+        if self.console_shared && members.iter().any(|m| m.pid == self.leader) {
             // The root was created with CREATE_NEW_PROCESS_GROUP; its PID is the group ID.
             // SAFETY: plain call.
             delivered |= unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.leader) } != 0;
@@ -212,6 +215,10 @@ impl Tree {
         delivered |= close_windows(members);
         delivered
     }
+
+    /// No-op: console events are not repeated (a second CTRL_BREAK would open the BEAM's
+    /// break menu), and a pseudoconsole closes once.
+    pub(crate) fn resend_graceful(&mut self, _members: &[Member]) {}
 
     pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
         if members.iter().any(|m| m.never_owned) {
@@ -236,6 +243,13 @@ impl Tree {
 
     /// CTRL_BREAK_EVENT to the root's process group (pipe mode).
     pub(crate) fn interrupt(&self) -> io::Result<()> {
+        // See `graceful`: never target a group ID that may no longer exist.
+        if !process_alive(self.leader) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "root process has exited",
+            ));
+        }
         // SAFETY: plain call.
         check(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.leader) })
     }
@@ -306,7 +320,8 @@ fn open_process(access: u32, pid: u32) -> io::Result<Handle> {
 }
 
 fn process_alive(pid: u32) -> bool {
-    let Ok(h) = open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid) else {
+    // Waiting on a process handle needs SYNCHRONIZE access.
+    let Ok(h) = open_process(PROCESS_SYNCHRONIZE, pid) else {
         return false;
     };
     // SAFETY: valid handle.
