@@ -106,3 +106,12 @@ Running log of ticket work, decisions and deviations, newest first.
   the cost is inside ropey and a second rope type (crop is ~1.5–4× cheaper per op) would add
   a second edit or conversion to every keystroke. Revisit if gpui-component changes rope.
   B-02 integration steps are in ADR 0121.
+- **A-13** merged (ADRs 0110–0112): always-on ide-perf markers in the GUI (s1 = first frame
+  with tree + restored active file highlighted; s2 = workspace outline applied; s3 = Expert's
+  first definition; s4 = toolchain resolved + formatter ready), IDE vs toolchain split,
+  `cargo xtask perf-e2e` GUI scenarios (cold/warm via `IRIDIS_DATA_DIR`), session restore.
+  Linux (Xvfb, software rendering) p50: s1 207 ms (2.44× its 85 ms floor), s2 100 ms,
+  s3 3.3 s cold / 2.3 s warm (≈ all toolchain), `launch.cold` 86 ms. **Windows runner:**
+  `launch.cold` 189 ms, s1 369 ms (1.5× floor), s2 202 ms. Findings: ~90 ms of s1 is
+  gpui-component compiling tree-sitter queries on the UI thread (B-02 fix); Expert fails
+  under a non-UTF-8 locale (C-04: set the child's locale); toolchain resolve (192 ms) gates s3/s4.

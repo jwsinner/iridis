@@ -63,6 +63,27 @@ jobs:
         with:
           name: Iridis-demo-windows-x86_64
           path: Iridis-demo-windows-x86_64.zip
+      # Informational (ADR 0112): time-to-work of the packaged binary on the hosted runner,
+      # without an Elixir toolchain (ttw.s3/s4 are skipped). Hosted numbers are not reference
+      # numbers (tickets.md §3.5), so nothing is written to perf/results.
+      - name: Time-to-work (perf-e2e, informational)
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          cargo xtask perf-e2e --exe target/release/iridis.exe --no-write \
+            --scenario ttw-floor,launch-empty,ttw-library-cold,ttw-library-warm 2>&1 | tee perf-e2e.log
+          { echo "### Time to work (hosted windows-2025, informational)"; echo; grep '^|' perf-e2e.log || echo "no table: see the log"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: perf-e2e-windows-traces
+          path: |
+            perf-e2e.log
+            target/perf/e2e/*/run-*.json
+            target/perf/e2e/*/data*/logs/
+          if-no-files-found: ignore
       - name: Publish prerelease
         if: github.ref == 'refs/heads/main'
         shell: bash

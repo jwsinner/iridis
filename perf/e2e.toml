@@ -2,11 +2,12 @@
 # §3.5). Schema: xtask/src/perf/e2e.rs. Protected path.
 #
 # Each run starts the app with IRIDIS_TRACE (output file), IRIDIS_TRACE_LAUNCH_UNIX_NS (the
-# spawn time, the trace's zero) and IRIDIS_TRACE_EXIT_AFTER (the phase at which the app writes
-# its trace and quits). Metrics are durations between two trace events, in ms.
+# spawn time, the trace's zero) and IRIDIS_TRACE_EXIT_AFTER (the phases after which the app
+# writes its trace and quits). Metrics are durations between two trace events, in ms.
+# Time-to-work stages and markers: ADR 0110; IDE overhead vs toolchain time: ADR 0111;
+# cold/warm, data directory, trust switch and floor: ADR 0112 and docs/perf/a-13-ttw.md.
 
-# Harness self-test until the GUI adopts the markers (ticket A-13 adds the `ide-ui`
-# scenarios: cold and warm open of the fixtures, measuring ttw.s1-s4 and launch.cold).
+# Harness self-test: runs anywhere (no display, no toolchain).
 [[scenario]]
 name = "trace-demo"
 description = "ide-perf example app marking the time-to-work phases with stand-in work"
@@ -33,3 +34,168 @@ to = "editor.file_visible"
 name = "harness.trace_demo.ttw_s4"
 from = "launch"
 to = "run.first_runnable"
+
+# ---- Iridis (ide-ui) time to work, ticket A-13 -------------------------------------------
+# GUI scenarios: on Linux without a display the harness starts a private Xvfb. ttw.s3 and
+# ttw.s4 need Elixir/OTP on PATH (skipped with a note otherwise) and network on the first run
+# (Expert download, the fixture's dev deps); IRIDIS_TRUST_FOR_PERF=1 lets the app run the
+# toolchain and Expert in the scenario's own copy of the fixture.
+
+# Speed-of-light floor for ttw.s1: exec + UI init + one window's first frame, in parallel
+# with session read + parse and highlight of the file's first screen (`iridis --perf-floor`).
+[[scenario]]
+name = "ttw-floor"
+description = "ttw.s1 floor: minimal window + session read + one-screen highlight"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["--perf-floor", "{project}/lib/sample_bank/account.ex"]
+project = "fixtures/library"
+state = "cold"
+fixture = "library"
+runs = 10
+warmup = 2
+timeout_s = 60
+exit_after = ["ui.first_frame", "floor.highlighted"]
+
+[[scenario.metric]]
+name = "floor.ttw_s1"
+from = "launch"
+to = ["ui.first_frame", "floor.highlighted"]
+
+[[scenario.metric]]
+name = "floor.exec"
+from = "launch"
+to = "process.start"
+
+[[scenario.metric]]
+name = "floor.ui"
+from = "process.start"
+to = "ui.first_frame"
+
+[[scenario.metric]]
+name = "floor.highlight"
+from = "process.start"
+to = "floor.highlighted"
+
+# launch.cold as budgeted (fixture "empty"): an empty folder, first-ever launch.
+[[scenario]]
+name = "launch-empty"
+description = "launch.cold: process start to the first frame, empty folder, fresh app data"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}"]
+empty_project = true
+state = "cold"
+fixture = "empty"
+runs = 10
+warmup = 2
+timeout_s = 60
+exit_after = "ui.first_frame"
+
+[[scenario.metric]]
+name = "launch.cold"
+from = "launch"
+to = "ui.first_frame"
+
+# First-ever open of the library fixture: fresh app data (no session, no formatter cache),
+# no _build/.expert in the project (deps stay fetched). The file is given on the command line.
+[[scenario]]
+name = "ttw-library-cold"
+description = "time to work, cold: first-ever open of the library fixture"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}", "{project}/lib/sample_bank/account.ex"]
+project = "fixtures/library"
+state = "cold"
+env = { IRIDIS_TRUST_FOR_PERF = "1" }
+fixture = "library"
+runs = 5
+warmup = 1
+timeout_s = 300
+exit_after = ["editor.file_visible", "index.syntactic_ready", "lsp.expert_ready", "run.first_runnable"]
+
+[[scenario.metric]]
+name = "launch.first_frame.cold"
+from = "launch"
+to = "ui.first_frame"
+
+[[scenario.metric]]
+name = "ttw.s1.cold"
+from = "launch"
+to = "editor.file_visible"
+split = true
+floor = "floor.ttw_s1"
+
+[[scenario.metric]]
+name = "ttw.s2.cold"
+from = "launch"
+to = "index.syntactic_ready"
+split = true
+
+[[scenario.metric]]
+name = "ttw.s3.cold"
+from = "launch"
+to = "lsp.expert_ready"
+toolchain = [["toolchain.resolve.start", "toolchain.resolve.end"], ["lsp.expert_spawned", "lsp.expert_ready"]]
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "ttw.s4.cold"
+from = "launch"
+to = "run.first_runnable"
+toolchain = [["toolchain.resolve.start", "toolchain.resolve.end"], ["exunit.formatter.start", "exunit.formatter.end"]]
+requires_toolchain = true
+
+# Reopen: same app data and project; the warm-up run opens the file, the measured runs
+# restore it from the session (no file argument).
+[[scenario]]
+name = "ttw-library-warm"
+description = "time to work, warm: reopen of the library fixture (session restore)"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}"]
+prime_args = ["{project}", "{project}/lib/sample_bank/account.ex"]
+project = "fixtures/library"
+state = "warm"
+env = { IRIDIS_TRUST_FOR_PERF = "1" }
+fixture = "library"
+runs = 5
+warmup = 1
+timeout_s = 300
+exit_after = ["editor.file_visible", "index.syntactic_ready", "lsp.expert_ready", "run.first_runnable"]
+
+[[scenario.metric]]
+name = "launch.first_frame.warm"
+from = "launch"
+to = "ui.first_frame"
+
+[[scenario.metric]]
+name = "ttw.s1.warm"
+from = "launch"
+to = "editor.file_visible"
+split = true
+floor = "floor.ttw_s1"
+
+[[scenario.metric]]
+name = "ttw.s2.warm"
+from = "launch"
+to = "index.syntactic_ready"
+split = true
+
+[[scenario.metric]]
+name = "ttw.s3.warm"
+from = "launch"
+to = "lsp.expert_ready"
+toolchain = [["toolchain.resolve.start", "toolchain.resolve.end"], ["lsp.expert_spawned", "lsp.expert_ready"]]
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "ttw.s4.warm"
+from = "launch"
+to = "run.first_runnable"
+toolchain = [["toolchain.resolve.start", "toolchain.resolve.end"], ["exunit.formatter.start", "exunit.formatter.end"]]
+requires_toolchain = true

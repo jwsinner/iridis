@@ -95,11 +95,28 @@ nightly jobs are skipped (ADR 0005, ADR 0042). Steps:
    With turbo off the cores run at the 2.5 GHz base clock, which is what makes runs
    comparable; the absolute numbers are therefore slower than an interactive session.
 
-4. **Queueing.** The `bench-wall` and `perf-nightly` jobs share the concurrency group
+4. **GUI and toolchain for the time-to-work scenarios** (ADR 0112). The nightly launches
+   the real `iridis` binary; the runner user needs GPUI's build and runtime libraries, Xvfb
+   if the machine has no logged-in display (the harness starts its own on `:90`–`:119`),
+   and one Elixir cell first on `PATH` (without it `ttw.s3`/`ttw.s4` are skipped):
+
+   ```sh
+   sudo apt-get install -y xvfb mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 \
+     fonts-dejavu-core fontconfig clang cmake libfontconfig-dev libfreetype-dev \
+     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+     libvulkan-dev libssl-dev libzstd-dev
+   ```
+
+   Install the cell the founder uses (asdf/mise or the A-04 matrix's toolchains) into the
+   runner's profile and keep Expert's engine cache warm (one interactive `iridis` launch on
+   the fixture as `iridis-runner`). Without a GPU, numbers are software-rendered (llvmpipe)
+   and must say so in the machine label.
+
+5. **Queueing.** The `bench-wall` and `perf-nightly` jobs share the concurrency group
    `iridis-perf-runner`, so they never overlap each other. Avoid heavy local builds during
    the nightly window (03:30 UTC), or move the cron in `.github/workflows/perf-nightly.yml`.
 
-5. **Enable the jobs.** Repository → Settings → Secrets and variables → Actions → Variables:
+6. **Enable the jobs.** Repository → Settings → Secrets and variables → Actions → Variables:
 
    | Variable | Value | Effect |
    |---|---|---|
@@ -118,4 +135,6 @@ IRIDIS_PERF_MACHINE=founder-macos just perf-e2e      # or founder-windows (Power
 ```
 
 Close other apps first, plug in the power supply, and on Windows note whether Defender
-real-time protection was on. Commit the new file under `perf/results/<os>/` in a PR.
+real-time protection was on. The time-to-work scenarios need an Elixir cell on `PATH` for
+`ttw.s3`/`ttw.s4` (otherwise skipped) and open the app window for a few seconds per run:
+leave the session unlocked and don't touch the window (details: `perf/README.md`). Commit the new file under `perf/results/<os>/` in a PR.

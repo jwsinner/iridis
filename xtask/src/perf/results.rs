@@ -9,15 +9,18 @@
 //!   "dirty": false,
 //!   "machine": { "label": "founder-linux", "cpu": "…", "logical_cpus": 16 },
 //!   "scenarios": [
-//!     { "name": "trace-demo", "runs": 10,
+//!     { "name": "trace-demo", "runs": 10,           // "state": "cold" | "warm" for ttw-*
 //!       "metrics": [
 //!         { "metric": "harness.trace_demo.ttw_s1", "fixture": "none", "unit": "ms",
 //!           "samples": [4.1, 4.0, …], "p50": 4.05, "p95": 4.3, "min": 4.0, "max": 4.3,
-//!           "budget": { "threshold": 1000.0, "value": 4.3, "pass": true, "waived": false } } ] } ]
+//!           "budget": { "threshold": 1000.0, "value": 4.3, "pass": true, "waived": false },
+//!           "floor": 3.2, "x_floor": 1.27 } ] } ]           // floor/x_floor: optional
 //! }
 //! ```
 //!
-//! `samples` are authoritative; the other numbers are summaries for reading. File names sort
+//! `samples` are authoritative; the other numbers are summaries for reading. Time-to-work
+//! metrics come in threes: `ttw.s1.cold` (the stage), `ttw.s1.cold.ide` (IDE overhead) and
+//! `ttw.s1.cold.toolchain` (toolchain time), sample by sample `total = ide + toolchain`. File names sort
 //! chronologically, which is the order the ratchet reads them in.
 
 use std::path::{Path, PathBuf};
@@ -66,6 +69,9 @@ pub struct ScenarioResult {
     pub name: String,
     /// Measured runs (warm-up runs excluded).
     pub runs: u32,
+    /// `cold` or `warm` for time-to-work scenarios (absent otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     /// Metrics.
     pub metrics: Vec<MetricResult>,
 }
@@ -92,6 +98,12 @@ pub struct MetricResult {
     /// Budget comparison, if a budget applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<BudgetCheck>,
+    /// Speed-of-light floor (p50 of the floor scenario's metric, same unit), if measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<f64>,
+    /// `p50 / floor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_floor: Option<f64>,
 }
 
 /// How a metric compared with its budget.
@@ -121,6 +133,8 @@ impl MetricResult {
             max: samples.iter().copied().fold(f64::NEG_INFINITY, f64::max),
             samples,
             budget: None,
+            floor: None,
+            x_floor: None,
         }
     }
 }

@@ -366,6 +366,8 @@ impl Actor {
         self.generation += 1;
         self.attempt += 1;
         let generation = self.generation;
+        // Starts the Expert toolchain span (spawn to first definition; ADR 0111).
+        ide_perf::mark(ide_perf::Phase::ExpertSpawned);
         let launched = match self.launcher.launch() {
             Ok(l) => l,
             Err(e) => {
@@ -484,6 +486,7 @@ impl Actor {
                 since: Instant::now(),
             };
         }
+        ide_perf::mark(ide_perf::Phase::ExpertInitialized);
         self.emit(Event::Status(Status::Ready(caps)));
     }
 

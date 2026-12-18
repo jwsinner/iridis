@@ -44,6 +44,18 @@
 //! (`args.seq`). Phase names are [`Phase::name`]. `tid` 1 is the thread that started
 //! tracing; other threads are numbered in the order they first mark.
 //!
+//! After the instant events come **toolchain spans** (since format version 2): for each
+//! phase that starts one ([`Phase::toolchain_span`]), the first occurrence paired with the
+//! first later occurrence of its end phase, as a complete event:
+//!
+//! ```json
+//! {"name":"toolchain.resolve","cat":"toolchain","ph":"X","ts":21000.000,"dur":152000.000,
+//!  "pid":4242,"tid":3,"args":{"ts_ns":21000000,"dur_ns":152000000}}
+//! ```
+//!
+//! They are derived from the instant events (which stay authoritative) and exist so the
+//! toolchain's share of a stage is visible in Perfetto.
+//!
 //! [Chrome trace event JSON]: https://docs.google.com/document/d/1CvAClvFfyA5R-PhYUmn5OOQtYMH4h6I0nSsKchNAySU
 
 use std::cell::Cell;
@@ -51,23 +63,23 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::Phase;
+use crate::{Phase, PhaseSet};
 
 /// Number of events the ring holds before it overwrites the oldest. A power of two.
 pub const CAPACITY: usize = 4096;
 
 /// Version of the trace file format described in the module docs.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Environment variable naming the trace output file; tracing is on when it is set.
 pub const ENV_OUTPUT: &str = "IRIDIS_TRACE";
 /// Environment variable with the launcher's spawn time, Unix nanoseconds (optional).
 pub const ENV_LAUNCH_UNIX_NS: &str = "IRIDIS_TRACE_LAUNCH_UNIX_NS";
-/// Environment variable naming the [`Phase`] after which the app should write the trace and
-/// exit (optional; see [`crate::finish_if`]).
+/// Environment variable naming the [`Phase`] (or a comma-separated list of phases) after which
+/// the app should write the trace and exit (optional; see [`crate::finish_if`]).
 pub const ENV_EXIT_AFTER: &str = "IRIDIS_TRACE_EXIT_AFTER";
 
 /// One recorded marker.
@@ -151,6 +163,21 @@ impl<const N: usize> Ring<N> {
         slot.seq.store(seq * 2 + 2, Ordering::Release);
     }
 
+    pub(crate) fn reached(&self) -> PhaseSet {
+        let head = self.head.load(Ordering::Acquire);
+        let mut set = PhaseSet::EMPTY;
+        for seq in head.saturating_sub(N as u64)..head {
+            let slot = &self.slots[(seq as usize) & (N - 1)];
+            if slot.seq.load(Ordering::Acquire) != seq * 2 + 2 {
+                continue;
+            }
+            if let Some(p) = Phase::from_id((slot.meta.load(Ordering::Relaxed) & 0xffff) as u16) {
+                set = set.with(p);
+            }
+        }
+        set
+    }
+
     pub(crate) fn snapshot(&self) -> Snapshot {
         let head = self.head.load(Ordering::Acquire);
         let start = head.saturating_sub(N as u64);
@@ -185,12 +212,14 @@ impl<const N: usize> Ring<N> {
 /// How a trace is recorded and where it goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceConfig {
-    /// File the trace is written to by [`finish`].
-    pub output: PathBuf,
+    /// File the trace is written to by [`finish`]; `None` records in memory only (for an
+    /// in-app performance view, [`first_marks`]).
+    pub output: Option<PathBuf>,
     /// The launcher's spawn time in Unix nanoseconds; becomes the trace zero.
     pub launch_unix_ns: Option<u64>,
-    /// Phase after which [`crate::finish_if`] returns `true`.
-    pub exit_after: Option<Phase>,
+    /// Phases after which [`crate::finish_if`] returns `true`: once **all** of them were
+    /// recorded, at whichever of them is reached last. Empty: never.
+    pub exit_after: PhaseSet,
     /// Shown as the process name in trace viewers.
     pub process_name: String,
 }
@@ -208,24 +237,38 @@ impl TraceConfig {
             }
             parsed
         });
-        let exit_after = std::env::var(ENV_EXIT_AFTER).ok().and_then(|v| {
-            let parsed = Phase::from_name(v.trim());
-            if parsed.is_none() {
-                eprintln!("ide-perf: ignoring {ENV_EXIT_AFTER}={v:?} (unknown phase)");
-            }
-            parsed
-        });
-        let process_name = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "iridis".to_owned());
+        let exit_after = match std::env::var(ENV_EXIT_AFTER) {
+            Ok(v) => PhaseSet::parse(&v).unwrap_or_else(|bad| {
+                eprintln!("ide-perf: ignoring {ENV_EXIT_AFTER}={v:?} (unknown phase {bad:?})");
+                PhaseSet::EMPTY
+            }),
+            Err(_) => PhaseSet::EMPTY,
+        };
         Some(TraceConfig {
-            output: PathBuf::from(output),
+            output: Some(PathBuf::from(output)),
             launch_unix_ns,
             exit_after,
-            process_name,
+            process_name: exe_name(),
         })
     }
+
+    /// Records in memory only: no file, no exit phase, the zero is the start. For apps that
+    /// show their own markers (an About/Performance view) when no trace was requested.
+    pub fn in_memory() -> TraceConfig {
+        TraceConfig {
+            output: None,
+            launch_unix_ns: None,
+            exit_after: PhaseSet::EMPTY,
+            process_name: exe_name(),
+        }
+    }
+}
+
+fn exe_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "iridis".to_owned())
 }
 
 struct State {
@@ -240,6 +283,8 @@ struct State {
 static RING: Ring<CAPACITY> = Ring::new();
 static STATE: OnceLock<State> = OnceLock::new();
 static NEXT_TID: AtomicU32 = AtomicU32::new(1);
+/// Set by the first [`finish_if`] that ends the run, so the trace is written once.
+static FINISHED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static TID: Cell<u32> = const { Cell::new(0) };
@@ -303,9 +348,43 @@ pub fn init_from_env() {
     }
 }
 
+/// Starts recording in memory ([`TraceConfig::in_memory`]) unless tracing already runs.
+/// Call it after [`crate::init`] when the app shows its own markers.
+pub fn ensure_recording() {
+    if STATE.get().is_none() {
+        start(TraceConfig::in_memory());
+    }
+}
+
 /// Whether tracing has been started.
 pub fn is_enabled() -> bool {
     STATE.get().is_some()
+}
+
+/// Whether a trace file will be written (tracing started with an output file).
+pub fn writes_file() -> bool {
+    STATE.get().is_some_and(|s| s.config.output.is_some())
+}
+
+/// Nanoseconds from the launch (the harness's spawn time) to the start of tracing, if the
+/// launcher passed its spawn time ([`ENV_LAUNCH_UNIX_NS`]).
+pub fn launch_to_start_ns() -> Option<u64> {
+    STATE
+        .get()
+        .and_then(|s| s.launch_zero.then_some(s.zero_offset_ns))
+}
+
+/// The first recorded time of every phase, indexed by [`Phase::id`], in nanoseconds since
+/// tracing started (normally `main`). `None`: not reached, overwritten, or tracing is off.
+pub fn first_marks() -> [Option<u64>; Phase::ALL.len()] {
+    let mut out = [None; Phase::ALL.len()];
+    for e in snapshot().events {
+        let slot = &mut out[e.phase.id() as usize];
+        if slot.is_none() {
+            *slot = Some(e.ts_ns);
+        }
+    }
+    out
 }
 
 /// Records `phase` now. Prefer [`crate::mark`], which compiles to nothing without the
@@ -326,12 +405,15 @@ pub fn snapshot() -> Snapshot {
 }
 
 /// Writes the trace to the configured output file (atomically: a temporary file in the same
-/// directory, then a rename). Returns the path written, or `None` if tracing is off.
+/// directory, then a rename). Returns the path written, or `None` if tracing is off or
+/// records in memory only.
 pub fn finish() -> io::Result<Option<PathBuf>> {
     let Some(state) = STATE.get() else {
         return Ok(None);
     };
-    let out = &state.config.output;
+    let Some(out) = &state.config.output else {
+        return Ok(None);
+    };
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -347,21 +429,34 @@ pub fn finish() -> io::Result<Option<PathBuf>> {
     Ok(Some(out.clone()))
 }
 
-/// See [`crate::finish_if`].
+/// See [`crate::finish_if`]. With several exit phases, returns `true` (and writes the trace,
+/// once per process) when `phase` is one of them and all of them have been recorded.
 pub fn finish_if(phase: Phase) -> bool {
     let Some(state) = STATE.get() else {
         return false;
     };
-    if state.config.exit_after != Some(phase) {
+    let want = state.config.exit_after;
+    if !want.contains(phase) || !reached().contains_all(want) {
         return false;
     }
-    if let Err(e) = finish() {
-        eprintln!(
-            "ide-perf: could not write trace to {}: {e}",
-            state.config.output.display()
-        );
+    if !FINISHED.swap(true, Ordering::AcqRel)
+        && let Err(e) = finish()
+    {
+        let out = state
+            .config
+            .output
+            .as_deref()
+            .unwrap_or(std::path::Path::new(""));
+        eprintln!("ide-perf: could not write trace to {}: {e}", out.display());
     }
     true
+}
+
+/// The phases recorded so far (and still in the ring). A scan of the ring, without
+/// allocating: [`finish_if`] calls it only for exit phases, so `record` stays as cheap as
+/// before.
+fn reached() -> PhaseSet {
+    RING.reached()
 }
 
 /// Writes `ts_ns` (nanoseconds) as Chrome's microseconds with three decimals, exactly.
@@ -427,6 +522,36 @@ fn write_chrome_json(w: &mut impl Write, state: &State, snap: &Snapshot) -> io::
             write!(w, ",\"metric\":\"{m}\"")?;
         }
         w.write_all(b"}}")?;
+    }
+    for e in &snap.events {
+        let Some((end, name)) = e.phase.toolchain_span() else {
+            continue;
+        };
+        let first = snap.events.iter().find(|x| x.phase == e.phase);
+        if first.map(|f| f.seq) != Some(e.seq) {
+            continue;
+        }
+        let Some(done) = snap
+            .events
+            .iter()
+            .find(|x| x.phase == end && x.ts_ns >= e.ts_ns)
+        else {
+            continue;
+        };
+        let ts = state.zero_offset_ns + e.ts_ns;
+        let dur = done.ts_ns - e.ts_ns;
+        write!(
+            w,
+            ",\n{{\"name\":\"{name}\",\"cat\":\"toolchain\",\"ph\":\"X\",\"ts\":"
+        )?;
+        write_us(w, ts)?;
+        w.write_all(b",\"dur\":")?;
+        write_us(w, dur)?;
+        write!(
+            w,
+            ",\"pid\":{pid},\"tid\":{},\"args\":{{\"ts_ns\":{ts},\"dur_ns\":{dur}}}}}",
+            e.tid
+        )?;
     }
     w.write_all(b"\n]}\n")
 }

@@ -318,6 +318,7 @@ threshold = 16.0
                 scenarios: vec![ScenarioResult {
                     name: "synthetic".into(),
                     runs: launch.len() as u32,
+                    state: None,
                     metrics: vec![
                         MetricResult::new("launch.cold", "empty", "ms", launch.clone()),
                         MetricResult::new("edit.open", "large-file-10k", "ms", open.clone()),

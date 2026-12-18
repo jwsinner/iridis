@@ -245,7 +245,8 @@ const USAGE: &str = "usage: cargo xtask <command>
       --rebuild-base         re-measure the base even if cached (instr)
       --selftest             prove the gate fails on a deliberately slowed sample
   perf-e2e [opts]            end-to-end scenarios (perf/e2e.toml) -> perf/results/<os>/
-      --scenario <name>  --runs <n>  --out <dir>  --no-write
+      --scenario <name>[,<name>…] (repeatable)  --runs <n>  --out <dir>  --no-write
+      --exe <iridis binary> (skip building ide-ui)  --no-xvfb (Linux: never start Xvfb)
   perf check-budgets         validate perf/budgets.toml
   perf check-waivers         fail on expired or malformed waivers  [--today YYYY-MM-DD]
   perf ratchet [opts]        propose tightened budgets from recent results
@@ -362,13 +363,23 @@ fn e2e_cmd(mut a: Args) -> Res<()> {
         Some(r) => Some(r.parse().map_err(|_| format!("--runs: bad number {r:?}"))?),
         None => None,
     };
+    let scenarios = a
+        .values("--scenario")?
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect();
     let opts = perf::e2e::E2eOpts {
-        scenario: a.value("--scenario")?,
+        scenarios,
         runs,
         out_dir: a
             .value("--out")?
             .map_or_else(|| root().join("perf/results"), PathBuf::from),
         no_write: a.flag("--no-write"),
+        exe: a.value("--exe")?.map(PathBuf::from),
+        no_xvfb: a.flag("--no-xvfb"),
         today: a.today()?,
     };
     a.done()?;

@@ -2,6 +2,10 @@
 # Skipped until the self-hosted runner exists and the repository variable
 # IRIDIS_PERF_RUNNER is 'true' (perf/machines.md).
 #
+# The time-to-work scenarios (perf/e2e.toml, ADR 0112) launch the real GUI: the runner needs
+# GPUI's runtime libraries, Xvfb when it has no display (the harness starts one), and one
+# Elixir cell on PATH for ttw.s3/s4 (without it those stages are skipped with a note).
+#
 # 1. `cargo xtask perf-e2e` writes a result file; it is pushed to the `perf-results` branch,
 #    which keeps the nightly history without a PR per night.
 # 2. `cargo xtask perf ratchet` reads that history. If a budget was beaten by > 10% in the
@@ -31,6 +35,8 @@ jobs:
       cancel-in-progress: false
     env:
       IRIDIS_PERF_MACHINE: ${{ vars.IRIDIS_PERF_MACHINE || 'founder-linux' }}
+      # Expert cannot parse elixir's latin1-locale warning (docs/perf/a-13-ttw.md).
+      LANG: C.UTF-8
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4

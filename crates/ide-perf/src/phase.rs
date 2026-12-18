@@ -35,11 +35,34 @@ pub enum Phase {
     TestResultShown = 9,
     /// The running app or IEx session reflects the change. Ends `s2f.app`.
     AppReflected = 10,
+    /// Toolchain resolution for the project started (toolchain span; ADR 0111).
+    ToolchainResolveStart = 11,
+    /// Toolchain resolution finished.
+    ToolchainResolveEnd = 12,
+    /// The Expert process was spawned (marked by `ide-lsp`). Starts the Expert toolchain span,
+    /// which [`Phase::ExpertReady`] ends.
+    ExpertSpawned = 13,
+    /// Expert answered `initialize` (marked by `ide-lsp`; informational).
+    ExpertInitialized = 14,
+    /// Preparing the ExUnit formatter for the toolchain started (cache check or compile).
+    FormatterPrepareStart = 15,
+    /// The ExUnit formatter is ready (or failed).
+    FormatterPrepareEnd = 16,
+    /// The UI framework is initialised and the app's startup callback runs.
+    AppInit = 17,
+    /// The platform window exists and its root view is being built.
+    WindowOpened = 18,
+    /// The previous session's state was read from disk (or found absent).
+    SessionRead = 19,
+    /// The project walk finished (file tree data ready, not yet drawn).
+    ProjectWalked = 20,
+    /// Floor runs only (`iridis --perf-floor`): one screen of the file read and highlighted.
+    FloorHighlighted = 21,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 11] = [
+    pub const ALL: [Phase; 22] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -51,6 +74,17 @@ impl Phase {
         Phase::DiagnosticsShown,
         Phase::TestResultShown,
         Phase::AppReflected,
+        Phase::ToolchainResolveStart,
+        Phase::ToolchainResolveEnd,
+        Phase::ExpertSpawned,
+        Phase::ExpertInitialized,
+        Phase::FormatterPrepareStart,
+        Phase::FormatterPrepareEnd,
+        Phase::AppInit,
+        Phase::WindowOpened,
+        Phase::SessionRead,
+        Phase::ProjectWalked,
+        Phase::FloorHighlighted,
     ];
 
     /// The stable name written to trace files.
@@ -67,6 +101,17 @@ impl Phase {
             Phase::DiagnosticsShown => "save.diagnostics_shown",
             Phase::TestResultShown => "save.test_result_shown",
             Phase::AppReflected => "save.app_reflected",
+            Phase::ToolchainResolveStart => "toolchain.resolve.start",
+            Phase::ToolchainResolveEnd => "toolchain.resolve.end",
+            Phase::ExpertSpawned => "lsp.expert_spawned",
+            Phase::ExpertInitialized => "lsp.expert_initialized",
+            Phase::FormatterPrepareStart => "exunit.formatter.start",
+            Phase::FormatterPrepareEnd => "exunit.formatter.end",
+            Phase::AppInit => "ui.app_init",
+            Phase::WindowOpened => "ui.window_opened",
+            Phase::SessionRead => "workspace.session_read",
+            Phase::ProjectWalked => "workspace.walked",
+            Phase::FloorHighlighted => "floor.highlighted",
         }
     }
 
@@ -81,7 +126,22 @@ impl Phase {
             Phase::DiagnosticsShown => Some("s2f.diag"),
             Phase::TestResultShown => Some("s2f.test"),
             Phase::AppReflected => Some("s2f.app"),
-            Phase::ProcessStart | Phase::WorkspaceRestored | Phase::SaveIssued => None,
+            _ => None,
+        }
+    }
+
+    /// For a phase that starts a toolchain span (time spent in Mix, the compiler or Expert
+    /// rather than in the IDE; tickets.md §3.2), the phase that ends it and the span's name.
+    /// Trace files show these spans as complete (`"ph":"X"`) events in the `toolchain`
+    /// category; `cargo xtask perf-e2e` subtracts them from a stage to get its IDE overhead.
+    pub const fn toolchain_span(self) -> Option<(Phase, &'static str)> {
+        match self {
+            Phase::ToolchainResolveStart => Some((Phase::ToolchainResolveEnd, "toolchain.resolve")),
+            Phase::ExpertSpawned => Some((Phase::ExpertReady, "toolchain.expert")),
+            Phase::FormatterPrepareStart => {
+                Some((Phase::FormatterPrepareEnd, "toolchain.exunit_formatter"))
+            }
+            _ => None,
         }
     }
 
@@ -105,6 +165,70 @@ impl Phase {
     }
 }
 
+/// A set of phases (a bit per discriminant), e.g. the phases a perf run waits for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PhaseSet(u64);
+
+impl PhaseSet {
+    /// No phases.
+    pub const EMPTY: PhaseSet = PhaseSet(0);
+
+    /// The set holding `phases`.
+    pub const fn of(phases: &[Phase]) -> PhaseSet {
+        let mut bits = 0u64;
+        let mut i = 0;
+        while i < phases.len() {
+            bits |= 1 << phases[i].id();
+            i += 1;
+        }
+        PhaseSet(bits)
+    }
+
+    /// This set plus `phase`.
+    pub const fn with(self, phase: Phase) -> PhaseSet {
+        PhaseSet(self.0 | 1 << phase.id())
+    }
+
+    /// Whether `phase` is in the set.
+    pub const fn contains(self, phase: Phase) -> bool {
+        self.0 & (1 << phase.id()) != 0
+    }
+
+    /// Whether every phase of `other` is in this set.
+    pub const fn contains_all(self, other: PhaseSet) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Whether the set is empty.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The phases in the set, in discriminant order.
+    pub fn iter(self) -> impl Iterator<Item = Phase> {
+        Phase::ALL.into_iter().filter(move |p| self.contains(*p))
+    }
+
+    /// Parses a comma-separated list of phase names (`"ttw.a,ttw.b"`); `Err` names the first
+    /// unknown one. Blank entries are ignored.
+    pub fn parse(list: &str) -> Result<PhaseSet, String> {
+        let mut set = PhaseSet::EMPTY;
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            match Phase::from_name(name) {
+                Some(p) => set = set.with(p),
+                None => return Err(name.to_owned()),
+            }
+        }
+        Ok(set)
+    }
+}
+
+impl From<Phase> for PhaseSet {
+    fn from(p: Phase) -> PhaseSet {
+        PhaseSet::EMPTY.with(p)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Phase;
@@ -118,6 +242,29 @@ mod tests {
         }
         assert_eq!(Phase::from_id(Phase::ALL.len() as u16), None);
         assert_eq!(Phase::from_name("nope"), None);
+    }
+
+    #[test]
+    fn phase_sets() {
+        assert!(Phase::ALL.len() <= 64, "PhaseSet is a u64");
+        let s = super::PhaseSet::parse("editor.file_visible, lsp.expert_ready,").unwrap();
+        assert!(s.contains(Phase::FileVisible) && s.contains(Phase::ExpertReady));
+        assert!(!s.contains(Phase::FirstFrame));
+        assert_eq!(s.iter().count(), 2);
+        assert_eq!(super::PhaseSet::parse("nope").unwrap_err(), "nope");
+        assert!(super::PhaseSet::parse("").unwrap().is_empty());
+        let all = super::PhaseSet::of(&Phase::ALL);
+        assert!(all.contains_all(s) && !s.contains_all(all));
+    }
+
+    #[test]
+    fn toolchain_spans_end_after_they_start() {
+        for p in Phase::ALL {
+            if let Some((end, name)) = p.toolchain_span() {
+                assert_ne!(end, p);
+                assert!(name.starts_with("toolchain."));
+            }
+        }
     }
 
     #[test]

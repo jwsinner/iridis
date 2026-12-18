@@ -149,12 +149,14 @@ fn main() {
 }
 ```
 
-The app enables markers with its own feature forwarding to `ide-perf/trace` (e.g. `ide-ui`
-feature `trace = ["ide-perf/trace"]`). Without it every call compiles to nothing (checked by
-instruction count in `bench instr`). With it, a marker costs 3 instructions while tracing is
-off at runtime and about 110 while on (`instr_markers_enabled`). Phases, their trace names
-and the metric each one ends: `crates/ide-perf/src/phase.rs`. Trace format (Chrome trace
-JSON, opens in <https://ui.perfetto.dev>): `crates/ide-perf/src/trace.rs`.
+The app enables markers with its own dependency feature `ide-perf/trace`. Without it every
+call compiles to nothing (checked by instruction count in `bench instr`). With it, a marker
+costs 3 instructions while not recording and about 110 while recording
+(`instr_markers_enabled`). `ide-ui` always compiles them in and always records in memory
+(~20 marks per launch, about 1 µs; ADR 0110): the About → Performance dialog reads them, and
+a trace file is written only with `IRIDIS_TRACE`. Phases, their trace names and the metric
+each one ends: `crates/ide-perf/src/phase.rs`. Trace format (Chrome trace JSON, opens in
+<https://ui.perfetto.dev>; toolchain spans as `"ph":"X"` events): `crates/ide-perf/src/trace.rs`.
 
 Try it:
 
@@ -165,17 +167,64 @@ IRIDIS_TRACE=target/trace.json cargo run -p ide-perf --example trace_demo --feat
 ## End-to-end runs (`just perf-e2e`)
 
 ```sh
-just perf-e2e                               # all scenarios in perf/e2e.toml
-cargo xtask perf-e2e --scenario trace-demo --runs 20 --no-write
+just perf-e2e                                          # all scenarios in perf/e2e.toml
+cargo xtask perf-e2e --scenario ttw-library-cold,ttw-library-warm --runs 5 --no-write
+cargo xtask perf-e2e --exe path/to/iridis --scenario ttw-floor   # measure a prebuilt binary
 ```
 
-Each scenario is built in release, run `warmup + runs` times with `IRIDIS_TRACE`,
-`IRIDIS_TRACE_LAUNCH_UNIX_NS` (the spawn time, the trace's zero) and
-`IRIDIS_TRACE_EXIT_AFTER`; each metric is the time between two trace events. Results are
-checked against `budgets.toml` for the current OS and written to
-`perf/results/<os>/<UTC date>-<commit>.json` (schema in `xtask/src/perf/results.rs`). Set
-`IRIDIS_PERF_MACHINE` to the machine's label from `machines.md`. Until ticket A-13 the only
-scenario is the `trace_demo` stand-in app.
+Each scenario is built in release (or taken from `--exe`), run `warmup + runs` times with
+`IRIDIS_TRACE`, `IRIDIS_TRACE_LAUNCH_UNIX_NS` (the spawn time, the trace's zero) and
+`IRIDIS_TRACE_EXIT_AFTER` (the app quits once all listed phases were reached); each metric
+is the time between two trace events. Results are checked against `budgets.toml` for the
+current OS and written to `perf/results/<os>/<UTC date>-<commit>.json` (schema in
+`xtask/src/perf/results.rs`). Set `IRIDIS_PERF_MACHINE` to the machine's label from
+`machines.md`.
+
+**Scenarios** (stage definitions: ADR 0110, `docs/perf/a-13-ttw.md`):
+
+| Scenario | What | Metrics |
+|---|---|---|
+| `trace-demo` | `ide-perf`'s stand-in app; no display needed (harness self-test) | `harness.trace_demo.*` |
+| `ttw-floor` | `iridis --perf-floor FILE`: minimal window + session read + one-screen highlight, the `ttw.s1` floor | `floor.ttw_s1`, `floor.exec`, `floor.ui`, `floor.highlight` |
+| `launch-empty` | the IDE on an empty folder, fresh app data | `launch.cold` (budget 500 ms) |
+| `ttw-library-cold` | first-ever open of `fixtures/library` with `lib/sample_bank/account.ex` | `ttw.s1`–`s4.cold`, `launch.first_frame.cold` |
+| `ttw-library-warm` | reopen (session restore) of the same project | `ttw.s1`–`s4.warm`, `launch.first_frame.warm` |
+
+- **Cold** = a fresh app-data directory per run (`IRIDIS_DATA_DIR`) and the project copy's
+  `_build/` and `.expert/` deleted (`deps/` stay: fixtures are "with dependencies fetched").
+  **Warm** = one data directory; the warm-up run opens the file and writes the session.
+  The page cache is not dropped.
+- **Split** (ADR 0111): `ttw.*` metrics are also written as `<metric>.ide` and
+  `<metric>.toolchain` (time inside `toolchain.*` spans of the trace); `ttw.s1` gets `floor`
+  and `x_floor` from `ttw-floor` when both run.
+- **Toolchain stages** (`ttw.s3` Expert, `ttw.s4` first runnable) run only because the
+  scenarios set `IRIDIS_TRUST_FOR_PERF=1`, a **perf-harness-only** switch that treats the
+  opened project as trusted (until C-01's trust flow; never set it otherwise). They need
+  an Elixir cell first on `PATH`; without one they are skipped with a note. Expert itself is
+  taken from Iridis's cache (A-09) or downloaded on first use; `IRIDIS_EXPERT_CACHE=<dir>`
+  points at another cache. Use a UTF-8 locale (`LANG=C.UTF-8`): Expert 0.2.6 fails to start
+  when `elixir` prints its latin1 warning.
+- Fixture copies, per-run app data, traces (`run-N.json`) and the app's logs are under
+  `target/perf/e2e/<scenario>/`.
+
+**Linux:** needs a display. With no `DISPLAY`, the harness starts its own `Xvfb` (`:90`–`:119`)
+once per invocation; `--no-xvfb` turns that off. Without a GPU, Mesa's llvmpipe renders in
+software: label such results (`IRIDIS_PERF_MACHINE=…-xvfb-llvmpipe`). Agents without the GPUI
+libraries build and run in Docker (`iridis-linux-build:spike` / `iridis-linux-run:spike`,
+see `docs/research/frontend-gpui-windows.md`), e.g.
+`cargo xtask perf-e2e --exe /target/release/iridis` inside the run image.
+
+**macOS / Windows:** run from a logged-in, unlocked session (the window opens for a few
+seconds per run; don't click it). PowerShell:
+
+```powershell
+$env:IRIDIS_PERF_MACHINE = "founder-windows"
+cargo xtask perf-e2e                       # builds ide-ui in release first
+cargo xtask perf-e2e --exe .\Iridis-demo-windows-x86_64\iridis.exe --no-write   # the demo zip
+```
+
+The demo workflow (`demo.yml`) runs the GUI scenarios once on the hosted Windows runner,
+informational, without Elixir (`ttw.s3`/`s4` skipped), and puts the table in the job summary.
 
 ## Budgets (`budgets.toml`)
 
