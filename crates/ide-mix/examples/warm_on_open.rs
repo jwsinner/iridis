@@ -12,7 +12,7 @@
 //! # deps fetched once into a scratch HEX_HOME; every run is then offline:
 //! HEX_HOME=/tmp/hex HEX_OFFLINE=1 cargo run -p ide-mix --example warm_on_open -- \
 //!     <project with deps/> <scratch dir> [--reps N] [--delays 0,5,10,20] [--first run|test]
-//!     [--envs dev[,test]] [--expert] [--no-deps] [--yield requeue|wait|promote]
+//!     [--envs dev[,test]] [--expert] [--no-deps] [--yield bounded|requeue|wait|promote]
 //!     [--modes off,on]
 //! ```
 //!
@@ -71,6 +71,7 @@ fn args() -> Args {
                 a.warm_yield = match v().as_str() {
                     "requeue" => WarmYield::Requeue,
                     "wait" => WarmYield::Wait,
+                    "bounded" => WarmYield::bounded(),
                     "promote" => WarmYield::Promote,
                     o => panic!("--yield {o}"),
                 }

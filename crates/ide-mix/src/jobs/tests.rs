@@ -836,6 +836,111 @@ exit 0
         }
     }
 
+    fn bounded(requeue_below_ms: u64, factor: u32) -> WarmYield {
+        WarmYield::Bounded {
+            requeue_below: Duration::from_millis(requeue_below_ms),
+            factor,
+        }
+    }
+
+    /// Submits a user compile `after` a pause; returns it and when it was submitted.
+    fn user_compile_after(fx: &Fx, q: &JobQueue, after: Duration) -> (JobHandle, Instant) {
+        std::thread::sleep(after);
+        let t0 = Instant::now();
+        let u = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project),
+            )
+            .unwrap();
+        (u, t0)
+    }
+
+    #[test]
+    fn bounded_requeues_a_young_warm_job_at_once() {
+        let fx = fixture("jobs-bounded-young");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        q.set_warm_yield(WarmYield::bounded());
+        let rx = q.subscribe();
+        let w = q
+            .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=3"]))
+            .unwrap();
+        let (u, t0) = user_compile_after(&fx, &q, Duration::ZERO);
+        let ru = u.wait(T).unwrap();
+        let waited = t0.elapsed();
+        assert!(ru.outcome.success());
+        assert!(waited < Duration::from_millis(900), "{waited:?}");
+        let rw = w.wait(T).unwrap();
+        assert!(rw.outcome.success(), "{rw:?}");
+        assert_eq!(rw.yields, 1);
+        assert_eq!(q.counters().warm_yields, 1);
+        assert!(events(&rx).iter().any(|e| matches!(
+            e,
+            JobEvent::Yielded { id, to, requeued: true } if *id == w.id() && *to == u.id()
+        )));
+    }
+
+    #[test]
+    fn bounded_waits_for_a_warm_job_that_ends_in_time() {
+        let fx = fixture("jobs-bounded-ends");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        // Arrives after 0.5 s: the bound is 1.5 s more, and the warm job needs 1 s.
+        q.set_warm_yield(bounded(100, 3));
+        let w = q
+            .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=1.5"]))
+            .unwrap();
+        let (u, _) = user_compile_after(&fx, &q, Duration::from_millis(500));
+        let (rw, ru) = (w.wait(T).unwrap(), u.wait(T).unwrap());
+        assert!(rw.outcome.success() && ru.outcome.success());
+        assert_eq!(rw.yields, 0, "{rw:?}");
+        assert!(rw.stopped <= ru.started.unwrap());
+        assert_eq!(q.counters().warm_yields, 0);
+    }
+
+    #[test]
+    fn bounded_requeues_a_warm_job_still_running_at_the_bound() {
+        let fx = fixture("jobs-bounded-requeue");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        // Arrives after 0.5 s: the bound is 0.5 s more; the warm job needs 2.5 s.
+        q.set_warm_yield(bounded(100, 1));
+        let w = q
+            .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=3"]))
+            .unwrap();
+        let (u, t0) = user_compile_after(&fx, &q, Duration::from_millis(500));
+        let ru = u.wait(T).unwrap();
+        let waited = t0.elapsed();
+        assert!(ru.outcome.success());
+        assert!(
+            waited >= Duration::from_millis(450) && waited < Duration::from_millis(1400),
+            "{waited:?}"
+        );
+        let rw = w.wait(T).unwrap();
+        assert!(rw.outcome.success(), "{rw:?}");
+        assert_eq!(rw.yields, 1);
+        assert_eq!(q.counters().warm_yields, 1);
+    }
+
+    #[test]
+    fn bounded_keeps_running_when_the_user_job_is_gone() {
+        let fx = fixture("jobs-bounded-gone");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        q.set_warm_yield(bounded(100, 2));
+        let w = q
+            .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=2"]))
+            .unwrap();
+        let (u, _) = user_compile_after(&fx, &q, Duration::from_millis(300));
+        u.cancel();
+        assert!(matches!(
+            u.wait(T).unwrap().outcome,
+            Outcome::Cancelled { started: false, .. }
+        ));
+        let rw = w.wait(T).unwrap();
+        assert!(rw.outcome.success(), "{rw:?}");
+        assert_eq!(rw.yields, 0, "nothing to yield to at the bound");
+        assert_eq!(q.counters().warm_yields, 0);
+    }
+
     #[test]
     fn cancel_while_yielding_ends_the_warm_job() {
         let fx = fixture("jobs-yield-cancel");

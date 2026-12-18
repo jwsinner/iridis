@@ -117,10 +117,11 @@ if let Some(run) = warm::start(&queue, &token, &toolchain, &model, &settings) {
 ```
 
 Each step is a queue job with `Origin::WarmOnOpen`: lowered (`Priority::Low`), never
-counted in `compile.redundant`, one at a time. User jobs overtake queued warm jobs; a running
-warm compile is stopped and queued again behind a user job on its build root (Linux without
-`CAP_SYS_NICE`), or raised to normal priority where the OS allows it (`WarmYield::auto`,
-ADR 0310). A running warm `deps.get` is never stopped. `deps_check(&model)` tells from files
+counted in `compile.redundant`, one at a time. User jobs overtake queued warm jobs. For a user job on
+its build root, a running warm compile is raised to normal priority where the OS allows it;
+on Linux without `CAP_SYS_NICE` it is stopped and queued again behind the user job, at once
+if it started less than 3 s ago, else only if it has not finished within 3× its run time
+(`WarmYield::auto`, `WarmYield::bounded`, ADR 0310). A running warm `deps.get` is never stopped. `deps_check(&model)` tells from files
 alone whether `deps.get` has anything to do (ADR 0311).
 
 ## Re-probing
@@ -304,5 +305,6 @@ In order; decisions in ADRs 0310 and 0311.
    on failure (a step `Ran` with a failed outcome) a non-modal warning "Warm-up failed:
    `mix compile` exited 1 — Show output" (the job's output); never a dialog.
 6. **First run.** Nothing special: user jobs are submitted as usual (`Origin::User`) and get
-   the build root first. The perf-e2e scenario for warm-on-open (ADR 0314) marks
-   `run.first_run_done` when the first user run's job finishes.
+   the build root first. ADR 0314 proposes a perf-e2e scenario `warm-phoenix` for the
+   `warm.first_run` budget; it needs two new markers that do not exist yet,
+   `run.first_run_start` and `run.first_run_done`, around the first user run's job.

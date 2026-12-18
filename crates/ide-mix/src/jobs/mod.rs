@@ -173,9 +173,22 @@ pub enum WarmYield {
     /// [`ide_proc::priority_restorable`]; where it is false the warm job keeps running
     /// lowered (as [`Wait`](WarmYield::Wait)).
     Promote,
+    /// Requeue at once a warm compile that started less than `requeue_below` ago (Mix
+    /// keeps nothing from its first seconds); otherwise let the user job queue behind it for
+    /// up to `factor` times as long as it has run, then requeue it as with
+    /// [`Requeue`](WarmYield::Requeue). Waiting keeps the work in progress; the bound caps
+    /// the user's wait at that bound plus one compile at normal priority, where
+    /// [`Wait`](WarmYield::Wait) is unbounded when the lowered job is starved (ADR 0310).
+    /// [`WarmYield::bounded`] gives the measured defaults.
+    Bounded {
+        /// A warm compile younger than this is requeued at once.
+        requeue_below: Duration,
+        /// The wait allowed, as a multiple of the warm compile's run time so far.
+        factor: u32,
+    },
     /// Stop the warm job (graceful, 2 s grace), start the user job, and queue the warm job
-    /// again behind it. Mix keeps every dependency and module it had finished; the one in
-    /// progress is compiled again.
+    /// again behind it. Mix keeps every dependency and module it had finished; the ones in
+    /// progress are compiled again.
     Requeue,
     /// Leave the warm job running lowered; the user job queues behind it.
     Wait,
@@ -183,12 +196,21 @@ pub enum WarmYield {
 
 impl WarmYield {
     /// [`Promote`](WarmYield::Promote) where priority can be restored (macOS, Windows,
-    /// Linux with `CAP_SYS_NICE`), otherwise [`Requeue`](WarmYield::Requeue) (ADR 0310).
+    /// Linux with `CAP_SYS_NICE`), otherwise [`Bounded`](WarmYield::Bounded) (ADR 0310).
     pub fn auto() -> Self {
         if ide_proc::priority_restorable() {
             WarmYield::Promote
         } else {
-            WarmYield::Requeue
+            WarmYield::bounded()
+        }
+    }
+
+    /// [`Bounded`](WarmYield::Bounded) with the defaults measured on `phoenix` (ADR 0310):
+    /// requeue below 3 s, else wait up to 3× the run time so far.
+    pub fn bounded() -> Self {
+        WarmYield::Bounded {
+            requeue_below: Duration::from_secs(3),
+            factor: 3,
         }
     }
 }
@@ -735,7 +757,7 @@ struct Active {
     /// Holds a coordinator `enter` (user CPU work running).
     foreground: bool,
     cancel_requested: bool,
-    /// Warm-on-open: a stop-and-requeue was sent to its thread.
+    /// Warm-on-open: a stop-and-requeue (at once or at a bound) was sent to its thread.
     yield_requested: bool,
     /// Warm-on-open: times requeued for a user job.
     yields: u32,
@@ -781,6 +803,38 @@ enum Control {
     Raise,
     /// Warm-on-open, [`WarmYield::Requeue`]: stop, then queue again.
     Yield,
+    /// Warm-on-open, [`WarmYield::Bounded`]: yield to this user job unless the run ends
+    /// within the bound.
+    YieldUnlessDone {
+        to: JobId,
+        requeue_below: Duration,
+        factor: u32,
+    },
+}
+
+impl State {
+    /// The user job queued on warm job `warm`'s build root that it should yield to:
+    /// `first` if still queued, else the earliest other one.
+    fn user_waiting_behind(&self, warm: JobId, first: JobId) -> Option<JobId> {
+        let root = &self
+            .active
+            .iter()
+            .find(|a| a.id == warm)?
+            .job
+            .build_root
+            .dir;
+        let mut waiting = self.active.iter().filter(|a| {
+            a.job.origin == Origin::User
+                && a.job.build_root.dir == *root
+                && matches!(a.phase, ActivePhase::Queued)
+        });
+        let earliest = waiting.clone().next().map(|a| a.id);
+        if waiting.any(|a| a.id == first) {
+            Some(first)
+        } else {
+            earliest
+        }
+    }
 }
 
 impl JobQueue {
@@ -1171,6 +1225,20 @@ impl Inner {
                 }
                 false
             }
+            WarmYield::Bounded {
+                requeue_below,
+                factor,
+            } => {
+                // The job thread knows the run's age; it requeues at the bound (and reports
+                // `Yielded` then).
+                a.yield_requested = true;
+                let _ = control.send(Control::YieldUnlessDone {
+                    to: for_job,
+                    requeue_below,
+                    factor,
+                });
+                return;
+            }
             WarmYield::Promote | WarmYield::Wait => return,
         };
         s.counters.warm_yields += 1;
@@ -1353,17 +1421,22 @@ impl Inner {
                 })
         });
         drop(tx);
+        let run_started = Instant::now();
         let mut cancelled = false;
         let mut yielded = false;
+        let mut yield_at: Option<(Instant, JobId)> = None;
         let mut stdout_open = stdout.as_ref().is_some_and(|t| t.is_ok());
         // End of stdout normally coincides with the exit: block on it instead of polling
         // (ide-proc's poll backs off to 32 ms); poll only while a straggler holds stdout.
         let exit = loop {
-            let wait = if stdout_open {
+            let mut wait = if stdout_open {
                 Duration::from_millis(250)
             } else {
                 Duration::from_millis(10)
             };
+            if let Some((at, _)) = yield_at {
+                wait = wait.min(at.saturating_duration_since(Instant::now()));
+            }
             match rx.recv_timeout(wait) {
                 Ok(Control::Cancel) => {
                     cancelled = true;
@@ -1382,6 +1455,19 @@ impl Inner {
                     let r = p.stop(StopOptions::with_grace(CANCEL_GRACE));
                     break r.ok().and_then(|r| r.exit);
                 }
+                Ok(Control::YieldUnlessDone {
+                    to,
+                    requeue_below,
+                    factor,
+                }) => {
+                    let ran = run_started.elapsed();
+                    let bound = if ran < requeue_below {
+                        Duration::ZERO
+                    } else {
+                        ran.saturating_mul(factor)
+                    };
+                    yield_at = Some((Instant::now() + bound, to));
+                }
                 Ok(Control::StdoutClosed) | Err(RecvTimeoutError::Disconnected) => {
                     stdout_open = false;
                     match p.wait_timeout(Duration::from_millis(50)) {
@@ -1395,6 +1481,35 @@ impl Inner {
                         break Some(e);
                     }
                 }
+            }
+            if let Some((at, to)) = yield_at
+                && Instant::now() >= at
+            {
+                if let Ok(Some(e)) = p.try_wait() {
+                    break Some(e);
+                }
+                yield_at = None;
+                let mut s = self.lock();
+                let Some(to) = s.user_waiting_behind(id, to) else {
+                    // The user job went (cancelled): keep running; a new one asks again.
+                    if let Some(a) = s.active.iter_mut().find(|a| a.id == id) {
+                        a.yield_requested = false;
+                    }
+                    continue;
+                };
+                s.counters.warm_yields += 1;
+                emit(
+                    &mut s,
+                    JobEvent::Yielded {
+                        id,
+                        to,
+                        requeued: true,
+                    },
+                );
+                drop(s);
+                yielded = true;
+                let r = p.stop(StopOptions::with_grace(CANCEL_GRACE));
+                break r.ok().and_then(|r| r.exit);
             }
         };
         // Ends the job record and stops stragglers (nothing graceful is owed to leftovers
