@@ -30,7 +30,7 @@ pub const SKIP_DIRS: &[&str] = &[
 
 /// [`index_workspace`] starts at most one worker per this many files found, so a small
 /// project does not pay for a full thread pool.
-pub const FILES_PER_WORKER: usize = 8;
+pub const FILES_PER_WORKER: usize = 4;
 
 /// Which extractor [`index_workspace`] runs on each file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

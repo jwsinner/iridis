@@ -62,34 +62,22 @@ impl Interner {
         }
     }
 
-    /// Creates an interner sized for `names` names totalling `bytes` bytes.
-    pub(crate) fn with_capacity(names: usize, bytes: usize) -> Self {
-        let slots = (names * 2).next_power_of_two().max(64);
-        Self {
-            arena: String::with_capacity(bytes),
-            ends: Vec::with_capacity(names),
-            slots: vec![0; slots],
+    /// Assembles an interner from parts built elsewhere (the parallel cold merge): name
+    /// `i` is `arena[ends[i-1]..ends[i]]`, and `slots` already holds every ID as the
+    /// open-addressing table would (power-of-two length, load ≤ 1/2, `id + 1` at the
+    /// first free slot from [`hash`]).
+    pub(crate) fn from_parts(arena: String, ends: Vec<u32>, slots: Vec<u32>) -> Self {
+        debug_assert!(slots.len().is_power_of_two() && ends.len() * 2 <= slots.len());
+        let s = Self { arena, ends, slots };
+        #[cfg(debug_assertions)]
+        for id in 0..s.ends.len() as u32 {
+            debug_assert_eq!(
+                s.get(s.resolve(NameId(id))),
+                Some(NameId(id)),
+                "slot of {id}"
+            );
         }
-    }
-
-    /// Appends `name` (hashed as [`hash`] would), which the caller guarantees is not
-    /// interned yet.
-    pub(crate) fn push_hashed(&mut self, name: &str, h: u64) -> NameId {
-        debug_assert!(self.get(name).is_none(), "push_hashed of an interned name");
-        debug_assert_eq!(h, hash(name.as_bytes()));
-        if (self.ends.len() + 1) * 2 > self.slots.len() {
-            self.grow();
-        }
-        let id = self.ends.len() as u32;
-        self.arena.push_str(name);
-        self.ends.push(self.arena.len() as u32);
-        let mask = self.slots.len() - 1;
-        let mut i = h as usize & mask;
-        while self.slots[i] != 0 {
-            i = (i + 1) & mask;
-        }
-        self.slots[i] = id + 1;
-        NameId(id)
+        s
     }
 
     /// Number of distinct names.

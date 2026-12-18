@@ -546,12 +546,16 @@ impl<'a> Lexer<'a> {
             let mut p = self.pos;
             let mut f = 0;
             while p < n {
-                let w = WS_FLAGS[src[p] as usize];
+                let c = src[p];
+                let w = WS_FLAGS[c as usize];
                 if w == 0 {
                     break;
                 }
                 f |= w;
                 p += 1;
+                if c != b'\n' {
+                    continue;
+                }
                 // Indentation: skip spaces eight at a time (their flag, SP, is already
                 // in `f`).
                 while let Some(chunk) = src.get(p..p + 8) {
