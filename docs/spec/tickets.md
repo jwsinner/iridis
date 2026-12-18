@@ -971,6 +971,26 @@ Agents measured both on a loaded machine, so first establish how much of each is
 
 **Acceptance:** `phx.gen.live` and `phx.gen.auth` on the Phoenix fixture show a diff byte-identical to what applying writes. Applying is one undo. An untrusted project runs nothing.
 
+### C-18 — Live macro expansion viewer
+**Status:** ready (founder idea, 2026-12-18: "a macro viewer that shows the expanded elixir code in real time as you're going into and out of quote/unquote") · **Depends on:** C-08 (warm runtime), C-07 (formatter), C-01 (trust) · **Crates:** `ide-runtime`, `helper/`, `ide-ui` · **Budgets:** proposes `macro.expand` (pause-to-panel latency); `edit.input` must not regress
+
+**Goal:** see what Elixir code a macro generates, live, at the call site and while writing the macro.
+
+**Scope:**
+- **Call-site mode:** with the cursor on a macro call (`use`, `schema`, `plug`, user macros), a side panel shows the formatted expansion, one step at a time (`Macro.expand_once`) or fully. It uses the caller's real `__ENV__` (aliases, imports, requires).
+- **Authoring mode:** inside a `defmacro`, the user picks an example call, either one of the project's real call sites (from the workspace index) or a typed one. The panel re-expands from the unsaved buffer when typing pauses.
+  - Hovering an `unquote(...)` highlights its output fragment, and the other way round (track it through AST metadata).
+  - Hygiene is shown: macro-context variables versus caller variables, and aliases resolved.
+- **Errors:** a macro that raises or generates invalid code shows the error at its location instead of an empty panel.
+- **Isolation:** expansion runs in a scratch VM, never the user's running app. It compiles the edited module there, with a timeout and a kill switch. Trusted folders only (G9); untrusted folders explain why.
+- **Performance:** off the UI thread, debounced on pause. Nothing on the keystroke path.
+
+**Acceptance:**
+- On the Phoenix fixture, `use FixtureWeb, :controller` and an Ecto `schema` expand correctly at their call sites.
+- Editing a fixture macro's `quote` body updates the panel within the proposed budget after a pause.
+- An `unquote` hover maps to the right output range.
+- An untrusted folder runs nothing.
+
 ### DBG-00 — Debugger: a state-of-the-art BEAM debugger (alpha must-have)
 **Status:** epic. DBG-01 is `ready` and is next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05
 
