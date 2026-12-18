@@ -130,6 +130,11 @@ impl Workspace {
                     OutlineEvent::Jump(path, line) => {
                         this.open_file(path.clone(), Some(*line), window, cx)
                     }
+                    OutlineEvent::OpenFolder(path) => this.open_folder(path.clone(), window, cx),
+                    OutlineEvent::RetryProbe => this.services.update(cx, |s, cx| s.reprobe_now(cx)),
+                    OutlineEvent::ProbeDetails(message, detail) => {
+                        this.show_probe_details(message.clone(), detail.clone(), window, cx)
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -154,6 +159,9 @@ impl Workspace {
                     EditorsEvent::Outline(path, outline) => {
                         this.patch_outline(path.clone(), outline.clone(), cx)
                     }
+                    EditorsEvent::Saved(path) => {
+                        this.services.update(cx, |s, cx| s.file_changed(path, cx))
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -166,6 +174,9 @@ impl Workspace {
                     ServicesEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                     }
+                    ServicesEvent::Model { model, probing } => this
+                        .outline
+                        .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx)),
                     ev @ ServicesEvent::ExpertConsent { .. } => {
                         this.trust_services_event(ev, window, cx)
                     }
@@ -320,7 +331,6 @@ impl Workspace {
         let name = self.project_name.clone();
         self.status.update(cx, |s, cx| s.set_project(name, cx));
         self.refresh_trust_badge(cx);
-        self.project_trust_changed(token, cx);
         self.editors
             .update(cx, |e, _| e.set_root(Some(root.clone())));
         self.outline.update(cx, |o, cx| o.clear(cx));
@@ -359,15 +369,6 @@ impl Workspace {
             self.tasks.push(task);
         }
         self.save_session(cx);
-    }
-
-    /// The open folder's trust changed (opened, trusted, revoked): the application model
-    /// and probe follow (ticket C-02).
-    fn project_trust_changed(
-        &mut self,
-        _token: Option<ide_mix::TrustedProject>,
-        _cx: &mut Context<Self>,
-    ) {
     }
 
     fn walked(

@@ -113,6 +113,8 @@ pub enum EditorsEvent {
     /// An open Elixir file's symbols were refreshed after an edit (typing paused or its full
     /// parse landed): the Application view patches that file.
     Outline(PathBuf, FileOutline),
+    /// A file was written to disk by a save (re-probe triggers: ADR 0134).
+    Saved(PathBuf),
 }
 
 /// The tabbed editor area.
@@ -848,6 +850,7 @@ impl Editors {
                             tab.dirty = doc.is_dirty();
                         }
                         cx.emit(EditorsEvent::DirtyChanged);
+                        cx.emit(EditorsEvent::Saved(tab.path.clone()));
                         cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
                         cx.notify();
                         if then_close.is_some() && !this.tabs[ix].dirty {

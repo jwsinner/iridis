@@ -93,7 +93,20 @@ toolchain verified and Expert start.
 - **Command palette** (Ctrl+Shift+P or F1) lists every command with its shortcut, and matches
   aliases: try `theme`, `outline`, `perf` or `trust`.
 - **Application view.** The second navigator tab, APPLICATION, implements spec §3.2 (NV-01).
-  - Its tree is Modules / Tests → modules → `function/arity` with clause counts → clauses.
+  - Its tree is applications → Modules / Tests → modules → `function/arity` with clause
+    counts → clauses. An umbrella lists each app under `apps/`, and modules outside every
+    app go under "Other files".
+  - The line under the header says where the apps come from. **Provisional · read from
+    files** means Iridis read `mix.exs` without running it, in restricted mode or before
+    Mix answers. An app marked "guessed" has a name, paths or dependencies that weren't
+    written literally (hover for which). In a trusted folder, Mix reads the project in the
+    background ("Reading project with Mix…",
+    `docs/demo/img/application-view-probing.png`), and the line becomes **Mix · dev**.
+    Saving `mix.exs`, `mix.lock`, a config file or `.tool-versions` reads it again.
+  - If Mix can't load the project, a warning says why, with **Show details** (Mix's output)
+    and **Retry**; the apps read from files stay
+    (`docs/demo/img/application-view-probe-failed.png`). A folder without `mix.exs` offers
+    to open the subfolders that have one.
   - Every entry is labeled **syntactic**: it comes from parsing, not compilation.
   - Nested modules, `defprotocol`, and `defimpl` (shown as `Proto.Type`) are listed as parsed.
   - Click any entry to jump to its line.

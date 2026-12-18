@@ -159,7 +159,6 @@ impl Workspace {
         let t = token.clone();
         self.services
             .update(cx, |s, cx| s.open(root.clone(), Some(t), None, cx));
-        self.project_trust_changed(Some(token), cx);
         self.refresh_trust_badge(cx);
         let msg = if elsewhere {
             format!("{} was trusted in another window", self.project_name)
@@ -272,7 +271,6 @@ impl Workspace {
         self.trust_ui = TrustUi::for_folder(&root, None);
         self.status
             .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
-        self.project_trust_changed(None, cx);
         self.refresh_trust_badge(cx);
         let what = if stopped == 0 {
             String::new()
@@ -330,6 +328,99 @@ impl Workspace {
     }
 
     /// The trusted state's details (status item click): root, since when, Revoke.
+    /// "Show details" on the Application view's probe-failed row: the message and the raw
+    /// output (monospace, copyable), with Retry.
+    pub(super) fn show_probe_details(
+        &mut self,
+        message: SharedString,
+        detail: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog: Dialog, _, cx| {
+            let theme = cx.theme();
+            let (muted, border, mono) = (
+                theme.muted_foreground,
+                theme.border,
+                theme.mono_font_family.clone(),
+            );
+            let retry = {
+                let weak = weak.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    weak.update(cx, |this, cx| {
+                        this.services.update(cx, |s, cx| s.reprobe_now(cx))
+                    })
+                    .ok();
+                }
+            };
+            let copy = {
+                let text = SharedString::from(format!("{message}\n\n{detail}"));
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                }
+            };
+            let body = if detail.is_empty() {
+                div()
+                    .text_color(muted)
+                    .child("The probe left no further output.")
+                    .into_any_element()
+            } else {
+                div()
+                    .id("probe-detail")
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .font_family(mono)
+                    .text_xs()
+                    .whitespace_normal()
+                    .child(detail.clone())
+                    .into_any_element()
+            };
+            dialog
+                .title("The project probe failed")
+                .w(px(640.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .text_sm()
+                        .child(message.clone())
+                        .child(div().text_color(muted).child(
+                            "The Application view shows the apps read from files until a \
+                             probe succeeds. Editing, Expert and tests are not affected.",
+                        ))
+                        .child(body),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("probe-copy")
+                                .label("Copy")
+                                .outline()
+                                .on_click(copy),
+                        )
+                        .child(
+                            Button::new("probe-close")
+                                .label("Close")
+                                .outline()
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("probe-retry-dialog")
+                                .label("Retry")
+                                .primary()
+                                .on_click(retry),
+                        ),
+                )
+        });
+    }
+
     fn show_trust_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;

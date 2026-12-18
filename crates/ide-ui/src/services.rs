@@ -7,6 +7,13 @@
 //! the trust store issues (`crate::trust`). Everything blocking (resolution, the formatter
 //! compile, Expert's own thread) runs off the UI thread; the UI thread polls the session's
 //! event queue on a timer until C-04 integrates the language client properly.
+//!
+//! **Application model (C-02; ADRs 0132–0135, 0192):** every open folder gets the
+//! provisional model from files ([`files::detect`], off the UI thread) at once; a trusted one
+//! then gets the probed model (the probe runs on the pipeline thread right after the
+//! toolchain resolves, beside the formatter and Expert). Changes that matter
+//! ([`reprobe::trigger`]: `mix.exs`, `mix.lock`, config, app directories, toolchain
+//! declarations) re-probe after a quiet period ([`reprobe::Debouncer`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +26,9 @@ use ide_lsp::{
     DownloadConsent, Event, Failure, Location, LspError, Pending, ProvisionError, ProvisionOptions,
     Session, SessionConfig, Status, TextPos,
 };
+use ide_mix::project::probe::{self, ProbeOptions};
+use ide_mix::project::reprobe::{self, Debouncer, Trigger};
+use ide_mix::project::{FileModeReason, Origin, ProbeError, ProjectModel, files};
 use ide_mix::toolchain::{ElixirProbe, Request, Toolchain};
 use ide_mix::{HostEnv, Revocation, TrustedProject};
 use ide_proc::Supervisor;
@@ -55,6 +65,51 @@ pub fn static_status(tc: &Toolchain) -> status::Toolchain {
     status::Toolchain::Unverified(tc.summary().into())
 }
 
+/// Options for the project probe: its script and compiled module live in the per-user cache
+/// (`<IRIDIS_DATA_DIR>/cache/probe` when the override is set, so tests and perf runs keep
+/// their own).
+pub fn probe_options() -> ProbeOptions {
+    let cache_dir = match std::env::var_os(crate::paths::ENV_DATA_DIR).filter(|v| !v.is_empty()) {
+        Some(d) => Some(PathBuf::from(d).join("cache").join("probe")),
+        None => probe::default_cache_dir(),
+    };
+    ProbeOptions {
+        cache_dir,
+        ..ProbeOptions::default()
+    }
+}
+
+/// The probe for `token`'s project with `tc`, timed and logged. Blocking.
+fn run_probe(
+    sup: &Supervisor,
+    token: &TrustedProject,
+    tc: &Toolchain,
+) -> Result<ProjectModel, ProbeError> {
+    if !tc.is_usable() {
+        return Err(ProbeError::NoElixir);
+    }
+    let r = probe::run(sup, token, tc, &probe_options());
+    match &r {
+        Ok(m) => {
+            let f = m.probe.as_ref();
+            log::info!(
+                "project probe: {} app(s), MIX_ENV={} in {:.0} ms (eval {:.0} ms, module {})",
+                m.apps.len(),
+                f.map_or("?", |f| f.mix_env.as_str()),
+                f.map_or(0.0, |f| f.elapsed.as_secs_f64() * 1000.0),
+                f.map_or(0.0, |f| f.eval.as_secs_f64() * 1000.0),
+                if f.is_some_and(|f| f.beam_cached) {
+                    "cached"
+                } else {
+                    "compiled"
+                }
+            );
+        }
+        Err(e) => log::warn!("project probe failed: {e}"),
+    }
+    r
+}
+
 /// How often the session's events are drained before and after Expert answers.
 const POLL_STARTING: Duration = Duration::from_millis(20);
 const POLL_READY: Duration = Duration::from_millis(250);
@@ -74,6 +129,8 @@ pub struct Pipeline {
     pub formatter: Receiver<Result<Prepared, String>>,
     /// The Expert session (only sent for a usable toolchain).
     pub expert: Receiver<Result<(Session, Receiver<Event>), String>>,
+    /// The project probe's answer (not sent when the root has no `mix.exs`).
+    pub model: Receiver<Result<ProjectModel, ProbeError>>,
 }
 
 impl Pipeline {
@@ -84,6 +141,7 @@ impl Pipeline {
         let (tc_tx, toolchain) = channel();
         let (fmt_tx, formatter) = channel();
         let (ex_tx, expert) = channel();
+        let (model_tx, model) = channel();
         let spawned = std::thread::Builder::new()
             .name("iridis-toolchain".into())
             .spawn(move || {
@@ -93,8 +151,20 @@ impl Pipeline {
                 let tc = Arc::new(ide_mix::resolve(&sup, &Request::trusted(&token)));
                 perf::mark(Phase::ToolchainResolveEnd);
                 let _ = tc_tx.send(tc.clone());
+                let has_mix = root.join("mix.exs").is_file();
                 if !tc.is_usable() {
+                    if has_mix {
+                        let _ = model_tx.send(Err(ProbeError::NoElixir));
+                    }
                     return;
+                }
+                if has_mix {
+                    let (p_sup, p_tc, p_token) = (sup.clone(), tc.clone(), token.clone());
+                    let _ = std::thread::Builder::new()
+                        .name("iridis-project-probe".into())
+                        .spawn(move || {
+                            let _ = model_tx.send(run_probe(&p_sup, &p_token, &p_tc));
+                        });
                 }
                 let fmt_tc = tc.clone();
                 let fmt_sup = sup.clone();
@@ -135,6 +205,7 @@ impl Pipeline {
             toolchain,
             formatter,
             expert,
+            model,
         }
     }
 }
@@ -145,6 +216,14 @@ pub enum ServicesEvent {
     Toolchain(status::Toolchain),
     /// A transient message for the status bar.
     Notice(SharedString),
+    /// The application model changed (provisional, probed or file mode), or a probe started
+    /// or ended (`probing`).
+    Model {
+        /// The current model.
+        model: Arc<ProjectModel>,
+        /// A probe is running (the view shows "Reading project with Mix…" after 150 ms).
+        probing: bool,
+    },
     /// Expert is not installed and may only be downloaded with the user's consent: ask,
     /// then call [`ProjectServices::grant_download_consent`].
     ExpertConsent {
@@ -182,6 +261,16 @@ pub struct ProjectServices {
     semantic: bool,
     tasks: Vec<Task<()>>,
     poll: Option<Task<()>>,
+    /// The model from files (re-read before each re-probe; the file-mode fallback).
+    provisional: Option<Arc<ProjectModel>>,
+    /// The model shown: provisional, probed or file mode.
+    model: Option<Arc<ProjectModel>>,
+    probing: bool,
+    reprobe: Debouncer,
+    /// A toolchain declaration changed: resolve again before the next probe.
+    reresolve: bool,
+    reprobe_timer: Option<Task<()>>,
+    reprobe_run: Option<Task<()>>,
 }
 
 impl EventEmitter<ServicesEvent> for ProjectServices {}
@@ -216,6 +305,13 @@ impl ProjectServices {
             semantic: false,
             tasks: Vec::new(),
             poll: None,
+            provisional: None,
+            model: None,
+            probing: false,
+            reprobe: Debouncer::default(),
+            reresolve: false,
+            reprobe_timer: None,
+            reprobe_run: None,
         }
     }
 
@@ -249,6 +345,7 @@ impl ProjectServices {
         self.poll = None;
         self.events = None;
         self.probe = None;
+        self.reset_model_state();
         self.token = None;
         self.toolchain = None;
         self.semantic = false;
@@ -289,6 +386,7 @@ impl ProjectServices {
                 SharedString::new_static("restricted: nothing in this folder runs")
             },
         )];
+        v.push(("Project model".into(), self.model_summary()));
         if let Some(t) = &self.static_tc {
             v.push((
                 "Project toolchain".into(),
@@ -336,9 +434,12 @@ impl ProjectServices {
         self.semantic = false;
         self.poll = None;
         self.tasks.clear();
+        self.reset_model_state();
         let Some(token) = self.token.clone() else {
             self.expert_status = "not started (folder not trusted)".into();
             self.formatter_status = "—".into();
+            let task = self.detect_provisional(root.clone(), None, cx);
+            self.tasks.push(task);
             let task = cx.spawn(async move |this, cx| {
                 let tc = cx
                     .background_executor()
@@ -363,7 +464,11 @@ impl ProjectServices {
             toolchain,
             formatter,
             expert,
+            model,
         } = prefetched.unwrap_or_else(|| Pipeline::start(token, consent));
+        self.probing = root.join("mix.exs").is_file();
+        let task = self.detect_provisional(root.clone(), Some(model), cx);
+        self.tasks.push(task);
         let task = cx.spawn(async move |this, cx| {
             let tc = cx
                 .background_executor()
@@ -454,6 +559,235 @@ impl ProjectServices {
                 self.expert_status = format!("not started: {e}").into();
             }
         }
+    }
+
+    fn reset_model_state(&mut self) {
+        self.provisional = None;
+        self.model = None;
+        self.probing = false;
+        self.reprobe = Debouncer::default();
+        self.reresolve = false;
+        self.reprobe_timer = None;
+        self.reprobe_run = None;
+    }
+
+    /// The provisional model of `root` from files (off the UI thread), shown at once; then,
+    /// for a trusted project, the probe's answer from `probed` (the pipeline's channel).
+    fn detect_provisional(
+        &mut self,
+        root: PathBuf,
+        probed: Option<Receiver<Result<ProjectModel, ProbeError>>>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let t0 = Instant::now();
+            let model = cx
+                .background_executor()
+                .spawn(async move { files::detect(&root) })
+                .await;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let ok = this
+                .update(cx, |this, cx| {
+                    log::info!(
+                        "provisional application model: {} app(s) in {ms:.1} ms ({})",
+                        model.apps.len(),
+                        origin_text(&model)
+                    );
+                    let model = Arc::new(model);
+                    this.provisional = Some(model.clone());
+                    this.model = Some(model);
+                    this.emit_model(cx);
+                })
+                .is_ok();
+            let Some(probed) = probed.filter(|_| ok) else {
+                return;
+            };
+            let r = cx
+                .background_executor()
+                .spawn(async move { probed.recv().ok() })
+                .await;
+            this.update(cx, |this, cx| match r {
+                Some(r) => this.probe_finished(r, cx),
+                None => {
+                    // No mix.exs: nothing to probe; the provisional (file-mode) model stays.
+                    this.probing = false;
+                    this.emit_model(cx);
+                }
+            })
+            .ok();
+        })
+    }
+
+    fn emit_model(&mut self, cx: &mut Context<Self>) {
+        if let Some(model) = &self.model {
+            cx.emit(ServicesEvent::Model {
+                model: model.clone(),
+                probing: self.probing,
+            });
+        }
+    }
+
+    /// A probe ended: the probed model, or file mode over the provisional apps.
+    fn probe_finished(&mut self, r: Result<ProjectModel, ProbeError>, cx: &mut Context<Self>) {
+        self.probing = false;
+        if !self.trusted() {
+            // Revoked while it ran: the provisional model stays.
+            return;
+        }
+        let model = match r {
+            Ok(m) => m,
+            Err(e) => match &self.provisional {
+                Some(p) => (**p).clone().into_file_mode(e),
+                None => return,
+            },
+        };
+        self.model = Some(Arc::new(model));
+        self.emit_model(cx);
+    }
+
+    /// A file changed (saved in the editor, or reported by the watcher): re-probe after the
+    /// quiet period if it is one of ADR 0134's triggers. Untrusted projects never probe.
+    pub fn file_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.trusted() {
+            return;
+        }
+        let Some(model) = &self.model else { return };
+        let Some(trigger) = reprobe::trigger(model, path) else {
+            return;
+        };
+        log::info!("re-probe trigger: {trigger:?}");
+        if matches!(trigger, Trigger::Toolchain(_)) {
+            self.reresolve = true;
+        }
+        self.reprobe.note(Instant::now());
+        self.schedule_reprobe(cx);
+    }
+
+    /// "Retry" (probe failed) and Refresh Project: probe again now.
+    pub fn reprobe_now(&mut self, cx: &mut Context<Self>) {
+        if !self.trusted()
+            || self
+                .root
+                .as_ref()
+                .is_none_or(|r| !r.join("mix.exs").is_file())
+        {
+            return;
+        }
+        let now = Instant::now();
+        self.reprobe
+            .note(now.checked_sub(reprobe::DEFAULT_QUIET).unwrap_or(now));
+        self.schedule_reprobe(cx);
+    }
+
+    fn schedule_reprobe(&mut self, cx: &mut Context<Self>) {
+        if self.reprobe_timer.is_some() {
+            return;
+        }
+        self.reprobe_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(Some(deadline)) = this.update(cx, |this, _| this.reprobe.deadline()) else {
+                    break;
+                };
+                let wait = deadline.saturating_duration_since(Instant::now());
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                let started = this
+                    .update(cx, |this, cx| {
+                        if this.reprobe.poll(Instant::now()) {
+                            this.start_reprobe(cx);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(true);
+                if started {
+                    break;
+                }
+            }
+            this.update(cx, |this, _| this.reprobe_timer = None).ok();
+        }));
+    }
+
+    /// Runs one re-probe off the UI thread: re-read the provisional model (the file-mode
+    /// fallback), resolve the toolchain again if its declaration changed, then probe.
+    fn start_reprobe(&mut self, cx: &mut Context<Self>) {
+        let (Some(token), Some(root)) = (self.token.clone(), self.root.clone()) else {
+            self.reprobe.finished();
+            return;
+        };
+        let reresolve = std::mem::take(&mut self.reresolve);
+        let tc = self.toolchain.clone();
+        self.probing = true;
+        self.emit_model(cx);
+        self.reprobe_run = Some(cx.spawn(async move |this, cx| {
+            let (provisional, tc, r) = cx
+                .background_executor()
+                .spawn(async move {
+                    let sup = supervisor();
+                    let provisional = files::detect(&root);
+                    let tc = match tc {
+                        Some(tc) if !reresolve => tc,
+                        _ => Arc::new(ide_mix::resolve(&sup, &Request::trusted(&token))),
+                    };
+                    let r = if root.join("mix.exs").is_file() {
+                        run_probe(&sup, &token, &tc)
+                    } else {
+                        Err(ProbeError::Project {
+                            kind: "no_project".into(),
+                            message: "mix.exs is gone".into(),
+                            detail: String::new(),
+                        })
+                    };
+                    (provisional, tc, r)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if reresolve && this.trusted() {
+                    this.toolchain_resolved(tc, cx);
+                }
+                let no_project = matches!(
+                    provisional.origin,
+                    Origin::FileMode(FileModeReason::NoMixProject { .. })
+                );
+                this.provisional = Some(Arc::new(provisional));
+                this.reprobe.finished();
+                this.reprobe_run = None;
+                if no_project {
+                    // mix.exs removed: show the folder as files (with its candidates).
+                    this.probing = false;
+                    this.model = this.provisional.clone();
+                    this.emit_model(cx);
+                } else {
+                    this.probe_finished(r, cx);
+                }
+                if this.reprobe.deadline().is_some() {
+                    this.schedule_reprobe(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// One line for About: where the model came from and how long the probe took.
+    fn model_summary(&self) -> SharedString {
+        let Some(m) = &self.model else {
+            return SharedString::new_static("—");
+        };
+        let mut s = format!("{}, {} app(s)", origin_text(m), m.apps.len());
+        if let Some(f) = &m.probe {
+            s.push_str(&format!(
+                ", probe {:.0} ms (eval {:.0} ms, module {})",
+                f.elapsed.as_secs_f64() * 1000.0,
+                f.eval.as_secs_f64() * 1000.0,
+                if f.beam_cached { "cached" } else { "compiled" }
+            ));
+        }
+        if self.probing {
+            s.push_str(", probing");
+        }
+        s.into()
     }
 
     /// The file `ttw.s3` is probed in (the restored active file) and its text. The probe asks
@@ -581,6 +915,16 @@ impl ProjectServices {
         if self.next_probe.is_some_and(|t| Instant::now() >= t) {
             self.probe = Some(session.definition(&doc.path, 1, doc.pos));
         }
+    }
+}
+
+/// How a model's origin is described in logs and About.
+pub fn origin_text(m: &ProjectModel) -> &'static str {
+    match &m.origin {
+        Origin::Provisional => "provisional (from files)",
+        Origin::Probed => "probed (Mix)",
+        Origin::FileMode(FileModeReason::NoMixProject { .. }) => "file mode (no mix.exs)",
+        Origin::FileMode(FileModeReason::ProbeFailed(_)) => "file mode (probe failed)",
     }
 }
 
