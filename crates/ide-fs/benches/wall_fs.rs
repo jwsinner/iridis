@@ -47,7 +47,7 @@ fn bench(c: &mut Criterion) {
             .or_else(|| tree.find(&root.join("apps/app_00/lib/app_00_web/controllers")))
             .unwrap();
         let dirty = [DirtyDir {
-            dir: tree.entries()[ctl as usize].id,
+            dir: tree.entry(ctl).id,
             mode: Refresh::Shallow,
         }];
         g.bench_function("refresh_one_dir", |b| {

@@ -24,13 +24,14 @@ pub mod service;
 pub mod session;
 mod stamp;
 mod sys;
+mod tree;
 mod walk;
 pub mod watch;
 
 pub use stamp::{FileStamp, ReadText, WriteError, current_stamp, read_text, write_text_checked};
 pub use walk::{
     DEFAULT_LAZY_DIRS, DEFAULT_SKIP_DIRS, DirtyDir, Entry, EntryFlags, EntryId, NO_PARENT,
-    ProjectTree, Refresh, WalkOptions, walk, walk_with_rules,
+    ProjectTree, Refresh, TreeDelta, WalkOptions, walk, walk_with_rules,
 };
 
 #[cfg(test)]

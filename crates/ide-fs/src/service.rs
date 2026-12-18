@@ -122,9 +122,9 @@ pub fn dirty_dirs(tree: &ProjectTree, batch: &FsBatch) -> Vec<DirtyDir> {
                 dir: EntryId::ROOT,
                 mode: Refresh::Deep,
             });
-        } else if let Some(ix) = tree.find(r).filter(|&i| tree.entries()[i as usize].is_dir) {
+        } else if let Some(ix) = tree.find(r).filter(|&i| tree.entry(i).is_dir) {
             out.push(DirtyDir {
-                dir: tree.entries()[ix as usize].id,
+                dir: tree.entry(ix).id,
                 mode: Refresh::Deep,
             });
         } else if let Some(d) = tree.dirty_for(r) {
@@ -174,35 +174,51 @@ impl State {
 
     /// Re-syncs watches (re-reading newly watched directories once, for files created
     /// between their walk and their watch), updates the event filter, publishes the tree if
-    /// it changed.
+    /// it changed. A refreshed tree's watches follow its [`ProjectTree::delta`], so the cost
+    /// is the directories that changed, not the tree's size.
     fn install(&mut self, mut next: ProjectTree, wake: &dyn Fn()) {
         if let Some(w) = &mut self.watcher {
-            let added = match w.sync_dirs(&next) {
-                Ok(a) => a,
-                Err(e) => {
-                    let _ = self.ev.send(WorkspaceEvent::Warning(e.to_string()));
-                    Vec::new()
-                }
-            };
-            let again: Vec<DirtyDir> = added
-                .iter()
-                .filter_map(|p| {
-                    if p == next.root() {
-                        return Some(EntryId::ROOT);
+            let mut filter = !next.delta().incremental || next.delta().unloaded_changed;
+            let mut full = !next.delta().incremental;
+            // Re-reading a newly watched directory can find directories created meanwhile,
+            // which need watches in turn; a few rounds catch any realistic burst, the
+            // watcher's own events the rest.
+            for _ in 0..4 {
+                let added = match if full {
+                    w.sync_dirs(&next)
+                } else {
+                    w.apply_delta(next.delta())
+                } {
+                    Ok(a) => a,
+                    Err(e) => {
+                        let _ = self.ev.send(WorkspaceEvent::Warning(e.to_string()));
+                        Vec::new()
                     }
-                    next.find(p).map(|ix| next.entries()[ix as usize].id)
-                })
-                .map(|dir| DirtyDir {
-                    dir,
-                    mode: Refresh::Shallow,
-                })
-                .collect();
-            if !again.is_empty()
-                && let Ok(t) = next.refresh(&again)
-            {
-                next = t;
+                };
+                let again: Vec<DirtyDir> = added
+                    .iter()
+                    .filter_map(|p| {
+                        if p == next.root() {
+                            return Some(EntryId::ROOT);
+                        }
+                        next.find(p).map(|ix| next.entry(ix).id)
+                    })
+                    .map(|dir| DirtyDir {
+                        dir,
+                        mode: Refresh::Shallow,
+                    })
+                    .collect();
+                if again.is_empty() {
+                    break;
+                }
+                match next.refresh(&again) {
+                    Ok(t) => next = t,
+                    Err(_) => break,
+                }
+                filter |= next.delta().unloaded_changed;
+                full = false;
             }
-            if WATCH_MODE == WatchMode::Recursive {
+            if WATCH_MODE == WatchMode::Recursive && filter {
                 w.set_filter(Filter::for_tree(&next, &self.keep));
             }
         }
@@ -310,7 +326,7 @@ fn run(
                     })
                 } else {
                     st.tree.find(&dir).map(|ix| DirtyDir {
-                        dir: st.tree.entries()[ix as usize].id,
+                        dir: st.tree.entry(ix).id,
                         mode: Refresh::Shallow,
                     })
                 };

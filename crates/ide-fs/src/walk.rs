@@ -1,15 +1,18 @@
-//! Project walk into a flat pre-order arena with stable entry IDs and incremental refresh
-//! (ADR 0140, 0141; speed of light in docs/perf/b-03-walk.md).
+//! Project walk into a flat pre-order sequence with stable entry IDs and incremental refresh
+//! (ADR 0140, 0141, 0300; speed of light in docs/perf/b-03-walk.md).
 //!
-//! Layout (tickets.md §3.4 defaults): one `Vec<Entry>` in pre-order, names stored once in a
-//! string arena, parents as `u32` indices, `subtree_end` so a collapsed folder is skipped in
+//! Layout (tickets.md §3.4 defaults): entries in pre-order addressed by a flat `u32` index,
+//! names stored once per storage chunk, `subtree_end` so a collapsed folder is skipped in
 //! O(1), and an [`EntryId`] per path that survives refreshes (the UI keys expansion and
-//! selection by it). A virtualized tree derives its visible rows without allocating per node.
+//! selection by it). A virtualized tree derives its visible rows without allocating per node
+//! ([`ProjectTree::visit`]).
 //!
 //! A [`ProjectTree`] is immutable: [`ProjectTree::refresh`] builds the next tree from this one
-//! by copying unchanged subtrees and re-listing only the directories named dirty. That makes
-//! snapshots cheap to publish (`Arc<ProjectTree>`) and keeps every update O(entries) memory
-//! work plus the I/O of the dirty directories.
+//! by re-listing only the directories named dirty and sharing everything else: the entries
+//! are stored in `Arc` chunks (`tree.rs`, ADR 0300), so unchanged runs of the tree are
+//! reused as whole chunks rather than copied. Publishing a snapshot (`Arc<ProjectTree>`)
+//! after a one-file change costs the re-read directory and the chunks around it, not the
+//! tree's size.
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -17,6 +20,8 @@ use std::sync::Arc;
 
 use crate::ignore::{GlobalExcludes, IgnoreFile, IgnoreStack, RepoRules};
 use crate::sys::{self, Kind, Listing};
+pub use crate::tree::{Entry, ProjectTree, TreeDelta};
+use crate::tree::{Fresh, Node, Piece};
 
 /// Directory names never listed: version-control metadata (git itself never lists `.git`).
 pub const DEFAULT_SKIP_DIRS: &[&str] = &[".git", ".hg", ".svn", ".jj"];
@@ -122,25 +127,6 @@ impl Default for WalkOptions {
     }
 }
 
-/// One file or directory in a [`ProjectTree`] (24 bytes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Entry {
-    name_start: u32,
-    name_len: u32,
-    /// Index of the parent directory, or [`NO_PARENT`] for top-level entries.
-    pub parent: u32,
-    /// One past the index of this entry's last descendant (`self + 1` for files).
-    pub subtree_end: u32,
-    /// Stable identity across refreshes.
-    pub id: EntryId,
-    /// Depth below the root (top-level entries are 0).
-    pub depth: u16,
-    /// Whether this is a directory (including a symlink to one).
-    pub is_dir: bool,
-    /// Classification.
-    pub flags: EntryFlags,
-}
-
 /// How much of a directory [`ProjectTree::refresh`] re-reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refresh {
@@ -159,54 +145,7 @@ pub struct DirtyDir {
     pub mode: Refresh,
 }
 
-/// A walked project: entries in pre-order (directories first, then files, each sorted
-/// case-insensitively), the list of ordinary files (not ignored, dependency or build) with
-/// their root-relative paths, stable IDs, and the ignore rules found.
-#[derive(Debug, Default, Clone)]
-pub struct ProjectTree {
-    root: PathBuf,
-    entries: Vec<Entry>,
-    names: String,
-    /// Indices into `entries` of every ordinary file, in pre-order.
-    files: Vec<u32>,
-    /// Root-relative paths of `files`, `/`-separated, concatenated.
-    rel_paths: String,
-    /// End offset in `rel_paths` of each file's path.
-    rel_ends: Vec<u32>,
-    /// `EntryId` → index (`NO_PARENT` for the root and for IDs no longer present).
-    ids: Vec<u32>,
-    next_id: u32,
-    /// Ignore files by directory (sorted by ID; `.gitignore` before `.ignore`).
-    rules: Vec<(EntryId, Arc<IgnoreFile>)>,
-    repo: Option<Arc<RepoRules>>,
-    opts: Arc<WalkOptions>,
-    /// Lazy directories loaded on request (sorted).
-    loaded: Vec<EntryId>,
-    truncated: bool,
-    skipped: u32,
-}
-
 impl ProjectTree {
-    /// The project root.
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// All entries in pre-order.
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
-
-    /// Number of entries.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether the project has no entries.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// Whether the walk stopped at [`WalkOptions::max_entries`].
     pub fn truncated(&self) -> bool {
         self.truncated
@@ -227,63 +166,19 @@ impl ProjectTree {
         self.repo.as_ref().is_some_and(|r| r.icase)
     }
 
-    /// The entry's file or directory name.
-    pub fn name(&self, ix: u32) -> &str {
-        let e = &self.entries[ix as usize];
-        &self.names[e.name_start as usize..(e.name_start + e.name_len) as usize]
-    }
-
-    /// Number of ordinary files (not ignored, not under `deps/` or `_build/`).
-    pub fn file_count(&self) -> usize {
-        self.files.len()
-    }
-
-    /// Entry index of the `n`th ordinary file.
-    pub fn file_entry(&self, n: usize) -> u32 {
-        self.files[n]
-    }
-
-    /// Root-relative, `/`-separated path of the `n`th ordinary file.
-    pub fn file_rel_path(&self, n: usize) -> &str {
-        let start = if n == 0 {
-            0
-        } else {
-            self.rel_ends[n - 1] as usize
-        };
-        &self.rel_paths[start..self.rel_ends[n] as usize]
-    }
-
-    /// Iterator over all ordinary files' root-relative paths, in pre-order.
-    pub fn file_rel_paths(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
-        (0..self.files.len()).map(|n| self.file_rel_path(n))
-    }
-
-    /// The `n` (file number) for an entry index, if it is an ordinary file.
-    pub fn file_number(&self, entry: u32) -> Option<usize> {
-        self.files.binary_search(&entry).ok()
-    }
-
-    /// Current index of an entry ID (`None` if the path is gone, or for the root).
-    pub fn index_of(&self, id: EntryId) -> Option<u32> {
-        self.ids
-            .get(id.0 as usize)
-            .copied()
-            .filter(|&i| i != NO_PARENT)
-    }
-
     /// Direct children of a directory (`NO_PARENT` for the root's), in display order.
     pub fn children(&self, dir: u32) -> impl Iterator<Item = u32> + '_ {
         let (mut ix, end) = if dir == NO_PARENT {
-            (0, self.entries.len() as u32)
+            (0, self.len() as u32)
         } else {
-            (dir + 1, self.entries[dir as usize].subtree_end)
+            (dir + 1, self.entry(dir).subtree_end)
         };
         std::iter::from_fn(move || {
             if ix >= end {
                 return None;
             }
             let cur = ix;
-            ix = self.entries[cur as usize].subtree_end;
+            ix = self.entry(cur).subtree_end;
             Some(cur)
         })
     }
@@ -310,11 +205,11 @@ impl ProjectTree {
     }
 
     fn chain(&self, ix: u32) -> Vec<u32> {
-        let mut chain = Vec::with_capacity(self.entries[ix as usize].depth as usize + 1);
+        let mut chain = Vec::with_capacity(self.entry(ix).depth as usize + 1);
         let mut cur = ix;
         while cur != NO_PARENT {
             chain.push(cur);
-            cur = self.entries[cur as usize].parent;
+            cur = self.parent(cur);
         }
         chain
     }
@@ -358,12 +253,9 @@ impl ProjectTree {
     /// (not [`EntryFlags::UNLOADED`]) directory.
     pub fn loaded_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
         std::iter::once(self.root.clone()).chain(
-            (0..self.entries.len() as u32)
-                .filter(|&i| {
-                    let e = &self.entries[i as usize];
-                    e.is_dir && !e.flags.contains(EntryFlags::UNLOADED)
-                })
-                .map(|i| self.path(i)),
+            self.iter()
+                .filter(|(_, e)| e.is_dir && !e.flags.contains(EntryFlags::UNLOADED))
+                .map(|(i, _)| self.path(i)),
         )
     }
 
@@ -387,7 +279,7 @@ impl ProjectTree {
                 // Not walked yet: the nearest walked ancestor's shallow refresh finds it.
                 None => break,
             }
-            let e = &self.entries[cur as usize];
+            let e = self.entry(cur);
             if !e.is_dir || e.flags.contains(EntryFlags::UNLOADED) {
                 return None;
             }
@@ -395,7 +287,7 @@ impl ProjectTree {
         let dir = if cur == NO_PARENT {
             EntryId::ROOT
         } else {
-            self.entries[cur as usize].id
+            self.entry(cur).id
         };
         let deep = last == ".gitignore" || (self.opts.dot_ignore && last == ".ignore");
         Some(DirtyDir {
@@ -408,15 +300,11 @@ impl ProjectTree {
         })
     }
 
-    /// Whether both trees list the same entries with the same names, IDs and flags.
-    pub fn same_content(&self, other: &ProjectTree) -> bool {
-        self.entries == other.entries
-            && self.names == other.names
-            && self.truncated == other.truncated
-    }
-
-    /// The next tree: unchanged subtrees copied, `dirty` directories re-read from disk.
-    /// IDs of paths that still exist are kept. Unknown IDs are ignored.
+    /// The next tree: `dirty` directories re-read from disk, everything else shared with
+    /// this tree (whole storage chunks are reused, so the cost is the re-read directories
+    /// plus the chunks around them, not the tree's size). IDs of paths that still exist are
+    /// kept. Unknown IDs are ignored. [`ProjectTree::delta`] of the result says which
+    /// walked directories appeared or went away.
     pub fn refresh(&self, dirty: &[DirtyDir]) -> io::Result<ProjectTree> {
         let mut marks: Vec<(u32, Refresh)> = dirty
             .iter()
@@ -424,7 +312,9 @@ impl ProjectTree {
                 if d.dir == EntryId::ROOT {
                     Some((NO_PARENT, d.mode))
                 } else {
-                    self.index_of(d.dir).map(|i| (i, d.mode))
+                    self.index_of(d.dir)
+                        .filter(|&i| self.entry(i).is_dir)
+                        .map(|i| (i, d.mode))
                 }
             })
             .collect();
@@ -437,6 +327,11 @@ impl ProjectTree {
                 false
             }
         });
+        if self.truncated {
+            // Entries past the cut were never listed: only a full walk can find them.
+            marks = vec![(NO_PARENT, Refresh::Deep)];
+        }
+        let full = marks.first() == Some(&(NO_PARENT, Refresh::Deep));
         let mut b = Builder::new(
             self.root.clone(),
             self.opts.clone(),
@@ -444,9 +339,17 @@ impl ProjectTree {
             Some(self),
             marks,
         );
-        b.out.next_id = self.next_id;
-        b.out.loaded = self.loaded.clone();
-        b.run()
+        b.next_id = self.next_id;
+        b.loaded = self.loaded.clone();
+        let (t, truncated_with_old) = b.run()?;
+        if truncated_with_old && !full {
+            // Shared runs cannot be cut at `max_entries`: redo as a full re-walk.
+            return self.refresh(&[DirtyDir {
+                dir: EntryId::ROOT,
+                mode: Refresh::Deep,
+            }]);
+        }
+        Ok(t)
     }
 
     /// The next tree with the unloaded directory `id` walked (and remembered as loaded, so
@@ -469,12 +372,12 @@ impl ProjectTree {
         t.loaded.retain(|&l| l != id);
         let parent = self
             .index_of(id)
-            .map(|i| self.entries[i as usize].parent)
+            .map(|i| self.parent(i))
             .map_or(EntryId::ROOT, |p| {
                 if p == NO_PARENT {
                     EntryId::ROOT
                 } else {
-                    self.entries[p as usize].id
+                    self.entry(p).id
                 }
             });
         t.refresh(&[DirtyDir {
@@ -572,8 +475,8 @@ pub fn walk_with_rules(
         None,
         vec![(NO_PARENT, Refresh::Deep)],
     );
-    b.out.next_id = 1;
-    b.run()
+    b.next_id = 1;
+    b.run().map(|(t, _)| t)
 }
 
 /// Display order: directories first, then ASCII-case-insensitive names, ties by bytes.
@@ -588,19 +491,46 @@ fn cmp_name(a: &str, b: &str) -> std::cmp::Ordering {
     ai.cmp(bi).then_with(|| a.cmp(b))
 }
 
+const INHERITED: EntryFlags =
+    EntryFlags(EntryFlags::IGNORED.0 | EntryFlags::DEPENDENCY.0 | EntryFlags::BUILD.0);
+
+/// Builds a tree's entries in output order: new entries in `fresh`, unchanged runs of the
+/// previous tree as index ranges (`pieces`), then hands both to the storage packer.
 struct Builder<'a> {
-    out: ProjectTree,
+    root: PathBuf,
+    opts: Arc<WalkOptions>,
+    repo: Option<Arc<RepoRules>>,
     old: Option<&'a ProjectTree>,
     /// Sorted old indices (`NO_PARENT` = root) to re-read.
     dirty: Vec<(u32, Refresh)>,
+    next_id: u32,
+    loaded: Vec<EntryId>,
     stack: Option<IgnoreStack>,
     /// Path of the current directory relative to the git top level (`repo.prefix` + ...).
-    rel: Vec<u8>,
+    rel: String,
+    /// Length of the `repo.prefix` part of `rel`.
+    prefix_len: usize,
     /// Absolute path of the current directory.
     path: PathBuf,
     listings: Vec<Listing>,
     order: Vec<Vec<u32>>,
     buf: sys::Buf,
+    // Output.
+    pieces: Vec<Piece>,
+    fresh: Fresh,
+    /// Entries emitted so far (the next entry's index).
+    pos: u32,
+    truncated: bool,
+    /// Whether an old run was emitted (truncation then needs a full re-walk).
+    used_old: bool,
+    skipped: u32,
+    /// Ignore files read in this build, and the directories whose files were re-read.
+    new_rules: Vec<(EntryId, Arc<IgnoreFile>)>,
+    relisted: Vec<EntryId>,
+    /// Walked directories new in this tree (IDs) and gone from the old one (old indices).
+    added: Vec<EntryId>,
+    removed: Vec<u32>,
+    unloaded_changed: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -612,34 +542,46 @@ impl<'a> Builder<'a> {
         dirty: Vec<(u32, Refresh)>,
     ) -> Builder<'a> {
         let stack = repo.as_deref().map(IgnoreStack::new);
-        let rel = repo
+        let rel: String = repo
             .as_ref()
-            .map(|r| r.prefix.trim_end_matches('/').as_bytes().to_vec())
+            .map(|r| r.prefix.trim_end_matches('/').to_owned())
             .unwrap_or_default();
         Builder {
-            out: ProjectTree {
-                root: root.clone(),
-                repo,
-                opts,
-                ..ProjectTree::default()
-            },
+            path: root.clone(),
+            root,
+            opts,
+            repo,
             old,
             dirty,
+            next_id: 1,
+            loaded: Vec::new(),
             stack,
+            prefix_len: rel.len(),
             rel,
-            path: root,
             listings: Vec::new(),
             order: Vec::new(),
             buf: sys::Buf::new(),
+            pieces: Vec::new(),
+            fresh: Fresh::default(),
+            pos: 0,
+            truncated: false,
+            used_old: false,
+            skipped: 0,
+            new_rules: Vec::new(),
+            relisted: Vec::new(),
+            added: Vec::new(),
+            removed: Vec::new(),
+            unloaded_changed: false,
         }
     }
 
-    fn run(mut self) -> io::Result<ProjectTree> {
+    /// The tree, and whether it was truncated while sharing old runs.
+    fn run(mut self) -> io::Result<(ProjectTree, bool)> {
         let root_dirty = self.dirty_mode(NO_PARENT);
         match (self.old, root_dirty) {
             (Some(old), None) => {
                 let saved = self.push_old_rules(old, EntryId::ROOT);
-                self.copy_children(old, NO_PARENT, NO_PARENT, 0);
+                self.copy_children(old, NO_PARENT, EntryId::ROOT, 0);
                 self.pop_rules(saved);
             }
             (old, mode) => {
@@ -647,7 +589,6 @@ impl<'a> Builder<'a> {
                 let old_dir = old.map(|_| NO_PARENT);
                 self.relist(
                     &h,
-                    NO_PARENT,
                     EntryId::ROOT,
                     0,
                     old_dir,
@@ -656,10 +597,56 @@ impl<'a> Builder<'a> {
                 )?;
             }
         }
-        let mut t = self.out;
-        t.rules.sort_by_key(|r| r.0);
-        finish(&mut t);
-        Ok(t)
+        let truncated_with_old = self.truncated && self.used_old;
+        let mut t = ProjectTree::default();
+        t.root = self.root;
+        t.next_id = self.next_id;
+        t.repo = self.repo;
+        t.opts = self.opts;
+        t.loaded = self.loaded;
+        t.truncated = self.truncated;
+        t.skipped = self.skipped;
+        t.install(self.old, &self.pieces, &mut self.fresh);
+        // Rules: the old tree's, except for re-read directories and directories gone, plus
+        // the files read now.
+        let mut rules: Vec<(EntryId, Arc<IgnoreFile>)> = Vec::new();
+        if let Some(old) = self.old {
+            self.relisted.sort_unstable();
+            rules.extend(
+                old.rules
+                    .iter()
+                    .filter(|(id, _)| {
+                        self.relisted.binary_search(id).is_err()
+                            && (*id == EntryId::ROOT || t.index_of(*id).is_some())
+                    })
+                    .cloned(),
+            );
+        }
+        rules.append(&mut self.new_rules);
+        rules.sort_by_key(|r| r.0);
+        t.rules = rules;
+        if let Some(old) = self.old {
+            let mut added: Vec<PathBuf> = self
+                .added
+                .iter()
+                .filter_map(|id| t.index_of(*id))
+                .map(|ix| t.path(ix))
+                .collect();
+            added.sort();
+            added.dedup();
+            let mut removed: Vec<PathBuf> = self.removed.iter().map(|&ix| old.path(ix)).collect();
+            removed.sort();
+            removed.dedup();
+            // A directory re-listed deeply may be both (gone, then walked again).
+            removed.retain(|p| added.binary_search(p).is_err());
+            t.delta = TreeDelta {
+                incremental: true,
+                added_dirs: added,
+                removed_dirs: removed,
+                unloaded_changed: self.unloaded_changed,
+            };
+        }
+        Ok((t, truncated_with_old))
     }
 
     fn dirty_mode(&self, old_ix: u32) -> Option<Refresh> {
@@ -669,6 +656,13 @@ impl<'a> Builder<'a> {
             .map(|i| self.dirty[i].1)
     }
 
+    /// Whether a dirty directory lies strictly inside old entry `ix`'s subtree (`..end`).
+    fn dirty_inside(&self, ix: u32, end: u32) -> bool {
+        let k = self.dirty.partition_point(|d| d.0 <= ix);
+        k < self.dirty.len() && self.dirty[k].0 < end
+    }
+
+    /// Pushes the old tree's ignore files of directory `id` onto the matching stack.
     fn push_old_rules(&mut self, old: &ProjectTree, id: EntryId) -> usize {
         let Some(stack) = &mut self.stack else {
             return 0;
@@ -680,7 +674,6 @@ impl<'a> Builder<'a> {
                 break;
             }
             stack.levels.push(f.clone());
-            self.out.rules.push((id, f.clone()));
         }
         saved
     }
@@ -691,40 +684,101 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Where the root-relative path of the current directory starts in `rel` (past the
+    /// prefix and its `/`).
+    fn tree_rel_start(&self) -> usize {
+        if self.prefix_len == 0 {
+            0
+        } else {
+            (self.prefix_len + 1).min(self.rel.len())
+        }
+    }
+
+    /// Emits a new entry; returns its index and its position in `fresh`.
     fn push_entry(
         &mut self,
         name: &str,
-        parent: u32,
+        parent: EntryId,
         id: EntryId,
         depth: u16,
         is_dir: bool,
         flags: EntryFlags,
-    ) -> Option<u32> {
-        if self.out.entries.len() >= self.out.opts.max_entries {
-            self.out.truncated = true;
+    ) -> Option<(u32, usize)> {
+        if self.pos as usize >= self.opts.max_entries {
+            self.truncated = true;
             return None;
         }
-        let ix = self.out.entries.len() as u32;
-        self.out.entries.push(Entry {
-            name_start: self.out.names.len() as u32,
-            name_len: name.len() as u32,
+        let ix = self.pos;
+        self.pos += 1;
+        let fi = self.fresh.len();
+        let node = Node {
+            name_start: 0,
             parent,
-            subtree_end: ix + 1,
+            len: 1,
             id,
+            name_len: name.len() as u16,
             depth,
             is_dir,
             flags,
-        });
-        self.out.names.push_str(name);
-        Some(ix)
+        };
+        self.fresh
+            .push(node, name, &self.rel[self.tree_rel_start()..]);
+        match self.pieces.last_mut() {
+            Some(Piece::Fresh(_, end)) if *end as usize == fi => *end += 1,
+            _ => self.pieces.push(Piece::Fresh(fi as u32, fi as u32 + 1)),
+        }
+        Some((ix, fi))
+    }
+
+    /// Emits the old tree's entries `a..b` unchanged; false (and truncated) when they do
+    /// not fit `max_entries`.
+    fn push_old(&mut self, a: u32, b: u32) -> bool {
+        if a >= b {
+            return true;
+        }
+        self.used_old = true;
+        if self.pos as usize + (b - a) as usize > self.opts.max_entries {
+            self.truncated = true;
+            return false;
+        }
+        self.pos += b - a;
+        match self.pieces.last_mut() {
+            Some(Piece::Old(_, end)) if *end == a => *end = b,
+            _ => self.pieces.push(Piece::Old(a, b)),
+        }
+        true
+    }
+
+    /// Sets a new directory entry's subtree length once its contents are emitted.
+    fn close_dir(&mut self, ix: u32, fi: usize) {
+        self.fresh.node_mut(fi).len = self.pos - ix;
+    }
+
+    /// Records that the old directory `ix` (with its walked subdirectories) is gone or no
+    /// longer walked.
+    fn gone(&mut self, old: &ProjectTree, ix: u32) {
+        let e = old.entry(ix);
+        if !e.is_dir {
+            return;
+        }
+        for i in ix..e.subtree_end {
+            let d = old.entry(i);
+            if d.is_dir {
+                if d.flags.contains(EntryFlags::UNLOADED) {
+                    self.unloaded_changed = true;
+                } else {
+                    self.removed.push(i);
+                }
+            }
+        }
     }
 
     fn enter(&mut self, name: &str) -> usize {
         let len = self.rel.len();
         if !self.rel.is_empty() {
-            self.rel.push(b'/');
+            self.rel.push('/');
         }
-        self.rel.extend_from_slice(name.as_bytes());
+        self.rel.push_str(name);
         self.path.push(name);
         len
     }
@@ -734,71 +788,85 @@ impl<'a> Builder<'a> {
         self.path.pop();
     }
 
-    /// Copies `old_dir`'s children (old index; `NO_PARENT` = root) under `parent` (new
-    /// index), re-reading dirty directories on the way.
-    fn copy_children(&mut self, old: &'a ProjectTree, old_dir: u32, parent: u32, depth: u16) {
-        let children: Vec<u32> = old.children(old_dir).collect();
-        let parent_flags = if old_dir == NO_PARENT {
-            EntryFlags::default()
+    /// Emits `old_dir`'s children (old index; `NO_PARENT` = root) as children of `dir_id`:
+    /// runs without dirty directories as shared old ranges, dirty directories re-read, and
+    /// directories with dirty ones inside entered.
+    fn copy_children(&mut self, old: &'a ProjectTree, old_dir: u32, dir_id: EntryId, depth: u16) {
+        let (parent_flags, mut c, end) = if old_dir == NO_PARENT {
+            (EntryFlags::default(), 0, old.len() as u32)
         } else {
-            old.entries[old_dir as usize].flags
+            let e = old.entry(old_dir);
+            (e.flags, old_dir + 1, e.subtree_end)
         };
-        for c in children {
-            let e = old.entries[c as usize];
-            let name = old.name(c);
-            let Some(ix) = self.push_entry(name, parent, e.id, depth, e.is_dir, e.flags) else {
+        while c < end {
+            // The next dirty directory in here, and the child holding it: everything
+            // before that child is one shared run.
+            let k = self.dirty.partition_point(|d| d.0 < c);
+            let Some(d) = self.dirty.get(k).map(|d| d.0).filter(|&d| d < end) else {
+                self.push_old(c, end);
                 return;
             };
-            if e.is_dir {
-                let rel_len = self.enter(name);
-                match self.dirty_mode(c) {
-                    Some(mode) => {
-                        let mut flags = e.flags;
-                        flags.0 &= !EntryFlags::UNLOADED.0;
-                        self.out.entries[ix as usize].flags = flags;
-                        if let Ok(h) = sys::open(&self.path) {
-                            {
-                                let inherit = EntryFlags(
-                                    e.flags.0
-                                        & (EntryFlags::IGNORED.0
-                                            | EntryFlags::DEPENDENCY.0
-                                            | EntryFlags::BUILD.0),
-                                );
-                                if self.descend(
-                                    e.id,
-                                    depth,
-                                    name,
-                                    EntryFlags(e.flags.0 & !parent_flags.0),
-                                ) {
-                                    let _ = self.relist(
-                                        &h,
-                                        ix,
-                                        e.id,
-                                        depth + 1,
-                                        Some(c),
-                                        mode,
-                                        inherit,
-                                    );
-                                } else {
-                                    self.out.entries[ix as usize].flags =
-                                        e.flags.with(EntryFlags::UNLOADED);
+            let mut child = d;
+            loop {
+                let p = old.parent(child);
+                if p == old_dir {
+                    break;
+                }
+                child = p;
+            }
+            if !self.push_old(c, child) {
+                return;
+            }
+            c = child;
+            let e = old.entry(c);
+            let next = e.subtree_end;
+            let dirty = self.dirty_mode(c);
+            let name = old.name(c);
+            let Some((ix, fi)) = self.push_entry(name, dir_id, e.id, depth, true, e.flags) else {
+                return;
+            };
+            let rel_len = self.enter(name);
+            match dirty {
+                Some(mode) => {
+                    let was_unloaded = e.flags.contains(EntryFlags::UNLOADED);
+                    self.fresh.node_mut(fi).flags = EntryFlags(e.flags.0 & !EntryFlags::UNLOADED.0);
+                    match sys::open(&self.path) {
+                        Ok(h) => {
+                            let inherit = EntryFlags(e.flags.0 & INHERITED.0);
+                            if self.descend(
+                                e.id,
+                                depth,
+                                name,
+                                EntryFlags(e.flags.0 & !parent_flags.0),
+                            ) {
+                                if was_unloaded {
+                                    self.added.push(e.id);
+                                    self.unloaded_changed = true;
+                                }
+                                let _ = self.relist(&h, e.id, depth + 1, Some(c), mode, inherit);
+                            } else {
+                                self.fresh.node_mut(fi).flags = e.flags.with(EntryFlags::UNLOADED);
+                                if !was_unloaded {
+                                    self.gone(old, c);
+                                    self.unloaded_changed = true;
                                 }
                             }
                         }
+                        Err(_) => self.gone(old, c),
                     }
-                    None if !e.flags.contains(EntryFlags::UNLOADED) => {
-                        let saved = self.push_old_rules(old, e.id);
-                        self.copy_children(old, c, ix, depth + 1);
-                        self.pop_rules(saved);
-                    }
-                    None => {}
                 }
-                self.leave(rel_len);
-                self.out.entries[ix as usize].subtree_end = self.out.entries.len() as u32;
+                None => {
+                    let saved = self.push_old_rules(old, e.id);
+                    self.copy_children(old, c, e.id, depth + 1);
+                    self.pop_rules(saved);
+                }
             }
-            if self.out.truncated {
+            self.leave(rel_len);
+            self.close_dir(ix, fi);
+            if self.truncated {
                 return;
             }
+            c = next;
         }
     }
 
@@ -812,38 +880,47 @@ impl<'a> Builder<'a> {
                 | EntryFlags::DEPENDENCY.0
                 | EntryFlags::BUILD.0
                 | EntryFlags::SYMLINK.0,
-        )) || self.out.opts.lazy_dirs.iter().any(|l| l == name)
-            || depth + 1 > self.out.opts.max_depth;
-        !lazy || self.out.loaded.binary_search(&id).is_ok()
+        )) || self.opts.lazy_dirs.iter().any(|l| l == name)
+            || depth + 1 > self.opts.max_depth;
+        !lazy || self.loaded.binary_search(&id).is_ok()
     }
 
-    /// Lists the directory open in `h` (at `self.path`) into children of `parent`.
+    /// Lists the directory open in `h` (at `self.path`) into children of `dir_id`.
     /// `old_dir` is the same directory in the old tree, for ID matching and (shallow) for
     /// keeping subtrees.
-    #[allow(clippy::too_many_arguments)]
     fn relist(
         &mut self,
         h: &sys::DirHandle,
-        parent: u32,
         dir_id: EntryId,
         depth: u16,
         old_dir: Option<u32>,
         mode: Refresh,
         inherit: EntryFlags,
     ) -> io::Result<()> {
+        let old = self.old;
+        let old_children: Vec<u32> = match (old, old_dir) {
+            (Some(o), Some(d)) => o.children(d).collect(),
+            _ => Vec::new(),
+        };
+        self.relisted.push(dir_id);
         let mut listing = self.listings.pop().unwrap_or_default();
         let mut order = self.order.pop().unwrap_or_default();
         let r = sys::list(h, &self.path, &mut self.buf, &mut listing);
         if r.is_err() {
             self.listings.push(listing);
             self.order.push(order);
+            if let Some(o) = old {
+                for &oc in &old_children {
+                    self.gone(o, oc);
+                }
+            }
             return r;
         }
-        self.out.skipped += listing.skipped;
+        self.skipped += listing.skipped;
         // Ignore files of this directory.
         let saved = self.stack.as_ref().map_or(0, |s| s.levels.len());
         if self.stack.is_some() {
-            let names: &[&str] = if self.out.opts.dot_ignore {
+            let names: &[&str] = if self.opts.dot_ignore {
                 &[".gitignore", ".ignore"]
             } else {
                 &[".gitignore"]
@@ -854,7 +931,7 @@ impl<'a> Builder<'a> {
                 if !present {
                     continue;
                 }
-                let mut base = String::from_utf8_lossy(&self.rel).into_owned();
+                let mut base = self.rel.clone();
                 if !base.is_empty() {
                     base.push('/');
                 }
@@ -863,7 +940,7 @@ impl<'a> Builder<'a> {
                     if let Some(s) = &mut self.stack {
                         s.levels.push(f.clone());
                     }
-                    self.out.rules.push((dir_id, f));
+                    self.new_rules.push((dir_id, f));
                 }
             }
         }
@@ -881,17 +958,12 @@ impl<'a> Builder<'a> {
                 )
             });
         }
-        let old = self.old;
-        let old_children: Vec<u32> = match (old, old_dir) {
-            (Some(o), Some(d)) => o.children(d).collect(),
-            _ => Vec::new(),
-        };
         let mut oi = 0usize;
         for &item in order.iter() {
             let (_, _, kind) = listing.items[item as usize];
             let name = listing.name(item as usize);
             let is_dir = matches!(kind, Kind::Dir | Kind::LinkDir);
-            if is_dir && self.out.opts.skip_dirs.iter().any(|s| s == name) {
+            if is_dir && self.opts.skip_dirs.iter().any(|s| s == name) {
                 continue;
             }
             let mut flags = inherit;
@@ -899,9 +971,9 @@ impl<'a> Builder<'a> {
                 flags = flags.with(EntryFlags::SYMLINK);
             }
             if depth == 0 && is_dir {
-                if self.out.opts.deps_dir.as_deref() == Some(name) {
+                if self.opts.deps_dir.as_deref() == Some(name) {
                     flags = flags.with(EntryFlags::DEPENDENCY);
-                } else if self.out.opts.build_dir.as_deref() == Some(name) {
+                } else if self.opts.build_dir.as_deref() == Some(name) {
                     flags = flags.with(EntryFlags::BUILD);
                 }
             }
@@ -912,17 +984,17 @@ impl<'a> Builder<'a> {
             {
                 let len = self.rel.len();
                 if !self.rel.is_empty() {
-                    self.rel.push(b'/');
+                    self.rel.push('/');
                 }
                 let name_start = self.rel.len();
-                self.rel.extend_from_slice(name.as_bytes());
-                if stack.is_ignored(&self.rel, name_start, is_dir) {
+                self.rel.push_str(name);
+                if stack.is_ignored(self.rel.as_bytes(), name_start, is_dir) {
                     flags = flags.with(EntryFlags::IGNORED);
                 }
                 self.rel.truncate(len);
             }
             if flags.contains(EntryFlags::IGNORED)
-                && !self.out.opts.show_ignored
+                && !self.opts.show_ignored
                 && !flags.intersects(EntryFlags(EntryFlags::DEPENDENCY.0 | EntryFlags::BUILD.0))
                 && !inherit.contains(EntryFlags::IGNORED)
             {
@@ -933,11 +1005,14 @@ impl<'a> Builder<'a> {
             if let Some(o) = old {
                 while oi < old_children.len() {
                     let oc = old_children[oi];
-                    let oe = &o.entries[oc as usize];
+                    let oe = o.entry(oc);
                     match cmp_entry(oe.is_dir, o.name(oc), is_dir, name) {
-                        std::cmp::Ordering::Less => oi += 1,
+                        std::cmp::Ordering::Less => {
+                            self.gone(o, oc);
+                            oi += 1;
+                        }
                         std::cmp::Ordering::Equal => {
-                            matched = Some(oc);
+                            matched = Some((oc, oe));
                             oi += 1;
                             break;
                         }
@@ -945,71 +1020,89 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            let id = match (old, matched) {
-                (Some(o), Some(m)) => o.entries[m as usize].id,
-                _ => {
-                    let id = EntryId(self.out.next_id);
-                    self.out.next_id += 1;
+            let id = match matched {
+                Some((_, oe)) => oe.id,
+                None => {
+                    let id = EntryId(self.next_id);
+                    self.next_id += 1;
                     id
                 }
             };
-            let Some(ix) = self.push_entry(name, parent, id, depth, is_dir, flags) else {
+            let Some((ix, fi)) = self.push_entry(name, dir_id, id, depth, is_dir, flags) else {
                 break;
             };
             if !is_dir {
                 continue;
             }
+            let old_unloaded = matched.map(|(_, oe)| oe.flags.contains(EntryFlags::UNLOADED));
             if !self.descend(id, depth, name, EntryFlags(flags.0 & !inherit.0)) {
-                self.out.entries[ix as usize].flags = flags.with(EntryFlags::UNLOADED);
+                self.fresh.node_mut(fi).flags = flags.with(EntryFlags::UNLOADED);
+                match (old, matched) {
+                    (Some(o), Some((m, _))) if old_unloaded == Some(false) => {
+                        self.gone(o, m);
+                        self.unloaded_changed = true;
+                    }
+                    (_, None) => self.unloaded_changed = true,
+                    _ => {}
+                }
                 continue;
             }
+            if old.is_some() && old_unloaded != Some(false) {
+                // Walked now, not before (new, or loaded on request).
+                self.added.push(id);
+                if old_unloaded == Some(true) {
+                    self.unloaded_changed = true;
+                }
+            }
             let rel_len = self.enter(name);
-            let inherit_child = EntryFlags(
-                flags.0 & (EntryFlags::IGNORED.0 | EntryFlags::DEPENDENCY.0 | EntryFlags::BUILD.0),
-            );
-            let keep = matches!((old, matched), (Some(o), Some(m)) if mode == Refresh::Shallow
-                && !o.entries[m as usize].flags.contains(EntryFlags::UNLOADED)
-                && o.entries[m as usize].flags == flags);
+            let inherit_child = EntryFlags(flags.0 & INHERITED.0);
+            let keep = matches!((old, matched), (Some(_), Some((_, oe))) if mode == Refresh::Shallow
+                && !oe.flags.contains(EntryFlags::UNLOADED)
+                && oe.flags == flags);
             if keep {
-                let (o, m) = (
+                let (o, (m, oe)) = (
                     old.unwrap_or_else(|| unreachable!()),
-                    matched.unwrap_or_default(),
+                    matched.unwrap_or_else(|| unreachable!()),
                 );
                 match self.dirty_mode(m) {
                     Some(child_mode) => {
                         if let Ok(ch) = sys::open_child(h, &self.path_parent(), name) {
-                            let _ = self.relist(
-                                &ch,
-                                ix,
-                                id,
-                                depth + 1,
-                                Some(m),
-                                child_mode,
-                                inherit_child,
-                            );
+                            let _ =
+                                self.relist(&ch, id, depth + 1, Some(m), child_mode, inherit_child);
+                        } else {
+                            self.gone(o, m);
                         }
                     }
-                    None => {
+                    None if self.dirty_inside(m, oe.subtree_end) => {
                         let saved = self.push_old_rules(o, id);
-                        self.copy_children(o, m, ix, depth + 1);
+                        self.copy_children(o, m, id, depth + 1);
                         self.pop_rules(saved);
+                    }
+                    None => {
+                        self.push_old(m + 1, oe.subtree_end);
                     }
                 }
             } else if let Ok(ch) = sys::open_child(h, &self.path_parent(), name) {
                 let _ = self.relist(
                     &ch,
-                    ix,
                     id,
                     depth + 1,
-                    matched,
+                    matched.map(|(m, _)| m),
                     Refresh::Deep,
                     inherit_child,
                 );
+            } else if let (Some(o), Some((m, _))) = (old, matched) {
+                self.gone(o, m);
             }
             self.leave(rel_len);
-            self.out.entries[ix as usize].subtree_end = self.out.entries.len() as u32;
-            if self.out.truncated {
+            self.close_dir(ix, fi);
+            if self.truncated {
                 break;
+            }
+        }
+        if let Some(o) = old {
+            for &oc in &old_children[oi.min(old_children.len())..] {
+                self.gone(o, oc);
             }
         }
         if let Some(s) = &mut self.stack {
@@ -1026,37 +1119,6 @@ impl<'a> Builder<'a> {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default()
-    }
-}
-
-/// Builds the ID table and the ordinary-file list with root-relative paths.
-fn finish(t: &mut ProjectTree) {
-    t.ids.clear();
-    t.ids.resize(t.next_id as usize, NO_PARENT);
-    t.files.clear();
-    t.rel_paths.clear();
-    t.rel_ends.clear();
-    let mut cur = String::new();
-    let mut ends: Vec<usize> = Vec::new();
-    let excluded =
-        EntryFlags(EntryFlags::IGNORED.0 | EntryFlags::DEPENDENCY.0 | EntryFlags::BUILD.0);
-    for (i, e) in t.entries.iter().enumerate() {
-        t.ids[e.id.0 as usize] = i as u32;
-        let d = e.depth as usize;
-        let base = if d == 0 { 0 } else { ends[d - 1] };
-        cur.truncate(base);
-        if d > 0 {
-            cur.push('/');
-        }
-        cur.push_str(&t.names[e.name_start as usize..(e.name_start + e.name_len) as usize]);
-        if e.is_dir {
-            ends.truncate(d);
-            ends.push(cur.len());
-        } else if !e.flags.intersects(excluded) {
-            t.files.push(i as u32);
-            t.rel_paths.push_str(&cur);
-            t.rel_ends.push(t.rel_paths.len() as u32);
-        }
     }
 }
 
@@ -1095,7 +1157,7 @@ mod tests {
 
     fn names(t: &ProjectTree) -> Vec<(u16, String)> {
         (0..t.len() as u32)
-            .map(|i| (t.entries()[i as usize].depth, t.name(i).to_owned()))
+            .map(|i| (t.entry(i).depth, t.name(i).to_owned()))
             .collect()
     }
 
@@ -1124,10 +1186,10 @@ mod tests {
             paths,
             ["lib/b/c.ex", "lib/a.ex", "lib/B.ex", "mix.exs", "README.md"]
         );
-        assert!(t.entries()[0].flags.contains(EntryFlags::BUILD));
-        assert!(t.entries()[0].flags.contains(EntryFlags::UNLOADED));
-        assert!(t.entries()[1].flags.contains(EntryFlags::DEPENDENCY));
-        assert_eq!(t.entries()[2].subtree_end, 7);
+        assert!(t.entry(0).flags.contains(EntryFlags::BUILD));
+        assert!(t.entry(0).flags.contains(EntryFlags::UNLOADED));
+        assert!(t.entry(1).flags.contains(EntryFlags::DEPENDENCY));
+        assert_eq!(t.entry(2).subtree_end, 7);
         assert_eq!(t.path(4), d.path().join("lib").join("b").join("c.ex"));
         assert_eq!(t.find(&d.path().join("lib/b/c.ex")), Some(4));
         assert_eq!(t.find(&d.path().join("lib/zz.ex")), None);
@@ -1135,14 +1197,10 @@ mod tests {
         assert_eq!(t.rel_path(4), "lib/b/c.ex");
         assert!(!t.truncated());
         // Load deps on request.
-        let deps = t.entries()[1].id;
+        let deps = t.entry(1).id;
         let t2 = t.load_subtree(deps).unwrap();
         let ix = t2.find(&d.path().join("deps/d/mix.exs")).unwrap();
-        assert!(
-            t2.entries()[ix as usize]
-                .flags
-                .contains(EntryFlags::DEPENDENCY)
-        );
+        assert!(t2.entry(ix).flags.contains(EntryFlags::DEPENDENCY));
         assert_eq!(
             t2.file_count(),
             5,
@@ -1157,8 +1215,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             t3.find(&d.path().join("deps/d/mix.exs"))
-                .map(|i| t3.entries()[i as usize].id),
-            Some(t2.entries()[ix as usize].id)
+                .map(|i| t3.entry(i).id),
+            Some(t2.entry(ix).id)
         );
         let t4 = t3.unload_subtree(deps).unwrap();
         assert_eq!(t4.len(), t.len());
@@ -1189,14 +1247,10 @@ mod tests {
         .unwrap();
         let t = walk(d.path(), &opts()).unwrap();
         let readme = t.find(&d.path().join("README.md")).unwrap();
-        assert!(
-            t.entries()[readme as usize]
-                .flags
-                .contains(EntryFlags::IGNORED)
-        );
+        assert!(t.entry(readme).flags.contains(EntryFlags::IGNORED));
         let b = t.find(&d.path().join("lib/b")).unwrap();
         assert!(
-            t.entries()[b as usize]
+            t.entry(b)
                 .flags
                 .contains(EntryFlags(EntryFlags::IGNORED.0 | EntryFlags::UNLOADED.0))
         );
@@ -1224,8 +1278,8 @@ mod tests {
         let d = fixture();
         let t = walk(d.path(), &opts()).unwrap();
         let lib = t.find(&d.path().join("lib")).unwrap();
-        let a = t.entries()[t.find(&d.path().join("lib/a.ex")).unwrap() as usize].id;
-        let c = t.entries()[t.find(&d.path().join("lib/b/c.ex")).unwrap() as usize].id;
+        let a = t.entry(t.find(&d.path().join("lib/a.ex")).unwrap()).id;
+        let c = t.entry(t.find(&d.path().join("lib/b/c.ex")).unwrap()).id;
         fs::write(d.path().join("lib/new.ex"), "x").unwrap();
         fs::remove_file(d.path().join("lib/B.ex")).unwrap();
         fs::create_dir_all(d.path().join("lib/z/y")).unwrap();
@@ -1234,7 +1288,7 @@ mod tests {
         assert_eq!(
             dirty,
             DirtyDir {
-                dir: t.entries()[lib as usize].id,
+                dir: t.entry(lib).id,
                 mode: Refresh::Shallow
             }
         );
@@ -1250,7 +1304,7 @@ mod tests {
                 "README.md"
             ]
         );
-        assert_eq!(t2.entries()[t2.index_of(a).unwrap() as usize].id, a);
+        assert_eq!(t2.entry(t2.index_of(a).unwrap()).id, a);
         assert_eq!(
             t2.path(t2.index_of(c).unwrap()),
             d.path().join("lib/b/c.ex")
@@ -1282,20 +1336,248 @@ mod tests {
     }
 
     pub(crate) fn check_invariants(t: &ProjectTree) {
-        for (i, e) in t.entries().iter().enumerate() {
-            assert!(e.subtree_end as usize > i);
+        let all: Vec<(u32, Entry)> = t.iter().collect();
+        assert_eq!(all.len(), t.len());
+        let mut files = 0;
+        for (i, e) in &all {
+            let i = *i as usize;
+            assert_eq!(t.entry(i as u32), *e);
+            assert!(e.subtree_end as usize > i && e.subtree_end as usize <= t.len());
             if !e.is_dir {
                 assert_eq!(e.subtree_end as usize, i + 1);
             }
-            if e.parent != NO_PARENT {
-                let p = &t.entries()[e.parent as usize];
-                assert!(p.is_dir && (e.parent as usize) < i && p.subtree_end >= e.subtree_end);
+            let parent = t.parent(i as u32);
+            if parent != NO_PARENT {
+                let p = t.entry(parent);
+                assert!(p.is_dir && (parent as usize) < i && p.subtree_end >= e.subtree_end);
                 assert_eq!(p.depth + 1, e.depth);
             } else {
                 assert_eq!(e.depth, 0);
             }
             assert_eq!(t.index_of(e.id), Some(i as u32));
+            if !e.is_dir && !e.flags.intersects(crate::tree::EXCLUDED) {
+                assert_eq!(t.file_entry(files), i as u32);
+                assert_eq!(t.file_number(i as u32), Some(files));
+                assert_eq!(t.file_rel_path(files), t.rel_path(i as u32));
+                files += 1;
+            } else {
+                assert_eq!(t.file_number(i as u32), None);
+            }
         }
+        assert_eq!(files, t.file_count());
+        assert_eq!(t.file_rel_paths().count(), files);
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    fn shape(t: &ProjectTree) -> Vec<(u16, String, bool, u8)> {
+        t.iter()
+            .map(|(i, e)| (e.depth, t.name(i).to_owned(), e.is_dir, e.flags.0))
+            .collect()
+    }
+
+    fn walked_dirs(t: &ProjectTree) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = t.loaded_dirs().skip(1).collect();
+        v.sort();
+        v
+    }
+
+    /// Random creates, deletes and ignore-file edits across a tree of several chunks:
+    /// every refresh equals a fresh walk, keeps the IDs of surviving paths, shares the
+    /// chunks it did not touch, and reports the walked directories that changed.
+    #[test]
+    fn randomized_refreshes_match_fresh_walks() {
+        for seed in 1..=5u64 {
+            let d = TempDir::new();
+            let root = d.path();
+            let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed);
+            let mut dirs: Vec<PathBuf> = vec![PathBuf::new()];
+            for i in 0..250 {
+                let p = dirs[rng.below(dirs.len())].join(["d", &i.to_string()].concat());
+                fs::create_dir_all(root.join(&p)).unwrap();
+                dirs.push(p);
+            }
+            let mut files: Vec<PathBuf> = Vec::new();
+            for i in 0..2200 {
+                let ext = if i % 17 == 0 { ".log" } else { ".ex" };
+                let p = dirs[rng.below(dirs.len())].join(["f", &i.to_string(), ext].concat());
+                fs::write(root.join(&p), "x").unwrap();
+                files.push(p);
+            }
+            fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+            fs::create_dir_all(root.join("deps/a/lib")).unwrap();
+            fs::write(root.join("deps/a/lib/x.ex"), "x").unwrap();
+            let mut t = walk(root, &opts()).unwrap();
+            check_invariants(&t);
+            assert!(t.chunk_count() >= 4, "{} chunks", t.chunk_count());
+            let mut n = 10_000;
+            for step in 0..60 {
+                let mut touched: Vec<PathBuf> = Vec::new();
+                for _ in 0..1 + rng.below(3) {
+                    n += 1;
+                    match rng.below(10) {
+                        0..=3 => {
+                            let p = dirs[rng.below(dirs.len())]
+                                .join(["n", &n.to_string(), ".ex"].concat());
+                            fs::write(root.join(&p), "x").unwrap();
+                            touched.push(root.join(&p));
+                            files.push(p);
+                        }
+                        4..=6 if !files.is_empty() => {
+                            let p = files.swap_remove(rng.below(files.len()));
+                            if fs::remove_file(root.join(&p)).is_ok() {
+                                touched.push(root.join(&p));
+                            }
+                        }
+                        7 => {
+                            let base =
+                                dirs[rng.below(dirs.len())].join(["m", &n.to_string()].concat());
+                            for k in 0..1 + rng.below(40) {
+                                let p = base
+                                    .join(["s", &(k % 3).to_string()].concat())
+                                    .join(["g", &k.to_string(), ".ex"].concat());
+                                fs::create_dir_all(root.join(p.parent().unwrap())).unwrap();
+                                fs::write(root.join(&p), "x").unwrap();
+                                files.push(p);
+                            }
+                            touched.push(root.join(&base));
+                            dirs.push(base);
+                        }
+                        8 if dirs.len() > 2 => {
+                            let k = 1 + rng.below(dirs.len() - 1);
+                            let p = dirs[k].clone();
+                            if fs::remove_dir_all(root.join(&p)).is_ok() {
+                                touched.push(root.join(&p));
+                            }
+                            dirs.retain(|x| !x.starts_with(&p));
+                            files.retain(|x| !x.starts_with(&p));
+                        }
+                        _ => {
+                            let dir = dirs[rng.below(dirs.len())].clone();
+                            let pat = ["f", &rng.below(10).to_string(), "*\n"].concat();
+                            fs::write(root.join(&dir).join(".gitignore"), pat).unwrap();
+                            touched.push(root.join(&dir).join(".gitignore"));
+                        }
+                    }
+                }
+                let mut dirty: Vec<DirtyDir> =
+                    touched.iter().filter_map(|p| t.dirty_for(p)).collect();
+                if step % 15 == 7 {
+                    dirty.push(DirtyDir {
+                        dir: t.entry(t.find(&root.join("deps")).unwrap()).id,
+                        mode: Refresh::Deep,
+                    });
+                }
+                let next = if step % 20 == 10 {
+                    t.load_subtree(t.entry(t.find(&root.join("deps")).unwrap()).id)
+                        .unwrap()
+                        .refresh(&dirty)
+                        .unwrap()
+                } else if step % 20 == 19 {
+                    t.unload_subtree(t.entry(t.find(&root.join("deps")).unwrap()).id)
+                        .unwrap()
+                        .refresh(&dirty)
+                        .unwrap()
+                } else {
+                    t.refresh(&dirty).unwrap()
+                };
+                check_invariants(&next);
+                // Same as a fresh walk (with the same lazy directories loaded).
+                let mut fresh = walk(root, &opts()).unwrap();
+                if next.loaded.iter().any(|_| true) {
+                    let deps = fresh.entry(fresh.find(&root.join("deps")).unwrap()).id;
+                    fresh = fresh.load_subtree(deps).unwrap();
+                }
+                assert_eq!(shape(&next), shape(&fresh), "seed {seed} step {step}");
+                assert_eq!(
+                    next.file_rel_paths().collect::<Vec<_>>(),
+                    fresh.file_rel_paths().collect::<Vec<_>>()
+                );
+                // IDs of surviving paths are kept.
+                for (i, e) in next.iter() {
+                    let rel = next.rel_path(i);
+                    if let Some(o) = t.find_rel(&rel) {
+                        assert_eq!(t.entry(o).id, e.id, "{rel}");
+                    }
+                }
+                // Gone IDs resolve to nothing.
+                for (_, e) in t.iter() {
+                    if let Some(ix) = next.index_of(e.id) {
+                        assert_eq!(next.entry(ix).id, e.id);
+                    }
+                }
+                // The delta matches the walked directories (single refreshes only).
+                if step % 20 != 10 && step % 20 != 19 {
+                    let delta = next.delta();
+                    assert!(delta.incremental);
+                    let mut expect = walked_dirs(&t);
+                    expect.retain(|p| delta.removed_dirs.binary_search(p).is_err());
+                    expect.extend(delta.added_dirs.iter().cloned());
+                    expect.sort();
+                    expect.dedup();
+                    assert_eq!(
+                        expect,
+                        walked_dirs(&next),
+                        "seed {seed} step {step} {delta:?}"
+                    );
+                    // Small changes share most chunks.
+                    let root_dirty = dirty
+                        .iter()
+                        .any(|d| d.dir == EntryId::ROOT && d.mode == Refresh::Deep);
+                    if !root_dirty && dirty.len() <= 3 {
+                        assert!(
+                            next.shared_chunks(&t) + 8 >= next.chunk_count(),
+                            "{} of {} shared",
+                            next.shared_chunks(&t),
+                            next.chunk_count()
+                        );
+                    }
+                }
+                assert_eq!(
+                    next.same_content(&t),
+                    shape(&next) == shape(&t) && {
+                        next.iter().zip(t.iter()).all(|(a, b)| a.1.id == b.1.id)
+                    }
+                );
+                t = next;
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_refresh_rewalks() {
+        let d = fixture();
+        let o = WalkOptions {
+            max_entries: 6,
+            ..opts()
+        };
+        let t = walk(d.path(), &o).unwrap();
+        assert!(t.truncated());
+        fs::write(d.path().join("lib/zz.ex"), "x").unwrap();
+        let lib = t.entry(t.find(&d.path().join("lib")).unwrap()).id;
+        let n = t
+            .refresh(&[DirtyDir {
+                dir: lib,
+                mode: Refresh::Shallow,
+            }])
+            .unwrap();
+        assert!(n.truncated());
+        assert_eq!(n.len(), 6);
+        check_invariants(&n);
+        assert_eq!(shape(&n), shape(&walk(d.path(), &o).unwrap()));
     }
 
     #[test]

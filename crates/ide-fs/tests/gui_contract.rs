@@ -33,14 +33,27 @@ fn gui_calls_still_work() {
         .map(|i| tree.name(i).to_owned())
         .collect();
     assert_eq!(names.len(), tree.len());
-    for (i, e) in tree.entries().iter().enumerate() {
-        let e: &Entry = e;
-        let _ = (e.depth, e.is_dir, e.subtree_end, e.parent == NO_PARENT, i);
+    for (i, e) in tree.iter() {
+        let e: Entry = e;
+        let _ = (
+            e.depth,
+            e.is_dir,
+            e.subtree_end,
+            tree.parent(i) == NO_PARENT,
+            i,
+        );
+        assert_eq!(tree.entry(i), e);
     }
+    let mut rows = Vec::new();
+    tree.visit(|ix, e| {
+        rows.push(ix);
+        e.depth == 0
+    });
+    assert!(!rows.is_empty());
     let entry = tree.find(&d.path().join("lib/b/c.ex")).unwrap();
-    let mut p = tree.entries()[entry as usize].parent;
+    let mut p = tree.parent(entry);
     while p != NO_PARENT {
-        p = tree.entries()[p as usize].parent;
+        p = tree.parent(p);
     }
     // editor.rs
     let path = d.path().join("lib/a.ex");
