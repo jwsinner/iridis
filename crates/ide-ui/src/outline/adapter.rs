@@ -42,24 +42,6 @@ impl DefKind {
             _ => return None,
         })
     }
-
-    /// Keyword as written in source.
-    pub fn keyword(self) -> &'static str {
-        match self {
-            Self::Def => "def",
-            Self::Defp => "defp",
-            Self::Defmacro => "defmacro",
-            Self::Defmacrop => "defmacrop",
-            Self::Defguard => "defguard",
-            Self::Defguardp => "defguardp",
-            Self::Defdelegate => "defdelegate",
-        }
-    }
-
-    /// Whether the definition is private.
-    pub fn is_private(self) -> bool {
-        matches!(self, Self::Defp | Self::Defmacrop | Self::Defguardp)
-    }
 }
 
 /// One clause of a function: where it starts and its head as written.
@@ -357,7 +339,7 @@ end
             m.functions[0].clauses[0].head,
             "def deposit(%{} = acc, amount) when amount > 0"
         );
-        assert!(m.functions[1].kind.is_private());
+        assert_eq!(m.functions[1].kind, DefKind::Defp);
         assert_eq!(o.modules[1].name, "SampleBank.Account.Inner");
         assert_eq!(o.modules[1].functions[0].kind, DefKind::Defmacro);
         assert_eq!(o.modules[2].name, "String.Chars.SampleBank.Account");

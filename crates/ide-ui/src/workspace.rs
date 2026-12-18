@@ -51,6 +51,8 @@ pub struct Workspace {
     command_items: Rc<[PickerItem]>,
     outline_source: Arc<dyn OutlineSource>,
     walk_ms: f64,
+    /// Per-file outlines as last built (kept to patch one file on save).
+    outline_files: Vec<(String, PathBuf, adapter::FileOutline)>,
     tasks: Vec<Task<()>>,
     first_render: bool,
     focus: FocusHandle,
@@ -92,6 +94,9 @@ impl Workspace {
                     EditorsEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                     }
+                    EditorsEvent::Saved(path, text) => {
+                        this.reoutline_file(path.clone(), text.clone(), cx)
+                    }
                 },
             ),
         ];
@@ -118,6 +123,7 @@ impl Workspace {
             command_items: command_items(),
             outline_source: adapter::default_source(),
             walk_ms: 0.0,
+            outline_files: Vec::new(),
             tasks: Vec::new(),
             first_render: true,
             focus: cx.focus_handle(),
@@ -276,10 +282,55 @@ impl Workspace {
                     "outline: {} files with modules in {ms:.1} ms ({name})",
                     files.len()
                 );
+                this.outline_files = files.clone();
                 this.outline
                     .update(cx, |o, cx| o.set_outline(files, name, ms, cx));
                 this.symbol_items = None;
                 perf::mark(Phase::OutlineReady);
+            })
+            .ok();
+        });
+        self.tasks.push(task);
+    }
+
+    /// Re-outline one saved file (off-thread) and patch the Application view.
+    fn reoutline_file(&mut self, path: PathBuf, text: SharedString, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref() else {
+            return;
+        };
+        let Ok(rel) = path.strip_prefix(root) else {
+            return;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if !crate::languages::is_elixir_source(&rel) || !self.outline.read(cx).is_loaded() {
+            return;
+        }
+        let source = self.outline_source.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let outline_path = path.clone();
+            let outline = cx
+                .background_executor()
+                .spawn(async move { source.outline(&outline_path, &text) })
+                .await;
+            this.update(cx, |this, cx| {
+                let files = &mut this.outline_files;
+                match files.iter().position(|f| f.1 == path) {
+                    Some(i) if outline.modules.is_empty() => {
+                        files.remove(i);
+                    }
+                    Some(i) => files[i].2 = outline,
+                    None if !outline.modules.is_empty() => {
+                        let at = files.partition_point(|f| f.0 < rel);
+                        files.insert(at, (rel, path, outline));
+                    }
+                    None => return,
+                }
+                let files = this.outline_files.clone();
+                this.outline.update(cx, |o, cx| {
+                    let (name, ms) = o.build_info();
+                    o.set_outline(files, name, ms, cx)
+                });
+                this.symbol_items = None;
             })
             .ok();
         });
@@ -366,13 +417,13 @@ impl Workspace {
                             true
                         } else {
                             let detail = failed.join("\n");
-                            let _ = window.prompt(
+                            drop(window.prompt(
                                 PromptLevel::Critical,
                                 "Some files were not saved.",
                                 Some(&detail),
                                 &["OK"],
                                 cx,
-                            );
+                            ));
                             false
                         }
                     }

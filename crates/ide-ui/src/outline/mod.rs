@@ -130,6 +130,26 @@ impl OutlineView {
         index_ms: f64,
         cx: &mut Context<Self>,
     ) {
+        // Keep expansion state across rebuilds (e.g. after a save), keyed by module name.
+        let mut was_expanded: Vec<(SharedString, Vec<SharedString>)> = self
+            .modules
+            .iter()
+            .zip(&self.mod_expanded)
+            .zip(&self.fn_expanded)
+            .filter(|((_, open), fns)| **open || fns.iter().any(|f| *f))
+            .map(|((m, _), fns)| {
+                let open_fns = m
+                    .functions
+                    .iter()
+                    .zip(fns)
+                    .filter(|(_, o)| **o)
+                    .map(|(f, _)| f.label.clone())
+                    .collect();
+                (m.name.clone(), open_fns)
+            })
+            .collect();
+        was_expanded.sort_by(|a, b| a.0.cmp(&b.0));
+        let selected_lost = self.selected.is_some();
         self.files.clear();
         self.modules.clear();
         self.function_count = 0;
@@ -172,6 +192,17 @@ impl OutlineView {
             .iter()
             .map(|m| vec![false; m.functions.len()])
             .collect();
+        for (mi, m) in self.modules.iter().enumerate() {
+            if let Ok(w) = was_expanded.binary_search_by(|e| e.0.cmp(&m.name)) {
+                self.mod_expanded[mi] = true;
+                for (fi, f) in m.functions.iter().enumerate() {
+                    self.fn_expanded[mi][fi] = was_expanded[w].1.contains(&f.label);
+                }
+            }
+        }
+        if selected_lost {
+            self.selected = None;
+        }
         self.loaded = true;
         self.source_name = source_name;
         self.index_ms = index_ms;

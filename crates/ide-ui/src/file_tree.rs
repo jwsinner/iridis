@@ -69,11 +69,6 @@ impl FileTree {
         &self.focus
     }
 
-    /// Whether a project is loaded.
-    pub fn is_loaded(&self) -> bool {
-        self.tree.is_some()
-    }
-
     /// Show `tree`. Top-level folders named `lib` and `test` start expanded.
     pub fn set_tree(&mut self, tree: Arc<ProjectTree>, cx: &mut Context<Self>) {
         self.names = (0..tree.len() as u32)

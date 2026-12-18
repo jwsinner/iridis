@@ -46,6 +46,8 @@ pub enum EditorsEvent {
     DirtyChanged,
     /// A transient message for the status bar.
     Notice(SharedString),
+    /// A file was written (with the text that was saved).
+    Saved(PathBuf, SharedString),
 }
 
 /// The tabbed editor area.
@@ -264,6 +266,7 @@ impl Editors {
         }
         let path = tab.path.clone();
         let text = tab.state.read(cx).value();
+        let saved_text = text.clone();
         let version = tab.version;
         let expected = if force {
             ide_fs::current_stamp(&path).ok().flatten()
@@ -286,6 +289,7 @@ impl Editors {
                             tab.dirty = tab.version != version;
                             cx.emit(EditorsEvent::DirtyChanged);
                             cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
+                            cx.emit(EditorsEvent::Saved(tab.path.clone(), saved_text.clone()));
                             cx.notify();
                             if then_close.is_some() && !this.tabs[ix].dirty {
                                 this.remove_tab(ix, window, cx);
@@ -338,7 +342,7 @@ impl Editors {
                     log::warn!("save {path:?}: {e}");
                     let msg = format!("Could not save {}: {e}", path.display());
                     this.update_in(cx, |_, window, cx| {
-                        let _ = window.prompt(PromptLevel::Critical, &msg, None, &["OK"], cx);
+                        drop(window.prompt(PromptLevel::Critical, &msg, None, &["OK"], cx));
                     })
                     .ok();
                 }
