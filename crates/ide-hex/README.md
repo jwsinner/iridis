@@ -208,6 +208,12 @@ apply path (`hex_apply`, ADR 0327) already stops at `Workspace::dependency_added
 snapshot (`DepTransaction::begin`) before its write, and continue there with item 1's
 `apply`/`edited` and `fetch`.
 
+**Status: all seven items are done** (C-13 GUI, `crates/ide-ui/src/workspace_fetch.rs` and
+`crates/ide-ui/src/hex_ui/fetch.rs`; ADR 0402). The preview's "Add Dependency" button is the
+confirmation (no second dialog). Closing the fetch panel hides it, and "Show Dependency
+Fetch" brings it back until the next fetch. Closing still writes nothing (item 6). An open
+`mix.exs` is restored through the disk and reloads, and the editor's undo also works.
+
 1. **Confirm.** The preview's Confirm button (trusted projects only; untrusted it reads
    "Trust this folder to add dependencies" and opens the trust banner) runs, on a worker:
    `DepTransaction::begin(&model, &target.mix_exs)`, then the edit (closed file:

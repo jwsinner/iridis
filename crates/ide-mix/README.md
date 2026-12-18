@@ -315,7 +315,12 @@ ADR 0272); step 8 waits for C-08.
 
 ## GUI integration for C-08 warm on open (for the lead agent to schedule; ide-ui is not touched here)
 
-In order; decisions in ADRs 0310 and 0311.
+In order; decisions in ADRs 0310 and 0311. **Status: all six items are done** (C-08 GUI,
+`crates/ide-ui/src/workspace_warm.rs`; ADRs 0400, 0401, 0403). Two deviations: the setting
+lives in the palette's "Warm-Up on Open…" dialog (there is no Settings window yet), and the
+per-project override is stored in `settings.txt` by folder path (`warm.folder on|off
+<path>`), not in the trust record (ADR 0400). The perf driver for item 6 is
+`IRIDIS_PERF_WARM=1`; the `warm-phoenix` scenario is proposed in ADR 0403.
 
 1. **Setting.** Settings → Mix: "Warm up on open (fetch dependencies and compile in the
    background)", unticked by default (`WarmSettings::default()`), with a sub-option "Also

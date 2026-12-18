@@ -53,6 +53,21 @@ pub enum StatusEvent {
     Tests,
     /// The git item was clicked (CHANGES, refreshed).
     Git,
+    /// The toolchain item was clicked (the toolchain doctor; C-14).
+    Toolchain,
+    /// The warm-up item was clicked (opens the run dock at the warm-up's job).
+    Warm,
+}
+
+/// How the warm-up item is drawn (C-08; ADR 0401).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarmTone {
+    /// Queued, running, or paused for the user's build.
+    Busy,
+    /// Finished (warmed, skipped or cancelled).
+    Done,
+    /// It failed: a non-modal warning (the item stays until the next open or warm-up).
+    Warning,
 }
 
 /// The status bar.
@@ -72,6 +87,8 @@ pub struct StatusBar {
     tests: Option<(SharedString, bool)>,
     /// The git item: branch text and the number of changed paths.
     git: Option<(SharedString, usize)>,
+    /// The warm-up item (C-08): text and tone.
+    warm: Option<(SharedString, WarmTone)>,
 }
 
 impl StatusBar {
@@ -91,6 +108,7 @@ impl StatusBar {
             problems: Counts::default(),
             tests: None,
             git: None,
+            warm: None,
         }
     }
 
@@ -98,6 +116,14 @@ impl StatusBar {
     pub fn set_git(&mut self, g: Option<(SharedString, usize)>, cx: &mut Context<Self>) {
         if self.git != g {
             self.git = g;
+            cx.notify();
+        }
+    }
+
+    /// The warm-up item (`None`: hidden).
+    pub fn set_warm(&mut self, w: Option<(SharedString, WarmTone)>, cx: &mut Context<Self>) {
+        if self.warm != w {
+            self.warm = w;
             cx.notify();
         }
     }
@@ -356,6 +382,26 @@ impl Render for StatusBar {
                     .child(text)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Tests)))
             }))
+            .children(self.warm.clone().map(|(text, tone)| {
+                let (icon, color) = match tone {
+                    WarmTone::Busy => (IconName::LoaderCircle, muted),
+                    WarmTone::Done => (IconName::CircleCheck, muted),
+                    WarmTone::Warning => (IconName::TriangleAlert, warn),
+                };
+                div()
+                    .id("status-warm")
+                    .px_2()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(color)
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(icon).xsmall())
+                    .child(text)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Warm)))
+            }))
             .child(item(self.path.clone()).truncate())
             .children(
                 self.notice
@@ -370,13 +416,18 @@ impl Render for StatusBar {
             .when(!tc_text.is_empty(), |d| {
                 d.child(
                     div()
+                        .id("status-toolchain")
                         .px_2()
+                        .h_full()
                         .flex()
                         .items_center()
                         .gap_1()
+                        .cursor_pointer()
                         .text_color(tc_color)
+                        .hover(move |s| s.bg(hover))
                         .child(Icon::new(IconName::SquareTerminal).xsmall())
-                        .child(tc_text),
+                        .child(tc_text)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Toolchain))),
                 )
             })
             .children(expert)

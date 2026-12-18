@@ -2,9 +2,9 @@
 //! ADRs 0326–0327): the PACKAGES navigator, the package view in the editor area, planning
 //! against the open document or the file, and applying the edit.
 //!
-//! The boundary with C-13 is [`Workspace::dependency_added`]: this lane edits `mix.exs`
-//! and stops; fetching (`mix deps.get` through the job queue, with the rollback snapshot)
-//! is C-13's.
+//! Confirm hands over to the C-13 transaction (`workspace_fetch.rs`, ADR 0402): the
+//! snapshot is taken before the edit is written, then `mix deps.get` runs through the job
+//! queue and the fetch panel shows its outcome and the rollback offer.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,7 +23,7 @@ pub(super) struct HexUi {
     /// The PACKAGES navigator.
     pub panel: Entity<PackagesPanel>,
     /// The project model (targets, environments), provisional until probed.
-    model: Option<Arc<ProjectModel>>,
+    pub(super) model: Option<Arc<ProjectModel>>,
     _sub: Subscription,
 }
 
@@ -74,10 +74,11 @@ impl Workspace {
         let name = path.file_name().and_then(|n| n.to_str());
         if matches!(name, Some("mix.exs" | "mix.lock")) {
             self.hex_reload_deps(cx);
+            self.fetch_file_changed(path, cx);
         }
     }
 
-    fn hex_reload_deps(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn hex_reload_deps(&mut self, cx: &mut Context<Self>) {
         let Some(model) = self.hex.model.clone() else {
             return;
         };
@@ -221,9 +222,10 @@ impl Workspace {
         .detach();
     }
 
-    /// Applies the previewed plan (trusted only; spec §9.2): one editor edit when the file
-    /// is open, else an atomic write. A plan whose text changed is never applied: the
-    /// preview is made again.
+    /// Confirm on the previewed plan (trusted only; spec §9.2): the C-13 transaction
+    /// (`workspace_fetch.rs`): snapshot, the edit (one editor edit when the file is open,
+    /// else an atomic write), then `mix deps.get` through the job queue. A plan whose text
+    /// changed is never applied: the preview is made again.
     fn hex_apply(
         &mut self,
         view: WeakEntity<PackageView>,
@@ -238,57 +240,11 @@ impl Workspace {
             });
             return;
         }
-        // C-13: `DepTransaction::begin(model, &path)` goes here, before anything is written,
-        // so a failed fetch can restore mix.exs and mix.lock.
-        if self.editors.read(cx).is_open(&path) {
-            let r = self
-                .editors
-                .update(cx, |e, cx| e.apply_dep_plan(&path, &plan, window, cx));
-            match r {
-                Ok(()) => {
-                    self.close_aux(window, cx);
-                    self.open_file(path.clone(), added_line(&plan), window, cx);
-                    self.dependency_added(&path, &plan, true, cx);
-                }
-                Err(None) => self.hex_replan(view, cx),
-                Err(Some(why)) => {
-                    view.update(cx, |v, cx| {
-                        v.set_preview(PreviewState::Failed(why.into()), cx)
-                    })
-                    .ok();
-                }
-            }
-            return;
-        }
-        let p = path.clone();
-        let plan2 = plan.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let r = cx
-                .background_executor()
-                .spawn(async move { plan2.apply_to_disk(&p) })
-                .await;
-            this.update_in(cx, |this, window, cx| match r {
-                Ok(_) => {
-                    // Show the result: the file is read as written, at the new element.
-                    this.close_aux(window, cx);
-                    this.open_file(path.clone(), added_line(&plan), window, cx);
-                    this.dependency_added(&path, &plan, false, cx);
-                }
-                Err(ide_hex::planner::Conflict::Changed) => this.hex_replan(view, cx),
-                Err(e) => {
-                    view.update(cx, |v, cx| {
-                        v.set_preview(PreviewState::Failed(e.to_string().into()), cx)
-                    })
-                    .ok();
-                }
-            })
-            .ok();
-        })
-        .detach();
+        self.fetch_confirm(view, path, plan, window, cx);
     }
 
     /// The target changed since the preview: say so and ask the view to plan again.
-    fn hex_replan(&mut self, view: WeakEntity<PackageView>, cx: &mut Context<Self>) {
+    pub(super) fn hex_replan(&mut self, view: WeakEntity<PackageView>, cx: &mut Context<Self>) {
         view.update(cx, |v, cx| {
             v.set_preview(
                 PreviewState::Failed(
@@ -300,12 +256,9 @@ impl Workspace {
         .ok();
     }
 
-    /// The edit is in `mix.exs`. **C-13 hook**: this is where the dependency transaction
-    /// continues: `txn.edited(stamp)` (the editor's buffer, or the file just written),
-    /// then `txn.fetch(..)` through the job queue (trusted, the same `Mix: Get
-    /// Dependencies` job the palette runs), `FetchOutcome` shown in the RUN dock and
-    /// `Rollback` offered on failure. Until C-13 lands the user runs the fetch.
-    fn dependency_added(
+    /// The edit is in `mix.exs` and its `mix deps.get` is queued (C-13; the fetch panel
+    /// follows it).
+    pub(super) fn dependency_added(
         &mut self,
         path: &Path,
         plan: &EditPlan,
@@ -313,25 +266,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let rel = self.rel_display(path);
-        log::info!("hex: added {} to {rel}", plan.tuple);
-        let msg = if in_editor {
-            format!(
-                "Added {} to {rel} (unsaved). Save, then run Mix: Get Dependencies",
-                plan.tuple
-            )
-        } else {
-            format!(
-                "Added {} to {rel}. Run Mix: Get Dependencies to fetch it",
-                plan.tuple
-            )
-        };
+        log::info!(
+            "hex: added {} to {rel} ({})",
+            plan.tuple,
+            if in_editor {
+                "in the editor, saved"
+            } else {
+                "on disk"
+            }
+        );
+        let msg = format!("Added {} to {rel}: fetching with mix deps.get", plan.tuple);
         self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
         self.hex_reload_deps(cx);
     }
 }
 
 /// The 0-based line of the inserted element in the plan's new text.
-fn added_line(plan: &EditPlan) -> Option<u32> {
+pub(super) fn added_line(plan: &EditPlan) -> Option<u32> {
     let at = plan.new_text.find(&plan.tuple)?;
     let line = plan.new_text.as_bytes()[..at]
         .iter()

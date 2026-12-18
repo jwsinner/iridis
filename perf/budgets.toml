@@ -70,9 +70,9 @@ threshold = 0.0
 # First run after warm-on-open (C-08, ADRs 0310/0311/0314): the user starts `mix run` after
 # the warm-up compiled _build/dev; queue grant to the run's exit, toolchain included (the
 # work warm-on-open saves is toolchain work). Without the warm-up it is a cold compile
-# (8.2 s on phoenix). Measured by `cargo run -p ide-mix --example warm_on_open --
-# <phoenix with deps> <scratch> --delays 15 --modes on` ("wait") until the perf-e2e
-# scenario `warm-phoenix` records `run.first_run_done`.
+# (8.2 s on phoenix). Measured by the perf-e2e scenario `warm-phoenix` (ADR 0403; GUI
+# p95 904.5 ms on 2026-12-18); `cargo run -p ide-mix --example warm_on_open -- <phoenix
+# with deps> <scratch> --delays 15 --modes on` measures the core alone.
 [[budget]]
 metric = "warm.first_run"
 fixture = "phoenix"
@@ -191,3 +191,16 @@ fixture = "large-file-10k"
 percentile = 95
 unit = "ms"
 threshold = 16.0
+
+# Toolchain detection for a restricted project (C-14, ADR 0384): ADR 0051 resolution with
+# the ~/.elixir-install fallback (files only, no process) plus the doctor's report, host
+# release build, off the UI thread (never on the ttw.s1 path). Measured by
+# `cargo run --release -p ide-toolchain --example detect -- fixtures/library` with nothing
+# installed, with a PATH toolchain and with an installed pair; the budget applies to each.
+# Measured 2026-12-18: p95 0.26-0.58 ms (resolve + report).
+[[budget]]
+metric = "toolchain.detect"
+fixture = "library"
+percentile = 95
+unit = "ms"
+threshold = 5.0

@@ -41,6 +41,8 @@ const LINE_H: f32 = 18.;
 pub enum DockEvent {
     /// A transient message for the status bar.
     Notice(SharedString),
+    /// Cancel was pressed on a warm-up row: the whole warm-up stops (C-08, ADR 0401).
+    CancelWarmUp,
 }
 
 /// A Mix job the user started from the palette (C-05 step 3).
@@ -59,6 +61,11 @@ struct MixEntry {
     /// Bytes the queue's ring dropped before what we read (its Truncation).
     ring_dropped: u64,
     record: Option<Record>,
+    /// A warm-on-open job (C-08): muted row, Cancel stops the whole warm-up.
+    warm: bool,
+    /// The last time it made way for a user job: `Some(true)` stopped and queued again,
+    /// `Some(false)` raised to normal priority (ADR 0310).
+    yielded: Option<bool>,
 }
 
 /// Which entry is selected.
@@ -162,6 +169,8 @@ impl RunDock {
             next: 0,
             ring_dropped: 0,
             record: None,
+            warm: false,
+            yielded: None,
         });
         if self.mix.len() > super::shared::KEEP_RUNS
             && let Some(i) = self
@@ -177,13 +186,57 @@ impl RunDock {
         cx.notify();
     }
 
+    /// Lists a warm-on-open job (C-08; ADR 0401): a muted row that does not take the
+    /// selection; its Cancel stops the whole warm-up ([`DockEvent::CancelWarmUp`]).
+    pub fn add_warm(
+        &mut self,
+        handle: JobHandle,
+        title: SharedString,
+        command: SharedString,
+        cwd: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mix.iter().any(|m| m.handle.id() == handle.id()) {
+            return;
+        }
+        let selected = self.selected;
+        let follow = self.follow;
+        self.add_mix(handle, title, command, cwd, cx);
+        if let Some(m) = self.mix.last_mut() {
+            m.warm = true;
+        }
+        self.selected = selected;
+        self.follow = follow;
+    }
+
+    /// Shows the Mix job `id` (the status bar's warm-up item).
+    pub fn select(&mut self, id: JobId, cx: &mut Context<Self>) {
+        if self.mix.iter().any(|m| m.handle.id() == id) {
+            self.selected = Some(Sel::Mix(id));
+            self.follow = true;
+            cx.notify();
+        }
+    }
+
+    /// A warm-on-open job made way for a user job (`JobEvent::Yielded`).
+    pub fn note_yield(&mut self, id: JobId, requeued: bool, cx: &mut Context<Self>) {
+        if let Some(m) = self.mix.iter_mut().find(|m| m.handle.id() == id) {
+            m.yielded = Some(requeued);
+            cx.notify();
+        }
+    }
+
     /// Cancels the selected entry (or the newest active one).
     pub fn stop_selected(&mut self, cx: &mut Context<Self>) {
         match self.current() {
             Some(Sel::Test(id)) => self.tests.update(cx, |t, _| t.cancel(id)),
             Some(Sel::Mix(id)) => {
                 if let Some(m) = self.mix.iter().find(|m| m.handle.id() == id) {
-                    m.handle.cancel();
+                    if m.warm {
+                        cx.emit(DockEvent::CancelWarmUp);
+                    } else {
+                        m.handle.cancel();
+                    }
                 }
             }
             None => {}
@@ -259,6 +312,39 @@ impl RunDock {
             active |= m.record.is_none();
         }
         active
+    }
+
+    /// A Mix row's state text, with what the warm-up did for a user job (ADR 0310): a
+    /// warm job that made way says so, and a user job queued behind a running warm job
+    /// says it is waiting for the warm-up to finish or make way.
+    fn mix_state_text(&self, m: &MixEntry, state: SharedString) -> SharedString {
+        match (&m.state, m.warm, m.yielded) {
+            (JobState::Queued { .. }, true, Some(true)) => {
+                format!("Paused for your build · {state}").into()
+            }
+            (JobState::Running { .. }, true, Some(false)) => {
+                "Running · continues at normal priority for your build".into()
+            }
+            (JobState::Running { .. }, true, _) => "Running at low priority".into(),
+            (JobState::Queued { behind, .. }, false, _)
+                if self.mix.iter().any(|w| w.warm && w.handle.id() == *behind) =>
+            {
+                format!("{state} · the warm-up finishes or makes way for it").into()
+            }
+            (JobState::Finished(_), true, _) => match m.record.as_ref() {
+                Some(r) if r.yields > 0 || r.promoted => format!(
+                    "{state} · made way for your build{}",
+                    if r.yields > 0 {
+                        format!(" ({}×)", r.yields)
+                    } else {
+                        " (raised to normal priority)".to_owned()
+                    }
+                )
+                .into(),
+                _ => state,
+            },
+            _ => state,
+        }
     }
 
     /// The entry shown: the selection, else the newest.
@@ -389,6 +475,7 @@ impl RunDock {
             icon: IconName,
             color: Hsla,
             elapsed: String,
+            warm: bool,
         }
         let mut items: Vec<Item> = Vec::new();
         {
@@ -413,11 +500,13 @@ impl RunDock {
                     icon,
                     color,
                     elapsed: fmt_duration(r.elapsed(now)),
+                    warm: false,
                 });
             }
         }
         for m in &self.mix {
             let (icon, color, state) = job_state(&m.state, danger, success, warn, muted);
+            let state = self.mix_state_text(m, state);
             let from = m.started.unwrap_or(m.requested);
             items.push(Item {
                 sel: Sel::Mix(m.handle.id()),
@@ -427,6 +516,7 @@ impl RunDock {
                 icon,
                 color,
                 elapsed: fmt_duration(m.ended.unwrap_or(now).saturating_duration_since(from)),
+                warm: m.warm,
             });
         }
         items.sort_by_key(|it| std::cmp::Reverse(it.when));
@@ -459,7 +549,7 @@ impl RunDock {
                             .items_center()
                             .gap_1()
                             .text_xs()
-                            .text_color(fg)
+                            .text_color(if it.warm { muted } else { fg })
                             .child(Icon::new(it.icon).xsmall().text_color(it.color))
                             .child(div().flex_1().min_w_0().truncate().child(it.title))
                             .child(div().text_color(muted).child(it.elapsed)),
@@ -572,6 +662,7 @@ impl RunDock {
                     return div().into_any_element();
                 };
                 let (_, _, state) = job_state(&m.state, danger, fg, warn, muted);
+                let state = self.mix_state_text(m, state);
                 let from = m.started.unwrap_or(m.requested);
                 D {
                     command: m.command.clone(),
@@ -580,7 +671,12 @@ impl RunDock {
                     over: matches!(m.state, JobState::Finished(_)),
                     queued: matches!(m.state, JobState::Queued { .. }),
                     elapsed: fmt_duration(m.ended.unwrap_or(now).saturating_duration_since(from)),
-                    note: None,
+                    note: m.warm.then(|| {
+                        SharedString::new_static(
+                            "Warm-up (opt-in): low priority; your own builds and tests go \
+                             first. Cancel stops the whole warm-up.",
+                        )
+                    }),
                     extra: Vec::new(),
                     waiting: matches!(m.state, JobState::WaitingForMix { .. }),
                 }
@@ -603,6 +699,8 @@ impl RunDock {
         };
         let build_root = build_root.or_else(|| record.as_ref().map(|r| r.build_root.dir.clone()));
         let command = d.command.clone();
+        let warm_row =
+            matches!(sel, Sel::Mix(_)) && self.mix.iter().any(|m| m.warm && m.handle.id() == id);
         let mut head = div().flex().flex_col().px_2().py_1().text_xs();
         head = head.child(
             div()
@@ -631,12 +729,18 @@ impl RunDock {
                 .when(!d.over, |row| {
                     row.child(small_button(
                         "run-stop",
-                        if d.queued {
+                        if d.queued || warm_row {
                             IconName::CircleX
                         } else {
                             IconName::Square
                         },
-                        if d.queued { "Cancel" } else { "Stop" },
+                        if warm_row {
+                            "Cancel warm-up"
+                        } else if d.queued {
+                            "Cancel"
+                        } else {
+                            "Stop"
+                        },
                         hover,
                         border,
                         cx.listener(move |this, _, _, cx| {
@@ -888,13 +992,20 @@ fn record_line(r: &Record) -> String {
         (Some(e), None) => format!("Elixir {e}"),
         _ => "toolchain unknown".to_owned(),
     };
-    format!(
+    let mut line = format!(
         "{exit} · ran {} · queued {} · waited for Mix {} · {tc} · MIX_ENV={}",
         fmt_duration(ran),
         fmt_duration(r.queue_wait),
         fmt_duration(r.mix_lock_wait),
         r.mix_env
-    )
+    );
+    if r.yields > 0 {
+        line.push_str(&format!(" · made way for a user job {}×", r.yields));
+    }
+    if r.promoted {
+        line.push_str(" · raised to normal priority for a user job");
+    }
+    line
 }
 
 /// `mix <task> <args>` for a Mix job, as typed.

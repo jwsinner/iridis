@@ -44,7 +44,8 @@ brew install elixir        # installs erlang too
 
 or your version manager (asdf or mise) as you already use it. Iridis finds Homebrew's
 Elixir even when you start it from Finder. With asdf or mise it follows your project's
-`.tool-versions` or `mise.toml`.
+`.tool-versions` or `mise.toml`. Or skip this step and let Iridis install them (see
+[Setting up Elixir from Iridis](#setting-up-elixir-from-iridis)).
 
 **4. Build** (from a clone of the repository):
 
@@ -95,7 +96,8 @@ Nothing is installed outside these places:
 - `~/Library/Application Support/Iridis/`: logs (`logs/iridis.log`), trusted folders
   (`trust.json`), sessions and unsaved-text snapshots;
 - `~/Library/Caches/Iridis/`: caches, and the Expert download in `expert/` (Iridis asks
-  before downloading it).
+  before downloading it);
+- `~/.elixir-install/`: only if you click Install in the toolchain doctor (below).
 
 ## Restricted mode and trust
 
@@ -104,6 +106,50 @@ trusted opens in **restricted mode**, and **Trust folder** in the banner lets Ir
 Elixir, Mix and Expert for it. The bundled `sample_project` opens restricted too: click
 **Trust folder** to see the toolchain checked and Expert start (the first time, Iridis asks
 before downloading Expert for macOS arm64, checked against its SHA-256).
+
+## Setting up Elixir from Iridis
+
+If neither Elixir nor Erlang/OTP is found, a banner says so: **Set Up Elixir…** opens the
+toolchain doctor (also from the palette, **Elixir Toolchain…**, or by clicking the
+toolchain item at the right of the status bar). It shows what was found and from where
+(Homebrew, asdf, mise, `PATH`, `~/.elixir-install`), what the project's `.tool-versions` or
+`mise.toml` asks for, and whether Expert supports it.
+
+**Install Elixir … on Erlang/OTP …** shows the plan first: each download (Erlang from
+`github.com/erlef/otp_builds`, Elixir from `github.com/elixir-lang/elixir`), where it goes
+(`~/.elixir-install/installs/…`, the official installer's layout), and how it is checked
+(SHA-256, pinned in Iridis for the supported versions). **Download and Install** takes
+about 10 seconds on a fast connection (~80 MB); **Cancel** at any point leaves nothing
+behind. Iridis then installs Hex and Rebar into `~/.mix` if they are missing, and uses the
+new toolchain for everything it starts. No administrator password, no Homebrew, nothing
+compiled.
+
+Nothing in your shell files changes. To get `elixir` and `mix` in Terminal too, click
+**Add to my shell profile…**: it shows the exact lines for `~/.zshrc` (and bash or fish
+if you use them) and writes them only when you click **Add These Lines**, keeping the old
+file as `~/.zshrc.iridis-backup`. **Remove** takes them out again.
+
+What to check on your Mac (please report each):
+1. With no Elixir anywhere (or in a new macOS user account), open `sample_project`: the
+   banner appears; install from the doctor; trust the folder; **Run All Tests** passes.
+2. With Homebrew's Elixir, the doctor shows it as found ("Ready"), offers no install,
+   and Iridis uses it.
+3. **Add to my shell profile…** then a new Terminal window: `elixir --version` works.
+4. Files Iridis downloads itself carry no quarantine flag, so Gatekeeper should not stop
+   `erl` or `beam.smp`. If macOS blocks them anyway, please send the exact message.
+
+## Warm-up on open and adding dependencies
+
+These work as described in README-windows.md ("Warm-up on open", and "Packages" → "Add
+Dependency").
+- **Warm-up on open:** open **Warm-Up on Open…** from the palette (⇧⌘P) and tick "Warm up
+  on open". The next time a trusted project opens, the status bar shows "Warming up:
+  compiling (dev)…" and then "Warmed up". A Run or test you start meanwhile goes first.
+- **Adding a dependency:** **Add Dependency** in the package view now also runs
+  `mix deps.get` and shows the result in the editor area. On success it shows the
+  `mix.lock` changes and a **Compile** button. On failure it offers to restore `mix.exs`
+  and `mix.lock`.
+- Both need Elixir and Erlang on the `PATH` that Iridis sees (ADR 0370).
 
 ## Keyboard shortcuts on macOS
 

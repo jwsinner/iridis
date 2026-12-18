@@ -1,0 +1,43 @@
+[package]
+name = "ide-toolchain"
+description = "Toolchain doctor and installer: prebuilt Erlang/OTP and Elixir, verified, per user (C-14)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Declarations, versions, the supported window and resolution (ADR 0051) are reused as is.
+ide-mix = { path = "../ide-mix" }
+# The one process API (ADR 0011): OTP's `Install` script and the post-install checks.
+ide-proc = { path = "../ide-proc" }
+serde = { version = "1", features = ["derive"] }
+# Install markers (`.iridis-install.json`) and GitHub's release metadata (Windows OTP digests).
+serde_json = "1"
+sha2 = "0.11"
+# Archives (ADR 0380): OTP ships .tar.gz (builds.hex.pm, erlef/otp_builds), Elixir and the
+# Windows OTP build ship .zip. Pure Rust: miniz_oxide for deflate, no C, no system tar/unzip.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+# Downloads: the same client and TLS stacks as Expert's download (ADR 0081).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+
+# glibc version (which builds.hex.pm build runs on a non-Ubuntu distribution; ADR 0381).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+# The user PATH in the registry ("Add to my PATH" on Windows; ADR 0386).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+
+[lints]
+workspace = true

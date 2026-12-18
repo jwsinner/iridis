@@ -125,6 +125,11 @@ fn warm_compile_runs_lowered_and_the_first_run_finds_it_done() {
         panic!("{rep:?}");
     };
     assert_eq!(warm_rec.kind, JobKind::Compile);
+    // The run dock lists the warm-up's jobs from their handles (C-08 GUI).
+    let jobs = run.jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id(), warm_rec.id);
+    assert!(jobs[0].wait(Duration::ZERO).is_some());
     assert!(
         token
             .root()

@@ -53,6 +53,37 @@ version manager (`.tool-versions`, `mise.toml`) for that folder. The status bar 
 The bundled `sample_project` opens restricted too. Click **Trust folder** to see the
 toolchain verified and Expert start.
 
+## Setting up Elixir from Iridis
+
+If neither Elixir nor Erlang/OTP is found, a banner says so: **Set Up Elixir…** opens the
+toolchain doctor (also from the palette, **Elixir Toolchain…**, or by clicking the
+toolchain item at the right of the status bar,
+`docs/demo/img/toolchain-doctor-missing.png`). It shows what was found and from where,
+what the project's `.tool-versions` or `mise.toml` asks for, and whether Expert supports it.
+
+**Install Elixir … on Erlang/OTP …** shows the plan first
+(`docs/demo/img/toolchain-install-confirm.png`): Erlang's `otp_win64_<version>.zip` from
+`github.com/erlang/otp`, Elixir's zip from `github.com/elixir-lang/elixir`, both into
+`%USERPROFILE%\.elixir-install\installs\…` (the official installer's layout), each checked
+by SHA-256. **Download and Install** shows progress (`toolchain-installing.png`); **Cancel**
+leaves nothing behind. No administrator rights are needed, with one exception: Erlang needs
+the Microsoft Visual C++ runtime (`vcruntime140.dll`), which most PCs already have. If yours
+does not, the result says to run `vc_redist.exe` from the new Erlang folder once (Windows
+asks for administrator rights), then reopen the project. Iridis then uses the new
+toolchain for everything it starts, and installs Hex and Rebar if they are missing.
+
+Nothing in your environment changes unless you click **Add to my shell profile…**, which
+shows the two folders it would put first in your user `Path`, and does it only when you
+click **Add These Lines**. New terminals then find `elixir` and `mix`. **Remove** takes them
+out again.
+
+What to check on Windows (please report each):
+1. In a new Windows user account with no Elixir, open `sample_project`: the banner appears;
+   install from the doctor; trust the folder; **Run All Tests** passes.
+2. With Elixir already installed (the official installer, Chocolatey or Scoop), the doctor
+   shows it as found and Iridis uses it.
+3. **Add to my shell profile…**, then a new PowerShell window: `elixir --version` works.
+
 ## What works
 
 - **Window and theme.** The window is titled Iridis and starts in a dark theme. Light/dark is in
@@ -116,9 +147,26 @@ toolchain verified and Expert start.
     where; if your `deps` is built in a way Iridis will not edit, it gives you the line to
     copy and points at the places it could go.
   - **Add Dependency** (trusted folders only; in restricted mode the button offers to trust
-    the folder) makes the edit in the open `mix.exs` as one undoable change, or writes the
-    file if it is not open, and shows `mix.exs` at the new line (`docs/demo/img/hex-added.png`). Then run **Mix: Get
-    Dependencies**.
+    the folder) makes the edit in the open `mix.exs` as one undoable change and saves it,
+    or writes the file if it is not open. Unsaved edits in `mix.exs` are saved first. It
+    then runs `mix deps.get` through the job queue, and the editor area shows the fetch:
+    the command, its state ("Queued", "Waiting for Mix", "Running `mix deps.get` in …"),
+    elapsed time, **Cancel**, and the output as it arrives
+    (`docs/demo/img/fetch-running.png`). It never compiles.
+    - **When it succeeds**, it lists what changed in `mix.lock` ("+ ex_doc 0.40.5",
+      "~ jason 1.4.4 → 1.4.5"), with **Show mix.lock diff** for the exact text. Each
+      installed package has **Open source** and **Docs**, and **Compile** is offered as a
+      separate step (`docs/demo/img/fetch-resolved.png`, `docs/demo/img/fetch-lock-diff.png`).
+      Expert, the Application view and PACKAGES pick up the new dependency.
+    - **When it fails or you cancel it**, "Undo the change" offers **Restore mix.exs (undo
+      the added dependency)** and **Restore mix.lock**. A file is only offered for restore
+      if nothing but this operation changed it (`docs/demo/img/fetch-failed-rollback.png`,
+      `docs/demo/img/fetch-restored.png`). If you or another tool changed it since, it says
+      so, shows what changed, and leaves it alone (`docs/demo/img/fetch-rollback-conflict.png`).
+      Downloaded files are listed and kept, never deleted. Nothing is restored unless you
+      click.
+    - Escape or × hides the fetch. **Show Dependency Fetch** in the palette brings it back
+      until the next one.
 - **Editor.** Tabs show a dirty dot for unsaved changes, and undoing back to the saved
   text clears it. Middle-click a tab to close it. Highlighting uses tree-sitter in three
   modes:
@@ -333,6 +381,20 @@ toolchain verified and Expert start.
   the open file when there is one, and offer to save unsaved files first.
 
   ![mix compile in the RUN dock](img/run-dock-mix-compile.png)
+- **Warm-up on open** (opt-in, trusted folders only; palette **Warm-Up on Open…**). When on,
+  opening a project fetches missing dependencies and compiles it at low priority in the
+  background, so your first Run or test finds it built (`docs/demo/img/warm-settings.png`).
+  The dialog also has "Also compile the test environment", "Fetch missing dependencies" and
+  a per-folder choice: use the setting, always, or never.
+  - The status bar says what it is doing ("Warming up: compiling (dev)…") and then "Warmed
+    up (dev) in 22.7 s" (`docs/demo/img/warm-compiling.png`, `docs/demo/img/warm-done.png`).
+    A failure stays there as a warning that opens the output. Click the item to see the job.
+  - Warm-up jobs are muted rows in the RUN dock ("Warm-up: compile (dev)", "Running at low
+    priority"). **Cancel warm-up** stops all of it (`docs/demo/img/warm-run-dock.png`).
+  - **Your own Run or test always goes first.** A run started during a warm-up says
+    "Queued (next) · the warm-up finishes or makes way for it". The warm-up then either
+    pauses ("Paused for your build") or, when it is nearly done, finishes at normal
+    priority, whichever gets your run going sooner.
 - **Running your app and looking inside it** (trusted folders; palette **Run**, **Run in
   IEx**, **Run Plain (without the runtime helper)**, **Show Runtime**, **Stop App**):
   - **Run** starts `mix phx.server` (Phoenix projects) or `mix run --no-halt` with a small,
@@ -438,8 +500,11 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
   save switches) or keybinding customization. The navigator's width is not remembered.
 - **Git is read-only**: no staging, committing, branches or blame in Iridis yet; use a
   terminal. Gutter bars have no hover preview (click them for the diff).
-- **Adding a dependency stops at `mix.exs`**: fetching it is **Mix: Get Dependencies**.
+- **Adding a dependency** handles one package at a time, and one fetch per window. There is
+  no "update" or "remove dependency" yet: edit `mix.exs` and run **Mix: Get Dependencies**.
   Docs of installed dependencies open on HexDocs in your browser.
+- **Warm-up on open** compiles `dev` (and `test` if asked) of the whole project. In an
+  umbrella it compiles from the root. It does not pre-start Expert's own build.
 - **Project search** shows at most 20,000 matches and skips binary files and files over
   32 MB. There is no "replace" for a single result from the results list yet; use the
   preview's checkboxes.

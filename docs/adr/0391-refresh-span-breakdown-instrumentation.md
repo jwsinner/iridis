@@ -11,8 +11,8 @@ the release build the harness drives. Frames had to be on the same clock, to tel
 for a frame from a wait for anything else.
 
 ## Decision
-1. **Two trace phases**, `runtime.refresh.full.workers` (33) and
-   `runtime.refresh.incremental.workers` (34). The driver's group marks one when the last
+1. **Two trace phases**, `runtime.refresh.full.workers` (35) and
+   `runtime.refresh.incremental.workers` (36). The driver's group marks one when the last
    part's worker finished, with the time it finished (`ide_perf::mark_at`, new; it records
    a given `Instant` rather than now). So `start → workers` is the worker's side and
    `workers → end` is the hand-off plus the apply. `end` and `.drawn` are unchanged.

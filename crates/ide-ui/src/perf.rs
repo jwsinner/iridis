@@ -186,3 +186,19 @@ pub fn get_elapsed_ms() -> f64 {
         .get()
         .map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0)
 }
+
+/// `IRIDIS_PERF_WARM`: the `warm.first_run` driver (ADR 0403). `1` (or anything but `off`)
+/// turns warm-on-open on for this run (not saved; `envs = ["dev"]`, missing dependencies
+/// fetched), waits for the warm-up to finish, then starts the first user run (`mix run -e
+/// …` through the job queue, as Mix: Run Task… does) and marks [`Phase::RunFirstRunStart`]
+/// at the "click" and [`Phase::RunFirstRunDone`] when its record reaches the UI thread.
+/// `off` keeps warm-on-open off and starts the same run as soon as it could have started
+/// (the cold comparison). `None`: no driver.
+pub fn warm_driver() -> Option<bool> {
+    static ON: OnceLock<Option<bool>> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("IRIDIS_PERF_WARM") {
+        Ok(v) if v == "off" => Some(false),
+        Ok(v) if !v.is_empty() => Some(true),
+        _ => None,
+    })
+}
