@@ -708,7 +708,7 @@ done when its *core* acceptance lines pass (the gated suite
 `crates/ide-runtime/tests/phase_e.rs`, run with `IRIDIS_ELIXIR_TESTS=1`); the ticket is done
 when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md`.
 
-**Status (2026-12-18):** E-01 to E-05 are done, core and GUI (ADRs 0290–0299, 0340–0346). Run, Run Plain and Run in IEx are in place, IEx in a minimal terminal in the CONSOLE tab. The RUNTIME view has the RT-01 header, the supervision tree, the process table, nodes, the state inspector and source links. The perf-e2e scenario `runtime-otp-lab-10k` (ADR 0346) now measures the refresh budgets from the GUI; on the software renderer its incremental p95 misses (P-07). Open: a general terminal (C-06).
+**Status (2026-12-18):** E-01 to E-05 are done, core and GUI (ADRs 0290–0299, 0340–0346). Run, Run Plain and Run in IEx are in place, IEx in a minimal terminal in the CONSOLE tab. The RUNTIME view has the RT-01 header, the supervision tree, the process table, nodes, the state inspector and source links. The perf-e2e scenario `runtime-otp-lab-10k` (ADR 0346) now measures the refresh budgets from the GUI; P-07 brought both refresh spans within budget at p95 on the software renderer and the Intel GPU (ADRs 0390–0395). Open: a general terminal (C-06).
 
 ### E-01 — Runtime runs: instrumented or plain, identity, stop and detach
 **Depends on:** A-12, C-01 (trust tokens), C-05 · **Crates:** `ide-runtime` (core), `ide-ui` (GUI) · **Spec:** RT-01, §8.8.1, §8.5, §9.2 · **Budgets:** none new; helper overhead measured (idle reductions, memory)
@@ -881,7 +881,7 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Acceptance:** warm reopen of `phoenix-with-deps` with a saved snapshot: `ttw.s1` and `ttw.s2` not worse than cold-walk opens, and the tree is shown before the walk would have finished (report both). The workspace index on a warm reopen comes from the cache (hits reported) within the `index.open_cached` budget plus IDE overhead. No `edit.input` regression while the index builds. A perf-e2e scenario for warm reopen, proposed for the lead.
 
 ### P-07 — Runtime refresh tail on the software renderer
-**Status:** ready · **Depends on:** E-02 GUI · **Crates:** `ide-ui`, `ide-runtime` · **Spec:** §9.1, E-02 · **Budgets:** `runtime.refresh.incremental`, `runtime.refresh.full`
+**Status:** done (ADRs 0390–0395, `docs/perf/p-07-refresh-tail.md`; ADR 0391's `perf/e2e.toml` metrics proposed for the lead). Median-round p95 of 7 interleaved rounds on llvmpipe: full 12.6 ms, incremental 5.5 ms; Intel 18.1 / 6.3 ms (main: 22.6 / 9.0 and 30.7 / 8.0). Rounds at high load can still miss on the VM's time · **Depends on:** E-02 GUI · **Crates:** `ide-ui`, `ide-runtime` · **Spec:** §9.1, E-02 · **Budgets:** `runtime.refresh.incremental`, `runtime.refresh.full`
 
 **Why:** the Phase E GUI's refresh span (ADR 0346, scenario `runtime-otp-lab-10k`) is within budget on the Intel GPU (incremental p95 8.5 ms, full 20.7 ms) but not on the software renderer (incremental p95 24.1 ms against 10, full 26.5 against 25), with p50s of 4.9 and 14.8 ms. The span ends when both models are applied on the UI thread, so the tail is time spent waiting for that thread while software rendering occupies it. Users in VMs and over remote desktop get the software renderer.
 

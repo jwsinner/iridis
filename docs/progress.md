@@ -4,6 +4,30 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **P-07** runtime refresh tail (ADRs 0390–0395):
+  - Measured, not assumed (ADR 0391's per-part log lines and frame timeline). The UI-thread
+    wait was real but ours: the "Waiting for :otp_lab" redraw right before `Ready` put a
+    frame in 12 of 44 full refreshes on llvmpipe (2–7 ms, Intel up to 15 ms). The hand-off
+    without a frame is 0.01–0.1 ms, the apply ≤ 0.04 ms. The rest of the tail was the
+    worker waiting for the VM under load, and the incremental tree re-listing supervisors
+    that the process table's read had touched.
+  - Fixes: quiet redraws while a refresh is in flight, the workers build the `Arc`s
+    (ADR 0390); PROCESSES by `erlang:processes_iterator/0` and up to 4 row readers
+    (ADR 0394); CHILDREN `if_unchanged` ignores the helper's own reads (ADR 0395); git
+    status sets the status bar with its view, one redraw per update (ADR 0393; the index
+    and test results already had one step).
+  - GPUI (ADR 0392): main-thread dispatch is its own event source on X11, Wayland, Windows
+    and macOS, so nothing waits for a frame that is not already in flight. A software frame
+    is ~1.5 ms of layout and paint and 3.3 ms median (up to 32 ms) of raster and present.
+    Xvfb paces frames at 48 ms. Three upstream recommendations, no fork.
+  - `runtime-otp-lab-10k`, 7 interleaved rounds against main, medians of p95: software full
+    22.6 → 12.6 ms, incremental 9.0 → 5.5 ms; Intel 30.7 → 18.1 and 8.0 → 6.3 ms (budgets
+    25 / 10), at load 3–30. Within both budgets in 5 of 7 rounds per renderer (main: 4 and
+    1). The misses are the VM's time when other lanes load the machine. `edit.input`,
+    `launch.cold` and `ttw.s1` are unchanged within noise.
+  - Proposed for the lead: four informational metrics in `perf/e2e.toml` (ADR 0391, exact
+    TOML). Report: `docs/perf/p-07-refresh-tail.md`.
+
 - **C-07** formatting, core and GUI (ADRs 0360–0364):
   - Route: Expert first, when it is ready and has the buffer's version. Otherwise, or on
     `null`/error, or if Expert hasn't answered after 1 s, Iridis runs its own `mix format`
