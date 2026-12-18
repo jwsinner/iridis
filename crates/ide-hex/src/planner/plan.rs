@@ -276,7 +276,9 @@ fn apply(text: &str, edits: &[TextEdit]) -> String {
     out
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` to `path` atomically (temporary file + rename; in place if the rename is
+/// refused), keeping the file's permissions.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut name = std::ffi::OsString::from(".");
     name.push(path.file_name().unwrap_or_default());
