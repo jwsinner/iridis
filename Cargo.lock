@@ -4880,6 +4880,7 @@ dependencies = [
  "ide-proc",
  "ide-runtime",
  "ide-search",
+ "libc",
  "log",
  "regex",
  "tree-sitter-heex",

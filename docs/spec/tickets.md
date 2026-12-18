@@ -806,6 +806,13 @@ when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md
 | F-04 Comparator re-baseline | Repeat A-03 against current comparator versions; every `ttw.*` and `s2f.*` budget at or better than best comparator |
 | F-05 Private alpha | Release notes, known limitations, diagnostics export, issue template, 5–10 testers |
 
+**macOS test build (2026-12-18):** ready to build on the founder's Apple Silicon Mac with
+`cargo xtask demo macos --smoke` (docs/demo/README-macos.md; ADRs 0370–0374). It produces an
+ad-hoc-signed `Iridis.app` (min macOS 12.0) and a zip. All macOS Rust code type-checks and
+is clippy-clean from Linux (`cargo xtask check-macos`). Linking, rendering and run-time
+behaviour have not run yet: the founder's first build is the test. F-01 still owns Developer
+ID signing, notarization and installers.
+
 ### 7.7 Incremental work — performance backlog (queued 2026-12-18)
 
 Asked for by the founder: stop re-checking everything when only a little changed. While a project is open the walk, git status and index are already incremental (watcher events act as dirty bits). These tickets remove the full re-checks that remain. Start them only when a lane is free: the founder asked not to add agents for them. Each ticket measures before and after and records an ADR.

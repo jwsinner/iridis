@@ -2022,5 +2022,10 @@ fn hint(label: &'static str, keys: &'static str, mono: &SharedString) -> impl In
         .flex()
         .gap_4()
         .child(div().w(px(160.)).text_right().child(label))
-        .child(div().w(px(160.)).font_family(mono.clone()).child(keys))
+        .child(
+            div()
+                .w(px(160.))
+                .font_family(mono.clone())
+                .child(crate::actions::shortcut_label(keys)),
+        )
 }
