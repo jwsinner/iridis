@@ -820,7 +820,7 @@ Asked for by the founder: stop re-checking everything when only a little changed
 
 
 ### P-05 — Startup critical path on a real GPU
-**Status:** in progress · **Depends on:** A-13, B-02 · **Crates:** `ide-index`, `ide-ui`, `xtask` · **Spec:** §3.1, T5 · **Budgets:** `ttw.s1`, `launch.cold`; floor redefined
+**Status:** done on branch `ticket/p-05-startup`, awaiting merge (ADRs 0330–0333, `docs/perf/p-05-startup.md`; the lead applies ADR 0332's `perf/e2e.toml` change) · **Depends on:** A-13, B-02 · **Crates:** `ide-index`, `ide-ui`, `xtask` · **Spec:** §3.1, T5 · **Budgets:** `ttw.s1`, `launch.cold`; floor redefined
 
 **Why (founder, 2026-12-18):** about 100 ms to open the app and show a file is about 300 million cycles at 3 GHz, which is far more than the work requires. Lead measurement, same release binary and the `library` fixture, on this laptop (i7-11850H) under Xvfb:
 
