@@ -268,3 +268,19 @@ Running log of ticket work, decisions and deviations, newest first.
   - The lead applied the ADR 0235 budget `hex.search` p95 ≤ 2 ms (measured 0.57 ms) and added its manifest entry. The lead also removed `oidc_claims` (publisher accounts) from the recorded responses.
   - GUI checklist in the ide-hex README. Left: GUI, C-13.
 - **Infra (lead):** an agent had been building into main's `target/`. Because cargo fingerprints don't depend on the path, main's `cargo xtask` binary and possibly its test binaries came from that agent's worktree, so the lead's local checks could have tested the wrong tree. That agent was told to stop, and the lead now verifies in a lead-only `CARGO_TARGET_DIR`. Main at the hex merge was re-verified from clean, and all checks pass.
+- **C-09 git core** merged (ADRs 0220–0225).
+  - `ide-git` is built on gix 0.91 plus imara-diff. git2 was rejected: libgit2 is GPL-2.0 with a linking exception.
+  - Status vs `git status --porcelain=v2`, by repo:
+
+    | Repo | ide-git | git |
+    |---|---:|---:|
+    | phoenix-with-deps, stat-dirty | 11.5 ms | 69 ms |
+    | phoenix-with-deps, clean | 2.2 ms | 3.0 ms |
+    | 100k files | 63–67 ms | 51.5 ms |
+
+    At 100k files gix's untracked walk dominates; using the ide-fs walk is a follow-up in ADR 0220.
+  - Scoped refreshes take 0.015–8 ms. An external `git add` shows up about 51 ms later.
+  - Line markers: about 4k instructions and 0.47 µs median per keystroke, 0 allocations.
+  - No-write proof: a test repo where plain `git status` would rewrite the index shows unchanged mtimes and contents and no watcher events. Filter drivers are disabled.
+  - Lead applied ADR 0225, making ide-git a hot crate, and fixed a non-Linux-only clippy lint in ide-fs `sys::Buf` (`default_constructed_unit_structs`). That lint only fires for Windows and macOS targets, so local Linux checks missed it.
+  - GUI checklist (12 steps) is in the ide-git README.

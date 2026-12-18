@@ -630,7 +630,7 @@ impl<'a> Builder<'a> {
             path: root,
             listings: Vec::new(),
             order: Vec::new(),
-            buf: sys::Buf::default(),
+            buf: sys::Buf::new(),
         }
     }
 

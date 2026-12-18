@@ -1,6 +1,6 @@
 [package]
 name = "ide-git"
-description = "Git CLI integration"
+description = "Read-only git status, change markers and diffs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,30 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# File watching for the git directory, and the batches the GUI forwards from the project
+# watcher (ADR 0142, 0143, 0224).
+ide-fs = { path = "../ide-fs" }
+# Buffer text (the editor's rope) and edits for change markers (ADR 0121, 0122).
+ide-doc = { path = "../ide-doc" }
+# Repository access: discovery, index, objects, refs, status (gitoxide; MIT OR Apache-2.0;
+# ADR 0220). `parallel` runs the tracked-file check on several threads.
+gix = { version = "0.91.0", default-features = false, features = ["status", "sha1", "parallel"] }
+# Line diff for whole files: histogram algorithm (Apache-2.0; ADR 0221).
+imara-diff = "0.2.0"
+# Line hashes (same crate and version as ide-doc).
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+memchr = "2"
+
+[dev-dependencies]
+ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
+gungraun = "0.20.1"
+# Records file system events in the no-write test (same version as ide-fs's).
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+
+# Instruction counts: change markers per keystroke on a 10k-line file.
+[[bench]]
+name = "instr_git"
+harness = false
 
 [lints]
 workspace = true
