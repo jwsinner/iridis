@@ -585,10 +585,30 @@ fn peer_detach_fails_pending_and_is_answered() {
 
 #[test]
 fn crash_is_reported_as_peer_closed() {
+    // Orderly close: the child read everything, then its socket closes (FIN).
     let (l, port, token) = listener(ChannelConfig::default());
     let c = connect(port, &token);
     let conn = l.accept(T).unwrap();
-    let pending = conn.request(1, b"", T).unwrap();
+    drop(c);
+    assert_eq!(
+        conn.recv().unwrap(),
+        Incoming::Closed(CloseReason::PeerClosed)
+    );
+    assert_eq!(conn.stats().peer_close_error, None);
+}
+
+#[test]
+fn crash_with_unread_data_is_reported_as_peer_closed() {
+    // A child that dies with unread data in its socket makes the OS send RST, so the host
+    // may read ConnectionReset instead of EOF; both mean the peer went away (ADR 0062 rev 1).
+    let (l, port, token) = listener(ChannelConfig::default());
+    let c = connect(port, &token);
+    let conn = l.accept(T).unwrap();
+    let pending = conn.request(1, b"unread", T).unwrap();
+    // Make sure the request reached the child's receive buffer before it "crashes".
+    c.stream().set_read_timeout(Some(T)).unwrap();
+    let mut peek = [0u8; 1];
+    assert_eq!(c.stream().peek(&mut peek).unwrap(), 1);
     drop(c);
     assert_eq!(
         conn.recv().unwrap(),
@@ -597,6 +617,10 @@ fn crash_is_reported_as_peer_closed() {
     assert!(matches!(
         pending.wait(),
         Err(ChannelError::Closed(CloseReason::PeerClosed))
+    ));
+    assert!(matches!(
+        conn.stats().peer_close_error,
+        None | Some(std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted)
     ));
 }
 

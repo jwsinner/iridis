@@ -187,6 +187,10 @@ pub struct ConnectionStats {
     pub frames_in: u64,
     /// Times the reader stopped reading because the queue was full ([`Overflow::Block`]).
     pub blocked: u64,
+    /// The socket error that ended the connection when it was reported as
+    /// [`CloseReason::PeerClosed`] (a reset or abort: the peer went away with data in
+    /// flight), for diagnostics. `None` for an orderly close.
+    pub peer_close_error: Option<io::ErrorKind>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -529,6 +533,8 @@ struct Shared {
     next_id: AtomicU32,
     peer_in_flight: AtomicU32,
     close_reason: OnceLock<CloseReason>,
+    /// Raw error behind a `PeerClosed` caused by a reset or abort (diagnostics only).
+    peer_close_error: OnceLock<io::ErrorKind>,
     superseded_by: AtomicU32,
     detaching: AtomicBool,
     consumer_gone: AtomicBool,
@@ -943,6 +949,7 @@ impl Connection {
             next_id: AtomicU32::new(1),
             peer_in_flight: AtomicU32::new(0),
             close_reason: OnceLock::new(),
+            peer_close_error: OnceLock::new(),
             superseded_by: AtomicU32::new(0),
             detaching: AtomicBool::new(false),
             consumer_gone: AtomicBool::new(false),
@@ -1017,6 +1024,7 @@ impl Connection {
             dropped_by_host: s.dropped_by_host.load(Ordering::Acquire),
             frames_in: s.frames_in.load(Ordering::Acquire),
             blocked: s.blocked.load(Ordering::Acquire),
+            peer_close_error: s.peer_close_error.get().copied(),
         }
     }
 
@@ -1306,6 +1314,16 @@ impl ReaderLoop {
                         || self.shared.detaching.load(Ordering::Acquire)
                     {
                         break self.eof_reason();
+                    }
+                    // A peer that exits with unread data in its socket (a crashed or killed
+                    // VM) makes its OS send RST: that is the peer going away, not an I/O
+                    // fault of ours (ADR 0062, revision 1).
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) {
+                        let _ = self.shared.peer_close_error.set(e.kind());
+                        break CloseReason::PeerClosed;
                     }
                     break CloseReason::Io(e.kind());
                 }
