@@ -149,9 +149,10 @@ impl Tree {
         self.signal(members, which, libc::SIGCONT);
     }
 
-    /// Escaped members get the graceful request only once the primary ones are gone:
-    /// `erl_child_setup` is one of them, and a BEAM whose `erl_child_setup` dies under it
-    /// aborts with a crash dump instead of shutting down.
+    /// Escaped members get the graceful request only once the primary ones are gone: they
+    /// are a VM's port programs, which the VM shuts down in its own order, and its
+    /// `erl_child_setup`, whose death under a running VM makes the VM abort and write
+    /// `erl_crash.dump` (ADR 0210).
     fn graceful_targets(&mut self, members: &[Member]) -> Which {
         if members.iter().any(|m| m.owned() && !m.escaped) {
             Which::Primary
@@ -161,8 +162,9 @@ impl Tree {
         }
     }
 
-    /// SIGKILL to the tree, primary members first. `_settle` is unused: a killed process is
-    /// a zombie (filtered from listings) as soon as the signal is delivered.
+    /// SIGKILL to the tree, primary members first, so a VM is already dying when its
+    /// `erl_child_setup` goes (no crash dump). `_settle` is unused: a killed process is a
+    /// zombie (filtered from listings) as soon as the signal is delivered.
     pub(crate) fn force(&mut self, members: &[Member], _settle: Duration) -> io::Result<()> {
         self.signal(members, Which::Primary, libc::SIGKILL);
         self.signal(members, Which::Escaped, libc::SIGKILL);
