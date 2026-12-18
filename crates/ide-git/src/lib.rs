@@ -3,6 +3,22 @@
 //!
 //! UI-independent core crate (tickets.md §4): no dependency on any UI framework.
 
+pub mod diff;
 mod lines;
 pub mod markers;
 mod myers;
+mod repo;
+pub mod service;
+pub mod status;
+
+pub use diff::{DiffOptions, FileDiff, NewSide, diff_file};
+pub use markers::{BaseLines, ByteChange, Hunk, LineMarkers, Marker, MarkerKind};
+pub use repo::{
+    Base, BaseRead, BaseSide, Discovery, GitError, MAX_BASE_BYTES, ObjectId, OpenOptions, Repo,
+    RepoInfo, RepoKind,
+};
+pub use service::{GitService, GitUpdate, ServiceConfig};
+pub use status::{
+    Change, Conflict, Counts, Entry, EntryKind, FileState, Head, Operation, Refresh, Status,
+    StatusEngine, StatusOptions, Submodules, Untracked, Upstream,
+};

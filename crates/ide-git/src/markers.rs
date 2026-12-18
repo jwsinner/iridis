@@ -69,15 +69,6 @@ impl Hunk {
         self.row_start..self.row_end
     }
 
-    fn as_run(&self) -> Run {
-        Run {
-            a_start: self.base_start,
-            a_end: self.base_end,
-            b_start: self.row_start,
-            b_end: self.row_end,
-        }
-    }
-
     fn from_run(r: Run) -> Hunk {
         Hunk {
             base_start: r.a_start,
@@ -493,7 +484,6 @@ impl LineMarkers {
             base = h.base_end;
         }
         assert_eq!(self.rows.len() as u32 - row, self.base.len() as u32 - base);
-        let _ = Hunk::as_run;
     }
 }
 
