@@ -15,8 +15,13 @@ gpui_kit::assets::icon_assets!(
         CircleMinus,
         CirclePlay,
         CircleStop,
+        FileDiff,
+        Files,
         FlaskConical,
+        GitBranch,
+        GitCompare,
         Hourglass,
+        Package,
         RotateCcw,
         SquareCheck,
     ]

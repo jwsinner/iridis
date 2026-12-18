@@ -51,6 +51,8 @@ pub enum StatusEvent {
     Problems,
     /// The tests item was clicked (opens the run dock).
     Tests,
+    /// The git item was clicked (CHANGES, refreshed).
+    Git,
 }
 
 /// The status bar.
@@ -68,6 +70,8 @@ pub struct StatusBar {
     problems: Counts,
     /// The tests item: text, and whether something failed.
     tests: Option<(SharedString, bool)>,
+    /// The git item: branch text and the number of changed paths.
+    git: Option<(SharedString, usize)>,
 }
 
 impl StatusBar {
@@ -86,6 +90,15 @@ impl StatusBar {
             expert: ExpertState::Off("folder not trusted".into()),
             problems: Counts::default(),
             tests: None,
+            git: None,
+        }
+    }
+
+    /// The git item (`None`: no repository; C-09).
+    pub fn set_git(&mut self, g: Option<(SharedString, usize)>, cx: &mut Context<Self>) {
+        if self.git != g {
+            self.git = g;
+            cx.notify();
         }
     }
 
@@ -308,6 +321,24 @@ impl Render for StatusBar {
                     .child(Icon::new(icon).xsmall())
                     .child(label)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Trust)))
+            }))
+            .children(self.git.clone().map(|(branch, dirty)| {
+                div()
+                    .id("status-git")
+                    .px_2()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(fg)
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(gpui_kit::assets::IconName::GitBranch).xsmall())
+                    .child(branch)
+                    .when(dirty > 0, |d| {
+                        d.child(div().text_color(muted).child(format!("· {dirty} changed")))
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Git)))
             }))
             .children(problems)
             .children(self.tests.clone().map(|(text, failed)| {

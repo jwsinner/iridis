@@ -36,6 +36,8 @@ ide-lsp = { path = "../ide-lsp" }
 # hovers and completion docs (C-04, ADR 0243); its dependencies are already in the app.
 ide-hex = { path = "../ide-hex" }
 ide-exunit = { path = "../ide-exunit" }
+# Git status, change markers and diffs (C-09; ADR 0320): gix, in-process and read-only.
+ide-git = { path = "../ide-git" }
 ide-proc = { path = "../ide-proc" }
 # Phase markers are always compiled in and recorded (ADR 0110): ~20 marks per launch at
 # ~110 instructions each, read by the About dialog and, with IRIDIS_TRACE, written out.

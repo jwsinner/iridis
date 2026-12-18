@@ -160,6 +160,8 @@ impl Workspace {
         self.services
             .update(cx, |s, cx| s.open(root.clone(), Some(t), None, cx));
         self.refresh_trust_badge(cx);
+        // Git filter drivers follow trust (C-09 step 1).
+        self.git_trust_changed(cx);
         let msg = if elsewhere {
             format!("{} was trusted in another window", self.project_name)
         } else {
@@ -272,6 +274,7 @@ impl Workspace {
         self.status
             .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
         self.refresh_trust_badge(cx);
+        self.git_trust_changed(cx);
         let what = if stopped == 0 {
             String::new()
         } else {
