@@ -79,3 +79,33 @@ fn revoked_trust_starts_nothing() {
     assert!(matches!(p, Err(PrepareError::Untrusted)), "{p:?}");
     assert_eq!(sup.spawn_attempts(), 0, "{:?}", sup.audit().records());
 }
+
+#[test]
+fn queued_test_jobs_need_live_trust() {
+    use ide_exunit::{JobOptions, TestJob};
+    use ide_mix::jobs::{JobQueue, SubmitError};
+    let dir = scratch("job");
+    let project = dir.join("project");
+    let sup = Supervisor::new();
+    let runner = ExUnitRunner::new(sup.clone(), FormatterCache::new(dir.join("cache")));
+    let queue = JobQueue::new(sup.clone());
+    let mut store = TrustStore::in_memory();
+    let token = store.trust(&project, None).unwrap();
+    let mut req = Request::trusted(&token);
+    req.env = HostEnv::from_vars([("PATH", dir.join("no-bin").into_os_string())]);
+    let tc = resolve(&sup, &req);
+    store.revoke(&project).unwrap().expect("was trusted");
+    let r = TestJob::start(
+        &queue,
+        &runner,
+        &token,
+        &tc,
+        &project,
+        RunRequest::new(&project, Vec::<String>::new()),
+        RunOptions::default(),
+        JobOptions::default(),
+    );
+    assert!(matches!(r, Err(SubmitError::Untrusted)), "{r:?}");
+    assert!(queue.jobs().is_empty(), "nothing queued");
+    assert_eq!(sup.spawn_attempts(), 0, "{:?}", sup.audit().records());
+}

@@ -418,3 +418,141 @@ fn finished(module: &str, name: &str, file: &Path, line: Option<u32>, state: Tes
         ..result(state)
     }))
 }
+
+// ---- D-02 targets ------------------------------------------------------------------------
+
+#[test]
+fn target_commands_on_the_fixtures() {
+    use ide_exunit::{Target, TargetError};
+    let mut c = umbrella();
+    let mut d = Discoverer::new();
+    c.discover_all(&mut d);
+    let root = repo().join("fixtures/umbrella");
+    let ledger = c.app_named("ledger").unwrap();
+    let notify = c.app_named("notify").unwrap();
+    let suite = c.command(Target::Suite).unwrap();
+    assert_eq!(
+        (suite.request.cwd.clone(), suite.display()),
+        (root.clone(), "mix test".into())
+    );
+    let app = c.command(Target::App(ledger)).unwrap();
+    assert_eq!(app.request.cwd, root.join("apps/ledger"));
+    let t = c
+        .find_test(ledger, "Ledger.FailingTest", "test raises")
+        .unwrap();
+    let cmd = c.command(Target::Node(t)).unwrap();
+    assert_eq!(cmd.request.cwd, root.join("apps/ledger"));
+    assert_eq!(cmd.display(), "mix test test/ledger/failing_test.exs:16");
+    let f = c.node(t).file().unwrap();
+    assert_eq!(
+        c.command(Target::File(f)).unwrap().display(),
+        "mix test test/ledger/failing_test.exs"
+    );
+    assert_eq!(
+        c.command(Target::Line(f, 18)).unwrap().display(),
+        "mix test test/ledger/failing_test.exs:18"
+    );
+    // The generated placeholder runs every test generated at its line.
+    let g = c
+        .nodes()
+        .iter()
+        .position(|n| n.alive && n.kind == NodeKind::Generated)
+        .unwrap();
+    let cmd = c
+        .command(Target::Node(ide_exunit::NodeId(g as u32)))
+        .unwrap();
+    assert_eq!(cmd.request.cwd, root.join("apps/notify"));
+    assert_eq!(cmd.display(), "mix test test/notify/generated_test.exs:7");
+    assert_eq!(
+        c.command(Target::FailedOnly),
+        Err(TargetError::NothingFailed)
+    );
+
+    // Failures in two apps: one command from the root with root-relative paths.
+    let a = root.join("apps/ledger");
+    let n = root.join("apps/notify");
+    let fa = a.join("test/ledger/failing_test.exs");
+    let fnn = n.join("test/notify/failing_test.exs");
+    let req = RunRequest::new(&root, ["--include", "iridis_failing"]);
+    let mut run = TestRun::new(3, req.clone());
+    let seq = c.begin_run(3, &req, RunReason::User);
+    for e in [
+        suite_ev(&a, "ledger"),
+        finished(
+            "Ledger.FailingTest",
+            "test raises",
+            &fa,
+            Some(16),
+            TestState::Failed,
+        ),
+        suite_ev(&n, "notify"),
+        finished(
+            "Notify.FailingTest",
+            "test formats amount",
+            &fnn,
+            Some(14),
+            TestState::Failed,
+        ),
+        finished(
+            "Notify.GeneratedTest",
+            "test generated 2",
+            &n.join("test/notify/generated_test.exs"),
+            Some(7),
+            TestState::Failed,
+        ),
+    ] {
+        run.apply(&e);
+        c.apply(seq, &run, &e);
+    }
+    let cmd = c.command(Target::FailedOnly).unwrap();
+    assert_eq!(cmd.request.cwd, root);
+    assert_eq!(
+        cmd.display(),
+        "mix test apps/ledger/test/ledger/failing_test.exs:16 apps/notify/test/notify/failing_test.exs:14 apps/notify/test/notify/generated_test.exs:7"
+    );
+    assert!(
+        cmd.note.is_some(),
+        "the shared generated line runs its siblings too"
+    );
+    let gen2 = c
+        .find_test(notify, "Notify.GeneratedTest", "test generated 2")
+        .unwrap();
+    assert_eq!(
+        c.command(Target::Node(gen2)).unwrap().display(),
+        "mix test test/notify/generated_test.exs --only 'test:test generated 2'"
+    );
+}
+
+#[test]
+fn library_targets_describe_and_doctest() {
+    use ide_exunit::Target;
+    let mut c = library();
+    let mut d = Discoverer::new();
+    c.discover_all(&mut d);
+    let describe = c
+        .nodes()
+        .iter()
+        .position(|n| n.alive && n.kind == NodeKind::Describe && c.str(n.name) == "transfer/3")
+        .unwrap();
+    assert_eq!(
+        c.command(Target::Node(ide_exunit::NodeId(describe as u32)))
+            .unwrap()
+            .display(),
+        "mix test test/sample_bank_test.exs:30"
+    );
+    let doctest = c
+        .nodes()
+        .iter()
+        .position(|n| n.alive && n.kind == NodeKind::Doctest)
+        .unwrap();
+    assert_eq!(
+        c.command(Target::Node(ide_exunit::NodeId(doctest as u32)))
+            .unwrap()
+            .display(),
+        "mix test test/sample_bank_test.exs --only doctest:SampleBank"
+    );
+}
+
+fn suite_ev(cwd: &Path, app: &str) -> Event {
+    suite(cwd, Some(app), 77)
+}

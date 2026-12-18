@@ -4706,6 +4706,7 @@ dependencies = [
  "ide-perf",
  "ide-proc",
  "ide-runtime",
+ "imara-diff",
  "xxhash-rust",
 ]
 

@@ -12,6 +12,8 @@ publish = false
 ide-index = { path = "../ide-index" }
 # Content hashes of discovered test files (same crate and version as ide-doc, ide-git).
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+# Token diff of assertion values (D-03; Apache-2.0, same version as ide-git, ADR 0254).
+imara-diff = "0.2.0"
 ide-mix = { path = "../ide-mix" }
 ide-proc = { path = "../ide-proc" }
 ide-runtime = { path = "../ide-runtime" }
