@@ -38,8 +38,8 @@ pub use scan::Scanner;
 pub use span::{LineIndex, Pos, Span};
 pub use table::{Candidate, CandidateKind, FileId, FileInfo, SymbolTable};
 pub use workspace::{
-    FileIndexer, IndexEngine, IndexOptions, IndexStats, SKIP_DIRS, WorkspaceIndex, index_workspace,
-    list_sources,
+    FILES_PER_WORKER, FileIndexer, IndexEngine, IndexOptions, IndexStats, SKIP_DIRS,
+    WorkspaceIndex, index_workspace, list_sources,
 };
 
 /// The tree-sitter Elixir language, for callers that need raw trees (tests, tools).

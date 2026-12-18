@@ -1,6 +1,6 @@
 # 0010 — Index data layout and cold-scan concurrency
 
-**Status:** accepted  
+**Status:** accepted; concurrency part superseded by [0072](0072-cold-index-pipeline-parallelism.md)  
 **Date:** 2026-12-18 · **Decided by:** lead agent (Claude) under spec §13.0 · **Tickets:** A-10
 
 ## Context

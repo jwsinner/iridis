@@ -1,6 +1,6 @@
 //! Cold workspace index: walk a project, extract every `.ex`/`.exs` file, build a
-//! [`SymbolTable`]. Parallel across a fixed set of worker threads (ADR 0010, 0072): both
-//! extractors are CPU-bound (the scanner ~350 MB/s per core, tree-sitter ~8 MB/s) while
+//! [`SymbolTable`]. Parallel across worker threads started as work appears (ADR 0010, 0072):
+//! both extractors are CPU-bound (the scanner ~380 MB/s per core, tree-sitter ~8 MB/s) while
 //! warm-cache reads run at GB/s.
 
 use std::fs;
@@ -82,9 +82,10 @@ pub struct IndexStats {
     pub error_nodes: u64,
     /// Symbol rows produced.
     pub rows: usize,
-    /// Worker threads used.
+    /// Worker threads started, the calling thread included (at most
+    /// [`IndexOptions::threads`]; one per [`FILES_PER_WORKER`] files on small projects).
     pub threads: usize,
-    /// Directory walk.
+    /// Directory walk on the calling thread (with the scanner, overlapped with scanning).
     pub walk: Duration,
     /// Read + extract into per-worker shards, until the last worker finishes (wall clock).
     pub parse: Duration,

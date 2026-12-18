@@ -16,7 +16,7 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0007](0007-overnight-work-order-and-windows-demo.md) | Demo-first work order for the first session; Windows demo via hosted CI | accepted |
 | [0008](0008-structural-index-parser-stack.md) | Structural index on tree-sitter 0.27 with crates.io Elixir/HEEx grammars | accepted |
 | [0009](0009-highlighting-query-cursor.md) | Highlighting via range-limited QueryCursor, not tree-sitter-highlight | accepted |
-| [0010](0010-index-data-layout-and-cold-scan.md) | Index data layout (interner, sorted rows) and cold-scan threads | accepted |
+| [0010](0010-index-data-layout-and-cold-scan.md) | Index data layout (interner, sorted rows) and cold-scan threads | accepted; concurrency superseded by 0072 |
 | [0011](0011-process-supervision.md) | Owned-process supervision: own PTY layer, process groups/Job Objects, stop escalation timings, priority | accepted |
 | [0012](0012-interim-benchmark-harness.md) | Interim percentile benchmark harness for A-10 | accepted (interim) |
 | [0020](0020-rust-toolchain-1-100.md) | Rust toolchain pin 1.100.1 (needed by gpui 0.3) | accepted |
@@ -29,3 +29,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0040](0040-benchmark-frameworks.md) | Benchmarks: gungraun (instruction counts) and criterion (wall clock); gate statistics | accepted |
 | [0041](0041-phase-markers-and-counting-allocator.md) | ide-perf phase markers, ring buffer, Chrome trace format, counting allocator; ide-perf is hot | accepted |
 | [0042](0042-perf-gates-in-ci.md) | Where perf gates run; base vs head via worktree; nightly history and ratchet PRs | accepted |
+| [0070](0070-cold-scanner-tokenizer.md) | Cold scanner: hand-written byte tokenizer plus a token walk | accepted |
+| [0071](0071-cold-scanner-scope-and-coexistence.md) | Cold scanner extracts the full FileSymbols; default for the cold index, tree-sitter for open buffers | accepted |
+| [0072](0072-cold-index-pipeline-parallelism.md) | Cold index pipeline: walk overlapped with scanning, parallel shard merge | accepted |
