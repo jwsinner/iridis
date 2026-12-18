@@ -239,6 +239,7 @@ struct Shared {
     changed: Condvar,
     cancel: AtomicBool,
     current: Mutex<Option<JobHandle>>,
+    jobs: Mutex<Vec<JobHandle>>,
 }
 
 /// A running warm-up. Dropping it cancels the warm-up (close the project → drop it).
@@ -261,6 +262,13 @@ impl WarmRun {
     /// The job running now, if any (for the run dock's "Warming up" row).
     pub fn current_job(&self) -> Option<JobId> {
         lock(&self.shared.current).as_ref().map(JobHandle::id)
+    }
+
+    /// Every job this warm-up submitted so far, in order (a requeued job keeps its handle).
+    /// The run dock lists them like other jobs (state, output, record); cancel through
+    /// [`WarmRun::cancel`], which stops the whole warm-up.
+    pub fn jobs(&self) -> Vec<JobHandle> {
+        lock(&self.shared.jobs).clone()
     }
 
     /// Stops the warm-up: the running step is cancelled (2 s grace), later steps never
@@ -335,6 +343,7 @@ pub fn start(
         changed: Condvar::new(),
         cancel: AtomicBool::new(false),
         current: Mutex::new(None),
+        jobs: Mutex::new(Vec::new()),
     });
     let ctx = Ctx {
         queue: queue.clone(),
@@ -456,6 +465,7 @@ impl Ctx {
             Err(e) => return StepResult::Refused(e.to_string()),
         };
         *lock(&self.shared.current) = Some(handle.clone());
+        lock(&self.shared.jobs).push(handle.clone());
         self.set(i, StepResult::Running(handle.id()));
         // A cancel between the check above and storing the handle must still reach it.
         if self.shared.cancel.load(Ordering::SeqCst) {

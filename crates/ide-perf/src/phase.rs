@@ -87,11 +87,16 @@ pub enum Phase {
     /// caches on a worker after `ttw.s1`; P-06, ADR 0351) is published to the UI: syntactic
     /// workspace symbol search and go-to-module answer from it.
     WorkspaceIndexReady = 32,
+    /// The perf driver for warm-on-open (`IRIDIS_PERF_WARM`, ADR 0403) asked for the first
+    /// user run (`mix run`) after the warm-up: the "click". Starts `warm.first_run`.
+    RunFirstRunStart = 33,
+    /// That run's job finished and the UI thread has its record. Ends `warm.first_run`.
+    RunFirstRunDone = 34,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 33] = [
+    pub const ALL: [Phase; 35] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -125,6 +130,8 @@ impl Phase {
         Phase::RuntimeRefreshFullDrawn,
         Phase::RuntimeRefreshIncrementalDrawn,
         Phase::WorkspaceIndexReady,
+        Phase::RunFirstRunStart,
+        Phase::RunFirstRunDone,
     ];
 
     /// The stable name written to trace files.
@@ -163,6 +170,8 @@ impl Phase {
             Phase::RuntimeRefreshFullDrawn => "runtime.refresh.full.drawn",
             Phase::RuntimeRefreshIncrementalDrawn => "runtime.refresh.incremental.drawn",
             Phase::WorkspaceIndexReady => "index.workspace_ready",
+            Phase::RunFirstRunStart => "run.first_run_start",
+            Phase::RunFirstRunDone => "run.first_run_done",
         }
     }
 

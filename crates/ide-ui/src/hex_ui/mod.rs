@@ -8,6 +8,7 @@
 //! `mix.exs` waits for trust.
 
 pub mod detail;
+pub mod fetch;
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};

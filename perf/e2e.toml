@@ -397,3 +397,33 @@ to = "workspace.walked"
 name = "index.workspace.warm"
 from = "launch"
 to = "index.workspace_ready"
+
+# First run after warm-on-open (C-08, ADRs 0310/0311/0314/0403): phoenix opened trusted with
+# the warm-up on (IRIDIS_PERF_WARM=1); when the warm-up has compiled _build/dev the driver
+# starts `mix run` as the user would and marks run.first_run_start / run.first_run_done.
+# Cold state: each run deletes _build (the copy keeps deps/), so every measured run's
+# warm-up compiles from scratch. The warm-up run fetches the deps with `mix deps.get`
+# offline (HEX_OFFLINE=1) from the runner's Hex cache (HEX_HOME): never hex.pm. Needs
+# Elixir/OTP on PATH (skipped with a note otherwise) and a Hex cache holding the
+# fixtures/phoenix/mix.lock packages.
+[[scenario]]
+name = "warm-phoenix"
+description = "first run after warm-on-open: phoenix opened trusted with the warm-up on; the first `mix run` starts once it is done"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}"]
+project = "fixtures/phoenix"
+state = "cold"
+env = { IRIDIS_TRUST_FOR_PERF = "1", IRIDIS_PERF_WARM = "1", HEX_OFFLINE = "1" }
+fixture = "phoenix"
+runs = 5
+warmup = 1
+timeout_s = 300
+exit_after = "run.first_run_done"
+
+[[scenario.metric]]
+name = "warm.first_run"
+from = "run.first_run_start"
+to = "run.first_run_done"
+requires_toolchain = true

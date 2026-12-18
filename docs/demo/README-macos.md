@@ -138,6 +138,19 @@ What to check on your Mac (please report each):
 4. Files Iridis downloads itself carry no quarantine flag, so Gatekeeper should not stop
    `erl` or `beam.smp`. If macOS blocks them anyway, please send the exact message.
 
+## Warm-up on open and adding dependencies
+
+These work as described in README-windows.md ("Warm-up on open", and "Packages" → "Add
+Dependency").
+- **Warm-up on open:** open **Warm-Up on Open…** from the palette (⇧⌘P) and tick "Warm up
+  on open". The next time a trusted project opens, the status bar shows "Warming up:
+  compiling (dev)…" and then "Warmed up". A Run or test you start meanwhile goes first.
+- **Adding a dependency:** **Add Dependency** in the package view now also runs
+  `mix deps.get` and shows the result in the editor area. On success it shows the
+  `mix.lock` changes and a **Compile** button. On failure it offers to restore `mix.exs`
+  and `mix.lock`.
+- Both need Elixir and Erlang on the `PATH` that Iridis sees (ADR 0370).
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |

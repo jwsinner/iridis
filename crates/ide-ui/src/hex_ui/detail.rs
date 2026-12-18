@@ -50,6 +50,9 @@ pub enum PreviewState {
     },
     /// Planning failed (bad request, unreadable file, changed since).
     Failed(SharedString),
+    /// Confirmed: the snapshot, the edit and the save before the fetch (C-13) are under
+    /// way; the text says which.
+    Applying(SharedString),
 }
 
 /// Events for the workspace.
@@ -283,6 +286,11 @@ impl PackageView {
             Ok(_) => None,
             Err(e) => Some(e.to_string().into()),
         };
+    }
+
+    /// Whether a confirmed add is still being applied (C-13: the workspace waits for a save).
+    pub fn is_applying(&self) -> bool {
+        matches!(self.preview, Some(PreviewState::Applying(_)))
     }
 
     /// The planner's answer.
@@ -648,6 +656,25 @@ impl PackageView {
                     .text_color(danger)
                     .child(msg.clone())
                     .into_any_element(),
+                PreviewState::Applying(msg) => div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(Icon::new(IconName::LoaderCircle).small())
+                    .child(msg.clone())
+                    .child(
+                        Button::new("hex-apply-cancel")
+                            .label("Cancel")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.preview = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
                 PreviewState::Edit {
                     plan,
                     diff,
@@ -684,12 +711,10 @@ impl PackageView {
                                 .overflow_hidden()
                                 .child(Diff::new(diff).change_indicator(DiffChangeIndicator::Bars)),
                         )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(format!("{command} (it runs when you fetch dependencies)")),
-                        )
+                        .child(div().text_sm().text_color(muted).child(format!(
+                            "{command} runs next, through the job queue; compiling \
+                                     stays a separate step"
+                        )))
                         .child(
                             div().flex().gap_2().child(confirm).child(
                                 Button::new("hex-cancel")
