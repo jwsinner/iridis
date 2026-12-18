@@ -56,10 +56,22 @@ toolchain verified and Expert start.
 
 - **Window and theme.** The window is titled Iridis and starts in a dark theme. Light/dark is in
   the command palette.
-- **Files navigator.** A virtualized tree of the project. `_build`, `deps`, `.git`,
-  `node_modules` and `.elixir_ls` are hidden. Click a folder to expand or collapse it, and a
-  file to open it. In the tree, arrow keys move the selection, ← and → collapse and expand,
-  and Enter opens.
+- **Files navigator.** A virtualized tree of the project
+  (`docs/demo/img/files-dimmed.png`). `.git` is hidden. Files your `.gitignore` ignores,
+  `deps` and `_build` are shown dimmed, and `deps`/`_build` carry a badge. Their contents load
+  when you expand them. Click a folder to expand or collapse it, and a file to open it. In
+  the tree, arrow keys move the selection, ← and → collapse and expand, Enter opens, F2
+  renames and Del deletes.
+- **The tree follows the disk.** Files created, renamed or deleted outside Iridis appear
+  within a moment, without losing what you had expanded. If an open file changes on disk
+  and you have no unsaved edits, it reloads by itself. If you do have unsaved edits, a bar
+  says so and offers **Reload** or **Keep mine** (`docs/demo/img/changed-on-disk.png`):
+  Iridis never replaces your unsaved text by itself. A file renamed on disk stays open under
+  its new name, and a deleted one is shown struck through.
+- **File operations** in the palette: **New File…** (type `accounts/ledger.ex` to create the
+  folder too), **New Folder…**, **Rename…** and **Delete…**. They act on the selected entry
+  in Files, or on the open file. Delete says how many files and folders it removes and asks
+  first (`docs/demo/img/delete-confirm.png`).
 - **Editor.** Tabs show a dirty dot for unsaved changes, and undoing back to the saved
   text clears it. Middle-click a tab to close it. Highlighting uses tree-sitter in three
   modes:
@@ -151,8 +163,8 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
   built when the project opens, updated for an open file a moment after you stop typing, and
   rebuilt in full by **Refresh Project**. Macro-generated functions don't appear, by design:
   they're syntactic facts only.
-- **No file watching.** Files added or removed outside Iridis show up after Refresh Project.
-  Changed files are caught at save time (see above).
+- **No compare view yet** for a file that changed on disk while you edited it: choose
+  Reload or Keep mine. There is no right-click menu in Files yet; use the palette or F2/Del.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
   `end` (planned); in CRLF files new lines are LF (existing line endings are kept). HEEx files
   get no auto-pair context, and the first `.heex` file you open costs a short pause.

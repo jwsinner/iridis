@@ -25,7 +25,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_fs::{ProjectTree, WalkOptions};
+use ide_fs::ProjectTree;
+use ide_fs::service::{FsWorkspace, WorkspaceEvent};
+use ide_fs::watch::FsBatch;
 
 use crate::actions::{self, *};
 use crate::editor::{Editors, EditorsEvent};
@@ -39,6 +41,8 @@ use crate::prefetch::{self, Outlined, Prefetch, Walked};
 use crate::services::{ProjectServices, ServicesEvent};
 use crate::status::{StatusBar, StatusEvent, Toolchain};
 
+#[path = "workspace_files.rs"]
+mod file_ops;
 #[path = "workspace_trust.rs"]
 mod trust_flow;
 use trust_flow::TrustUi;
@@ -54,6 +58,13 @@ pub struct Workspace {
     root: Option<PathBuf>,
     project_name: SharedString,
     tree: Option<Arc<ProjectTree>>,
+    /// The open folder's walk + watcher (B-03; ADR 0193).
+    fs: Option<FsWorkspace>,
+    fs_task: Option<Task<()>>,
+    file_items_task: Option<Task<()>>,
+    /// The open name dialog's input subscription.
+    op_sub: Option<Subscription>,
+    name_op: Option<file_ops::PendingName>,
     file_tree: Entity<FileTree>,
     outline: Entity<OutlineView>,
     editors: Entity<Editors>,
@@ -121,6 +132,11 @@ impl Workspace {
                 window,
                 |this, _, ev: &FileTreeEvent, window, cx| match ev {
                     FileTreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                    FileTreeEvent::Load(id) => {
+                        if let Some(fs) = &this.fs {
+                            fs.load_subtree(*id);
+                        }
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -144,6 +160,7 @@ impl Workspace {
                     EditorsEvent::ActiveChanged => {
                         this.sync_active(window, cx);
                         this.save_session(cx);
+                        this.sync_keep_watching(cx);
                     }
                     EditorsEvent::RestoredActive(path, text) => {
                         this.restored_active(path.clone(), text.clone(), cx)
@@ -227,6 +244,11 @@ impl Workspace {
             ttw: TtwState::default(),
             probe_doc: None,
             tasks: Vec::new(),
+            fs: None,
+            fs_task: None,
+            file_items_task: None,
+            op_sub: None,
+            name_op: None,
             first_render: true,
             window: window.window_handle(),
             focus: cx.focus_handle(),
@@ -338,37 +360,211 @@ impl Workspace {
         cx.notify();
 
         let walk_rx = pf.as_mut().and_then(|p| p.walk.take());
+        let fs_rx = pf.as_mut().and_then(|p| p.fs.take());
         let outline_rx = pf.as_mut().and_then(|p| p.outline.take());
         self.tasks.retain(|_| false);
-        // Usually the prefetched walk is done by now: the tree goes into the first frame.
-        if let Some(rx) = &walk_rx
-            && let Ok(walked) = rx.try_recv()
-        {
-            self.walked(walked, outline_rx, window, cx);
-        } else {
-            let task = cx.spawn_in(window, async move |this, cx| {
-                let walk_root = root.clone();
-                let walked: Walked = cx
-                    .background_executor()
-                    .spawn(async move {
-                        if let Some(w) = walk_rx.and_then(|rx| rx.recv().ok()) {
-                            return w;
+        self.close_fs(cx);
+        match (walk_rx, fs_rx) {
+            (Some(walk_rx), Some(fs_rx)) => {
+                // Usually the prefetched walk is done by now: the tree goes into the first
+                // frame.
+                if let Ok(walked) = walk_rx.try_recv() {
+                    self.walked(walked, outline_rx, window, cx);
+                } else {
+                    let task = cx.spawn_in(window, async move |this, cx| {
+                        let walked = cx
+                            .background_executor()
+                            .spawn(async move { walk_rx.recv().ok() })
+                            .await;
+                        if let Some(walked) = walked {
+                            this.update_in(cx, |this, window, cx| {
+                                this.walked(walked, outline_rx, window, cx)
+                            })
+                            .ok();
                         }
-                        let t0 = Instant::now();
-                        let tree = ide_fs::walk(&walk_root, &tree_walk_options())
-                            .map(Arc::new)
-                            .map_err(|e| e.to_string());
-                        (tree, t0.elapsed().as_secs_f64() * 1000.0)
-                    })
-                    .await;
-                this.update_in(cx, |this, window, cx| {
-                    this.walked(walked, outline_rx, window, cx)
-                })
-                .ok();
-            });
-            self.tasks.push(task);
+                    });
+                    self.tasks.push(task);
+                }
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    let h = cx
+                        .background_executor()
+                        .spawn(async move { fs_rx.recv().ok() })
+                        .await;
+                    if let Some((h, early)) = h {
+                        this.update_in(cx, |this, window, cx| this.adopt_fs(h, early, window, cx))
+                            .ok();
+                    }
+                });
+                self.tasks.push(task);
+            }
+            _ => {
+                // The workspace's first tree arrives through its events (`fs_event`).
+                let h = crate::fsws::open(&root);
+                self.adopt_fs(h, Vec::new(), window, cx);
+            }
         }
         self.save_session(cx);
+    }
+
+    /// Drops the previous folder's workspace off the UI thread (its drop joins its thread).
+    fn close_fs(&mut self, cx: &mut Context<Self>) {
+        self.fs_task = None;
+        if let Some(fs) = self.fs.take() {
+            cx.background_executor()
+                .spawn(async move { drop(fs) })
+                .detach();
+        }
+    }
+
+    /// Takes over the folder's workspace: handles `early` events, then drains its events
+    /// each time its thread wakes us.
+    fn adopt_fs(
+        &mut self,
+        h: crate::fsws::FsHandle,
+        early: Vec<WorkspaceEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let crate::fsws::FsHandle {
+            ws,
+            wake,
+            opened,
+            root,
+        } = h;
+        if self.root.as_ref() != Some(&root) {
+            cx.background_executor()
+                .spawn(async move { drop(ws) })
+                .detach();
+            return;
+        }
+        self.fs = Some(ws);
+        self.sync_keep_watching(cx);
+        for ev in early {
+            self.fs_event(ev, opened, window, cx);
+        }
+        self.drain_fs(opened, window, cx);
+        self.fs_task = Some(cx.spawn_in(window, async move |this, cx| {
+            while wake.recv().await.is_ok() {
+                if this
+                    .update_in(cx, |this, window, cx| this.drain_fs(opened, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn drain_fs(&mut self, opened: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(ev) = self.fs.as_ref().and_then(FsWorkspace::try_recv) {
+            self.fs_event(ev, opened, window, cx);
+        }
+    }
+
+    fn fs_event(
+        &mut self,
+        ev: WorkspaceEvent,
+        opened: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            WorkspaceEvent::Tree(tree) if self.tree.is_none() => {
+                let ms = opened.elapsed().as_secs_f64() * 1000.0;
+                self.walked((Ok(tree), ms), None, window, cx);
+            }
+            WorkspaceEvent::Tree(tree) => self.tree_updated(tree, cx),
+            WorkspaceEvent::Changes(batch) => self.disk_changed(batch, window, cx),
+            WorkspaceEvent::Warning(w) => {
+                log::warn!("files: {w}");
+                self.status.update(cx, |s, cx| s.notice(w.into(), cx));
+            }
+        }
+    }
+
+    /// A later snapshot of the open folder (files added, removed, renamed, a folder
+    /// loaded): the navigator keeps its state; quick-open's list is rebuilt off-thread.
+    fn tree_updated(&mut self, tree: Arc<ProjectTree>, cx: &mut Context<Self>) {
+        self.file_tree
+            .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
+        self.tree = Some(tree.clone());
+        self.rebuild_file_items(tree, cx);
+    }
+
+    fn rebuild_file_items(&mut self, tree: Arc<ProjectTree>, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let items = cx
+                .background_executor()
+                .spawn(async move { file_items(&tree) })
+                .await;
+            this.update(cx, |this, _| this.file_items = Rc::from(items))
+                .ok();
+        });
+        self.file_items_task = Some(task);
+    }
+
+    /// Files changed on disk: re-probe triggers, open documents (reload / conflict /
+    /// moved / deleted), and the Application view for Elixir files that are not open.
+    fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        services.update(cx, |s, cx| {
+            for c in &batch.changes {
+                for p in c.paths() {
+                    s.file_changed(p, cx);
+                }
+            }
+            for r in &batch.rescan {
+                s.file_changed(&r.join("mix.exs"), cx);
+            }
+        });
+        let open = self.editors.read(cx).session_tabs().0;
+        let changed: Vec<PathBuf> = batch
+            .changes
+            .iter()
+            .flat_map(|c| c.paths())
+            .filter(|p| {
+                p.to_str().is_some_and(crate::languages::is_elixir_source)
+                    && !open.iter().any(|o| o == p)
+            })
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        self.editors
+            .update(cx, |e, cx| e.on_disk_changes(&batch, window, cx));
+        if changed.is_empty() {
+            return;
+        }
+        let source = self.outline_source.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let outlines = cx
+                .background_executor()
+                .spawn(async move {
+                    changed
+                        .into_iter()
+                        .map(|p| {
+                            let outline = match ide_fs::read_text(&p) {
+                                Ok(r) => source.outline(&p, &r.text),
+                                Err(_) => adapter::FileOutline::default(),
+                            };
+                            (p, outline)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                for (p, o) in outlines {
+                    this.patch_outline(p, o, cx);
+                }
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Open documents are reported even under unloaded folders (`deps/`).
+    fn sync_keep_watching(&mut self, cx: &mut Context<Self>) {
+        if let Some(fs) = &self.fs {
+            fs.keep_watching(self.editors.read(cx).session_tabs().0);
+        }
     }
 
     fn walked(
@@ -378,6 +574,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tree.is_some() {
+            return; // a later snapshot from the workspace got here first
+        }
         match result {
             Ok(tree) => {
                 log::info!(
@@ -461,7 +660,7 @@ impl Workspace {
     ) {
         self.file_tree
             .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
-        self.file_items = file_items(&tree);
+        self.rebuild_file_items(tree.clone(), cx);
         self.tree = Some(tree.clone());
         // `render` marks `workspace.restored` after the frame showing the tree.
         cx.notify();
@@ -1212,6 +1411,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ManageTrustedFolders, window, cx| {
                 this.manage_trusted_folders(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NewFile, window, cx| {
+                this.ask_name(file_ops::NameOp::NewFile, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
+                this.ask_name(file_ops::NameOp::NewFolder, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                this.ask_name(file_ops::NameOp::Rename, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| this.ask_delete(window, cx)))
             .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
                 if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1284,7 +1493,7 @@ fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
         )
 }
 
-fn file_items(tree: &ProjectTree) -> Rc<[PickerItem]> {
+fn file_items(tree: &ProjectTree) -> Vec<PickerItem> {
     tree.file_rel_paths()
         .enumerate()
         .map(|(n, rel)| {
@@ -1351,20 +1560,5 @@ fn resident_memory_mib() -> Option<f64> {
     #[cfg(not(target_os = "linux"))]
     {
         None
-    }
-}
-
-/// Walk options for the file tree until the B-03 GUI work lands (ide-fs README): hide
-/// `deps/` and `_build/` and drop ignored entries, as the tree did before ide-fs started
-/// listing them as lazy, flagged folders.
-pub(crate) fn tree_walk_options() -> WalkOptions {
-    WalkOptions {
-        skip_dirs: ide_fs::DEFAULT_SKIP_DIRS
-            .iter()
-            .chain(&["deps", "_build"])
-            .map(|s| s.to_string())
-            .collect(),
-        show_ignored: false,
-        ..WalkOptions::default()
     }
 }

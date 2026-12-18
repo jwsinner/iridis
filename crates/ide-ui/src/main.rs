@@ -12,6 +12,7 @@ mod actions;
 mod editor;
 mod file_tree;
 mod floor;
+mod fsws;
 #[cfg(test)]
 mod g9;
 mod languages;

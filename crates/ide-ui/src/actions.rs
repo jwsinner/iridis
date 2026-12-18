@@ -30,6 +30,10 @@ actions!(
         TrustFolder,
         RevokeTrust,
         ManageTrustedFolders,
+        NewFile,
+        NewFolder,
+        RenameEntry,
+        DeleteEntry,
         Quit,
     ]
 );
@@ -161,6 +165,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "recovery crash snapshot recover unsaved backup",
         shortcut: "",
         action: || Box::new(RestoreUnsaved),
+    },
+    CommandSpec {
+        name: "New File…",
+        aliases: "create add touch file",
+        shortcut: "",
+        action: || Box::new(NewFile),
+    },
+    CommandSpec {
+        name: "New Folder…",
+        aliases: "create add mkdir directory folder",
+        shortcut: "",
+        action: || Box::new(NewFolder),
+    },
+    CommandSpec {
+        name: "Rename…",
+        aliases: "rename move file folder mv",
+        shortcut: "F2",
+        action: || Box::new(RenameEntry),
+    },
+    CommandSpec {
+        name: "Delete…",
+        aliases: "delete remove trash file folder rm",
+        shortcut: "Del (in Files)",
+        action: || Box::new(DeleteEntry),
     },
     CommandSpec {
         name: "Trust This Folder",
