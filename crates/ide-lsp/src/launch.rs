@@ -234,7 +234,10 @@ mod locale_tests {
         let got = render(utf8_env(&env(&[("LANG", "en_GB.UTF-8")]), HostOs::Unix));
         assert_eq!(got, [("ELIXIR_ERL_OPTIONS".into(), "+fnu".into())]);
         let got = render(utf8_env(
-            &env(&[("LC_ALL", "de_DE.utf8"), ("ELIXIR_ERL_OPTIONS", "+fnu +sbwt none")]),
+            &env(&[
+                ("LC_ALL", "de_DE.utf8"),
+                ("ELIXIR_ERL_OPTIONS", "+fnu +sbwt none"),
+            ]),
             HostOs::Unix,
         ));
         assert!(got.is_empty(), "{got:?}");

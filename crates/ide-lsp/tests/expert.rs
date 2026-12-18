@@ -673,10 +673,15 @@ fn non_utf8_locale() {
     let call = find(&text, "Ledger.record(", 0, "Ledger.".len() as u32);
     let defs = poll_definition(&s, &account, 1, call, LONG);
     assert!(defs[0].path.ends_with("ledger.ex"), "{defs:?}");
-    eprintln!("LC_ALL=C: definition answered {:?} after start", t0.elapsed());
+    eprintln!(
+        "LC_ALL=C: definition answered {:?} after start",
+        t0.elapsed()
+    );
     ev.drain();
     assert!(
-        !ev.seen.iter().any(|l| l.contains("native name encoding of latin1")),
+        !ev.seen
+            .iter()
+            .any(|l| l.contains("native name encoding of latin1")),
         "the latin1 warning reached Expert"
     );
     assert!(s.stop_and_wait(Duration::from_secs(10)));

@@ -385,6 +385,50 @@ impl Session {
         )
     }
 
+    /// Find references to the symbol at `pos` (with its declaration if
+    /// `include_declaration`). Superseded by a newer references request for the same
+    /// document. Locations in files that are not open are translated from the file on disk.
+    pub fn references(
+        &self,
+        path: impl Into<PathBuf>,
+        version: i32,
+        pos: TextPos,
+        include_declaration: bool,
+    ) -> Pending<Vec<Location>> {
+        let path = uri::normalize(&path.into());
+        self.request(
+            ReqKind::References {
+                path,
+                version,
+                pos,
+                include_declaration,
+            },
+            Reply::References,
+        )
+    }
+
+    /// Files changed on disk outside the open documents (created, changed, deleted), as
+    /// `workspace/didChangeWatchedFiles`. Dropped while no server is ready (a new server
+    /// reads the disk anyway).
+    pub fn files_changed(&self, changes: &[(PathBuf, crate::types::FileChange)]) {
+        if changes.is_empty() {
+            return;
+        }
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|(p, k)| {
+                serde_json::json!({
+                    "uri": uri::path_to_uri(&uri::normalize(p)),
+                    "type": *k as u8,
+                })
+            })
+            .collect();
+        self.send(Command::Notify {
+            method: "workspace/didChangeWatchedFiles".into(),
+            params: serde_json::json!({ "changes": changes }),
+        });
+    }
+
     /// Any other request, with raw LSP params (positions in the negotiated encoding; see
     /// [`crate::Capabilities::position_encoding`]; URIs from [`uri::path_to_uri`]). Not
     /// tied to a document version, never superseded. An escape hatch until a typed method
