@@ -76,8 +76,9 @@ Option A.
 3. **UI polish.** No interference with the user's own git commands.
 
 ## Consequences
-- A project marked trusted can set `filter_drivers` once the trust UI exists. Wiring
-  that up is a GUI and trust-model task.
+- The GUI sets `filter_drivers` only for a project holding a `TrustedProject` (ide-mix,
+  ADRs 0190–0191). ide-git takes a plain flag rather than the token, so it doesn't depend
+  on ide-mix.
 - New ide-git features must extend `nothing_ide_git_does_writes`.
 
 ## How to overrule

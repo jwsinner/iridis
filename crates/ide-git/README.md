@@ -44,8 +44,9 @@ The GUI lane does this; ide-ui is not touched by C-09.
    - `NoRepository`: no git UI at all.
    - `Bare`: show "bare repository: no working tree" once.
    - `Found(repo)`: continue.
-   - Keep `filter_drivers: false` until the trust model (ADR 0131) marks the project
-     trusted.
+   - Set `filter_drivers: true` only when the project holds a `TrustedProject`
+     (ide-mix, ADRs 0190–0191). After a trust grant or revoke, rediscover and restart the
+     service.
 2. **Start the service.** Call `GitService::start(repo.clone(), ServiceConfig::default(), sink)`.
    The sink runs on the `ide-git` thread: post each `GitUpdate` to the UI event loop and
    do nothing else there. Keep the `GitService` in the workspace; dropping it stops the
