@@ -33,6 +33,11 @@
 //! - [`warm`]: opt-in warm-on-open: `deps.get` when needed and a background compile at
 //!   reduced priority through the job queue, for trusted projects only.
 //!
+//! Ticket C-07:
+//!
+//! - [`format`]: `mix format` on an unsaved buffer (stdin, the file's path for the right
+//!   `.formatter.exs`), the fallback when Expert cannot format; trusted only.
+//!
 //! Decisions: ADR 0050 (window, Expert pin, Mix lock and JSON findings), ADR 0051
 //! (resolution order, version managers, shims, login shell), ADRs 0130-0135 (trust store,
 //! enforcement, provisional model, probe, re-probe, GUI integration). The GUI contract is
@@ -41,6 +46,7 @@
 pub mod decl;
 pub mod doctor;
 pub mod env;
+pub mod format;
 pub mod inspect;
 pub mod jobs;
 pub mod manager;

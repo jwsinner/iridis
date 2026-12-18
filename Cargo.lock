@@ -4691,6 +4691,7 @@ dependencies = [
  "crop",
  "gungraun",
  "ide-perf",
+ "imara-diff",
  "memchr",
  "proptest",
  "ropey",

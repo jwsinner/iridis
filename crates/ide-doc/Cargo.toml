@@ -14,6 +14,9 @@ ropey = { version = "=2.0.0-beta.1", features = ["metric_chars", "metric_lines_l
 # Stable, fast content hash for disk stamps and recovery snapshots (ADR 0123).
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 memchr = "2"
+# Line diff of a buffer against its formatted text (C-07, ADR 0361); same crate and
+# version as ide-git (histogram algorithm, Apache-2.0).
+imara-diff = "0.2.0"
 
 [dev-dependencies]
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }

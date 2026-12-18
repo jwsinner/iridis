@@ -258,6 +258,25 @@ pub enum Event {
     },
 }
 
+/// Options sent with a formatting request (`FormattingOptions`). Elixir's formatter ignores
+/// them (it reads `.formatter.exs`); they are sent because the protocol requires them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormatOptions {
+    /// Size of a tab in spaces.
+    pub tab_size: u32,
+    /// Prefer spaces over tabs.
+    pub insert_spaces: bool,
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self {
+            tab_size: 2,
+            insert_spaces: true,
+        }
+    }
+}
+
 /// Why a request produced no result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LspError {
