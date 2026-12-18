@@ -27,11 +27,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hex_server::HexServer;
-use ide_hex::planner::{AddRequest, add_all};
+use ide_hex::planner::add_plain_deps;
 use ide_mix::jobs::{JobKind, JobQueue, JobRequest, PriorityPolicy};
 use ide_mix::new_project::{
-    self, ArchiveName, Archives, Cancel, Database, Event, Kind, MixPaths, Package, PlainDep,
-    Spec, Step, Supported, archives, tree,
+    self, ArchiveName, Archives, Cancel, Database, Event, Kind, MixPaths, Package, PlainDep, Spec,
+    Step, Supported, archives, tree,
 };
 use ide_mix::toolchain::{LoginShell, MethodConfig, Request, resolve};
 use ide_mix::{HostEnv, Toolchain, TrustStore};
@@ -159,10 +159,18 @@ impl Env {
     ) -> (Result<ExitInfo, new_project::RunError>, String) {
         let mut out = String::new();
         let cmd = new_project::MixCommand { args };
-        let r = new_project::run_mix(&self.sup, &self.tc, &cmd, cwd, &self.env, &Cancel::new(), |l| {
-            out.push_str(l);
-            out.push('\n');
-        });
+        let r = new_project::run_mix(
+            &self.sup,
+            &self.tc,
+            &cmd,
+            cwd,
+            &self.env,
+            &Cancel::new(),
+            |l| {
+                out.push_str(l);
+                out.push('\n');
+            },
+        );
         (r, out)
     }
 
@@ -172,7 +180,9 @@ impl Env {
         cancel: &Cancel,
         on_event: impl FnMut(Event),
     ) -> Result<PathBuf, new_project::GenerateError> {
-        new_project::generate(&self.sup, &self.tc, plan, &self.env, cancel, on_event, add_deps)
+        new_project::generate(
+            &self.sup, &self.tc, plan, &self.env, cancel, on_event, add_deps,
+        )
     }
 
     fn entries(&self) -> Vec<String> {
@@ -187,11 +197,7 @@ impl Env {
 
 /// What the GUI passes as `add_deps`: the edit planner on the staged `mix.exs`.
 fn add_deps(project: &Path, deps: &[PlainDep]) -> Result<(), String> {
-    let reqs: Vec<AddRequest> = deps
-        .iter()
-        .map(|d| AddRequest::new(&d.name, &d.requirement))
-        .collect();
-    add_all(&project.join("mix.exs"), &reqs).map(|_| ())
+    add_plain_deps(project, deps)
 }
 
 /// Files and empty directories under `root` (as `tree::expected` lists them), without
@@ -209,12 +215,20 @@ fn files(root: &Path) -> Vec<String> {
             if e.file_type().unwrap().is_dir() {
                 walk(root, &p, out);
             } else {
-                let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 out.push(rel);
             }
         }
         if n == 0 && dir != root {
-            let rel = dir.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = dir
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             out.push(format!("{rel}/"));
         }
     }
@@ -234,7 +248,11 @@ fn last_argv(sup: &Supervisor, task: &str) -> Vec<String> {
         .find(|r| r.argv.iter().any(|a| a.to_str() == Some(task)))
         .expect("the generator was spawned");
     // Windows runs `mix.bat` through cmd.exe; the arguments still follow the task.
-    let i = rec.argv.iter().position(|a| a.to_str() == Some(task)).unwrap();
+    let i = rec
+        .argv
+        .iter()
+        .position(|a| a.to_str() == Some(task))
+        .unwrap();
     rec.argv[i..]
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -303,7 +321,12 @@ fn mix_new_variants_match_the_predicted_tree() {
         let plan = new_project::plan(&spec, &Supported::default()).unwrap();
         let target = env.generate(&plan, &Cancel::new(), |_| {}).unwrap();
         assert_eq!(last_argv(&env.sup, "new"), plan.generate.args);
-        assert_eq!(files(&target), tree::expected(&spec), "{}", plan.generate.display());
+        assert_eq!(
+            files(&target),
+            tree::expected(&spec),
+            "{}",
+            plan.generate.display()
+        );
     }
 }
 
@@ -329,22 +352,39 @@ fn cancel_and_failure_leave_nothing_behind() {
     // Cancelled before it starts.
     let cancel = Cancel::new();
     cancel.cancel();
-    assert!(env.generate(&plan, &cancel, |_| {}).unwrap_err().is_cancelled());
+    assert!(
+        env.generate(&plan, &cancel, |_| {})
+            .unwrap_err()
+            .is_cancelled()
+    );
     assert!(env.entries().is_empty());
     // The generator fails (a module name Mix refuses that the wizard would not offer).
     let mut bad = plan.clone();
     bad.generate.args.extend(["--module".into(), "Enum".into()]);
     let r = env.generate(&bad, &Cancel::new(), |_| {});
-    assert!(matches!(r, Err(new_project::GenerateError::Run(new_project::RunError::Failed(_)))), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(new_project::GenerateError::Run(
+                new_project::RunError::Failed(_)
+            ))
+        ),
+        "{r:?}"
+    );
     assert!(env.entries().is_empty(), "{:?}", env.entries());
     // The planner fails: nothing either.
     let mut deps = plan.clone();
     deps.plain_deps.push(PlainDep {
         name: "Not-A-Package".into(),
         requirement: "~> 1.0".into(),
+        only: Vec::new(),
+        runtime: true,
     });
     let r = env.generate(&deps, &Cancel::new(), |_| {});
-    assert!(matches!(r, Err(new_project::GenerateError::Deps(_))), "{r:?}");
+    assert!(
+        matches!(r, Err(new_project::GenerateError::Deps(_))),
+        "{r:?}"
+    );
     assert!(env.entries().is_empty(), "{:?}", env.entries());
 }
 
@@ -357,9 +397,9 @@ fn plain_dependency_is_planned_fetched_through_the_queue_and_tested() {
     let env = Env::new("deps", &["iridis_fake_a@1.2.0"]);
     let mut spec = Spec::new(Kind::Mix, "with_dep", env.work());
     spec.packages.push(Package {
-        name: "iridis_fake_a".into(),
         requirement: Some("~> 1.2".into()),
         installer: Some(false),
+        ..Package::new("iridis_fake_a")
     });
     let plan = new_project::plan(&spec, &Supported::default()).unwrap();
     assert!(plan.fetch_after_open);
@@ -384,7 +424,11 @@ fn plain_dependency_is_planned_fetched_through_the_queue_and_tested() {
     let queue = JobQueue::with_policy(env.sup.clone(), PriorityPolicy::Off);
     let mut job = JobRequest::new(JobKind::DepsGet, &target);
     job.env = env.env.clone();
-    let rec = queue.submit(&token, &tc, job).unwrap().wait(T).expect("deps.get");
+    let rec = queue
+        .submit(&token, &tc, job)
+        .unwrap()
+        .wait(T)
+        .expect("deps.get");
     assert!(rec.outcome.success(), "{rec:?}");
     assert!(target.join("deps/iridis_fake_a").is_dir());
     let (r, out) = env.mix_in(&target, vec!["test".into()]);
@@ -398,10 +442,17 @@ fn phx_new_archive_installs_per_user_and_gets_the_shown_arguments() {
         return;
     }
     let env = Env::new("archive", &["phx_new@9.9.9"]);
-    assert!(Archives::scan(&env.archives).generator(ArchiveName::PhxNew).is_none());
+    assert!(
+        Archives::scan(&env.archives)
+            .generator(ArchiveName::PhxNew)
+            .is_none()
+    );
     // The install the wizard offers after its click.
     let install = archives::install_archive_command(ArchiveName::PhxNew, "9.9.9");
-    assert_eq!(install.display(), "mix archive.install hex phx_new 9.9.9 --force");
+    assert_eq!(
+        install.display(),
+        "mix archive.install hex phx_new 9.9.9 --force"
+    );
     let t0 = Instant::now();
     let mut out = String::new();
     let r = new_project::run_neutral(&env.sup, &env.tc, &install, &env.env, &Cancel::new(), |l| {
@@ -427,16 +478,21 @@ fn phx_new_archive_installs_per_user_and_gets_the_shown_arguments() {
     )
     .unwrap();
     let flags = archives::help_flags(&help);
-    assert!(flags.contains("--no-ecto") && !flags.contains("--adapter"), "{flags:?}");
+    assert!(
+        flags.contains("--no-ecto") && !flags.contains("--adapter"),
+        "{flags:?}"
+    );
     // A Phoenix plan for that version: flags it does not list are dropped.
     let mut spec = Spec::new(Kind::Phoenix, "shop", env.work());
     spec.phoenix.mailer = false;
     spec.phoenix.agents_md = false;
     spec.phoenix.database = Database::None;
     spec.packages.push(Package {
-        name: "jason".into(),
         requirement: Some("~> 1.4".into()),
         installer: Some(false),
+        only: vec!["dev".into(), "test".into()],
+        runtime: false,
+        ..Package::new("jason")
     });
     let sup = Supported {
         phx_new: Some(flags),
@@ -454,7 +510,10 @@ fn phx_new_archive_installs_per_user_and_gets_the_shown_arguments() {
     assert_eq!(argv.lines().collect::<Vec<_>>(), plan.generate.args[1..]);
     assert_eq!(last_argv(&env.sup, "phx.new"), plan.generate.args);
     let exs = std::fs::read_to_string(target.join("mix.exs")).unwrap();
-    assert!(exs.contains(r#"{:jason, "~> 1.4"}"#), "{exs}");
+    assert!(
+        exs.contains(r#"{:jason, "~> 1.4", only: [:dev, :test], runtime: false}"#),
+        "{exs}"
+    );
     assert_eq!(env.entries(), ["shop"]);
 
     // Cancel while the generator runs (the stand-in sleeps): nothing is left.
@@ -492,7 +551,9 @@ fn real_phx_new_matches_the_predicted_tree() {
     env.env.retain(|(k, _)| k != "MIX_ARCHIVES");
     env.env.push(("MIX_ARCHIVES".into(), dir.clone()));
     let installed = Archives::scan(Path::new(&dir));
-    let phx = installed.generator(ArchiveName::PhxNew).expect("phx_new in IRIDIS_PHX_ARCHIVES");
+    let phx = installed
+        .generator(ArchiveName::PhxNew)
+        .expect("phx_new in IRIDIS_PHX_ARCHIVES");
     eprintln!("phx_new {}", phx.version);
     let mut help = String::new();
     new_project::run_neutral(
@@ -545,13 +606,23 @@ fn real_phx_new_matches_the_predicted_tree() {
     cases.push(s);
     for spec in cases {
         let plan = new_project::plan(&spec, &sup).unwrap();
-        assert!(plan.dropped.is_empty(), "phx_new {} lacks {:?}", phx.version, plan.dropped);
+        assert!(
+            plan.dropped.is_empty(),
+            "phx_new {} lacks {:?}",
+            phx.version,
+            plan.dropped
+        );
         for f in plan.generate.args.iter().filter(|a| a.starts_with("--")) {
             assert!(flags.contains(f), "{f} is not in `mix help phx.new`");
         }
         let t0 = Instant::now();
         let target = env.generate(&plan, &Cancel::new(), |_| {}).unwrap();
         eprintln!("{}: {:?}", plan.generate.display(), t0.elapsed());
-        assert_eq!(files(&target), tree::expected(&spec), "{}", plan.generate.display());
+        assert_eq!(
+            files(&target),
+            tree::expected(&spec),
+            "{}",
+            plan.generate.display()
+        );
     }
 }

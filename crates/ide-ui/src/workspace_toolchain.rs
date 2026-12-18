@@ -25,12 +25,26 @@ pub(crate) struct ToolchainUi {
 impl Workspace {
     /// Opens the toolchain doctor in the editor area (the running one, if any).
     pub(super) fn open_toolchain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_toolchain_with(None, window, cx)
+    }
+
+    /// [`open_toolchain`](Self::open_toolchain), with `fallback` when no project's
+    /// toolchain is resolved (New Project, before any folder is open; C-16).
+    pub(super) fn open_toolchain_with(
+        &mut self,
+        fallback: Option<std::sync::Arc<ide_mix::Toolchain>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let view = match &self.toolchain_ui.doctor {
             Some((view, _)) => view.clone(),
             None => {
                 let (root, tc) = {
                     let s = self.services.read(cx);
-                    (s.root().map(ToOwned::to_owned), s.current_toolchain())
+                    (
+                        s.root().map(ToOwned::to_owned),
+                        s.current_toolchain().or(fallback),
+                    )
                 };
                 let view = cx.new(|cx| ToolchainView::new(root, tc, cx));
                 let sub = cx.subscribe_in(&view, window, Self::doctor_event);
@@ -53,7 +67,9 @@ impl Workspace {
     ) {
         match ev {
             DoctorEvent::Close => {
-                if matches!(self.aux, Some(Aux::Toolchain { .. })) {
+                if matches!(self.aux, Some(Aux::Toolchain { .. }))
+                    && !self.new_project_doctor_closed(window, cx)
+                {
                     self.close_aux(window, cx);
                 }
             }
@@ -62,6 +78,7 @@ impl Workspace {
                 // Resolve again: the fallback layer now finds the install (ADR 0385), and
                 // Expert, tests, Mix and the runtime start with it.
                 self.services.update(cx, |s, cx| s.reopen(cx));
+                self.new_project_toolchain_installed(cx);
                 self.status
                     .update(cx, |s, cx| s.notice("Elixir installed".into(), cx));
             }

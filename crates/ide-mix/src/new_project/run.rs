@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use ide_proc::{CommandSpec, ExitInfo, StdioMode, StopOptions, Supervisor};
 
-use super::spec::{MixCommand, Plan, PlainDep};
+use super::spec::{MixCommand, PlainDep, Plan};
 use super::stage::{StageError, Staging};
 use crate::doctor::ToolKind;
 use crate::toolchain::Toolchain;
@@ -321,9 +321,17 @@ pub fn generate(
     let location = plan.target.parent().unwrap_or(Path::new("."));
     let staging = Staging::create(location, &plan.folder).map_err(GenerateError::Stage)?;
     on_event(Event::Step(Step::Generate));
-    run_mix(sup, tc, &plan.generate, staging.work_dir(), env, cancel, |l| {
-        on_event(Event::Line(l.to_owned()));
-    })
+    run_mix(
+        sup,
+        tc,
+        &plan.generate,
+        staging.work_dir(),
+        env,
+        cancel,
+        |l| {
+            on_event(Event::Line(l.to_owned()));
+        },
+    )
     .map_err(GenerateError::Run)?;
     if !plan.plain_deps.is_empty() {
         if cancel.is_cancelled() {
@@ -345,7 +353,10 @@ mod tests {
 
     #[test]
     fn ansi_is_stripped() {
-        assert_eq!(strip_ansi("\u{1b}[32m* creating\u{1b}[0m mix.exs"), "* creating mix.exs");
+        assert_eq!(
+            strip_ansi("\u{1b}[32m* creating\u{1b}[0m mix.exs"),
+            "* creating mix.exs"
+        );
         assert_eq!(strip_ansi("a\u{1b}[2Kb\u{7}"), "ab");
     }
 

@@ -147,6 +147,23 @@ pub struct Package {
     /// `Some(true)`: its latest release depends on `igniter`, so `mix <name>.install`
     /// exists (ADR 0482). `None`: not known yet.
     pub installer: Option<bool>,
+    /// `only:` environments of a plain dependency (empty: all).
+    pub only: Vec<String>,
+    /// False adds `runtime: false` to a plain dependency.
+    pub runtime: bool,
+}
+
+impl Package {
+    /// A package with nothing known yet (all environments, runtime).
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            requirement: None,
+            installer: None,
+            only: Vec::new(),
+            runtime: true,
+        }
+    }
 }
 
 /// Everything the wizard asks.
@@ -347,6 +364,10 @@ pub struct PlainDep {
     pub name: String,
     /// Requirement.
     pub requirement: String,
+    /// `only:` environments (empty: all).
+    pub only: Vec<String>,
+    /// False adds `runtime: false`.
+    pub runtime: bool,
 }
 
 /// What Create runs, in order.
@@ -499,6 +520,8 @@ pub fn plan(spec: &Spec, sup: &Supported) -> Result<Plan, PlanError> {
             .map(|p| PlainDep {
                 name: p.name.clone(),
                 requirement: p.requirement.clone().unwrap_or_else(|| ">= 0.0.0".into()),
+                only: p.only.clone(),
+                runtime: p.runtime,
             })
             .collect()
     };
@@ -596,9 +619,9 @@ mod tests {
 
     fn pkg(name: &str, installer: Option<bool>) -> Package {
         Package {
-            name: name.into(),
             requirement: Some("~> 1.0".into()),
             installer,
+            ..Package::new(name)
         }
     }
 
@@ -612,7 +635,10 @@ mod tests {
         s.mix.sup = true;
         s.module = Some("Acme.Demo".into());
         let p = plan(&s, &Supported::default()).unwrap();
-        assert_eq!(p.generate.display(), "mix new demo --module Acme.Demo --sup");
+        assert_eq!(
+            p.generate.display(),
+            "mix new demo --module Acme.Demo --sup"
+        );
         // The default module is not passed.
         s.module = Some("Demo".into());
         s.mix.umbrella = true;
@@ -701,7 +727,11 @@ mod tests {
     #[test]
     fn installers_go_through_igniter_and_the_rest_through_the_planner() {
         let mut s = spec(Kind::Phoenix);
-        s.packages = vec![pkg("oban", Some(true)), pkg("req", Some(false)), pkg("x", None)];
+        s.packages = vec![
+            pkg("oban", Some(true)),
+            pkg("req", Some(false)),
+            pkg("x", None),
+        ];
         s.phoenix.mailer = false;
         let p = plan(&s, &Supported::default()).unwrap();
         assert_eq!(p.archive, Some(ArchiveName::IgniterNew));
@@ -712,7 +742,10 @@ mod tests {
              --install oban --yes --no-installer-version-check"
         );
         assert_eq!(
-            p.plain_deps.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            p.plain_deps
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
             ["req", "x"]
         );
         assert!(p.fetch_after_open);

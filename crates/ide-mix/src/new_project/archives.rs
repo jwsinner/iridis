@@ -221,7 +221,10 @@ mod tests {
         assert_eq!(p.home, PathBuf::from("/h/.mix"));
         assert_eq!(p.archives, PathBuf::from("/h/.mix/archives"));
         let mh = |n: &str| (n == "MIX_HOME").then(|| OsString::from("/m"));
-        assert_eq!(MixPaths::from_lookup(mh, home.clone()).unwrap().archives, PathBuf::from("/m/archives"));
+        assert_eq!(
+            MixPaths::from_lookup(mh, home.clone()).unwrap().archives,
+            PathBuf::from("/m/archives")
+        );
         let xdg = |n: &str| match n {
             "MIX_XDG" => Some(OsString::from("true")),
             _ => None,
@@ -250,7 +253,10 @@ mod tests {
         let a = Archives::scan(&dir);
         assert!(a.has_hex());
         assert_eq!(a.generator(ArchiveName::PhxNew).unwrap().version, "1.8.19");
-        assert_eq!(a.generator(ArchiveName::IgniterNew).unwrap().version, "0.5.35");
+        assert_eq!(
+            a.generator(ArchiveName::IgniterNew).unwrap().version,
+            "0.5.35"
+        );
         assert_eq!(a.all.len(), 4);
         assert_eq!(Archives::scan(&dir.join("missing")).all.len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -293,6 +299,9 @@ mod tests {
         );
         assert_eq!(install_hex_command().display(), "mix local.hex --force");
         assert_eq!(install_rebar_command().display(), "mix local.rebar --force");
-        assert_eq!(help_command(ArchiveName::IgniterNew).display(), "mix help igniter.new");
+        assert_eq!(
+            help_command(ArchiveName::IgniterNew).display(),
+            "mix help igniter.new"
+        );
     }
 }

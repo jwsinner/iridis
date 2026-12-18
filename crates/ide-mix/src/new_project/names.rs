@@ -32,9 +32,9 @@ impl fmt::Display for NameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("Enter a name"),
-            Self::AppFormat => f.write_str(
-                "Use lowercase letters, digits and underscores, starting with a letter",
-            ),
+            Self::AppFormat => {
+                f.write_str("Use lowercase letters, digits and underscores, starting with a letter")
+            }
             Self::AppReserved(n) => write!(f, "\"{n}\" is used by Erlang/OTP, Elixir or Mix"),
             Self::ModuleFormat => {
                 f.write_str("Use an Elixir alias such as MyApp or MyCompany.MyApp")
@@ -268,7 +268,9 @@ pub fn underscore(module: &str) -> String {
                 let boundary = match prev {
                     None => false,
                     Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit() => true,
-                    Some(p) if p.is_ascii_uppercase() => next.is_some_and(|n| n.is_ascii_lowercase()),
+                    Some(p) if p.is_ascii_uppercase() => {
+                        next.is_some_and(|n| n.is_ascii_lowercase())
+                    }
                     _ => false,
                 };
                 if boundary {
@@ -296,7 +298,10 @@ mod tests {
             assert_eq!(validate_app(bad), Err(NameError::AppFormat), "{bad}");
         }
         for r in ["mix", "logger", "stdlib", "server", "phx_new", "path"] {
-            assert!(matches!(validate_app(r), Err(NameError::AppReserved(_))), "{r}");
+            assert!(
+                matches!(validate_app(r), Err(NameError::AppReserved(_))),
+                "{r}"
+            );
         }
     }
 
@@ -305,7 +310,11 @@ mod tests {
         assert_eq!(validate_module("MyApp", false), Ok(()));
         assert_eq!(validate_module("Acme.Shop_2", true), Ok(()));
         for bad in ["myApp", "My-App", "My.app", "My..App", ".My", "My."] {
-            assert_eq!(validate_module(bad, false), Err(NameError::ModuleFormat), "{bad}");
+            assert_eq!(
+                validate_module(bad, false),
+                Err(NameError::ModuleFormat),
+                "{bad}"
+            );
         }
         assert_eq!(
             validate_module("Base", false),

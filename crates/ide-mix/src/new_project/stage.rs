@@ -260,7 +260,10 @@ mod tests {
             check_target(&d.join("nope"), "a"),
             Err(TargetError::LocationMissing(d.join("nope")))
         );
-        assert_eq!(check_target(Path::new(""), "a"), Err(TargetError::NoLocation));
+        assert_eq!(
+            check_target(Path::new(""), "a"),
+            Err(TargetError::NoLocation)
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
