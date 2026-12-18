@@ -175,16 +175,20 @@ the entry when the fields match; changed, new and racy files are scanned. The re
 identical to a fresh scan. `DepCacheStats::{project_hits, project_misses}` report it. It is
 off by default; the GUI should turn it on when it adopts the cached index (step 1 below).
 
-GUI checklist (ide-ui is not changed by P-01):
-1. Where the workspace index is built, call
-   `index_workspace_cached(root, &IndexOptions::default(), &DepCache::default())` on the
-   same background thread, instead of `index_workspace`. Use `.index` as before. The GUI
-   does not build a workspace index yet; do this when it does.
-2. Keep the `DepCache` in the app state, cloned per window; it is `Send + Sync`.
-3. Optionally, log `c.cache` (hits, misses, `scanned_files`) at debug level. Do not wait
-   for the writes on the UI thread.
-4. After `mix deps.get` or a `mix.lock` change, rebuild with the same call. Changed deps
-   miss and are rescanned; the rest hit.
+GUI checklist (ide-ui is not changed by P-01). **Done by P-06** (ADRs 0351, 0352;
+`crates/ide-ui/src/windex.rs`, `workspace_index.rs`):
+1. ~~Where the workspace index is built, call `index_workspace_cached(…)` on the same
+   background thread.~~ The GUI builds it after `ttw.s1` on its own worker thread
+   (`iridis-index`, at most 4 scanner threads), with the project entry on.
+2. ~~Keep the `DepCache` in the app state.~~ One app-wide `DepCache` (`windex::cache()`):
+   the user cache directory, or `<IRIDIS_DATA_DIR>/cache/index` when that is set.
+3. ~~Log `c.cache`.~~ Each build logs its hits, misses and scanned files at info level and
+   the About dialog shows the last one; the worker waits for the writes, the UI never does
+   (quit waits up to 150 ms so the next session finds them).
+4. ~~Rebuild after `mix deps.get` or a `mix.lock` change.~~ Also after any finished
+   `mix deps.*` job but `deps.compile`, and when Elixir sources change (the project entry
+   makes that cost the changed files). The build is published to the UI as one `Arc` swap
+   and marks `index.workspace_ready`.
 
 ### Cold scanner
 

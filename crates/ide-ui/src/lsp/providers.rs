@@ -1,6 +1,10 @@
 //! gpui-base editor providers backed by Expert (ADR 0241): hover, go to definition (F12,
 //! Ctrl+click) and completion. Each tab of an Expert-served file gets one [`TabLsp`] set.
 //!
+//! **Go to definition** asks Expert; when Expert is not ready (or not trusted) or finds
+//! nothing, the answer is the syntactic match from the workspace index (P-06, ADR 0352),
+//! and the jump says so in the status bar.
+//!
 //! The editor calls a provider *during* the keystroke or mouse event, before the document
 //! store has seen the edit (its `InputEditsEvent` subscribers run afterwards). So every
 //! provider returns a task that first asks [`Editors`] (after the event, with the store in
@@ -96,7 +100,12 @@ pub type ShowDocument = gpui_kit::component::input::ShowDocumentHandler;
 pub fn show_document(editors: WeakEntity<Editors>) -> ShowDocument {
     Rc::new(
         move |params: &lsp::ShowDocumentParams, window: &mut Window, cx: &mut App| {
-            let Some(path) = ide_lsp::uri::uri_to_path(params.uri.as_str()) else {
+            let uri = params.uri.as_str();
+            let (uri, syntactic) = match uri.strip_suffix(crate::windex::SYNTACTIC_FRAGMENT) {
+                Some(u) => (u, true),
+                None => (uri, false),
+            };
+            let Some(path) = ide_lsp::uri::uri_to_path(uri) else {
                 return false;
             };
             let at = params
@@ -106,7 +115,16 @@ pub fn show_document(editors: WeakEntity<Editors>) -> ShowDocument {
             let editors = editors.clone();
             window.defer(cx, move |window, cx| {
                 editors
-                    .update(cx, |e, cx| e.jump_to(path, at, true, window, cx))
+                    .update(cx, |e, cx| {
+                        e.jump_to(path, at, true, window, cx);
+                        if syntactic {
+                            cx.emit(crate::editor::EditorsEvent::Notice(
+                                "Go to definition: syntactic match from the workspace index \
+                                 (Expert did not answer)"
+                                    .into(),
+                            ));
+                        }
+                    })
                     .ok();
             });
             true
@@ -161,18 +179,21 @@ impl HoverProvider for TabLsp {
 impl DefinitionProvider for TabLsp {
     fn definitions(
         &self,
-        _text: &Rope,
+        text: &Rope,
         offset: usize,
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Vec<lsp::LocationLink>>> {
-        let (editors, doc) = (self.editors.clone(), self.doc);
+        let (editors, doc, text) = (self.editors.clone(), self.doc, text.clone());
         cx.spawn(async move |cx| {
-            let rx = editors
-                .update(cx, |e, cx| e.lsp_definition(doc, offset, cx))
-                .ok()
-                .flatten();
-            let Some(rx) = rx else { return Ok(Vec::new()) };
+            // Lookups only (the index is an immutable snapshot): microseconds.
+            let (rx, syntactic) = editors
+                .update(cx, |e, cx| {
+                    let rx = e.lsp_definition(doc, offset, cx);
+                    (rx, e.syntactic_definition(doc, &text, offset))
+                })
+                .unwrap_or_default();
+            let Some(rx) = rx else { return Ok(syntactic) };
             let locs = match rx.recv().await {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
@@ -181,6 +202,9 @@ impl DefinitionProvider for TabLsp {
                 }
                 Err(_) => Vec::new(),
             };
+            if locs.is_empty() {
+                return Ok(syntactic);
+            }
             Ok(locs.iter().filter_map(link).collect())
         })
     }
