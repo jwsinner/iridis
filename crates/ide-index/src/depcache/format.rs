@@ -7,7 +7,7 @@
 //! header (64 bytes)
 //!   0  magic      b"IRIDXDEP"
 //!   8  format     u32   FORMAT
-//!  12  kind       u32   1 = locked (Hex lock entry), 2 = stat-validated
+//!  12  kind       u32   1 = locked (Hex lock entry), 2 = stat-validated, 3 = project
 //!  16  key        [u8; 16]  xxh3-128 of the key material (also the file name)
 //!  32  stat       u128  stat fingerprint of the dependency's files (0 for locked)
 //!  48  len        u64   payload length
@@ -48,6 +48,8 @@ pub(crate) enum Kind {
     Locked = 1,
     /// Keyed by directory: valid while the stat fingerprint matches.
     Stat = 2,
+    /// The project's own files, each validated by its stat fields (`project.rs`).
+    Project = 3,
 }
 
 /// A row as stored: names and file are local to the entry.

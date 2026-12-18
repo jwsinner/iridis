@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use tree_sitter::Parser;
 
-use crate::depcache::{CachedJob, DepDecision, DepWalk};
+use crate::depcache::{CachedJob, DepDecision, DepWalk, FileCheck, ProjectJob, ProjectWalk};
 use crate::extract::{Extractor, FileSymbols};
 use crate::feed::{Batch, Feed};
 use crate::grammar::Grammar;
@@ -302,9 +302,9 @@ impl Engine {
 /// `(file id, bytes, error count)` of each file a worker indexed.
 pub(crate) type Infos = Vec<(u32, u64, u32)>;
 
-/// Paths of the files a worker took from the dependency cache (the walk did not list
-/// them).
-pub(crate) type CachedPaths = Vec<(u32, PathBuf)>;
+/// Paths of the files a worker took from the cache, and whether each is a dependency's
+/// (the walk did not list them as batches).
+pub(crate) type CachedPaths = Vec<(u32, PathBuf, bool)>;
 
 /// One unit of the cold index's feed.
 pub(crate) enum Work {
@@ -312,6 +312,8 @@ pub(crate) enum Work {
     Files(Batch),
     /// A dependency whose rows come from the cache (P-01, ADR 0260).
     Cached(Box<CachedJob>),
+    /// Project files whose rows come from the cache (P-03, ADR 0303).
+    Project(Box<ProjectJob>),
 }
 
 /// What a worker hands back: its files, the paths of cached files, when it finished.
@@ -333,6 +335,8 @@ struct Pool {
     spawned: AtomicUsize,
     /// Per worker: its files and when it finished scanning (before merging).
     results: Vec<OnceLock<WorkerResult>>,
+    /// Per worker: the project files it checked (P-03).
+    checks: Vec<OnceLock<Vec<FileCheck>>>,
 }
 
 impl Pool {
@@ -370,11 +374,18 @@ impl Pool {
     /// barriers (with an empty shard), then re-raised.
     fn work(&self, w: usize) {
         let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.scan()));
-        let (table, infos, paths, panic) = match scanned {
-            Ok((table, infos, paths)) => (table, infos, paths, None),
-            Err(p) => (SymbolTable::new(), Vec::new(), Vec::new(), Some(p)),
+        let (table, infos, paths, checks, panic) = match scanned {
+            Ok((table, infos, paths, checks)) => (table, infos, paths, checks, None),
+            Err(p) => (
+                SymbolTable::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Some(p),
+            ),
         };
         let _ = self.results[w].set((infos, paths, Instant::now()));
+        let _ = self.checks[w].set(checks);
         self.merge
             .get()
             .expect("the merge is set before the feed closes")
@@ -384,35 +395,57 @@ impl Pool {
         }
     }
 
-    fn scan(&self) -> (SymbolTable, Infos, CachedPaths) {
+    fn scan(&self) -> (SymbolTable, Infos, CachedPaths, Vec<FileCheck>) {
         let mut engine = Engine::new(self.engine);
         let mut buf = Vec::with_capacity(256 * 1024);
         let mut table = SymbolTable::new();
         let mut infos = Vec::new();
         let mut paths = Vec::new();
+        let mut checks = Vec::new();
         let mut remap = Vec::new();
-        while let Some(work) = self.feed.claim() {
-            let batch = match work {
-                Work::Files(b) => b,
-                Work::Cached(job) => {
-                    job.load(&mut table, &mut infos, &mut paths, &mut remap);
-                    continue;
-                }
-            };
-            for (i, path, is_dep) in batch {
+        let mut project_remap = Vec::new();
+        let mut scan_file =
+            |table: &mut SymbolTable, infos: &mut Infos, i: u32, path: &Path, is_dep: bool| {
                 buf.clear();
                 let ok = fs::File::open(path)
                     .and_then(|mut f| f.read_to_end(&mut buf))
                     .is_ok();
-                if !ok {
-                    continue;
+                if ok {
+                    let syms = engine.index(&buf);
+                    table.add_rows(FileId(i), is_dep, &buf, syms);
+                    infos.push((i, buf.len() as u64, syms.error_nodes));
                 }
-                let syms = engine.index(&buf);
-                table.add_rows(FileId(*i), *is_dep, &buf, syms);
-                infos.push((*i, buf.len() as u64, syms.error_nodes));
+            };
+        while let Some(work) = self.feed.claim() {
+            match work {
+                Work::Files(batch) => {
+                    for (i, path, is_dep) in batch {
+                        scan_file(&mut table, &mut infos, *i, path, *is_dep);
+                    }
+                }
+                Work::Cached(job) => job.load(&mut table, &mut infos, &mut paths, &mut remap),
+                Work::Project(job) => {
+                    for (id, path) in job.files() {
+                        let (fields, hit) = job.check(path);
+                        checks.push((id, fields, hit.is_some()));
+                        match hit {
+                            Some(i) => job.load(
+                                (i, id, path),
+                                &mut table,
+                                &mut infos,
+                                &mut paths,
+                                &mut project_remap,
+                            ),
+                            None => {
+                                paths.push((id, path.clone(), false));
+                                scan_file(&mut table, &mut infos, id, path, false);
+                            }
+                        }
+                    }
+                }
             }
         }
-        (table, infos, paths)
+        (table, infos, paths, checks)
     }
 }
 
@@ -425,7 +458,7 @@ impl Pool {
 /// per [`FILES_PER_WORKER`] files found), then joins them. tree-sitter is slow enough that
 /// a largest-first order matters more than the overlap, so it walks first.
 pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<WorkspaceIndex> {
-    index_impl(root, opts, None)
+    index_impl(root, opts, None, None)
 }
 
 /// Feeds the scanner-engine walk to the pool: file batches, and (with a dependency cache)
@@ -439,10 +472,32 @@ struct ColdSink<'a, P, B> {
     /// Publishes other work and lets the pool grow.
     publish: B,
     deps: Option<&'a mut DepWalk>,
+    project: Option<&'a mut ProjectWalk>,
+}
+
+impl<P: FnMut(&mut Batch, usize), B: FnMut(Work, usize)> ColdSink<'_, P, B> {
+    /// Publishes the run of cached project files in progress, if any.
+    fn end_run(&mut self) {
+        if let Some(job) = self.project.as_deref_mut().and_then(ProjectWalk::flush) {
+            (self.publish)(Work::Project(job), *self.nfiles);
+        }
+    }
 }
 
 impl<P: FnMut(&mut Batch, usize), B: FnMut(Work, usize)> Sink for ColdSink<'_, P, B> {
     fn file(&mut self, path: PathBuf, is_dep: bool) {
+        match self.project.as_deref_mut() {
+            Some(p) if !is_dep => {
+                let id = *self.nfiles as u32;
+                if let Some(job) = p.push(path, id) {
+                    (self.publish)(Work::Project(job), *self.nfiles);
+                }
+                *self.nfiles += 1;
+                return;
+            }
+            Some(_) => self.end_run(),
+            None => {}
+        }
         self.pending.push((*self.nfiles as u32, path, is_dep));
         *self.nfiles += 1;
         if self.pending.len() == self.chunk {
@@ -451,6 +506,7 @@ impl<P: FnMut(&mut Batch, usize), B: FnMut(Work, usize)> Sink for ColdSink<'_, P
     }
 
     fn dep_dir(&mut self, dir: &Path) -> bool {
+        self.end_run();
         let Some(deps) = self.deps.as_deref_mut() else {
             return false;
         };
@@ -483,6 +539,7 @@ pub(crate) fn index_impl(
     root: &Path,
     opts: &IndexOptions,
     deps: Option<&mut DepWalk>,
+    mut project: Option<&mut ProjectWalk>,
 ) -> io::Result<WorkspaceIndex> {
     let t0 = Instant::now();
     let max_threads = if opts.threads == 0 {
@@ -504,6 +561,7 @@ pub(crate) fn index_impl(
         found: AtomicUsize::new(0),
         spawned: AtomicUsize::new(0),
         results: (0..max_threads).map(|_| OnceLock::new()).collect(),
+        checks: (0..max_threads).map(|_| OnceLock::new()).collect(),
     };
 
     let mut walk_time = Duration::ZERO;
@@ -527,18 +585,17 @@ pub(crate) fn index_impl(
         };
         let walked = match opts.engine {
             IndexEngine::Scanner => {
-                let r = walk(
-                    root,
-                    opts.include_deps,
-                    &mut ColdSink {
-                        pending: &mut pending,
-                        nfiles: &mut nfiles,
-                        chunk,
-                        flush,
-                        publish,
-                        deps,
-                    },
-                );
+                let mut sink = ColdSink {
+                    pending: &mut pending,
+                    nfiles: &mut nfiles,
+                    chunk,
+                    flush,
+                    publish,
+                    deps,
+                    project: project.as_deref_mut(),
+                };
+                let r = walk(root, opts.include_deps, &mut sink);
+                sink.end_run();
                 if !pending.is_empty() {
                     flush(&mut pending, nfiles);
                 }
@@ -582,8 +639,12 @@ pub(crate) fn index_impl(
         feed,
         merge,
         results,
+        checks,
         ..
     } = pool;
+    if let Some(p) = project {
+        p.absorb(checks.into_iter().filter_map(OnceLock::into_inner));
+    }
     let mut results: Vec<_> = results
         .into_iter()
         .filter_map(OnceLock::into_inner)
@@ -612,10 +673,10 @@ pub(crate) fn index_impl(
         }
     }
     for (_, paths, _) in &mut results {
-        for (i, path) in paths.drain(..) {
+        for (i, path, is_dependency) in paths.drain(..) {
             slots[i as usize] = Some(FileInfo {
                 path,
-                is_dependency: true,
+                is_dependency,
                 bytes: 0,
                 error_nodes: 0,
                 live: false,

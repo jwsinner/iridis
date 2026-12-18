@@ -139,11 +139,7 @@ fn main() {
         warm_stats = Some(eng.last_stats());
     }
     let _ = std::fs::remove_dir_all(&cache);
-    println!(
-        "status first, saved {}  {:?}",
-        stats(warm),
-        warm_stats
-    );
+    println!("status first, saved {}  {:?}", stats(warm), warm_stats);
 
     let mut eng = StatusEngine::new(&repo, options());
     let st = eng.refresh(&Refresh::all()).unwrap();
