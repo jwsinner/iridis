@@ -801,14 +801,7 @@ fn e02_ten_thousand_processes_limits_and_refresh_cost() {
 // --- E-03 ----------------------------------------------------------------------------
 
 fn expand_everything(v: &mut TermView) {
-    let mut i = 0;
-    while i < v.rows().len() && v.rows().len() < 5_000 {
-        let r = v.rows()[i];
-        if r.expandable && !r.expanded {
-            v.toggle(i);
-        }
-        i += 1;
-    }
+    v.expand_all();
 }
 
 fn row_text(v: &TermView, i: usize) -> String {

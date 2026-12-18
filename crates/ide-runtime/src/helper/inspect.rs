@@ -192,13 +192,40 @@ impl TermView {
         if !row.expandable {
             return;
         }
-        match self.expanded.iter().position(|e| *e == row.at) {
-            Some(p) => {
-                self.expanded.swap_remove(p);
+        match self.expanded.binary_search(&row.at) {
+            Ok(p) => {
+                self.expanded.remove(p);
             }
-            None => self.expanded.push(row.at),
+            Err(p) => self.expanded.insert(p, row.at),
         }
         self.rebuild();
+    }
+
+    /// Expands every collection in the view (level by level: one rebuild per level, not
+    /// per row), stopping at [`MAX_ROWS`] rows. Returns the number of rows.
+    pub fn expand_all(&mut self) -> usize {
+        loop {
+            let before = self.expanded.len();
+            self.expanded.extend(
+                self.rows
+                    .iter()
+                    .filter(|r| r.expandable && !r.expanded)
+                    .map(|r| r.at),
+            );
+            if self.expanded.len() == before || self.rows.len() >= MAX_ROWS {
+                self.expanded.truncate(before);
+                return self.rows.len();
+            }
+            self.expanded.sort_unstable();
+            self.expanded.dedup();
+            self.rebuild();
+        }
+    }
+
+    fn mark_expanded(&mut self, at: TermRef) {
+        if let Err(p) = self.expanded.binary_search(&at) {
+            self.expanded.insert(p, at);
+        }
     }
 
     /// The request that fills row `i` (a Cut subterm or the next page after a More row),
@@ -305,7 +332,7 @@ impl TermView {
             });
         } else {
             self.replaced.push((req.at, idx));
-            self.expanded.push(root);
+            self.mark_expanded(root);
         }
         self.rebuild();
     }
@@ -355,7 +382,7 @@ impl TermView {
             Term::Map { pairs, omitted } => (RowKind::Value, !pairs.is_empty() || omitted > 0),
             _ => (RowKind::Value, false),
         };
-        let expanded = expandable && self.expanded.contains(&at);
+        let expanded = expandable && self.expanded.binary_search(&at).is_ok();
         let me = rows.len() as u32;
         rows.push(Row {
             depth,
