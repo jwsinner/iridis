@@ -561,6 +561,8 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 **Acceptance:** with warm-on-open enabled, `ttw.s4` on the cold Phoenix fixture is reduced by at least the compile time when the user starts their first run after normal orientation time (scripted delay documented); disabled by default; never runs on untrusted projects.
 
+*Refined by ADRs 0310–0311, 0314.* **Core** (`ide-mix`, done): `warm::{WarmSettings, deps_check, plan, start}` takes the `TrustedProject` (no token, no spawn); `deps.get` only when files show a missing or outdated dependency; `envs` default `["dev"]` (opt-in `"test"`), one step at a time through the C-05 queue as `Origin::WarmOnOpen`; user jobs overtake queued warm jobs, and a running warm compile is requeued behind (Linux without `CAP_SYS_NICE`) or promoted for a user job on its build root; a warm `deps.get` is never stopped. Measured "time to first run" (open → first `mix run` finished, scripted delay) on and off on `phoenix`: `docs/perf/c-08-c-13.md`. **GUI** (`ide-ui`): setting, start in the trusted flow, run-dock rows and the perf-e2e scenario (checklist in `crates/ide-mix/README.md`).
+
 ### C-09 — Git basics
 **Depends on:** B-02, B-03 · **Crates:** `ide-git`, `ide-ui` · **Spec:** VC-01 · **Budgets:** none new
 
@@ -591,6 +593,8 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Depends on:** C-12, C-05 · **Crates:** `ide-hex`, `ide-mix` · **Spec:** PK-02, W12 steps 7–8, G14, G15
 
 **Acceptance:** G14 and G15 pass; snapshot/restore follows W12 step 8 exactly, including the external-edit-during-fetch fixture.
+
+*Refined by ADRs 0312–0313.* **Core** (`ide-hex::fetch`, done): `DepTransaction` snapshots `mix.exs` and `mix.lock` before the edit, runs `mix deps.get` through the C-05 queue as a user job (stamps taken right before Mix starts), and returns the output, exit status, real lock diff and installed deps, or a `Rollback` that restores a file only while it is exactly what this operation left and lists downloads without removing them. G14/G15 core lines pass against real Mix and Hex with a local Hex repository (`crates/ide-hex/tests/fetch.rs`, gated), including an external `mix.exs` edit during a stalled download and a lock rewritten while the fetch is queued. **GUI** (`ide-ui`): confirm, progress, lock diff, refresh, rollback section (checklist in `crates/ide-hex/README.md`).
 
 ### 7.4 Phase D — ExUnit cockpit (W2) ◆
 
