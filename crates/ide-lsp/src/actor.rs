@@ -88,6 +88,11 @@ pub(crate) enum Command {
         path: PathBuf,
     },
     Request(Box<RequestCmd>),
+    /// A client notification with raw params (sent only while a server is ready).
+    Notify {
+        method: String,
+        params: serde_json::Value,
+    },
     Cancel {
         ticket: u64,
     },
@@ -121,6 +126,12 @@ pub(crate) enum ReqKind {
         pos: TextPos,
         trigger: CompletionTrigger,
     },
+    References {
+        path: PathBuf,
+        version: i32,
+        pos: TextPos,
+        include_declaration: bool,
+    },
     Raw {
         method: String,
         params: serde_json::Value,
@@ -132,6 +143,7 @@ pub(crate) enum Reply {
     Definition(Sender<Result<Vec<Location>, LspError>>),
     Hover(Sender<Result<Option<Hover>, LspError>>),
     Completion(Sender<Result<CompletionList, LspError>>),
+    References(Sender<Result<Vec<Location>, LspError>>),
     Raw(Sender<Result<serde_json::Value, LspError>>),
 }
 
@@ -142,6 +154,7 @@ impl Reply {
             Reply::Definition(t) => drop(t.send(Err(e))),
             Reply::Hover(t) => drop(t.send(Err(e))),
             Reply::Completion(t) => drop(t.send(Err(e))),
+            Reply::References(t) => drop(t.send(Err(e))),
             Reply::Raw(t) => drop(t.send(Err(e))),
         }
     }
@@ -153,6 +166,7 @@ enum Kind {
     Definition,
     Hover,
     Completion,
+    References,
 }
 
 struct PendingReq {
@@ -755,6 +769,11 @@ impl Actor {
                 }
             }
             Command::Request(r) => self.request(*r),
+            Command::Notify { method, params } => {
+                if self.ready() {
+                    self.notify(&method, params);
+                }
+            }
             Command::Cancel { ticket } => {
                 if let Some(id) = self
                     .pending
@@ -902,6 +921,23 @@ impl Actor {
             Option<Kind>,
         ) = match r.kind {
             ReqKind::Raw { method, params } => (method, params, None, None),
+            ReqKind::References {
+                path,
+                version,
+                pos,
+                include_declaration,
+            } => match self.doc_params(&path, version, pos) {
+                Ok(mut p) => {
+                    p["context"] = json!({ "includeDeclaration": include_declaration });
+                    (
+                        "textDocument/references".into(),
+                        p,
+                        Some((path, version)),
+                        Some(Kind::References),
+                    )
+                }
+                Err(e) => return r.reply.fail(e),
+            },
             ReqKind::Definition { path, version, pos } => {
                 match self.doc_params(&path, version, pos) {
                     Ok(p) => (
@@ -1073,6 +1109,10 @@ impl Actor {
             Reply::Completion(tx) => {
                 let _ = tx.send(convert::completion(raw, &doc_path, &mut ctx));
             }
+            Reply::References(tx) => {
+                // `Location[] | null`: the same shape as a definition's array form.
+                let _ = tx.send(convert::definition(raw, &mut ctx));
+            }
             Reply::Raw(tx) => {
                 let _ = tx.send(
                     serde_json::from_str(raw.get()).map_err(|e| LspError::Decode(e.to_string())),
@@ -1137,6 +1177,7 @@ impl Actor {
         let Some(params) = params else { return };
         match method {
             "textDocument/publishDiagnostics" => {
+                let received = Instant::now();
                 let Ok(p) = serde_json::from_str::<lsp::PublishDiagnosticsParams>(params.get())
                 else {
                     return;
@@ -1157,6 +1198,7 @@ impl Actor {
                     server_version: p.version,
                     doc_version,
                     diagnostics,
+                    received,
                 }));
             }
             "$/progress" => {

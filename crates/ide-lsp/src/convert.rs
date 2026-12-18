@@ -200,20 +200,28 @@ pub(crate) fn diagnostics(
     ctx: &mut Ctx<'_>,
 ) -> Vec<Diagnostic> {
     ds.into_iter()
-        .map(|d| Diagnostic {
-            range: ctx.range(path, d.range),
-            severity: match d.severity {
-                Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
-                Some(lsp::DiagnosticSeverity::INFORMATION) => Severity::Information,
-                Some(lsp::DiagnosticSeverity::HINT) => Severity::Hint,
-                _ => Severity::Error,
-            },
-            message: d.message,
-            source: d.source,
-            code: d.code.map(|c| match c {
-                lsp::NumberOrString::Number(n) => n.to_string(),
-                lsp::NumberOrString::String(s) => s,
-            }),
+        .map(|d| {
+            let range = ctx.range(path, d.range);
+            let offsets = ctx.docs.get(path).map(|doc| {
+                let s = doc.index.offset(&doc.text, range.start);
+                s..doc.index.offset(&doc.text, range.end).max(s)
+            });
+            Diagnostic {
+                range,
+                offsets,
+                severity: match d.severity {
+                    Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
+                    Some(lsp::DiagnosticSeverity::INFORMATION) => Severity::Information,
+                    Some(lsp::DiagnosticSeverity::HINT) => Severity::Hint,
+                    _ => Severity::Error,
+                },
+                message: d.message,
+                source: d.source,
+                code: d.code.map(|c| match c {
+                    lsp::NumberOrString::Number(n) => n.to_string(),
+                    lsp::NumberOrString::String(s) => s,
+                }),
+            }
         })
         .collect()
 }

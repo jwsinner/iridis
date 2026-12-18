@@ -440,6 +440,48 @@ fn gives_up_after_repeated_crashes_and_restarts_on_request() {
 }
 
 #[test]
+fn references_and_watched_files() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "referencesProvider": true}));
+        while let Some(m) = c.recv() {
+            if m["method"] == "textDocument/references" {
+                assert_eq!(m["params"]["position"], json!({"line": 0, "character": 12}));
+                assert_eq!(m["params"]["context"]["includeDeclaration"], true);
+                let u = m["params"]["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                c.reply(&m, json!([loc(&u, 0, 12, 15), loc(&u, 1, 0, 1)]));
+            }
+        }
+    });
+    let p = h.path("r.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    let r = h
+        .session
+        .references(&p, 1, TextPos::new(0, 14), true)
+        .wait(T)
+        .unwrap();
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0].range.start, TextPos::new(0, 14));
+    assert_eq!(r[1].range.start, TextPos::new(1, 0));
+    h.session
+        .files_changed(&[(h.path("other.ex"), crate::types::FileChange::Deleted)]);
+    let deadline = std::time::Instant::now() + T;
+    while h.sent("workspace/didChangeWatchedFiles").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no didChangeWatchedFiles"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let n = &h.sent("workspace/didChangeWatchedFiles")[0]["params"]["changes"][0];
+    assert_eq!(n["type"], 3);
+    assert!(n["uri"].as_str().unwrap().ends_with("/other.ex"));
+}
+
+#[test]
 fn timeout_diagnostics_progress_and_server_requests() {
     let mut o = opts();
     o.request_timeout = Duration::from_millis(100);
@@ -499,6 +541,8 @@ fn timeout_diagnostics_progress_and_server_requests() {
             assert_eq!(d.diagnostics[0].severity, Severity::Error);
             // UTF-16 column 12 → byte column 14.
             assert_eq!(d.diagnostics[0].range.start, TextPos::new(0, 14));
+            // Byte offsets into the document text at doc_version ("foo" = 14..17).
+            assert_eq!(d.diagnostics[0].offsets, Some(14..17));
         }
         _ => unreachable!(),
     }

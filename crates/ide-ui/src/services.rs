@@ -5,8 +5,9 @@
 //! [`static_toolchain`] (declared and found versions, read from files; nothing runs). The
 //! executing chain ([`Pipeline`]) can only be started with a [`TrustedProject`], which only
 //! the trust store issues (`crate::trust`). Everything blocking (resolution, the formatter
-//! compile, Expert's own thread) runs off the UI thread; the UI thread polls the session's
-//! event queue on a timer until C-04 integrates the language client properly.
+//! compile, Expert's own thread) runs off the UI thread. The session's waker posts to a
+//! bounded(1) channel; the UI thread drains the session's events (and delivers request
+//! results to [`crate::lsp::Client`]) only when woken (C-04, ADR 0241): no polling timer.
 //!
 //! **Application model (C-02; ADRs 0132–0135, 0192):** every open folder gets the
 //! provisional model from files ([`files::detect`], off the UI thread) at once; a trusted one
@@ -15,6 +16,7 @@
 //! ([`reprobe::trigger`]: `mix.exs`, `mix.lock`, config, app directories, toolchain
 //! declarations) re-probe after a quiet period ([`reprobe::Debouncer`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -23,8 +25,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 use ide_exunit::Prepared;
 use ide_lsp::{
-    DownloadConsent, Event, Failure, Location, LspError, Pending, ProvisionError, ProvisionOptions,
-    Session, SessionConfig, Status, TextPos,
+    DownloadConsent, Event, Failure, FileDiagnostics, Location, LspError, MessageLevel, Pending,
+    ProvisionError, ProvisionOptions, Session, SessionConfig, Status, TextPos,
 };
 use ide_mix::jobs::{BackgroundId, JobQueue};
 use ide_mix::project::probe::{self, ProbeOptions};
@@ -34,6 +36,7 @@ use ide_mix::toolchain::{ElixirProbe, Request, Toolchain};
 use ide_mix::{HostEnv, Revocation, TrustedProject};
 use ide_proc::Supervisor;
 
+use crate::lsp::{self, ExpertState};
 use crate::perf::{self, Phase};
 use crate::status;
 
@@ -119,9 +122,6 @@ fn run_probe(
     r
 }
 
-/// How often the session's events are drained before and after Expert answers.
-const POLL_STARTING: Duration = Duration::from_millis(20);
-const POLL_READY: Duration = Duration::from_millis(250);
 /// Pause between definition probes while Expert builds the project (it answers `null` until
 /// its engine has compiled the project).
 const PROBE_RETRY: Duration = Duration::from_millis(100);
@@ -140,6 +140,10 @@ pub struct Pipeline {
     pub expert: Receiver<Result<(Session, Receiver<Event>), String>>,
     /// The project probe's answer (not sent when the root has no `mix.exs`).
     pub model: Receiver<Result<ProjectModel, ProbeError>>,
+    /// Woken (coalesced) whenever the session has delivered an event or a result.
+    pub wake: async_channel::Receiver<()>,
+    /// The same channel's sender (timers wake the drain with it).
+    pub wake_tx: async_channel::Sender<()>,
 }
 
 impl Pipeline {
@@ -151,6 +155,8 @@ impl Pipeline {
         let (fmt_tx, formatter) = channel();
         let (ex_tx, expert) = channel();
         let (model_tx, model) = channel();
+        let (wake_tx, wake) = async_channel::bounded(1);
+        let waker_tx = wake_tx.clone();
         let spawned = std::thread::Builder::new()
             .name("iridis-toolchain".into())
             .spawn(move || {
@@ -204,7 +210,11 @@ impl Pipeline {
                     consent,
                     ..ProvisionOptions::default()
                 };
-                let cfg = SessionConfig::new(root, (*tc).clone(), expert);
+                let mut cfg = SessionConfig::new(root, (*tc).clone(), expert);
+                // Called on the session thread after every delivery; never blocks.
+                cfg.waker = Some(Arc::new(move || {
+                    let _ = waker_tx.try_send(());
+                }));
                 let _ = ex_tx.send(Session::start(&sup, cfg).map_err(|e| e.to_string()));
             });
         if let Err(e) = spawned {
@@ -215,6 +225,8 @@ impl Pipeline {
             formatter,
             expert,
             model,
+            wake,
+            wake_tx,
         }
     }
 }
@@ -241,6 +253,12 @@ pub enum ServicesEvent {
         /// What would be downloaded.
         url: SharedString,
     },
+    /// Expert's state changed (status bar; C-04).
+    Expert(ExpertState),
+    /// A session was installed or removed: open documents (re)open in it.
+    Session,
+    /// Diagnostics for one file.
+    Diagnostics(FileDiagnostics),
 }
 
 /// The document Expert is asked about to detect `ttw.s3`.
@@ -260,7 +278,8 @@ pub struct ProjectServices {
     download_consent: DownloadConsent,
     root: Option<PathBuf>,
     toolchain: Option<Arc<Toolchain>>,
-    session: Option<Session>,
+    /// The language client; holds the session (shared with the editors).
+    client: lsp::Shared,
     /// Expert's registration with the job queue (it yields while user builds run).
     session_bg: Option<BackgroundId>,
     events: Option<Receiver<Event>>,
@@ -272,6 +291,12 @@ pub struct ProjectServices {
     semantic: bool,
     tasks: Vec<Task<()>>,
     poll: Option<Task<()>>,
+    /// Wakes the drain (timers for probe retries and restart countdowns).
+    wake_tx: Option<async_channel::Sender<()>>,
+    /// Expert's work in progress, by token: (title, percent).
+    progress: HashMap<String, (SharedString, Option<u32>)>,
+    /// When Expert reported a crash, and the restart delay.
+    crashed_at: Option<(Instant, SharedString, Duration)>,
     /// The model from files (re-read before each re-probe; the file-mode fallback).
     provisional: Option<Arc<ProjectModel>>,
     /// The model shown: provisional, probed or file mode.
@@ -292,7 +317,8 @@ impl ProjectServices {
         // Stop Expert before the process exits (perf runs quit right after their last
         // marker; Session's own drop would not run at exit).
         cx.on_app_quit(|this: &mut Self, _| {
-            if let Some(mut s) = this.session.take()
+            let old = this.client.borrow_mut().set_session(None);
+            if let Some(mut s) = old
                 && !s.stop_and_wait(Duration::from_secs(5))
             {
                 log::warn!("Expert did not stop within 5 s");
@@ -306,7 +332,7 @@ impl ProjectServices {
             download_consent: DownloadConsent::NotGiven,
             root: None,
             toolchain: None,
-            session: None,
+            client: lsp::Client::new(),
             session_bg: None,
             events: None,
             probe_doc: None,
@@ -317,6 +343,9 @@ impl ProjectServices {
             semantic: false,
             tasks: Vec::new(),
             poll: None,
+            wake_tx: None,
+            progress: HashMap::new(),
+            crashed_at: None,
             provisional: None,
             model: None,
             probing: false,
@@ -334,10 +363,57 @@ impl ProjectServices {
     }
 
     /// The user agreed to download Expert (after [`ServicesEvent::ExpertConsent`]).
-    pub fn grant_download_consent(&mut self) {
-        if let Some(s) = &self.session {
+    pub fn grant_download_consent(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.client.borrow().session() {
             self.expert_status = "downloading Expert".into();
             s.grant_download_consent();
+        }
+        self.set_expert(ExpertState::Downloading(None), cx);
+    }
+
+    /// The language client (shared with the editors).
+    pub fn client(&self) -> lsp::Shared {
+        self.client.clone()
+    }
+
+    /// Restarts Expert (status bar, command palette): a fresh server, restart count reset.
+    pub fn restart_expert(&mut self, cx: &mut Context<Self>) -> bool {
+        let restarted = self
+            .client
+            .borrow()
+            .session()
+            .map(Session::restart)
+            .is_some();
+        if !restarted {
+            return false;
+        }
+        self.semantic = false;
+        self.crashed_at = None;
+        self.progress.clear();
+        self.set_expert(ExpertState::Starting, cx);
+        true
+    }
+
+    fn set_expert(&mut self, s: ExpertState, cx: &mut Context<Self>) {
+        if self.client.borrow_mut().set_state(s.clone()) {
+            cx.emit(ServicesEvent::Expert(s));
+        }
+    }
+
+    /// Takes the session out of the client and stops it off the UI thread.
+    fn drop_session(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        let old = self.client.borrow_mut().set_session(None);
+        self.progress.clear();
+        self.crashed_at = None;
+        if let Some(mut session) = old {
+            cx.background_executor()
+                .spawn(async move {
+                    if !session.stop_and_wait(Duration::from_secs(5)) {
+                        log::warn!("Expert did not stop within 5 s ({why})");
+                    }
+                })
+                .detach();
+            cx.emit(ServicesEvent::Session);
         }
     }
 
@@ -365,17 +441,10 @@ impl ProjectServices {
         self.token = None;
         self.toolchain = None;
         self.semantic = false;
-        if let Some(mut session) = self.session.take() {
-            // Expert (and anything it started) is stopped through the session's handle;
-            // ide-lsp spawned it through the (now dead) token, so it is never restarted.
-            cx.background_executor()
-                .spawn(async move {
-                    if !session.stop_and_wait(Duration::from_secs(5)) {
-                        log::warn!("Expert did not stop within 5 s after revocation");
-                    }
-                })
-                .detach();
-        }
+        // Expert (and anything it started) is stopped through the session's handle;
+        // ide-lsp spawned it through the (now dead) token, so it is never restarted.
+        self.drop_session("after revocation", cx);
+        self.set_expert(ExpertState::Off("trust revoked".into()), cx);
         self.expert_status = "stopped (trust revoked)".into();
         self.formatter_status = "—".into();
         to_stop.len()
@@ -444,7 +513,7 @@ impl ProjectServices {
         self.static_tc = None;
         self.toolchain = None;
         self.drop_session_bg();
-        self.session = None;
+        self.drop_session("project closed", cx);
         self.events = None;
         self.probe = None;
         self.probe_doc = None;
@@ -453,6 +522,7 @@ impl ProjectServices {
         self.tasks.clear();
         self.reset_model_state();
         let Some(token) = self.token.clone() else {
+            self.set_expert(ExpertState::Off("folder not trusted".into()), cx);
             self.expert_status = "not started (folder not trusted)".into();
             self.formatter_status = "—".into();
             let task = self.detect_provisional(root.clone(), None, cx);
@@ -476,12 +546,15 @@ impl ProjectServices {
         };
         self.expert_status = "waiting for the toolchain".into();
         self.formatter_status = "waiting for the toolchain".into();
+        self.set_expert(ExpertState::Waiting, cx);
         let consent = self.download_consent;
         let Pipeline {
             toolchain,
             formatter,
             expert,
             model,
+            wake,
+            wake_tx,
         } = prefetched.unwrap_or_else(|| Pipeline::start(token, consent));
         self.probing = root.join("mix.exs").is_file();
         let task = self.detect_provisional(root.clone(), Some(model), cx);
@@ -510,7 +583,8 @@ impl ProjectServices {
                 .spawn(async move { expert.recv().ok() })
                 .await;
             if let Some(r) = started {
-                this.update(cx, |this, cx| this.expert_started(r, cx)).ok();
+                this.update(cx, |this, cx| this.expert_started(r, wake, wake_tx, cx))
+                    .ok();
             }
         });
         self.tasks.push(task);
@@ -532,6 +606,10 @@ impl ProjectServices {
             log::warn!("toolchain not usable: {why}; no Expert, no test runs");
             self.expert_status = format!("not started: {why}").into();
             self.formatter_status = format!("not prepared: {why}").into();
+            self.set_expert(
+                ExpertState::Off(format!("toolchain not usable: {why}").into()),
+                cx,
+            );
         }
     }
 
@@ -559,24 +637,33 @@ impl ProjectServices {
     fn expert_started(
         &mut self,
         r: Result<(Session, Receiver<Event>), String>,
+        wake: async_channel::Receiver<()>,
+        wake_tx: async_channel::Sender<()>,
         cx: &mut Context<Self>,
     ) {
         match r {
             Ok((session, events)) => {
-                if let Some(doc) = &self.probe_doc {
-                    session.open(&doc.path, 1, doc.text.clone());
-                }
                 self.drop_session_bg();
                 self.session_bg =
                     Some(job_queue().add_background(Arc::new(session.priority_handle())));
-                self.session = Some(session);
+                let old = self.client.borrow_mut().set_session(Some(session));
+                debug_assert!(old.is_none());
+                if let Some(doc) = &self.probe_doc {
+                    self.client
+                        .borrow_mut()
+                        .open(&doc.path, 1, doc.text.clone());
+                }
                 self.events = Some(events);
+                self.wake_tx = Some(wake_tx);
                 self.expert_status = "starting".into();
-                self.start_polling(cx);
+                self.set_expert(ExpertState::Starting, cx);
+                cx.emit(ServicesEvent::Session);
+                self.start_polling(wake, cx);
             }
             Err(e) => {
                 log::warn!("Expert not started: {e}");
                 self.expert_status = format!("not started: {e}").into();
+                self.set_expert(ExpertState::Failed(e.into()), cx);
             }
         }
     }
@@ -833,8 +920,11 @@ impl ProjectServices {
             pos.line + 1,
             pos.col + 1
         );
-        if let Some(s) = &self.session {
-            s.open(path, 1, text.to_owned());
+        {
+            let mut c = self.client.borrow_mut();
+            if c.version(path).is_none() {
+                c.open(path, 1, text.to_owned());
+            }
         }
         self.probe_doc = Some(ProbeDoc {
             path: path.to_owned(),
@@ -843,23 +933,44 @@ impl ProjectServices {
         });
     }
 
-    fn start_polling(&mut self, cx: &mut Context<Self>) {
+    /// Drains the session whenever its waker (or one of our timers) fires.
+    fn start_polling(&mut self, wake: async_channel::Receiver<()>, cx: &mut Context<Self>) {
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(period) = this.update(cx, |this, cx| this.poll(cx)) else {
+                let Ok(more) = this.update(cx, |this, cx| this.poll(cx)) else {
                     break;
                 };
-                let Some(period) = period else { break };
-                cx.background_executor().timer(period).await;
+                if !more || wake.recv().await.is_err() {
+                    break;
+                }
             }
         }));
     }
 
-    /// Drains session events and drives the definition probe. Returns the next poll delay,
-    /// or `None` to stop polling.
-    fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let events = self.events.as_ref()?;
+    /// Wakes the drain after `d` (probe retries, the crash countdown).
+    fn wake_after(&self, d: Duration, cx: &mut Context<Self>) {
+        let Some(tx) = self.wake_tx.clone() else {
+            return;
+        };
+        cx.background_executor()
+            .spawn({
+                let timer = cx.background_executor().timer(d);
+                async move {
+                    timer.await;
+                    let _ = tx.try_send(());
+                }
+            })
+            .detach();
+    }
+
+    /// Drains session events, delivers request results and drives the definition probe.
+    /// Returns false to stop draining.
+    fn poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(events) = self.events.take() else {
+            return false;
+        };
         let mut ready = false;
+        let mut stopped = false;
         while let Ok(ev) = events.try_recv() {
             match ev {
                 Event::Status(Status::Ready(caps)) => {
@@ -869,6 +980,8 @@ impl ProjectServices {
                         caps.server_version.as_deref().unwrap_or("")
                     );
                     self.expert_status = "initialized; building the project".into();
+                    self.client.borrow_mut().set_caps(caps);
+                    self.crashed_at = None;
                     ready = true;
                 }
                 Event::Status(Status::Failed(ref f))
@@ -877,6 +990,7 @@ impl ProjectServices {
                 {
                     log::info!("Expert {version} is not installed; asking to download {url}");
                     self.expert_status = "not installed (download not allowed yet)".into();
+                    self.set_expert(ExpertState::NeedsConsent, cx);
                     cx.emit(ServicesEvent::ExpertConsent {
                         version: SharedString::new_static(version),
                         url: url.clone().into(),
@@ -885,13 +999,47 @@ impl ProjectServices {
                 Event::Status(Status::Failed(f)) => {
                     log::warn!("Expert failed: {f}");
                     self.expert_status = format!("failed: {f}").into();
+                    self.crashed_at = None;
+                    self.set_expert(ExpertState::Failed(f.to_string().into()), cx);
                     cx.emit(ServicesEvent::Notice(format!("Expert failed: {f}").into()));
                 }
-                Event::Status(Status::Crashed { reason, .. }) => {
+                Event::Status(Status::Crashed {
+                    reason,
+                    stderr_tail,
+                    restart_in,
+                }) => {
                     log::warn!("Expert crashed: {reason}");
                     self.expert_status = format!("crashed: {reason}").into();
+                    self.progress.clear();
+                    self.semantic = false;
+                    let reason = SharedString::from(reason);
+                    self.client
+                        .borrow_mut()
+                        .set_last_crash(reason.clone(), stderr_tail.into());
+                    self.crashed_at = restart_in.map(|d| (Instant::now(), reason.clone(), d));
+                    self.set_expert(ExpertState::Crashed { reason, restart_in }, cx);
+                    if restart_in.is_some() {
+                        self.wake_after(Duration::from_secs(1), cx);
+                    }
                 }
-                Event::Status(s) => log::debug!("Expert: {s:?}"),
+                Event::Status(Status::Provisioning) => {
+                    self.set_expert(ExpertState::Downloading(None), cx);
+                }
+                Event::Status(Status::Starting { attempt }) => {
+                    log::debug!("Expert: starting (attempt {attempt})");
+                    self.crashed_at = None;
+                    self.set_expert(ExpertState::Starting, cx);
+                }
+                Event::Status(Status::Stopped) => {
+                    stopped = true;
+                    self.set_expert(ExpertState::Off("stopped".into()), cx);
+                }
+                Event::Download { received, total } => {
+                    let pct = total
+                        .filter(|t| *t > 0)
+                        .map(|t| (received.saturating_mul(100) / t).min(100) as u8);
+                    self.set_expert(ExpertState::Downloading(pct), cx);
+                }
                 Event::SemanticReady { since_spawn } => {
                     self.semantic = true;
                     let ms = since_spawn.as_secs_f64() * 1000.0;
@@ -900,28 +1048,77 @@ impl ProjectServices {
                         format!("answers definitions ({ms:.0} ms after spawn)").into();
                     perf::check_exit(Phase::ExpertReady, cx);
                 }
-                Event::Progress(p) => log::debug!("Expert progress: {p:?}"),
-                Event::Message { text, .. } => log::info!("Expert: {text}"),
-                _ => {}
+                Event::Progress(p) => {
+                    log::debug!("Expert progress: {p:?}");
+                    if p.done {
+                        self.progress.remove(&p.token);
+                    } else {
+                        self.progress
+                            .insert(p.token, (p.title.into(), p.percentage));
+                    }
+                    if self.client.borrow().session().is_some() && self.ready_state() {
+                        let s = self.busy_state();
+                        self.set_expert(s, cx);
+                    }
+                }
+                Event::Diagnostics(d) => cx.emit(ServicesEvent::Diagnostics(d)),
+                Event::Message { level, text } => {
+                    log::info!("Expert: {text}");
+                    if level <= MessageLevel::Warning {
+                        cx.emit(ServicesEvent::Notice(format!("Expert: {text}").into()));
+                    }
+                }
+                Event::Log { level, text } => {
+                    if level <= MessageLevel::Warning {
+                        log::debug!("Expert log: {text}");
+                    }
+                }
             }
         }
-        if ready && self.next_probe.is_none() {
-            self.next_probe = Some(Instant::now());
+        self.events = Some(events);
+        if ready {
+            let s = self.busy_state();
+            self.set_expert(s, cx);
+            if self.next_probe.is_none() {
+                self.next_probe = Some(Instant::now());
+            }
         }
+        // The crash countdown in the status bar.
+        if let Some((at, reason, d)) = self.crashed_at.clone() {
+            let left = d.saturating_sub(at.elapsed());
+            if !left.is_zero() {
+                self.set_expert(
+                    ExpertState::Crashed {
+                        reason,
+                        restart_in: Some(left),
+                    },
+                    cx,
+                );
+                self.wake_after(left.min(Duration::from_secs(1)), cx);
+            }
+        }
+        self.client.borrow_mut().poll_waiters();
         if !self.semantic {
-            self.drive_probe();
+            self.drive_probe(cx);
         }
-        Some(if self.semantic {
-            POLL_READY
-        } else {
-            POLL_STARTING
-        })
+        !stopped
     }
 
-    fn drive_probe(&mut self) {
-        let (Some(session), Some(doc)) = (&self.session, &self.probe_doc) else {
-            return;
-        };
+    /// Whether the state is ready-ish (ready or busy), so progress may change it.
+    fn ready_state(&self) -> bool {
+        self.client.borrow().state().accepts_requests()
+    }
+
+    /// Ready, or busy with the most recent work in progress.
+    fn busy_state(&self) -> ExpertState {
+        match self.progress.values().next() {
+            Some((t, p)) => ExpertState::Busy(t.clone(), *p),
+            None => ExpertState::Ready,
+        }
+    }
+
+    fn drive_probe(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = &self.probe_doc else { return };
         if let Some(p) = &mut self.probe {
             let Some(r) = p.try_take() else { return };
             self.probe = None;
@@ -930,16 +1127,22 @@ impl ProjectServices {
                 Ok(_) | Err(LspError::NotReady | LspError::ServerCrashed | LspError::Timeout) => {
                     PROBE_RETRY
                 }
+                Err(LspError::Stale) => Duration::ZERO, // edited: ask at the new version
                 Err(e) => {
                     log::debug!("definition probe: {e}");
                     Duration::from_secs(1)
                 }
             };
             self.next_probe = Some(Instant::now() + retry);
+            self.wake_after(retry, cx);
             return;
         }
         if self.next_probe.is_some_and(|t| Instant::now() >= t) {
-            self.probe = Some(session.definition(&doc.path, 1, doc.pos));
+            let c = self.client.borrow();
+            let (Some(session), Some(version)) = (c.session(), c.version(&doc.path)) else {
+                return;
+            };
+            self.probe = Some(session.definition(&doc.path, version, doc.pos));
         }
     }
 }

@@ -2,6 +2,7 @@
 //!
 //! `secondary-` in a binding below is Ctrl on Windows/Linux and Cmd on macOS (see `sk!`).
 
+use gpui_kit::component::input;
 use gpui_kit::*;
 
 actions!(
@@ -36,6 +37,14 @@ actions!(
         RenameEntry,
         DeleteEntry,
         OpenIex,
+        GoToDefinition,
+        FindReferences,
+        NavigateBack,
+        ShowHover,
+        TriggerSuggest,
+        ToggleProblems,
+        RestartExpert,
+        ExpertDetails,
         Quit,
     ]
 );
@@ -54,6 +63,8 @@ pub mod picker {
 pub const WORKSPACE: &str = "Workspace";
 /// Key context of the picker overlay.
 pub const PICKER: &str = "Picker";
+/// Key context of gpui-base's editor (its own LSP actions are bound there).
+pub const EDITOR: &str = "Input && mode == editor";
 
 /// Platform modifier: `cmd-` on macOS, `ctrl-` elsewhere (`KeyBinding::new` can't resolve
 /// gpui's `secondary-` without an OS argument).
@@ -90,6 +101,21 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-pageup", PreviousTab, ws),
         KeyBinding::new(sk!("q"), Quit, ws),
         KeyBinding::new(sk!("/"), ToggleComment, ws),
+        // Language features (C-04). F12 and Ctrl+Space go straight to the editor's actions.
+        KeyBinding::new("f12", input::GoToDefinition, Some(EDITOR)),
+        KeyBinding::new("ctrl-space", input::ShowCompletions, Some(EDITOR)),
+        KeyBinding::new(sk!("k ctrl-i"), input::ShowHover, Some(EDITOR)),
+        KeyBinding::new("shift-f12", FindReferences, ws),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "ctrl--"
+            } else {
+                "alt-left"
+            },
+            NavigateBack,
+            ws,
+        ),
+        KeyBinding::new(sk!("shift-m"), ToggleProblems, ws),
         KeyBinding::new("up", picker::SelectPrev, pk),
         KeyBinding::new("down", picker::SelectNext, pk),
         KeyBinding::new("ctrl-p", picker::SelectPrev, pk),
@@ -126,6 +152,54 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "module function outline jump goto definition",
         shortcut: "Ctrl+Shift+O",
         action: || Box::new(GoToSymbol),
+    },
+    CommandSpec {
+        name: "Go to Definition",
+        aliases: "jump declaration lsp expert navigate",
+        shortcut: "F12",
+        action: || Box::new(GoToDefinition),
+    },
+    CommandSpec {
+        name: "Find References",
+        aliases: "usages callers uses lsp expert",
+        shortcut: "Shift+F12",
+        action: || Box::new(FindReferences),
+    },
+    CommandSpec {
+        name: "Navigate Back",
+        aliases: "previous location jump return",
+        shortcut: "Alt+Left",
+        action: || Box::new(NavigateBack),
+    },
+    CommandSpec {
+        name: "Show Hover",
+        aliases: "documentation docs type spec info",
+        shortcut: "Ctrl+K Ctrl+I",
+        action: || Box::new(ShowHover),
+    },
+    CommandSpec {
+        name: "Trigger Suggest",
+        aliases: "completion autocomplete intellisense",
+        shortcut: "Ctrl+Space",
+        action: || Box::new(TriggerSuggest),
+    },
+    CommandSpec {
+        name: "Toggle Problems",
+        aliases: "diagnostics errors warnings panel",
+        shortcut: "Ctrl+Shift+M",
+        action: || Box::new(ToggleProblems),
+    },
+    CommandSpec {
+        name: "Restart Expert",
+        aliases: "language server lsp reload",
+        shortcut: "",
+        action: || Box::new(RestartExpert),
+    },
+    CommandSpec {
+        name: "Expert Status…",
+        aliases: "language server lsp log crash details",
+        shortcut: "",
+        action: || Box::new(ExpertDetails),
     },
     CommandSpec {
         name: "Open Folder…",

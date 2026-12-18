@@ -22,6 +22,8 @@ gpui-kit = { version = "=1.0.0", features = ["tree-sitter-elixir"] }
 tree-sitter-heex = "=0.8.1"
 log = "0.4"
 ide-fs = { path = "../ide-fs" }
+# The editor's LSP provider traits return `anyhow::Result` (already in the tree via gpui).
+anyhow = "1"
 # Wakes the UI thread from ide-fs's workspace thread (already in the tree via gpui).
 async-channel = "2"
 ide-index = { path = "../ide-index" }
@@ -30,6 +32,9 @@ regex = "1"
 ide-search = { path = "../ide-search" }
 ide-mix = { path = "../ide-mix" }
 ide-lsp = { path = "../ide-lsp" }
+# The documentation sanitizer shared with installed-dependency docs (ADR 0234), for Expert's
+# hovers and completion docs (C-04, ADR 0243); its dependencies are already in the app.
+ide-hex = { path = "../ide-hex" }
 ide-exunit = { path = "../ide-exunit" }
 ide-proc = { path = "../ide-proc" }
 # Phase markers are always compiled in and recorded (ADR 0110): ~20 marks per launch at

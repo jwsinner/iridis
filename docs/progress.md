@@ -284,3 +284,20 @@ Running log of ticket work, decisions and deviations, newest first.
   - No-write proof: a test repo where plain `git status` would rewrite the index shows unchanged mtimes and contents and no watcher events. Filter drivers are disabled.
   - Lead applied ADR 0225, making ide-git a hot crate, and fixed a non-Linux-only clippy lint in ide-fs `sys::Buf` (`default_constructed_unit_structs`). That lint only fires for Windows and macOS targets, so local Linux checks missed it.
   - GUI checklist (12 steps) is in the ide-git README.
+- **Queued P-01–P-04 (tickets.md §7.7)** at the founder's request: remove the remaining full
+  re-checks. P-01 is the dependency index cache keyed by `mix.lock`; P-02 is git status from
+  ide-fs's tree and watcher events; P-03 is state persisted across opens (FSEvents or USN
+  journal replay, re-stat on Linux); P-04 is tree snapshots that share structure. They are
+  queued and must not add agents: each starts only when an existing lane frees up, P-01 and
+  P-02 first.
+- **C-04 language features** merged (ADRs 0240–0245).
+  - Expert client in the GUI:
+    - incremental `didChange` batched every 40 ms on ide-doc versions
+    - diagnostics: squiggles, gutter, one Problems list (Ctrl+Shift+M), mapped through edits
+    - F12 / Ctrl+click definition into `deps/`, Navigate Back, Shift+F12 references
+    - hover, and completion (Ctrl+Space, snippets, filtered on the client with ide-search); docs sanitized via ide-hex (ADR 0234)
+    - Expert status with a crash countdown and Restart; recovered 0.8 s after a kill -9
+  - Locale fix: Expert gets a UTF-8 locale plus `+fnu`. The test passes in 2.9 s; the negative control hangs 60 s.
+  - LSP cost per keystroke: p50 1.1–1.4 µs, or about 250 µs p95 with 129 diagnostics, because gpui-base clears its set on each edit.
+  - `s2f.diag` about 250–275 ms, almost all Expert; the IDE's share is 0.3–15 ms. No startup regression.
+  - Left: HEEx completion test, snippet tab stops, rename and code actions, the Problems column counts bytes, an `s2f.diag` perf-e2e scenario. Windows is compile-checked only.

@@ -578,7 +578,8 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
                 this.update(cx, |this, cx| {
-                    this.services.update(cx, |s, _| s.grant_download_consent());
+                    this.services
+                        .update(cx, |s, cx| s.grant_download_consent(cx));
                 })
                 .ok();
             }
