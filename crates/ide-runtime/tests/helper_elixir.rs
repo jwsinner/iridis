@@ -55,6 +55,9 @@ fn fixture() -> PathBuf {
 struct Env {
     sup: Supervisor,
     tc: Toolchain,
+    /// Trust for the fixture (runtime launches need it; ADR 0191). From an in-memory store,
+    /// as the IDE's comes from its file store.
+    project: ide_mix::TrustedProject,
     build_root: PathBuf,
     dist: HelperDist,
 }
@@ -98,9 +101,13 @@ fn env() -> &'static Env {
             ide_proc::ExitInfo::Code(0),
             "mix compile failed: {out}"
         );
+        let project = ide_mix::TrustStore::in_memory()
+            .trust(&fixture(), None)
+            .expect("trust the fixture");
         Env {
             sup,
             tc,
+            project,
             build_root,
             dist,
         }
@@ -159,7 +166,6 @@ fn launch(tag: &str, opts: Launch<'_>) -> Vm {
     }
     .args(["run", "--no-halt", "--no-compile"])
     .arg(&script)
-    .cwd(fixture())
     .env("MIX_BUILD_ROOT", &e.build_root)
     .env("MIX_ENV", "dev")
     .env("IRIDIS_TRUTH", &truth)
@@ -169,11 +175,20 @@ fn launch(tag: &str, opts: Launch<'_>) -> Vm {
     if let Some(w) = opts.workers {
         spec = spec.env("OTP_LAB_WORKERS", w.to_string());
     }
-    spec = listener.instrument(spec, &e.dist).unwrap();
-    if let Some(t) = opts.token {
-        spec = spec.env("IRIDIS_RUNTIME_TOKEN", t);
-    }
-    let mut proc = e.sup.spawn(&spec).unwrap();
+    let mut proc = match opts.token {
+        // Wrong-token tests override the listener's variable after instrumenting, so they
+        // spawn through the token themselves.
+        Some(t) => {
+            let spec = listener
+                .instrument(spec.cwd(fixture()), &e.dist)
+                .unwrap()
+                .env("IRIDIS_RUNTIME_TOKEN", t);
+            e.project.spawn(&e.sup, &spec).unwrap()
+        }
+        None => listener
+            .launch(&e.sup, &e.project, &fixture(), spec, &e.dist)
+            .unwrap(),
+    };
     let (tx, stderr) = std::sync::mpsc::channel();
     let mut err = proc.take_stderr().unwrap();
     std::thread::spawn(move || {
@@ -1217,4 +1232,29 @@ fn refresh_500_process_fixture() {
     );
     assert!(samples[samples.len() - 1] < Duration::from_secs(1));
     vm.stop();
+}
+
+/// Runs without Elixir: an untrusted, revoked or foreign token starts nothing (ADR 0191).
+#[test]
+fn launch_requires_trust_for_the_directory() {
+    use ide_runtime::helper::LaunchError;
+    let sup = Supervisor::new();
+    let tmp =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("launch-trust-{}", std::process::id()));
+    let (a, b) = (tmp.join("a"), tmp.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let dist = HelperDist::install(&tmp.join("cache")).unwrap();
+    let mut store = ide_mix::TrustStore::in_memory();
+    let token = store.trust(&a, None).unwrap();
+    let listener = RuntimeListener::bind().unwrap();
+    let spec = || ide_proc::CommandSpec::new("erl").args(["-noshell", "-s", "init", "stop"]);
+    // `b` is not covered by the token for `a`.
+    let r = listener.launch(&sup, &token, &b, spec(), &dist);
+    assert!(matches!(r, Err(LaunchError::Untrusted)), "{:?}", r.err());
+    // Revoked.
+    store.revoke(&a).unwrap().unwrap();
+    let r = listener.launch(&sup, &token, &a, spec(), &dist);
+    assert!(matches!(r, Err(LaunchError::Untrusted)), "{:?}", r.err());
+    assert_eq!(sup.spawn_attempts(), 0, "{:?}", sup.audit().records());
 }

@@ -37,7 +37,11 @@ use crate::perf::{self, Phase};
 use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode};
 use crate::prefetch::{self, Outlined, Prefetch, Walked};
 use crate::services::{ProjectServices, ServicesEvent};
-use crate::status::{StatusBar, Toolchain};
+use crate::status::{StatusBar, StatusEvent, Toolchain};
+
+#[path = "workspace_trust.rs"]
+mod trust_flow;
+use trust_flow::TrustUi;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -66,7 +70,9 @@ pub struct Workspace {
     outline_files: Vec<(String, PathBuf, adapter::FileOutline)>,
     services: Entity<ProjectServices>,
     /// The trust store (the only issuer of `TrustedProject` tokens).
-    trust: crate::trust::Store,
+    trust: crate::trust::Shared,
+    /// The open folder's trust state (banner, status item).
+    trust_ui: TrustUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -94,7 +100,7 @@ impl Workspace {
     /// Build the workspace and start opening `startup`'s folder (or ask for one).
     pub fn new(
         startup: Startup,
-        trust: crate::trust::Store,
+        trust: crate::trust::Shared,
         prefetch: Option<Prefetch>,
         recovery: Option<std::sync::mpsc::Receiver<Vec<crate::recovery::Offer>>>,
         window: &mut Window,
@@ -106,6 +112,8 @@ impl Workspace {
         let editors = cx.new(Editors::new);
         let status = cx.new(|_| StatusBar::new());
         let services = cx.new(ProjectServices::new);
+        let consent = crate::trust::expert_consent(&crate::trust::lock(&trust));
+        services.update(cx, |s, _| s.set_download_consent(consent));
 
         let subs = vec![
             cx.subscribe_in(
@@ -148,12 +156,32 @@ impl Workspace {
                     }
                 },
             ),
-            cx.subscribe(&services, |this, _, ev: &ServicesEvent, cx| match ev {
-                ServicesEvent::Toolchain(t) => this
-                    .status
-                    .update(cx, |s, cx| s.set_toolchain(t.clone(), cx)),
-                ServicesEvent::Notice(msg) => {
-                    this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+            cx.subscribe_in(
+                &services,
+                window,
+                |this, _, ev: &ServicesEvent, window, cx| match ev {
+                    ServicesEvent::Toolchain(t) => this
+                        .status
+                        .update(cx, |s, cx| s.set_toolchain(t.clone(), cx)),
+                    ServicesEvent::Notice(msg) => {
+                        this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                    }
+                    ev @ ServicesEvent::ExpertConsent { .. } => {
+                        this.trust_services_event(ev, window, cx)
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &status,
+                window,
+                |this, _, ev: &StatusEvent, window, cx| match ev {
+                    StatusEvent::Trust => this.trust_clicked(window, cx),
+                },
+            ),
+            // Another window may have trusted or revoked this folder (ADR 0135).
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.reload_trust(cx);
                 }
             }),
         ];
@@ -183,6 +211,7 @@ impl Workspace {
             outline_files: Vec::new(),
             services,
             trust,
+            trust_ui: TrustUi::default(),
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -195,6 +224,9 @@ impl Workspace {
         if let Some(rx) = recovery {
             this.await_recovery(rx, window, cx);
         }
+        cx.defer_in(window, |this, window, cx| {
+            this.offer_trust_store_reset(window, cx)
+        });
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
@@ -240,8 +272,9 @@ impl Workspace {
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
             Some(p) => p.token.take(),
-            None => self.trust.get(&root),
+            None => crate::trust::lock(&self.trust).get(&root),
         };
+        self.trust_ui = TrustUi::for_folder(&root, token.as_ref());
         log::info!(
             "folder is {}",
             if token.is_some() {
@@ -252,13 +285,11 @@ impl Workspace {
         );
         self.status
             .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
-        if let Some(p) = self.trust.problem() {
-            let msg = SharedString::from(p.to_owned());
-            self.status.update(cx, |s, cx| s.notice(msg, cx));
-        }
         let services_root = root.clone();
-        self.services
-            .update(cx, |s, cx| s.open(services_root, token, toolchain, cx));
+        let services_token = token.clone();
+        self.services.update(cx, |s, cx| {
+            s.open(services_root, services_token, toolchain, cx)
+        });
         let (tabs, active) = pf
             .as_mut()
             .map(|p| (std::mem::take(&mut p.tabs), p.active.take()))
@@ -288,6 +319,8 @@ impl Workspace {
         self.file_items = Rc::from(Vec::new());
         let name = self.project_name.clone();
         self.status.update(cx, |s, cx| s.set_project(name, cx));
+        self.refresh_trust_badge(cx);
+        self.project_trust_changed(token, cx);
         self.editors
             .update(cx, |e, _| e.set_root(Some(root.clone())));
         self.outline.update(cx, |o, cx| o.clear(cx));
@@ -326,6 +359,15 @@ impl Workspace {
             self.tasks.push(task);
         }
         self.save_session(cx);
+    }
+
+    /// The open folder's trust changed (opened, trusted, revoked): the application model
+    /// and probe follow (ticket C-02).
+    fn project_trust_changed(
+        &mut self,
+        _token: Option<ide_mix::TrustedProject>,
+        _cx: &mut Context<Self>,
+    ) {
     }
 
     fn walked(
@@ -925,7 +967,8 @@ impl Workspace {
         };
         lines.push(("Elixir".into(), tc.into()));
         lines.extend(self.services.read(cx).about());
-        if self.trust.is_perf() {
+        let store = crate::trust::lock(&self.trust);
+        if store.is_perf() {
             lines.push((
                 "Trust store".into(),
                 format!(
@@ -934,9 +977,10 @@ impl Workspace {
                 )
                 .into(),
             ));
-        } else if let Some(p) = self.trust.problem() {
+        } else if let Some(p) = store.problem() {
             lines.push(("Trust store".into(), p.to_owned().into()));
         }
+        drop(store);
         if let Some(p) = crate::logging::log_path() {
             lines.push(("Log file".into(), p.display().to_string().into()));
         }
@@ -1149,6 +1193,24 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &AboutPerformance, window, cx| this.show_about(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &TrustFolder, window, cx| {
+                if this.trust_ui.trusted {
+                    this.status.update(cx, |s, cx| {
+                        s.notice("This folder is already trusted".into(), cx)
+                    });
+                } else {
+                    this.trust_ui.banner_hidden = false;
+                    this.trust_folder(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RevokeTrust, window, cx| {
+                if let Some(root) = this.root.clone() {
+                    this.revoke_trust(root, window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ManageTrustedFolders, window, cx| {
+                this.manage_trusted_folders(window, cx)
+            }))
             .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
                 if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1184,6 +1246,7 @@ impl Render for Workspace {
                     cx.quit();
                 }
             }))
+            .children(self.render_trust_banner(cx))
             .child(div().flex_1().min_h_0().child(if no_project {
                 welcome(cx).into_any_element()
             } else {

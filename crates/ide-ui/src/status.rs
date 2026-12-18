@@ -1,4 +1,6 @@
-//! Status bar: project, file path, line:col, language, Elixir toolchain, transient notices.
+//! Status bar: project, trust state, file path, line:col, language, Elixir toolchain,
+//! transient notices. The trust item is always visible while a folder is open (G1: "trust
+//! state clear"; ADR 0135); clicking it emits [`StatusEvent::Trust`].
 //!
 //! Its own entity so that cursor movement (which notifies the editor) re-renders only this
 //! strip, not the workspace.
@@ -22,9 +24,30 @@ pub enum Toolchain {
     Done(ElixirProbe),
 }
 
+/// The open folder's trust state, as the status bar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrustBadge {
+    /// No folder open.
+    None,
+    /// Untrusted: restricted mode.
+    Restricted,
+    /// Trusted; `via` names the trusted ancestor when the trust is inherited.
+    Trusted {
+        /// The ancestor whose trust covers the folder.
+        via: Option<SharedString>,
+    },
+}
+
+/// Events for the workspace.
+pub enum StatusEvent {
+    /// The trust item was clicked.
+    Trust,
+}
+
 /// The status bar.
 pub struct StatusBar {
     project: SharedString,
+    trust: TrustBadge,
     path: SharedString,
     language: SharedString,
     editor: Option<Entity<EditorState>>,
@@ -39,6 +62,7 @@ impl StatusBar {
     pub fn new() -> Self {
         Self {
             project: SharedString::new_static(""),
+            trust: TrustBadge::None,
             path: SharedString::new_static(""),
             language: SharedString::new_static(""),
             editor: None,
@@ -53,6 +77,14 @@ impl StatusBar {
     pub fn set_project(&mut self, name: SharedString, cx: &mut Context<Self>) {
         self.project = name;
         cx.notify();
+    }
+
+    /// Set the trust state.
+    pub fn set_trust(&mut self, t: TrustBadge, cx: &mut Context<Self>) {
+        if self.trust != t {
+            self.trust = t;
+            cx.notify();
+        }
     }
 
     /// Follow the active editor (or none).
@@ -100,6 +132,8 @@ impl StatusBar {
     }
 }
 
+impl EventEmitter<StatusEvent> for StatusBar {}
+
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -132,6 +166,25 @@ impl Render for StatusBar {
             Toolchain::Done(ElixirProbe::NotFound) => ("Elixir not found".into(), warn),
         };
         let item = |s: SharedString| div().px_2().child(s);
+        let trust = match &self.trust {
+            TrustBadge::None => None,
+            TrustBadge::Restricted => Some((
+                IconName::TriangleAlert,
+                SharedString::new_static("Restricted"),
+                warn,
+            )),
+            TrustBadge::Trusted { via: None } => Some((
+                IconName::CircleCheck,
+                SharedString::new_static("Trusted"),
+                fg,
+            )),
+            TrustBadge::Trusted { via: Some(v) } => Some((
+                IconName::CircleCheck,
+                SharedString::from(format!("Trusted (via {v})")),
+                fg,
+            )),
+        };
+        let hover = cx.theme().list_hover;
         div()
             .h(px(24.))
             .flex_none()
@@ -152,6 +205,21 @@ impl Render for StatusBar {
                     .child(Icon::new(IconName::FolderOpen).xsmall())
                     .child(self.project.clone()),
             )
+            .children(trust.map(|(icon, label, color)| {
+                div()
+                    .id("status-trust")
+                    .px_2()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(color)
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(icon).xsmall())
+                    .child(label)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Trust)))
+            }))
             .child(item(self.path.clone()).truncate())
             .children(
                 self.notice

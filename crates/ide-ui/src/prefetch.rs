@@ -70,7 +70,11 @@ pub fn outline_tree(tree: &ProjectTree, source: &dyn adapter::OutlineSource) -> 
 
 /// Starts the work for `startup`'s folder, if it has one. The toolchain pipeline starts only
 /// with a `token` covering that folder.
-pub fn start(startup: &Startup, token: Option<ide_mix::TrustedProject>) -> Option<Prefetch> {
+pub fn start(
+    startup: &Startup,
+    token: Option<ide_mix::TrustedProject>,
+    consent: ide_lsp::DownloadConsent,
+) -> Option<Prefetch> {
     let root = startup.folder.clone()?;
     let (tabs, active) = startup.restore_plan(&root);
     let (walk_tx, walk) = channel();
@@ -103,7 +107,7 @@ pub fn start(startup: &Startup, token: Option<ide_mix::TrustedProject>) -> Optio
             .map(|_| rx)
     });
     let token = token.filter(|t| t.covers(&root));
-    let toolchain = token.clone().map(Pipeline::start);
+    let toolchain = token.clone().map(|t| Pipeline::start(t, consent));
     Some(Prefetch {
         root,
         tabs,

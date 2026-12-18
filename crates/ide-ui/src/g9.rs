@@ -178,7 +178,8 @@ fn opening_an_untrusted_folder_spawns_nothing() {
         files: vec![active.clone()],
         session: Session::default(),
     };
-    let pf = crate::prefetch::start(&startup, token).expect("prefetch for a folder");
+    let pf = crate::prefetch::start(&startup, token, ide_lsp::DownloadConsent::NotGiven)
+        .expect("prefetch for a folder");
     assert!(pf.token.is_none() && pf.toolchain.is_none());
     let t = Duration::from_secs(30);
     let (tree, _) = pf.walk.as_ref().unwrap().recv_timeout(t).unwrap();

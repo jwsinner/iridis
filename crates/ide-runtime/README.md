@@ -23,7 +23,7 @@ Measurements: [docs/perf/a-12-runtime.md](../../docs/perf/a-12-runtime.md).
 |---|---|
 | `helper/` (repo root) | The Erlang helper (`iridis_helper*.erl`) and its committed OTP 27 beams (`cargo xtask helper [--check]`). |
 | `HelperDist` | Where the beams are: `install(cache_root)` writes the embedded beams once to `<cache>/runtime-helper-<vsn>-<hash>/ebin`. |
-| `RuntimeListener` | One per launch: loopback listener + one-time token; `instrument(spec, &dist)` adds the helper to a `CommandSpec`; `accept(timeout)` → `RuntimeSession`. |
+| `RuntimeListener` | One per launch: loopback listener + one-time token; `launch(&sup, &token, cwd, spec, &dist)` starts a trusted project's VM with the helper (the only spawning entry point; `LaunchError::Untrusted` otherwise), `instrument(spec, &dist)` only adds it to a `CommandSpec`; `accept(timeout)` → `RuntimeSession`. |
 | `RuntimeSession` | One attached VM: `info()`, `client()`, `nodes()`, `poll_events()`, `ended()`, `detach()`. |
 | `RuntimeClient` | `Clone + Send`; requests return `PendingReply<T>` (`wait`, `poll`, `cancel`; dropping cancels). |
 | `TermTree` / `Term` | Decoded bounded terms (arena); markers are `Term` variants (`Cut`, `Masked`, `omitted` counts, ...). |
@@ -52,10 +52,10 @@ let listener = RuntimeListener::bind()?;
 let spec = toolchain
     .command(ToolKind::Mix)
     .expect("mix")
-    .args(["phx.server"])
-    .cwd(project);
-let spec = listener.instrument(spec, &dist)?; // ERL_AFLAGS += -pa "<ebin>" -s iridis_helper start
-let mut vm = sup.spawn(&spec)?;
+    .args(["phx.server"]);
+// Trusted projects only: checks the token covers the cwd, adds the helper
+// (ERL_AFLAGS += -pa "<ebin>" -s iridis_helper start) and spawns through the token.
+let mut vm = listener.launch(&sup, &trusted, project, spec, &dist)?;
 
 // The helper connects during boot. On failure the app keeps running uninstrumented and
 // prints one `iridis_helper: ...` line on stderr: show it in RT-01.

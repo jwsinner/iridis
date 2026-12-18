@@ -64,7 +64,8 @@ fn main() {
     // an untrusted one runs nothing (G9).
     let trust = trust::Store::open(startup.folder.as_deref());
     let token = startup.folder.as_deref().and_then(|r| trust.get(r));
-    let prefetch = prefetch::start(&startup, token);
+    let prefetch = prefetch::start(&startup, token, trust::expert_consent(&trust));
+    let trust: trust::Shared = std::sync::Arc::new(std::sync::Mutex::new(trust));
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

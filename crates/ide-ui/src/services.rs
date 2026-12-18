@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 use ide_exunit::Prepared;
 use ide_lsp::{
-    DownloadConsent, Event, Location, LspError, Pending, ProvisionOptions, Session, SessionConfig,
-    Status, TextPos,
+    DownloadConsent, Event, Failure, Location, LspError, Pending, ProvisionError, ProvisionOptions,
+    Session, SessionConfig, Status, TextPos,
 };
 use ide_mix::toolchain::{ElixirProbe, Request, Toolchain};
-use ide_mix::{HostEnv, TrustedProject};
+use ide_mix::{HostEnv, Revocation, TrustedProject};
 use ide_proc::Supervisor;
 
 use crate::perf::{self, Phase};
@@ -77,8 +77,10 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Starts the chain for the project `token` grants.
-    pub fn start(token: TrustedProject) -> Pipeline {
+    /// Starts the chain for the project `token` grants. `consent`: whether Expert may be
+    /// downloaded if it is not cached (spec §9.2: downloads are explicit; given only by the
+    /// user's answer to the consent prompt, or by the perf switch).
+    pub fn start(token: TrustedProject, consent: DownloadConsent) -> Pipeline {
         let (tc_tx, toolchain) = channel();
         let (fmt_tx, formatter) = channel();
         let (ex_tx, expert) = channel();
@@ -118,9 +120,9 @@ impl Pipeline {
                     cache_root: std::env::var_os(ENV_EXPERT_CACHE)
                         .filter(|v| !v.is_empty())
                         .map(PathBuf::from),
-                    // The pinned, SHA-256-verified Expert is fetched for a trusted project
-                    // (ADR 0081); a consent dialog arrives with C-04.
-                    consent: DownloadConsent::Given,
+                    // Without consent a missing Expert fails with ConsentRequired, and the
+                    // workspace asks (ADR 0081); the download is SHA-256 verified.
+                    consent,
                     ..ProvisionOptions::default()
                 };
                 let cfg = SessionConfig::new(root, (*tc).clone(), expert);
@@ -143,6 +145,14 @@ pub enum ServicesEvent {
     Toolchain(status::Toolchain),
     /// A transient message for the status bar.
     Notice(SharedString),
+    /// Expert is not installed and may only be downloaded with the user's consent: ask,
+    /// then call [`ProjectServices::grant_download_consent`].
+    ExpertConsent {
+        /// The pinned version.
+        version: SharedString,
+        /// What would be downloaded.
+        url: SharedString,
+    },
 }
 
 /// The document Expert is asked about to detect `ttw.s3`.
@@ -158,6 +168,8 @@ pub struct ProjectServices {
     token: Option<TrustedProject>,
     /// The project's toolchain when untrusted (static facts, for About).
     static_tc: Option<Arc<Toolchain>>,
+    /// Whether a missing Expert may be downloaded without asking (perf runs only).
+    download_consent: DownloadConsent,
     root: Option<PathBuf>,
     toolchain: Option<Arc<Toolchain>>,
     session: Option<Session>,
@@ -191,6 +203,7 @@ impl ProjectServices {
         Self {
             token: None,
             static_tc: None,
+            download_consent: DownloadConsent::NotGiven,
             root: None,
             toolchain: None,
             session: None,
@@ -204,6 +217,61 @@ impl ProjectServices {
             tasks: Vec::new(),
             poll: None,
         }
+    }
+
+    /// Lets a missing Expert be downloaded without asking (the perf switch only: the harness
+    /// has no one to answer the consent prompt).
+    pub fn set_download_consent(&mut self, consent: DownloadConsent) {
+        self.download_consent = consent;
+    }
+
+    /// The user agreed to download Expert (after [`ServicesEvent::ExpertConsent`]).
+    pub fn grant_download_consent(&mut self) {
+        if let Some(s) = &self.session {
+            self.expert_status = "downloading Expert".into();
+            s.grant_download_consent();
+        }
+    }
+
+    /// The project's trust was revoked (`rev`; its tokens are already dead, so nothing new
+    /// can start): stops the owned processes the services hold (Expert), off the UI thread,
+    /// and falls back to the untrusted state. Returns how many running processes the
+    /// revocation covers (`Revocation::to_stop` over the audit log).
+    pub fn revoke(&mut self, rev: &Revocation, cx: &mut Context<Self>) -> usize {
+        let to_stop = rev.to_stop(&supervisor().audit());
+        log::info!(
+            "trust for {} revoked: stopping {} owned process(es) {:?}",
+            rev.root.display(),
+            to_stop.len(),
+            to_stop
+        );
+        self.tasks.clear();
+        self.poll = None;
+        self.events = None;
+        self.probe = None;
+        self.token = None;
+        self.toolchain = None;
+        self.semantic = false;
+        if let Some(mut session) = self.session.take() {
+            // Expert (and anything it started) is stopped through the session's handle;
+            // ide-lsp spawned it through the (now dead) token, so it is never restarted.
+            cx.background_executor()
+                .spawn(async move {
+                    if !session.stop_and_wait(Duration::from_secs(5)) {
+                        log::warn!("Expert did not stop within 5 s after revocation");
+                    }
+                })
+                .detach();
+        }
+        self.expert_status = "stopped (trust revoked)".into();
+        self.formatter_status = "—".into();
+        to_stop.len()
+    }
+
+    /// Owned processes still running for the open project (the revoke confirmation's count:
+    /// runs recorded under its grant, or with a working directory inside it).
+    pub fn running_for(&self, preview: Option<&Revocation>) -> usize {
+        preview.map_or(0, |r| r.to_stop(&supervisor().audit()).len())
     }
 
     /// Whether the open project is trusted.
@@ -290,11 +358,12 @@ impl ProjectServices {
         };
         self.expert_status = "waiting for the toolchain".into();
         self.formatter_status = "waiting for the toolchain".into();
+        let consent = self.download_consent;
         let Pipeline {
             toolchain,
             formatter,
             expert,
-        } = prefetched.unwrap_or_else(|| Pipeline::start(token));
+        } = prefetched.unwrap_or_else(|| Pipeline::start(token, consent));
         let task = cx.spawn(async move |this, cx| {
             let tc = cx
                 .background_executor()
@@ -441,6 +510,17 @@ impl ProjectServices {
                     );
                     self.expert_status = "initialized; building the project".into();
                     ready = true;
+                }
+                Event::Status(Status::Failed(ref f))
+                    if let Failure::Provision(ProvisionError::ConsentRequired { version, url }) =
+                        &**f =>
+                {
+                    log::info!("Expert {version} is not installed; asking to download {url}");
+                    self.expert_status = "not installed (download not allowed yet)".into();
+                    cx.emit(ServicesEvent::ExpertConsent {
+                        version: SharedString::new_static(version),
+                        url: url.clone().into(),
+                    });
                 }
                 Event::Status(Status::Failed(f)) => {
                     log::warn!("Expert failed: {f}");

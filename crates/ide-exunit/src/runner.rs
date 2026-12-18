@@ -2,7 +2,10 @@
 //!
 //! [`ExUnitRunner::start`] binds a framed-channel listener, prepares the formatter, and
 //! spawns `mix test <args> --formatter Iridis.ExUnitFormatter --formatter <project's>…`
-//! through [`ide_proc::Supervisor`] with `MIX_ENV=test`. Three background threads feed one
+//! with `MIX_ENV=test` through the project's [`ide_mix::TrustedProject`] token (spec §9.2,
+//! G9; ADR 0131): a toolchain not resolved trusted for the run's directory starts nothing
+//! ([`StartError::Untrusted`]), and the run is recorded under the grant so revoking trust
+//! lists it for stopping. Three background threads feed one
 //! bounded queue: the channel (decoded events), the process (stdout/stderr chunks, exit,
 //! cancellation) and nothing else. [`Run::next_event`] takes from the queue, folds events
 //! into the [`TestRun`] model and returns them, ending with exactly one
@@ -92,6 +95,9 @@ impl Default for RunOptions {
 /// Why a run could not start.
 #[derive(Debug)]
 pub enum StartError {
+    /// The toolchain was not resolved trusted for the run's directory (or the trust was
+    /// revoked): tests run in trusted projects only. Nothing was started.
+    Untrusted,
     /// No `mix` in the toolchain.
     NoMix,
     /// The formatter could not be compiled.
@@ -105,6 +111,9 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Untrusted => f.write_str(
+                "this folder is not trusted: trust it to run its tests (nothing was started)",
+            ),
             Self::NoMix => f.write_str("mix not found in the toolchain"),
             Self::Prepare(e) => write!(f, "{e}"),
             Self::Inject(e) => write!(f, "{e}"),
@@ -143,12 +152,20 @@ impl ExUnitRunner {
 
     /// Starts `mix test` for `request`. Returns once the process is spawned; results
     /// arrive through [`Run::next_event`].
+    ///
+    /// Requires `toolchain` resolved trusted for the project
+    /// ([`Toolchain::trusted_for`]`(&request.cwd)`, i.e. `Request::trusted(&token)` with a
+    /// token covering `request.cwd`); otherwise returns [`StartError::Untrusted`] before
+    /// anything is compiled or spawned. The process is spawned through the token.
     pub fn start(
         &self,
         toolchain: &Toolchain,
         request: RunRequest,
         opts: &RunOptions,
     ) -> Result<Run, StartError> {
+        let Some(project) = toolchain.trusted_for(&request.cwd).cloned() else {
+            return Err(StartError::Untrusted);
+        };
         let prepared = self.prepare(toolchain).map_err(StartError::Prepare)?;
         let listener = Listener::bind(ChannelConfig {
             env_prefix: ENV_PREFIX,
@@ -196,7 +213,7 @@ impl ExUnitRunner {
             spec = spec.env(k, v);
         }
         let run_id = listener.session_id();
-        let process = self.sup.spawn(&spec)?;
+        let process = project.spawn(&self.sup, &spec)?;
 
         let (tx, rx) = mpsc::sync_channel::<Internal>(4096);
         let cancel = Arc::new(AtomicBool::new(false));

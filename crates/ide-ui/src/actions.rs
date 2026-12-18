@@ -27,6 +27,9 @@ actions!(
         FoldAll,
         UnfoldAll,
         RestoreUnsaved,
+        TrustFolder,
+        RevokeTrust,
+        ManageTrustedFolders,
         Quit,
     ]
 );
@@ -158,6 +161,24 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "recovery crash snapshot recover unsaved backup",
         shortcut: "",
         action: || Box::new(RestoreUnsaved),
+    },
+    CommandSpec {
+        name: "Trust This Folder",
+        aliases: "trust security restricted mode allow run project code workspace trust",
+        shortcut: "",
+        action: || Box::new(TrustFolder),
+    },
+    CommandSpec {
+        name: "Revoke Trust for This Folder",
+        aliases: "untrust distrust restricted mode security stop",
+        shortcut: "",
+        action: || Box::new(RevokeTrust),
+    },
+    CommandSpec {
+        name: "Manage Trusted Folders…",
+        aliases: "trust list security settings revoke",
+        shortcut: "",
+        action: || Box::new(ManageTrustedFolders),
     },
     CommandSpec {
         name: "Toggle Light/Dark Theme",

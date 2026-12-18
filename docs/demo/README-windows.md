@@ -2,8 +2,9 @@
 
 This is the first runnable Iridis: the A-04 GUI spike (GPUI + gpui-component) grown into a
 small demo. **It is a spike, not the alpha.** It shows the shell, the editor and the first
-Elixir-aware view. It isn't wired to Mix, Expert or the BEAM yet, and it makes no stability
-promises. Please break it and tell us how.
+Elixir-aware view. In a trusted folder it starts the language server (Expert) in the
+background, but doesn't show its results yet, and it doesn't run Mix tasks, tests or IEx. It
+makes no stability promises. Please break it and tell us how.
 
 ## Run it
 
@@ -21,6 +22,35 @@ logs live in `%LOCALAPPDATA%\Iridis\logs`.
 Requirements: Windows 10 or 11 on x86_64, with a GPU that supports Direct3D 11 (any machine
 from the last decade). Elixir is optional: if `elixir` is on your `PATH`, the status bar shows
 its version.
+
+## Restricted mode and trust
+
+Opening a folder never runs anything in it. A folder you haven't trusted opens in
+**restricted mode**: a banner across the top asks **Trust this folder?** and says what would
+run (`docs/demo/img/trust-banner.png`). In restricted mode you can browse, edit, save, search
+and use the outline and Application view. Iridis doesn't start Elixir, Mix, Expert or any
+version manager (`.tool-versions`, `mise.toml`) for that folder. The status bar shows
+**⚠ Restricted**, and the Elixir version found on `PATH` carries "(not verified)".
+
+- **Trust folder** remembers the folder (and every folder inside it) and starts the project's
+  toolchain and the language server (Expert). The status bar turns to **✓ Trusted**, and the
+  Elixir version is checked by running it. The first time, Iridis asks before downloading
+  Expert.
+- **Keep restricted** hides the banner until you open the folder again. Click **Restricted** in
+  the status bar to bring it back.
+- **What is restricted mode?** shows what is allowed with and without trust
+  (`docs/demo/img/trust-restricted-mode.png`).
+- To take trust back, click **Trusted** in the status bar and choose **Revoke Trust**, or use
+  **Revoke Trust for This Folder** in the palette. If something of the project is running
+  (the language server), Iridis asks first and stops it. **Manage Trusted Folders…** in the
+  palette lists every trusted folder with a Revoke button
+  (`docs/demo/img/trusted-folders.png`).
+- Trusted folders are stored in `%LOCALAPPDATA%\Iridis\trust.json`. If that file is
+  damaged, every folder is treated as untrusted and Iridis offers to reset it. Trusting or
+  revoking in one window applies to other Iridis windows when you switch to them.
+
+The bundled `sample_project` opens restricted too. Click **Trust folder** to see the
+toolchain verified and Expert start.
 
 ## What works
 
@@ -61,7 +91,7 @@ its version.
 - **Quick open** (Ctrl+P) does fuzzy file search. Matches in the file name rank above matches
   spread over the path.
 - **Command palette** (Ctrl+Shift+P or F1) lists every command with its shortcut, and matches
-  aliases: try `theme`, `outline` or `perf`.
+  aliases: try `theme`, `outline`, `perf` or `trust`.
 - **Application view.** The second navigator tab, APPLICATION, implements spec §3.2 (NV-01).
   - Its tree is Modules / Tests → modules → `function/arity` with clause counts → clauses.
   - Every entry is labeled **syntactic**: it comes from parsing, not compilation.
@@ -72,8 +102,10 @@ its version.
 - **Status bar.** It shows:
   - project, file path and line:column
   - language
-  - Elixir toolchain: version and OTP release, or "Elixir not found". It is probed in the
-    background and never blocks the UI.
+  - trust state: **Restricted** or **Trusted** (see "Restricted mode and trust")
+  - Elixir toolchain: version and OTP release, or "Elixir not found". In a trusted folder it
+    is checked by running Elixir in the background (it never blocks the UI). In restricted
+    mode it is the version found on `PATH`, marked "(not verified)".
 - **About / Performance** (palette) shows startup timings, project-walk and outline timings,
   and where the log file is.
 
@@ -99,8 +131,8 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 ## Known limitations
 
-- **No Mix, Expert, tests, IEx or terminal yet.** No diagnostics, completion, hover or
-  go-to-definition. Those are later tickets.
+- **No Mix tasks, tests, IEx or terminal yet.** Expert starts in a trusted folder, but there
+  are no diagnostics, completion, hover or go-to-definition yet. Those are later tickets.
 - **The Application view is syntactic.** It comes from the structural index (`ide-index`):
   modules, protocols and implementations, then functions with arity and clause counts. It is
   built when the project opens, updated for an open file a moment after you stop typing, and
