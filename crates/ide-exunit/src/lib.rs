@@ -14,8 +14,9 @@
 //!   exact commands for the TE-04 actions.
 //!
 //! The API for the GUI is described in `crates/ide-exunit/README.md`. Decisions: ADRs
-//! 0090 (payload encoding), 0091 (event schema and versioning), 0092 (formatter build,
-//! loading and project formatters), 0093 (rerun commands).
+//! 0090 (payload encoding), 0091 (event schema, versioning and run outcomes), 0092
+//! (formatter build and loading), 0093 (project formatters and `test_helper.exs`), 0094
+//! (rerun commands).
 
 pub mod etf;
 pub mod event;

@@ -1,4 +1,4 @@
-//! Exact rerun commands (spec TE-04, W2; ADR 0093).
+//! Exact rerun commands (spec TE-04, W2; ADR 0094).
 //!
 //! - **Rerun test (same seed)** — [`TestRun::rerun_test`]: from the suite's app directory,
 //!   `mix test <file>:<line> --seed N` plus the original run's configuration flags. When

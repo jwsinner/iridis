@@ -35,3 +35,8 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0061](0061-channel-frame-layout-handshake-tokens.md) | Framed channel wire format: `{packet,4}` length, 16-byte header, 2 MiB default payload, binary handshake, CSPRNG single-use tokens | accepted |
 | [0062](0062-channel-backpressure-and-reconnect.md) | Framed channel backpressure (block by default, drop-newest with markers), batched delivery, generation-based stale handles | accepted |
 | [0063](0063-ide-runtime-is-hot.md) | ide-runtime is a hot crate | accepted |
+| [0090](0090-exunit-payload-encoding-etf.md) | ExUnit event payloads in Erlang external term format; Rust decoder (input to A-12) | accepted |
+| [0091](0091-exunit-event-schema-and-outcomes.md) | ExUnit event schema (protocol 1 v1), additive versioning, bounds, run outcomes | accepted |
+| [0092](0092-exunit-formatter-build-and-loading.md) | ExUnit formatter compiled per toolchain on first use; loaded via ERL_AFLAGS and a boot hook (spec §8.7 deviation) | accepted |
+| [0093](0093-exunit-project-formatters.md) | Project ExUnit formatters read statically and passed with `--formatter` | accepted |
+| [0094](0094-exunit-rerun-commands.md) | Exact rerun commands for TE-04 and rerun all failed (explicit locations) | accepted |

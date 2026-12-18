@@ -39,7 +39,7 @@ Platforms: linux-x86_64, linux-aarch64, macos-aarch64, macos-x86_64, windows-x86
 | Package search | Hex HTTP API or mix hex.package search | **Required** | untested | untested | untested | untested |
 | Documentation search (mix hex.search) | Hex CLI | † | untested | untested | untested | untested |
 | Retirement and advisory metadata | Hex | † | untested | untested | untested | untested |
-| ExUnit formatter events, including seed | ExUnit | **Required** | untested | untested | untested | untested |
+| ExUnit formatter events, including seed | ExUnit | **Required** | supported | supported | supported | supported |
 | Mix locks concurrent compilation | Mix | Informational | supported | supported | supported | supported |
 | Standard-library JSON encoding (project probe) | Elixir | **Required** | supported | supported | supported | supported |
 | Node.list(:hidden); net_kernel monitoring with node type info | OTP | † | untested | untested | untested | untested |
@@ -48,5 +48,6 @@ Platforms: linux-x86_64, linux-aarch64, macos-aarch64, macos-x86_64, windows-x86
 
 Notes:
 
+- **ExUnit formatter events, including seed:** Iridis.ExUnitFormatter (formatter/, compiled once per Elixir minor and OTP major into the IDE's cache, loaded through ERL_AFLAGS; never written into the project) streams suite, module and test events with the seed over the framed channel (ADRs 0090-0094). Verified on Linux by the ide-exunit `elixir` tests on the library and umbrella fixtures: events and seed match the console, project files byte-identical, cancel reported as cancelled, host vanishing leaves the run passing. Windows and macOS untested.
 - **Mix locks concurrent compilation:** Mix.Project.with_build_lock (Mix >= 1.18) serializes compiles of one build path across OS processes; the waiting process prints "Waiting for lock on the build directory (held by process N)" to stderr, so MX-05 shows contention with a CLI run as "waiting for Mix". Verified by running two `mix compile` at once (ide-mix `cells` test; ADR 0050). MIX_OS_CONCURRENCY_LOCK=0 disables it.
 - **Standard-library JSON encoding (project probe):** The JSON module was added in Elixir 1.18; every cell has it. Checked by the toolchain probe (Code.ensure_loaded?(JSON)) and JSON.encode!/1 per cell (ADR 0050).

@@ -4,7 +4,7 @@ defmodule Iridis.ExUnit.Channel do
   # formatter: one process per test VM, registered as :iridis_exunit_channel, the only
   # writer of the socket. Frames arrive as messages from the formatter; consecutive frames
   # are written with one send. If the host is unreachable or goes away, every later frame is
-  # discarded: the test run and its console output are never affected (ADR 0090).
+  # discarded: the test run and its console output are never affected (ADR 0092).
 
   @name :iridis_exunit_channel
   @protocol 1
@@ -138,7 +138,7 @@ defmodule Iridis.ExUnit.Channel do
             }
 
             # Announce the VM at boot, before Mix compiles: a run that connects but never
-            # starts a suite failed to compile or start (ADR 0090).
+            # starts a suite failed to compile or start (ADR 0091).
             {method, payload} = Iridis.ExUnit.Event.vm_started()
             send_frames(state, [{method, 0, :erlang.term_to_binary(payload)}])
 

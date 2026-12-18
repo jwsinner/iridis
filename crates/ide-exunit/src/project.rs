@@ -1,4 +1,4 @@
-//! The project's own ExUnit formatters, found statically (ADR 0092).
+//! The project's own ExUnit formatters, found statically (ADR 0093).
 //!
 //! `mix test --formatter X` replaces the formatter list: Mix re-applies the command-line
 //! options after `test_helper.exs` runs, so a project's

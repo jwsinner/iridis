@@ -4,7 +4,7 @@ defmodule Iridis.ExUnitFormatter do
 
   The IDE starts `mix test` with this module on the code path and adds it with
   `--formatter Iridis.ExUnitFormatter` next to the project's own formatters, so console
-  output is unchanged (spec §8.7; ADRs 0090–0093). Events go over the framed channel
+  output is unchanged (spec §8.7; ADRs 0090–0094). Events go over the framed channel
   (`docs/protocol/framed-channel.md`) to the IDE, encoded as Erlang terms (protocol 1,
   version 1; the schema is `crates/ide-exunit/src/event.rs`).
 

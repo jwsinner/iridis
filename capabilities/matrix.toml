@@ -113,6 +113,8 @@ alpha = "dagger"
 capability = "ExUnit formatter events, including seed"
 provider = "ExUnit"
 alpha = "required"
+note = "Iridis.ExUnitFormatter (formatter/, compiled once per Elixir minor and OTP major into the IDE's cache, loaded through ERL_AFLAGS; never written into the project) streams suite, module and test events with the seed over the framed channel (ADRs 0090-0094). Verified on Linux by the ide-exunit `elixir` tests on the library and umbrella fixtures: events and seed match the console, project files byte-identical, cancel reported as cancelled, host vanishing leaves the run passing. Windows and macOS untested."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
 
 [[row]]
 capability = "Mix locks concurrent compilation"
