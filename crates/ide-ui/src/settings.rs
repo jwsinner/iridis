@@ -1,5 +1,5 @@
-//! User settings that survive a restart (ADR 0274): today only "run stale tests on save"
-//! (D-04, T6: opt-in, off by default).
+//! User settings that survive a restart (ADR 0274): "run stale tests on save" (D-04, T6)
+//! and "format on save" (C-07, ADR 0362), both opt-in, off by default.
 //!
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
@@ -11,12 +11,15 @@ use std::path::Path;
 const FILE: &str = "settings.txt";
 const HEADER: &str = "iridis-settings 1";
 const KEY_STALE: &str = "tests.stale_on_save";
+const KEY_FORMAT: &str = "format.on_save";
 
 /// The settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     /// Run `mix test --stale` after saves (trusted folders only). Off by default.
     pub stale_on_save: bool,
+    /// Format Elixir files before an explicit save (trusted folders only). Off by default.
+    pub format_on_save: bool,
     /// Lines this build does not know, kept verbatim.
     other: Vec<String>,
 }
@@ -33,6 +36,7 @@ impl Settings {
             let line = line.trim_end_matches(['\r', '\n']);
             match line.split_once(' ') {
                 Some((KEY_STALE, v)) => s.stale_on_save = v.trim() == "on",
+                Some((KEY_FORMAT, v)) => s.format_on_save = v.trim() == "on",
                 _ if line.trim().is_empty() => {}
                 _ => s.other.push(line.to_owned()),
             }
@@ -50,6 +54,12 @@ impl Settings {
         } else {
             " off\n"
         });
+        out.push_str(KEY_FORMAT);
+        out.push_str(if self.format_on_save {
+            " on\n"
+        } else {
+            " off\n"
+        });
         for l in &self.other {
             out.push_str(l);
             out.push('\n');
@@ -62,6 +72,19 @@ impl Settings {
         crate::paths::data_dir()
             .and_then(|d| std::fs::read_to_string(d.join(FILE)).ok())
             .map_or_else(Settings::default, |t| Settings::parse(&t))
+    }
+
+    /// Changes one setting in the file: reads it again, applies `f`, writes it atomically,
+    /// one writer at a time, so two parts of the app that each keep a copy never undo each
+    /// other's change. Blocking file I/O: call it off the UI thread.
+    pub fn update(f: impl FnOnce(&mut Settings)) {
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = WRITER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = Settings::load();
+        f(&mut s);
+        s.save();
     }
 
     /// Writes the settings atomically. Blocking file I/O: call it off the UI thread.
@@ -97,6 +120,14 @@ mod tests {
         };
         let back = Settings::parse(&on.to_text());
         assert_eq!(back, on);
+    }
+
+    #[test]
+    fn format_on_save_is_off_by_default_and_round_trips() {
+        assert!(!Settings::default().format_on_save);
+        let s = Settings::parse("iridis-settings 1\nformat.on_save on\n");
+        assert!(s.format_on_save && !s.stale_on_save);
+        assert_eq!(Settings::parse(&s.to_text()), s);
     }
 
     #[test]

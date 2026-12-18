@@ -26,6 +26,10 @@ actions!(
         AboutPerformance,
         OpenLogFolder,
         ToggleComment,
+        FormatDocument,
+        FormatSelection,
+        ToggleFormatOnSave,
+        ShowFormatterOutput,
         FoldAll,
         UnfoldAll,
         RestoreUnsaved,
@@ -123,6 +127,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-pageup", PreviousTab, ws),
         KeyBinding::new(sk!("q"), Quit, ws),
         KeyBinding::new(sk!("/"), ToggleComment, ws),
+        // Formatting (C-07; ADR 0363): VS Code's Format Document and Format Selection.
+        KeyBinding::new("shift-alt-f", FormatDocument, ws),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-f"
+            } else {
+                "ctrl-k ctrl-f"
+            },
+            FormatSelection,
+            ws,
+        ),
         // Language features (C-04). F12 and Ctrl+Space go straight to the editor's actions.
         KeyBinding::new("f12", input::GoToDefinition, Some(EDITOR)),
         KeyBinding::new("ctrl-space", input::ShowCompletions, Some(EDITOR)),
@@ -382,6 +397,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "comment uncomment # editor",
         shortcut: "Ctrl+/",
         action: || Box::new(ToggleComment),
+    },
+    CommandSpec {
+        name: "Format Document",
+        aliases: "format mix format beautify prettify formatter expert",
+        shortcut: "Shift+Alt+F",
+        action: || Box::new(FormatDocument),
+    },
+    CommandSpec {
+        name: "Format Selection",
+        aliases: "format lines range mix format formatter",
+        shortcut: "Ctrl+K Ctrl+F",
+        action: || Box::new(FormatSelection),
+    },
+    CommandSpec {
+        name: "Toggle Format on Save",
+        aliases: "format on save setting formatter mix format",
+        shortcut: "",
+        action: || Box::new(ToggleFormatOnSave),
+    },
+    CommandSpec {
+        name: "Show Formatter Output",
+        aliases: "format error details mix format log",
+        shortcut: "",
+        action: || Box::new(ShowFormatterOutput),
     },
     CommandSpec {
         name: "Fold All",
