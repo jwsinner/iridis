@@ -9,13 +9,14 @@
 
 pub mod detail;
 pub mod fetch;
+pub mod remove;
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -123,6 +124,8 @@ struct InstalledRow {
     detail: SharedString,
     app: String,
     locked: Option<String>,
+    /// The `mix.exs` declaring it (Remove preselects it).
+    mix_exs: std::path::PathBuf,
 }
 
 /// Events for the workspace.
@@ -133,6 +136,8 @@ pub enum PackagesEvent {
     OpenSource(String),
     /// HexDocs of an installed dependency at its locked version.
     Docs(String, Option<String>),
+    /// Remove a declared dependency (C-15): the package and the `mix.exs` of its row.
+    Remove(String, std::path::PathBuf),
 }
 
 /// The PACKAGES navigator.
@@ -214,6 +219,7 @@ impl PackagesPanel {
                     detail: detail.into(),
                     app,
                     locked,
+                    mix_exs: t.mix_exs.clone(),
                 });
             }
         }
@@ -389,9 +395,42 @@ impl PackagesPanel {
                 .child("No dependencies declared. Search hex.pm above to add one.")
                 .into_any_element();
         }
+        let weak = cx.entity().downgrade();
         let rows = self.installed.iter().enumerate().map(|(ix, r)| {
             let (pkg, app, locked) = (r.name.to_string(), r.app.clone(), r.locked.clone());
             let open = pkg.clone();
+            let (rm_pkg, rm_exs) = (pkg.clone(), r.mix_exs.clone());
+            let menu = {
+                let (w, pkg, app, locked, exs) = (
+                    weak.clone(),
+                    pkg.clone(),
+                    app.clone(),
+                    locked.clone(),
+                    r.mix_exs.clone(),
+                );
+                move |menu: gpui_kit::component::menu::PopupMenu,
+                      _: &mut Window,
+                      _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
+                    let item = |label: &'static str, ev: fn(&str, &str, &Option<String>, &std::path::Path) -> PackagesEvent| {
+                        let (w, pkg, app, locked, exs) =
+                            (w.clone(), pkg.clone(), app.clone(), locked.clone(), exs.clone());
+                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                            w.update(cx, |_, cx| cx.emit(ev(&pkg, &app, &locked, &exs))).ok();
+                        })
+                    };
+                    menu.item(item("Open Package", |p, _, _, _| PackagesEvent::Open(p.to_owned())))
+                        .item(item("Open Source (deps/)", |_, a, _, _| {
+                            PackagesEvent::OpenSource(a.to_owned())
+                        }))
+                        .item(item("Docs (HexDocs)", |p, _, l, _| {
+                            PackagesEvent::Docs(p.to_owned(), l.clone())
+                        }))
+                        .separator()
+                        .item(item("Remove Dependency…", |p, _, _, e| {
+                            PackagesEvent::Remove(p.to_owned(), e.to_owned())
+                        }))
+                }
+            };
             div()
                 .id(("hex-installed", ix))
                 .h(px(24.))
@@ -440,6 +479,17 @@ impl PackagesPanel {
                             cx.emit(PackagesEvent::Docs(pkg.clone(), locked.clone()))
                         })),
                 )
+                .child(
+                    Button::new(("hex-remove", ix))
+                        .icon(gpui_kit::assets::IconName::PackageMinus)
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Remove dependency…")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PackagesEvent::Remove(rm_pkg.clone(), rm_exs.clone()))
+                        })),
+                )
+                .context_menu(menu)
         });
         div()
             .flex()

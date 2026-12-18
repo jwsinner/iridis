@@ -57,6 +57,8 @@ mod hex_flow;
 mod index_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
+#[path = "workspace_remove.rs"]
+mod remove_flow;
 #[path = "workspace_runtime.rs"]
 mod runtime_flow;
 #[path = "workspace_session.rs"]
@@ -93,6 +95,11 @@ pub(crate) enum Aux {
     },
     Package {
         view: Entity<crate::hex_ui::detail::PackageView>,
+        _sub: Subscription,
+    },
+    /// Remove Dependency's confirm view (C-15; ADR 0443).
+    Remove {
+        view: Entity<crate::hex_ui::remove::RemoveView>,
         _sub: Subscription,
     },
     /// The runtime workspace (Phase E; ADR 0343).
@@ -211,6 +218,7 @@ impl Workspace {
         crate::diff_view::bind_keys(cx);
         crate::hex_ui::detail::bind_keys(cx);
         crate::hex_ui::fetch::bind_keys(cx);
+        crate::hex_ui::remove::bind_keys(cx);
         crate::runtime_ui::view::bind_keys(cx);
         crate::toolchain_ui::bind_keys(cx);
         crate::outline::bind_keys(cx);
@@ -1596,6 +1604,7 @@ impl Render for Workspace {
         let center: AnyElement = match &self.aux {
             Some(Aux::Diff { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Package { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Remove { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Runtime { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Toolchain { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Fetch { view }) => view.clone().into_any_element(),

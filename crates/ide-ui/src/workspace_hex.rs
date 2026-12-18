@@ -24,6 +24,8 @@ pub(super) struct HexUi {
     pub panel: Entity<PackagesPanel>,
     /// The project model (targets, environments), provisional until probed.
     pub(super) model: Option<Arc<ProjectModel>>,
+    /// The declared and locked dependencies last read (the package view's Remove button).
+    pub(super) deps: Option<Arc<ProjectDeps>>,
     _sub: Subscription,
 }
 
@@ -46,11 +48,15 @@ impl HexUi {
                     // toolchain run; ADR 0234, left to a follow-up in this lane).
                     cx.open_url(&ide_hex::docs::hexdocs_url(pkg, version.as_deref()));
                 }
+                PackagesEvent::Remove(pkg, mix_exs) => {
+                    this.open_remove(pkg.clone(), Some(mix_exs.clone()), window, cx)
+                }
             },
         );
         HexUi {
             panel,
             model: None,
+            deps: None,
             _sub: sub,
         }
     }
@@ -89,14 +95,22 @@ impl Workspace {
             return;
         };
         let panel = self.hex.panel.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let deps = cx
                 .background_executor()
                 .spawn(async move { ProjectDeps::load(&model) })
                 .await;
-            panel
-                .update(cx, |p, cx| p.set_deps(Arc::new(deps), cx))
-                .ok();
+            let deps = Arc::new(deps);
+            panel.update(cx, |p, cx| p.set_deps(deps.clone(), cx)).ok();
+            this.update(cx, |this, cx| {
+                this.hex.deps = Some(deps);
+                if let Some(Aux::Package { view, .. }) = &this.aux {
+                    let declared = this.hex_declared(view.read(cx).name());
+                    view.update(cx, |v, cx| v.set_declared(declared, cx));
+                }
+                this.remove_refresh(cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -111,7 +125,9 @@ impl Workspace {
         let model = self.hex.model.clone();
         let current = self.editors.read(cx).active().map(|t| t.path.clone());
         let trusted = self.trust_ui.trusted;
+        let declared = self.hex_declared(&name);
         let view = cx.new(|cx| PackageView::new(name, model, current, trusted, window, cx));
+        view.update(cx, |v, cx| v.set_declared(declared, cx));
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -133,6 +149,9 @@ impl Workspace {
                     this.trust_ui.banner_hidden = false;
                     this.trust_folder(window, cx);
                 }
+                PackageEvent::Remove(name, mix_exs) => {
+                    this.open_remove(name.clone(), mix_exs.clone(), window, cx)
+                }
                 PackageEvent::Copy(text) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     this.status
@@ -146,12 +165,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The first `mix.exs` that declares `package` (from the last read), for Remove.
+    fn hex_declared(&self, package: &str) -> Option<PathBuf> {
+        let deps = self.hex.deps.as_deref()?;
+        let d = deps.declarations(package).into_iter().next()?;
+        Some(deps.targets[d.target].0.mix_exs.clone())
+    }
+
     /// Trust changed: the open package view's Confirm button follows.
     pub(super) fn hex_trust_changed(&mut self, cx: &mut Context<Self>) {
         let trusted = self.trust_ui.trusted;
         if let Some(Aux::Package { view, .. }) = &self.aux {
             view.update(cx, |v, cx| v.set_trusted(trusted, cx));
         }
+        self.remove_trust_changed(cx);
     }
 
     /// Plans `req` against `path`: the open document's text if it is open, else the file
@@ -246,7 +273,14 @@ impl Workspace {
             });
             return;
         }
-        self.fetch_confirm(view, path, plan, window, cx);
+        self.fetch_confirm(
+            super::fetch_flow::Asker::Add(view),
+            path,
+            plan,
+            super::fetch_flow::DepOp::Add,
+            window,
+            cx,
+        );
     }
 
     /// The target changed since the preview: say so and ask the view to plan again.

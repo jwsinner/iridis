@@ -88,10 +88,18 @@ pub fn camelize(app: &str) -> String {
 }
 
 /// The modules of the dependency in `dep_dir` (`deps/<app>`): Elixir modules from
-/// `table`'s rows for files under it, Erlang modules from `src/**/*.erl` there. A missing
-/// directory gives the camelized `app` as a guess.
+/// `table`'s rows for files under it (without an index, from `defmodule` lines in its
+/// `.ex` files), Erlang modules from `src/**/*.erl` there. A missing directory gives the
+/// camelized `app` as a guess.
 pub fn dep_modules(table: Option<&SymbolTable>, dep_dir: &Path, app: &str) -> DepModules {
     let mut elixir = BTreeSet::new();
+    if table.is_none() {
+        for (p, _) in ide_index::list_sources(dep_dir, true).unwrap_or_default() {
+            if let Ok(text) = fs::read_to_string(&p) {
+                defmodules(&text, &mut elixir);
+            }
+        }
+    }
     if let Some(t) = table {
         let files = t.files();
         let under: Vec<bool> = files
@@ -118,6 +126,23 @@ pub fn dep_modules(table: Option<&SymbolTable>, dep_dir: &Path, app: &str) -> De
         elixir,
         erlang,
         from: ModulesFrom::Source,
+    }
+}
+
+/// Names after `defmodule` at the start of a line (top-level and nested as written).
+fn defmodules(text: &str, out: &mut BTreeSet<String>) {
+    for line in text.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("defmodule ") else {
+            continue;
+        };
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+            .collect();
+        if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            out.insert(name);
+        }
     }
 }
 
@@ -498,6 +523,31 @@ end
                 "Jason"
             ]
         );
+    }
+
+    #[test]
+    fn modules_without_an_index() {
+        let d = std::env::temp_dir().join(format!("iridis-usage-mods-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("lib")).unwrap();
+        fs::create_dir_all(d.join("src")).unwrap();
+        fs::write(
+            d.join("lib/a.ex"),
+            "defmodule Jason do\n  defmodule Helper do\n  end\nend\ndefmodule Jason.Encoder do\nend\n",
+        )
+        .unwrap();
+        fs::write(d.join("src/cowboy_req.erl"), "-module(cowboy_req).\n").unwrap();
+        let m = dep_modules(None, &d, "jason");
+        assert_eq!(m.from, ModulesFrom::Source);
+        assert_eq!(
+            m.elixir.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["Helper", "Jason", "Jason.Encoder"]
+        );
+        assert!(m.erlang.contains("cowboy_req"));
+        let _ = fs::remove_dir_all(&d);
+        let g = dep_modules(None, &d, "plug_cowboy");
+        assert_eq!(g.from, ModulesFrom::Guess);
+        assert!(g.elixir.contains("PlugCowboy"));
     }
 
     #[test]

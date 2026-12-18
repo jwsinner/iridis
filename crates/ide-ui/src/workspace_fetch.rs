@@ -21,6 +21,10 @@
 //! cancel the rollback offer keeps the core's `Rollback` behind a mutex: Restore and the
 //! watcher-driven refresh run on a worker, and nothing writes `mix.exs` or `mix.lock` but
 //! a Restore click (G15).
+//!
+//! Remove Dependency (C-15, ADR 0443) is the same transaction with the removal plan and
+//! `mix deps.unlock --unused` ([`DepOp::Remove`]); when the user ticked "also delete",
+//! a successful unlock is followed by `mix deps.clean <app>` as its own user job.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -31,7 +35,7 @@ use ide_hex::fetch::{
     DepFile, DepTransaction, FetchJob, FetchOutcome, LockChange, RestoreError, Rollback,
     RollbackState, Stamp,
 };
-use ide_hex::planner::{Conflict, EditPlan};
+use ide_hex::planner::{Conflict, EditPlan, MixCommand};
 use ide_mix::jobs::{JobEvent, JobHandle, JobState, Outcome};
 use ide_mix::project::ProjectModel;
 use ide_mix::{Toolchain, TrustedProject};
@@ -39,8 +43,10 @@ use ide_mix::{Toolchain, TrustedProject};
 use super::{Aux, Workspace};
 use crate::hex_ui::detail::{PackageView, PreviewState};
 use crate::hex_ui::fetch::{
-    FetchEvent, FetchPanel, InstalledRow, OutcomeData, OutcomeKind, RollbackRow, RowState,
+    CleanState, FetchEvent, FetchKind, FetchPanel, InstalledRow, OutcomeData, OutcomeKind,
+    RollbackRow, RowState,
 };
+use crate::hex_ui::remove::{RemoveState, RemoveView};
 use crate::services::job_queue;
 
 /// The output ticker's period while a fetch runs.
@@ -64,13 +70,83 @@ pub(super) struct FetchUi {
     ticker: Option<Task<()>>,
     /// Bytes of output already shown.
     shown: usize,
+    /// The last transaction's operation (the clean step after a removal).
+    op: Option<DepOp>,
+    /// Its command as shown ("mix deps.get").
+    command: String,
+}
+
+/// What a dependency transaction does around the `mix.exs` edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DepOp {
+    /// Add Dependency: `mix deps.get` after the insertion.
+    Add,
+    /// Remove Dependency (C-15): `mix deps.unlock --unused` after the deletion, then
+    /// `mix deps.clean <app>` when `clean`.
+    Remove {
+        /// The dependency's app name.
+        app: String,
+        /// "Also delete deps/<app>".
+        clean: bool,
+    },
+}
+
+impl DepOp {
+    fn command(&self, model: &ProjectModel) -> MixCommand {
+        match self {
+            DepOp::Add => ide_hex::planner::mix_command(model),
+            DepOp::Remove { .. } => ide_hex::planner::unlock_command(model),
+        }
+    }
+}
+
+/// The view that asked for the transaction (it shows the steps before the fetch panel).
+#[derive(Clone)]
+pub(super) enum Asker {
+    /// The package view's Add Dependency.
+    Add(WeakEntity<PackageView>),
+    /// The remove view's Remove Dependency.
+    Remove(WeakEntity<RemoveView>),
+}
+
+impl Asker {
+    fn applying(&self, msg: impl Into<SharedString>, cx: &mut App) {
+        let msg = msg.into();
+        match self {
+            Asker::Add(v) => v
+                .update(cx, |v, cx| v.set_preview(PreviewState::Applying(msg), cx))
+                .ok(),
+            Asker::Remove(v) => v.update(cx, |v, cx| v.set_applying(msg, cx)).ok(),
+        };
+    }
+
+    fn failed(&self, msg: impl Into<SharedString>, cx: &mut App) {
+        let msg = msg.into();
+        match self {
+            Asker::Add(v) => v
+                .update(cx, |v, cx| v.set_preview(PreviewState::Failed(msg), cx))
+                .ok(),
+            Asker::Remove(v) => v
+                .update(cx, |v, cx| v.set_state(RemoveState::Failed(msg), cx))
+                .ok(),
+        };
+    }
+
+    /// Still waiting for this transaction (not cancelled in the view).
+    fn is_applying(&self, cx: &App) -> bool {
+        match self {
+            Asker::Add(v) => v.upgrade().is_some_and(|v| v.read(cx).is_applying()),
+            Asker::Remove(v) => v.upgrade().is_some_and(|v| v.read(cx).is_applying()),
+        }
+    }
 }
 
 /// A confirmed add on an open `mix.exs`, between its saves.
 struct Pending {
     path: PathBuf,
     plan: Arc<EditPlan>,
-    view: WeakEntity<PackageView>,
+    view: Asker,
+    op: DepOp,
     model: Arc<ProjectModel>,
     token: TrustedProject,
     toolchain: Arc<Toolchain>,
@@ -91,18 +167,14 @@ impl Workspace {
     /// Confirm (trusted; checked by the caller): snapshot, edit, fetch (module docs).
     pub(super) fn fetch_confirm(
         &mut self,
-        view: WeakEntity<PackageView>,
+        view: Asker,
         path: PathBuf,
         plan: Arc<EditPlan>,
+        op: DepOp,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fail = |view: &WeakEntity<PackageView>, msg: String, cx: &mut Context<Self>| {
-            view.update(cx, |v, cx| {
-                v.set_preview(PreviewState::Failed(msg.into()), cx)
-            })
-            .ok();
-        };
+        let fail = |view: &Asker, msg: String, cx: &mut Context<Self>| view.failed(msg, cx);
         let (token, toolchain) = match self.services.read(cx).mix_context() {
             Ok(c) => c,
             Err(why) => return fail(&view, format!("Cannot fetch dependencies: {why}"), cx),
@@ -124,18 +196,14 @@ impl Workspace {
         // Subscribed before anything is submitted, so no event of the job is missed.
         self.warm_ensure_events(cx);
         self.fetch.pending = None;
-        let set = |view: &WeakEntity<PackageView>, msg: &'static str, cx: &mut Context<Self>| {
-            view.update(cx, |v, cx| {
-                v.set_preview(PreviewState::Applying(msg.into()), cx)
-            })
-            .ok();
-        };
+        let set = |view: &Asker, msg: &'static str, cx: &mut Context<Self>| view.applying(msg, cx);
         if self.editors.read(cx).is_open(&path) {
             let dirty = self.editors.read(cx).is_dirty_path(&path);
             self.fetch.pending = Some(Pending {
                 path: path.clone(),
                 plan,
                 view: view.clone(),
+                op: op.clone(),
                 model,
                 token,
                 toolchain,
@@ -151,10 +219,18 @@ impl Workspace {
             }
             return;
         }
-        set(&view, "Adding and starting mix deps.get…", cx);
+        set(
+            &view,
+            match op {
+                DepOp::Add => "Adding and starting mix deps.get…",
+                DepOp::Remove { .. } => "Removing and starting mix deps.unlock --unused…",
+            },
+            cx,
+        );
         let p = path.clone();
         let plan2 = plan.clone();
-        let command = ide_hex::planner::mix_command(&model);
+        let command = op.command(&model);
+        let shown = command.display();
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
@@ -170,20 +246,15 @@ impl Workspace {
                     tx.fetch(&job_queue(), &token, &toolchain, &command, Vec::new())
                         .map_err(|(_, e)| {
                             Stop::Failed(format!(
-                                "mix.exs was changed, but mix deps.get did not start: {e}"
+                                "mix.exs was changed, but {shown} did not start: {e}"
                             ))
                         })
                 })
                 .await;
             this.update_in(cx, |this, window, cx| match r {
-                Ok(job) => this.fetch_submitted(job, path, &plan, false, window, cx),
-                Err(Stop::Replan) => this.hex_replan(view, cx),
-                Err(Stop::Failed(msg)) => {
-                    view.update(cx, |v, cx| {
-                        v.set_preview(PreviewState::Failed(msg.into()), cx)
-                    })
-                    .ok();
-                }
+                Ok(job) => this.fetch_submitted(job, path, &plan, op, false, window, cx),
+                Err(Stop::Replan) => this.fetch_replan(&view, cx),
+                Err(Stop::Failed(msg)) => view.failed(msg, cx),
             })
             .ok();
         })
@@ -217,18 +288,14 @@ impl Workspace {
         let Some(mut p) = self.fetch.pending.take() else {
             return;
         };
-        if !p.view.upgrade().is_some_and(|v| v.read(cx).is_applying()) {
+        if !p.view.is_applying(cx) {
             return; // cancelled in the package view
         }
         let tx = match tx {
             Ok(tx) => tx,
             Err(e) => {
-                let msg = format!("Could not read mix.exs/mix.lock: {e}");
                 p.view
-                    .update(cx, |v, cx| {
-                        v.set_preview(PreviewState::Failed(msg.into()), cx)
-                    })
-                    .ok();
+                    .failed(format!("Could not read mix.exs/mix.lock: {e}"), cx);
                 return;
             }
         };
@@ -239,11 +306,7 @@ impl Workspace {
         match r {
             Ok(()) => {
                 p.tx = Some(tx);
-                p.view
-                    .update(cx, |v, cx| {
-                        v.set_preview(PreviewState::Applying("Saving mix.exs…".into()), cx)
-                    })
-                    .ok();
+                p.view.applying("Saving mix.exs…", cx);
                 self.fetch.pending = Some(p);
                 // After this effect cycle: the document adopts the edit from the editor's
                 // event, delivered then; saving now would write the text from before.
@@ -252,14 +315,16 @@ impl Workspace {
                         .update(cx, |e, cx| e.save_path(&path, window, cx))
                 });
             }
-            Err(None) => self.hex_replan(p.view, cx),
-            Err(Some(why)) => {
-                p.view
-                    .update(cx, |v, cx| {
-                        v.set_preview(PreviewState::Failed(why.into()), cx)
-                    })
-                    .ok();
-            }
+            Err(None) => self.fetch_replan(&p.view, cx),
+            Err(Some(why)) => p.view.failed(why, cx),
+        }
+    }
+
+    /// The text changed since the preview: plan again (nothing has run).
+    fn fetch_replan(&mut self, view: &Asker, cx: &mut Context<Self>) {
+        match view {
+            Asker::Add(v) => self.hex_replan(v.clone(), cx),
+            Asker::Remove(v) => self.remove_replan(v.clone(), cx),
         }
     }
 
@@ -271,7 +336,7 @@ impl Workspace {
         if p.path != path {
             return;
         }
-        if !p.view.upgrade().is_some_and(|v| v.read(cx).is_applying()) {
+        if !p.view.is_applying(cx) {
             self.fetch.pending = None; // cancelled in the package view
             return;
         }
@@ -297,14 +362,11 @@ impl Workspace {
             len: stamp.len,
             hash: stamp.hash,
         });
-        p.view
-            .update(cx, |v, cx| {
-                v.set_preview(PreviewState::Applying("Starting mix deps.get…".into()), cx)
-            })
-            .ok();
-        let command = ide_hex::planner::mix_command(&p.model);
+        let command = p.op.command(&p.model);
+        let shown = command.display();
+        p.view.applying(format!("Starting {shown}…"), cx);
         let (token, toolchain) = (p.token.clone(), p.toolchain.clone());
-        let (view, path, plan) = (p.view, p.path, p.plan);
+        let (view, path, plan, op) = (p.view, p.path, p.plan, p.op);
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
@@ -314,16 +376,11 @@ impl Workspace {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| match r {
-                Ok(job) => this.fetch_submitted(job, path, &plan, true, window, cx),
-                Err(e) => {
-                    let msg = format!(
-                        "mix.exs was saved with the change, but mix deps.get did not start: {e}"
-                    );
-                    view.update(cx, |v, cx| {
-                        v.set_preview(PreviewState::Failed(msg.into()), cx)
-                    })
-                    .ok();
-                }
+                Ok(job) => this.fetch_submitted(job, path, &plan, op, true, window, cx),
+                Err(e) => view.failed(
+                    format!("mix.exs was saved with the change, but {shown} did not start: {e}"),
+                    cx,
+                ),
             })
             .ok();
         })
@@ -331,20 +388,40 @@ impl Workspace {
     }
 
     /// The fetch is in the queue: show its panel (mix.exs open behind it at the new line).
+    #[allow(clippy::too_many_arguments)]
     fn fetch_submitted(
         &mut self,
         job: FetchJob,
         path: PathBuf,
         plan: &EditPlan,
+        op: DepOp,
         in_editor: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let handle = job.job().clone();
-        log::info!("hex: fetching for {} as {}", plan.tuple, job.id());
+        log::info!(
+            "hex: {} for {} as {}",
+            if op == DepOp::Add { "fetching" } else { "unlocking" },
+            plan.tuple,
+            job.id()
+        );
         self.close_aux(window, cx);
-        self.open_file(path.clone(), super::hex_flow::added_line(plan), window, cx);
-        self.dependency_added(&path, plan, in_editor, cx);
+        let (kind, title, line) = match &op {
+            DepOp::Add => (
+                FetchKind::Add,
+                plan.tuple.clone(),
+                super::hex_flow::added_line(plan),
+            ),
+            DepOp::Remove { app, .. } => {
+                (FetchKind::Remove, app.clone(), Some(plan.preview.first_line))
+            }
+        };
+        self.open_file(path.clone(), line, window, cx);
+        match &op {
+            DepOp::Add => self.dependency_added(&path, plan, in_editor, cx),
+            DepOp::Remove { app, .. } => self.dependency_removed(&path, app, in_editor, cx),
+        }
         let model = self.hex.model.clone();
         let (cwd, lock) = match model.as_deref() {
             Some(m) => (
@@ -358,11 +435,15 @@ impl Workspace {
                 PathBuf::new(),
             ),
         };
+        let command = model
+            .as_deref()
+            .map_or_else(|| "mix deps.get".to_owned(), |m| op.command(m).display());
         let panel = cx.new(|cx| {
             FetchPanel::new(
-                plan.tuple.clone().into(),
+                kind,
+                title.clone().into(),
                 path.clone(),
-                "mix deps.get".into(),
+                command.clone().into(),
                 cwd.clone(),
                 cx,
             )
@@ -373,6 +454,8 @@ impl Workspace {
         self.fetch.files = vec![path, lock];
         self.fetch.rollback = None;
         self.fetch.shown = 0;
+        self.fetch.op = Some(op.clone());
+        self.fetch.command = command.clone();
         self.fetch.panel = Some((panel, sub));
         self.fetch.handle = Some(handle.clone());
         // Also a row in the RUN dock, like every queue job.
@@ -380,8 +463,12 @@ impl Workspace {
         self.tests_ui.dock.update(cx, |d, cx| {
             d.add_mix(
                 handle.clone(),
-                format!("mix deps.get (add {})", plan.tuple).into(),
-                "mix deps.get".into(),
+                match &op {
+                    DepOp::Add => format!("{command} (add {title})"),
+                    DepOp::Remove { .. } => format!("{command} (remove {title})"),
+                }
+                .into(),
+                command.clone().into(),
                 root,
                 cx,
             )
@@ -497,7 +584,10 @@ impl Workspace {
                 },
                 true,
             ),
-            Some(JobState::Running { .. }) => (format!("Running `mix deps.get` in {cwd}"), false),
+            Some(JobState::Running { .. }) => (
+                format!("Running `{}` in {cwd}", self.fetch.command),
+                false,
+            ),
             _ => return,
         };
         panel.update(cx, |p, cx| p.set_state(text.into(), waiting, cx));
@@ -569,6 +659,9 @@ impl Workspace {
                 this.fetch.rollback = rollback.map(|r| Arc::new(Mutex::new(r)));
                 if resolved {
                     this.fetch_resolved(cx);
+                    if let Some(DepOp::Remove { app, clean: true }) = this.fetch.op.clone() {
+                        this.fetch_clean(app, cx);
+                    }
                 }
             })
             .ok();
@@ -594,6 +687,63 @@ impl Workspace {
             session.files_changed(&changes);
         }
         self.hex_reload_deps(cx);
+    }
+
+    /// After a successful removal with "also delete": `mix deps.clean <app>` as a user job
+    /// (submitted and awaited on a worker; the panel shows its state).
+    fn fetch_clean(&mut self, app: String, cx: &mut Context<Self>) {
+        let (Some(model), Some((panel, _))) = (self.hex.model.clone(), &self.fetch.panel) else {
+            return;
+        };
+        let panel = panel.downgrade();
+        let (token, toolchain) = match self.services.read(cx).mix_context() {
+            Ok(c) => c,
+            Err(why) => {
+                let msg = format!("deps/{app} was kept: {why}");
+                panel
+                    .update(cx, |p, cx| p.set_clean(CleanState::Failed(msg.into()), cx))
+                    .ok();
+                return;
+            }
+        };
+        let cmd = ide_hex::planner::clean_command(&model, &app);
+        let shown = cmd.display();
+        panel
+            .update(cx, |p, cx| {
+                p.set_clean(CleanState::Running(format!("Running {shown}…").into()), cx)
+            })
+            .ok();
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let req = ide_mix::jobs::JobRequest::new(
+                        ide_mix::jobs::JobKind::Task(cmd.args[0].clone()),
+                        &cmd.cwd,
+                    )
+                    .args(&cmd.args[1..]);
+                    let job = job_queue()
+                        .submit(&token, &toolchain, req)
+                        .map_err(|e| e.to_string())?;
+                    job.wait(Duration::from_secs(600))
+                        .ok_or_else(|| "still running after 10 minutes".to_owned())
+                })
+                .await;
+            let state = match r {
+                Ok(rec) if rec.outcome.success() => {
+                    CleanState::Done(format!("Deleted deps/{app} ({shown})").into())
+                }
+                Ok(rec) => CleanState::Failed(
+                    format!("{shown} did not finish: {:?}; deps/{app} may remain", rec.outcome)
+                        .into(),
+                ),
+                Err(e) => CleanState::Failed(format!("{shown} did not start: {e}").into()),
+            };
+            log::info!("hex: {shown}: {state:?}");
+            panel.update(cx, |p, cx| p.set_clean(state, cx)).ok();
+            this.update(cx, |this, cx| this.hex_reload_deps(cx)).ok();
+        })
+        .detach();
     }
 
     /// `mix.exs` or `mix.lock` changed on disk while the rollback section is shown: its
