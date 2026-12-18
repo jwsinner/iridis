@@ -8,6 +8,7 @@
 //! the executing pipeline; revoking kills every token for the root at once (nothing new can
 //! start), stops the processes the services hold and reopens the services untrusted.
 
+use crate::design::{TypeScale as _, radius};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -383,11 +384,11 @@ impl Workspace {
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .p_2()
-                    .rounded_md()
+                    .rounded(radius::MD)
                     .border_1()
                     .border_color(border)
                     .font_family(mono)
-                    .text_xs()
+                    .text_small()
                     .whitespace_normal()
                     .child(detail.clone())
                     .into_any_element()
@@ -400,7 +401,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(message.clone())
                         .child(div().text_color(muted).child(
                             "The Application view shows the apps read from files until a \
@@ -469,7 +470,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(line.clone())
                         .child(div().text_color(muted).child(
                             "Iridis may run its toolchain, the project probe, Expert and \
@@ -525,12 +526,12 @@ impl Workspace {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_ui()
                                     .font_family(mono.clone())
                                     .truncate()
                                     .child(root.display().to_string()),
                             )
-                            .child(div().text_xs().text_color(muted).child(since.clone())),
+                            .child(div().text_small().text_color(muted).child(since.clone())),
                     )
                     .child(
                         Button::new(("trusted-revoke", i))
@@ -553,7 +554,7 @@ impl Workspace {
                     .when(rows.is_empty(), |d| {
                         d.child(
                             div()
-                                .text_sm()
+                                .text_ui()
                                 .text_color(muted)
                                 .child("No folder is trusted: nothing in any folder runs."),
                         )
@@ -670,10 +671,10 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .mt_1()
-                .text_xs()
+                .text_small()
                 .border_1()
                 .border_color(border)
-                .rounded_md()
+                .rounded(radius::MD)
                 .child(
                     div()
                         .flex()
@@ -729,12 +730,12 @@ impl Workspace {
                                 .child(trust::PROMPT_TITLE),
                         ),
                 )
-                .child(div().text_sm().text_color(fg).child(body))
+                .child(div().text_ui().text_color(fg).child(body))
                 .children(
                     self.trust_ui
                         .error
                         .clone()
-                        .map(|e| div().text_sm().text_color(theme.danger).child(e)),
+                        .map(|e| div().text_ui().text_color(theme.danger).child(e)),
                 )
                 .child(
                     div()
@@ -775,7 +776,7 @@ impl Workspace {
                         .child(div().flex_1())
                         .child(
                             div()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child("You can edit and search while you decide."),
                         ),

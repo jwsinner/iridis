@@ -19,6 +19,7 @@
 //! run once, on that text. If formatting fails or takes longer than [`ON_SAVE_DEADLINE`],
 //! the buffer is saved as it is and the notice says why.
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -501,11 +502,11 @@ impl Workspace {
                         .max_h(px(360.))
                         .overflow_y_scroll()
                         .p_2()
-                        .rounded_md()
+                        .rounded(radius::MD)
                         .border_1()
                         .border_color(border)
                         .font_family(mono)
-                        .text_xs()
+                        .text_small()
                         .whitespace_normal()
                         .child(output.clone()),
                 )

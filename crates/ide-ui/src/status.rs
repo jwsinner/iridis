@@ -5,8 +5,9 @@
 //! Its own entity so that cursor movement (which notifies the editor) re-renders only this
 //! strip, not the workspace.
 
+use crate::design::TypeScale as _;
 use gpui_kit::component::input::EditorState;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_mix::toolchain::ElixirProbe;
@@ -92,6 +93,16 @@ pub struct StatusBar {
 }
 
 impl StatusBar {
+    /// The project's name (the toolbar shows it too).
+    pub fn project(&self) -> SharedString {
+        self.project.clone()
+    }
+
+    /// The branch and the number of changed paths (the toolbar shows them too).
+    pub fn git(&self) -> Option<&(SharedString, usize)> {
+        self.git.as_ref()
+    }
+
     /// Empty bar.
     pub fn new() -> Self {
         Self {
@@ -215,18 +226,19 @@ impl EventEmitter<StatusEvent> for StatusBar {}
 
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (bg, border, muted, fg, warn, ok) = (
-            theme.status_bar,
-            theme.status_bar_border,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.warning,
-            theme.success,
+        use crate::design::{self, icon, radius, size, space};
+        let p = *design::colors(cx);
+        let (muted, fg, warn, ok, danger, hover) = (
+            p.text_muted,
+            p.text,
+            p.warning,
+            p.success,
+            p.danger,
+            p.hover,
         );
         let pos = self.editor.as_ref().map(|e| {
             let p = e.read(cx).cursor_position();
-            format!("Ln {}, Col {}", p.line + 1, p.character + 1)
+            format!("{}:{}", p.line + 1, p.character + 1)
         });
         let (tc_text, tc_color): (SharedString, Hsla) = match &self.toolchain {
             Toolchain::NoProject => ("".into(), muted),
@@ -237,195 +249,147 @@ impl Render for StatusBar {
                     Some(otp) => format!("Elixir {version} · OTP {otp}").into(),
                     None => format!("Elixir {version}").into(),
                 },
-                ok,
+                muted,
             ),
             Toolchain::Done(ElixirProbe::Broken { reason, .. }) => {
                 (format!("Elixir: {reason}").into(), warn)
             }
             Toolchain::Done(ElixirProbe::NotFound) => ("Elixir not found".into(), warn),
         };
-        let item = |s: SharedString| div().px_2().child(s);
+        let found = matches!(self.toolchain, Toolchain::Done(ElixirProbe::Found { .. }));
+        // One status item: a rounded hover pill, the bar's full height minus an inset.
+        let item = |id: &'static str| {
+            div()
+                .id(id)
+                .h(size::ICON_BUTTON_SM)
+                .px(space::S1_5)
+                .flex()
+                .items_center()
+                .gap(space::S1)
+                .rounded(radius::SM)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover).text_color(fg))
+        };
+        let text = |s: SharedString| div().px(space::S1_5).child(s);
         let trust = match &self.trust {
             TrustBadge::None => None,
             TrustBadge::Restricted => Some((
                 IconName::TriangleAlert,
-                SharedString::new_static("Restricted"),
+                SharedString::new_static("Restricted mode"),
                 warn,
             )),
             TrustBadge::Trusted { via: None } => Some((
                 IconName::CircleCheck,
                 SharedString::new_static("Trusted"),
-                fg,
+                muted,
             )),
             TrustBadge::Trusted { via: Some(v) } => Some((
                 IconName::CircleCheck,
                 SharedString::from(format!("Trusted (via {v})")),
-                fg,
+                muted,
             )),
         };
-        let hover = cx.theme().list_hover;
-        let danger = cx.theme().danger;
         // Expert: hidden while off (the trust item already says why nothing runs).
         let expert = (!matches!(self.expert, ExpertState::Off(_))).then(|| {
-            let (icon, color) = match &self.expert {
+            let (icon_name, color) = match &self.expert {
                 ExpertState::Ready => (IconName::CircleCheck, muted),
                 ExpertState::Crashed { .. } | ExpertState::Failed(_) => (IconName::CircleX, danger),
                 ExpertState::NeedsConsent => (IconName::TriangleAlert, warn),
                 _ => (IconName::LoaderCircle, muted),
             };
-            div()
-                .id("status-expert")
-                .px_2()
-                .h_full()
-                .flex()
-                .items_center()
-                .gap_1()
-                .cursor_pointer()
+            item("status-expert")
                 .text_color(color)
-                .hover(move |s| s.bg(hover))
-                .child(Icon::new(icon).xsmall())
+                .child(Icon::new(icon_name).size(icon::XS))
                 .child(self.expert.label())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Expert)))
         });
         let c = self.problems;
         let problems = (!matches!(self.expert, ExpertState::Off(_)) || c.errors + c.warnings > 0)
             .then(|| {
-                div()
-                    .id("status-problems")
-                    .px_2()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
+                item("status-problems")
+                    .text_color(muted)
                     .child(
                         Icon::new(IconName::CircleX)
-                            .xsmall()
+                            .size(icon::XS)
                             .text_color(if c.errors > 0 { danger } else { muted }),
                     )
                     .child(format!("{}", c.errors))
                     .child(
                         Icon::new(IconName::TriangleAlert)
-                            .xsmall()
+                            .size(icon::XS)
                             .text_color(if c.warnings > 0 { warn } else { muted }),
                     )
                     .child(format!("{}", c.warnings))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Problems)))
             });
         div()
-            .h(px(24.))
+            .h(size::STATUS_BAR)
             .flex_none()
             .flex()
             .items_center()
-            .text_xs()
+            .gap(space::S0_5)
+            .px(space::S1_5)
+            .text_small()
             .text_color(muted)
-            .bg(bg)
+            .bg(p.chrome)
             .border_t_1()
-            .border_color(border)
-            .child(
-                div()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_color(fg)
-                    .child(Icon::new(IconName::FolderOpen).xsmall())
-                    .child(self.project.clone()),
-            )
-            .children(trust.map(|(icon, label, color)| {
-                div()
-                    .id("status-trust")
-                    .px_2()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
+            .border_color(p.border)
+            // The project and its branch are in the toolbar (ADR 0453).
+            .children(trust.map(|(icon_name, label, color)| {
+                item("status-trust")
                     .text_color(color)
-                    .hover(move |s| s.bg(hover))
-                    .child(Icon::new(icon).xsmall())
+                    .child(Icon::new(icon_name).size(icon::XS))
                     .child(label)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Trust)))
             }))
-            .children(self.git.clone().map(|(branch, dirty)| {
-                div()
-                    .id("status-git")
-                    .px_2()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
-                    .text_color(fg)
-                    .hover(move |s| s.bg(hover))
-                    .child(Icon::new(gpui_kit::assets::IconName::GitBranch).xsmall())
-                    .child(branch)
-                    .when(dirty > 0, |d| {
-                        d.child(div().text_color(muted).child(format!("· {dirty} changed")))
-                    })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Git)))
-            }))
             .children(problems)
             .children(self.tests.clone().map(|(text, failed)| {
-                div()
-                    .id("status-tests")
-                    .px_2()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
+                item("status-tests")
                     .text_color(if failed { danger } else { muted })
-                    .hover(move |s| s.bg(hover))
-                    .child(Icon::new(gpui_kit::assets::IconName::FlaskConical).xsmall())
+                    .child(Icon::new(gpui_kit::assets::IconName::FlaskConical).size(icon::XS))
                     .child(text)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Tests)))
             }))
             .children(self.warm.clone().map(|(text, tone)| {
-                let (icon, color) = match tone {
+                let (icon_name, color) = match tone {
                     WarmTone::Busy => (IconName::LoaderCircle, muted),
                     WarmTone::Done => (IconName::CircleCheck, muted),
                     WarmTone::Warning => (IconName::TriangleAlert, warn),
                 };
-                div()
-                    .id("status-warm")
-                    .px_2()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
+                item("status-warm")
                     .text_color(color)
-                    .hover(move |s| s.bg(hover))
-                    .child(Icon::new(icon).xsmall())
+                    .child(Icon::new(icon_name).size(icon::XS))
                     .child(text)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Warm)))
             }))
-            .child(item(self.path.clone()).truncate())
+            .child(text(self.path.clone()).min_w_0().truncate())
             .children(
                 self.notice
                     .clone()
-                    .map(|n| div().px_2().text_color(fg).child(n)),
+                    .map(|n| div().px(space::S1_5).text_color(fg).truncate().child(n)),
             )
             .child(div().flex_1())
-            .children(pos.map(|p| item(p.into())))
+            .children(pos.map(|p| text(p.into())))
             .when(!self.language.is_empty(), |d| {
-                d.child(item(self.language.clone()))
+                d.child(text(self.language.clone()))
             })
             .when(!tc_text.is_empty(), |d| {
                 d.child(
-                    div()
-                        .id("status-toolchain")
-                        .px_2()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
+                    item("status-toolchain")
                         .text_color(tc_color)
-                        .hover(move |s| s.bg(hover))
-                        .child(Icon::new(IconName::SquareTerminal).xsmall())
+                        .child(
+                            Icon::new(if found {
+                                IconName::CircleCheck
+                            } else {
+                                IconName::SquareTerminal
+                            })
+                            .size(icon::XS)
+                            .text_color(if found {
+                                ok
+                            } else {
+                                tc_color
+                            }),
+                        )
                         .child(tc_text)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Toolchain))),
                 )

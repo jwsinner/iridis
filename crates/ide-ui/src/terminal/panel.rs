@@ -14,6 +14,7 @@
 //! - **Processes** are owned (ide-proc): closing a tab, changing folders or quitting stops
 //!   its tree off the UI thread; nothing outlives the window.
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -576,7 +577,7 @@ impl TerminalPanel {
             .px_1()
             .border_b_1()
             .border_color(border)
-            .text_xs();
+            .text_small();
         for (i, t) in self.tabs.iter().enumerate() {
             let on = i == self.active;
             let mut label = String::new();
@@ -612,7 +613,7 @@ impl TerminalPanel {
                         div()
                             .id(("term-close", id))
                             .px_1()
-                            .rounded_sm()
+                            .rounded(radius::SM)
                             .hover(move |s| s.bg(border))
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -735,7 +736,7 @@ impl Render for TerminalPanel {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child(text)
                     .when(self.ctx.is_some(), |d| {

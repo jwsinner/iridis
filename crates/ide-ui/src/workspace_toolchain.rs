@@ -3,6 +3,7 @@
 //! current with the project's toolchain, and starting the project's services again after an
 //! install so every process the IDE spawns uses the new toolchain.
 
+use crate::design::TypeScale as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
@@ -149,7 +150,7 @@ impl Workspace {
                         .min_w_0()
                         .flex()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(
                             div()
                                 .text_color(fg)

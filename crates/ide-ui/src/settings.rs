@@ -1,6 +1,9 @@
 //! User settings that survive a restart (ADR 0274): "run stale tests on save" (D-04, T6),
 //! "format on save" (C-07, ADR 0362) and "warm up on open" (C-08, ADR 0400), all opt-in,
-//! off by default. Warm-up has a per-folder override (`warm.folder on|off <path>`).
+//! off by default. Warm-up has a per-folder override (`warm.folder on|off <path>`). The
+//! appearance keys (B-07, ADR 0452) are `ui.theme system|light|dark`, `ui.font_family <name>`,
+//! `ui.font_size <px>`, `editor.font_family <name>` and `editor.font_size <px>`; a key not
+//! in the file means the OS default.
 //!
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
@@ -17,6 +20,57 @@ const KEY_WARM: &str = "warm.on_open";
 const KEY_WARM_TEST: &str = "warm.test_env";
 const KEY_WARM_DEPS: &str = "warm.fetch_deps";
 const KEY_WARM_FOLDER: &str = "warm.folder";
+const KEY_THEME: &str = "ui.theme";
+const KEY_UI_FONT: &str = "ui.font_family";
+const KEY_UI_SIZE: &str = "ui.font_size";
+const KEY_CODE_FONT: &str = "editor.font_family";
+const KEY_CODE_SIZE: &str = "editor.font_size";
+
+/// Light, dark, or the OS's appearance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePref {
+    /// Follow the OS (the default on macOS and Windows).
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+impl ThemePref {
+    fn parse(v: &str) -> Option<ThemePref> {
+        match v.trim() {
+            "system" => Some(ThemePref::System),
+            "light" => Some(ThemePref::Light),
+            "dark" => Some(ThemePref::Dark),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            ThemePref::System => "system",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+        }
+    }
+}
+
+/// Theme and fonts (B-07). `None` is the OS default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Appearance {
+    /// `None`: the OS default (follow the system on macOS and Windows, dark on Linux).
+    pub theme: Option<ThemePref>,
+    /// The UI font family.
+    pub ui_font_family: Option<String>,
+    /// The UI text size in px (13 by default; scales the whole UI).
+    pub ui_font_size: Option<f32>,
+    /// The editor's font family.
+    pub code_font_family: Option<String>,
+    /// The editor's font size in px.
+    pub code_font_size: Option<f32>,
+}
 
 /// Warm-on-open (C-08): the user's default and the per-folder overrides.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +128,7 @@ impl Warm {
 }
 
 /// The settings.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     /// Run `mix test --stale` after saves (trusted folders only). Off by default.
     pub stale_on_save: bool,
@@ -82,6 +136,8 @@ pub struct Settings {
     pub format_on_save: bool,
     /// Warm-on-open (C-08).
     pub warm: Warm,
+    /// Theme and fonts (B-07).
+    pub appearance: Appearance,
     /// Lines this build does not know, kept verbatim.
     other: Vec<String>,
 }
@@ -109,6 +165,21 @@ impl Settings {
                     }
                     _ => s.other.push(line.to_owned()),
                 },
+                Some((KEY_THEME, v)) if ThemePref::parse(v).is_some() => {
+                    s.appearance.theme = ThemePref::parse(v)
+                }
+                Some((KEY_UI_FONT, v)) if !v.trim().is_empty() => {
+                    s.appearance.ui_font_family = Some(v.trim().to_owned())
+                }
+                Some((KEY_CODE_FONT, v)) if !v.trim().is_empty() => {
+                    s.appearance.code_font_family = Some(v.trim().to_owned())
+                }
+                Some((KEY_UI_SIZE, v)) if v.trim().parse::<f32>().is_ok_and(f32::is_finite) => {
+                    s.appearance.ui_font_size = v.trim().parse().ok()
+                }
+                Some((KEY_CODE_SIZE, v)) if v.trim().parse::<f32>().is_ok_and(f32::is_finite) => {
+                    s.appearance.code_font_size = v.trim().parse().ok()
+                }
                 _ if line.trim().is_empty() => {}
                 _ => s.other.push(line.to_owned()),
             }
@@ -150,6 +221,26 @@ impl Settings {
             out.push_str(if *on { " on " } else { " off " });
             out.push_str(p);
             out.push('\n');
+        }
+        let a = &self.appearance;
+        if let Some(t) = a.theme {
+            out.push_str(&format!("{KEY_THEME} {}\n", t.name()));
+        }
+        for (key, v) in [
+            (KEY_UI_FONT, &a.ui_font_family),
+            (KEY_CODE_FONT, &a.code_font_family),
+        ] {
+            if let Some(v) = v.as_deref().filter(|v| !v.contains(['\n', '\r'])) {
+                out.push_str(&format!("{key} {v}\n"));
+            }
+        }
+        for (key, v) in [
+            (KEY_UI_SIZE, a.ui_font_size),
+            (KEY_CODE_SIZE, a.code_font_size),
+        ] {
+            if let Some(v) = v {
+                out.push_str(&format!("{key} {v}\n"));
+            }
         }
         for l in &self.other {
             out.push_str(l);
@@ -252,6 +343,25 @@ mod tests {
         let back = Settings::parse(&s.to_text());
         assert_eq!(back, s);
         assert_eq!(back.warm.folders.len(), 1);
+    }
+
+    #[test]
+    fn appearance_defaults_to_the_os_and_round_trips() {
+        assert_eq!(Settings::default().appearance, super::Appearance::default());
+        let s = Settings::parse(
+            "iridis-settings 1\nui.theme light\nui.font_family Inter\nui.font_size 14\n\
+             editor.font_family JetBrains Mono\neditor.font_size 13.5\nui.theme bogus\n",
+        );
+        let a = &s.appearance;
+        assert_eq!(a.theme, Some(super::ThemePref::Light));
+        assert_eq!(a.ui_font_family.as_deref(), Some("Inter"));
+        assert_eq!(a.code_font_family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!((a.ui_font_size, a.code_font_size), (Some(14.), Some(13.5)));
+        assert!(
+            s.to_text().contains("ui.theme bogus\n"),
+            "a bad value is kept"
+        );
+        assert_eq!(Settings::parse(&s.to_text()), s);
     }
 
     #[test]

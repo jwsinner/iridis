@@ -6,6 +6,7 @@
 //! document is edited, then "edited since": diagnostics an edit touched are dropped at once
 //! and the rest follow the text (ADR 0242). A new set from Expert replaces the file's.
 
+use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -237,7 +238,7 @@ impl Render for ProblemsPanel {
                 .track_focus(&self.focus)
                 .size_full()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(msg)
                 .into_any_element();
@@ -279,14 +280,19 @@ fn render_row(ix: usize, row: &Row, cx: &mut Context<ProblemsPanel>) -> AnyEleme
             .flex()
             .items_center()
             .gap_2()
-            .text_sm()
+            .text_ui()
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(display.clone()),
             )
             .child(div().text_color(muted).child(format!("{count}")))
-            .child(div().text_xs().text_color(muted).child(freshness.clone()))
+            .child(
+                div()
+                    .text_small()
+                    .text_color(muted)
+                    .child(freshness.clone()),
+            )
             .into_any_element(),
         Row::Item { path, problem } => {
             let first_line = problem
@@ -304,22 +310,22 @@ fn render_row(ix: usize, row: &Row, cx: &mut Context<ProblemsPanel>) -> AnyEleme
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_sm()
+                .text_ui()
                 .cursor_pointer()
                 .hover(|s| s.bg(hover))
                 .child(severity_icon(problem.severity, cx))
                 .child(
                     div()
-                        .text_xs()
+                        .text_small()
                         .text_color(muted)
                         .w(px(52.))
                         .child(severity_word(problem.severity)),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(first_line))
                 .when_some(problem.source.clone(), |d, s| {
-                    d.child(div().text_xs().text_color(muted).child(s))
+                    d.child(div().text_small().text_color(muted).child(s))
                 })
-                .child(div().text_xs().text_color(muted).child(format!(
+                .child(div().text_small().text_color(muted).child(format!(
                     "[{}:{}]",
                     at.line + 1,
                     at.col + 1

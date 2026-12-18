@@ -11,6 +11,7 @@
 mod actions;
 mod app_browser;
 mod assets;
+mod design;
 mod diff_view;
 mod editor;
 mod exunit_ui;
@@ -120,10 +121,16 @@ fn main() {
 
             let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
             let mut options = WindowOptions {
+                // macOS: a unified title bar and toolbar (ADR 0453): the system title bar is
+                // transparent and the toolbar draws under the traffic lights, which it owns
+                // the drag and double-click of.
                 titlebar: Some(TitlebarOptions {
                     title: Some("Iridis".into()),
-                    ..Default::default()
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then_some(workspace::chrome::TRAFFIC_LIGHTS),
                 }),
+                app_owns_titlebar_drag: cfg!(target_os = "macos"),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(640.), px(400.))),
                 app_id: Some("dev.iridis.Iridis".into()),

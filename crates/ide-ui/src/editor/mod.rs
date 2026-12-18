@@ -1785,72 +1785,79 @@ impl Editors {
     }
 
     fn render_tab(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // U-01 (ADR 0453): flat tabs on the panel colour, the active one on the editor's
+        // colour with an accent underline; the close button appears on hover and stands in
+        // for the unsaved dot.
+        use crate::design::{self, TypeScale as _, icon, radius, size, space};
         let tab = &self.tabs[ix];
-        let theme = cx.theme();
+        let p = *design::colors(cx);
         let active = self.active == Some(ix);
         let dirty = tab.dirty;
         let group: SharedString = SharedString::from(format!("tab-{ix}"));
+        let (hover, pressed) = (p.hover, p.pressed);
         div()
             .id(("tab", ix))
             .group(group.clone())
             .relative()
             .flex()
+            .flex_none()
             .items_center()
-            .gap_1()
+            .gap(space::S1_5)
             .h_full()
-            .pl_3()
-            .pr_1()
-            .text_sm()
+            .pl(space::S3)
+            .pr(space::S1_5)
+            .text_ui()
             .border_r_1()
-            .border_color(theme.border)
+            .border_color(p.border)
             .cursor_pointer()
+            .child(
+                Icon::new(IconName::File)
+                    .size(icon::SM)
+                    .text_color(if active { p.link } else { p.text_subtle }),
+            )
             .when(active, |d| {
-                d.bg(theme.tab_active)
-                    .text_color(theme.tab_active_foreground)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(2.))
-                            .bg(theme.primary),
-                    )
+                d.bg(p.editor).text_color(p.text).child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(size::INDICATOR)
+                        .bg(p.accent),
+                )
             })
             .when(!active, |d| {
-                d.bg(theme.tab)
-                    .text_color(theme.tab_foreground)
-                    .hover(|s| s.bg(theme.list_hover))
+                d.text_color(p.text_muted).hover(move |s| s.bg(hover))
             })
             .child(
                 div()
                     .child(tab.title.clone())
                     .when(tab.read_only, |d| d.italic())
-                    .when(tab.deleted, |d| {
-                        d.line_through().text_color(theme.muted_foreground)
-                    }),
+                    .when(tab.deleted, |d| d.line_through().text_color(p.text_subtle)),
             )
             .when(tab.conflict.is_some(), |d| {
                 d.child(
                     Icon::new(IconName::TriangleAlert)
-                        .xsmall()
-                        .text_color(theme.warning),
+                        .size(icon::SM)
+                        .text_color(p.warning),
                 )
             })
             .child(
                 div()
                     .id(("tab-close", ix))
-                    .size(px(18.))
+                    .size(size::ICON_BUTTON_SM)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_sm()
-                    .hover(|s| s.bg(theme.muted))
+                    .rounded(radius::SM)
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(pressed))
                     .child(
                         div()
                             .when(dirty, |d| {
-                                d.group_hover(group.clone(), |s| s.invisible())
-                                    .child(div().size(px(8.)).rounded_full().bg(theme.foreground))
+                                d.group_hover(group.clone(), |s| s.invisible()).child(
+                                    div().size(size::DOT).rounded(radius::FULL).bg(p.text_muted),
+                                )
                             })
                             .when(!dirty, |d| {
                                 d.invisible().group_hover(group.clone(), |s| s.visible())
@@ -1861,7 +1868,7 @@ impl Editors {
                             .absolute()
                             .invisible()
                             .group_hover(group.clone(), |s| s.visible())
-                            .child(Icon::new(IconName::Close).xsmall()),
+                            .child(Icon::new(IconName::Close).size(icon::SM)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -1897,23 +1904,28 @@ impl Render for Editors {
             theme.muted_foreground,
             theme.tab_bar,
         );
-        let mono = theme.mono_font_family.clone();
         let Some(active) = self.active() else {
+            use crate::design::{TypeScale as _, space};
+            let _ = muted;
             return div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_2()
+                .gap(space::S2)
                 .bg(bg)
-                .text_color(muted)
-                .text_sm()
-                .child(div().text_xl().child("Iridis"))
-                .child(hint("Go to File", "Ctrl+P", &mono))
-                .child(hint("Go to Symbol", "Ctrl+Shift+O", &mono))
-                .child(hint("Command Palette", "Ctrl+Shift+P", &mono))
-                .child(hint("Open Folder", "Ctrl+O", &mono))
+                .child(
+                    div()
+                        .pb(space::S2)
+                        .text_heading()
+                        .text_color(crate::design::colors(cx).text_subtle)
+                        .child("Iridis"),
+                )
+                .child(hint("Go to File", "Ctrl+P", cx))
+                .child(hint("Go to Symbol", "Ctrl+Shift+O", cx))
+                .child(hint("Command Palette", "Ctrl+Shift+P", cx))
+                .child(hint("Open Folder", "Ctrl+O", cx))
                 .into_any_element();
         };
         let active_path = active.path.clone();
@@ -1930,7 +1942,7 @@ impl Render for Editors {
             .child(
                 div()
                     .id("tab-strip")
-                    .h(px(34.))
+                    .h(crate::design::size::TAB_STRIP)
                     .flex_none()
                     .flex()
                     .bg(tab_bar)
@@ -2023,15 +2035,16 @@ impl Editors {
     }
 }
 
-fn hint(label: &'static str, keys: &'static str, mono: &SharedString) -> impl IntoElement {
+fn hint(label: &'static str, keys: &'static str, cx: &App) -> impl IntoElement {
+    use crate::design::{TypeScale as _, space, ui};
     div()
         .flex()
-        .gap_4()
-        .child(div().w(px(160.)).text_right().child(label))
-        .child(
-            div()
-                .w(px(160.))
-                .font_family(mono.clone())
-                .child(crate::actions::shortcut_label(keys)),
-        )
+        .items_center()
+        .justify_between()
+        .gap(space::S6)
+        .w(rems(16.))
+        .text_ui()
+        .text_color(crate::design::colors(cx).text_muted)
+        .child(label)
+        .child(ui::kbd(crate::actions::shortcut_label(keys), cx))
 }

@@ -3,6 +3,7 @@
 //! and [`Editors`](crate::editor::Editors), the bottom panel (PROBLEMS, REFERENCES), the
 //! language actions and the Expert status dialog (state, last crash, Restart).
 
+use crate::design::{TypeScale as _, radius};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
@@ -190,7 +191,7 @@ impl Workspace {
                 .h_full()
                 .flex()
                 .items_center()
-                .text_xs()
+                .text_small()
                 .cursor_pointer()
                 .text_color(if on { fg } else { muted })
                 .when(on, |d| d.border_b_2().border_color(fg))
@@ -287,7 +288,7 @@ impl Workspace {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
@@ -355,11 +356,11 @@ impl Workspace {
                             .max_h(px(260.))
                             .overflow_y_scroll()
                             .p_2()
-                            .rounded_md()
+                            .rounded(radius::MD)
                             .border_1()
                             .border_color(border)
                             .font_family(mono.clone())
-                            .text_xs()
+                            .text_small()
                             .whitespace_normal()
                             .child(if stderr.is_empty() {
                                 SharedString::new_static("(nothing)")
@@ -392,7 +393,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(explain.clone())
                         .child(div().text_color(muted).child(
                             "Expert's own log is in the project's .expert folder. Editing \

@@ -10,6 +10,7 @@
 //! threads wake this view through a bounded(1) channel, so nothing runs while the app is
 //! quiet.
 
+use crate::design::TypeScale as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -260,7 +261,7 @@ impl ConsoleView {
             .px_2()
             .border_b_1()
             .border_color(border)
-            .text_xs()
+            .text_small()
             .child(
                 div()
                     .font_family(theme.mono_font_family.clone())
@@ -329,7 +330,7 @@ impl Render for ConsoleView {
             return div()
                 .size_full()
                 .p_3()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child(text)
                 .into_any_element();
@@ -343,7 +344,7 @@ impl Render for ConsoleView {
                 if count == 0 {
                     div()
                         .p_3()
-                        .text_xs()
+                        .text_small()
                         .text_color(muted)
                         .child("No output yet.")
                         .into_any_element()

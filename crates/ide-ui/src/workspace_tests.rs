@@ -10,6 +10,7 @@
 //! one. Unsaved files are offered to be saved first. Untrusted folders get the reason
 //! instead of a run.
 
+use crate::design::TypeScale as _;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -652,7 +653,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(div().text_color(muted).child(
                             "The task and its arguments, as after `mix` on the command line. \
                              It runs in the project's directory (or the umbrella app of the \

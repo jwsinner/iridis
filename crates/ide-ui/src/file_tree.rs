@@ -14,6 +14,7 @@
 //! Ignored entries and `deps/` / `_build/` are dimmed; those directories are listed without
 //! their contents (`UNLOADED`) until expanded, which asks the workspace to load them.
 
+use crate::design::{TypeScale as _, radius};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -433,7 +434,7 @@ impl FileTree {
                         .items_center()
                         .gap_1()
                         .pl(px(6. + (e.depth + 1) as f32 * INDENT + 14.))
-                        .text_sm()
+                        .text_ui()
                         .text_color(muted)
                         .child(Spinner::new().xsmall().color(muted))
                         .child("Loading…")
@@ -489,7 +490,7 @@ impl FileTree {
                     .gap_1()
                     .pl(px(6. + e.depth as f32 * INDENT))
                     .pr_2()
-                    .text_sm()
+                    .text_ui()
                     .text_color(match git_badge {
                         Some((_, c)) if !dimmed => c,
                         _ if dimmed => muted,
@@ -518,10 +519,10 @@ impl FileTree {
                             div()
                                 .ml_auto()
                                 .px_1()
-                                .rounded_sm()
+                                .rounded(radius::SM)
                                 .border_1()
                                 .border_color(muted)
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child(badge),
                         )
@@ -532,7 +533,7 @@ impl FileTree {
                                 .when(badge.is_empty(), |d| d.ml_auto())
                                 .flex_none()
                                 .w(px(12.))
-                                .text_xs()
+                                .text_small()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color)
                                 .child(if e.is_dir { "•" } else { letter }),
@@ -596,14 +597,14 @@ impl Render for FileTree {
         let body = if self.tree.is_none() {
             div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child("Loading…")
                 .into_any_element()
         } else if self.rows.is_empty() {
             div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child("Empty folder")
                 .into_any_element()

@@ -14,6 +14,7 @@
 //! `FilePlan::apply_to_disk` (re-checks the disk, atomic write) on the background executor.
 //! Refusals join the conflict list, and the search runs again.
 
+use crate::design::TypeScale as _;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -658,7 +659,7 @@ impl SearchPanel {
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_sm()
+                .text_ui()
                 .overflow_hidden()
                 .whitespace_nowrap();
             let el = match row {
@@ -666,7 +667,7 @@ impl SearchPanel {
                     let (name, why) = &self.conflicts[i as usize];
                     base.child(Icon::new(IconName::TriangleAlert).xsmall().text_color(warn))
                         .child(div().flex_none().text_color(fg).child(name.clone()))
-                        .child(div().text_xs().text_color(muted).child(why.clone()))
+                        .child(div().text_small().text_color(muted).child(why.clone()))
                         .into_any_element()
                 }
                 Row::File(fi) => {
@@ -686,14 +687,14 @@ impl SearchPanel {
                         .child(
                             div()
                                 .flex_1()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child(f.dir.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child(f.lines.len().to_string()),
                         )
@@ -718,14 +719,14 @@ impl SearchPanel {
                             div()
                                 .flex_none()
                                 .w(px(34.))
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child((line + 1).to_string()),
                         )
                         .child(
                             div()
                                 .font_family(mono.clone())
-                                .text_xs()
+                                .text_small()
                                 .text_color(fg)
                                 .child(StyledText::new(l.text.clone()).with_highlights(hl)),
                         )
@@ -758,7 +759,7 @@ impl SearchPanel {
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child(format!("{on} of {total}")),
                     )
@@ -786,14 +787,14 @@ impl SearchPanel {
                             div()
                                 .flex_none()
                                 .w(px(34.))
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child((v.line + 1).to_string()),
                         )
                         .child(
                             div()
                                 .font_family(mono.clone())
-                                .text_xs()
+                                .text_small()
                                 .text_color(if on { fg } else { muted })
                                 .child(StyledText::new(v.text.clone()).with_highlights(hl)),
                         )
@@ -936,7 +937,7 @@ impl Render for SearchPanel {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_xs()
+                            .text_small()
                             .text_color(if self.error.is_some() { danger } else { muted })
                             .when(busy, |d| d.child(Spinner::new().xsmall().color(muted)))
                             .child(status),

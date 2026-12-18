@@ -6,6 +6,7 @@
 //! the service's models through `Arc`s that a refresh swaps; the search runs over the
 //! interned table into a reused index vector, and only when the query or the table changed.
 
+use crate::design::{TypeScale as _, radius};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -125,10 +126,10 @@ pub fn button(
         .flex_none()
         .px_2()
         .py(px(1.))
-        .rounded_sm()
+        .rounded(radius::SM)
         .border_1()
         .border_color(border)
-        .text_xs()
+        .text_small()
         .child(label);
     if enabled {
         d.cursor_pointer()
@@ -310,7 +311,7 @@ impl RuntimeView {
         let close = div()
             .id("runtime-close")
             .px_1()
-            .rounded_sm()
+            .rounded(radius::SM)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(Icon::new(IconName::Close).small())
@@ -325,7 +326,7 @@ impl RuntimeView {
             .px_3()
             .border_b_1()
             .border_color(border)
-            .text_xs();
+            .text_small();
         let Some(slot) = svc.slot.as_ref() else {
             let text = match svc.starting {
                 Some(k) => format!("RUNTIME · starting ({})…", k.label()),
@@ -468,7 +469,7 @@ impl RuntimeView {
                 .py_1()
                 .border_b_1()
                 .border_color(border)
-                .text_xs()
+                .text_small()
                 .text_color(color)
                 .child(text)
                 .into_any_element()
@@ -526,7 +527,7 @@ impl RuntimeView {
             .flex()
             .flex_col()
             .gap_2()
-            .text_sm()
+            .text_ui()
             .child("Run the app to see its applications, supervision tree, processes and nodes.")
             .child(
                 div()
@@ -538,7 +539,7 @@ impl RuntimeView {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child("Run and Run in IEx load the runtime helper into the VM (read-only); Run Plain starts the same command without it."),
             )
@@ -548,7 +549,7 @@ impl RuntimeView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_xs()
+                        .text_small()
                         .child(div().text_color(warning).child(why))
                         .when(!self.trusted, |d| {
                             d.child(button(
@@ -603,7 +604,7 @@ impl RuntimeView {
                     .h_full()
                     .flex()
                     .items_center()
-                    .text_xs()
+                    .text_small()
                     .cursor_pointer()
                     .text_color(if on { fg } else { muted })
                     .when(on, |d| d.border_b_2().border_color(fg))
@@ -638,7 +639,7 @@ impl RuntimeView {
                 d.child(
                     div()
                         .px_2()
-                        .text_xs()
+                        .text_small()
                         .text_color(muted)
                         .child("refreshing…"),
                 )
@@ -693,7 +694,7 @@ impl RuntimeView {
                 .gap_1()
                 .pl(indent)
                 .pr_2()
-                .text_xs()
+                .text_small()
                 .whitespace_nowrap();
             let el = match row {
                 TreeRow::Node { id, .. } => {
@@ -783,7 +784,7 @@ impl RuntimeView {
                                 div()
                                     .id(("rt-restart", i))
                                     .px_1()
-                                    .rounded_sm()
+                                    .rounded(radius::SM)
                                     .bg(warn.opacity(0.18))
                                     .text_color(warn)
                                     .child(format!("↻ {restarts}"))
@@ -839,7 +840,7 @@ impl RuntimeView {
                         div()
                             .id(("rt-confirm", i))
                             .px_1()
-                            .rounded_sm()
+                            .rounded(radius::SM)
                             .border_1()
                             .border_color(warn)
                             .cursor_pointer()
@@ -901,7 +902,7 @@ impl RuntimeView {
             };
             return div()
                 .p_3()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child(text)
                 .into_any_element();
@@ -924,7 +925,14 @@ impl RuntimeView {
                     .vertical_scrollbar(&self.tree_scroll),
             )
             .when_some(note, |d, note| {
-                d.child(div().px_3().py_1().text_xs().text_color(muted).child(note))
+                d.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_small()
+                        .text_color(muted)
+                        .child(note),
+                )
             })
             .into_any_element()
     }
@@ -990,7 +998,7 @@ impl RuntimeView {
                     .items_center()
                     .gap_2()
                     .px_3()
-                    .text_xs()
+                    .text_small()
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .when(is_sel, |d| d.bg(active))
@@ -1079,7 +1087,7 @@ impl RuntimeView {
             };
             return div()
                 .p_3()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child(text)
                 .into_any_element();
@@ -1105,7 +1113,7 @@ impl RuntimeView {
                     .items_center()
                     .gap_2()
                     .px_3()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .border_b_1()
                     .border_color(border)
@@ -1138,7 +1146,7 @@ impl RuntimeView {
                 div()
                     .px_3()
                     .py_1()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child(if omitted > 0 {
                         format!(
@@ -1163,7 +1171,14 @@ impl RuntimeView {
                     }),
             )
             .when_some(note, |d, note| {
-                d.child(div().px_3().pb_1().text_xs().text_color(muted).child(note))
+                d.child(
+                    div()
+                        .px_3()
+                        .pb_1()
+                        .text_small()
+                        .text_color(muted)
+                        .child(note),
+                )
             })
             .into_any_element()
     }
@@ -1199,7 +1214,7 @@ impl RuntimeView {
             s
         };
         let head = |w: f32, t: &'static str| div().w(px(w)).flex_none().child(t);
-        let mut table = div().flex().flex_col().text_xs().child(
+        let mut table = div().flex().flex_col().text_small().child(
             div()
                 .h(px(ROW_H))
                 .flex()
@@ -1296,7 +1311,7 @@ impl RuntimeView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_xs()
+                    .text_small()
                     .child(div().text_color(fg).child(own_line))
                     .child(div().flex_1())
                     .child(button(
@@ -1310,17 +1325,17 @@ impl RuntimeView {
             )
             .child(table)
             .when(empty, |d| {
-                d.child(div().px_3().py_2().text_xs().text_color(muted).child(if loaded {
+                d.child(div().px_3().py_2().text_small().text_color(muted).child(if loaded {
                     "No connected peers. The IDE never starts distribution, connects to nodes or reads cookies."
                 } else {
                     "Not loaded yet: Refresh."
                 }))
             })
             .when(omitted > 0, |d| {
-                d.child(div().px_3().text_xs().text_color(muted).child(format!("… {omitted} more peers")))
+                d.child(div().px_3().text_small().text_color(muted).child(format!("… {omitted} more peers")))
             })
             .when_some(err, |d, e| {
-                d.child(div().px_3().text_xs().text_color(theme.danger).child(format!("Refresh failed: {e}")))
+                d.child(div().px_3().text_small().text_color(theme.danger).child(format!("Refresh failed: {e}")))
             })
             .into_any_element()
     }
@@ -1339,7 +1354,7 @@ impl RuntimeView {
         let Some((pid, label)) = self.selected_pid(cx) else {
             return div()
                 .p_3()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child("Select a process in the tree or the table.")
                 .into_any_element();
@@ -1396,12 +1411,12 @@ impl RuntimeView {
             .flex()
             .flex_col()
             .gap_1()
-            .text_xs()
+            .text_small()
             .border_b_1()
             .border_color(border)
             .child(
                 div()
-                    .text_sm()
+                    .text_ui()
                     .text_color(fg)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
@@ -1504,7 +1519,7 @@ impl RuntimeView {
                     .gap_1()
                     .pl(px(6. + 14. * row.depth as f32))
                     .pr_2()
-                    .text_xs()
+                    .text_small()
                     .font_family(mono.clone())
                     .whitespace_nowrap()
                     .hover(move |s| s.bg(hover))
@@ -1588,7 +1603,7 @@ impl RuntimeView {
         let Some(target) = ins.target.clone() else {
             return div()
                 .p_3()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child("State snapshots are taken only when you click Inspect State. They are bounded, read-only, never logged or saved.")
                 .into_any_element();
@@ -1600,7 +1615,7 @@ impl RuntimeView {
             .flex()
             .items_center()
             .gap_2()
-            .text_xs()
+            .text_small()
             .border_b_1()
             .border_color(border)
             .child(
@@ -1620,7 +1635,7 @@ impl RuntimeView {
                 };
                 div()
                     .p_3()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child(text)
                     .into_any_element()
@@ -1636,7 +1651,7 @@ impl RuntimeView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .text_xs()
+                    .text_small()
                     .child(div().text_color(bad).child(error_text(e)))
                     .when(too_large, |d| {
                         d.child(button(
@@ -1701,7 +1716,14 @@ impl RuntimeView {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().px_3().py_1().text_xs().text_color(muted).child(info))
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .text_small()
+                            .text_color(muted)
+                            .child(info),
+                    )
                     .when(masked > 0 && !opts.unmask, |d| {
                         d.child(
                             div()
@@ -1710,7 +1732,7 @@ impl RuntimeView {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .text_xs()
+                                .text_small()
                                 .child(div().text_color(warn).child(format!(
                                     "{masked} value{} masked (best-effort)",
                                     if masked == 1 { "" } else { "s" }
@@ -1733,7 +1755,7 @@ impl RuntimeView {
                         )
                     })
                     .when(opts.unmask, |d| {
-                        d.child(div().px_3().pb_1().text_xs().text_color(warn).child(
+                        d.child(div().px_3().pb_1().text_small().text_color(warn).child(
                             "Secrets revealed for this snapshot (not saved; inspect again to mask)",
                         ))
                     })

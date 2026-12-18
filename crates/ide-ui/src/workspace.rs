@@ -14,6 +14,7 @@
 //! the restored active file, focused; `index.syntactic_ready` (`ttw.s2`) the moment the
 //! outline and symbol search are built. `ttw.s3`/`ttw.s4` come from [`ProjectServices`].
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -43,6 +44,8 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 
 #[path = "workspace_app.rs"]
 mod app_flow;
+#[path = "workspace_chrome.rs"]
+pub(crate) mod chrome;
 #[path = "workspace_fetch.rs"]
 mod fetch_flow;
 #[path = "workspace_files.rs"]
@@ -986,13 +989,13 @@ impl Workspace {
                     .py_1()
                     .child(
                         div()
-                            .text_sm()
+                            .text_ui()
                             .font_family(mono.clone())
                             .child(path.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_small()
                             .text_color(if *warn { warn_color } else { muted })
                             .child(detail.clone()),
                     )
@@ -1038,7 +1041,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(div().text_sm().text_color(muted).child(
+                        .child(div().text_ui().text_color(muted).child(
                             "Iridis closed without saving these files. Restore puts the \
                              unsaved text back in the editor (not saved yet; Undo returns to \
                              the file on disk).",
@@ -1415,7 +1418,7 @@ impl Workspace {
                 div()
                     .flex()
                     .gap_3()
-                    .text_sm()
+                    .text_ui()
                     .child(
                         div()
                             .w(px(150.))
@@ -1433,36 +1436,33 @@ impl Workspace {
     }
 
     fn render_nav(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (sidebar, border, fg, muted) = (
-            theme.sidebar,
-            theme.sidebar_border,
-            theme.foreground,
-            theme.muted_foreground,
-        );
-        // Icon tabs (ADR 0324): six navigators do not fit as words in a 300 px column.
-        // The active one's name is written next to them; each icon has a tooltip.
-        let hover = theme.list_hover;
+        use crate::design::{self, icon, radius, size, space};
+        let p = *design::colors(cx);
+        // Icon tabs (ADR 0324, restyled in ADR 0453): six navigators do not fit as words in
+        // the column. The active one is filled and its name follows; each has a tooltip.
         let tab = |id: &'static str,
-                   icon: Icon,
+                   icon_name: Icon,
                    label: &'static str,
                    which: NavTab,
                    active: NavTab,
                    cx: &mut Context<Self>| {
             let is_active = which == active;
+            let (hover, fg, muted, sel) = (p.hover, p.text, p.text_muted, p.selected);
             div()
                 .id(id)
-                .w(px(28.))
-                .h(px(28.))
+                .size(size::ICON_BUTTON)
+                .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_sm()
+                .rounded(radius::SM)
                 .cursor_pointer()
                 .text_color(if is_active { fg } else { muted })
-                .hover(move |s| s.bg(hover))
-                .when(is_active, |d| d.border_b_2().border_color(fg))
-                .child(icon.small())
+                .when(is_active, move |d| d.bg(sel))
+                .when(!is_active, move |d| {
+                    d.hover(move |s| s.bg(hover).text_color(fg))
+                })
+                .child(icon_name.size(icon::MD))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
                 })
@@ -1488,31 +1488,23 @@ impl Workspace {
             NavTab::Packages => self.hex.panel.clone().into(),
         };
         let title = match active {
-            NavTab::Files => "FILES",
-            NavTab::Outline => "APPLICATION",
-            NavTab::Search => "SEARCH",
-            NavTab::Tests => "TESTS",
-            NavTab::Changes => "CHANGES",
-            NavTab::Packages => "PACKAGES",
+            NavTab::Files => "Files",
+            NavTab::Outline => "Application",
+            NavTab::Search => "Search",
+            NavTab::Tests => "Tests",
+            NavTab::Changes => "Changes",
+            NavTab::Packages => "Packages",
         };
         use gpui_kit::assets::IconName as X;
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(sidebar)
-            .border_r_1()
-            .border_color(border)
+            .bg(p.panel)
             .child(
-                div()
-                    .h(px(34.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .px_1()
-                    .border_b_1()
-                    .border_color(border)
+                crate::design::ui::panel_header(cx)
+                    .gap(space::S0_5)
+                    .px(space::S1_5)
                     .child(tab(
                         "nav-files",
                         Icon::new(X::Files),
@@ -1563,10 +1555,10 @@ impl Workspace {
                     ))
                     .child(
                         div()
-                            .pl_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted)
+                            .pl(space::S2)
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(p.text)
                             .truncate()
                             .child(title),
                     ),
@@ -1994,6 +1986,7 @@ impl Render for Workspace {
                     cx.quit();
                 }
             }))
+            .child(self.render_toolbar(window, cx))
             .children(self.render_trust_banner(cx))
             .children(self.render_toolchain_banner(cx))
             .child(div().flex_1().min_h_0().child(if no_project {
@@ -2018,31 +2011,59 @@ impl Render for Workspace {
 }
 
 fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    use crate::design::{self, icon, space, ui};
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    let p = *design::colors(cx);
+    let hint = |label: &'static str, keys: &'static str, cx: &App| {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::S6)
+            .w(rems(16.))
+            .text_ui()
+            .text_color(p.text_muted)
+            .child(label)
+            .child(ui::kbd(crate::actions::shortcut_label(keys), cx))
+    };
     div()
         .size_full()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_3()
-        .child(Icon::new(IconName::FolderOpen).large().text_color(muted))
-        .child(div().text_xl().child("Open an Elixir project"))
+        .gap(space::S3)
+        .bg(p.editor)
+        .child(
+            Icon::new(IconName::FolderOpen)
+                .size(icon::XL)
+                .text_color(p.text_subtle),
+        )
+        .child(div().text_heading().child("Open an Elixir project"))
         .child(
             div()
-                .id("welcome-open")
-                .px_4()
-                .py_2()
-                .rounded_md()
-                .bg(theme.primary)
-                .text_color(theme.primary_foreground)
-                .cursor_pointer()
-                .child(SharedString::from(format!(
-                    "Open Folder…  ({})",
-                    crate::actions::shortcut_label("Ctrl+O")
-                )))
-                .on_click(cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx))),
+                .text_ui()
+                .text_color(p.text_muted)
+                .child("A folder with a mix.exs. Iridis asks before it runs anything in it."),
+        )
+        .child(
+            div().pt(space::S2).child(
+                Button::new("welcome-open")
+                    .primary()
+                    .label("Open Folder…")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx)),
+                    ),
+            ),
+        )
+        .child(
+            div()
+                .pt(space::S6)
+                .flex()
+                .flex_col()
+                .gap(space::S2)
+                .child(hint("Open Folder", "Ctrl+O", cx))
+                .child(hint("Command Palette", "Ctrl+Shift+P", cx)),
         )
 }
 

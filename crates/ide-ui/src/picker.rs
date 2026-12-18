@@ -9,6 +9,7 @@
 //! (`ListMatcher`, tested with `assert_allocs!`). Only visible rows are rendered and
 //! highlighted. ADR 0194.
 
+use crate::design::{TypeScale as _, radius};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -370,16 +371,16 @@ impl Picker {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_sm()
+                    .text_ui()
                     .text_color(fg)
-                    .rounded_md()
+                    .rounded(radius::MD)
                     .when(selected, |d| d.bg(sel_bg))
                     .when(!item.badge.is_empty(), |d| {
                         d.child(
                             div()
                                 .w(px(14.))
                                 .flex_none()
-                                .text_xs()
+                                .text_small()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(badge_color)
                                 .child(item.badge),
@@ -395,18 +396,18 @@ impl Picker {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child(item.detail.clone()),
                     )
                     .when_some(hint, |d, h| {
-                        d.child(div().flex_none().text_xs().text_color(muted).child(h))
+                        d.child(div().flex_none().text_small().text_color(muted).child(h))
                     })
                     .when_some(item.disabled.clone(), |d, why| {
                         d.text_color(muted).child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .italic()
                                 .child(why),
@@ -416,7 +417,7 @@ impl Picker {
                         d.child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child(item.right.clone()),
                         )
@@ -487,7 +488,7 @@ impl Render for Picker {
                     .bg(popover)
                     .border_1()
                     .border_color(border)
-                    .rounded_lg()
+                    .rounded(radius::LG)
                     .shadow_lg()
                     .overflow_hidden()
                     .child(
@@ -499,7 +500,7 @@ impl Render for Picker {
                     .child(if count == 0 {
                         div()
                             .p_3()
-                            .text_sm()
+                            .text_ui()
                             .text_color(muted)
                             .child("No matches")
                             .into_any_element()
@@ -522,7 +523,7 @@ impl Render for Picker {
                             .py_1()
                             .border_t_1()
                             .border_color(border)
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .flex()
                             .child(match self.mode {

@@ -12,6 +12,7 @@
 //! known after a run"), tests a run no longer reported, results from an older version of
 //! the file ("outdated"), and results of stale runs. Never-run static tests are dimmed.
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -412,7 +413,7 @@ impl TestsNav {
                 .gap_1()
                 .pl(px(6. + depth as f32 * INDENT))
                 .pr_1()
-                .text_sm()
+                .text_ui()
                 .text_color(if dim { muted } else { fg })
                 .when(selected, |d| d.bg(sel_bg))
                 .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
@@ -443,7 +444,7 @@ impl TestsNav {
                         div()
                             .w(px(14.))
                             .flex_none()
-                            .text_xs()
+                            .text_small()
                             .font_weight(FontWeight::BOLD)
                             .text_color(kind_color)
                             .child(kind_badge),
@@ -461,12 +462,18 @@ impl TestsNav {
                     div()
                         .flex_none()
                         .px_1()
-                        .text_xs()
+                        .text_small()
                         .text_color(color)
                         .child(b)
                 }))
                 .when(!detail.is_empty(), |d| {
-                    d.child(div().flex_none().text_xs().text_color(muted).child(detail))
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_small()
+                            .text_color(muted)
+                            .child(detail),
+                    )
                 })
                 .when_some(target.clone(), |d, (t, title)| {
                     let (tip_shared, tip_blocked) = (self.shared.clone(), self.blocked.clone());
@@ -572,8 +579,8 @@ impl TestsNav {
                 .items_center()
                 .gap_1()
                 .px_1()
-                .rounded_sm()
-                .text_xs()
+                .rounded(radius::SM)
+                .text_small()
                 .text_color(if off { muted } else { fg })
                 .when(!off, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
                 .child(
@@ -614,14 +621,14 @@ impl TestsNav {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child(summary)
                     .child(
                         div()
                             .ml_auto()
                             .px_1()
-                            .rounded_sm()
+                            .rounded(radius::SM)
                             .border_1()
                             .border_color(accent)
                             .text_color(accent)
@@ -688,8 +695,8 @@ impl TestsNav {
                             .items_center()
                             .gap_1()
                             .px_1()
-                            .rounded_sm()
-                            .text_xs()
+                            .rounded(radius::SM)
+                            .text_small()
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover))
                             .text_color(if stale { fg } else { muted })
@@ -715,7 +722,7 @@ impl TestsNav {
                     ),
             )
             .when(!self.trusted, |d| {
-                d.child(div().px_3().pb_1().text_xs().text_color(muted).child(
+                d.child(div().px_3().pb_1().text_small().text_color(muted).child(
                     "Restricted mode: the tree is read from files. Trust this \
                              folder to run tests.",
                 ))
@@ -786,7 +793,7 @@ impl Render for TestsNav {
         let body = if self.loaded && self.rows.is_empty() {
             div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child("No test files (*_test.exs) under the apps' test directories")
                 .into_any_element()
