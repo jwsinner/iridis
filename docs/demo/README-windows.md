@@ -26,21 +26,23 @@ its version.
 
 ## Restricted mode and trust
 
-Opening a folder never runs anything in it. A folder you haven't trusted opens in
-**restricted mode**: a banner across the top asks **Trust this folder?** and says what would
-run (`docs/demo/img/trust-banner.png`). In restricted mode you can browse, edit, save, search
-and use the outline and Application view. Iridis doesn't start Elixir, Mix, Expert or any
-version manager (`.tool-versions`, `mise.toml`) for that folder. The status bar shows
-**⚠ Restricted**, and the Elixir version found on `PATH` carries "(not verified)".
+Opening a folder never runs anything in it. A folder you haven't trusted opens behind a
+dialog, **Trust this folder?**, that shows the folder and says what would run
+(`docs/demo/img/u01-trust-dark.png`). The tree and the file load behind it. In restricted
+mode you can browse, edit, save, search and use the outline and Application view. Iridis
+doesn't start Elixir, Mix, Expert or any version manager (`.tool-versions`, `mise.toml`) for
+that folder. The status bar shows **⚠ Restricted mode**, and the Elixir version found on
+`PATH` carries "(not verified)".
 
-- **Trust folder** remembers the folder (and every folder inside it) and starts the project's
+- **Trust Folder** remembers the folder (and every folder inside it) and starts the project's
   toolchain and the language server (Expert). The status bar turns to **✓ Trusted**, and the
   Elixir version is checked by running it. The first time, Iridis asks before downloading
   Expert.
-- **Keep restricted** hides the banner until you open the folder again. Click **Restricted** in
-  the status bar to bring it back.
-- **What is restricted mode?** shows what is allowed with and without trust
-  (`docs/demo/img/trust-restricted-mode.png`).
+- **Open in Restricted Mode** (it has the focus, so Enter picks it), Esc or closing the
+  dialog keep the folder restricted. Click **Restricted mode** in the status bar to see the
+  dialog again; Run, tests, Mix tasks and Restart Expert also bring it back instead of
+  failing.
+- **What is restricted mode?** shows what is allowed with and without trust.
 - To take trust back, click **Trusted** in the status bar and choose **Revoke Trust**, or use
   **Revoke Trust for This Folder** in the palette. If something of the project is running
   (the language server), Iridis asks first and stops it. **Manage Trusted Folders…** in the
@@ -50,7 +52,7 @@ version manager (`.tool-versions`, `mise.toml`) for that folder. The status bar 
   damaged, every folder is treated as untrusted and Iridis offers to reset it. Trusting or
   revoking in one window applies to other Iridis windows when you switch to them.
 
-The bundled `sample_project` opens restricted too. Click **Trust folder** to see the
+The bundled `sample_project` opens restricted too. Click **Trust Folder** to see the
 toolchain verified and Expert start.
 
 ## Setting up Elixir from Iridis

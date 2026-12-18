@@ -71,9 +71,8 @@ impl Workspace {
                     this.close_aux(window, cx);
                     this.open_file(p, Some(l), window, cx);
                 }
-                RemoveEvent::Trust => {
-                    this.trust_folder(window, cx);
-                }
+                // The trust dialog says what trusting runs (ADR 0455).
+                RemoveEvent::Trust => this.open_trust_dialog(window, cx),
             },
         );
         self.remove_plan(view.downgrade(), target, cx);

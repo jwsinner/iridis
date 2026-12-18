@@ -116,9 +116,8 @@ impl Workspace {
             |this, _, ev: &RuntimeViewEvent, window, cx| match ev {
                 RuntimeViewEvent::Close => this.close_aux(window, cx),
                 RuntimeViewEvent::Run(kind) => this.run_app(*kind, window, cx),
-                RuntimeViewEvent::Trust => {
-                    this.trust_folder(window, cx);
-                }
+                // The trust dialog says what trusting runs (ADR 0455).
+                RuntimeViewEvent::Trust => this.open_trust_dialog(window, cx),
                 RuntimeViewEvent::Source { module, function } => {
                     this.runtime_source(module.clone(), function.clone(), cx)
                 }

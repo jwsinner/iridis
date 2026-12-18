@@ -102,9 +102,11 @@ Nothing is installed outside these places:
 ## Restricted mode and trust
 
 These work as on Windows. Opening a folder never runs anything in it. A folder you haven't
-trusted opens in **restricted mode**, and **Trust folder** in the banner lets Iridis start
-Elixir, Mix and Expert for it. The bundled `sample_project` opens restricted too: click
-**Trust folder** to see the toolchain checked and Expert start (the first time, Iridis asks
+trusted opens behind a **Trust this folder?** dialog: **Trust Folder** lets Iridis start
+Elixir, Mix and Expert for it; **Open in Restricted Mode** (focused, so Return picks it), Esc
+or closing the dialog keep it restricted, and **Restricted mode** in the status bar brings
+the dialog back. The bundled `sample_project` opens restricted too: click
+**Trust Folder** to see the toolchain checked and Expert start (the first time, Iridis asks
 before downloading Expert for macOS arm64, checked against its SHA-256).
 
 ## Setting up Elixir from Iridis

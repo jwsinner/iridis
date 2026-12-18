@@ -20,16 +20,12 @@ use std::path::{Path, PathBuf};
 /// `(file under src/, violations allowed)`. Shrink-only.
 const ALLOWED: &[(&str, usize)] = &[
     ("diff_view.rs", 2),
-    ("editor/breadcrumbs.rs", 2),
-    ("editor/mod.rs", 2),
+    ("editor/mod.rs", 1),
     ("exunit_ui/dock.rs", 3),
     ("exunit_ui/failure.rs", 5),
     ("exunit_ui/nav.rs", 1),
     ("floor.rs", 4),
     ("git_ui/changes.rs", 1),
-    ("hex_ui/detail.rs", 34),
-    ("hex_ui/fetch.rs", 27),
-    ("hex_ui/mod.rs", 12),
     ("lsp/providers.rs", 1),
     ("outline/mod.rs", 4),
     ("picker.rs", 1),

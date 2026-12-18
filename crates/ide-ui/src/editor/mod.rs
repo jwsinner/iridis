@@ -24,6 +24,7 @@ mod session_view;
 mod syntactic;
 pub mod syntax;
 
+use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -2171,7 +2172,7 @@ impl Editors {
             .gap_2()
             .px_3()
             .py_1()
-            .text_sm()
+            .text_ui()
             .border_b_1()
             .border_color(border)
             .bg(warn.opacity(0.12))
