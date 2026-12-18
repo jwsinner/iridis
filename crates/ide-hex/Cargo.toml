@@ -3,6 +3,7 @@ name = "ide-hex"
 description = "Hex search, metadata cache, deps edit planner, fetch and rollback"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

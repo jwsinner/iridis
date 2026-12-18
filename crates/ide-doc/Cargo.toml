@@ -3,6 +3,7 @@ name = "ide-doc"
 description = "Document store: rope, versions, undo groups, recovery snapshots, encoding and line endings"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
