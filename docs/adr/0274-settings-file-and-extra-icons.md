@@ -19,8 +19,8 @@ stop, hourglass, flask, …) that gpui-kit's default component set (101 icons) l
   extras; its README measures ~19 KiB for 10 extras vs ~1 MiB for `AllAssets`. Lucide's ISC
   licence permits use with the copyright and permission notice. The default icons already
   come from the same catalog, so no new licence enters the build; `cargo xtask notices`
-  (ADR 0281, on main) picks licence files by name, which should include the crate's
-  `LICENSE-LUCIDE` (to confirm when this branch meets it).
+  (ADR 0281) already ships the crate's `LICENSE-LUCIDE` (checked on this branch after merging
+  main: "gpui-kit-assets 1.0.0 (LICENSE-LUCIDE)" with the Lucide and Feather notices).
 
 ## Alternatives
 
