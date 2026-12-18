@@ -1,0 +1,90 @@
+# Tier 3 nightly reference run on the founder's Linux machine (tickets.md §3.5, ADR 0042).
+# Skipped until the self-hosted runner exists and the repository variable
+# IRIDIS_PERF_RUNNER is 'true' (perf/machines.md).
+#
+# 1. `cargo xtask perf-e2e` writes a result file; it is pushed to the `perf-results` branch,
+#    which keeps the nightly history without a PR per night.
+# 2. `cargo xtask perf ratchet` reads that history. If a budget was beaten by > 10% in the
+#    last seven runs, it opens (or updates) a PR tightening perf/budgets.toml, with the
+#    result files it used. The founder approves it (protected path).
+name: perf-nightly
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  nightly:
+    if: vars.IRIDIS_PERF_RUNNER == 'true'
+    runs-on: [self-hosted, linux, iridis-perf]
+    timeout-minutes: 90
+    concurrency:
+      group: iridis-perf-runner
+      cancel-in-progress: false
+    env:
+      IRIDIS_PERF_MACHINE: ${{ vars.IRIDIS_PERF_MACHINE || 'founder-linux' }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - name: Check out the result history
+        run: |
+          git config user.name "iridis-perf-bot"
+          git config user.email "iridis-perf-bot@users.noreply.github.com"
+          rm -rf target/perf/history && git worktree prune
+          if git fetch origin perf-results; then
+            git worktree add --detach target/perf/history origin/perf-results
+          else
+            git worktree add --orphan -b perf-results target/perf/history
+          fi
+      - name: Fix CPU frequency
+        run: sudo -n /usr/local/sbin/iridis-bench-cpu lock
+      - name: End-to-end scenarios
+        id: e2e
+        continue-on-error: true
+        run: cargo xtask perf-e2e --out target/perf/history/perf/results
+      - name: Release CPU frequency
+        if: always()
+        run: sudo -n /usr/local/sbin/iridis-bench-cpu unlock
+      - name: Record the result on perf-results
+        run: |
+          cd target/perf/history
+          git add perf/results
+          git -c user.name=iridis-perf-bot -c user.email=iridis-perf-bot@users.noreply.github.com \
+            commit -q -m "nightly $(date -u +%F) $(git -C ../../.. rev-parse --short HEAD)"
+          git push origin HEAD:refs/heads/perf-results
+      - name: Ratchet
+        run: |
+          rm -f target/perf/ratchet-pr.md
+          cargo xtask perf ratchet --results target/perf/history/perf/results \
+            --write --pr-body target/perf/ratchet-pr.md
+      - name: Open the ratchet PR
+        if: hashFiles('target/perf/ratchet-pr.md') != ''
+        run: |
+          branch="perf/ratchet-$(date -u +%Y%m%d)"
+          git switch -c "$branch"
+          mkdir -p perf/results
+          cp -r target/perf/history/perf/results/. perf/results/
+          git add perf/budgets.toml perf/results
+          git commit -q -m "perf: ratchet budgets ($(date -u +%F))"
+          git push -f origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "perf: ratchet budgets ($(date -u +%F))" \
+            --body-file target/perf/ratchet-pr.md \
+            || gh pr edit "$branch" --body-file target/perf/ratchet-pr.md
+      - name: Fail if a budget was exceeded
+        if: steps.e2e.outcome == 'failure'
+        run: exit 1

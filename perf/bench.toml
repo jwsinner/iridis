@@ -1,0 +1,31 @@
+# Benchmark gate settings (tickets.md §3.5, ADRs 0040-0042). Protected path.
+# Read by `cargo xtask bench` and `cargo xtask perf ratchet`; documented in perf/README.md.
+
+[instr]
+# Callgrind instruction counts (Ir), head vs base. A benchmark regressing by more than this
+# fails, unless an active waiver in perf/waivers.toml covers it.
+max_regression_pct = 1.0
+# Image providing Valgrind when the host has none (perf/docker/valgrind.Dockerfile).
+docker_image = "iridis-bench:valgrind"
+
+# Benchmarks that must cost exactly as many instructions as another one.
+[[instr.zero_cost]]
+bench = "ide-perf::instr_markers::markers::mark_disabled"
+same_as = "ide-perf::instr_markers::markers::empty"
+reason = "mark() compiles to nothing without the `trace` feature (A-02 acceptance)"
+
+[wall]
+# Criterion, head vs base on the same machine. Fails when the median slows down by more than
+# this AND the 95% confidence interval of the change excludes zero (statistically significant).
+max_regression_pct = 5.0
+confidence_level = 0.95
+sample_size = 100
+warm_up_time_s = 3
+measurement_time_s = 5
+
+[ratchet]
+# A budget beaten by more than beat_pct in each of the last `runs` reference results on an
+# OS is tightened to the worst of them plus headroom_pct (tickets.md §3.5).
+runs = 7
+beat_pct = 10.0
+headroom_pct = 10.0

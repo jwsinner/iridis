@@ -1,6 +1,8 @@
 # Performance budgets (tickets.md §3.2). Protected path.
 # Initial values; provisional until A-04 measures the platform floor and A-03
-# measures comparators. Schema per ticket A-02.
+# measures comparators. Schema: xtask/src/perf/budgets.rs (and perf/README.md);
+# validated by `cargo xtask perf check-budgets`. ttw.* and s2f.* budgets are added
+# after A-03 measures the comparators (tickets.md §3.2).
 [[budget]]
 metric = "edit.input"
 fixture = "large-file"
@@ -58,3 +60,11 @@ metric = "compile.redundant"
 fixture = "e2e-suite"
 unit = "count"
 threshold = 0.0
+
+# Harness self-test budget (A-02): exercises the perf-e2e budget check and the ratchet on
+# the trace_demo stand-in app. Removed when A-13 adds real ttw.* scenarios.
+[[budget]]
+metric = "harness.trace_demo.ttw_s4"
+fixture = "none"
+unit = "ms"
+threshold = 1000.0

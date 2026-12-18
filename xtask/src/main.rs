@@ -4,20 +4,21 @@
 //! - `cargo xtask matrix --check`: fail if the rendered file is out of date.
 //! - `cargo xtask check-hot`: fail if a hot crate's `clippy.toml` differs from
 //!   `perf/hot-clippy.toml` (tickets.md §3.4).
+//! - `cargo xtask bench instr|wall`, `cargo xtask perf-e2e`, `cargo xtask perf
+//!   check-budgets|check-waivers|ratchet`: the performance harness (ticket A-02;
+//!   perf/README.md).
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde::Deserialize;
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask lives one level below the workspace root")
-        .to_path_buf()
-}
+mod perf;
+mod util;
+
+use util::{Date, Res, root};
 
 #[derive(Deserialize)]
 struct Matrix {
@@ -132,12 +133,168 @@ fn check_hot() -> Result<(), String> {
     }
 }
 
+const USAGE: &str = "usage: cargo xtask <command>
+
+  matrix [--check]           render (or check) capabilities/matrix.md
+  check-hot                  hot crates carry perf/hot-clippy.toml
+  bench instr [opts]         instruction counts, head vs base (fails > 1%)
+  bench wall [opts]          wall-clock micro-benchmarks, head vs base (fails > 5%, significant)
+      --base <rev>           compare against <rev> (default: merge base with origin/main)
+      --no-base              measure head only
+      --package <name>       only this package (repeatable)
+      --rebuild-base         re-measure the base even if cached (instr)
+      --selftest             prove the gate fails on a deliberately slowed sample
+  perf-e2e [opts]            end-to-end scenarios (perf/e2e.toml) -> perf/results/<os>/
+      --scenario <name>  --runs <n>  --out <dir>  --no-write
+  perf check-budgets         validate perf/budgets.toml
+  perf check-waivers         fail on expired or malformed waivers  [--today YYYY-MM-DD]
+  perf ratchet [opts]        propose tightened budgets from recent results
+      --write  --pr-body <file>  --results <dir>  --budgets <file>
+
+See perf/README.md.";
+
+/// Minimal flag parser: `--flag value`, `--switch`, positionals.
+struct Args {
+    rest: Vec<String>,
+}
+
+impl Args {
+    fn flag(&mut self, name: &str) -> bool {
+        let before = self.rest.len();
+        self.rest.retain(|a| a != name);
+        self.rest.len() != before
+    }
+
+    fn values(&mut self, name: &str) -> Res<Vec<String>> {
+        let mut out = Vec::new();
+        while let Some(i) = self.rest.iter().position(|a| a == name) {
+            if i + 1 >= self.rest.len() {
+                return Err(format!("{name} needs a value"));
+            }
+            out.push(self.rest.remove(i + 1));
+            self.rest.remove(i);
+        }
+        Ok(out)
+    }
+
+    fn value(&mut self, name: &str) -> Res<Option<String>> {
+        Ok(self.values(name)?.pop())
+    }
+
+    fn today(&mut self) -> Res<Date> {
+        match self.value("--today")? {
+            Some(d) => Date::parse(&d).ok_or_else(|| format!("--today: bad date {d:?}")),
+            None => Ok(Date::today()),
+        }
+    }
+
+    fn done(self) -> Res<()> {
+        if self.rest.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("unexpected arguments: {:?}\n\n{USAGE}", self.rest))
+        }
+    }
+}
+
+fn bench_cmd(kind: &str, mut a: Args) -> Res<()> {
+    use perf::bench::{BaseSpec, BenchOpts};
+    let base = match (a.value("--base")?, a.flag("--no-base")) {
+        (Some(_), true) => return Err("--base and --no-base conflict".into()),
+        (Some(r), false) => BaseSpec::Rev(r),
+        (None, true) => BaseSpec::None,
+        (None, false) => BaseSpec::Auto,
+    };
+    let opts = BenchOpts {
+        base,
+        packages: a.values("--package")?,
+        rebuild_base: a.flag("--rebuild-base"),
+        selftest: a.flag("--selftest"),
+        today: a.today()?,
+    };
+    a.done()?;
+    match kind {
+        "instr" => perf::bench::instr(&opts),
+        "wall" => perf::bench::wall(&opts),
+        _ => unreachable!(),
+    }
+}
+
+fn perf_cmd(sub: &str, mut a: Args) -> Res<()> {
+    let root = root();
+    match sub {
+        "check-budgets" => {
+            a.done()?;
+            perf::budgets::check(&root)
+        }
+        "check-waivers" => {
+            let today = a.today()?;
+            a.done()?;
+            perf::waivers::check(&root, today)
+        }
+        "ratchet" => {
+            let cfg = perf::config::BenchConfig::load(&root)?;
+            let write = a.flag("--write");
+            let pr_body = a.value("--pr-body")?.map(PathBuf::from);
+            let results = a
+                .value("--results")?
+                .map_or_else(|| root.join("perf/results"), PathBuf::from);
+            let budgets = a
+                .value("--budgets")?
+                .map_or_else(|| root.join("perf/budgets.toml"), PathBuf::from);
+            let today = a.today()?;
+            a.done()?;
+            perf::ratchet::run(
+                &budgets,
+                &results,
+                &cfg.ratchet,
+                write,
+                pr_body.as_deref(),
+                &today.to_string(),
+            )
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn e2e_cmd(mut a: Args) -> Res<()> {
+    let runs = match a.value("--runs")? {
+        Some(r) => Some(r.parse().map_err(|_| format!("--runs: bad number {r:?}"))?),
+        None => None,
+    };
+    let opts = perf::e2e::E2eOpts {
+        scenario: a.value("--scenario")?,
+        runs,
+        out_dir: a
+            .value("--out")?
+            .map_or_else(|| root().join("perf/results"), PathBuf::from),
+        no_write: a.flag("--no-write"),
+        today: a.today()?,
+    };
+    a.done()?;
+    perf::e2e::run(&opts)
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        Some("matrix") => matrix(args.iter().any(|a| a == "--check")),
-        Some("check-hot") => check_hot(),
-        _ => Err("usage: cargo xtask <matrix [--check] | check-hot>".into()),
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = if args.is_empty() {
+        String::new()
+    } else {
+        args.remove(0)
+    };
+    let sub = if matches!(cmd.as_str(), "bench" | "perf") && !args.is_empty() {
+        args.remove(0)
+    } else {
+        String::new()
+    };
+    let a = Args { rest: args };
+    let result = match (cmd.as_str(), sub.as_str()) {
+        ("matrix", _) => matrix(a.rest.iter().any(|x| x == "--check")),
+        ("check-hot", _) => check_hot(),
+        ("bench", k @ ("instr" | "wall")) => bench_cmd(k, a),
+        ("perf", s) => perf_cmd(s, a),
+        ("perf-e2e", _) => e2e_cmd(a),
+        _ => Err(USAGE.into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

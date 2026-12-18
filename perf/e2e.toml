@@ -1,0 +1,35 @@
+# End-to-end scenarios for `cargo xtask perf-e2e` / `just perf-e2e` (Tier 3, tickets.md
+# §3.5). Schema: xtask/src/perf/e2e.rs. Protected path.
+#
+# Each run starts the app with IRIDIS_TRACE (output file), IRIDIS_TRACE_LAUNCH_UNIX_NS (the
+# spawn time, the trace's zero) and IRIDIS_TRACE_EXIT_AFTER (the phase at which the app writes
+# its trace and quits). Metrics are durations between two trace events, in ms.
+
+# Harness self-test until the GUI adopts the markers (ticket A-13 adds the `ide-ui`
+# scenarios: cold and warm open of the fixtures, measuring ttw.s1-s4 and launch.cold).
+[[scenario]]
+name = "trace-demo"
+description = "ide-perf example app marking the time-to-work phases with stand-in work"
+package = "ide-perf"
+example = "trace_demo"
+features = ["trace"]
+fixture = "none"
+runs = 10
+warmup = 1
+timeout_s = 30
+exit_after = "run.first_runnable"
+
+[[scenario.metric]]
+name = "harness.trace_demo.process_start"
+from = "launch"
+to = "process.start"
+
+[[scenario.metric]]
+name = "harness.trace_demo.ttw_s1"
+from = "launch"
+to = "editor.file_visible"
+
+[[scenario.metric]]
+name = "harness.trace_demo.ttw_s4"
+from = "launch"
+to = "run.first_runnable"
