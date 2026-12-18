@@ -1,0 +1,302 @@
+//! Unix (Linux, macOS): process groups and sessions, signals, nice/darwin background.
+
+mod list;
+mod pty;
+
+use std::io;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+
+use super::Member;
+use crate::record::ExitInfo;
+use crate::spec::{CommandSpec, std_stdio};
+use crate::{Priority, PtySize};
+
+pub(crate) use pty::{PtyMaster, PtyRead, PtyWrite};
+
+/// The root process of an owned tree.
+pub(crate) struct Leader {
+    child: Child,
+}
+
+impl Leader {
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitInfo>> {
+        Ok(self.child.try_wait()?.map(exit_info))
+    }
+
+    pub(crate) fn wait(&mut self) -> io::Result<ExitInfo> {
+        self.child.wait().map(exit_info)
+    }
+}
+
+fn exit_info(status: std::process::ExitStatus) -> ExitInfo {
+    match (status.code(), status.signal()) {
+        (Some(c), _) => ExitInfo::Code(c),
+        (None, Some(s)) => ExitInfo::Signal(s),
+        (None, None) => ExitInfo::Code(-1),
+    }
+}
+
+/// An owned tree: every live process whose process group or session ID equals the root's
+/// PID.
+///
+/// Invariant: the kernel does not reuse a PID while a process group or session with that ID
+/// still has members, so `leader` keeps naming this tree even after the root is reaped.
+pub(crate) struct Tree {
+    leader: u32,
+    pty: bool,
+}
+
+impl Tree {
+    pub(crate) fn members(&self) -> io::Result<Vec<Member>> {
+        list::members(self.leader)
+    }
+
+    /// Asks the tree to exit. Returns true if at least one signal was delivered (or there
+    /// was nothing left to signal).
+    pub(crate) fn graceful(&mut self, members: &[Member]) -> bool {
+        if members.iter().all(|m| m.never_owned) {
+            return true;
+        }
+        let mut sent = false;
+        if self.pty {
+            // Terminal hang-up: what closing a terminal window does. Interactive shells
+            // ignore SIGTERM but exit (and hang up their jobs) on SIGHUP.
+            sent |= signal_members(members, libc::SIGHUP);
+        }
+        sent |= signal_members(members, libc::SIGTERM);
+        // Stopped processes (Ctrl+Z) cannot act on SIGTERM until continued.
+        signal_members(members, libc::SIGCONT);
+        sent
+    }
+
+    pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
+        signal_members(members, libc::SIGKILL);
+        Ok(())
+    }
+
+    /// SIGINT to the root's process group (pipe-mode Ctrl+C).
+    pub(crate) fn interrupt(&self) -> io::Result<()> {
+        // SAFETY: plain syscall; a stale group ID fails with ESRCH.
+        if unsafe { libc::killpg(self.leader as libc::pid_t, libc::SIGINT) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release(&mut self, _never_owned_remaining: bool) {}
+
+    pub(crate) fn raw_priority(&self) -> io::Result<RawPriority> {
+        get_raw_priority(self.leader)
+    }
+
+    pub(crate) fn set_raw_priority(&self, members: &[Member], p: RawPriority) -> io::Result<()> {
+        let mut first_err = None;
+        for m in members.iter().filter(|m| !m.never_owned) {
+            if let Err(e) = set_raw_priority(m.pid, p) {
+                // ESRCH: the process exited meanwhile; not an error for a tree operation.
+                if e.raw_os_error() != Some(libc::ESRCH) && first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+}
+
+/// Sends `sig` to every owned member. Whole process groups are signalled with `killpg`
+/// (atomic with respect to forks inside the group); a group that also contains a
+/// never-owned process is signalled process by process so that process is spared.
+fn signal_members(members: &[Member], sig: libc::c_int) -> bool {
+    let mut groups: Vec<u32> = members
+        .iter()
+        .filter(|m| !m.never_owned)
+        .map(|m| m.group)
+        .collect();
+    groups.sort_unstable();
+    groups.dedup();
+    let mut sent = false;
+    for g in groups {
+        let shared = members.iter().any(|m| m.group == g && m.never_owned);
+        if shared {
+            for m in members.iter().filter(|m| m.group == g && !m.never_owned) {
+                // SAFETY: plain syscall.
+                sent |= unsafe { libc::kill(m.pid as libc::pid_t, sig) } == 0;
+            }
+        } else {
+            // SAFETY: plain syscall.
+            sent |= unsafe { libc::killpg(g as libc::pid_t, sig) } == 0;
+        }
+    }
+    sent
+}
+
+/// Platform priority value: nice value on Linux; Darwin background flag on macOS.
+pub(crate) type RawPriority = i32;
+
+/// The platform value for a requested priority.
+#[cfg(target_os = "macos")]
+pub(crate) fn raw_for(p: Priority) -> RawPriority {
+    // Darwin background state lowers CPU and I/O priority and, unlike `nice`, can be
+    // cleared again by an unprivileged process.
+    match p {
+        Priority::Normal => 0,
+        Priority::Low | Priority::Idle => libc::PRIO_DARWIN_BG,
+    }
+}
+
+/// Classifies a platform value.
+#[cfg(target_os = "macos")]
+pub(crate) fn classify(raw: RawPriority) -> Priority {
+    if raw != 0 {
+        Priority::Low
+    } else {
+        Priority::Normal
+    }
+}
+
+#[cfg(target_os = "macos")]
+const WHICH: libc::c_int = libc::PRIO_DARWIN_PROCESS;
+
+/// The platform value for a requested priority.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn raw_for(p: Priority) -> RawPriority {
+    match p {
+        Priority::Normal => 0,
+        Priority::Low => 10,
+        Priority::Idle => 19,
+    }
+}
+
+/// Classifies a platform value.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn classify(raw: RawPriority) -> Priority {
+    match raw {
+        ..=0 => Priority::Normal,
+        1..=18 => Priority::Low,
+        _ => Priority::Idle,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+const WHICH: libc::c_int = libc::PRIO_PROCESS as libc::c_int;
+
+fn set_raw_priority(pid: u32, value: RawPriority) -> io::Result<()> {
+    // SAFETY: plain syscall.
+    if unsafe { libc::setpriority(WHICH as _, pid as libc::id_t, value) } == -1 {
+        let e = io::Error::last_os_error();
+        if matches!(e.raw_os_error(), Some(libc::EACCES) | Some(libc::EPERM)) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the OS refused the priority change: raising priority (lowering nice) needs \
+                 CAP_SYS_NICE or a higher RLIMIT_NICE; the process keeps its current priority",
+            ));
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn get_raw_priority(pid: u32) -> io::Result<RawPriority> {
+    // SAFETY: errno cleared first because -1 is a valid return value.
+    unsafe {
+        *errno() = 0;
+        let v = libc::getpriority(WHICH as _, pid as libc::id_t);
+        if v == -1 && *errno() != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(v)
+    }
+}
+
+/// The calling thread's `errno`.
+unsafe fn errno() -> *mut libc::c_int {
+    // SAFETY: these functions only return the thread-local errno address.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        return libc::__errno_location();
+        #[cfg(target_os = "android")]
+        return libc::__errno();
+        #[cfg(target_os = "macos")]
+        return libc::__error();
+    }
+}
+
+/// Spawned pipe-mode process and its standard streams.
+pub(crate) struct Spawned {
+    pub(crate) leader: Leader,
+    pub(crate) tree: Tree,
+    pub(crate) stdin: Option<ChildStdin>,
+    pub(crate) stdout: Option<ChildStdout>,
+    pub(crate) stderr: Option<ChildStderr>,
+}
+
+pub(crate) fn spawn_pipes(spec: &CommandSpec) -> io::Result<Spawned> {
+    let mut cmd = spec.to_std();
+    cmd.stdin(std_stdio(spec.stdin))
+        .stdout(std_stdio(spec.stdout))
+        .stderr(std_stdio(spec.stderr));
+    // New process group, same session. Unlike `setsid` in `pre_exec`, this keeps std on
+    // the posix_spawn fast path (no fork of a large IDE address space).
+    cmd.process_group(0);
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    Ok(Spawned {
+        stdin: child.stdin.take(),
+        stdout: child.stdout.take(),
+        stderr: child.stderr.take(),
+        leader: Leader { child },
+        tree: Tree {
+            leader: pid,
+            pty: false,
+        },
+    })
+}
+
+pub(crate) fn spawn_pty(
+    spec: &CommandSpec,
+    size: PtySize,
+) -> io::Result<(Leader, Tree, PtyMaster)> {
+    let (master, slave) = pty::open(size)?;
+    let mut cmd = spec.to_std();
+    cmd.stdin(slave.try_clone()?)
+        .stdout(slave.try_clone()?)
+        .stderr(slave);
+    // SAFETY: the closure only calls async-signal-safe functions (setsid, ioctl).
+    unsafe {
+        cmd.pre_exec(|| {
+            // New session (and process group) led by the child, with the PTY as its
+            // controlling terminal, so job control and Ctrl+C behave as in a terminal.
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    // Dropping `cmd` closes our copies of the slave, so reads see EOF/EIO once the
+    // session's last process closes the terminal.
+    drop(cmd);
+    let pid = child.id();
+    Ok((
+        Leader { child },
+        Tree {
+            leader: pid,
+            pty: true,
+        },
+        master,
+    ))
+}
+
+pub(crate) fn pty_resize(master: &PtyMaster, _tree: &Tree, size: PtySize) -> io::Result<()> {
+    master.resize(size)
+}
+
+pub(crate) fn pty_close(_master: &mut PtyMaster, _tree: &mut Tree) {}
