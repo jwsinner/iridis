@@ -253,3 +253,34 @@ Running log of ticket work, decisions and deviations, newest first.
   context menu, search niceties, and C-05 GUI steps 3–5, 8 and 9. Requests: a cancel handle
   for `probe::run` (ide-mix), stop-by-run-id (ide-proc). Windows native tests and demo
   wait for Actions.
+- **GitHub Actions disabled at the founder's request** (2026-12-18). They didn't want CI
+  running on the private repo because of cost. `ci`, `demo` and `perf-nightly` were turned off
+  with `gh workflow disable`; the workflow files stay in the repo, and `gh workflow enable`
+  reverses this. From now on every merge is verified locally (workspace checks, GUI in
+  Docker, xwin compile checks), and Windows demo builds happen without Actions. ADRs 0184,
+  0202 and 0212 describe CI jobs that won't run while Actions is off.
+- **C-11/C-12 Hex core** merged (ADRs 0230–0235).
+  - `ide-hex`: hex.pm client (ureq, User-Agent `iridis/<version>`, rate limits and 429 honoured, ETag cache with 10 min / 24 h TTLs, provenance with fetch time and the network vs IDE split).
+  - `mix.lock` is read as text; version and requirement handling matches Elixir.
+  - The default requirement equals hex.pm's `mix.exs` snippet for every recorded and live package; pre-releases and retired releases are excluded.
+  - Installed docs via `Code.fetch_docs` need the trust token. Docs output is sanitized Markdown data.
+  - The edit planner covers all §11.1 package fixtures: style-matching insertion, routing to an existing declaration, copy-only for non-literal deps, and the umbrella target. The preview is byte-identical to the edit, and one undo reverts it.
+  - The lead applied the ADR 0235 budget `hex.search` p95 ≤ 2 ms (measured 0.57 ms) and added its manifest entry. The lead also removed `oidc_claims` (publisher accounts) from the recorded responses.
+  - GUI checklist in the ide-hex README. Left: GUI, C-13.
+- **Infra (lead):** an agent had been building into main's `target/`. Because cargo fingerprints don't depend on the path, main's `cargo xtask` binary and possibly its test binaries came from that agent's worktree, so the lead's local checks could have tested the wrong tree. That agent was told to stop, and the lead now verifies in a lead-only `CARGO_TARGET_DIR`. Main at the hex merge was re-verified from clean, and all checks pass.
+- **C-09 git core** merged (ADRs 0220–0225).
+  - `ide-git` is built on gix 0.91 plus imara-diff. git2 was rejected: libgit2 is GPL-2.0 with a linking exception.
+  - Status vs `git status --porcelain=v2`, by repo:
+
+    | Repo | ide-git | git |
+    |---|---:|---:|
+    | phoenix-with-deps, stat-dirty | 11.5 ms | 69 ms |
+    | phoenix-with-deps, clean | 2.2 ms | 3.0 ms |
+    | 100k files | 63–67 ms | 51.5 ms |
+
+    At 100k files gix's untracked walk dominates; using the ide-fs walk is a follow-up in ADR 0220.
+  - Scoped refreshes take 0.015–8 ms. An external `git add` shows up about 51 ms later.
+  - Line markers: about 4k instructions and 0.47 µs median per keystroke, 0 allocations.
+  - No-write proof: a test repo where plain `git status` would rewrite the index shows unchanged mtimes and contents and no watcher events. Filter drivers are disabled.
+  - Lead applied ADR 0225, making ide-git a hot crate, and fixed a non-Linux-only clippy lint in ide-fs `sys::Buf` (`default_constructed_unit_structs`). That lint only fires for Windows and macOS targets, so local Linux checks missed it.
+  - GUI checklist (12 steps) is in the ide-git README.

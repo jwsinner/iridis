@@ -86,8 +86,8 @@ mod imp {
     /// Reused getdents buffer.
     pub(crate) struct Buf(Vec<MaybeUninit<u8>>);
 
-    impl Default for Buf {
-        fn default() -> Self {
+    impl Buf {
+        pub(crate) fn new() -> Self {
             Buf(vec![MaybeUninit::uninit(); 64 * 1024])
         }
     }
@@ -169,8 +169,13 @@ mod imp {
     }
 
     /// No buffer is needed on this path.
-    #[derive(Default)]
     pub(crate) struct Buf;
+
+    impl Buf {
+        pub(crate) fn new() -> Self {
+            Buf
+        }
+    }
 
     pub(crate) fn list(
         dir: &DirHandle,
@@ -230,7 +235,7 @@ mod tests {
         let mut a = Listing::default();
         let mut b = Listing::default();
         let h = open(d.path()).unwrap();
-        list(&h, d.path(), &mut Buf::default(), &mut a).unwrap();
+        list(&h, d.path(), &mut Buf::new(), &mut a).unwrap();
         list_std(d.path(), &mut b).unwrap();
         let sorted = |l: &Listing| {
             let mut v: Vec<_> = (0..l.items.len())

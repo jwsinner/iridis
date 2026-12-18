@@ -1,0 +1,216 @@
+//! C-09 acceptance "no repository writes": everything ide-git does leaves the repository
+//! and the working tree byte-for-byte and timestamp-for-timestamp unchanged, and creates
+//! no file even briefly (no `index.lock`). The repository is set up so that `git status`
+//! itself *would* write (stat-dirty and racily clean entries), and the test first proves
+//! that its snapshot detects that write.
+
+#![allow(clippy::disallowed_macros)] // HOT-OK: tests only
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::time::{Duration, SystemTime};
+
+use common::*;
+use ide_git::{
+    BaseSide, ByteChange, GitService, GitUpdate, LineMarkers, NewSide, Refresh, ServiceConfig,
+    StatusEngine, StatusOptions, diff_file,
+};
+use notify::Watcher;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Meta {
+    dir: bool,
+    len: u64,
+    mtime: Option<SystemTime>,
+    hash: u64,
+}
+
+/// Every file and directory under `root`: kind, length, modification time, content hash.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Meta> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            let dir = m.is_dir();
+            let hash = if m.is_file() {
+                xxhash_rust::xxh3::xxh3_64(&std::fs::read(&p).unwrap())
+            } else {
+                0
+            };
+            out.insert(
+                p.strip_prefix(root).unwrap().to_path_buf(),
+                Meta {
+                    dir,
+                    len: if dir { 0 } else { m.len() },
+                    mtime: m.modified().ok(),
+                    hash,
+                },
+            );
+            if dir {
+                stack.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// A repository in the state where `git status` refreshes (rewrites) the index: files
+/// touched with identical content, files changed right after being staged.
+fn racy_repo(tag: &str) -> TempDir {
+    let d = repo_with(
+        tag,
+        &[
+            ("lib/a.ex", "defmodule A do\nend\n"),
+            ("lib/b.ex", "defmodule B do\nend\n"),
+            ("lib/c.ex", "c\n"),
+            ("mix.exs", "defmodule Mix do\nend\n"),
+            (".gitignore", "/_build\n"),
+        ],
+    );
+    let p = d.path();
+    std::thread::sleep(Duration::from_millis(20));
+    // Stat-dirty, same bytes.
+    write(p, "lib/a.ex", "defmodule A do\nend\n");
+    write(p, "lib/c.ex", "c\n");
+    // Modified, same size, written in the same instant as the index (racy).
+    write(p, "mix.exs", "defmodule Mix do\nend\n");
+    git(p, &["add", "mix.exs"]);
+    write(p, "mix.exs", "defmodule Mox do\nend\n");
+    // Plain changes.
+    write(p, "lib/b.ex", "defmodule B do\n  # edited\nend\n");
+    write(p, "new.ex", "new\n");
+    write(p, "_build/x.beam", "b\n");
+    d
+}
+
+#[test]
+fn git_status_itself_writes_the_index_and_the_snapshot_sees_it() {
+    if !git_available() {
+        return;
+    }
+    let d = racy_repo("sensitivity");
+    let before = snapshot(d.path());
+    // Plain `git status` (no --no-optional-locks) refreshes the index.
+    git(d.path(), &["status", "--porcelain"]);
+    let after = snapshot(d.path());
+    assert_ne!(
+        before.get(Path::new(".git/index")),
+        after.get(Path::new(".git/index")),
+        "git status was expected to rewrite the index"
+    );
+}
+
+#[test]
+fn nothing_ide_git_does_writes() {
+    if !git_available() {
+        return;
+    }
+    let d = racy_repo("nowrite");
+    let p = d.path();
+    let before = snapshot(p);
+
+    // Record every file system event in the repository while ide-git runs (catches files
+    // created and removed again, such as lock files).
+    let (etx, erx) = channel::<notify::Event>();
+    let mut w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+        if let Ok(e) = e {
+            let _ = etx.send(e);
+        }
+    })
+    .unwrap();
+    w.watch(p, notify::RecursiveMode::Recursive).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    while erx.try_recv().is_ok() {}
+
+    let repo = open(p);
+    for untracked in [
+        ide_git::Untracked::Collapsed,
+        ide_git::Untracked::Files,
+        ide_git::Untracked::None,
+    ] {
+        let mut eng = StatusEngine::new(
+            &repo,
+            StatusOptions {
+                untracked,
+                submodules: ide_git::Submodules::Full,
+                ..Default::default()
+            },
+        );
+        let st = eng.refresh(&Refresh::all()).unwrap();
+        assert!(st.get(b"lib/b.ex").is_some());
+        assert!(
+            st.get(b"lib/a.ex").is_none(),
+            "stat-dirty, same bytes: clean"
+        );
+        assert!(
+            eng.last_stats().stat_updates > 0,
+            "git would have written these"
+        );
+        eng.refresh(&Refresh {
+            index: true,
+            head: true,
+            refs: true,
+            ..Default::default()
+        })
+        .unwrap();
+        eng.refresh(&Refresh {
+            paths: vec!["lib/a.ex".into(), "mix.exs".into(), "lib".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        eng.refresh(&Refresh::all()).unwrap();
+    }
+    for side in [BaseSide::Index, BaseSide::Head] {
+        for f in ["lib/a.ex", "lib/b.ex", "mix.exs", "new.ex", "_build/x.beam"] {
+            let abs = p.join(f);
+            let base = repo.read_base(&abs, side).unwrap();
+            if let ide_git::BaseRead::Text(b) = base {
+                let mut text = ide_doc::Rope::from_str(&std::fs::read_to_string(&abs).unwrap());
+                let mut m = LineMarkers::new(b.lines.clone(), &text);
+                let old = text.len();
+                text.insert(0, "x");
+                m.update(&text, ByteChange::from_edits(old, [(0, 0, 1)]));
+                let _ = m.hunks();
+            }
+            for new in [NewSide::Worktree, NewSide::Index] {
+                diff_file(&repo, &abs, side, new, Default::default()).unwrap();
+            }
+        }
+    }
+    // The service: watcher on .git, refreshes on worktree changes and on request.
+    let (tx, rx) = channel();
+    let svc = GitService::start(repo.clone(), ServiceConfig::default(), move |u| {
+        let _ = tx.send(u);
+    })
+    .unwrap();
+    let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(first, GitUpdate::Status(_)), "{first:?}");
+    svc.paths_changed(vec![p.join("lib/a.ex"), p.join("lib")]);
+    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    svc.refresh();
+    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(svc);
+    std::thread::sleep(Duration::from_millis(300));
+
+    let events: Vec<notify::Event> = erx.try_iter().collect();
+    let writes: Vec<_> = events
+        .iter()
+        .filter(|e| !matches!(e.kind, notify::EventKind::Access(_)))
+        .collect();
+    assert!(
+        writes.is_empty(),
+        "file system changes during the run: {writes:#?}"
+    );
+    let after = snapshot(p);
+    assert_eq!(before, after, "repository or worktree changed");
+    // The recorder works: a real write is seen.
+    write(&p.join(".git"), "probe.lock", "x");
+    let seen = erx.recv_timeout(Duration::from_secs(5));
+    assert!(seen.is_ok(), "the event recorder saw nothing");
+}
