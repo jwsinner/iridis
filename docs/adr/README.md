@@ -10,6 +10,9 @@ decision and the Gate A record. Other decisions start at 0005.
 
 | # | Decision | Status |
 |---|---|---|
+| [0003](0003-frontend-decision.md) | Frontend: GPUI + gpui-kit (provisional until A-04 measurements) | accepted, provisional |
 | [0005](0005-interim-ci-and-repository.md) | Interim CI tiers and private GitHub repository | accepted |
 | [0006](0006-hot-crate-lint-mechanism.md) | Hot-crate code rules via per-crate clippy.toml | accepted |
 | [0007](0007-overnight-work-order-and-windows-demo.md) | Demo-first work order for the first session; Windows demo via hosted CI | accepted |
+| [0020](0020-rust-toolchain-1-100.md) | Rust toolchain pin 1.100.1 (needed by gpui 0.3) | accepted |
+| [0021](0021-license-allowlist-additions.md) | Allow 0BSD, CC0-1.0, BSL-1.0 | accepted |

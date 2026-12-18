@@ -1,0 +1,71 @@
+# Builds the Windows demo package (ADR 0007) and publishes it as the `demo-latest`
+# prerelease on this private repository.
+name: demo
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["crates/**", "fixtures/**", "Cargo.toml", "Cargo.lock", ".github/workflows/demo.yml"]
+
+concurrency:
+  group: demo
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # Skip until the GUI crate exists, so pushes before it lands don't fail.
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: if [ -f crates/ide-ui/Cargo.toml ]; then echo ok=true >> "$GITHUB_OUTPUT"; else echo ok=false >> "$GITHUB_OUTPUT"; fi
+
+  windows:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: demo-release
+      - name: Build release
+        run: cargo build --release -p ide-ui
+      - name: Test core crates
+        run: cargo test --workspace --exclude ide-ui
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "Iridis-demo-windows-x86_64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target/release/iridis.exe $out/
+          Copy-Item -Recurse fixtures/library $out/sample_project
+          Copy-Item docs/demo/README-windows.md $out/README.md
+          Compress-Archive -Path $out/* -DestinationPath "$out.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Iridis-demo-windows-x86_64
+          path: Iridis-demo-windows-x86_64.zip
+      - name: Publish prerelease
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete demo-latest --yes --cleanup-tag || true
+          gh release create demo-latest Iridis-demo-windows-x86_64.zip \
+            --prerelease --title "Iridis demo (latest main, ${GITHUB_SHA::7})" \
+            --notes-file docs/demo/README-windows.md --target "$GITHUB_SHA"

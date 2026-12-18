@@ -7,7 +7,7 @@ default-members = ["crates/*"]
 version = "0.0.1"
 edition = "2024"
 license = "LicenseRef-Proprietary"
-rust-version = "1.98"
+rust-version = "1.100"
 
 [workspace.lints.rust]
 missing_docs = "warn"

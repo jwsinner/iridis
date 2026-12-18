@@ -18,6 +18,10 @@ allow = [
   "Zlib",
   "Unicode-3.0",
   "MPL-2.0",
+  # ADR 0021: public-domain-equivalent and attribution-light permissive licenses.
+  "0BSD",
+  "CC0-1.0",
+  "BSL-1.0",
 ]
 # OFL-1.1 is allowed for fonts only; grant it per crate in [[licenses.exceptions]].
 
