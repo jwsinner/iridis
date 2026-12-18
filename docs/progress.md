@@ -338,3 +338,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - Found: gix 0.91 collapses untracked directories differently from git in one
     case (ADR 0263 lists it); it can be reported upstream.
   - Windows clippy passes for ide-fs, ide-index, ide-git and ide-mixlock (cargo xwin).
+- **P-03/P-04 lane started** (ADRs 0300–0309): tree snapshots that share structure, then session state persisted across opens. Running lanes: D GUI, Phase E runtime core, P-03/P-04.
