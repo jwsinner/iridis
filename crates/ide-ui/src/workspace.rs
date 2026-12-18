@@ -46,9 +46,12 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 mod file_ops;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
+#[path = "workspace_tests.rs"]
+mod tests_flow;
 #[path = "workspace_trust.rs"]
 mod trust_flow;
 use lsp_ui::LspUi;
+use tests_flow::TestsUi;
 use trust_flow::TrustUi;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +59,7 @@ enum NavTab {
     Files,
     Outline,
     Search,
+    Tests,
 }
 
 /// The main window's root view.
@@ -93,6 +97,8 @@ pub struct Workspace {
     trust_ui: TrustUi,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
+    /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
+    tests_ui: TestsUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -114,6 +120,10 @@ struct TtwState {
     tree_drawn: bool,
     file_drawn: bool,
     s1_marked: bool,
+    /// `ttw.s2` needs both the outline and the test tree.
+    outline_ready: bool,
+    tests_ready: bool,
+    s2_marked: bool,
 }
 
 impl Workspace {
@@ -137,6 +147,7 @@ impl Workspace {
         let client = services.read(cx).client();
         editors.update(cx, |e, _| e.set_lsp(client));
         let lsp_ui = LspUi::new(window, cx);
+        let tests_ui = TestsUi::new(window, cx);
 
         let subs = vec![
             cx.subscribe_in(
@@ -173,6 +184,7 @@ impl Workspace {
                         this.sync_active(window, cx);
                         this.save_session(cx);
                         this.sync_keep_watching(cx);
+                        this.update_gutters(cx);
                     }
                     EditorsEvent::RestoredActive(path, text) => {
                         this.restored_active(path.clone(), text.clone(), cx)
@@ -189,7 +201,12 @@ impl Workspace {
                         this.patch_outline(path.clone(), outline.clone(), cx)
                     }
                     EditorsEvent::Saved(path) => {
-                        this.services.update(cx, |s, cx| s.file_changed(path, cx))
+                        this.services.update(cx, |s, cx| s.file_changed(path, cx));
+                        this.tests_saved(path, cx);
+                    }
+                    EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
+                    EditorsEvent::GutterRun(path, row) => {
+                        this.gutter_run(path.clone(), *row, window, cx)
                     }
                     EditorsEvent::Problems => this.problems_changed(cx),
                     EditorsEvent::References(symbol, locs) => {
@@ -207,9 +224,12 @@ impl Workspace {
                     ServicesEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                     }
-                    ServicesEvent::Model { model, probing } => this
-                        .outline
-                        .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx)),
+                    ServicesEvent::Model { model, probing } => {
+                        this.outline
+                            .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx));
+                        this.tests_model(model, cx);
+                    }
+                    ServicesEvent::Runnable => this.tests_services_changed(cx),
                     ev @ ServicesEvent::ExpertConsent { .. } => {
                         this.trust_services_event(ev, window, cx)
                     }
@@ -225,6 +245,10 @@ impl Workspace {
                     StatusEvent::Trust => this.trust_clicked(window, cx),
                     StatusEvent::Expert => this.show_expert_details(window, cx),
                     StatusEvent::Problems => this.toggle_problems(window, cx),
+                    StatusEvent::Tests => {
+                        this.lsp_ui.bottom = Some(lsp_ui::Bottom::Run);
+                        cx.notify();
+                    }
                 },
             ),
             // Another window may have trusted or revoked this folder (ADR 0135).
@@ -263,6 +287,7 @@ impl Workspace {
             trust,
             trust_ui: TrustUi::default(),
             lsp_ui,
+            tests_ui,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -327,6 +352,8 @@ impl Workspace {
         self.ttw = TtwState::default();
         self.probe_doc = None;
         let mut pf = self.prefetch.take().filter(|p| p.root == root);
+        let tests = pf.as_mut().and_then(|p| p.tests.take());
+        self.tests_open(root.clone(), tests, cx);
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -571,6 +598,7 @@ impl Workspace {
     /// Files changed on disk: re-probe triggers, open documents (reload / conflict /
     /// moved / deleted), and the Application view for Elixir files that are not open.
     fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
+        self.tests_disk_changed(&batch, cx);
         let services = self.services.clone();
         services.update(cx, |s, cx| {
             for c in &batch.changes {
@@ -772,8 +800,18 @@ impl Workspace {
         self.outline
             .update(cx, |o, cx| o.set_outline(files, name, ms, cx));
         self.symbol_items = None;
-        perf::reached(Phase::SyntacticIndexReady, cx);
+        self.ttw.outline_ready = true;
+        self.maybe_ttw_s2(cx);
         self.offer_probe_doc(cx);
+    }
+
+    /// `ttw.s2`: the outline and symbol search are built and the test tree is discovered.
+    fn maybe_ttw_s2(&mut self, cx: &mut Context<Self>) {
+        if self.ttw.s2_marked || !self.ttw.outline_ready || !self.ttw.tests_ready {
+            return;
+        }
+        self.ttw.s2_marked = true;
+        perf::reached(Phase::SyntacticIndexReady, cx);
     }
 
     /// An open file's symbols changed (typing paused, or its whole parse landed): patch its
@@ -1330,6 +1368,7 @@ impl Workspace {
                 Some((s, _)) => s.clone().into(),
                 None => self.file_tree.clone().into(),
             },
+            NavTab::Tests => self.tests_ui.nav.clone().into(),
         };
         div()
             .size_full()
@@ -1356,7 +1395,8 @@ impl Workspace {
                         active,
                         cx,
                     ))
-                    .child(tab("nav-search", "SEARCH", NavTab::Search, active, cx)),
+                    .child(tab("nav-search", "SEARCH", NavTab::Search, active, cx))
+                    .child(tab("nav-tests", "TESTS", NavTab::Tests, active, cx)),
             )
             .child(div().flex_1().min_h_0().child(content))
     }
@@ -1524,7 +1564,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| this.ask_delete(window, cx)))
             .on_action(cx.listener(|this, _: &OpenIex, _, cx| {
                 let why = if this.trust_ui.trusted {
-                    "IEx comes with the run dock (not in this build)"
+                    "IEx comes with the runtime console (not in this build)"
                 } else {
                     "Trust this folder to run project code"
                 };
@@ -1600,6 +1640,82 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ExpertDetails, window, cx| {
                 this.show_expert_details(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &RunAllTests, window, cx| {
+                this.run_tests(
+                    ide_exunit::Target::Suite,
+                    "Run all tests".into(),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &RunTestAtCursor, window, cx| {
+                this.run_tests_here(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunTestFile, window, cx| {
+                this.run_tests_here(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RerunFailedTests, window, cx| {
+                this.run_tests(
+                    ide_exunit::Target::FailedOnly,
+                    "Rerun all failed".into(),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &RerunLastTests, window, cx| {
+                let last = this.tests_ui.service.update(cx, |t, cx| t.rerun_last(cx));
+                if let Err(why) = last {
+                    this.status.update(cx, |s, cx| s.notice(why, cx));
+                }
+                let _ = window;
+            }))
+            .on_action(cx.listener(|this, _: &StopTestRun, _, cx| this.stop_tests(cx)))
+            .on_action(cx.listener(|this, _: &ToggleStaleTests, _, cx| {
+                let on = !this.tests_ui.service.read(cx).stale_enabled();
+                this.tests_ui
+                    .service
+                    .update(cx, |t, cx| t.set_stale_enabled(on, cx));
+                let msg = if on {
+                    "Stale tests on save: on (mix test --stale after each save)"
+                } else {
+                    "Stale tests on save: off"
+                };
+                this.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+            }))
+            .on_action(cx.listener(|this, _: &ShowTests, _, cx| {
+                this.nav_visible = true;
+                this.nav_tab = NavTab::Tests;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowRunDock, _, cx| {
+                this.lsp_ui.bottom = Some(lsp_ui::Bottom::Run);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowTestResults, _, cx| {
+                this.lsp_ui.bottom = Some(lsp_ui::Bottom::Results);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &MixCompile, window, cx| {
+                this.run_mix(
+                    ide_mix::jobs::JobKind::Compile,
+                    Vec::new(),
+                    "mix compile".into(),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &MixDepsGet, window, cx| {
+                this.run_mix(
+                    ide_mix::jobs::JobKind::DepsGet,
+                    Vec::new(),
+                    "mix deps.get".into(),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(
+                cx.listener(|this, _: &MixRunTask, window, cx| this.ask_mix_task(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.confirm_close(true, window, cx) {
                     cx.quit();
@@ -1681,7 +1797,19 @@ fn command_items(trusted: bool) -> Rc<[PickerItem]> {
             payload: Payload::Command(i),
             disabled: match c.name {
                 "Open IEx" if !trusted => Some("Trust this folder to run project code".into()),
-                "Open IEx" => Some("Comes with the run dock (not in this build)".into()),
+                "Run All Tests"
+                | "Run Test at Cursor"
+                | "Run Tests in Current File"
+                | "Rerun All Failed Tests"
+                | "Rerun Last Test Run"
+                | "Mix: Compile"
+                | "Mix: Get Dependencies"
+                | "Mix: Run Task…"
+                    if !trusted =>
+                {
+                    Some(crate::exunit_ui::UNTRUSTED.into())
+                }
+                "Open IEx" => Some("Comes with the runtime console (not in this build)".into()),
                 "Go to Definition" | "Find References" | "Show Hover" | "Trigger Suggest"
                 | "Restart Expert"
                     if !trusted =>

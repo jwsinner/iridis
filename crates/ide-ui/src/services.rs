@@ -259,6 +259,9 @@ pub enum ServicesEvent {
     Session,
     /// Diagnostics for one file.
     Diagnostics(FileDiagnostics),
+    /// Whether tests can run changed (D-02): trust, the toolchain, the ExUnit formatter.
+    /// Read [`ProjectServices::test_context`] for the current state.
+    Runnable,
 }
 
 /// The document Expert is asked about to detect `ttw.s3`.
@@ -288,6 +291,8 @@ pub struct ProjectServices {
     next_probe: Option<Instant>,
     expert_status: SharedString,
     formatter_status: SharedString,
+    /// The ExUnit formatter is prepared (test runs can start), or why not.
+    formatter_ready: Result<(), SharedString>,
     semantic: bool,
     tasks: Vec<Task<()>>,
     poll: Option<Task<()>>,
@@ -340,6 +345,9 @@ impl ProjectServices {
             next_probe: None,
             expert_status: SharedString::new_static("not started (project not trusted)"),
             formatter_status: SharedString::new_static("—"),
+            formatter_ready: Err(SharedString::new_static(
+                "Waiting for the project's toolchain",
+            )),
             semantic: false,
             tasks: Vec::new(),
             poll: None,
@@ -447,6 +455,8 @@ impl ProjectServices {
         self.set_expert(ExpertState::Off("trust revoked".into()), cx);
         self.expert_status = "stopped (trust revoked)".into();
         self.formatter_status = "—".into();
+        self.formatter_ready = Err("Waiting for the project's toolchain".into());
+        cx.emit(ServicesEvent::Runnable);
         to_stop.len()
     }
 
@@ -459,6 +469,31 @@ impl ProjectServices {
     /// Whether the open project is trusted.
     pub fn trusted(&self) -> bool {
         self.token.as_ref().is_some_and(TrustedProject::is_valid)
+    }
+
+    /// The trust token and the resolved, usable toolchain, for Mix jobs (C-05 step 3);
+    /// otherwise why there are none (shown on the disabled command).
+    pub fn mix_context(&self) -> Result<(TrustedProject, Arc<Toolchain>), SharedString> {
+        let Some(token) = self.token.clone().filter(TrustedProject::is_valid) else {
+            return Err(crate::exunit_ui::UNTRUSTED.into());
+        };
+        match &self.toolchain {
+            None => Err("Waiting for the project's toolchain".into()),
+            Some(tc) if !tc.is_usable() => {
+                Err(format!("The toolchain is not usable: {}", tc.summary()).into())
+            }
+            Some(tc) => Ok((token, tc.clone())),
+        }
+    }
+
+    /// The test-run context: [`mix_context`](Self::mix_context) once the IDE's ExUnit
+    /// formatter is prepared (`ttw.s4`), or why runs cannot start.
+    pub fn test_context(&self) -> Result<(TrustedProject, Arc<Toolchain>), SharedString> {
+        let ctx = self.mix_context()?;
+        match &self.formatter_ready {
+            Ok(()) => Ok(ctx),
+            Err(why) => Err(why.clone()),
+        }
     }
 
     /// Lines for the About/Performance dialog.
@@ -521,6 +556,8 @@ impl ProjectServices {
         self.poll = None;
         self.tasks.clear();
         self.reset_model_state();
+        self.formatter_ready = Err("Waiting for the project's toolchain".into());
+        cx.emit(ServicesEvent::Runnable);
         let Some(token) = self.token.clone() else {
             self.set_expert(ExpertState::Off("folder not trusted".into()), cx);
             self.expert_status = "not started (folder not trusted)".into();
@@ -601,6 +638,8 @@ impl ProjectServices {
             ElixirProbe::from_toolchain(&tc),
         )));
         self.toolchain = Some(tc.clone());
+        self.formatter_ready = Err("Preparing the IDE's ExUnit formatter".into());
+        cx.emit(ServicesEvent::Runnable);
         if !tc.is_usable() {
             let why = tc.summary();
             log::warn!("toolchain not usable: {why}; no Expert, no test runs");
@@ -622,11 +661,16 @@ impl ProjectServices {
                 let ms = p.elapsed.as_secs_f64() * 1000.0;
                 log::info!("ExUnit formatter {what} in {ms:.0} ms");
                 self.formatter_status = format!("{what} in {ms:.0} ms").into();
+                self.formatter_ready = Ok(());
+                cx.emit(ServicesEvent::Runnable);
                 perf::reached(Phase::FirstRunnable, cx);
             }
             Err(e) => {
                 log::warn!("ExUnit formatter: {e}");
                 self.formatter_status = format!("failed: {e}").into();
+                self.formatter_ready =
+                    Err(format!("The IDE's ExUnit formatter could not be prepared: {e}").into());
+                cx.emit(ServicesEvent::Runnable);
                 cx.emit(ServicesEvent::Notice(
                     format!("Test runs unavailable: {e}").into(),
                 ));

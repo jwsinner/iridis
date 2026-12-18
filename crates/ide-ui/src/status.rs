@@ -49,6 +49,8 @@ pub enum StatusEvent {
     Expert,
     /// The problem counts were clicked.
     Problems,
+    /// The tests item was clicked (opens the run dock).
+    Tests,
 }
 
 /// The status bar.
@@ -64,6 +66,8 @@ pub struct StatusBar {
     _editor_sub: Option<Subscription>,
     expert: ExpertState,
     problems: Counts,
+    /// The tests item: text, and whether something failed.
+    tests: Option<(SharedString, bool)>,
 }
 
 impl StatusBar {
@@ -81,6 +85,15 @@ impl StatusBar {
             _editor_sub: None,
             expert: ExpertState::Off("folder not trusted".into()),
             problems: Counts::default(),
+            tests: None,
+        }
+    }
+
+    /// The tests item (`None`: hidden).
+    pub fn set_tests(&mut self, t: Option<(SharedString, bool)>, cx: &mut Context<Self>) {
+        if self.tests != t {
+            self.tests = t;
+            cx.notify();
         }
     }
 
@@ -297,6 +310,21 @@ impl Render for StatusBar {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Trust)))
             }))
             .children(problems)
+            .children(self.tests.clone().map(|(text, failed)| {
+                div()
+                    .id("status-tests")
+                    .px_2()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(if failed { danger } else { muted })
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(gpui_kit::assets::IconName::FlaskConical).xsmall())
+                    .child(text)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Tests)))
+            }))
             .child(item(self.path.clone()).truncate())
             .children(
                 self.notice

@@ -71,30 +71,52 @@ pub(super) struct Diag {
     code: Option<SharedString>,
 }
 
-/// Gutter markers: the worst severity per line, sorted by line.
+/// Gutter icons of one tab: the worst diagnostic severity per line and the test markers
+/// (D-01/D-02, ADR 0271), each sorted by line. One provider for both, because the editor
+/// paints one icon column: a test marker wins on its line (it is the line's run button;
+/// the diagnostic keeps its squiggle and hover).
 #[derive(Default)]
 pub(super) struct DiagGutter {
     rows: RefCell<Vec<(usize, Severity)>>,
+    pub(super) tests: RefCell<Vec<(usize, crate::exunit_ui::gutter::Mark)>>,
 }
 
 impl LineDecorationProvider for DiagGutter {
     fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
         let all = self.rows.borrow();
+        let tests = self.tests.borrow();
         let from = all.partition_point(|(r, _)| *r < rows.start);
+        let tfrom = tests.partition_point(|(r, _)| *r < rows.start);
         let t = cx.theme();
-        all[from..]
+        let mut out: Vec<LineDecoration> = tests[tfrom..]
             .iter()
             .take_while(|(r, _)| *r < rows.end)
-            .map(|(r, s)| {
-                let (icon, color) = match s {
-                    Severity::Error => ("icons/circle-x.svg", t.danger),
-                    Severity::Warning => ("icons/triangle-alert.svg", t.warning),
-                    Severity::Information => ("icons/info.svg", t.info),
-                    Severity::Hint => ("icons/info.svg", t.muted_foreground),
-                };
+            .map(|(r, m)| {
+                let (icon, color) = m.icon(cx);
                 LineDecoration::new(*r).with_gutter_icon(icon, color)
             })
-            .collect()
+            .collect();
+        let tested = out.len();
+        out.extend(
+            all[from..]
+                .iter()
+                .take_while(|(r, _)| *r < rows.end)
+                .filter(|(r, _)| {
+                    tests[tfrom..tfrom + tested]
+                        .binary_search_by_key(r, |x| x.0)
+                        .is_err()
+                })
+                .map(|(r, s)| {
+                    let (icon, color) = match s {
+                        Severity::Error => ("icons/circle-x.svg", t.danger),
+                        Severity::Warning => ("icons/triangle-alert.svg", t.warning),
+                        Severity::Information => ("icons/info.svg", t.info),
+                        Severity::Hint => ("icons/info.svg", t.muted_foreground),
+                    };
+                    LineDecoration::new(*r).with_gutter_icon(icon, color)
+                }),
+        );
+        out
     }
 
     fn has_gutter_icons(&self) -> bool {
@@ -688,6 +710,19 @@ impl Editors {
         self.apply_diags(ix, cx);
     }
 
+    /// The tab's gutter icon provider, created on first use.
+    pub(super) fn ensure_gutter(tab: &mut super::Tab, cx: &mut Context<Self>) -> Rc<DiagGutter> {
+        if let Some((_, g)) = &tab.gutter {
+            return g.clone();
+        }
+        let g = Rc::new(DiagGutter::default());
+        let col = tab.state.update(cx, |s, cx| {
+            s.create_line_decorations_collection(g.clone(), cx)
+        });
+        tab.gutter = Some((col, g.clone()));
+        g
+    }
+
     /// Tab `ix`'s diagnostics into its editor: squiggles, hover text and gutter markers.
     pub(super) fn apply_diags(&mut self, ix: usize, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[ix];
@@ -721,17 +756,7 @@ impl Editors {
             }
             cx.notify();
         });
-        let gutter = match &tab.gutter {
-            Some((_, g)) => g.clone(),
-            None => {
-                let g = Rc::new(DiagGutter::default());
-                let col = state.update(cx, |s, cx| {
-                    s.create_line_decorations_collection(g.clone(), cx)
-                });
-                tab.gutter = Some((col, g.clone()));
-                g
-            }
-        };
+        let gutter = Self::ensure_gutter(tab, cx);
         let mut rows = gutter.rows.borrow_mut();
         rows.clear();
         // `diags` is sorted by start, so lines come in order: merge with the last row.

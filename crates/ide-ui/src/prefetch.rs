@@ -48,6 +48,8 @@ pub struct Prefetch {
     pub token: Option<ide_mix::TrustedProject>,
     /// The toolchain pipeline (trusted only).
     pub toolchain: Option<Pipeline>,
+    /// The test tree (D-01): the files' application model, every test file discovered.
+    pub tests: Option<Receiver<crate::exunit_ui::Discovered>>,
 }
 
 /// Outlines the Elixir sources of `tree` (blocking).
@@ -113,6 +115,18 @@ pub fn start(
             .ok()
             .map(|_| rx)
     });
+    let tests = {
+        let (tx, rx) = channel();
+        let root = root.clone();
+        std::thread::Builder::new()
+            .name("iridis-prefetch-tests".into())
+            .spawn(move || {
+                let model = ide_mix::project::files::detect(&root);
+                let _ = tx.send(crate::exunit_ui::discover(model));
+            })
+            .ok()
+            .map(|_| rx)
+    };
     let token = token.filter(|t| t.covers(&root));
     let toolchain = token.clone().map(|t| Pipeline::start(t, consent));
     Some(Prefetch {
@@ -125,5 +139,6 @@ pub fn start(
         file,
         token,
         toolchain,
+        tests,
     })
 }
