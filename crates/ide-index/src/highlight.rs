@@ -9,7 +9,7 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use tree_sitter::{Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::grammar::Grammar;
 use crate::parsed::ParsedFile;
@@ -61,11 +61,13 @@ pub enum HighlightKind {
     Punctuation,
     /// `#{` and `}` around interpolation.
     Interpolation,
+    /// HEEx tag or slot name (`div`, `:inner_block`).
+    Tag,
 }
 
 impl HighlightKind {
     /// All variants, for building theme tables.
-    pub const ALL: [HighlightKind; 20] = [
+    pub const ALL: [HighlightKind; 21] = [
         HighlightKind::Plain,
         HighlightKind::Keyword,
         HighlightKind::Function,
@@ -86,6 +88,7 @@ impl HighlightKind {
         HighlightKind::Property,
         HighlightKind::Punctuation,
         HighlightKind::Interpolation,
+        HighlightKind::Tag,
     ];
 
     /// Stable lowercase name, for theme files and debugging.
@@ -111,6 +114,7 @@ impl HighlightKind {
             HighlightKind::Property => "property",
             HighlightKind::Punctuation => "punctuation",
             HighlightKind::Interpolation => "interpolation",
+            HighlightKind::Tag => "tag",
         }
     }
 
@@ -145,6 +149,7 @@ impl HighlightKind {
             ("punctuation.special", HighlightKind::Interpolation),
             ("punctuation", HighlightKind::Punctuation),
             ("embedded", HighlightKind::Plain),
+            ("tag", HighlightKind::Tag),
         ];
         TABLE
             .iter()
@@ -172,18 +177,24 @@ struct HighlightQuery {
     kinds: Vec<Option<HighlightKind>>,
 }
 
+fn compile(language: &tree_sitter::Language, source: &str) -> HighlightQuery {
+    let query = Query::new(language, source).expect("bundled highlights.scm compiles");
+    let kinds = query
+        .capture_names()
+        .iter()
+        .map(|n| HighlightKind::from_capture(n))
+        .collect();
+    HighlightQuery { query, kinds }
+}
+
 fn highlight_query() -> &'static HighlightQuery {
     static Q: OnceLock<HighlightQuery> = OnceLock::new();
-    Q.get_or_init(|| {
-        let query = Query::new(&Grammar::get().elixir, tree_sitter_elixir::HIGHLIGHTS_QUERY)
-            .expect("bundled highlights.scm compiles against its own grammar");
-        let kinds = query
-            .capture_names()
-            .iter()
-            .map(|n| HighlightKind::from_capture(n))
-            .collect();
-        HighlightQuery { query, kinds }
-    })
+    Q.get_or_init(|| compile(&Grammar::get().elixir, tree_sitter_elixir::HIGHLIGHTS_QUERY))
+}
+
+fn heex_query() -> &'static HighlightQuery {
+    static Q: OnceLock<HighlightQuery> = OnceLock::new();
+    Q.get_or_init(|| compile(&Grammar::get().heex, tree_sitter_heex::HIGHLIGHTS_QUERY))
 }
 
 #[derive(Clone, Copy)]
@@ -196,12 +207,26 @@ struct Cap {
     kind: u8,
 }
 
+/// A parsed `~H` region, valid for one (file id, version).
+struct HeexTree {
+    start: u32,
+    end: u32,
+    tree: Tree,
+}
+
 /// Reusable highlighter. One per thread (or per editor view); cheap to create after the first
-/// (the compiled query is shared process-wide).
+/// (the compiled queries are shared process-wide).
+///
+/// `~H` regions are highlighted with tree-sitter-heex (tags, attributes, components) on top
+/// of the Elixir layer. Their trees are cached per file version, so steady-state frames do
+/// not reparse templates; Elixir expressions inside `{...}` are left unstyled for now.
 pub struct Highlighter {
     cursor: QueryCursor,
     caps: Vec<Cap>,
     paint: Vec<u8>,
+    heex_parser: Parser,
+    heex_key: (u64, u64),
+    heex_trees: Vec<HeexTree>,
 }
 
 impl std::fmt::Debug for Highlighter {
@@ -217,28 +242,50 @@ impl Default for Highlighter {
 }
 
 impl Highlighter {
-    /// Creates a highlighter. The first call in a process compiles the query (~ms).
+    /// Creates a highlighter. The first call in a process compiles the queries (~ms).
     pub fn new() -> Self {
         highlight_query();
+        heex_query();
+        let mut heex_parser = Parser::new();
+        heex_parser
+            .set_language(&Grammar::get().heex)
+            .expect("bundled tree-sitter-heex grammar is ABI-compatible");
         Self {
             cursor: QueryCursor::new(),
             caps: Vec::new(),
             paint: Vec::new(),
+            heex_parser,
+            heex_key: (u64::MAX, u64::MAX),
+            heex_trees: Vec::new(),
         }
     }
 
-    /// Highlights `range` of `file` into `out` (cleared first). Pass only the visible range
-    /// (plus a small margin); cost scales with the range, not the file.
+    /// Highlights `range` of `file` into `out` (cleared first), including `~H` templates.
+    /// Pass only the visible range (plus a small margin); cost scales with the range, not the
+    /// file.
     pub fn highlight(
         &mut self,
         file: &ParsedFile,
         range: Range<usize>,
         out: &mut Vec<HighlightSpan>,
     ) {
-        self.highlight_tree(file.tree(), file.text().as_bytes(), range, out);
+        let src = file.text().as_bytes();
+        let Some((r0, r1)) = self.paint_elixir(file.tree(), src, range) else {
+            out.clear();
+            return;
+        };
+        let regions = &file.symbols().heex;
+        if regions
+            .iter()
+            .any(|h| (h.content.start_byte as usize) < r1 && (h.content.end_byte as usize) > r0)
+        {
+            self.paint_heex(file, r0, r1);
+        }
+        self.emit(r0, out);
     }
 
-    /// Like [`Highlighter::highlight`] for a tree parsed elsewhere from `src`.
+    /// Like [`Highlighter::highlight`] for a tree parsed elsewhere from `src` (Elixir layer
+    /// only; no `~H` templates).
     pub fn highlight_tree(
         &mut self,
         tree: &Tree,
@@ -246,16 +293,25 @@ impl Highlighter {
         range: Range<usize>,
         out: &mut Vec<HighlightSpan>,
     ) {
-        out.clear();
-        let r0 = range.start.min(src.len());
-        let r1 = range.end.min(src.len());
-        if r0 >= r1 {
-            return;
+        match self.paint_elixir(tree, src, range) {
+            Some((r0, _)) => self.emit(r0, out),
+            None => out.clear(),
         }
-        let hq = highlight_query();
-        self.caps.clear();
-        self.cursor.set_byte_range(r0..r1);
-        let mut it = self.cursor.captures(&hq.query, tree.root_node(), src);
+    }
+
+    /// Collects captures of `hq` over `tree` in `r0..r1` into `caps`, sorted for painting.
+    fn collect(
+        cursor: &mut QueryCursor,
+        caps: &mut Vec<Cap>,
+        hq: &HighlightQuery,
+        tree: &Tree,
+        src: &[u8],
+        r0: usize,
+        r1: usize,
+    ) {
+        caps.clear();
+        cursor.set_byte_range(r0..r1);
+        let mut it = cursor.captures(&hq.query, tree.root_node(), src);
         while let Some((m, i)) = it.next() {
             let c = m.captures()[*i];
             let Some(kind) = hq.kinds[c.index as usize] else {
@@ -268,24 +324,106 @@ impl Highlighter {
             if s >= e {
                 continue;
             }
-            self.caps.push(Cap {
+            caps.push(Cap {
                 node_start: ns as u32,
                 node_end: ne as u32,
                 pattern: m.pattern_index as u32,
-                start: (s - r0) as u32,
-                end: (e - r0) as u32,
+                start: s as u32,
+                end: e as u32,
                 kind: kind as u8,
             });
         }
         // Outer nodes first, then inner; same node: earlier pattern first. Painting in this
-        // order makes inner nodes and later patterns win.
-        self.caps
-            .sort_unstable_by_key(|c| (c.node_start, std::cmp::Reverse(c.node_end), c.pattern));
+        // order makes inner nodes and later patterns win (tree-sitter-highlight semantics).
+        caps.sort_unstable_by_key(|c| (c.node_start, std::cmp::Reverse(c.node_end), c.pattern));
+    }
+
+    fn paint_caps(&mut self, r0: usize) {
+        for c in &self.caps {
+            self.paint[c.start as usize - r0..c.end as usize - r0].fill(c.kind);
+        }
+    }
+
+    fn paint_elixir(
+        &mut self,
+        tree: &Tree,
+        src: &[u8],
+        range: Range<usize>,
+    ) -> Option<(usize, usize)> {
+        let r0 = range.start.min(src.len());
+        let r1 = range.end.min(src.len());
+        if r0 >= r1 {
+            return None;
+        }
+        Self::collect(
+            &mut self.cursor,
+            &mut self.caps,
+            highlight_query(),
+            tree,
+            src,
+            r0,
+            r1,
+        );
         self.paint.clear();
         self.paint.resize(r1 - r0, 0);
-        for c in &self.caps {
-            self.paint[c.start as usize..c.end as usize].fill(c.kind);
+        self.paint_caps(r0);
+        Some((r0, r1))
+    }
+
+    fn paint_heex(&mut self, file: &ParsedFile, r0: usize, r1: usize) {
+        let src = file.text().as_bytes();
+        let key = (file.id(), file.version());
+        if self.heex_key != key {
+            self.heex_trees.clear();
+            self.heex_key = key;
         }
+        for h in &file.symbols().heex {
+            let (cs, ce) = (h.content.start_byte as usize, h.content.end_byte as usize);
+            if cs >= r1 || ce <= r0 || cs >= ce {
+                continue;
+            }
+            let idx = match self.heex_trees.iter().position(|t| t.start as usize == cs) {
+                Some(i) => i,
+                None => {
+                    let range = tree_sitter::Range {
+                        start_byte: cs,
+                        end_byte: ce,
+                        start_point: h.content.start.to_point(),
+                        end_point: h.content.end.to_point(),
+                    };
+                    if self.heex_parser.set_included_ranges(&[range]).is_err() {
+                        continue;
+                    }
+                    let Some(tree) = self.heex_parser.parse(src, None) else {
+                        continue;
+                    };
+                    self.heex_trees.push(HeexTree {
+                        start: cs as u32,
+                        end: ce as u32,
+                        tree,
+                    });
+                    self.heex_trees.len() - 1
+                }
+            };
+            let (w0, w1) = (cs.max(r0), ce.min(r1));
+            // Template text replaces the sigil colouring; tags and attributes paint on top.
+            self.paint[w0 - r0..w1 - r0].fill(HighlightKind::Plain as u8);
+            debug_assert!(self.heex_trees[idx].end as usize == ce);
+            Self::collect(
+                &mut self.cursor,
+                &mut self.caps,
+                heex_query(),
+                &self.heex_trees[idx].tree,
+                src,
+                w0,
+                w1,
+            );
+            self.paint_caps(r0);
+        }
+    }
+
+    fn emit(&self, r0: usize, out: &mut Vec<HighlightSpan>) {
+        out.clear();
         let mut i = 0;
         let n = self.paint.len();
         while i < n {
@@ -349,6 +487,15 @@ mod tests {
         assert!(has("~r/x+/", "regex"), "{k:?}");
         assert!(has("~s(q)", "string"), "{k:?}");
         assert!(has("\"d\"", "comment.doc"), "{k:?}");
+    }
+
+    #[test]
+    fn heex_templates() {
+        let k = kinds("def a(assigns) do\n  ~H\"<div class=\\\"x\\\">{@n}</div>\"\nend\n");
+        let has = |t: &str, n: &str| k.iter().any(|(a, b)| a == t && *b == n);
+        assert!(has("div", "tag"), "{k:?}");
+        assert!(has("class", "attribute"), "{k:?}");
+        assert!(has("~H\"", "sigil"), "{k:?}");
     }
 
     #[test]

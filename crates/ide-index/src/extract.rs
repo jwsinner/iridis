@@ -384,6 +384,7 @@ pub struct Extractor {
     stack: Vec<(usize, Frame)>,
     uses_mix: Vec<bool>,
     errs: Vec<ErrorCtx>,
+    exhaustive: bool,
 }
 
 /// An `ERROR` node being walked: its cursor depth, id and span.
@@ -400,6 +401,13 @@ impl Extractor {
         Self::default()
     }
 
+    /// Test hook: walk every node instead of skipping function and test bodies that cannot
+    /// contain extractable facts. Output must be identical either way (checked on the corpus).
+    #[doc(hidden)]
+    pub fn set_exhaustive(&mut self, on: bool) {
+        self.exhaustive = on;
+    }
+
     /// Extracts all facts from `tree` (parsed from `src`) into `out`, replacing its contents.
     pub fn extract(&mut self, tree: &Tree, src: &[u8], out: &mut FileSymbols) {
         out.clear();
@@ -414,6 +422,7 @@ impl Extractor {
             stack: &mut self.stack,
             uses_mix: &mut self.uses_mix,
             errs: &mut self.errs,
+            exhaustive: self.exhaustive,
         };
         let mut cursor = tree.walk();
         w.run(&mut cursor);
@@ -427,6 +436,7 @@ struct Walk<'a> {
     stack: &'a mut Vec<(usize, Frame)>,
     uses_mix: &'a mut Vec<bool>,
     errs: &'a mut Vec<ErrorCtx>,
+    exhaustive: bool,
 }
 
 impl Walk<'_> {
@@ -534,25 +544,37 @@ impl Walk<'_> {
                     }
                 }
             }
-            b"def" => self.def(node, DefKind::Def, top),
-            b"defp" => self.def(node, DefKind::Defp, top),
-            b"defmacro" => self.def(node, DefKind::Defmacro, top),
-            b"defmacrop" => self.def(node, DefKind::Defmacrop, top),
-            b"defguard" => self.def(node, DefKind::Defguard, top),
-            b"defguardp" => self.def(node, DefKind::Defguardp, top),
-            b"defdelegate" => self.def(node, DefKind::Defdelegate, top),
+            b"def" | b"defp" | b"defmacro" | b"defmacrop" | b"defguard" | b"defguardp"
+            | b"defdelegate" => {
+                let kind = match self.text(target) {
+                    b"def" => DefKind::Def,
+                    b"defp" => DefKind::Defp,
+                    b"defmacro" => DefKind::Defmacro,
+                    b"defmacrop" => DefKind::Defmacrop,
+                    b"defguard" => DefKind::Defguard,
+                    b"defguardp" => DefKind::Defguardp,
+                    _ => DefKind::Defdelegate,
+                };
+                self.def(node, kind, top);
+                // Bodies define nothing; only `~H` regions and errors are looked for inside.
+                return self.body_may_matter(node, false);
+            }
             b"describe" if matches!(top, Some(Frame::Module(_))) => {
                 self.test(node, TestKind::Describe, NONE);
             }
-            b"test" => match top {
-                Some(Frame::Module(_)) => self.test(node, TestKind::Test, NONE),
-                Some(Frame::Describe(d)) => self.test(node, TestKind::Test, d),
-                _ => {}
-            },
+            b"test" => {
+                match top {
+                    Some(Frame::Module(_)) => self.test(node, TestKind::Test, NONE),
+                    Some(Frame::Describe(d)) => self.test(node, TestKind::Test, d),
+                    _ => {}
+                }
+                return self.body_may_matter(node, true);
+            }
             b"quote" => {
                 if has_child(node, self.g, K::DoBlock) {
                     self.stack.push((node.id(), Frame::Quote));
                 }
+                return self.body_may_matter(node, false);
             }
             b"use" if in_module => {
                 if let Some(Frame::Module(m)) = top
@@ -561,10 +583,29 @@ impl Walk<'_> {
                 {
                     self.uses_mix[m as usize] = true;
                 }
+                return false;
             }
+            b"alias" | b"import" | b"require" => return node.has_error(),
             _ => {}
         }
         true
+    }
+
+    /// Whether to walk inside a function, test or quote body. Most of a file is function
+    /// bodies, and they can hold only `~H` regions (and, in tests, modules, protocols and
+    /// impls), so a byte scan
+    /// for those markers lets the walk skip them: extraction then visits module-level nodes
+    /// only. Subtrees with syntax errors are always walked (error counts and recovery).
+    fn body_may_matter(&self, node: Node<'_>, modules_too: bool) -> bool {
+        if self.exhaustive || node.has_error() {
+            return true;
+        }
+        let bytes = self.text(node);
+        memchr::memmem::find(bytes, b"~H").is_some()
+            || (modules_too
+                && [&b"defmodule"[..], b"defprotocol", b"defimpl"]
+                    .iter()
+                    .any(|k| memchr::memmem::find(bytes, k).is_some()))
     }
 
     fn enter_unary(&mut self, node: Node<'_>) -> bool {

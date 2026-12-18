@@ -38,7 +38,6 @@ pub(crate) enum K {
 
 pub(crate) struct Grammar {
     pub elixir: Language,
-    #[allow(dead_code)] // used by HEEx injection highlighting (follow-up)
     pub heex: Language,
     kinds: Vec<K>,
     pub f_target: u16,

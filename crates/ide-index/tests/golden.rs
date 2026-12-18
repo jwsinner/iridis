@@ -72,6 +72,16 @@ fn extraction_matches_golden_files() {
         );
         let file = ParsedFile::new(text);
         check(&golden_name(rel), &file.dump(), &mut failures);
+        // Skipping function bodies must not change the result.
+        let mut full = ide_index::FileIndexer::new();
+        full.set_exhaustive(true);
+        let exhaustive = ide_index::dump(file.text(), full.index(file.text().as_bytes()));
+        assert_eq!(
+            file.dump(),
+            exhaustive,
+            "{}: pruned vs exhaustive",
+            rel.display()
+        );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

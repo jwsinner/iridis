@@ -6,6 +6,8 @@ use crate::extract::{Extractor, FileSymbols, NONE, TestKind};
 use crate::grammar::Grammar;
 use crate::span::{LineIndex, Pos, Span};
 
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One text replacement: bytes `start..old_end` of the current text become `new_text`.
 ///
 /// Invariants (checked, panics otherwise): `start <= old_end <= text.len()`, both on UTF-8
@@ -34,6 +36,7 @@ pub struct ParsedFile {
     symbols: FileSymbols,
     extractor: Extractor,
     version: u64,
+    id: u64,
 }
 
 impl std::fmt::Debug for ParsedFile {
@@ -115,6 +118,7 @@ impl ParsedFile {
             symbols,
             extractor,
             version: 0,
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -143,6 +147,11 @@ impl ParsedFile {
         &self.lines
     }
 
+    /// Process-unique identity of this document (caches key on `(id, version)`).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Incremented by every edit.
     pub fn version(&self) -> u64 {
         self.version
@@ -169,6 +178,9 @@ impl ParsedFile {
     /// reparses once. Cheaper than calling [`ParsedFile::edit`] per edit for multi-cursor or
     /// formatter changes.
     pub fn edit_many(&mut self, edits: &[TextEdit<'_>]) {
+        if edits.is_empty() {
+            return;
+        }
         for e in edits {
             self.apply_one(e.start, e.old_end, e.new_text);
         }

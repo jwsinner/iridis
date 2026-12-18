@@ -2,6 +2,9 @@
 //!
 //! Usage: `cargo run -p ide-index --example outline -- path/to/file.ex`
 
+// HOT-OK: development tool output, not a hot path.
+#![allow(clippy::disallowed_macros)]
+
 fn main() {
     let path = std::env::args().nth(1).expect("usage: outline <file.ex>");
     let text = std::fs::read_to_string(&path).expect("read file");

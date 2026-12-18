@@ -2,6 +2,9 @@
 //!
 //! Usage: `cargo run -p ide-index --example dump_tree -- path/to/file.ex`
 
+// HOT-OK: development tool output, not a hot path.
+#![allow(clippy::disallowed_macros)]
+
 use std::fmt::Write as _;
 
 fn main() {

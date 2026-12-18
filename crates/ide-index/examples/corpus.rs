@@ -12,6 +12,9 @@
 //! (2) single-thread parse + extract, (3) `index_workspace` with N threads, and
 //! achieved ÷ floor.
 
+// HOT-OK: development tool output, not a hot path.
+#![allow(clippy::disallowed_macros)]
+
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Instant;

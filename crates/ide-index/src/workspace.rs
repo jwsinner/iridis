@@ -114,6 +114,12 @@ impl FileIndexer {
         }
     }
 
+    /// Test hook, see [`Extractor::set_exhaustive`].
+    #[doc(hidden)]
+    pub fn set_exhaustive(&mut self, on: bool) {
+        self.extractor.set_exhaustive(on);
+    }
+
     /// Parses `src` and returns its symbols (valid until the next call).
     pub fn index(&mut self, src: &[u8]) -> &FileSymbols {
         match self.parser.parse(src, None) {

@@ -63,6 +63,7 @@ version = "0.0.1"
 name = "ide-index"
 version = "0.0.1"
 dependencies = [
+ "memchr",
  "tree-sitter",
  "tree-sitter-elixir",
  "tree-sitter-heex",
