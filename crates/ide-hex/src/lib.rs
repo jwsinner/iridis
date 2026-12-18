@@ -29,7 +29,7 @@ pub mod version;
 
 pub use api::{Fetched, HexClient, Provenance};
 pub use lock::{InstalledStatus, LockEntry, MixLock, installed_status};
-pub use planner::{AddRequest, EditPlan, PlanOutcome, plan_add};
+pub use planner::{AddRequest, EditPlan, PlanOutcome, RemoveOutcome, plan_add, plan_remove};
 pub use version::{Requirement, Version, default_requirement};
 
 /// Compiles the README examples as doctests.

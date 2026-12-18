@@ -120,3 +120,22 @@ pub fn mix_command(model: &ProjectModel) -> MixCommand {
         cwd: model.root.clone(),
     }
 }
+
+/// `mix deps.unlock --unused` in the project root: after a removal (C-15) it drops the
+/// lock entries no declared dependency needs any more, and leaves `deps/` alone.
+pub fn unlock_command(model: &ProjectModel) -> MixCommand {
+    MixCommand {
+        args: vec!["deps.unlock".to_owned(), "--unused".to_owned()],
+        cwd: model.root.clone(),
+    }
+}
+
+/// `mix deps.clean <app>` in the project root: deletes `deps/<app>` and its build output
+/// (C-15, only when the user ticks "also delete"). `app` must be an app name (the caller
+/// has it from a parsed declaration).
+pub fn clean_command(model: &ProjectModel, app: &str) -> MixCommand {
+    MixCommand {
+        args: vec!["deps.clean".to_owned(), app.to_owned()],
+        cwd: model.root.clone(),
+    }
+}

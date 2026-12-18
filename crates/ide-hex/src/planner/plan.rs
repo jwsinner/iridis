@@ -162,12 +162,17 @@ pub enum Placement {
     },
     /// Into an empty list.
     Empty,
+    /// The element of dependency `name` was deleted (a removal plan, C-15).
+    Removed {
+        /// The dependency's app name.
+        name: String,
+    },
 }
 
 /// The changed lines, before and after: exactly what applying the edits produces.
 ///
 /// Invariant: `after` is the slice `new_text[after_range]` of [`EditPlan::new_text`], and
-/// `inserted` ranges index into `after`.
+/// `inserted` ranges index into `after` (none for a removal).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
     /// 0-based line of the first changed line (same in old and new text).
@@ -182,7 +187,7 @@ pub struct Preview {
     pub inserted: Vec<Range<usize>>,
 }
 
-/// A planned insertion.
+/// A planned insertion (or, with [`Placement::Removed`], a removal).
 ///
 /// Invariants: `edits` are sorted by start and do not overlap; `new_text` is the original
 /// with the edits applied; `base_len`/`base_hash` identify the original text (BOM
@@ -263,7 +268,7 @@ impl EditPlan {
     }
 }
 
-fn apply(text: &str, edits: &[TextEdit]) -> String {
+pub(crate) fn apply(text: &str, edits: &[TextEdit]) -> String {
     let mut out =
         String::with_capacity(text.len() + edits.iter().map(|e| e.text.len()).sum::<usize>());
     let mut at = 0;
@@ -394,16 +399,7 @@ pub fn plan_add(text: &str, req: &AddRequest) -> Result<PlanOutcome, RequestErro
             });
         }
     };
-    let list = tree
-        .root_node()
-        .descendant_for_byte_range(list_span.start_byte as usize, list_span.end_byte as usize)
-        .and_then(|mut n| {
-            while n.kind() != "list" || n.byte_range() != list_span.bytes() {
-                n = n.parent()?;
-            }
-            Some(n)
-        })
-        .expect("the analysed list is in the tree");
+    let list = find_list(&tree, list_span);
     let (edits, placement) = insertion(text, list, &analysis.entries, req.app_name(), &tuple);
     let new_text = apply(text, &edits);
     let preview = preview(text, &new_text, &edits);
@@ -416,6 +412,19 @@ pub fn plan_add(text: &str, req: &AddRequest) -> Result<PlanOutcome, RequestErro
         new_text,
         preview,
     }))
+}
+
+/// The `list` node the analysis found at `list_span`.
+pub(crate) fn find_list(tree: &tree_sitter::Tree, list_span: ide_index::Span) -> Node<'_> {
+    tree.root_node()
+        .descendant_for_byte_range(list_span.start_byte as usize, list_span.end_byte as usize)
+        .and_then(|mut n| {
+            while n.kind() != "list" || n.byte_range() != list_span.bytes() {
+                n = n.parent()?;
+            }
+            Some(n)
+        })
+        .expect("the analysed list is in the tree")
 }
 
 fn declarations(a: &DepsAnalysis, req: &AddRequest) -> Vec<DepEntry> {
@@ -653,7 +662,7 @@ fn insertion(
     }
 }
 
-fn preview(old: &str, new: &str, edits: &[TextEdit]) -> Preview {
+pub(crate) fn preview(old: &str, new: &str, edits: &[TextEdit]) -> Preview {
     let first = edits.first().map_or(0, |e| e.range.start);
     let last = edits.last().map_or(0, |e| e.range.end);
     let ls = line_start(old, first);
@@ -667,7 +676,9 @@ fn preview(old: &str, new: &str, edits: &[TextEdit]) -> Preview {
     let mut shift: isize = 0;
     for e in edits {
         let s = (e.range.start as isize + shift) as usize - ls;
-        inserted.push(s..s + e.text.len());
+        if !e.text.is_empty() {
+            inserted.push(s..s + e.text.len());
+        }
         shift += e.text.len() as isize - e.range.len() as isize;
     }
     Preview {
