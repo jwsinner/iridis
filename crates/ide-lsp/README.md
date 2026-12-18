@@ -70,7 +70,8 @@ with the doctor's reason).
 
 ## Documents
 
-Versions are the editor's (later `ide-doc`'s): each change must be newer than the last.
+Versions are the caller's (the GUI uses `ide_doc::Version::lsp()`, and sends the edits an
+`ide_doc::Cursor` returns since its last flush): each change must be newer than the last.
 
 ```rust,ignore
 session.open(&path, 1, text);                                   // on open (saved or not)
@@ -78,6 +79,7 @@ session.change(&path, 2, vec![TextChange::replace(14..17, "bar")]); // byte rang
 session.replace(&path, 3, whole_text);                          // or the full text
 session.save(&path);                                            // after writing to disk
 session.close(&path);
+session.files_changed(&[(other_path, FileChange::Changed)]);   // files changed on disk, not open
 ```
 
 Documents opened before the server is ready (or while it restarts) are sent when it is;
@@ -89,6 +91,7 @@ after a crash the new server gets the current unsaved text.
 let mut def = session.definition(&path, version, TextPos::new(line, byte_col));
 let mut hov = session.hover(&path, version, pos);
 let mut cmp = session.completion(&path, version, pos, CompletionTrigger::Character('.'));
+let mut refs = session.references(&path, version, pos, true);  // include the declaration
 
 // On wake, poll (never blocks; Some exactly once):
 if let Some(r) = def.try_take() {
@@ -105,17 +108,18 @@ drop(hov); // the mouse moved away: dropping a ticket cancels the request at the
 - A request made at an old version, or whose document changes before the answer arrives,
   fails `Stale` (the answer would be for text that no longer exists). The change cancels it
   at the server at once.
-- A newer definition/hover/completion on the same document supersedes the older one
-  (`Cancelled`).
+- A newer definition/hover/completion/references request on the same document supersedes
+  the older one (`Cancelled`).
 - No answer within `SessionConfig::request_timeout` (30 s) → `Timeout`.
 - Expert dies mid-request → `ServerCrashed`; the session restarts it.
-- `request_raw(method, params)` reaches the rest of the protocol (references, symbols,
-  formatting, code actions) until typed methods exist; params use LSP positions in
+- `request_raw(method, params)` reaches the rest of the protocol (symbols, formatting, code
+  actions) until typed methods exist; params use LSP positions in
   `Capabilities::position_encoding` and URIs from `ide_lsp::uri::path_to_uri`.
 
-For C-04: gpui-base's editor providers read `lsp_types::Position.character` as a **char**
-count. Convert `TextPos` (byte column) through the rope (`point_to_offset`), not by copying
-the column.
+gpui-base's editor providers read `lsp_types::Position.character` as a **char** count.
+Convert `TextPos` (byte column) through the rope, not by copying the column. The GUI
+(`ide-ui/src/lsp`, ADR 0241) does that for completion edits. Its definition links carry byte
+columns, because they reach only its own `show_document` hook.
 
 ## Events
 
@@ -127,7 +131,7 @@ the column.
 | `Status(Crashed { reason, stderr_tail, restart_in })` | Expert exited; restarting in `restart_in` (0.5 s, 1 s, 2 s … max 15 s), or `None` = gave up |
 | `Status(Failed(f))` | no server: `Failure::Provision(ConsentRequired{..})` (ask, then `grant_download_consent()`), offline, checksum, spawn, initialize, or gave up after 5 crashes (`restart()`) |
 | `Status(Stopped)` | after `stop()` |
-| `Diagnostics(FileDiagnostics)` | the full current set for one file (replace; empty clears). Expert sends no version; `doc_version` is the document's version when it arrived. Sets tagged older than the document are dropped. |
+| `Diagnostics(FileDiagnostics)` | the full current set for one file (replace; empty clears). Expert sends no version; `doc_version` is the document's version when it arrived. Sets tagged older than the document are dropped. Each diagnostic's `offsets` are byte offsets into the open document's text at `doc_version`, for mapping through later edits (ADR 0242). `received` is when the set reached the session thread. |
 | `Progress(Progress)` | work-done progress with its title on every event ("Building sample_bank", "Indexing source code", 0–100 %); `done` ends the token |
 | `Message { level, text }` | `window/showMessage`: show it |
 | `Log { level, text }` | `window/logMessage`: for an Expert log pane |
@@ -187,4 +191,5 @@ The Expert test copies `fixtures/library` to a temp dir (`IRIDIS_TEST_TMP`), the
 definition across files, hover docs/spec, completion, dirty-buffer definition and hover,
 diagnostics appearing and clearing, smoke requests for the † capabilities, killing Expert
 mid-request (clean error, empty process group, restart, reopened buffer) and stop; it prints
-a JSON report (`IRIDIS_EXPERT_REPORT=<file>` writes it).
+a JSON report (`IRIDIS_EXPERT_REPORT=<file>` writes it). `non_utf8_locale` starts Expert
+under `LC_ALL=C` and checks that definitions still answer (ADR 0240).
