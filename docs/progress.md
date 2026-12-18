@@ -259,3 +259,12 @@ Running log of ticket work, decisions and deviations, newest first.
   reverses this. From now on every merge is verified locally (workspace checks, GUI in
   Docker, xwin compile checks), and Windows demo builds happen without Actions. ADRs 0184,
   0202 and 0212 describe CI jobs that won't run while Actions is off.
+- **C-11/C-12 Hex core** merged (ADRs 0230–0235).
+  - `ide-hex`: hex.pm client (ureq, User-Agent `iridis/<version>`, rate limits and 429 honoured, ETag cache with 10 min / 24 h TTLs, provenance with fetch time and the network vs IDE split).
+  - `mix.lock` is read as text; version and requirement handling matches Elixir.
+  - The default requirement equals hex.pm's `mix.exs` snippet for every recorded and live package; pre-releases and retired releases are excluded.
+  - Installed docs via `Code.fetch_docs` need the trust token. Docs output is sanitized Markdown data.
+  - The edit planner covers all §11.1 package fixtures: style-matching insertion, routing to an existing declaration, copy-only for non-literal deps, and the umbrella target. The preview is byte-identical to the edit, and one undo reverts it.
+  - The lead applied the ADR 0235 budget `hex.search` p95 ≤ 2 ms (measured 0.57 ms) and added its manifest entry. The lead also removed `oidc_claims` (publisher accounts) from the recorded responses.
+  - GUI checklist in the ide-hex README. Left: GUI, C-13.
+- **Infra (lead):** an agent had been building into main's `target/`. Because cargo fingerprints don't depend on the path, main's `cargo xtask` binary and possibly its test binaries came from that agent's worktree, so the lead's local checks could have tested the wrong tree. That agent was told to stop, and the lead now verifies in a lead-only `CARGO_TARGET_DIR`. Main at the hex merge was re-verified from clean, and all checks pass.

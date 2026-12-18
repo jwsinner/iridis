@@ -239,3 +239,15 @@ description = "All perf/e2e.toml scenarios together"
 licence = "n/a"
 budgets = ["compile.redundant"]
 produced_by = "cargo xtask perf-e2e"
+
+[[fixture]]
+name = "hex-search-http-client"
+kind = "committed"
+path = "crates/ide-hex/tests/data/hex"
+spec = "C-11 (ADR 0235)"
+description = "Recorded hex.pm responses; the budget uses search-http-client.json, one 30-package search page (query \"http client\") recorded for the hex.search IDE-overhead budget; publisher and account fields removed"
+licence = "hex.pm public API response (package metadata)"
+size = "19 files; search-http-client.json 293 KB"
+budgets = ["hex.search"]
+produced_by = "committed"
+

@@ -74,3 +74,16 @@ metric = "harness.trace_demo.ttw_s4"
 fixture = "none"
 unit = "ms"
 threshold = 1000.0
+
+# Hex package search, IDE overhead above the network (C-11, ADR 0235): JSON parse, ranking
+# and cache store for one 30-package search page recorded from hex.pm
+# (crates/ide-hex/tests/data/hex/search-http-client.json); network time excluded. Measured
+# by `cargo run --release -p ide-hex --example search_overhead` until a perf-e2e scenario
+# records the GUI's `hex.search` span.
+[[budget]]
+metric = "hex.search"
+fixture = "hex-search-http-client"
+percentile = 95
+unit = "ms"
+threshold = 2.0
+
