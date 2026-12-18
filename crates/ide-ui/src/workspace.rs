@@ -1718,6 +1718,7 @@ impl Render for Workspace {
         if crate::perf_edit::active() {
             crate::perf_edit::frame_started();
         }
+        perf::diag_line(format_args!("render"));
         if self.first_render {
             self.first_render = false;
             window.on_next_frame(perf::first_frame);
@@ -2130,6 +2131,17 @@ impl Render for Workspace {
             }))
             .child(self.status.clone())
             .children(self.picker.as_ref().map(|(p, _)| p.clone()))
+            .when(perf::diag(), |d| {
+                // Painted last: the end of this frame's layout and paint (P-07 diagnostics).
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        |_, _, _, _| perf::diag_line(format_args!("painted")),
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
     }
 }
 

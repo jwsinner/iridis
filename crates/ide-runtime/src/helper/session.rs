@@ -1,9 +1,10 @@
 //! Host-side runtime sessions: listen, accept the helper, send typed requests, reconcile
 //! node events, detach (ADR 0101).
 
+use std::cell::Cell;
 use std::io;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ide_mix::TrustedProject;
 use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
@@ -205,11 +206,54 @@ pub struct PendingReply<T> {
     decode: fn(&Message) -> Result<T, RuntimeError>,
 }
 
+/// Where a thread's blocking requests spent their time: waiting for the answers (the VM's
+/// work plus the transfer) and decoding them. Summed per thread since the last
+/// [`take_reply_times`]; the GUI's refresh breakdown reads it on its worker (P-07).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplyTimes {
+    /// Blocked in [`PendingReply::wait`] until the answer was there.
+    pub waited: Duration,
+    /// Decoding the answers.
+    pub decoded: Duration,
+    /// Answers waited for.
+    pub replies: u32,
+}
+
+thread_local! {
+    static REPLY_TIMES: Cell<ReplyTimes> = const {
+        Cell::new(ReplyTimes {
+            waited: Duration::ZERO,
+            decoded: Duration::ZERO,
+            replies: 0,
+        })
+    };
+}
+
+/// This thread's [`ReplyTimes`] since the last call, and resets them.
+pub fn take_reply_times() -> ReplyTimes {
+    REPLY_TIMES.with(|t| t.take())
+}
+
+fn note_reply(t0: Instant, answered: Instant) {
+    let now = Instant::now();
+    REPLY_TIMES.with(|t| {
+        let mut r = t.get();
+        r.waited += answered - t0;
+        r.decoded += now - answered;
+        r.replies += 1;
+        t.set(r);
+    });
+}
+
 impl<T> PendingReply<T> {
     /// Blocks until the answer arrives or the host deadline passes.
     pub fn wait(self) -> Result<T, RuntimeError> {
+        let t0 = Instant::now();
         let msg = self.pending.wait()?;
-        (self.decode)(&msg)
+        let answered = Instant::now();
+        let r = (self.decode)(&msg);
+        note_reply(t0, answered);
+        r
     }
 
     /// Non-blocking (for the UI thread): `None` while the answer is outstanding.
@@ -228,8 +272,12 @@ impl<T> PendingReply<T> {
     /// The child's sequence number of the response, if decoding needs ordering against
     /// events (node list).
     fn wait_with_seq(self) -> Result<(T, u64), RuntimeError> {
+        let t0 = Instant::now();
         let msg = self.pending.wait()?;
-        Ok(((self.decode)(&msg)?, msg.seq))
+        let answered = Instant::now();
+        let r = (self.decode)(&msg);
+        note_reply(t0, answered);
+        Ok((r?, msg.seq))
     }
 }
 

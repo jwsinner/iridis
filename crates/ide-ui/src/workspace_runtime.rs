@@ -254,6 +254,7 @@ impl Workspace {
                     perf::mark(Phase::RuntimeRefreshFullStart);
                     self.runtime.service.update(cx, |s, cx| {
                         s.refresh_measured(
+                            Phase::RuntimeRefreshFullWorkers,
                             Phase::RuntimeRefreshFullEnd,
                             Phase::RuntimeRefreshFullDrawn,
                             cx,
@@ -281,6 +282,7 @@ impl Workspace {
                     svc.update(cx, |s, cx| {
                         perf::mark(Phase::RuntimeRefreshIncrementalStart);
                         s.refresh_measured(
+                            Phase::RuntimeRefreshIncrementalWorkers,
                             Phase::RuntimeRefreshIncrementalEnd,
                             Phase::RuntimeRefreshIncrementalDrawn,
                             cx,

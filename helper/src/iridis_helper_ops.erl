@@ -46,6 +46,9 @@
 -define(SOURCE_LIMIT, 64).
 %% Incremental PROCESSES streams per session (ADR 0292).
 -define(STREAMS, 16).
+%% Readers of a PROCESSES answer's rows, and the row count from which more than one is used.
+-define(ROW_READERS, 4).
+-define(PARALLEL_ROWS, 256).
 
 %% Incremental PROCESSES walk state (ADR 0292).
 -record(d, {refs, budget, old, new, gone = [], rows = [], sent = 0, same = 0}).
@@ -213,11 +216,14 @@ children(P) ->
     %% the process, so the check neither disturbs nor changes it (the supervisor check
     %% below reads its dictionary, which does; so it comes after). Nothing is sent to the
     %% process on this path.
+    %% Our own reads of the supervisor since (a PROCESSES row, the supervisor check when
+    %% its parent was listed) moved its reductions too; `only_probed` tells those apart.
     case maps:get(if_unchanged, P, undefined) of
         Stamp when is_integer(Stamp) ->
-            case reductions(Pid) of
-                Stamp -> {ok, false, #{unchanged => true, stamp => Stamp, pid => Pid}};
-                _ -> children_1(Pid, P, Timeout, Limit, Max)
+            R = reductions(Pid),
+            case R =:= Stamp orelse only_probed(Pid, Stamp, R) of
+                true -> {ok, false, #{unchanged => true, stamp => Stamp, pid => Pid}};
+                false -> children_1(Pid, P, Timeout, Limit, Max)
             end;
         _ ->
             children_1(Pid, P, Timeout, Limit, Max)
@@ -276,7 +282,7 @@ child_row({Id, Child, Type, Modules}) ->
     %% and bumps its reductions (ADR 0292). The CHILDREN op itself still refuses a target
     %% that is not a supervisor.
     {Name, Sup} = case is_pid(Child) of
-                      true when Type =:= supervisor -> {registered_name(Child), is_supervisor(Child)};
+                      true when Type =:= supervisor -> {registered_name(Child), probed_is_supervisor(Child)};
                       true -> {registered_name(Child), false};
                       false -> {undefined, false}
                   end,
@@ -308,6 +314,62 @@ is_supervisor(Pid) ->
         _ -> false
     end.
 
+%% [`is_supervisor/1`] of a child being listed, recorded as one of our own reads.
+probed_is_supervisor(Pid) ->
+    R0 = quiet_reductions(Pid),
+    Sup = is_supervisor(Pid),
+    Sup andalso probed(get(iridis_cache), Pid, R0, quiet_reductions(Pid)),
+    Sup.
+
+%% ---------------------------------------------------------------------------------------
+%% Our own reads of supervisors (P-07, ADR 0395).
+%%
+%% A CHILDREN stamp is the supervisor's reductions. Reading a process's signal items costs
+%% it exactly one reduction (see settled_reductions/1), so a PROCESSES row of the
+%% supervisor, or the supervisor check when its parent is listed, moves the stamp although
+%% its children did not change: the GUI refreshes the tree and the process table together,
+%% so every incremental tree refresh listed most supervisors again. Per supervisor, the
+%% connection's cache keeps {From, To}: reductions moved from From to To by our reads alone.
+%% A read extends the run only if the reductions it saw before and after differ by exactly
+%% one (the read itself) and the run ended where this read started; anything else ends the
+%% run. A stamp inside the run, with the reductions still at its end, means the supervisor
+%% has not run since the stamp except for our reads. A read racing with the check can only
+%% make it miss (a full answer), never claim a change that happened did not.
+
+%% Reductions read without a signal to the process; `undefined` for a dead process.
+quiet_reductions(Pid) ->
+    case erlang:process_info(Pid, reductions) of
+        {reductions, R} -> R;
+        undefined -> undefined
+    end.
+
+probed(none, _Pid, _R0, _R1) ->
+    ok;
+probed(undefined, _Pid, _R0, _R1) ->
+    ok;
+probed(Tab, Pid, R0, R1) when is_integer(R0), R1 =:= R0 + 1 ->
+    Key = {probed, Pid},
+    case ets:lookup(Tab, Key) of
+        [{_, From, R0}] -> ets:insert(Tab, {Key, From, R1});
+        _ -> ets:insert(Tab, {Key, R0, R1})
+    end,
+    ok;
+probed(_Tab, _Pid, R, R) ->
+    ok;
+probed(Tab, Pid, _R0, _R1) ->
+    ets:delete(Tab, {probed, Pid}),
+    ok.
+
+only_probed(Pid, Stamp, R) ->
+    case get(iridis_cache) of
+        Tab when Tab =:= none; Tab =:= undefined -> false;
+        Tab ->
+            case ets:lookup(Tab, {probed, Pid}) of
+                [{_, From, To}] -> From =< Stamp andalso Stamp =< To andalso R =:= To;
+                [] -> false
+            end
+    end.
+
 %% ---------------------------------------------------------------------------------------
 %% PROCESSES: metadata rows for a bounded set of PIDs.
 
@@ -315,31 +377,119 @@ processes(P) ->
     Limit = int(limit, P, ?PROCESS_ROWS, 1, 100000),
     Refs = int(refs_limit, P, ?REF_LIMIT, 0, 1000),
     Budget = int(budget, P, ?RESPONSE_BUDGET, 1024, 16777216),
-    Pids = case maps:get(pids, P, all) of
-               all -> erlang:processes();
-               L when is_list(L) -> L;
-               _ -> fail(?E_BAD_REQUEST, "pids must be `all` or a list", [])
-           end,
-    Total = length(Pids),
-    {Kept, _} = take(Pids, Limit),
+    {Total, Kept} = case maps:get(pids, P, all) of
+                        all -> first_processes(Limit);
+                        L when is_list(L) -> {length(L), element(1, take(L, Limit))};
+                        _ -> fail(?E_BAD_REQUEST, "pids must be `all` or a list", [])
+                    end,
     erase(iridis_behaviours),
     case delta_stream(maps:get(delta, P, undefined)) of
         none ->
-            {Rows, Count} = rows(Kept, Refs, Budget, [], 0),
+            {Rows, Count} = rows(read_rows(Kept, Refs, false), Budget, [], 0),
             Omitted = Total - Count,
             {ok, Omitted > 0, #{rows => Rows, total => Total, omitted => Omitted}};
         {Tab, Stream, Old} ->
             delta(Tab, Stream, Old, Kept, Total, Refs, Budget)
     end.
 
-rows([], _Refs, _Budget, Acc, N) ->
+%% The first `Limit` processes and how many there are. OTP 28+ walks the process table with
+%% an iterator and stops after `Limit` (0.1 ms for 2,000 of 10,000 processes);
+%% `erlang:processes/0` lists all of them first (1.5 ms; P-07, ADR 0394). Both go in
+%% process-table order, so the rows are the same.
+first_processes(Limit) ->
+    Erlang = erlang,
+    try Erlang:processes_iterator() of
+        It -> {erlang:system_info(process_count), take_iter(It, Limit, [])}
+    catch
+        error:undef ->
+            All = erlang:processes(),
+            {length(All), element(1, take(All, Limit))}
+    end.
+
+take_iter(_It, 0, Acc) ->
+    lists:reverse(Acc);
+take_iter(It, N, Acc) ->
+    Erlang = erlang,
+    case Erlang:processes_next(It) of
+        {Pid, It1} -> take_iter(It1, N - 1, [Pid | Acc]);
+        none -> lists:reverse(Acc)
+    end.
+
+rows([], _Budget, Acc, N) ->
     {lists:reverse(Acc), N};
-rows([Pid | Rest], Refs, Budget, Acc, N) ->
-    Row = row(Pid, Refs),
+rows([Row | Rest], Budget, Acc, N) ->
     case Budget - erlang:external_size(Row) of
-        Left when Left >= 0 -> rows(Rest, Refs, Left, [Row | Acc], N + 1);
+        Left when Left >= 0 -> rows(Rest, Left, [Row | Acc], N + 1);
         _ -> {lists:reverse(Acc), N}
     end.
+
+%% Rows of many processes are read by up to ?ROW_READERS processes in parallel (P-07,
+%% ADR 0394). A row's signal items (current function, dictionary, memory, links,
+%% monitors) wait for the target to handle the signal, ~3 us per process, so one reader is
+%% bound by those waits rather than by a CPU: 2,000 rows take ~6.7 ms in one reader and
+%% ~3.6 ms in four. The readers are linked to this request's worker, so a cancel or deadline
+%% that kills it kills them. Each row comes back in its PID's place, so answers are the same
+%% as from one reader. `Stamped`: also the stamp read right after the row (delta answers).
+read_rows(Pids, Refs, Stamped) ->
+    Tab = get(iridis_cache),
+    Read = fun(Pid) -> read_row(Tab, Pid, Refs, Stamped) end,
+    case length(Pids) of
+        N when N < ?PARALLEL_ROWS ->
+            [Read(Pid) || Pid <- Pids];
+        N ->
+            Readers = max(1, min(?ROW_READERS, erlang:system_info(schedulers_online))),
+            Size = (N + Readers - 1) div Readers,
+            Parent = self(),
+            Tags = [begin
+                        Tag = make_ref(),
+                        spawn_link(fun() -> Parent ! {Tag, read_chunk(Read, Chunk)} end),
+                        Tag
+                    end || Chunk <- chunks(Pids, Size)],
+            lists:append([receive
+                              {Tag, {ok, Rows}} -> Rows;
+                              {Tag, {raise, C, R, St}} -> erlang:raise(C, R, St)
+                          end || Tag <- Tags])
+    end.
+
+%% A row, recorded as one of our reads if it is a supervisor's (`Tab`: the connection's
+%% cache). `Stamped`: with the stamp read after it.
+read_row(Tab, Pid, Refs, Stamped) ->
+    R0 = case is_pid(Pid) andalso node(Pid) =:= node() of
+             true -> quiet_reductions(Pid);
+             false -> undefined
+         end,
+    Row = row(Pid, Refs),
+    Stamp = Stamped andalso tuple_size(Row) > 2 andalso stamp(Pid),
+    case tuple_size(Row) > 2 andalso element(tuple_size(Row), Row) =:= supervisor of
+        true ->
+            R1 = case Stamp of
+                     {R, _} -> R;
+                     _ -> quiet_reductions(Pid)
+                 end,
+            probed(Tab, Pid, R0, R1);
+        false ->
+            ok
+    end,
+    case Stamped of
+        true -> {Row, Stamp};
+        false -> Row
+    end.
+
+%% A reader's rows, or what it raised (a host-supplied non-PID fails the request).
+read_chunk(Read, Chunk) ->
+    try
+        {ok, [Read(Pid) || Pid <- Chunk]}
+    catch
+        C:R:St -> {raise, C, R, St}
+    end.
+
+chunks([], _Size) ->
+    [];
+chunks(L, Size) when length(L) =< Size ->
+    [L];
+chunks(L, Size) ->
+    {A, B} = lists:split(Size, L),
+    [A | chunks(B, Size)].
 
 %% Incremental PROCESSES (ADR 0292). The host names a stream (0-15) and the `base` of the
 %% last answer it applied for it; the helper keeps, per stream, the base and a stamp
@@ -376,7 +526,11 @@ delta(Tab, Stream, {FromBase, Old0}, Kept, Total, Refs, Budget) ->
                    end,
     D0 = #d{refs = Refs, budget = Budget, old = Old,
             new = case Old of none -> #{}; _ -> Old end, gone = Gone0},
-    D = delta_rows(Kept, D0),
+    %% Which rows are sent in full (unknown, or the stamp moved) is decided first; those
+    %% rows are then read in parallel, and the answer is assembled in the selection's order.
+    Marked = [{Pid, changed(Pid, Old)} || Pid <- Kept],
+    Read = read_rows([Pid || {Pid, true} <- Marked], Refs, true),
+    D = delta_rows(Marked, Read, D0),
     Base = erlang:unique_integer([positive]),
     true = ets:insert(Tab, {{stamps, Stream}, Base, D#d.new}),
     Omitted = Total - D#d.sent - D#d.same,
@@ -385,36 +539,34 @@ delta(Tab, Stream, {FromBase, Old0}, Kept, Total, Refs, Budget) ->
        delta => Old =/= none, from => FromBase, base => Base, same => D#d.same,
        gone => D#d.gone}}.
 
-delta_rows([], D) ->
-    D;
-delta_rows([Pid | Rest], D = #d{old = Old}) ->
-    Known = case Old of
-                none -> error;
-                _ -> maps:find(Pid, Old)
-            end,
-    case Known of
-        {ok, Stamp} ->
-            case stamp(Pid) of
-                Stamp -> delta_rows(Rest, D#d{same = D#d.same + 1});
-                _ -> delta_rows(Rest, delta_full(Pid, D))
-            end;
-        error ->
-            delta_rows(Rest, delta_full(Pid, D))
+%% Whether `Pid`'s row is sent in full: the host does not have it, or its stamp moved.
+changed(_Pid, none) ->
+    true;
+changed(Pid, Old) ->
+    case maps:find(Pid, Old) of
+        {ok, Stamp} -> stamp(Pid) =/= Stamp;
+        error -> true
     end.
 
-%% A row that is sent in full. Its stamp is read after the row: reading the row's signal
+delta_rows([], _Read, D) ->
+    D;
+delta_rows([{_Pid, false} | Rest], Read, D) ->
+    delta_rows(Rest, Read, D#d{same = D#d.same + 1});
+delta_rows([{Pid, true} | Rest], [Got | Read], D) ->
+    delta_rows(Rest, Read, delta_full(Pid, Got, D)).
+
+%% A row that is sent in full, with its stamp read after the row: reading the row's signal
 %% items cost the process one reduction. Once the byte budget is used up no further row is
-%% read or sent (as in the full answer), but unchanged rows still count: they cost nothing
-%% and stay valid on the host. A row not recorded (dead, not local, over budget) is
-%% dropped from the stamps and, if the host had it, reported as gone.
-delta_full(Pid, D = #d{budget = 0}) ->
+%% sent (as in the full answer), but unchanged rows still count: they cost nothing and stay
+%% valid on the host. A row not recorded (dead, not local, over budget) is dropped from the
+%% stamps and, if the host had it, reported as gone.
+delta_full(Pid, _Got, D = #d{budget = 0}) ->
     drop(Pid, D);
-delta_full(Pid, D = #d{refs = Refs, budget = Budget}) ->
-    Row = row(Pid, Refs),
+delta_full(Pid, {Row, Stamp}, D = #d{budget = Budget}) ->
     case Budget - erlang:external_size(Row) of
         Left when Left >= 0 ->
             D1 = D#d{budget = Left, rows = [Row | D#d.rows], sent = D#d.sent + 1},
-            case tuple_size(Row) > 2 andalso stamp(Pid) of
+            case Stamp of
                 {_, _} = St -> D1#d{new = (D1#d.new)#{Pid => St}};
                 _ -> drop(Pid, D1)
             end;

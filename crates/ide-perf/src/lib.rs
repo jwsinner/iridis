@@ -63,6 +63,17 @@ pub fn mark(phase: Phase) {
     let _ = phase;
 }
 
+/// Records that `phase` was reached at `at` (taken earlier, perhaps on another thread), from
+/// the calling thread now. See [`trace::record_at`]. Compiles to nothing without the `trace`
+/// feature.
+#[inline(always)]
+pub fn mark_at(phase: Phase, at: std::time::Instant) {
+    #[cfg(feature = "trace")]
+    trace::record_at(phase, at);
+    #[cfg(not(feature = "trace"))]
+    let _ = (phase, at);
+}
+
 /// Writes the trace and returns `true` if `phase` is one of the run's exit phases
 /// (`IRIDIS_TRACE_EXIT_AFTER`, a comma list) and **all** of them have now been reached; the
 /// caller then exits. Otherwise returns `false`. The trace is written at most once.

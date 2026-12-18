@@ -92,11 +92,18 @@ pub enum Phase {
     RunFirstRunStart = 33,
     /// That run's job finished and the UI thread has its record. Ends `warm.first_run`.
     RunFirstRunDone = 34,
+    /// The last worker of the full measured refresh finished (request, decode, model update),
+    /// stamped with that worker's time and marked on the UI thread when the models are
+    /// applied. `.workers` → `.end` is the hand-off: the wait for the UI thread plus the
+    /// apply (P-07, ADR 0391; informational).
+    RuntimeRefreshFullWorkers = 35,
+    /// The same for the incremental measured refresh.
+    RuntimeRefreshIncrementalWorkers = 36,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 35] = [
+    pub const ALL: [Phase; 37] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -132,6 +139,8 @@ impl Phase {
         Phase::WorkspaceIndexReady,
         Phase::RunFirstRunStart,
         Phase::RunFirstRunDone,
+        Phase::RuntimeRefreshFullWorkers,
+        Phase::RuntimeRefreshIncrementalWorkers,
     ];
 
     /// The stable name written to trace files.
@@ -172,6 +181,8 @@ impl Phase {
             Phase::WorkspaceIndexReady => "index.workspace_ready",
             Phase::RunFirstRunStart => "run.first_run_start",
             Phase::RunFirstRunDone => "run.first_run_done",
+            Phase::RuntimeRefreshFullWorkers => "runtime.refresh.full.workers",
+            Phase::RuntimeRefreshIncrementalWorkers => "runtime.refresh.incremental.workers",
         }
     }
 

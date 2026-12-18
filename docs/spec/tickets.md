@@ -710,7 +710,7 @@ done when its *core* acceptance lines pass (the gated suite
 `crates/ide-runtime/tests/phase_e.rs`, run with `IRIDIS_ELIXIR_TESTS=1`); the ticket is done
 when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md`.
 
-**Status (2026-12-18):** E-01 to E-05 are done, core and GUI (ADRs 0290–0299, 0340–0346). Run, Run Plain and Run in IEx are in place, IEx in a minimal terminal in the CONSOLE tab. The RUNTIME view has the RT-01 header, the supervision tree, the process table, nodes, the state inspector and source links. The perf-e2e scenario `runtime-otp-lab-10k` (ADR 0346) now measures the refresh budgets from the GUI; on the software renderer its incremental p95 misses (P-07). Open: a general terminal (C-06).
+**Status (2026-12-18):** E-01 to E-05 are done, core and GUI (ADRs 0290–0299, 0340–0346). Run, Run Plain and Run in IEx are in place, IEx in a minimal terminal in the CONSOLE tab. The RUNTIME view has the RT-01 header, the supervision tree, the process table, nodes, the state inspector and source links. The perf-e2e scenario `runtime-otp-lab-10k` (ADR 0346) now measures the refresh budgets from the GUI; P-07 brought both refresh spans within budget at p95 on the software renderer and the Intel GPU (ADRs 0390–0395). Open: a general terminal (C-06).
 
 ### E-01 — Runtime runs: instrumented or plain, identity, stop and detach
 **Depends on:** A-12, C-01 (trust tokens), C-05 · **Crates:** `ide-runtime` (core), `ide-ui` (GUI) · **Spec:** RT-01, §8.8.1, §8.5, §9.2 · **Budgets:** none new; helper overhead measured (idle reductions, memory)
@@ -883,7 +883,7 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Acceptance:** warm reopen of `phoenix-with-deps` with a saved snapshot: `ttw.s1` and `ttw.s2` not worse than cold-walk opens, and the tree is shown before the walk would have finished (report both). The workspace index on a warm reopen comes from the cache (hits reported) within the `index.open_cached` budget plus IDE overhead. No `edit.input` regression while the index builds. A perf-e2e scenario for warm reopen, proposed for the lead.
 
 ### P-07 — Runtime refresh tail on the software renderer
-**Status:** ready · **Depends on:** E-02 GUI · **Crates:** `ide-ui`, `ide-runtime` · **Spec:** §9.1, E-02 · **Budgets:** `runtime.refresh.incremental`, `runtime.refresh.full`
+**Status:** done (ADRs 0390–0395, `docs/perf/p-07-refresh-tail.md`; ADR 0391's `perf/e2e.toml` metrics proposed for the lead). Median-round p95 of 7 interleaved rounds on llvmpipe: full 12.6 ms, incremental 5.5 ms; Intel 18.1 / 6.3 ms (main: 22.6 / 9.0 and 30.7 / 8.0). Rounds at high load can still miss on the VM's time · **Depends on:** E-02 GUI · **Crates:** `ide-ui`, `ide-runtime` · **Spec:** §9.1, E-02 · **Budgets:** `runtime.refresh.incremental`, `runtime.refresh.full`
 
 **Why:** the Phase E GUI's refresh span (ADR 0346, scenario `runtime-otp-lab-10k`) is within budget on the Intel GPU (incremental p95 8.5 ms, full 20.7 ms) but not on the software renderer (incremental p95 24.1 ms against 10, full 26.5 against 25), with p50s of 4.9 and 14.8 ms. The span ends when both models are applied on the UI thread, so the tail is time spent waiting for that thread while software rendering occupies it. Users in VMs and over remote desktop get the software renderer.
 
@@ -892,6 +892,32 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Scope:** break down the tail (worker decode vs the wait for the UI thread vs apply); keep the apply on the UI thread to a pointer swap; make the apply independent of frame rendering where GPUI allows; same treatment for any other off-thread result applied the same way (git status, the workspace index, test results) if the breakdown shows the same cause.
 
 **Acceptance:** `runtime-otp-lab-10k` p95 within both budgets on the software renderer and on the Intel GPU (10 runs each, interleaved with main); `edit.input` not worse.
+
+### P-08 — Large-file work on the UI thread: open and whole-file edits
+**Status:** ready · **Depends on:** B-02, C-07 · **Crates:** `ide-ui`, `ide-doc`, `ide-index` · **Spec:** §3.1, ED-01 · **Budgets:** `edit.open` (currently missed), `edit.input`
+
+**Why:** two measurements show the UI thread doing whole-file work.
+- **`edit.open`:** p95 is over its 16 ms budget on `large-file-10k` on main. The D GUI lane measured 25–31 ms and the C GUI lane 20–28 ms, with both binaries missing it, so no single lane caused it.
+- **Whole-file reformat:** formatting a whole file (C-07, 1,093 hunks in 10k lines) costs 65–73 ms on the UI thread. That is several dropped frames, even with the split reparse hint (ADR 0361).
+
+Agents measured both on a loaded machine, so first establish how much of each is real.
+
+**Goal:** opening a 10k-line file shows its first screen within the budget. A large multi-hunk edit (reformat, project-wide replace in one file, an undo of either) never blocks a frame.
+
+**Scope:**
+- Break down `edit.open` on both renderers: read, rope build, parse, highlight of the first screen, layout and shaping, and the first frame.
+- Move everything not needed for the first screen off the UI thread, or after the first frame.
+- For large multi-hunk edits:
+  - apply the edit as one batched operation;
+  - reparse incrementally off the UI thread, with highlights for the visible range first;
+  - keep markers, cursors and undo in step.
+- Check gpui-kit's editor for a batched edit API (the C-07 lane noted a public one would remove the `Split` hint). Use it, or record an upstream recommendation.
+- The same path for project search and replace, which applies one undo per file (B-05).
+
+**Acceptance:**
+- `edit.open` p95 within budget on `large-file-10k` on both renderers, interleaved with main.
+- A whole-file reformat of `large-file-10k`, and its undo, drop no frame: no frame over 16.7 ms on the UI thread on the Intel GPU, reported for both renderers.
+- `edit.input` not worse.
 
 ### Q-01 — Tests that fail under machine load
 **Status:** done (2026-12-18; see below) · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none

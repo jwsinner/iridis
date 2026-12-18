@@ -4,6 +4,30 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **P-07** runtime refresh tail (ADRs 0390–0395):
+  - Measured, not assumed (ADR 0391's per-part log lines and frame timeline). The UI-thread
+    wait was real but ours: the "Waiting for :otp_lab" redraw right before `Ready` put a
+    frame in 12 of 44 full refreshes on llvmpipe (2–7 ms, Intel up to 15 ms). The hand-off
+    without a frame is 0.01–0.1 ms, the apply ≤ 0.04 ms. The rest of the tail was the
+    worker waiting for the VM under load, and the incremental tree re-listing supervisors
+    that the process table's read had touched.
+  - Fixes: quiet redraws while a refresh is in flight, the workers build the `Arc`s
+    (ADR 0390); PROCESSES by `erlang:processes_iterator/0` and up to 4 row readers
+    (ADR 0394); CHILDREN `if_unchanged` ignores the helper's own reads (ADR 0395); git
+    status sets the status bar with its view, one redraw per update (ADR 0393; the index
+    and test results already had one step).
+  - GPUI (ADR 0392): main-thread dispatch is its own event source on X11, Wayland, Windows
+    and macOS, so nothing waits for a frame that is not already in flight. A software frame
+    is ~1.5 ms of layout and paint and 3.3 ms median (up to 32 ms) of raster and present.
+    Xvfb paces frames at 48 ms. Three upstream recommendations, no fork.
+  - `runtime-otp-lab-10k`, 7 interleaved rounds against main, medians of p95: software full
+    22.6 → 12.6 ms, incremental 9.0 → 5.5 ms; Intel 30.7 → 18.1 and 8.0 → 6.3 ms (budgets
+    25 / 10), at load 3–30. Within both budgets in 5 of 7 rounds per renderer (main: 4 and
+    1). The misses are the VM's time when other lanes load the machine. `edit.input`,
+    `launch.cold` and `ttw.s1` are unchanged within noise.
+  - Proposed for the lead: four informational metrics in `perf/e2e.toml` (ADR 0391, exact
+    TOML). Report: `docs/perf/p-07-refresh-tail.md`.
+
 - **C-14** toolchain doctor and installer, core and GUI (ADRs 0380–0387; founder request):
   - New crate `ide-toolchain`. Installs prebuilt Erlang/OTP and Elixir per user into the
     official installer's layout (`~/.elixir-install/installs/…`), never a source build:
@@ -721,6 +745,23 @@ Running log of ticket work, decisions and deviations, newest first.
   1,500 (12.7 s p50 without the warm-up). No startup or `edit.input` regression. The lead
   resolved merge conflicts with C-14 (status bar, aux views, demo READMEs) and applied ADR
   0403's `warm-phoenix` scenario.
+- **P-07 merged** (ADRs 0390–0395). The runtime refresh tail was our own redraw in flight
+  ("Waiting for :otp_lab" right before the full refresh) plus VM answer time under load;
+  GPUI does not make results wait for a frame. Fixes: quiet redraws during a refresh,
+  workers build the `Arc`s (apply = pointer swap), git status and its status-bar item set
+  together, the helper lists PIDs with `erlang:processes_iterator/0` and reads rows with up
+  to 4 readers, and incremental CHILDREN ignore the helper's own reads. Medians of 7
+  interleaved rounds' p95, full / incremental: llvmpipe 22.6 / 9.0 → 12.6 / 5.5 ms, Intel
+  30.7 / 8.0 → 18.1 / 6.3 ms (budgets 25 / 10). The lead applied ADR 0391's informational
+  worker/hand-off metrics. `ide-git` `stat_cache` flaked again under load (Q-01, in progress).
+- **First macOS build (founder, Apple Silicon):** the link failed in `ide-proc`'s reaper.
+  `start()` kept the pre-main constructor linked by reading `INIT`, the static in
+  `__DATA,__mod_init_func`; Apple's linker moves that section's entries into
+  `__init_offsets` and removes the section, so `INIT` had no address. Per the founder's
+  diagnosis, `start()` now refers to the constructor function `init` (ordinary code, same
+  object; `#[used]` keeps `INIT`). The `CTOR_RAN` check is unchanged. Linux debug and
+  release reaper tests pass, so the constructor is still linked there. `check-macos` cannot
+  catch this (it does not link); only the Mac build can.
 - **Q-01 done.** The `ide-git` `no_writes` and `stat_cache` tests built "racy" repositories
   whose state depended on all writes landing in one clock second (git and gix compare index
   times in whole seconds); a second boundary under load broke them. They now set every
