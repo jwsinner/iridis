@@ -37,7 +37,7 @@ pub use extract::{
 pub use highlight::{HighlightKind, HighlightSpan, Highlighter, prepare_highlighting};
 pub use intern::{Interner, NameId};
 pub use parsed::{OutlineItem, OutlineKind, ParsedFile, TextEdit, outline_into};
-pub use scan::Scanner;
+pub use scan::{ExUnitDecl, ExUnitDeclKind, Scanner};
 pub use span::{LineIndex, Pos, Span};
 pub use table::{Candidate, CandidateKind, FileId, FileInfo, SymbolTable};
 pub use workspace::{
