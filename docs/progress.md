@@ -465,6 +465,36 @@ Running log of ticket work, decisions and deviations, newest first.
   artifact). The lead applied ADR 0332's floor redefinition to perf/e2e.toml. GPUI's own
   startup costs and upstream recommendations are in ADR 0333 (not filed yet). New ticket
   P-06: put the P-01/P-03 caches on the app's open path.
+- **C-08 / C-13 core** ready on `ticket/c-08-c-13` (ADRs 0310–0314; no GUI).
+  - C-08 `ide-mix::warm`: opt-in, trusted-only warm-up (`deps.get` only when files show a
+    missing or outdated dependency, then a dev compile; `"test"` opt-in), one step at a
+    time through the C-05 queue as `Origin::WarmOnOpen` at nice 10. User jobs overtake
+    queued warm compiles; a running one is promoted where priority can be restored, else
+    requeued at once (< 3 s old) or after up to 3× its run time (`WarmYield::bounded`,
+    chosen over wait and requeue on 3 interleaved rounds). A warm `deps.get` is never
+    stopped.
+  - Time to first run on `phoenix` (click → `mix run` done, click 15 s after open): 8.19 →
+    0.45 s; with an Expert stand-in 10.05 → 0.58 s; without `deps/` 10.69 → 0.49 s.
+    Details: `docs/perf/c-08-c-13.md`. Proposed budgets (ADR 0314): `warm.first_run` p95 ≤
+    1.5 s and `warm.yield.handover` p95 ≤ 500 ms on `phoenix`, plus a GUI scenario
+    `warm-phoenix` with two new markers.
+  - C-13 `ide-hex::fetch`: `DepTransaction` snapshots mix.exs and mix.lock (bytes and
+    hash) and lists `deps/` and `_build`, applies the C-12 plan, runs `deps.get` through
+    the queue with a start hook stamping both files, and returns the lock diff, installed
+    deps and a `Rollback`. A file is restorable only while it is exactly what this operation
+    left; anything else is a conflict and is never written. G14 and G15 pass with real
+    `mix` against a local signed Hex repository (gated tests in `crates/ide-hex/tests/fetch.rs`).
+  - GUI checklists: end of `crates/ide-mix/README.md` and `crates/ide-hex/README.md`.
+- **C-08/C-13 core merged** (ADRs 0310–0314). Warm-on-open (opt-in, trusted only): first
+  `mix run` clicked 15 s after opening `phoenix` 8.19 s → 0.45 s (10.05 → 0.58 s with an
+  Expert stand-in compiling). User jobs overtake queued warm compiles; a running warm
+  compile is promoted where priority can be restored, else `WarmYield::Bounded` (requeue
+  if it started < 3 s ago, else allow up to 3× its run time). Hand-over p95 0.34 s under
+  load. C-13: dependency fetch as one transaction with rollback; G14 and G15 pass against a
+  local signed Hex repository (nothing sent to hex.pm). The lead applied ADR 0314's budgets
+  (`warm.first_run` p95 ≤ 1500 ms, `warm.yield.handover` p95 ≤ 500 ms on `phoenix`) and the
+  manifest entry. Open: the C-08/C-13 GUI halves, the `warm-phoenix` perf-e2e scenario and
+  its markers, a starvation detector (ADR 0310 option E), macOS/Windows measurements.
 - **Phase E GUI** on `ticket/e-gui` (ADRs 0340–0346, docs/perf/e-gui.md). This covers the
   `crates/ide-runtime` README GUI checklist, steps 1–7, and step 8 as a proposal.
   - Run, Run Plain and Run in IEx work in trusted folders. In untrusted ones they are

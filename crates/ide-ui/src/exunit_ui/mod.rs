@@ -779,7 +779,8 @@ impl TestsService {
                     true
                 })
             }
-            JobEvent::Finished(_) => false,
+            // Only warm-on-open jobs yield (C-08); test runs are user jobs.
+            JobEvent::Yielded { .. } | JobEvent::Finished(_) => false,
         };
         if changed {
             s.generation += 1;

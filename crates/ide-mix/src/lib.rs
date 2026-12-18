@@ -28,6 +28,11 @@
 //! - [`jobs`]: the job runner: one queue per build root, Mix-lock awareness, job records,
 //!   Expert's priority while user jobs run, and the `compile.redundant` counter (T5).
 //!
+//! Ticket C-08:
+//!
+//! - [`warm`]: opt-in warm-on-open: `deps.get` when needed and a background compile at
+//!   reduced priority through the job queue, for trusted projects only.
+//!
 //! Decisions: ADR 0050 (window, Expert pin, Mix lock and JSON findings), ADR 0051
 //! (resolution order, version managers, shims, login shell), ADRs 0130-0135 (trust store,
 //! enforcement, provisional model, probe, re-probe, GUI integration). The GUI contract is
@@ -46,6 +51,7 @@ pub mod search;
 pub mod toolchain;
 pub mod trust;
 pub mod version;
+pub mod warm;
 pub mod window;
 
 #[cfg(test)]

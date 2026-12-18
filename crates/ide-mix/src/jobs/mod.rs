@@ -35,7 +35,7 @@ mod classify;
 mod priority;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
@@ -159,6 +159,84 @@ pub enum Origin {
     },
 }
 
+/// What a running warm-on-open compile does when a user job needs its build root (T5,
+/// C-08; ADR 0310). A *queued* warm-on-open job always lets user jobs go first; this decides
+/// the case where it is already running. A user job that does not compile (`deps.get`,
+/// `deps.update`, `clean`, …) always [`Requeue`](WarmYield::Requeue)s it: the warm job's
+/// work is not what that job waits for, and it may invalidate it. A running warm
+/// `deps.get` is never stopped (the user's job needs the dependencies as well); it is
+/// promoted where priority can be restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarmYield {
+    /// Raise the warm job to normal priority and let the user job queue behind it: the user
+    /// job would redo the same compile, so nothing is lost. Needs
+    /// [`ide_proc::priority_restorable`]; where it is false the warm job keeps running
+    /// lowered (as [`Wait`](WarmYield::Wait)).
+    Promote,
+    /// Requeue at once a warm compile that started less than `requeue_below` ago (Mix
+    /// keeps nothing from its first seconds); otherwise let the user job queue behind it for
+    /// up to `factor` times as long as it has run, then requeue it as with
+    /// [`Requeue`](WarmYield::Requeue). Waiting keeps the work in progress; the bound caps
+    /// the user's wait at that bound plus one compile at normal priority, where
+    /// [`Wait`](WarmYield::Wait) is unbounded when the lowered job is starved (ADR 0310).
+    /// [`WarmYield::bounded`] gives the measured defaults.
+    Bounded {
+        /// A warm compile younger than this is requeued at once.
+        requeue_below: Duration,
+        /// The wait allowed, as a multiple of the warm compile's run time so far.
+        factor: u32,
+    },
+    /// Stop the warm job (graceful, 2 s grace), start the user job, and queue the warm job
+    /// again behind it. Mix keeps every dependency and module it had finished; the ones in
+    /// progress are compiled again.
+    Requeue,
+    /// Leave the warm job running lowered; the user job queues behind it.
+    Wait,
+}
+
+impl WarmYield {
+    /// [`Promote`](WarmYield::Promote) where priority can be restored (macOS, Windows,
+    /// Linux with `CAP_SYS_NICE`), otherwise [`Bounded`](WarmYield::Bounded) (ADR 0310).
+    pub fn auto() -> Self {
+        if ide_proc::priority_restorable() {
+            WarmYield::Promote
+        } else {
+            WarmYield::bounded()
+        }
+    }
+
+    /// [`Bounded`](WarmYield::Bounded) with the defaults measured on `phoenix` (ADR 0310):
+    /// requeue below 3 s, else wait up to 3× the run time so far.
+    pub fn bounded() -> Self {
+        WarmYield::Bounded {
+            requeue_below: Duration::from_secs(3),
+            factor: 3,
+        }
+    }
+}
+
+/// A callback the queue runs right before it starts a job (spawn, or a reservation's
+/// grant), with the queue's lock held. ide-hex stamps `mix.exs`/`mix.lock` there, so a
+/// change between the snapshot and the fetch's start is told apart from Mix's own (C-13).
+///
+/// Invariant for implementers: quick (a stat or a small read) and never calls into the
+/// queue (it would deadlock).
+#[derive(Clone)]
+pub struct StartHook(Arc<dyn Fn() + Send + Sync>);
+
+impl StartHook {
+    /// Wraps `f`.
+    pub fn new(f: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for StartHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StartHook")
+    }
+}
+
 /// The directory one Mix job writes: `<build path>/<MIX_ENV>` unless `MIX_BUILD_PATH`
 /// names it outright. Two IDE jobs on the same build root never run at once (MX-05).
 ///
@@ -265,6 +343,8 @@ pub struct JobRequest {
     pub source_version: Option<u64>,
     /// Output bytes retained (stdout and stderr interleaved).
     pub output_capacity: usize,
+    /// Run right before the job starts ([`StartHook`]).
+    pub before_start: Option<StartHook>,
 }
 
 impl JobRequest {
@@ -282,6 +362,7 @@ impl JobRequest {
             origin: Origin::User,
             source_version: None,
             output_capacity: DEFAULT_OUTPUT_CAPACITY,
+            before_start: None,
         }
     }
 
@@ -336,6 +417,12 @@ impl JobRequest {
     /// Sets the source version.
     pub fn source_version(mut self, v: u64) -> Self {
         self.source_version = Some(v);
+        self
+    }
+
+    /// Runs `hook` right before the job starts (see [`StartHook`]).
+    pub fn before_start(mut self, hook: StartHook) -> Self {
+        self.before_start = Some(hook);
         self
     }
 
@@ -505,6 +592,11 @@ pub struct Record {
     pub queue_wait: Duration,
     /// Time spent waiting for Mix's lock (another OS process compiling the same build root).
     pub mix_lock_wait: Duration,
+    /// Warm-on-open jobs: how often it was stopped and queued again for a user job
+    /// ([`WarmYield::Requeue`]).
+    pub yields: u32,
+    /// Warm-on-open jobs: raised to normal priority for a user job ([`WarmYield::Promote`]).
+    pub promoted: bool,
     /// How it ended.
     pub outcome: Outcome,
 }
@@ -544,6 +636,17 @@ pub enum JobEvent {
         /// The job.
         id: JobId,
     },
+    /// A running warm-on-open job made way for the user job `to` (ADR 0310): stopped and
+    /// queued again (`requeued`, followed by [`JobEvent::Queued`]), or raised to normal
+    /// priority so `to` gets its result sooner.
+    Yielded {
+        /// The warm-on-open job.
+        id: JobId,
+        /// The user job it made way for.
+        to: JobId,
+        /// Stopped and queued again (else promoted).
+        requeued: bool,
+    },
     /// The job ended.
     Finished(Box<Record>),
 }
@@ -559,6 +662,8 @@ pub struct Counters {
     pub mix_lock_waits: u64,
     /// Duplicate user jobs answered with the already queued job instead of a new one.
     pub coalesced: u64,
+    /// Warm-on-open jobs that made way for a user job (requeued or promoted).
+    pub warm_yields: u64,
     /// IDE-started compiles the user did not request (warm-on-open excepted), including
     /// compile commands found in the audit log that did not go through the queue. Must be
     /// 0 (budget `compile.redundant`, T5).
@@ -635,6 +740,8 @@ struct State {
     known_runs: Vec<RunId>,
     /// Finished audit records already classified by `scan_audit`, sorted.
     scanned: Vec<RunId>,
+    /// What running warm-on-open jobs do for user jobs.
+    warm_yield: WarmYield,
 }
 
 struct Active {
@@ -650,6 +757,12 @@ struct Active {
     /// Holds a coordinator `enter` (user CPU work running).
     foreground: bool,
     cancel_requested: bool,
+    /// Warm-on-open: a stop-and-requeue (at once or at a bound) was sent to its thread.
+    yield_requested: bool,
+    /// Warm-on-open: times requeued for a user job.
+    yields: u32,
+    /// Warm-on-open: raised to normal priority for a user job.
+    promoted: bool,
 }
 
 struct Finished {
@@ -671,6 +784,7 @@ struct Job {
     build_root: BuildRoot,
     env_names: Vec<OsString>,
     source_version: Option<u64>,
+    before_start: Option<StartHook>,
 }
 
 enum ActivePhase {
@@ -685,6 +799,42 @@ enum ActivePhase {
 enum Control {
     Cancel,
     StdoutClosed,
+    /// Warm-on-open, [`WarmYield::Promote`]: restore normal priority.
+    Raise,
+    /// Warm-on-open, [`WarmYield::Requeue`]: stop, then queue again.
+    Yield,
+    /// Warm-on-open, [`WarmYield::Bounded`]: yield to this user job unless the run ends
+    /// within the bound.
+    YieldUnlessDone {
+        to: JobId,
+        requeue_below: Duration,
+        factor: u32,
+    },
+}
+
+impl State {
+    /// The user job queued on warm job `warm`'s build root that it should yield to:
+    /// `first` if still queued, else the earliest other one.
+    fn user_waiting_behind(&self, warm: JobId, first: JobId) -> Option<JobId> {
+        let root = &self
+            .active
+            .iter()
+            .find(|a| a.id == warm)?
+            .job
+            .build_root
+            .dir;
+        let mut waiting = self.active.iter().filter(|a| {
+            a.job.origin == Origin::User
+                && a.job.build_root.dir == *root
+                && matches!(a.phase, ActivePhase::Queued)
+        });
+        let earliest = waiting.clone().next().map(|a| a.id);
+        if waiting.any(|a| a.id == first) {
+            Some(first)
+        } else {
+            earliest
+        }
+    }
 }
 
 impl JobQueue {
@@ -707,6 +857,7 @@ impl JobQueue {
                     counters: Counters::default(),
                     known_runs: Vec::new(),
                     scanned: Vec::new(),
+                    warm_yield: WarmYield::auto(),
                 }),
                 changed: Condvar::new(),
                 record_capacity: DEFAULT_RECORD_CAPACITY,
@@ -717,6 +868,17 @@ impl JobQueue {
     /// The priority policy in force.
     pub fn priority_policy(&self) -> PriorityPolicy {
         self.inner.coord.policy()
+    }
+
+    /// What a running warm-on-open job does when a user job needs its build root (default
+    /// [`WarmYield::auto`]).
+    pub fn warm_yield(&self) -> WarmYield {
+        self.inner.lock().warm_yield
+    }
+
+    /// Sets [`warm_yield`](Self::warm_yield) (measurements, tests).
+    pub fn set_warm_yield(&self, y: WarmYield) {
+        self.inner.lock().warm_yield = y;
     }
 
     /// Registers background work (Expert) whose priority follows user jobs. Under
@@ -923,6 +1085,7 @@ impl JobQueue {
             toolchain: ToolchainId::of(toolchain),
             build_root,
             source_version: req.source_version,
+            before_start: req.before_start.clone(),
         })
     }
 }
@@ -954,20 +1117,41 @@ impl Inner {
         s.next_id += 1;
         s.counters.submitted += 1;
         let now = SystemTime::now();
-        s.active.push(Active {
-            id,
-            job,
-            phase: ActivePhase::Queued,
-            output: Arc::new(Mutex::new(OutputRing::new(output_capacity))),
-            queued_at: now,
-            queued_instant: Instant::now(),
-            started: None,
-            mix_wait: None,
-            mix_wait_total: Duration::ZERO,
-            foreground: false,
-            cancel_requested: false,
-        });
-        let idx = s.active.len() - 1;
+        let user = job.origin == Origin::User;
+        let compiles = job.kind.compiles();
+        let root = job.build_root.dir.clone();
+        // User jobs go before queued warm-on-open compiles on their build root (T5, ADR
+        // 0310). A queued warm `deps.get` keeps its place: the user's job needs the deps.
+        let overtaken = if user {
+            s.active.iter().position(|a| {
+                matches!(a.phase, ActivePhase::Queued)
+                    && a.job.origin == Origin::WarmOnOpen
+                    && a.job.kind.compiles()
+                    && a.job.build_root.dir == root
+            })
+        } else {
+            None
+        };
+        let idx = overtaken.unwrap_or(s.active.len());
+        s.active.insert(
+            idx,
+            Active {
+                id,
+                job,
+                phase: ActivePhase::Queued,
+                output: Arc::new(Mutex::new(OutputRing::new(output_capacity))),
+                queued_at: now,
+                queued_instant: Instant::now(),
+                started: None,
+                mix_wait: None,
+                mix_wait_total: Duration::ZERO,
+                foreground: false,
+                cancel_requested: false,
+                yield_requested: false,
+                yields: 0,
+                promoted: false,
+            },
+        );
         match blocker(&s, idx) {
             Some(behind) => {
                 s.counters.queued += 1;
@@ -980,11 +1164,129 @@ impl Inner {
                         behind,
                     },
                 );
+                if overtaken.is_some() {
+                    // The warm-on-open jobs it overtook moved down.
+                    emit_positions(&mut s, &root, Some(id));
+                }
+                if user {
+                    self.make_way_locked(&mut s, &root, id, compiles);
+                }
             }
             None => self.start_locked(&mut s, idx),
         }
         self.changed.notify_all();
         id
+    }
+
+    /// A user job `for_job` waits for build root `root`: a warm-on-open job running there
+    /// makes way (ADR 0310). A warm compile follows [`WarmYield`], except that a user job
+    /// that does not compile always requeues it; a warm `deps.get` is never stopped (the
+    /// user's job needs the dependencies too), only promoted where possible.
+    fn make_way_locked(&self, s: &mut State, root: &Path, for_job: JobId, user_compiles: bool) {
+        let warm_yield = s.warm_yield;
+        let Some(a) = s.active.iter_mut().find(|a| {
+            a.job.origin == Origin::WarmOnOpen
+                && a.job.build_root.dir == root
+                && matches!(a.phase, ActivePhase::Running { .. })
+        }) else {
+            return;
+        };
+        let policy = if !a.job.kind.compiles() {
+            WarmYield::Promote
+        } else if user_compiles {
+            warm_yield
+        } else {
+            WarmYield::Requeue
+        };
+        if a.cancel_requested || a.yield_requested {
+            return;
+        }
+        let ActivePhase::Running {
+            control: Some(control),
+            ..
+        } = &a.phase
+        else {
+            return;
+        };
+        let warm = a.id;
+        let requeued = match policy {
+            WarmYield::Requeue => {
+                a.yield_requested = true;
+                let _ = control.send(Control::Yield);
+                true
+            }
+            WarmYield::Promote if !a.promoted && ide_proc::priority_restorable() => {
+                a.promoted = true;
+                let _ = control.send(Control::Raise);
+                if !a.foreground {
+                    // A user waits for it: Expert yields to it like to the user's own work.
+                    a.foreground = true;
+                    self.coord.enter();
+                }
+                false
+            }
+            WarmYield::Bounded {
+                requeue_below,
+                factor,
+            } => {
+                // The job thread knows the run's age; it requeues at the bound (and reports
+                // `Yielded` then).
+                a.yield_requested = true;
+                let _ = control.send(Control::YieldUnlessDone {
+                    to: for_job,
+                    requeue_below,
+                    factor,
+                });
+                return;
+            }
+            WarmYield::Promote | WarmYield::Wait => return,
+        };
+        s.counters.warm_yields += 1;
+        emit(
+            s,
+            JobEvent::Yielded {
+                id: warm,
+                to: for_job,
+                requeued,
+            },
+        );
+    }
+
+    /// The warm-on-open job `id` was stopped for a user job: queue it again (last on its
+    /// build root) and start what is next there.
+    fn requeue_locked(self: &Arc<Self>, s: &mut State, id: JobId) {
+        let Some(idx) = s.active.iter().position(|a| a.id == id) else {
+            return;
+        };
+        let mut a = s.active.remove(idx);
+        if let Some((_, _, since)) = a.mix_wait.take() {
+            a.mix_wait_total += since.elapsed();
+        }
+        a.phase = ActivePhase::Queued;
+        a.yield_requested = false;
+        a.yields += 1;
+        if a.foreground {
+            a.foreground = false;
+            self.coord.leave();
+        }
+        let root = a.job.build_root.dir.clone();
+        s.active.push(a);
+        self.advance_locked(s, &root);
+        self.changed.notify_all();
+    }
+
+    /// Starts the next queued job on `root` if the root is free, and tells every job still
+    /// queued there its position.
+    fn advance_locked(self: &Arc<Self>, s: &mut State, root: &Path) {
+        if let Some(next) = s
+            .active
+            .iter()
+            .position(|b| matches!(b.phase, ActivePhase::Queued) && b.job.build_root.dir == root)
+            && blocker(s, next).is_none()
+        {
+            self.start_locked(s, next);
+        }
+        emit_positions(s, root, None);
     }
 
     /// Starts the queued job at `idx` (its build root is free).
@@ -996,6 +1298,9 @@ impl Inner {
             return;
         }
         let now = (SystemTime::now(), Instant::now());
+        if let Some(hook) = &s.active[idx].job.before_start {
+            (hook.0)();
+        }
         let Some(spec) = s.active[idx].job.spec.clone() else {
             // A reservation: granted.
             let a = &mut s.active[idx];
@@ -1040,7 +1345,8 @@ impl Inner {
                 s.known_runs.insert(pos, run_id);
                 let (tx, rx) = mpsc::channel();
                 let a = &mut s.active[idx];
-                a.started = Some(now);
+                // A requeued warm-on-open job keeps its first start.
+                a.started.get_or_insert(now);
                 a.phase = ActivePhase::Running {
                     run_id: Some(run_id),
                     pid: Some(pid),
@@ -1115,21 +1421,52 @@ impl Inner {
                 })
         });
         drop(tx);
+        let run_started = Instant::now();
         let mut cancelled = false;
+        let mut yielded = false;
+        let mut yield_at: Option<(Instant, JobId)> = None;
         let mut stdout_open = stdout.as_ref().is_some_and(|t| t.is_ok());
         // End of stdout normally coincides with the exit: block on it instead of polling
         // (ide-proc's poll backs off to 32 ms); poll only while a straggler holds stdout.
         let exit = loop {
-            let wait = if stdout_open {
+            let mut wait = if stdout_open {
                 Duration::from_millis(250)
             } else {
                 Duration::from_millis(10)
             };
+            if let Some((at, _)) = yield_at {
+                wait = wait.min(at.saturating_duration_since(Instant::now()));
+            }
             match rx.recv_timeout(wait) {
                 Ok(Control::Cancel) => {
                     cancelled = true;
                     let r = p.stop(StopOptions::with_grace(CANCEL_GRACE));
                     break r.ok().and_then(|r| r.exit);
+                }
+                Ok(Control::Raise) => {
+                    // Fails only where `priority_restorable` is false, which `Promote` checks.
+                    let _ = p.restore_priority();
+                }
+                Ok(Control::Yield) => {
+                    if let Ok(Some(e)) = p.try_wait() {
+                        break Some(e); // it finished first: an ordinary end
+                    }
+                    yielded = true;
+                    let r = p.stop(StopOptions::with_grace(CANCEL_GRACE));
+                    break r.ok().and_then(|r| r.exit);
+                }
+                Ok(Control::YieldUnlessDone {
+                    to,
+                    requeue_below,
+                    factor,
+                }) => {
+                    let ran = run_started.elapsed();
+                    let bound = if ran < requeue_below {
+                        Duration::ZERO
+                    } else {
+                        ran.saturating_mul(factor)
+                    };
+                    yield_at = Some((Instant::now() + bound, to));
                 }
                 Ok(Control::StdoutClosed) | Err(RecvTimeoutError::Disconnected) => {
                     stdout_open = false;
@@ -1145,10 +1482,39 @@ impl Inner {
                     }
                 }
             }
+            if let Some((at, to)) = yield_at
+                && Instant::now() >= at
+            {
+                if let Ok(Some(e)) = p.try_wait() {
+                    break Some(e);
+                }
+                yield_at = None;
+                let mut s = self.lock();
+                let Some(to) = s.user_waiting_behind(id, to) else {
+                    // The user job went (cancelled): keep running; a new one asks again.
+                    if let Some(a) = s.active.iter_mut().find(|a| a.id == id) {
+                        a.yield_requested = false;
+                    }
+                    continue;
+                };
+                s.counters.warm_yields += 1;
+                emit(
+                    &mut s,
+                    JobEvent::Yielded {
+                        id,
+                        to,
+                        requeued: true,
+                    },
+                );
+                drop(s);
+                yielded = true;
+                let r = p.stop(StopOptions::with_grace(CANCEL_GRACE));
+                break r.ok().and_then(|r| r.exit);
+            }
         };
         // Ends the job record and stops stragglers (nothing graceful is owed to leftovers
         // of a finished Mix command).
-        if !cancelled {
+        if !cancelled && !yielded {
             let _ = p.stop(StopOptions::with_grace(Duration::ZERO));
         }
         drop(p);
@@ -1157,14 +1523,20 @@ impl Inner {
         }
         ide_perf::mark(Phase::JobExited);
         let mut s = self.lock();
-        let revoked = s
+        let (cancel_requested, valid) = s
             .active
             .iter()
             .find(|a| a.id == id)
-            .is_some_and(|a| a.cancel_requested && !a.job.project.is_valid());
-        let outcome = if revoked {
+            .map_or((false, true), |a| {
+                (a.cancel_requested, a.job.project.is_valid())
+            });
+        if yielded && !cancel_requested {
+            self.requeue_locked(&mut s, id);
+            return;
+        }
+        let outcome = if cancel_requested && !valid {
             Outcome::Revoked { started: true }
-        } else if cancelled {
+        } else if cancelled || yielded {
             Outcome::Cancelled {
                 started: true,
                 exit,
@@ -1295,35 +1667,14 @@ impl Inner {
             stopped: SystemTime::now(),
             queue_wait,
             mix_lock_wait,
+            yields: a.yields,
+            promoted: a.promoted,
             outcome,
         };
         // Start the next job on this build root before releasing the coordinator, so a
         // queue of user jobs does not restore Expert's priority between them.
         let root = a.job.build_root.dir.clone();
-        if let Some(next) = s
-            .active
-            .iter()
-            .position(|b| matches!(b.phase, ActivePhase::Queued) && b.job.build_root.dir == root)
-            && blocker(s, next).is_none()
-        {
-            self.start_locked(s, next);
-        }
-        for i in 0..s.active.len() {
-            if matches!(s.active[i].phase, ActivePhase::Queued)
-                && s.active[i].job.build_root.dir == root
-                && let Some(behind) = blocker(s, i)
-            {
-                let (id, position) = (s.active[i].id, queue_position(s, i));
-                emit(
-                    s,
-                    JobEvent::Queued {
-                        id,
-                        position,
-                        behind,
-                    },
-                );
-            }
-        }
+        self.advance_locked(s, &root);
         if a.foreground {
             self.coord.leave();
         }
@@ -1479,6 +1830,28 @@ fn queue_position(s: &State, idx: usize) -> usize {
         .iter()
         .filter(|b| matches!(b.phase, ActivePhase::Queued) && &b.job.build_root.dir == root)
         .count()
+}
+
+/// Sends [`JobEvent::Queued`] with its current position to every job queued on `root`
+/// (except `skip`).
+fn emit_positions(s: &mut State, root: &Path, skip: Option<JobId>) {
+    for i in 0..s.active.len() {
+        if matches!(s.active[i].phase, ActivePhase::Queued)
+            && s.active[i].job.build_root.dir == root
+            && Some(s.active[i].id) != skip
+            && let Some(behind) = blocker(s, i)
+        {
+            let (id, position) = (s.active[i].id, queue_position(s, i));
+            emit(
+                s,
+                JobEvent::Queued {
+                    id,
+                    position,
+                    behind,
+                },
+            );
+        }
+    }
 }
 
 fn state_of(s: &State, a: &Active) -> JobState {
