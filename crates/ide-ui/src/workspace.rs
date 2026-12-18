@@ -3,8 +3,11 @@
 //! State model (ADR 0030): one `Workspace` entity owns the project and child entities
 //! (`FileTree`, `OutlineView`, `Editors`, `StatusBar`, optional `Picker`). Children never reach
 //! into each other; they emit events and the workspace routes them. Background work (walk,
-//! outline, toolchain probe, file I/O) runs on GPUI's background executor and is applied back on
-//! the UI thread; the UI thread never blocks on disk or child processes.
+//! outline, toolchain resolution, file I/O) runs on GPUI's background executor and is applied
+//! back on the UI thread; the UI thread never blocks on disk or child processes.
+//!
+//! Trust (spec §9.2, G9; ADRs 0131, 0135, 0190): opening a folder spawns nothing unless the
+//! trust store holds a token for it; executing services start only with that token.
 //!
 //! Time-to-work markers (ADR 0110): `workspace.restored` is the first frame showing the
 //! project tree; `editor.file_visible` (`ttw.s1`) the first frame showing both the tree and
@@ -14,7 +17,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{
@@ -62,6 +65,8 @@ pub struct Workspace {
     /// Per-file outlines as last built (kept to patch one file on save).
     outline_files: Vec<(String, PathBuf, adapter::FileOutline)>,
     services: Entity<ProjectServices>,
+    /// The trust store (the only issuer of `TrustedProject` tokens).
+    trust: crate::trust::Store,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -89,6 +94,7 @@ impl Workspace {
     /// Build the workspace and start opening `startup`'s folder (or ask for one).
     pub fn new(
         startup: Startup,
+        trust: crate::trust::Store,
         prefetch: Option<Prefetch>,
         recovery: Option<std::sync::mpsc::Receiver<Vec<crate::recovery::Offer>>>,
         window: &mut Window,
@@ -143,9 +149,9 @@ impl Workspace {
                 },
             ),
             cx.subscribe(&services, |this, _, ev: &ServicesEvent, cx| match ev {
-                ServicesEvent::Toolchain(probe) => this.status.update(cx, |s, cx| {
-                    s.set_toolchain(Toolchain::Done(probe.clone()), cx)
-                }),
+                ServicesEvent::Toolchain(t) => this
+                    .status
+                    .update(cx, |s, cx| s.set_toolchain(t.clone(), cx)),
                 ServicesEvent::Notice(msg) => {
                     this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                 }
@@ -176,6 +182,7 @@ impl Workspace {
             walk_ms: 0.0,
             outline_files: Vec::new(),
             services,
+            trust,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -191,7 +198,7 @@ impl Workspace {
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
-                this.probe_toolchain(cx);
+                // No folder: nothing is resolved or run (status shows no toolchain).
                 // Let the window appear first, then ask.
                 cx.defer_in(window, |this, window, cx| {
                     this.prompt_open_folder(window, cx)
@@ -199,28 +206,6 @@ impl Workspace {
             }
         }
         this
-    }
-
-    /// The demo's status-bar probe (untrusted projects): the user's own `elixir`, no project.
-    /// Trusted projects get the project's toolchain from [`ProjectServices`] instead.
-    fn probe_toolchain(&mut self, cx: &mut Context<Self>) {
-        if self.services.read(cx).trusted() {
-            return;
-        }
-        let status = self.status.clone();
-        let task = cx.spawn(async move |_, cx| {
-            let t0 = Instant::now();
-            let probe = cx
-                .background_executor()
-                .spawn(async move { ide_mix::toolchain::probe_elixir(Duration::from_secs(20)) })
-                .await;
-            log::info!(
-                "toolchain probe: {probe:?} in {:.0} ms",
-                t0.elapsed().as_secs_f64() * 1000.0
-            );
-            status.update(cx, |s, cx| s.set_toolchain(Toolchain::Done(probe), cx));
-        });
-        self.tasks.push(task);
     }
 
     fn prompt_open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,9 +238,27 @@ impl Workspace {
         let mut pf = self.prefetch.take().filter(|p| p.root == root);
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
+        let token = match pf.as_mut() {
+            Some(p) => p.token.take(),
+            None => self.trust.get(&root),
+        };
+        log::info!(
+            "folder is {}",
+            if token.is_some() {
+                "trusted"
+            } else {
+                "not trusted: restricted mode, nothing in it runs"
+            }
+        );
+        self.status
+            .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
+        if let Some(p) = self.trust.problem() {
+            let msg = SharedString::from(p.to_owned());
+            self.status.update(cx, |s, cx| s.notice(msg, cx));
+        }
         let services_root = root.clone();
         self.services
-            .update(cx, |s, cx| s.open(services_root, toolchain, cx));
+            .update(cx, |s, cx| s.open(services_root, token, toolchain, cx));
         let (tabs, active) = pf
             .as_mut()
             .map(|p| (std::mem::take(&mut p.tabs), p.active.take()))
@@ -322,7 +325,6 @@ impl Workspace {
             });
             self.tasks.push(task);
         }
-        self.probe_toolchain(cx);
         self.save_session(cx);
     }
 
@@ -904,7 +906,9 @@ impl Workspace {
             lines.push(("Memory (RSS)".into(), format!("{rss:.0} MiB").into()));
         }
         let tc = match self.status.read(cx).toolchain() {
+            Toolchain::NoProject => "no folder open".to_owned(),
             Toolchain::Checking => "checking…".to_owned(),
+            Toolchain::Unverified(s) => format!("{s} (read from files, not run)"),
             Toolchain::Done(ide_mix::toolchain::ElixirProbe::Found { path, version, otp }) => {
                 format!(
                     "Elixir {version} (OTP {}) at {}",
@@ -921,6 +925,18 @@ impl Workspace {
         };
         lines.push(("Elixir".into(), tc.into()));
         lines.extend(self.services.read(cx).about());
+        if self.trust.is_perf() {
+            lines.push((
+                "Trust store".into(),
+                format!(
+                    "throwaway ({}=1, perf runs only)",
+                    crate::trust::ENV_TRUST_FOR_PERF
+                )
+                .into(),
+            ));
+        } else if let Some(p) = self.trust.problem() {
+            lines.push(("Trust store".into(), p.to_owned().into()));
+        }
         if let Some(p) = crate::logging::log_path() {
             lines.push(("Log file".into(), p.display().to_string().into()));
         }

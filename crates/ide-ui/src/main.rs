@@ -12,6 +12,8 @@ mod actions;
 mod editor;
 mod file_tree;
 mod floor;
+#[cfg(test)]
+mod g9;
 mod languages;
 mod logging;
 mod outline;
@@ -24,6 +26,7 @@ mod recovery;
 mod services;
 mod status;
 mod theme;
+mod trust;
 mod workspace;
 
 use gpui_kit::*;
@@ -57,7 +60,11 @@ fn main() {
         .name("iridis-queries".into())
         .spawn(ide_index::prepare_highlighting);
     let recovery = recovery::start();
-    let prefetch = prefetch::start(&startup, services::trusted_for_perf());
+    // One small file read (ADR 0130). Only a trusted folder's toolchain work starts here;
+    // an untrusted one runs nothing (G9).
+    let trust = trust::Store::open(startup.folder.as_deref());
+    let token = startup.folder.as_deref().and_then(|r| trust.get(r));
+    let prefetch = prefetch::start(&startup, token);
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -93,7 +100,9 @@ fn main() {
             }
             gpui_kit::open_window(options, cx, move |window, cx| {
                 perf::mark(perf::Phase::WindowOpened);
-                cx.new(|cx| workspace::Workspace::new(startup, prefetch, recovery, window, cx))
+                cx.new(|cx| {
+                    workspace::Workspace::new(startup, trust, prefetch, recovery, window, cx)
+                })
             })
             .detach_and_log_err(cx);
             cx.activate(true);

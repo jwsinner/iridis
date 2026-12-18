@@ -1,6 +1,7 @@
 //! Startup work that needs no window, started in `main()` before the UI framework (ADR 0110,
 //! `docs/perf/a-13-ttw.md`): the project walk and its outline, the read of the file to
-//! restore, and (trusted projects only) the toolchain resolution.
+//! restore, and (trusted projects only: the caller passes the trust token) the toolchain
+//! pipeline. For an untrusted folder nothing here spawns a process (G9).
 //!
 //! UI init and the first frame take most of `ttw.s1` (tens of milliseconds); the walk, the
 //! outline and the file read (and parse) take a few. Running them on plain threads during UI init means the
@@ -40,6 +41,8 @@ pub struct Prefetch {
     pub outline: Option<Receiver<Outlined>>,
     /// The active file's read (and, for Elixir, its parse: ADR 0150).
     pub file: Option<Receiver<std::io::Result<Loaded>>>,
+    /// The trust token the folder had at startup (`None`: untrusted).
+    pub token: Option<ide_mix::TrustedProject>,
     /// The toolchain pipeline (trusted only).
     pub toolchain: Option<Pipeline>,
 }
@@ -65,8 +68,9 @@ pub fn outline_tree(tree: &ProjectTree, source: &dyn adapter::OutlineSource) -> 
     (out, source.name(), t0.elapsed().as_secs_f64() * 1000.0)
 }
 
-/// Starts the work for `startup`'s folder, if it has one.
-pub fn start(startup: &Startup, trusted: bool) -> Option<Prefetch> {
+/// Starts the work for `startup`'s folder, if it has one. The toolchain pipeline starts only
+/// with a `token` covering that folder.
+pub fn start(startup: &Startup, token: Option<ide_mix::TrustedProject>) -> Option<Prefetch> {
     let root = startup.folder.clone()?;
     let (tabs, active) = startup.restore_plan(&root);
     let (walk_tx, walk) = channel();
@@ -98,7 +102,8 @@ pub fn start(startup: &Startup, trusted: bool) -> Option<Prefetch> {
             .ok()
             .map(|_| rx)
     });
-    let toolchain = trusted.then(|| Pipeline::start(root.clone()));
+    let token = token.filter(|t| t.covers(&root));
+    let toolchain = token.clone().map(Pipeline::start);
     Some(Prefetch {
         root,
         tabs,
@@ -106,6 +111,7 @@ pub fn start(startup: &Startup, trusted: bool) -> Option<Prefetch> {
         walk: spawned.then_some(walk),
         outline: spawned.then_some(outline),
         file,
+        token,
         toolchain,
     })
 }

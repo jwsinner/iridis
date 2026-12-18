@@ -12,9 +12,13 @@ use ide_mix::toolchain::ElixirProbe;
 /// Elixir toolchain state shown in the status bar.
 #[derive(Clone, Debug)]
 pub enum Toolchain {
-    /// Probe running.
+    /// No folder is open: nothing to resolve (and nothing is run for "no project").
+    NoProject,
+    /// Resolution running.
     Checking,
-    /// Probe finished.
+    /// Untrusted project: found and declared versions read from files, never run (ADR 0131).
+    Unverified(SharedString),
+    /// The toolchain was run (trusted project).
     Done(ElixirProbe),
 }
 
@@ -38,7 +42,7 @@ impl StatusBar {
             path: SharedString::new_static(""),
             language: SharedString::new_static(""),
             editor: None,
-            toolchain: Toolchain::Checking,
+            toolchain: Toolchain::NoProject,
             notice: None,
             notice_task: None,
             _editor_sub: None,
@@ -112,7 +116,9 @@ impl Render for StatusBar {
             format!("Ln {}, Col {}", p.line + 1, p.character + 1)
         });
         let (tc_text, tc_color): (SharedString, Hsla) = match &self.toolchain {
+            Toolchain::NoProject => ("".into(), muted),
             Toolchain::Checking => ("Elixir: checking…".into(), muted),
+            Toolchain::Unverified(s) => (format!("{s} (not verified)").into(), muted),
             Toolchain::Done(ElixirProbe::Found { version, otp, .. }) => (
                 match otp {
                     Some(otp) => format!("Elixir {version} · OTP {otp}").into(),
@@ -157,15 +163,17 @@ impl Render for StatusBar {
             .when(!self.language.is_empty(), |d| {
                 d.child(item(self.language.clone()))
             })
-            .child(
-                div()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_color(tc_color)
-                    .child(Icon::new(IconName::SquareTerminal).xsmall())
-                    .child(tc_text),
-            )
+            .when(!tc_text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(tc_color)
+                        .child(Icon::new(IconName::SquareTerminal).xsmall())
+                        .child(tc_text),
+                )
+            })
     }
 }

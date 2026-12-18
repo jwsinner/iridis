@@ -1,10 +1,10 @@
-//! Toolchain services for a **trusted** project: the project's toolchain, the ExUnit
-//! formatter and an Expert session, and the time-to-work markers they end (`ttw.s3`,
-//! `ttw.s4`; ADR 0110).
+//! Toolchain services of the open project: the project's toolchain, the ExUnit formatter and
+//! an Expert session, and the time-to-work markers they end (`ttw.s3`, `ttw.s4`; ADR 0110).
 //!
-//! The GUI has no trust flow yet (ticket C-01), so a project is trusted only when the
-//! perf-harness switch [`ENV_TRUST_FOR_PERF`] is set. Without it nothing here runs and the
-//! workspace keeps the demo's status-bar probe. Everything blocking (resolution, the formatter
+//! **Trust (spec §9.2, G9; ADRs 0131, 0190):** an untrusted project gets only
+//! [`static_toolchain`] (declared and found versions, read from files; nothing runs). The
+//! executing chain ([`Pipeline`]) can only be started with a [`TrustedProject`], which only
+//! the trust store issues (`crate::trust`). Everything blocking (resolution, the formatter
 //! compile, Expert's own thread) runs off the UI thread; the UI thread polls the session's
 //! event queue on a timer until C-04 integrates the language client properly.
 
@@ -19,17 +19,12 @@ use ide_lsp::{
     DownloadConsent, Event, Location, LspError, Pending, ProvisionOptions, Session, SessionConfig,
     Status, TextPos,
 };
-use ide_mix::toolchain::{ElixirProbe, Request, Toolchain, Trust};
+use ide_mix::toolchain::{ElixirProbe, Request, Toolchain};
+use ide_mix::{HostEnv, TrustedProject};
 use ide_proc::Supervisor;
 
 use crate::perf::{self, Phase};
-
-/// **Perf-harness-only switch.** `IRIDIS_TRUST_FOR_PERF=1` treats the opened project as
-/// trusted (spec §9.2) so `cargo xtask perf-e2e` can measure `ttw.s3`/`ttw.s4`: the IDE then
-/// runs the project's toolchain (version manager, `elixir`, `elixirc`), downloads the pinned
-/// Expert if it is missing (SHA-256 verified) and starts it in the project. Never set by
-/// default and not a user setting; ticket C-01 replaces it with the trust flow.
-pub const ENV_TRUST_FOR_PERF: &str = "IRIDIS_TRUST_FOR_PERF";
+use crate::status;
 
 /// Optional: where Expert binaries are cached (default: `ide_lsp`'s per-user cache).
 pub const ENV_EXPERT_CACHE: &str = "IRIDIS_EXPERT_CACHE";
@@ -40,25 +35,24 @@ pub fn supervisor() -> Supervisor {
     SUP.get_or_init(Supervisor::new).clone()
 }
 
-/// Whether the perf-harness trust switch is on.
-pub fn trusted_for_perf() -> bool {
-    std::env::var(ENV_TRUST_FOR_PERF).is_ok_and(|v| v.trim() == "1")
+/// The toolchain of an **untrusted** project, from files only: `PATH` lookup and static
+/// version declarations (`.tool-versions`, `mise.toml`), no process, no version manager
+/// (ADR 0131). Blocking file I/O: call it off the UI thread. `env` is the environment to
+/// resolve in ([`HostEnv::current`] in the IDE; tests pass their own).
+pub fn static_toolchain(sup: &Supervisor, root: &Path, env: HostEnv) -> Toolchain {
+    let mut req = Request::untrusted(root);
+    req.env = env;
+    let tc = ide_mix::resolve(sup, &req);
+    debug_assert_eq!(tc.spawned, 0, "untrusted resolution spawned");
+    tc
 }
 
-/// The trust token for a perf run (ADR 0131: only a `TrustStore` issues tokens).
-///
-/// Uses a throwaway store in the temp directory, never the user's real store, so the
-/// perf-harness switch can't leave a project trusted behind it. Falls back to untrusted (and
-/// the pipeline then runs nothing) if the store can't be written.
-fn perf_trust(root: &Path) -> Trust {
-    let file = std::env::temp_dir().join(format!("iridis-perf-trust-{}.json", std::process::id()));
-    match ide_mix::trust::TrustStore::open(file).and_then(|mut s| s.trust(root, None)) {
-        Ok(token) => Trust::Trusted(token),
-        Err(e) => {
-            log::warn!("perf trust store unavailable, project stays untrusted: {e}");
-            Trust::Untrusted
-        }
+/// Status-bar state for a statically resolved toolchain.
+pub fn static_status(tc: &Toolchain) -> status::Toolchain {
+    if tc.elixir.is_none() {
+        return status::Toolchain::Done(ElixirProbe::NotFound);
     }
+    status::Toolchain::Unverified(tc.summary().into())
 }
 
 /// How often the session's events are drained before and after Expert answers.
@@ -68,10 +62,11 @@ const POLL_READY: Duration = Duration::from_millis(250);
 /// its engine has compiled the project).
 const PROBE_RETRY: Duration = Duration::from_millis(100);
 
-/// The toolchain chain of a trusted project, on plain threads so it never waits for the UI
-/// thread: resolve; then, in parallel, prepare the ExUnit formatter and start Expert. Each
+/// The toolchain chain of a **trusted** project, on plain threads so it never waits for the
+/// UI thread: resolve; then, in parallel, prepare the ExUnit formatter and start Expert. Each
 /// result arrives once on its channel. Started by `prefetch` in `main()` (or by
-/// [`ProjectServices::open`] for a folder opened later).
+/// [`ProjectServices::open`] for a folder opened or trusted later). Requires the token: there
+/// is no way to start it for an untrusted folder.
 pub struct Pipeline {
     /// The resolved toolchain.
     pub toolchain: Receiver<Arc<Toolchain>>,
@@ -82,8 +77,8 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Starts the chain for `root`.
-    pub fn start(root: PathBuf) -> Pipeline {
+    /// Starts the chain for the project `token` grants.
+    pub fn start(token: TrustedProject) -> Pipeline {
         let (tc_tx, toolchain) = channel();
         let (fmt_tx, formatter) = channel();
         let (ex_tx, expert) = channel();
@@ -91,9 +86,9 @@ impl Pipeline {
             .name("iridis-toolchain".into())
             .spawn(move || {
                 let sup = supervisor();
+                let root = token.root().to_owned();
                 perf::mark(Phase::ToolchainResolveStart);
-                let trust = perf_trust(&root);
-                let tc = Arc::new(ide_mix::resolve(&sup, &Request::new(Some(&root), trust)));
+                let tc = Arc::new(ide_mix::resolve(&sup, &Request::trusted(&token)));
                 perf::mark(Phase::ToolchainResolveEnd);
                 let _ = tc_tx.send(tc.clone());
                 if !tc.is_usable() {
@@ -123,7 +118,8 @@ impl Pipeline {
                     cache_root: std::env::var_os(ENV_EXPERT_CACHE)
                         .filter(|v| !v.is_empty())
                         .map(PathBuf::from),
-                    // Part of the perf switch: the harness has no consent dialog.
+                    // The pinned, SHA-256-verified Expert is fetched for a trusted project
+                    // (ADR 0081); a consent dialog arrives with C-04.
                     consent: DownloadConsent::Given,
                     ..ProvisionOptions::default()
                 };
@@ -143,8 +139,8 @@ impl Pipeline {
 
 /// Events for the workspace.
 pub enum ServicesEvent {
-    /// The project's toolchain was resolved (status bar).
-    Toolchain(ElixirProbe),
+    /// The project's toolchain was resolved, statically (untrusted) or by running it.
+    Toolchain(status::Toolchain),
     /// A transient message for the status bar.
     Notice(SharedString),
 }
@@ -158,7 +154,10 @@ struct ProbeDoc {
 
 /// Toolchain-backed services of the open project (see the module docs).
 pub struct ProjectServices {
-    trusted: bool,
+    /// The open project's trust token (`None`: untrusted, nothing runs).
+    token: Option<TrustedProject>,
+    /// The project's toolchain when untrusted (static facts, for About).
+    static_tc: Option<Arc<Toolchain>>,
     root: Option<PathBuf>,
     toolchain: Option<Arc<Toolchain>>,
     session: Option<Session>,
@@ -176,15 +175,8 @@ pub struct ProjectServices {
 impl EventEmitter<ServicesEvent> for ProjectServices {}
 
 impl ProjectServices {
-    /// Services that do nothing until [`open`](Self::open) is called for a trusted project.
+    /// Services that do nothing until [`open`](Self::open) is called.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let trusted = trusted_for_perf();
-        if trusted {
-            log::warn!(
-                "{ENV_TRUST_FOR_PERF}=1: the project is trusted for a perf run; its toolchain \
-                 and Expert will run"
-            );
-        }
         // Stop Expert before the process exits (perf runs quit right after their last
         // marker; Session's own drop would not run at exit).
         cx.on_app_quit(|this: &mut Self, _| {
@@ -197,7 +189,8 @@ impl ProjectServices {
         })
         .detach();
         Self {
-            trusted,
+            token: None,
+            static_tc: None,
             root: None,
             toolchain: None,
             session: None,
@@ -213,22 +206,28 @@ impl ProjectServices {
         }
     }
 
-    /// Whether the project is trusted (perf switch).
+    /// Whether the open project is trusted.
     pub fn trusted(&self) -> bool {
-        self.trusted
+        self.token.as_ref().is_some_and(TrustedProject::is_valid)
     }
 
     /// Lines for the About/Performance dialog.
     pub fn about(&self) -> Vec<(SharedString, SharedString)> {
         let mut v = vec![(
             "Trust".into(),
-            if self.trusted {
-                SharedString::from(format!("trusted ({ENV_TRUST_FOR_PERF}=1, perf runs only)"))
+            if self.trusted() {
+                SharedString::new_static("trusted: the toolchain, Expert and tests may run")
             } else {
-                SharedString::new_static("untrusted: toolchain and Expert are not run")
+                SharedString::new_static("restricted: nothing in this folder runs")
             },
         )];
-        if self.trusted {
+        if let Some(t) = &self.static_tc {
+            v.push((
+                "Project toolchain".into(),
+                format!("{} (from files, not verified)", t.summary()).into(),
+            ));
+        }
+        if self.trusted() {
             if let Some(t) = &self.toolchain {
                 v.push((
                     "Project toolchain".into(),
@@ -247,11 +246,20 @@ impl ProjectServices {
         v
     }
 
-    /// Starts the services for `root` (trusted projects only), dropping those of the previous
-    /// project. `prefetched`: the pipeline `main()` already started for this folder (see
-    /// `prefetch`), if any; otherwise it is started now.
-    pub fn open(&mut self, root: PathBuf, prefetched: Option<Pipeline>, cx: &mut Context<Self>) {
+    /// Starts the services for `root`, dropping those of the previous project. With a
+    /// `token` (trusted) the executing pipeline runs: `prefetched` if `main()` already
+    /// started it for this folder (see `prefetch`), else a new one. Without, only the static
+    /// toolchain facts are read (on the background executor; nothing is spawned).
+    pub fn open(
+        &mut self,
+        root: PathBuf,
+        token: Option<TrustedProject>,
+        prefetched: Option<Pipeline>,
+        cx: &mut Context<Self>,
+    ) {
         self.root = Some(root.clone());
+        self.token = token.filter(|t| t.covers(&root));
+        self.static_tc = None;
         self.toolchain = None;
         self.session = None;
         self.events = None;
@@ -260,16 +268,33 @@ impl ProjectServices {
         self.semantic = false;
         self.poll = None;
         self.tasks.clear();
-        if !self.trusted {
+        let Some(token) = self.token.clone() else {
+            self.expert_status = "not started (folder not trusted)".into();
+            self.formatter_status = "—".into();
+            let task = cx.spawn(async move |this, cx| {
+                let tc = cx
+                    .background_executor()
+                    .spawn(
+                        async move { static_toolchain(&supervisor(), &root, HostEnv::current()) },
+                    )
+                    .await;
+                this.update(cx, |this, cx| {
+                    log::info!("project toolchain (static, untrusted): {}", tc.summary());
+                    cx.emit(ServicesEvent::Toolchain(static_status(&tc)));
+                    this.static_tc = Some(Arc::new(tc));
+                })
+                .ok();
+            });
+            self.tasks.push(task);
             return;
-        }
+        };
         self.expert_status = "waiting for the toolchain".into();
         self.formatter_status = "waiting for the toolchain".into();
         let Pipeline {
             toolchain,
             formatter,
             expert,
-        } = prefetched.unwrap_or_else(|| Pipeline::start(root));
+        } = prefetched.unwrap_or_else(|| Pipeline::start(token));
         let task = cx.spawn(async move |this, cx| {
             let tc = cx
                 .background_executor()
@@ -307,7 +332,9 @@ impl ProjectServices {
             tc.spawned,
             tc.elapsed.as_secs_f64() * 1000.0
         );
-        cx.emit(ServicesEvent::Toolchain(ElixirProbe::from_toolchain(&tc)));
+        cx.emit(ServicesEvent::Toolchain(status::Toolchain::Done(
+            ElixirProbe::from_toolchain(&tc),
+        )));
         self.toolchain = Some(tc.clone());
         if !tc.is_usable() {
             let why = tc.summary();
@@ -364,7 +391,7 @@ impl ProjectServices {
     /// for the definition of the first call to one of `modules` (project module names, last
     /// segment), else of the first module the file defines.
     pub fn set_probe_document(&mut self, path: &Path, text: &str, modules: &[String]) {
-        if !self.trusted || self.probe_doc.is_some() {
+        if !self.trusted() || self.probe_doc.is_some() {
             return;
         }
         let Some(pos) = probe_position(text, modules) else {
