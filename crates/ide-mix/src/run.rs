@@ -82,12 +82,31 @@ pub(crate) fn capture(
     let err = reader(p.take_stderr());
     // End of stdout normally coincides with the exit: block on it rather than poll the
     // process (ide-proc's poll backs off to 32 ms, which would add ~16 ms on average to
-    // every short command; ADR 0133). Then collect the exit, at once in the common case.
-    let early = out.recv_timeout(timeout).ok();
-    let exit = p
-        .wait_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()
-        .flatten();
+    // every short command; ADR 0133). A process that exits while something it started
+    // still holds stdout (a background job of a login shell) is noticed within 50 ms.
+    let mut early = None;
+    let exit = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break None;
+        }
+        match out.recv_timeout((deadline - now).min(Duration::from_millis(50))) {
+            Ok(s) => {
+                early = Some(s);
+                let left = deadline.saturating_duration_since(Instant::now());
+                break p.wait_timeout(left).ok().flatten();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(Some(e)) = p.try_wait() {
+                    break Some(e);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                break p.wait_timeout(left).ok().flatten();
+            }
+        }
+    };
     // Ends the job record; stops stragglers (grace 0: nothing graceful is owed here).
     let _ = p.stop(StopOptions::with_grace(Duration::ZERO));
     if exit.is_none() {
@@ -145,6 +164,22 @@ mod tests {
             ),
             Err(RunError::Spawn(_))
         ));
+    }
+
+    #[test]
+    fn exit_is_noticed_while_a_detached_child_holds_stdout() {
+        let sup = Supervisor::new();
+        let t0 = std::time::Instant::now();
+        // The child leaves its own process group (not owned) and keeps stdout open.
+        let c = capture(
+            &sup,
+            None,
+            CommandSpec::new("/bin/sh").args(["-c", "echo hi; (set -m; sleep 3 &) ; exit 0"]),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(c.exit, Some(ExitInfo::Code(0)));
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
     }
 
     #[test]

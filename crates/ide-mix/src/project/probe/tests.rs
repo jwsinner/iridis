@@ -106,8 +106,11 @@ fn additive_fields_and_odd_deps() {
             "deps":[{"invalid":"{:a}"},
                     {"name":"b","requirement":null,"options":{"only":["dev","test"],
                      "tag":{"expr":"\"v1\""},"manager":{"expr":":rebar3"},"targets":["host"]}}]}],
-        "build_path":"_build/dev","deps_path":"/elsewhere/deps"}"#;
-    let m = parse(json, Path::new("/w")).unwrap();
+        "build_path":"_build/dev","deps_path":"ABS/elsewhere/deps"}"#;
+    // Mix writes absolute paths with forward slashes on every OS.
+    let abs = if cfg!(windows) { "C:" } else { "" };
+    let json = String::from_utf8_lossy(json).replace("ABS", abs);
+    let m = parse(json.as_bytes(), Path::new("/w")).unwrap();
     let a = &m.apps[0];
     assert_eq!(a.deps.len(), 1);
     let o = &a.deps[0].options;
@@ -122,7 +125,15 @@ fn additive_fields_and_odd_deps() {
     );
     let p = m.probe.as_ref().unwrap();
     assert_eq!(p.warnings, ["deps entry not understood: {:a}"]);
-    assert_eq!(p.deps_path, Path::new("/elsewhere/deps"), "absolute kept");
+    let want: PathBuf = [
+        format!("{abs}{}", std::path::MAIN_SEPARATOR).as_str(),
+        "elsewhere",
+        "deps",
+    ]
+    .iter()
+    .collect();
+    assert_eq!(p.deps_path, want, "absolute kept");
+    assert_eq!(p.deps_path.to_str(), want.to_str(), "native separators");
     assert_eq!(p.eval, Duration::from_micros(1500));
     assert_eq!(
         a.test_paths,

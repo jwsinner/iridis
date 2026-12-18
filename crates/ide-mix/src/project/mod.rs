@@ -113,7 +113,8 @@ impl App {
 /// Windows paths get native separators throughout.
 pub fn join_mix_path(base: &Path, p: &str) -> PathBuf {
     if Path::new(p).is_absolute() {
-        return PathBuf::from(p);
+        // Rebuilt from components so a Windows `C:/x/y` reads `C:\x\y`.
+        return Path::new(p).components().collect();
     }
     let mut out = base.to_owned();
     for c in p.split('/') {
