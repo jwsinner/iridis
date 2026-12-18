@@ -256,7 +256,7 @@ spec = "§9.1 runtime; E-02"
 description = "The otp-lab VM with OTP_LAB_WORKERS=10000 (about 10,100 processes)"
 licence = "n/a"
 budgets = ["runtime.refresh.incremental", "runtime.refresh.full"]
-produced_by = "ide-runtime gated test phase_e::e02_ten_thousand_processes_limits_and_refresh_cost"
+produced_by = "perf-e2e scenario runtime-otp-lab-10k (GUI refresh span, ADR 0346); also ide-runtime gated test phase_e::e02_ten_thousand_processes_limits_and_refresh_cost"
 
 [[fixture]]
 name = "hex-search-http-client"

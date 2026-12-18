@@ -214,10 +214,15 @@ pub struct MetricSpec {
 
 /// Loads `perf/e2e.toml`.
 pub fn load(root: &Path) -> Res<Vec<Scenario>> {
-    let p = root.join("perf/e2e.toml");
+    load_file(&root.join("perf/e2e.toml"))
+}
+
+/// Loads a scenario file (`perf/e2e.toml`, or `--scenarios-file` for trying a scenario before
+/// it is added to the protected file).
+pub fn load_file(p: &Path) -> Res<Vec<Scenario>> {
     let text =
-        std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-    let f: E2eFile = toml::from_str(&text).map_err(|e| format!("perf/e2e.toml: {e}"))?;
+        std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    let f: E2eFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
     for s in &f.scenario {
         if s.example.is_some() == s.bin.is_some() {
             return Err(format!(
@@ -820,6 +825,8 @@ pub struct E2eOpts {
     pub shader_cache: ShaderCache,
     /// Today, for waivers.
     pub today: Date,
+    /// Scenarios from this file instead of `perf/e2e.toml`.
+    pub scenarios_file: Option<PathBuf>,
 }
 
 /// Per-metric samples of a scenario (ms).
@@ -883,7 +890,11 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     let os = Os::current()?;
     let budgets = Budgets::load(&root.join("perf/budgets.toml"))?;
     let waivers = Waivers::load(&root)?;
-    let scenarios: Vec<Scenario> = load(&root)?
+    let all = match &opts.scenarios_file {
+        Some(f) => load_file(f)?,
+        None => load(&root)?,
+    };
+    let scenarios: Vec<Scenario> = all
         .into_iter()
         .filter(|s| opts.scenarios.is_empty() || opts.scenarios.contains(&s.name))
         .collect();

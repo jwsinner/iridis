@@ -67,6 +67,13 @@ actions!(
         ShowPackages,
         SearchHexPackages,
         AddDependency,
+        RunApp,
+        RunAppPlain,
+        StopApp,
+        DetachRuntime,
+        ShowRuntime,
+        RefreshRuntime,
+        ShowConsole,
         Quit,
     ]
 );
@@ -402,10 +409,52 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(RestoreUnsaved),
     },
     CommandSpec {
-        name: "Open IEx",
-        aliases: "repl console iex shell interactive elixir",
+        name: "Run",
+        aliases: "run app start server phx.server mix run runtime helper rt-01",
+        shortcut: "",
+        action: || Box::new(RunApp),
+    },
+    CommandSpec {
+        name: "Run in IEx",
+        aliases: "iex -S mix repl console shell interactive elixir open iex terminal",
         shortcut: "",
         action: || Box::new(OpenIex),
+    },
+    CommandSpec {
+        name: "Run Plain (without the runtime helper)",
+        aliases: "run app start uninstrumented plain no helper",
+        shortcut: "",
+        action: || Box::new(RunAppPlain),
+    },
+    CommandSpec {
+        name: "Stop App",
+        aliases: "stop kill end run app vm",
+        shortcut: "",
+        action: || Box::new(StopApp),
+    },
+    CommandSpec {
+        name: "Runtime: Detach Helper",
+        aliases: "detach runtime helper uninstrument keep running",
+        shortcut: "",
+        action: || Box::new(DetachRuntime),
+    },
+    CommandSpec {
+        name: "Show Runtime",
+        aliases: "runtime beam supervision tree processes observer nodes w1 rt-02 inspector",
+        shortcut: "",
+        action: || Box::new(ShowRuntime),
+    },
+    CommandSpec {
+        name: "Runtime: Refresh",
+        aliases: "refresh supervision tree processes nodes runtime",
+        shortcut: "",
+        action: || Box::new(RefreshRuntime),
+    },
+    CommandSpec {
+        name: "Show Console",
+        aliases: "console output app logs iex terminal",
+        shortcut: "",
+        action: || Box::new(ShowConsole),
     },
     CommandSpec {
         name: "New File…",
