@@ -22,7 +22,7 @@ pub use tokens::{icon, opacity, radius, size, space};
 pub use typography::TypeScale;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, SharedString, Window, WindowAppearance, px};
+use gpui_kit::{App, Global, SharedString, Window, px};
 
 use crate::settings::{Appearance, ThemePref};
 
@@ -55,11 +55,12 @@ pub fn theme_pref(cx: &App) -> ThemePref {
         })
 }
 
-fn mode_for(pref: ThemePref, system: WindowAppearance) -> ThemeMode {
+/// The mode for `pref`; the OS is asked only when the preference is System.
+fn mode_for(pref: ThemePref, cx: &App) -> ThemeMode {
     match pref {
         ThemePref::Light => ThemeMode::Light,
         ThemePref::Dark => ThemeMode::Dark,
-        ThemePref::System => system.into(),
+        ThemePref::System => cx.window_appearance().into(),
     }
 }
 
@@ -71,7 +72,7 @@ pub fn init(appearance: Appearance, cx: &mut App) {
         default_code: SharedString::default(),
         ui_overridden: false,
     });
-    let mode = mode_for(theme_pref(cx), cx.window_appearance());
+    let mode = mode_for(theme_pref(cx), cx);
     set_mode(mode, cx);
     cx.global_mut::<Design>().default_code = cx.global::<Theme>().mono_font_family.clone();
     apply_fonts(cx);
@@ -112,7 +113,7 @@ pub fn toggle(cx: &mut App) {
 /// Sets and saves the theme preference, and applies it.
 pub fn set_pref(pref: ThemePref, cx: &mut App) {
     cx.global_mut::<Design>().appearance.theme = Some(pref);
-    let mode = mode_for(pref, cx.window_appearance());
+    let mode = mode_for(pref, cx);
     set_mode(mode, cx);
     cx.background_executor()
         .spawn(
@@ -136,7 +137,7 @@ pub fn reload(appearance: Appearance, cx: &mut App) {
     let theme_changed = cx.global::<Design>().appearance.theme != appearance.theme;
     cx.global_mut::<Design>().appearance = appearance;
     if theme_changed {
-        let mode = mode_for(theme_pref(cx), cx.window_appearance());
+        let mode = mode_for(theme_pref(cx), cx);
         set_mode(mode, cx);
     }
     apply_fonts(cx);
@@ -192,6 +193,20 @@ pub fn apply_fonts(cx: &mut App) {
     let default_code = d.default_code.clone();
     // Leave gpui-kit's resolved default alone unless a family was set before.
     let reset_ui = std::mem::replace(&mut d.ui_overridden, ui.is_some());
+    // At startup with no font settings nothing changes: skip the theme update (and its
+    // window refresh) altogether.
+    {
+        let t = cx.global::<Theme>();
+        let code_family = code.as_ref().unwrap_or(&default_code);
+        if ui.is_none()
+            && !reset_ui
+            && &t.mono_font_family == code_family
+            && t.font_size == px(fonts::rem_for_ui_size(ui_size))
+            && t.mono_font_size == px(code_size)
+        {
+            return;
+        }
+    }
     Theme::update(cx, |t| {
         match ui {
             Some(ui) => t.font_family = ui,
