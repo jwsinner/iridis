@@ -780,3 +780,4 @@ Running log of ticket work, decisions and deviations, newest first.
   Correction (founder): the button was not disabled, it was not seen: Add Dependency only
   appears after Preview Change, below the diff. The fixes above stay (the stale model was
   a real latent bug); making the action visible is part of U-01.
+- **C-15 queued** (founder request): remove a dependency from PACKAGES or the package view, with preview, usage warning from the workspace index, `mix deps.unlock --unused` in a `DepTransaction`, and Restore.

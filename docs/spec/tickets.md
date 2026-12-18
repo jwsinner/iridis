@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). Not started: B-07, C-03, C-06, C-10.
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). Not started: B-07, C-03, C-06, C-10, C-15 (queued).
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -617,6 +617,38 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Acceptance:** on a clean user account per OS (Linux checked here; macOS and Windows on the founder's machines), opening the library fixture with no Elixir installed leads to a working `mix test` through the install flow; an existing asdf/mise/Homebrew install is found and used as is; detection adds nothing to `ttw.s1`; a cancelled or failed install leaves nothing half-installed on PATH; no shell file changes without the opt-in.
 
 *Refined by ADRs 0380–0387.* New crate `ide-toolchain`: prebuilt OTP and Elixir in the official installer's layout (`~/.elixir-install`), SHA-256 verified (27 digests pinned for the window's tested pairs, the publisher's list otherwise; ADR 0381), staged and committed by rename with rollback (ADR 0382); selection from the project's version files as a suggestion (ADR 0383); doctor model (ADR 0384); resolution falls back to an installed pair only when nothing else is usable, so every spawned process gets its `PATH` from it (ADR 0385); shell-profile opt-in with exact lines, backup and remove (ADR 0386); GUI doctor view, banner, status item, Hex/Rebar step (ADR 0387). Measurements: `docs/perf/c-14-toolchain.md`. Not built: uninstall, sigstore verification, musl/source builds.
+
+### C-15 — Remove a dependency
+**Status:** ready (founder request, 2026-12-18) · **Depends on:** C-12, C-13 (core and GUI), P-06 (workspace index) · **Crates:** `ide-hex`, `ide-ui` · **Spec:** PK-02 (extended), W12 · **Budgets:** none new (planning is off the UI thread, like C-12)
+
+**Why (founder, 2026-12-18):** "being able to remove dependencies from that panel would be helpful."
+
+**Goal:** remove a declared dependency from the PACKAGES panel or the package view, with the same preview, transaction and rollback as adding one.
+
+**Scope:**
+- **Planner (ide-hex).** Removing the dependency's tuple from a literal `deps` list is a minimal, style-preserving edit. It handles:
+  - commas and trailing comments;
+  - the last entry;
+  - multi-line tuples;
+  - `only:`/`runtime:` options;
+  - umbrella apps, where removal comes from the chosen app's `mix.exs`.
+- A non-literal `deps` gets no edit: show the declaration's location.
+- The preview text must be byte-identical to the applied edit, as in C-12.
+- **Usage check.** Before removing, check the workspace index (P-06) for references to the dependency's modules in project code. Warn with the count and the first few locations, and let the user continue.
+- **Still required.** If the dependency is required by another declared dependency, warn that it stays in `mix.lock` as a transitive dependency.
+- **Lock cleanup.** Apply the edit, then run `mix deps.unlock --unused` through the C-05 queue as a user job, inside `DepTransaction` (C-13). Show the lock diff (removed and changed entries).
+- **Restore.** Restore is offered on failure, with the same conflict rules as C-13. Leave `deps/<name>` on disk unless the user ticks "also delete deps/<name>" (`mix deps.clean <name>`).
+- **Gating.** Trusted folders only, as for adding (G9).
+- **GUI.**
+  - A Remove action on declared rows in PACKAGES (context menu and button).
+  - A Remove button in the package view for a declared package.
+  - The confirm step's primary action is visible without scrolling, per U-01.
+
+**Acceptance:**
+- Fixtures cover first, middle and last entries, a commented entry, a multi-line tuple, an umbrella child, and a non-literal `deps`. Each has its preview and applied text compared byte for byte.
+- A gated test with real Mix and a local Hex repository removes a dependency, then `mix.lock` no longer has it unless another dependency needs it.
+- Restore brings back `mix.exs` and `mix.lock` byte-identical.
+- The usage warning appears when project code calls the dependency.
 
 ### 7.4 Phase D — ExUnit cockpit (W2) ◆
 
