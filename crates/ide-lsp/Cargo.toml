@@ -8,6 +8,31 @@ license.workspace = true
 publish = false
 
 [dependencies]
+ide-mix = { path = "../ide-mix" }
+ide-perf = { path = "../ide-perf" }
+ide-proc = { path = "../ide-proc" }
+# Protocol types (MIT). Same version the GUI's editor component already uses (ADR 0080).
+lsp-types = "0.97"
+serde = { version = "1", features = ["derive"] }
+# raw_value: the reader thread parses only the envelope; results are parsed once, into
+# their final type, on the session thread (ADR 0080).
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11"
+
+# Expert download (ADR 0081): ureq, a small blocking client, on each OS's natural TLS stack.
+# Windows and macOS: the OS TLS library (SChannel, Security.framework) through native-tls:
+# OS certificate store and enterprise roots, no C code to compile.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+
+# Linux and other Unix: rustls with the ring provider and the OS certificate store through
+# rustls-platform-verifier. No aws-lc (cmake/NASM), no webpki-roots (CDLA license), no OpenSSL.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+
+[dev-dependencies]
+proptest = "1"
 
 [lints]
 workspace = true
