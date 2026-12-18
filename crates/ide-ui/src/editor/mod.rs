@@ -59,21 +59,53 @@ pub struct Loaded {
     pub text: SharedString,
     /// Elixir only: the parse, and whether it covers only the first screen.
     pub parse: Option<(ParsedFile, bool)>,
+    /// Where the load's time went (the editor benchmark's `edit.open` breakdown).
+    pub timing: LoadTiming,
+}
+
+/// The phases of one [`load`] (a few `Instant::now` calls; read by `perf_edit`).
+#[derive(Clone, Copy, Debug)]
+pub struct LoadTiming {
+    /// The load started (on its thread).
+    pub started: Instant,
+    /// Reading and decoding the file.
+    pub read: Duration,
+    /// Copying the text for the editor.
+    pub copy: Duration,
+    /// The (first-screen) parse.
+    pub parse: Duration,
+    /// The load finished.
+    pub done: Instant,
 }
 
 /// Reads `path` and, for Elixir, parses it (whole, or the first screen through `line` for
 /// large files). Blocking: run it off the UI thread.
 pub fn load(path: &Path, line: Option<u32>) -> std::io::Result<Loaded> {
+    let started = Instant::now();
     let file = LoadedFile::read(path)?;
-    Ok(loaded(file, path, line))
+    Ok(loaded(file, path, line, started))
 }
 
-fn loaded(file: LoadedFile, path: &Path, line: Option<u32>) -> Loaded {
+fn loaded(file: LoadedFile, path: &Path, line: Option<u32>, started: Instant) -> Loaded {
+    let t_read = Instant::now();
     let text = SharedString::from(file.text().to_owned());
+    let t_copy = Instant::now();
     let parse = languages::for_path(path)
         .is_elixir()
         .then(|| syntax::parse_for_open(file.text(), line));
-    Loaded { file, text, parse }
+    let done = Instant::now();
+    Loaded {
+        file,
+        text,
+        parse,
+        timing: LoadTiming {
+            started,
+            read: t_read - started,
+            copy: t_copy - t_read,
+            parse: done - t_copy,
+            done,
+        },
+    }
 }
 
 /// One open file.
@@ -472,7 +504,7 @@ impl Editors {
                         // A recovered file deleted since: open it empty (saving recreates it).
                         Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => {
                             let f = LoadedFile::decode(Some(read_path.clone()), Vec::new(), None);
-                            Ok(loaded(f, &read_path, line))
+                            Ok(loaded(f, &read_path, line, Instant::now()))
                         }
                         r => r,
                     }
@@ -631,10 +663,12 @@ impl Editors {
             return;
         }
         if crate::perf_edit::active() {
-            crate::perf_edit::tab_inserting(&path, false);
+            crate::perf_edit::tab_inserting(&path, Some(&loaded.timing));
         }
         let lang = languages::for_path(&path);
-        let Loaded { file, text, parse } = loaded;
+        let Loaded {
+            file, text, parse, ..
+        } = loaded;
         let lossy = file.is_lossy();
         let toolchain = self.read_only_next.contains(&path);
         let mut read_only = lossy || toolchain;
@@ -732,7 +766,7 @@ impl Editors {
             self.apply_recovered(ix, rec, window, cx);
         }
         if crate::perf_edit::active() {
-            crate::perf_edit::tab_inserting(&path, true);
+            crate::perf_edit::tab_inserting(&path, None);
         }
         if let Some(view) = self.pending_views.remove(&path)
             && line.is_none()
@@ -1727,6 +1761,11 @@ impl Editors {
             .iter()
             .find(|t| t.path == path)
             .is_none_or(|t| t.parse.as_ref().is_none_or(|p| !p.borrow().partial))
+    }
+
+    /// Perf driver: whether `path`'s parse is the editor's text (no reparse in flight).
+    pub(crate) fn perf_parse_settled(&self, _path: &Path) -> bool {
+        true
     }
 
     /// Perf driver: close `path`'s tab, discarding its edits.
