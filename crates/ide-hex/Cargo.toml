@@ -18,6 +18,8 @@ ide-mix = { path = "../ide-mix" }
 ide-proc = { path = "../ide-proc" }
 # `content_hash` (xxh3-64): the same stamp ide-doc and ide-search use for conflict checks.
 ide-doc = { path = "../ide-doc" }
+# The `mix.lock` reader, re-exported from `lock` (ADR 0261).
+ide-mixlock = { path = "../ide-mixlock" }
 # Hex API JSON (ADR 0230) and the docs script's output.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

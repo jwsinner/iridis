@@ -2,7 +2,7 @@
 
 The IDE and the Erlang runtime helper (`helper/`, spec §8.8) talk over the framed channel
 (`docs/protocol/framed-channel.md`). This document fixes what goes inside the frames.
-Decisions: ADRs 0100–0106. Host implementation: `crates/ide-runtime/src/helper/`. Helper:
+Decisions: ADRs 0100–0106 and 0291–0295 (Phase E additions). Host implementation: `crates/ide-runtime/src/helper/`. Helper:
 `helper/src/iridis_helper*.erl`.
 
 ## Session
@@ -12,7 +12,7 @@ Decisions: ADRs 0100–0106. Host implementation: `crates/ide-runtime/src/helper
 | Environment | `IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN` (unset by the helper after reading), `IRIDIS_RUNTIME_ERL_AFLAGS` (restore value, ADR 0105) |
 | HELLO protocol / version | 2 / 1 |
 | HELLO encoding | ETF (ADR 0100); the host accepts no other |
-| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7) |
+| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63). The host uses an operation only if the bit is in both sides' sets |
 | HELLO agent | `iridis_helper/<vsn> OTP-<release>` |
 | Reconnect | not allowed (a new attach is a new listener and token) |
 | Overflow policy (host → GUI) | drop newest with DROPPED markers; responses are never dropped |
@@ -37,11 +37,12 @@ helper never contacts other nodes.
 | ID | Name | Params (default, range) | Response |
 |---|---|---|---|
 | `0x0101` | INFO | — | `#{schema => 1, helper_vsn, node, alive, dist => #{started, name_type, name_domain}, otp_release, erts_vsn, elixir_vsn (binary or undefined), uptime_ms, system_time_ms, os_pid, process_count, process_limit, limits => #{…}}` |
-| `0x0102` | APPLICATIONS | `timeout` (5000 ms), `limit` (500, 1–5000) | `#{apps => [{App, Desc, Vsn, TopSupervisorPid \| undefined}], omitted}` |
-| `0x0103` | CHILDREN | `target`, `limit` (500), `max_children` (10,000), `confirm` (false), `timeout` (5000 ms) | `#{children => [{Id, Child, Type, Modules, RegisteredName \| undefined, IsSupervisor}], total, omitted}`; `Child` is a PID, `undefined`, `restarting` |
-| `0x0104` | PROCESSES | `pids` (`all` or a list), `limit` (2,000), `refs_limit` (8 links/monitors kept per row), `budget` (1 MiB) | `#{rows => [Row], total, omitted}` |
-| `0x0105` | STATE | `target`, `timeout` (2000 ms), `depth` (8), `elems` (100), `bin` (4096), `budget` (1 MiB), `max_memory` (64 MiB), `confirm`, `unmask` | `#{pid, behaviour, module, state, truncated, masked, memory, elapsed_us}` |
+| `0x0102` | APPLICATIONS | `timeout` (5000 ms), `limit` (500, 1–5000) | `#{apps => [{App, Desc, Vsn, TopSupervisorPid \| undefined, TopRegisteredName \| undefined}], omitted}` (0.2.0 adds the fifth element; 0.1.0 rows have four) |
+| `0x0103` | CHILDREN | `target`, `limit` (500), `max_children` (10,000), `confirm` (false), `timeout` (5000 ms), `if_unchanged` (a `stamp`; bit 3) | `#{children => [{Id, Child, Type, Modules, RegisteredName \| undefined, IsSupervisor}], total, omitted, stamp, pid}`; `Child` is a PID, `undefined`, `restarting`; with `if_unchanged` equal to the supervisor's current stamp: `#{unchanged => true, stamp, pid}` |
+| `0x0104` | PROCESSES | `pids` (`all` or a list), `limit` (2,000), `refs_limit` (8 links/monitors kept per row), `budget` (1 MiB), `delta => #{stream (0–15), base}` (bit 3) | `#{rows => [Row], total, omitted}`; with `delta`: also `delta` (true when relative to `from`), `from`, `base` (name of this answer), `same` (rows not sent), `gone => [Pid]` |
+| `0x0105` | STATE | `target`, `timeout` (2000 ms), `depth` (8), `elems` (100), `bin` (4096), `budget` (1 MiB), `max_memory` (64 MiB), `confirm`, `unmask`, `path` (≤ 64 steps), `offset` (bit 5) | `#{pid, behaviour, module, state, truncated, masked, memory, elapsed_us, remaining}`; `state` is the subterm at `path` (a page from `offset` when it is a collection); `remaining` counts elements after the page |
 | `0x0106` | NODES | `limit` (1000) | `#{node, alive, visible => [Node], hidden => [Node], omitted}` |
+| `0x0107` | SOURCE | `modules => [Name]`, `functions => [{Module, Function, Arity}]` (names as binaries, ≤ 64 each; bit 4) | `#{modules => [{Module, Status, Object, Source, ObjectMtime, Line}], functions => [{Module, Function, Arity, Line}]}`; `Status` is `loaded \| modified \| removed` (`code:module_status/1`) or `not_loaded`; `Object` a path, `preloaded`, `cover_compiled` or `non_existing`; `Source` the compiled source path or `undefined`; `ObjectMtime` POSIX seconds; lines from the EEP 48 documentation chunk or `undefined` |
 
 A process row is `{Pid, RegisteredName, CurrentFunction, InitialCall, Status,
 MessageQueueLen, Memory, Reductions, NLinks, Links, NMonitors, Monitors, Parent,
@@ -56,6 +57,25 @@ detail `#{count, limit}` above `max_children`; STATE answers `TOO_LARGE` with
 `#{memory, limit}` for processes above `max_memory`. Both accept `confirm => true`.
 CHILDREN and STATE only call processes whose behaviour is known without contacting them
 (ADR 0101), else `NOT_SUPPORTED`.
+
+### Incremental refresh (bit 3, ADR 0292)
+
+- **CHILDREN.** `stamp` is the supervisor's reduction count read after it settles (a
+  signal-path `process_info` item as a barrier, then the cheap reductions read; repeated until
+  two reads differ by exactly the one reduction the barrier costs). Supervisors trap exits
+  and change their children only while running, so an unchanged count means unchanged
+  children. The check reads one cheap item and runs before anything that would bump the
+  count; on a mismatch the answer is a full one with the new stamp.
+- **PROCESSES.** Per stream the helper keeps, in an ETS table owned by the connection
+  process, the `base` of its last answer and a `{Reductions, MessageQueueLen}` stamp per PID
+  it sent. A request naming that base gets only the rows whose stamp changed (re-read after
+  the row, so the helper's own reads do not count as changes), plus `gone` (PIDs the host
+  has that died or fell out of the selection); any other base gets a full answer. The host
+  applies an answer only if `from` is the base it holds. Rows cut by the budget are not
+  recorded. Signal-path `process_info` items (current function, memory, links, monitors,
+  dictionary) cost the target one reduction, so a full read by another stream or tool makes
+  the listed rows travel once more.
+- The cache table is deleted on DETACH and when the connection ends.
 
 ### Events
 
@@ -83,6 +103,7 @@ Channel codes (framed-channel.md) plus application codes:
 | `0x8003` | TOO_LARGE | Beyond the scale guard; repeat with `confirm` |
 | `0x8004` | NOT_LOCAL | PID of another node |
 | `0x8005` | BAD_REQUEST | Malformed parameters |
+| `0x8006` | STATE_CHANGED | A STATE `path` or `offset` no longer exists in the fresh snapshot (the state changed since the view was built) |
 
 ERROR detail, where present, is an ETF map.
 

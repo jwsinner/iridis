@@ -349,6 +349,11 @@ For reference, on Linux (debug build, software renderer) the first frame comes a
 after start, and the project tree and outline at about 320 ms. See ADR 0030 for the full
 table.
 
+## Third-party software
+
+Iridis is built on open-source components. Their licences and notices are in
+`THIRD-PARTY-NOTICES.txt`, next to `iridis.exe`.
+
 ## Reporting issues
 
 Open an issue on the private repository (`jwsinner/iridis`) with:

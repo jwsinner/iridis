@@ -146,6 +146,36 @@ To refresh one file: `t.remove_file(id)`,
 `t.add_file(path, is_dep, doc.text().as_bytes(), doc.symbols())`,
 `t.finish()`.
 
+### Dependency cache (P-01, ADRs 0260–0262)
+
+```rust
+use ide_index::{index_workspace_cached, DepCache, IndexOptions};
+
+let cache = DepCache::default();         // <user cache>/iridis/index, 256 MiB LRU cap
+let c = index_workspace_cached(root, &IndexOptions::default(), &cache)?;
+let w = c.index;                         // identical to index_workspace(root, ..)
+c.cache;                                 // DepCacheStats: locked/stat hits, misses, scanned
+// The scanned dependencies' entries are written on a background thread; dropping the
+// CachedIndex detaches it. Tests and tools call c.wait_for_writes().
+```
+
+Hex deps whose `mix.lock` checksum matches the installed `deps/<app>/.hex` marker load from
+an entry keyed by the lock entry, without being walked or read. Other deps under `deps/`
+use an entry validated by an `lstat` fingerprint of their files. Bump `FACTS_REVISION` with
+any change to the scanner's output; `tests/depcache.rs::facts_revision_guard` enforces it.
+`DepCache::new(None)` disables the cache.
+
+GUI checklist (ide-ui is not changed by P-01):
+1. Where the workspace index is built, call
+   `index_workspace_cached(root, &IndexOptions::default(), &DepCache::default())` on the
+   same background thread, instead of `index_workspace`. Use `.index` as before. The GUI
+   does not build a workspace index yet; do this when it does.
+2. Keep the `DepCache` in the app state, cloned per window; it is `Send + Sync`.
+3. Optionally, log `c.cache` (hits, misses, `scanned_files`) at debug level. Do not wait
+   for the writes on the UI thread.
+4. After `mix deps.get` or a `mix.lock` change, rebuild with the same call. Changed deps
+   miss and are rescanned; the rest hit.
+
 ### Cold scanner
 
 ```rust
@@ -180,6 +210,11 @@ unterminated literals, and recovery differs (ADR 0071). Use `ParsedFile` for ope
 - `cargo xtask bench instr --package ide-index` — instruction counts (`benches/instr_*.rs`;
   reparse on parse-3k, large-file-10k and the case-heavy shape from
   `fixtures/support/elixir_gen.rs`).
+- `tests/depcache.rs`: the cached index equals a fresh scan on every committed and fetched
+  fixture; lock, marker, facts-version and file changes invalidate; corrupt, partial and
+  swapped entries are discarded; pruning keeps the cap.
+- `cargo run --release -p ide-index --example depcache_report -- [runs]`: fresh vs cold vs
+  warm `index.cold` on the fetched fixtures, with an equality check.
 - `cargo run --release -p ide-index --example corpus -- /path` — floors, both engines, cold
   index vs floor.
 - `cargo run -p ide-index --example dump_tree -- file.ex` — the tree-sitter tree (patched

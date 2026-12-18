@@ -31,5 +31,9 @@ harness = false
 name = "wall_channel"
 harness = false
 
+[[bench]]
+name = "instr_runtime_models"
+harness = false
+
 [lints]
 workspace = true

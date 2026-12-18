@@ -26,12 +26,14 @@
 -define(PREFIX, "IRIDIS_RUNTIME").
 -define(PROTOCOL, 2).
 -define(PROTOCOL_VSN, 1).
-%% Capability bits: 1 = node monitor events, 2 = state snapshots, 4 = process metadata.
--define(CAPS, 7).
+%% Capability bits: 1 = node monitor events, 2 = state snapshots, 4 = process metadata,
+%% 8 = incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`; ADR 0292),
+%% 16 = SOURCE (ADR 0295), 32 = STATE `path`/`offset` (ADR 0294).
+-define(CAPS, 63).
 %% Largest payload accepted from the host. Requests are small maps.
 -define(MAX_PAYLOAD, 65536).
 -define(ENCODING_ETF, 1).
--define(VSN, <<"0.1.0">>).
+-define(VSN, <<"0.2.0">>).
 
 -define(KIND_HELLO, 1).
 -define(KIND_WELCOME, 2).
@@ -67,7 +69,10 @@
     workers = #{} :: #{non_neg_integer() => {pid(), reference(), reference(), non_neg_integer()}},
     %% Monitor ref => request ID (to route DOWN messages).
     by_mon = #{} :: #{reference() => non_neg_integer()},
-    monitoring = false :: boolean()
+    monitoring = false :: boolean(),
+    %% Public ETS table owned by this process: the stamps of incremental PROCESSES streams
+    %% (ADR 0292). Deleted on detach and with this process, so nothing outlives the session.
+    cache = none :: ets:tid() | none
 }).
 
 %% Entry point for `-s iridis_helper start`. Runs inside init during boot: must return
@@ -133,7 +138,8 @@ report(Text) ->
 -spec init({string(), string()}) -> ok.
 init({PortS, TokenS}) ->
     case connect(PortS, TokenS) of
-        {ok, St} ->
+        {ok, St0} ->
+            St = St0#st{cache = ets:new(iridis_helper_cache, [set, public])},
             St1 = monitor_nodes(St),
             ok = inet:setopts(St1#st.sock, [{active, once}]),
             loop(St1);
@@ -245,7 +251,13 @@ node_type(Info) ->
 shutdown(St = #st{sock = S}) ->
     kill_workers(St),
     unmonitor_nodes(St),
+    drop_cache(St),
     catch gen_tcp:close(S),
+    ok.
+
+drop_cache(#st{cache = none}) -> ok;
+drop_cache(#st{cache = Tab}) ->
+    try ets:delete(Tab) catch _:_ -> ok end,
     ok.
 
 kill_workers(#st{workers = W}) ->
@@ -268,7 +280,8 @@ frame(<<?HDR(Kind, Flags, Method, Id, Seq), Payload/binary>>, St = #st{rseq = Se
         ?KIND_DETACH ->
             kill_workers(St1),
             unmonitor_nodes(St1),
-            St2 = St1#st{workers = #{}, monitoring = false},
+            drop_cache(St1),
+            St2 = St1#st{workers = #{}, monitoring = false, cache = none},
             {stop, send(?KIND_DETACH, 0, 0, 0, <<0:16>>, St2)};
         ?KIND_ERROR when Id =:= 0 -> {stop, St1};
         _ -> protocol_error(St1)
@@ -295,9 +308,10 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
                             {ok, reply(Id, Result, St)};
                         worker ->
                             HostMax = St#st.host_max,
+                            Cache = St#st.cache,
                             {Pid, MRef} =
                                 spawn_monitor(fun() ->
-                                    exit({iridis_result, iridis_helper_ops:run(Method, Params, HostMax)})
+                                    exit({iridis_result, iridis_helper_ops:run(Method, Params, HostMax, Cache)})
                                 end),
                             Deadline = iridis_helper_ops:deadline(Method, Params),
                             TRef = erlang:start_timer(Deadline, self(), {deadline, Id}),

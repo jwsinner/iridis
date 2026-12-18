@@ -9,9 +9,12 @@
 //! - [`SymbolTable`]: workspace-wide `Module.function/arity` lookup and the quick-open
 //!   candidate list, with names interned in a string arena.
 //! - [`index_workspace`]: cold index of a project directory, dependencies included.
+//! - [`index_workspace_cached`]: the same, with dependencies reused from an on-disk cache
+//!   keyed by `mix.lock` entries ([`DepCache`], ticket P-01).
 //!
 //! See `crates/ide-index/README.md` for usage examples.
 
+mod depcache;
 mod dump;
 mod editing;
 mod extract;
@@ -28,6 +31,7 @@ mod table;
 pub mod testgen;
 mod workspace;
 
+pub use depcache::{CachedIndex, DepCache, DepCacheStats, FACTS_REVISION, index_workspace_cached};
 pub use dump::dump;
 pub use editing::{Enclosing, Fold, TextContext, toggle_line_comments};
 pub use extract::{

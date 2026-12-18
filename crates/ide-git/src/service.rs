@@ -20,6 +20,13 @@
 //! | worktree files | only those paths (≤ 256, else everything) |
 //! | `objects/`, `logs/`, `hooks/`, `*.lock` | nothing |
 //!
+//! With the project tree (P-02, ADR 0263: [`GitService::start_with_tree`],
+//! [`GitService::tree_changed`]), a whole-worktree pass (the first status, `.gitignore`
+//! edits, more than 256 changed paths) takes untracked files from ide-fs's tree instead of
+//! walking the worktree a second time. The tree is used only while it is at least as new
+//! as the ignore rules: after a change to `info/exclude` or the configuration, or a watcher
+//! overflow, gix walks until the next tree arrives.
+//!
 //! Invariants: the sink is called only from the service thread, once per coalesced
 //! refresh; nothing the service does writes to the repository; dropping the service stops
 //! the thread and the watcher.
@@ -29,6 +36,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
+use ide_fs::ProjectTree;
 use ide_fs::watch::{Filter, FsBatch, FsChange, FsWatcher, WATCH_MODE, WatchConfig, WatchMode};
 
 use crate::repo::{GitError, Repo};
@@ -62,6 +70,7 @@ pub enum GitUpdate {
 enum Msg {
     GitDir(FsBatch),
     Worktree(Vec<PathBuf>, bool),
+    Tree(Arc<ProjectTree>),
     Refresh,
     Stop,
 }
@@ -81,12 +90,33 @@ impl GitService {
         config: ServiceConfig,
         sink: impl FnMut(GitUpdate) + Send + 'static,
     ) -> Result<GitService, GitError> {
+        Self::start_impl(repo, config, None, sink)
+    }
+
+    /// [`start`](Self::start) with ide-fs's tree of the repository's top level: the first
+    /// status takes untracked files from it instead of walking the worktree again (P-02).
+    /// Keep it current with [`tree_changed`](Self::tree_changed).
+    pub fn start_with_tree(
+        repo: Repo,
+        config: ServiceConfig,
+        tree: Arc<ProjectTree>,
+        sink: impl FnMut(GitUpdate) + Send + 'static,
+    ) -> Result<GitService, GitError> {
+        Self::start_impl(repo, config, Some(tree), sink)
+    }
+
+    fn start_impl(
+        repo: Repo,
+        config: ServiceConfig,
+        tree: Option<Arc<ProjectTree>>,
+        sink: impl FnMut(GitUpdate) + Send + 'static,
+    ) -> Result<GitService, GitError> {
         let (tx, rx) = channel();
         let watch_tx = tx.clone();
         let thread_repo = repo.clone();
         let thread = std::thread::Builder::new()
             .name("ide-git".into())
-            .spawn(move || run(thread_repo, config, rx, watch_tx, sink))
+            .spawn(move || run(thread_repo, config, rx, watch_tx, tree, sink))
             .map_err(|e| GitError::new(e.to_string()))?;
         Ok(GitService {
             repo,
@@ -130,6 +160,13 @@ impl GitService {
     /// The whole worktree may have changed (e.g. the GUI's watcher overflowed).
     pub fn worktree_rescan(&self) {
         let _ = self.tx.send(Msg::Worktree(Vec::new(), true));
+    }
+
+    /// A new snapshot of ide-fs's tree (forward every `WorkspaceEvent::Tree`, before the
+    /// `Changes` batch that follows it). Costs nothing by itself; the next whole-worktree
+    /// pass uses it.
+    pub fn tree_changed(&self, tree: Arc<ProjectTree>) {
+        let _ = self.tx.send(Msg::Tree(tree));
     }
 
     /// Re-reads everything (a "Refresh" command, or after the window regains focus on
@@ -329,6 +366,7 @@ fn run(
     config: ServiceConfig,
     rx: Receiver<Msg>,
     tx: Sender<Msg>,
+    mut tree: Option<Arc<ProjectTree>>,
     mut sink: impl FnMut(GitUpdate),
 ) {
     let mut engine = StatusEngine::new(&repo, config.status.clone());
@@ -342,6 +380,8 @@ fn run(
     let mut latest: Option<Arc<Status>> = None;
     let mut pending = Refresh::all();
     let mut abs: Vec<PathBuf> = Vec::new();
+    // Whether the tree's ignore flags are current.
+    let mut tree_current = tree.is_some();
     loop {
         if !pending.is_empty() || !abs.is_empty() {
             if !abs.is_empty() {
@@ -351,7 +391,11 @@ fn run(
                 abs.clear();
             }
             let what = std::mem::take(&mut pending);
-            match engine.refresh(&what) {
+            let result = match tree.as_deref().filter(|_| tree_current) {
+                Some(t) => engine.refresh_with_tree(&what, t),
+                None => engine.refresh(&what),
+            };
+            match result {
                 Ok(st) => {
                     let st = Arc::new(st);
                     latest = Some(st.clone());
@@ -375,9 +419,24 @@ fn run(
             match msg {
                 Msg::Stop => return,
                 Msg::Refresh => pending.all = true,
-                Msg::GitDir(b) => git_batch_refresh(&repo, &b, &mut pending),
+                Msg::Tree(t) => {
+                    tree = Some(t);
+                    tree_current = true;
+                }
+                Msg::GitDir(b) => {
+                    let was_all = pending.all;
+                    git_batch_refresh(&repo, &b, &mut pending);
+                    if pending.all && !was_all {
+                        // `info/exclude`, configuration or an overflow: the tree's ignore
+                        // flags may be stale until ide-fs walks again.
+                        tree_current = false;
+                    }
+                }
                 Msg::Worktree(paths, all) => {
                     pending.worktree |= all;
+                    if all {
+                        tree_current = false;
+                    }
                     let git_dir = &repo.info().git_dir;
                     for p in paths {
                         if p.starts_with(git_dir) || p.components().any(|c| c.as_os_str() == ".git")

@@ -400,6 +400,11 @@ impl TermTree {
         self.atoms.text(&self.bytes, a)
     }
 
+    /// Number of distinct atoms in the tree; [`AtomId`]s are `0..atom_count()`.
+    pub fn atom_count(&self) -> usize {
+        self.atoms.spans.len()
+    }
+
     /// Looks up an atom by text without interning; `None` if the tree has no such atom.
     pub fn find_atom(&self, text: &str) -> Option<AtomId> {
         self.atoms.find(&self.bytes, text.as_bytes())
@@ -1104,7 +1109,7 @@ struct Atoms {
     slots: Vec<u32>,
 }
 
-fn fnv1a(b: &[u8]) -> u64 {
+pub(crate) fn fnv1a(b: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &c in b {
         h ^= c as u64;

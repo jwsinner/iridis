@@ -316,6 +316,18 @@ impl SymbolTable {
         }
     }
 
+    /// Interns `name` (the dependency cache's loader, ADR 0260).
+    pub(crate) fn intern_name(&mut self, name: &str) -> NameId {
+        self.names.intern(name)
+    }
+
+    /// Appends one row whose file is registered elsewhere (the dependency cache's loader:
+    /// rows decoded from a cache entry, ADR 0260). Un-finishes the table.
+    pub(crate) fn push_row(&mut self, row: Candidate) {
+        self.sorted = false;
+        self.rows.push(row);
+    }
+
     /// Removes a file's rows (for re-indexing a changed file: remove, add, finish).
     pub fn remove_file(&mut self, file: FileId) {
         self.files[file.0 as usize].live = false;

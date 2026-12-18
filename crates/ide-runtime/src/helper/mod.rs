@@ -25,10 +25,15 @@
 //! Decisions: ADRs 0100 (payload encoding), 0101 (process architecture), 0102 (bounds),
 //! 0103 (masking), 0104 (methods and schema), 0105 (loading), 0106 (shipping).
 
+pub mod inspect;
 mod launch;
+pub mod model;
 mod nodes;
 mod protocol;
+pub mod render;
+mod run;
 mod session;
+pub mod source;
 pub mod term;
 
 pub use launch::{
@@ -37,11 +42,17 @@ pub use launch::{
 };
 pub use nodes::{NodeTable, OwnNode, Peer};
 pub use protocol::{
-    Application, Applications, Behaviour, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_STATE, ChildProcess,
-    ChildRow, ChildType, Children, ChildrenOptions, Distribution, ENV_PREFIX, Mfa, NodeEvent,
-    NodeInfo, NodeSnapshot, OwnedPid, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION,
-    PeerKind, ProcRef, ProcessList, ProcessOptions, ProcessRow, ProcessSelection, ProcessStatus,
-    RuntimeError, StateOptions, StateSnapshot, Target, code, method,
+    Application, Applications, Behaviour, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES,
+    CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, ChildProcess, ChildRow, ChildType, Children,
+    ChildrenOptions, ChildrenUpdate, DeltaBase, Distribution, ENV_PREFIX, FunctionSource,
+    LoadStatus, Mfa, ModuleSource, NodeEvent, NodeInfo, NodeSnapshot, ObjectCode, OwnedPid,
+    PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION, PathStep, PeerKind, ProcRef,
+    ProcessList, ProcessOptions, ProcessRow, ProcessSelection, ProcessStatus, RuntimeError,
+    SOURCE_LIMIT, STREAMS, SourceInfo, StateOptions, StateSnapshot, Target, code, method,
+};
+pub use run::{
+    Connection, LaunchMode, RunIdentity, RunOptions, RunState, RunStatus, RuntimeRun, Stdio,
+    Uninstrumented, plain_spec,
 };
 pub use session::{
     AttachError, LaunchError, PendingReply, RuntimeClient, RuntimeListener, RuntimeSession,

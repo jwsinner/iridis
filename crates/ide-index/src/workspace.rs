@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use tree_sitter::Parser;
 
+use crate::depcache::{CachedJob, DepDecision, DepWalk};
 use crate::extract::{Extractor, FileSymbols};
 use crate::feed::{Batch, Feed};
 use crate::grammar::Grammar;
@@ -166,20 +167,59 @@ pub fn list_sources(root: &Path, include_deps: bool) -> io::Result<Vec<(PathBuf,
     Ok(out)
 }
 
+/// Receives the walk in [`list_sources`] order.
+pub(crate) trait Sink {
+    /// A source file, and whether it is under `root/deps/`.
+    fn file(&mut self, path: PathBuf, is_dep: bool);
+
+    /// A directory directly under `root/deps/` (one dependency), before it is walked.
+    /// Returning true means the sink handled it and the walk skips it; otherwise the walk
+    /// descends and then calls [`Sink::dep_left`].
+    fn dep_dir(&mut self, _dir: &Path) -> bool {
+        false
+    }
+
+    /// The walk finished the dependency directory last passed to [`Sink::dep_dir`].
+    fn dep_left(&mut self) {}
+}
+
+impl<F: FnMut(PathBuf, bool)> Sink for F {
+    fn file(&mut self, path: PathBuf, is_dep: bool) {
+        self(path, is_dep);
+    }
+}
+
 /// [`list_sources`] order, streamed to `out`.
-fn walk(root: &Path, include_deps: bool, out: &mut impl FnMut(PathBuf, bool)) -> io::Result<()> {
+fn walk(root: &Path, include_deps: bool, out: &mut impl Sink) -> io::Result<()> {
     let mut dir = root.to_path_buf();
     let mut scratch = Vec::new();
-    walk_dir(&mut dir, true, false, include_deps, &mut scratch, out)
+    walk_dir(
+        &mut dir,
+        true,
+        false,
+        false,
+        include_deps,
+        &mut scratch,
+        out,
+    )
+}
+
+/// Lists one dependency directory's sources in [`list_sources`] order (all flagged as
+/// dependency files), for the stat-validated dependency cache.
+pub(crate) fn walk_dep(dir: &Path, out: &mut impl Sink) {
+    let mut d = dir.to_path_buf();
+    let mut scratch = Vec::new();
+    let _ = walk_dir(&mut d, false, true, false, true, &mut scratch, out);
 }
 
 fn walk_dir(
     dir: &mut PathBuf,
     at_root: bool,
     is_dep: bool,
+    deps_level: bool,
     include_deps: bool,
     scratch: &mut Vec<(std::ffi::OsString, bool)>,
-    out: &mut impl FnMut(PathBuf, bool),
+    out: &mut impl Sink,
 ) -> io::Result<()> {
     let rd = match fs::read_dir(&*dir) {
         Ok(rd) => rd,
@@ -209,12 +249,28 @@ fn walk_dir(
         let (name, is_dir) = std::mem::take(&mut scratch[i]);
         i += 1;
         if is_dir {
-            let child_dep = is_dep || (at_root && name.as_encoded_bytes() == b"deps");
+            let child_deps_level = at_root && name.as_encoded_bytes() == b"deps";
+            let child_dep = is_dep || child_deps_level;
             dir.push(&name);
-            walk_dir(dir, false, child_dep, include_deps, scratch, out)?;
+            if deps_level {
+                if !out.dep_dir(dir) {
+                    walk_dir(dir, false, true, false, include_deps, scratch, out)?;
+                    out.dep_left();
+                }
+            } else {
+                walk_dir(
+                    dir,
+                    false,
+                    child_dep,
+                    child_deps_level,
+                    include_deps,
+                    scratch,
+                    out,
+                )?;
+            }
             dir.pop();
         } else {
-            out(dir.join(&name), is_dep);
+            out.file(dir.join(&name), is_dep);
         }
     }
     scratch.truncate(base);
@@ -244,7 +300,22 @@ impl Engine {
 }
 
 /// `(file id, bytes, error count)` of each file a worker indexed.
-type Infos = Vec<(u32, u64, u32)>;
+pub(crate) type Infos = Vec<(u32, u64, u32)>;
+
+/// Paths of the files a worker took from the dependency cache (the walk did not list
+/// them).
+pub(crate) type CachedPaths = Vec<(u32, PathBuf)>;
+
+/// One unit of the cold index's feed.
+pub(crate) enum Work {
+    /// Files to read and extract.
+    Files(Batch),
+    /// A dependency whose rows come from the cache (P-01, ADR 0260).
+    Cached(Box<CachedJob>),
+}
+
+/// What a worker hands back: its files, the paths of cached files, when it finished.
+type WorkerResult = (Infos, CachedPaths, Instant);
 
 /// Set in [`Pool::spawned`] once the walk is over: no worker starts after it.
 const CLOSED: usize = 1 << (usize::BITS - 1);
@@ -253,7 +324,7 @@ const CLOSED: usize = 1 << (usize::BITS - 1);
 struct Pool {
     engine: IndexEngine,
     max_threads: usize,
-    feed: Feed,
+    feed: Feed<Work>,
     /// Set when the walk is over (the worker count is known then).
     merge: OnceLock<ColdMerge>,
     /// Files published so far.
@@ -261,7 +332,7 @@ struct Pool {
     /// Workers started besides the calling thread, `| CLOSED` after the walk.
     spawned: AtomicUsize,
     /// Per worker: its files and when it finished scanning (before merging).
-    results: Vec<OnceLock<(Infos, Instant)>>,
+    results: Vec<OnceLock<WorkerResult>>,
 }
 
 impl Pool {
@@ -299,11 +370,11 @@ impl Pool {
     /// barriers (with an empty shard), then re-raised.
     fn work(&self, w: usize) {
         let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.scan()));
-        let (table, infos, panic) = match scanned {
-            Ok((table, infos)) => (table, infos, None),
-            Err(p) => (SymbolTable::new(), Vec::new(), Some(p)),
+        let (table, infos, paths, panic) = match scanned {
+            Ok((table, infos, paths)) => (table, infos, paths, None),
+            Err(p) => (SymbolTable::new(), Vec::new(), Vec::new(), Some(p)),
         };
-        let _ = self.results[w].set((infos, Instant::now()));
+        let _ = self.results[w].set((infos, paths, Instant::now()));
         self.merge
             .get()
             .expect("the merge is set before the feed closes")
@@ -313,12 +384,21 @@ impl Pool {
         }
     }
 
-    fn scan(&self) -> (SymbolTable, Infos) {
+    fn scan(&self) -> (SymbolTable, Infos, CachedPaths) {
         let mut engine = Engine::new(self.engine);
         let mut buf = Vec::with_capacity(256 * 1024);
         let mut table = SymbolTable::new();
         let mut infos = Vec::new();
-        while let Some(batch) = self.feed.claim() {
+        let mut paths = Vec::new();
+        let mut remap = Vec::new();
+        while let Some(work) = self.feed.claim() {
+            let batch = match work {
+                Work::Files(b) => b,
+                Work::Cached(job) => {
+                    job.load(&mut table, &mut infos, &mut paths, &mut remap);
+                    continue;
+                }
+            };
             for (i, path, is_dep) in batch {
                 buf.clear();
                 let ok = fs::File::open(path)
@@ -332,7 +412,7 @@ impl Pool {
                 infos.push((*i, buf.len() as u64, syms.error_nodes));
             }
         }
-        (table, infos)
+        (table, infos, paths)
     }
 }
 
@@ -345,6 +425,65 @@ impl Pool {
 /// per [`FILES_PER_WORKER`] files found), then joins them. tree-sitter is slow enough that
 /// a largest-first order matters more than the overlap, so it walks first.
 pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<WorkspaceIndex> {
+    index_impl(root, opts, None)
+}
+
+/// Feeds the scanner-engine walk to the pool: file batches, and (with a dependency cache)
+/// cached dependencies in their walk position.
+struct ColdSink<'a, P, B> {
+    pending: &'a mut Batch,
+    nfiles: &'a mut usize,
+    chunk: usize,
+    /// Publishes `pending` and lets the pool grow.
+    flush: P,
+    /// Publishes other work and lets the pool grow.
+    publish: B,
+    deps: Option<&'a mut DepWalk>,
+}
+
+impl<P: FnMut(&mut Batch, usize), B: FnMut(Work, usize)> Sink for ColdSink<'_, P, B> {
+    fn file(&mut self, path: PathBuf, is_dep: bool) {
+        self.pending.push((*self.nfiles as u32, path, is_dep));
+        *self.nfiles += 1;
+        if self.pending.len() == self.chunk {
+            (self.flush)(self.pending, *self.nfiles);
+        }
+    }
+
+    fn dep_dir(&mut self, dir: &Path) -> bool {
+        let Some(deps) = self.deps.as_deref_mut() else {
+            return false;
+        };
+        match deps.enter(dir, *self.nfiles as u32) {
+            DepDecision::Walk => false,
+            DepDecision::Cached(job) => {
+                *self.nfiles += job.files();
+                (self.publish)(Work::Cached(job), *self.nfiles);
+                true
+            }
+            DepDecision::Files(files) => {
+                for p in files {
+                    self.file(p, true);
+                }
+                true
+            }
+        }
+    }
+
+    fn dep_left(&mut self) {
+        if let Some(deps) = self.deps.as_deref_mut() {
+            deps.leave(*self.nfiles as u32);
+        }
+    }
+}
+
+/// [`index_workspace`], optionally taking dependencies from (and recording them for) the
+/// dependency cache. `deps` applies to the scanner engine only.
+pub(crate) fn index_impl(
+    root: &Path,
+    opts: &IndexOptions,
+    deps: Option<&mut DepWalk>,
+) -> io::Result<WorkspaceIndex> {
     let t0 = Instant::now();
     let max_threads = if opts.threads == 0 {
         std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -374,20 +513,32 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
         let pool = &pool;
         let mut pending: Batch = Vec::with_capacity(chunk);
         let flush = |pending: &mut Batch, files: usize| {
-            pool.feed
-                .publish(std::mem::replace(pending, Vec::with_capacity(chunk)));
+            pool.feed.publish(Work::Files(std::mem::replace(
+                pending,
+                Vec::with_capacity(chunk),
+            )));
+            pool.found.store(files, Ordering::Relaxed);
+            pool.grow(s, 1);
+        };
+        let publish = |work: Work, files: usize| {
+            pool.feed.publish(work);
             pool.found.store(files, Ordering::Relaxed);
             pool.grow(s, 1);
         };
         let walked = match opts.engine {
             IndexEngine::Scanner => {
-                let r = walk(root, opts.include_deps, &mut |p, d| {
-                    pending.push((nfiles as u32, p, d));
-                    nfiles += 1;
-                    if pending.len() == chunk {
-                        flush(&mut pending, nfiles);
-                    }
-                });
+                let r = walk(
+                    root,
+                    opts.include_deps,
+                    &mut ColdSink {
+                        pending: &mut pending,
+                        nfiles: &mut nfiles,
+                        chunk,
+                        flush,
+                        publish,
+                        deps,
+                    },
+                );
                 if !pending.is_empty() {
                     flush(&mut pending, nfiles);
                 }
@@ -433,12 +584,12 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
         results,
         ..
     } = pool;
-    let results: Vec<_> = results
+    let mut results: Vec<_> = results
         .into_iter()
         .filter_map(OnceLock::into_inner)
         .collect();
     let threads = results.len();
-    let scanned_at = results.iter().map(|r| r.1).max().unwrap_or(t1);
+    let scanned_at = results.iter().map(|r| r.2).max().unwrap_or(t1);
     let parse = scanned_at.saturating_duration_since(t1);
 
     let mut stats = IndexStats {
@@ -448,11 +599,23 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
         ..IndexStats::default()
     };
     let mut slots: Vec<Option<FileInfo>> = (0..nfiles).map(|_| None).collect();
-    for batch in feed.into_batches() {
+    for work in feed.into_batches() {
+        let Work::Files(batch) = work else { continue };
         for (i, path, is_dependency) in batch {
             slots[i as usize] = Some(FileInfo {
                 path,
                 is_dependency,
+                bytes: 0,
+                error_nodes: 0,
+                live: false,
+            });
+        }
+    }
+    for (_, paths, _) in &mut results {
+        for (i, path) in paths.drain(..) {
+            slots[i as usize] = Some(FileInfo {
+                path,
+                is_dependency: true,
                 bytes: 0,
                 error_nodes: 0,
                 live: false,
@@ -464,7 +627,7 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
         .map(|f| f.expect("every walked file was published"))
         .collect();
     let merge = merge.into_inner().expect("set before the workers ran");
-    for (infos_w, _) in results {
+    for (infos_w, _, _) in results {
         for &(i, bytes, errs) in &infos_w {
             let fi = &mut infos[i as usize];
             fi.bytes = bytes;

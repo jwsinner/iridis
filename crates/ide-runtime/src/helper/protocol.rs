@@ -23,6 +23,15 @@ pub const CAP_NODE_EVENTS: u64 = 1;
 pub const CAP_STATE: u64 = 2;
 /// Capability bits: process metadata.
 pub const CAP_PROCESSES: u64 = 4;
+/// Capability bits: incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`;
+/// ADR 0292).
+pub const CAP_INCREMENTAL: u64 = 8;
+/// Capability bits: SOURCE (module and function source association; ADR 0295).
+pub const CAP_SOURCE: u64 = 16;
+/// Capability bits: STATE `path` and `offset` (lazy expansion; ADR 0294).
+pub const CAP_STATE_PATH: u64 = 32;
+/// Incremental PROCESSES streams per session (`0..STREAMS`).
+pub const STREAMS: u8 = 16;
 /// How long the helper may take for a process-list refresh before it gives up itself.
 pub const PROCESSES_DEFAULT_TIMEOUT: Duration = Duration::from_secs(6);
 /// Environment variable prefix (`IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN`).
@@ -42,6 +51,8 @@ pub mod method {
     pub const STATE: u16 = 0x0105;
     /// Node list snapshot (RT-04).
     pub const NODES: u16 = 0x0106;
+    /// Source association of modules and functions (spec §8.8.3).
+    pub const SOURCE: u16 = 0x0107;
     /// Event: a node connected.
     pub const EV_NODE_UP: u16 = 0x0201;
     /// Event: a node disconnected.
@@ -61,6 +72,8 @@ pub mod code {
     pub const NOT_LOCAL: ErrorCode = ErrorCode(0x8004);
     /// Malformed parameters.
     pub const BAD_REQUEST: ErrorCode = ErrorCode(0x8005);
+    /// A STATE `path`/`offset` no longer exists in the fresh snapshot.
+    pub const STATE_CHANGED: ErrorCode = ErrorCode(0x8006);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -89,6 +102,9 @@ pub enum RuntimeError {
     BadRequest(String),
     /// The helper's own time limit expired (e.g. the 2 s `sys:get_state` timeout).
     Timeout(String),
+    /// A lazy expansion's path or page no longer exists: the state changed since the
+    /// snapshot it was taken from (ADR 0294).
+    StateChanged(String),
     /// No answer within the host's deadline (CANCEL was sent).
     HostTimeout,
     /// Too many requests in flight; retry.
@@ -113,7 +129,8 @@ impl fmt::Display for RuntimeError {
             | RuntimeError::NotSupported(m)
             | RuntimeError::NotLocal(m)
             | RuntimeError::BadRequest(m)
-            | RuntimeError::Timeout(m) => f.write_str(m),
+            | RuntimeError::Timeout(m)
+            | RuntimeError::StateChanged(m) => f.write_str(m),
             RuntimeError::TooLarge { message, .. } => f.write_str(message),
             RuntimeError::HostTimeout => f.write_str("the runtime helper did not answer in time"),
             RuntimeError::Busy => f.write_str("too many runtime requests in flight"),
@@ -152,6 +169,7 @@ fn remote(r: RemoteError) -> RuntimeError {
         code::NOT_SUPPORTED => RuntimeError::NotSupported(r.message),
         code::NOT_LOCAL => RuntimeError::NotLocal(r.message),
         code::BAD_REQUEST => RuntimeError::BadRequest(r.message),
+        code::STATE_CHANGED => RuntimeError::StateChanged(r.message),
         ErrorCode::TIMEOUT => RuntimeError::Timeout(r.message),
         ErrorCode::BUSY => RuntimeError::Busy,
         ErrorCode::CANCELLED => RuntimeError::Cancelled,
@@ -336,10 +354,13 @@ pub(crate) fn encode_empty() -> Vec<u8> {
     w.finish()
 }
 
-pub(crate) fn encode_children(t: &Target, o: &ChildrenOptions) -> Vec<u8> {
+pub(crate) fn encode_children(t: &Target, o: &ChildrenOptions, stamp: Option<u64>) -> Vec<u8> {
     let mut w = EtfWriter::new();
-    w.map(5).atom("target");
+    w.map(5 + u32::from(stamp.is_some())).atom("target");
     t.write(&mut w);
+    if let Some(s) = stamp {
+        w.atom("if_unchanged").int(s.min(i64::MAX as u64) as i64);
+    }
     w.atom("limit").int(o.limit as i64);
     w.atom("max_children").int(o.max_children as i64);
     w.atom("confirm").bool(o.confirm);
@@ -347,9 +368,29 @@ pub(crate) fn encode_children(t: &Target, o: &ChildrenOptions) -> Vec<u8> {
     w.finish()
 }
 
-pub(crate) fn encode_processes(s: &ProcessSelection, o: &ProcessOptions) -> Vec<u8> {
+/// An incremental PROCESSES stream position (ADR 0292): which stream, and the `base` of
+/// the last answer the host applied on it (0: none yet, answer in full).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeltaBase {
+    /// Stream, `0..STREAMS`; one per view that refreshes its own selection.
+    pub stream: u8,
+    /// [`ProcessList::base`] of the last applied answer on this stream, or 0.
+    pub base: u64,
+}
+
+pub(crate) fn encode_processes(
+    s: &ProcessSelection,
+    o: &ProcessOptions,
+    delta: Option<DeltaBase>,
+) -> Vec<u8> {
     let mut w = EtfWriter::new();
-    w.map(4).atom("pids");
+    w.map(4 + u32::from(delta.is_some()));
+    if let Some(d) = delta {
+        w.atom("delta").map(2);
+        w.atom("stream").int(i64::from(d.stream.min(STREAMS - 1)));
+        w.atom("base").int(d.base.min(i64::MAX as u64) as i64);
+    }
+    w.atom("pids");
     match s {
         ProcessSelection::All => {
             w.atom("all");
@@ -370,10 +411,76 @@ pub(crate) fn encode_processes(s: &ProcessSelection, o: &ProcessOptions) -> Vec<
     w.finish()
 }
 
+/// One step of a lazy-expansion path into a state term (ADR 0294). The helper walks the
+/// path in a fresh snapshot; atom keys are matched by text, never created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathStep {
+    /// Element `i` (0-based) of a tuple or list.
+    Elem(u32),
+    /// The value under an atom key of a map (`text` without the leading `:`).
+    AtomKey(Box<str>),
+    /// The value under a binary key.
+    BinKey(Box<[u8]>),
+    /// The value under an integer key.
+    IntKey(i64),
+    /// The value at a position in the helper's map iteration order (keys of other types).
+    KeyAt(u32),
+}
+
+impl PathStep {
+    fn write(&self, w: &mut EtfWriter) {
+        match self {
+            PathStep::Elem(i) => {
+                w.tuple(2).atom("elem").int(i64::from(*i));
+            }
+            PathStep::AtomKey(a) => {
+                w.tuple(2)
+                    .atom("key")
+                    .tuple(2)
+                    .atom("atom")
+                    .binary(a.as_bytes());
+            }
+            PathStep::BinKey(b) => {
+                w.tuple(2).atom("key").tuple(2).atom("bin").binary(b);
+            }
+            PathStep::IntKey(i) => {
+                w.tuple(2).atom("key").tuple(2).atom("int").int(*i);
+            }
+            PathStep::KeyAt(i) => {
+                w.tuple(2)
+                    .atom("key")
+                    .tuple(2)
+                    .atom("pos")
+                    .int(i64::from(*i));
+            }
+        }
+    }
+}
+
 pub(crate) fn encode_state(t: &Target, o: &StateOptions) -> Vec<u8> {
+    encode_state_at(t, o, &[], 0)
+}
+
+pub(crate) fn encode_state_at(
+    t: &Target,
+    o: &StateOptions,
+    path: &[PathStep],
+    offset: u64,
+) -> Vec<u8> {
     let mut w = EtfWriter::new();
-    w.map(9).atom("target");
+    let extra = u32::from(!path.is_empty()) + u32::from(offset > 0);
+    w.map(9 + extra).atom("target");
     t.write(&mut w);
+    if !path.is_empty() {
+        w.atom("path").list(path.len() as u32);
+        for step in path {
+            step.write(&mut w);
+        }
+        w.nil();
+    }
+    if offset > 0 {
+        w.atom("offset").int(offset.min(i64::MAX as u64) as i64);
+    }
     w.atom("timeout").int(ms(o.timeout));
     w.atom("depth").int(o.depth as i64);
     w.atom("elems").int(o.elements as i64);
@@ -571,6 +678,8 @@ pub struct Application {
     pub vsn: String,
     /// Top supervisor (`None` for library applications).
     pub top_supervisor: Option<OwnedPid>,
+    /// Registered name of the top supervisor (`Elixir.MyApp.Supervisor`), if it has one.
+    pub top_name: Option<String>,
 }
 
 /// Running applications.
@@ -587,7 +696,8 @@ pub(crate) fn decode_applications(payload: &[u8]) -> Result<Applications, Decode
     let r = t.root();
     let mut apps = Vec::new();
     for &row in t.list(field(&t, r, "apps")?) {
-        let [name, desc, vsn, top, ..] = t.tuple(row) else {
+        let elems = t.tuple(row);
+        let [name, desc, vsn, top, ..] = elems else {
             return Err(SHAPE("app row"));
         };
         apps.push(Application {
@@ -595,6 +705,10 @@ pub(crate) fn decode_applications(payload: &[u8]) -> Result<Applications, Decode
             description: text(&t, *desc),
             vsn: text(&t, *vsn),
             top_supervisor: t.as_pid(*top).map(|p| OwnedPid::from_tree(&t, p)),
+            top_name: elems
+                .get(4)
+                .and_then(|n| opt_atom(&t, *n))
+                .map(|a| t.atom(a).to_owned()),
         });
     }
     Ok(Applications {
@@ -653,6 +767,39 @@ pub struct Children {
     pub total: u64,
     /// Children beyond the limit (shown as "N more", never silently dropped).
     pub omitted: u64,
+    /// The supervisor's reductions once it settled after answering: pass it back with
+    /// [`RuntimeClient::children_if_changed`](super::RuntimeClient::children_if_changed)
+    /// to skip an unchanged supervisor (ADR 0292). `None` from helpers without
+    /// [`CAP_INCREMENTAL`].
+    pub stamp: Option<u64>,
+    /// The supervisor (also when the target was a name).
+    pub pid: Option<Pid>,
+}
+
+/// Answer to an incremental supervisor expansion (ADR 0292).
+#[derive(Clone, Debug)]
+pub enum ChildrenUpdate {
+    /// The supervisor has not run since the stamp: its children are as last listed. It was
+    /// not called.
+    Unchanged {
+        /// The same stamp.
+        stamp: u64,
+    },
+    /// The supervisor ran: the full, fresh expansion (with a new stamp).
+    Changed(Children),
+}
+
+pub(crate) fn decode_children_update(payload: &[u8]) -> Result<ChildrenUpdate, DecodeError> {
+    let tree = TermTree::decode(payload)?;
+    let r = tree.root();
+    if tree
+        .map_get(r, "unchanged")
+        .is_some_and(|n| boolean(&tree, n))
+    {
+        let stamp = uint(&tree, field(&tree, r, "stamp")?, "stamp")?;
+        return Ok(ChildrenUpdate::Unchanged { stamp });
+    }
+    Ok(ChildrenUpdate::Changed(children_from(tree)?))
 }
 
 impl Children {
@@ -681,7 +828,10 @@ impl Children {
 }
 
 pub(crate) fn decode_children(payload: &[u8]) -> Result<Children, DecodeError> {
-    let tree = TermTree::decode(payload)?;
+    children_from(TermTree::decode(payload)?)
+}
+
+fn children_from(tree: TermTree) -> Result<Children, DecodeError> {
     let t = &tree;
     let r = t.root();
     let list = t.list(field(t, r, "children")?);
@@ -711,11 +861,18 @@ pub(crate) fn decode_children(payload: &[u8]) -> Result<Children, DecodeError> {
     }
     let total = uint(t, field(t, r, "total")?, "total")?;
     let omitted = uint(t, field(t, r, "omitted")?, "omitted")?;
+    let stamp = match t.map_get(r, "stamp") {
+        Some(n) => Some(uint(t, n, "stamp")?),
+        None => None,
+    };
+    let pid = t.map_get(r, "pid").and_then(|n| t.as_pid(n));
     Ok(Children {
         tree,
         rows,
         total,
         omitted,
+        stamp,
+        pid,
     })
 }
 
@@ -802,6 +959,11 @@ pub struct ProcessRow {
 }
 
 /// Process metadata for one refresh.
+///
+/// For an incremental request ([`RuntimeClient::processes_delta`](super::RuntimeClient::processes_delta))
+/// with `delta` set, `rows` holds only the processes that changed or are new since `base`;
+/// `same` rows are unchanged on the host and `gone` were dropped from the selection (exited,
+/// or now beyond the limit or budget). Without `delta`, `rows` is the full selection.
 #[derive(Clone, Debug)]
 pub struct ProcessList {
     tree: TermTree,
@@ -810,8 +972,18 @@ pub struct ProcessList {
     pub rows: Vec<ProcessRow>,
     /// Processes selected.
     pub total: u64,
-    /// Processes beyond the row limit or byte budget.
+    /// Processes beyond the row limit or byte budget (not on the host after applying this).
     pub omitted: u64,
+    /// `rows` is relative to the request's base (incremental answer).
+    pub delta: bool,
+    /// The base an incremental answer is relative to (the request's).
+    pub from_base: u64,
+    /// Base of this answer, for the next request on the stream (0: not incremental).
+    pub base: u64,
+    /// Rows the host already has unchanged (incremental answers only).
+    pub same: u64,
+    /// Processes the host had that this answer drops (incremental answers only).
+    pub gone: Vec<Pid>,
 }
 
 impl ProcessList {
@@ -935,12 +1107,29 @@ pub(crate) fn decode_processes(payload: &[u8]) -> Result<ProcessList, DecodeErro
     }
     let total = uint(t, field(t, r, "total")?, "total")?;
     let omitted = uint(t, field(t, r, "omitted")?, "omitted")?;
+    let opt = |k| match t.map_get(r, k) {
+        Some(n) => uint(t, n, k),
+        None => Ok(0),
+    };
+    let delta = t.map_get(r, "delta").is_some_and(|n| boolean(t, n));
+    let base = opt("base")?;
+    let from_base = opt("from")?;
+    let same = opt("same")?;
+    let gone = match t.map_get(r, "gone") {
+        Some(n) => t.list(n).iter().filter_map(|n| t.as_pid(*n)).collect(),
+        None => Vec::new(),
+    };
     Ok(ProcessList {
         tree,
         refs,
         rows,
         total,
         omitted,
+        delta,
+        from_base,
+        base,
+        same,
+        gone,
     })
 }
 
@@ -968,6 +1157,8 @@ pub struct StateSnapshot {
     pub memory: u64,
     /// Time the `sys:get_state` call took inside the VM.
     pub elapsed: Duration,
+    /// For a page (`offset` > 0): elements of the collection after this page.
+    pub remaining: u64,
 }
 
 impl StateSnapshot {
@@ -1002,7 +1193,12 @@ pub(crate) fn decode_state(payload: &[u8]) -> Result<StateSnapshot, DecodeError>
     let masked = uint(t, field(t, r, "masked")?, "masked")? as u32;
     let memory = uint(t, field(t, r, "memory")?, "memory")?;
     let elapsed = Duration::from_micros(uint(t, field(t, r, "elapsed_us")?, "elapsed_us")?);
+    let remaining = match t.map_get(r, "remaining") {
+        Some(n) => uint(t, n, "remaining")?,
+        None => 0,
+    };
     Ok(StateSnapshot {
+        remaining,
         tree,
         state,
         pid,
@@ -1013,6 +1209,158 @@ pub(crate) fn decode_state(payload: &[u8]) -> Result<StateSnapshot, DecodeError>
         memory,
         elapsed,
     })
+}
+
+// ---------------------------------------------------------------------------------------
+// SOURCE
+
+/// Whether the VM runs the code on disk (`code:module_status/1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadStatus {
+    /// Loaded, and the object file on disk is the one loaded.
+    Loaded,
+    /// Loaded, but the object file on disk differs: the module was recompiled and the VM
+    /// still runs the older code.
+    Modified,
+    /// Loaded, but its object file is gone.
+    Removed,
+    /// No module of that name is loaded.
+    NotLoaded,
+    /// Not reported.
+    Unknown,
+}
+
+/// Where a loaded module's object code comes from (`code:which/1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ObjectCode {
+    /// A `.beam` file.
+    File(String),
+    /// Preloaded into the runtime system (`erlang`, `init`, ...): no file.
+    Preloaded,
+    /// Cover-compiled.
+    CoverCompiled,
+    /// Not known (not loaded, or loaded from memory).
+    None,
+}
+
+/// Source association of one module (spec §8.8.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleSource {
+    /// The module name as requested (`Elixir.MyApp.Worker`).
+    pub module: String,
+    /// Load status.
+    pub status: LoadStatus,
+    /// Object code.
+    pub object: ObjectCode,
+    /// Compiled source path from the module's compile info (absolute as the compiler saw it).
+    pub source: Option<String>,
+    /// Object file modification time, seconds since the Unix epoch.
+    pub object_mtime: Option<i64>,
+    /// Line of the module definition (documentation chunk), if known.
+    pub line: Option<u32>,
+}
+
+/// Source line of one function, from the module's documentation chunk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionSource {
+    /// Module name.
+    pub module: String,
+    /// Function name.
+    pub function: String,
+    /// Arity.
+    pub arity: u8,
+    /// Line, if the docs chunk has the function (Elixir: every public function; not private
+    /// ones; Erlang modules only when compiled with docs). `None` also when not loaded.
+    pub line: Option<u32>,
+}
+
+/// Answer to [`method::SOURCE`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceInfo {
+    /// In request order.
+    pub modules: Vec<ModuleSource>,
+    /// In request order.
+    pub functions: Vec<FunctionSource>,
+}
+
+/// Most modules and functions one SOURCE request may name.
+pub const SOURCE_LIMIT: usize = 64;
+
+pub(crate) fn encode_source(modules: &[&str], functions: &[(&str, &str, u8)]) -> Vec<u8> {
+    let mut w = EtfWriter::new();
+    w.map(2)
+        .atom("modules")
+        .list(modules.len().min(SOURCE_LIMIT) as u32);
+    for m in modules.iter().take(SOURCE_LIMIT) {
+        w.binary(m.as_bytes());
+    }
+    if !modules.is_empty() {
+        w.nil();
+    }
+    w.atom("functions")
+        .list(functions.len().min(SOURCE_LIMIT) as u32);
+    for (m, f, a) in functions.iter().take(SOURCE_LIMIT) {
+        w.tuple(3)
+            .binary(m.as_bytes())
+            .binary(f.as_bytes())
+            .int(i64::from(*a));
+    }
+    if !functions.is_empty() {
+        w.nil();
+    }
+    w.finish()
+}
+
+fn line_of(t: &TermTree, n: NodeId) -> Option<u32> {
+    t.as_int(n)
+        .filter(|l| *l > 0)
+        .map(|l| l.min(u32::MAX as i64) as u32)
+}
+
+pub(crate) fn decode_source(payload: &[u8]) -> Result<SourceInfo, DecodeError> {
+    let t = TermTree::decode(payload)?;
+    let r = t.root();
+    let mut out = SourceInfo::default();
+    for &row in t.list(field(&t, r, "modules")?) {
+        let [name, status, which, source, mtime, line, ..] = t.tuple(row) else {
+            return Err(SHAPE("module row"));
+        };
+        let status = match t.as_atom(*status) {
+            Some("loaded") => LoadStatus::Loaded,
+            Some("modified") => LoadStatus::Modified,
+            Some("removed") => LoadStatus::Removed,
+            Some("not_loaded") => LoadStatus::NotLoaded,
+            _ => LoadStatus::Unknown,
+        };
+        let object = match (t.get(*which), t.as_atom(*which)) {
+            (Term::Binary { .. }, _) => ObjectCode::File(text(&t, *which)),
+            (_, Some("preloaded")) => ObjectCode::Preloaded,
+            (_, Some("cover_compiled")) => ObjectCode::CoverCompiled,
+            _ => ObjectCode::None,
+        };
+        out.modules.push(ModuleSource {
+            module: text(&t, *name),
+            status,
+            object,
+            source: t
+                .as_binary(*source)
+                .map(|b| String::from_utf8_lossy(b).into_owned()),
+            object_mtime: t.as_int(*mtime),
+            line: line_of(&t, *line),
+        });
+    }
+    for &row in t.list(field(&t, r, "functions")?) {
+        let [m, f, a, line, ..] = t.tuple(row) else {
+            return Err(SHAPE("function row"));
+        };
+        out.functions.push(FunctionSource {
+            module: text(&t, *m),
+            function: text(&t, *f),
+            arity: t.as_int(*a).unwrap_or(0).clamp(0, 255) as u8,
+            line: line_of(&t, *line),
+        });
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------

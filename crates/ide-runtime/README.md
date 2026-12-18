@@ -17,6 +17,12 @@ Decisions: channel ADRs 0060–0063; helper ADRs
 schema: [docs/protocol/runtime-helper.md](../../docs/protocol/runtime-helper.md).
 Measurements: [docs/perf/a-12-runtime.md](../../docs/perf/a-12-runtime.md).
 
+Phase E (tickets E-01 to E-05, tickets.md §7.5) adds the models the runtime workspace
+renders: runs, the supervision tree and process table with incremental refresh, the lazy
+state view, source links. ADRs [0290](../../docs/adr/0290-phase-e-ticket-refinement.md)–
+[0297](../../docs/adr/0297-runtime-refresh-budget-proposal.md); measurements:
+[docs/perf/e-runtime.md](../../docs/perf/e-runtime.md).
+
 ## Pieces
 
 | | |
@@ -28,6 +34,11 @@ Measurements: [docs/perf/a-12-runtime.md](../../docs/perf/a-12-runtime.md).
 | `RuntimeClient` | `Clone + Send`; requests return `PendingReply<T>` (`wait`, `poll`, `cancel`; dropping cancels). |
 | `TermTree` / `Term` | Decoded bounded terms (arena); markers are `Term` variants (`Cut`, `Masked`, `omitted` counts, ...). |
 | `NodeTable` | The RT-04 table: peers with visible/hidden, connected, first seen, last change, generation. |
+| `RuntimeRun` (E-01) | One run of the user's app: `start(&sup, &trusted, cwd, spec, &dist, RunOptions)` instrumented or plain, pipes or PTY; `poll()` attaches/times out/notices exit; `state()`, `status()` (RT-01 header), `identity()`, `helper_diagnostic()`, `note_output(chunk)`, `detach(timeout)`, `stop(opts)`. |
+| `model::SupervisionTree` (E-02) | Applications → supervisors → children with stable `TreeNodeId`s, restart detection, exited/restarting states, expand/collapse; `model::refresh_tree(&client, &mut tree, &opts, policy)` refreshes it incrementally. |
+| `model::ProcessTable` (E-02) | Rows sorted by PID, merge-applied deltas, `search`; `model::refresh_processes(&client, &mut table, &sel, &opts)`. |
+| `inspect::Inspector` / `TermView` (E-03) | Explicit snapshot request, timeouts and failures as states; rows for expanded collections, `fetch(&client, row)` for cut subterms and further pages, `write_row` renders a row in Elixir syntax. |
+| `source::link` (E-04) | From `RuntimeClient::source` answers to a file, line, origin and the "compiled source" differences; `refine_module_line`. |
 
 ## Launching a dev VM with the helper
 
@@ -196,6 +207,104 @@ listens on loopback only. Nothing listens on a non-loopback interface, so:
   (`AttachError::NotConnected`) while the app keeps running; RT-01 should show the
   helper's stderr line (`connect to 127.0.0.1:<port> failed (...)`).
 
+## Phase E: runs, models and incremental refresh
+
+```rust,no_run
+use std::time::Duration;
+use ide_proc::StopOptions;
+use ide_runtime::helper::inspect::{Inspector, InspectorState};
+use ide_runtime::helper::model::{
+    ExpandPolicy, ProcessTable, SupervisionTree, refresh_processes, refresh_tree,
+};
+use ide_runtime::helper::{
+    ChildrenOptions, ProcessOptions, ProcessSelection, RunOptions, RunState, RuntimeRun,
+    StateOptions, Target,
+};
+# fn demo(
+#     sup: &ide_proc::Supervisor,
+#     trusted: &ide_mix::TrustedProject,
+#     project: &std::path::Path,
+#     spec: ide_proc::CommandSpec,
+#     dist: &ide_runtime::helper::HelperDist,
+# ) -> Result<(), Box<dyn std::error::Error>> {
+let mut run = RuntimeRun::start(sup, trusted, project, spec, dist, RunOptions::default())?;
+// Each frame: run.poll(); feed stderr chunks to run.note_output(..) (helper diagnostics).
+run.wait_attached(Duration::from_secs(30));
+if let RunState::Uninstrumented(why) = run.state() {
+    eprintln!("runtime view unavailable: {why:?}"); // the app still runs
+}
+let header = run.status(); // node or "distribution disabled", versions, uptime
+let _ = header;
+if let Some(client) = run.client() {
+    // Manual refresh: the second and later refreshes cost what changed (ADR 0292).
+    let mut tree = SupervisionTree::new();
+    let mut table = ProcessTable::new(0); // stream 0..15, one per table
+    let r = refresh_tree(&client, &mut tree, &ChildrenOptions::default(), ExpandPolicy::AsMarked)?;
+    let _ = r.stats; // answers, unchanged, rows, restarted, added, exited
+    let s = refresh_processes(&client, &mut table, &ProcessSelection::All, &ProcessOptions::default())?;
+    let _ = (s.received, s.same, table.omitted());
+
+    // Explicit state request (RT-03); poll() each frame instead of wait() in the UI.
+    let mut ins = Inspector::new();
+    ins.request(&client, Target::name("Elixir.MyApp.Cache"), StateOptions::default())?;
+    ins.wait();
+    if let InspectorState::Ready(view) = ins.state() {
+        let mut line = String::new();
+        for i in 0..view.rows().len() {
+            line.clear();
+            view.write_row(i, &mut line);
+        }
+    }
+}
+let report = run.stop(StopOptions::default())?; // detaches first; nothing left behind
+assert!(report.remaining.is_empty());
+# Ok(())
+# }
+```
+
+## GUI checklist (ide-ui, in order)
+
+1. **Run actions (E-01).** "Run" / "Run plain" / "Run in IEx" start a `RuntimeRun`
+   (`LaunchMode`, `Stdio::Pty` for IEx in a terminal tab) for the trusted project only
+   (untrusted: the action is disabled with the trust prompt). Install `HelperDist` once at
+   startup off the UI thread. Call `poll()` each frame while the run view is open (cheap,
+   non-blocking); feed stderr/PTY chunks to `note_output`.
+2. **RT-01 header.** Render `status()`: node or "distribution disabled", OTP/ERTS/Elixir,
+   uptime (ticks locally from `vm_started`), `Connection` as a status dot. For
+   `RunState::Uninstrumented(..)` show a banner with the reason (`helper_diagnostic()` text
+   when present: "not connected", "helper files missing", "helper gone"). Stop and Detach
+   buttons; after Stop show `remaining` if non-zero (should never happen).
+3. **Runtime workspace (E-02).** Node list (step 7) → applications → supervision tree from
+   `SupervisionTree::roots()/children()` (virtualized; expand arrow on `is_supervisor`;
+   `expand`/`collapse` mark nodes; Refresh runs `refresh_tree(.., ExpandPolicy::AsMarked)`
+   on a worker thread and redraws). Markers: `Expansion::Refused{count, limit}` → "N children,
+   confirm to list" (re-request with `confirm`), `omitted` → "… N more", `ChildState::
+   Restarting/NotRunning/Exited`, restart badge with `restarts` and `previous_pid` tooltip,
+   rows with `changed == refreshes()` highlighted briefly.
+4. **Process table (E-02).** `ProcessTable::rows()` virtualized, columns name, PID, current
+   function, memory, mailbox, reductions; the search box calls `search(query, &mut idx)`
+   (reuse the Vec); "2,000 of N shown" from `omitted()`; Refresh = `refresh_processes` on a
+   worker. Never poll automatically (spec §8.8.2).
+5. **State inspector (E-03).** "Inspect state" on a tree/table row → `Inspector::request`
+   (cancels the previous); right-hand pane renders `TermView::rows()` with `write_row`,
+   indent by `depth`, disclosure by `expandable/expanded` (`toggle`), "load" affordance on
+   `fetchable` rows (`Cut`, `More{omitted}`) → `fetch`; "Expand all" → `expand_all`.
+   States: Loading spinner after 100 ms, `InspectError` text (timed out after N s, process
+   exited, not supported, too large → "Snapshot anyway" with `confirm`), `last_part_error`
+   inline under the row; "N values masked (best-effort)" from `masked()`; "Reveal" re-requests
+   with `unmask` only on an explicit click. Never log or persist snapshots.
+6. **Source links (E-04).** Module/function cells and inspector rows of a known module link
+   to source: one `client.source(..)` per navigation, `source::link(.., &buffers)` with the
+   editor's dirty-buffer state; open `path` at `line` (for module lines, `refine_module_line`
+   on the file text); when `differences` is non-empty show the "compiled source" label with
+   `describe()`; toolchain files open read-only.
+7. **Node list (E-05).** Table from `RuntimeSession::nodes()` on Refresh and
+   `poll_events()` each frame: peer, visible/hidden, connected, first seen, last change,
+   generation; "distribution disabled" for an unnamed VM; every remote metric "not sampled".
+8. **Perf-e2e scenario.** Record `runtime.refresh.incremental` and `runtime.refresh.full`
+   (ADR 0297) from the GUI's refresh span on the 10,000-worker lab VM, replacing the gated
+   test as the budget's source.
+
 ## Tests
 
 - `cargo test -p ide-runtime`: unit tests, channel tests, term decoder robustness
@@ -205,4 +314,9 @@ listens on loopback only. Nothing listens on a non-loopback interface, so:
   vault of secrets, 500 workers):
   `IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-runtime --test helper_elixir -- --ignored --nocapture`
   with one cell's `elixir`/`erl` first on `PATH` (CI sets `IRIDIS_CELL`).
+- Phase E acceptance (E-01..E-05, a copy of `fixtures/otp` driven by
+  `tests/support/lab.exs`, including the 10,000-worker refresh measurements):
+  `IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-runtime --test phase_e -- --ignored --nocapture`.
+- Instruction counts of the models (decode/apply 2,000 rows, 500 children, state view):
+  `cargo xtask bench instr --package ide-runtime` (`benches/instr_runtime_models.rs`).
 - Payload benchmark (ADR 0100): `cargo run --release -p ide-runtime --example payload_bench`.

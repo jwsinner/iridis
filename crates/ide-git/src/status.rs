@@ -495,10 +495,10 @@ struct Staged {
 }
 
 #[derive(Clone, Debug)]
-struct Unstaged {
-    path: BString,
-    change: Option<Change>,
-    kind: EntryKind,
+pub(crate) struct Unstaged {
+    pub(crate) path: BString,
+    pub(crate) change: Option<Change>,
+    pub(crate) kind: EntryKind,
 }
 
 /// What a refresh did (for tests, benchmarks and logs).
@@ -520,6 +520,11 @@ pub struct RefreshStats {
     pub tree_index_us: u32,
     /// Time in the worktree check (microseconds).
     pub worktree_us: u32,
+    /// The untracked listing of a whole-worktree pass came from the project tree passed to
+    /// [`StatusEngine::refresh_with_tree`] (P-02), not from a second directory walk.
+    pub untracked_from_tree: bool,
+    /// Directories the tree could not classify, walked by gix instead (pathspec-limited).
+    pub scoped_dirs: usize,
 }
 
 fn micros(t: std::time::Instant) -> u32 {
@@ -576,6 +581,29 @@ impl StatusEngine {
 
     /// Re-reads what `what` says changed and returns the new snapshot.
     pub fn refresh(&mut self, what: &Refresh) -> Result<Status, GitError> {
+        self.refresh_impl(what, None)
+    }
+
+    /// [`refresh`](Self::refresh), taking untracked files from ide-fs's walk of the
+    /// working tree instead of walking it again (ticket P-02, ADR 0263). `tree` must be a
+    /// walk of the repository's top level with git's ignore rules (ide-fs's defaults); if
+    /// it is not usable (another root, truncated, different ignore settings,
+    /// case-insensitive matching) this is exactly [`refresh`](Self::refresh). Scoped
+    /// refreshes (watcher paths) do not need the tree and ignore it. The result equals
+    /// [`refresh`](Self::refresh)'s when the tree is current.
+    pub fn refresh_with_tree(
+        &mut self,
+        what: &Refresh,
+        tree: &ide_fs::ProjectTree,
+    ) -> Result<Status, GitError> {
+        self.refresh_impl(what, Some(tree))
+    }
+
+    fn refresh_impl(
+        &mut self,
+        what: &Refresh,
+        tree: Option<&ide_fs::ProjectTree>,
+    ) -> Result<Status, GitError> {
         let mut stats = RefreshStats::default();
         let t_read = std::time::Instant::now();
         let first = self.index.is_none() || self.head.is_none();
@@ -644,6 +672,7 @@ impl StatusEngine {
             self.compute(
                 run_tree,
                 if run_worktree { paths } else { Some(&[]) },
+                tree,
                 &mut stats,
             )?;
         }
@@ -741,6 +770,7 @@ impl StatusEngine {
         &mut self,
         tree: bool,
         paths: Option<&[BString]>,
+        project: Option<&ide_fs::ProjectTree>,
         stats: &mut RefreshStats,
     ) -> Result<(), GitError> {
         let index = self.index.as_ref().expect("index read before compute");
@@ -748,6 +778,20 @@ impl StatusEngine {
         let head_tree = self.head_tree;
         let renames = self.options.staged_renames;
         let sync = self.repo.clone();
+        // A whole-worktree pass with a usable project tree: tracked files by gix (stat
+        // check only), untracked files from the tree (P-02).
+        let icase = || {
+            self.local
+                .config_snapshot()
+                .boolean("core.ignoreCase")
+                .unwrap_or(false)
+        };
+        let project = project.filter(|t| {
+            paths.is_none()
+                && worktree
+                && self.options.untracked != Untracked::None
+                && crate::untracked::usable(t, &self.repo.info().workdir, icase())
+        });
         let (staged, wt) = std::thread::scope(|s| {
             let staged = tree.then(|| {
                 s.spawn(|| -> Result<(Vec<Staged>, u32), GitError> {
@@ -756,14 +800,18 @@ impl StatusEngine {
                     Ok((r, micros(t)))
                 })
             });
+            let plan = project.map(|t| {
+                let mode = self.options.untracked;
+                s.spawn(move || {
+                    crate::untracked::plan(t, &crate::untracked::index_paths(index), mode)
+                })
+            });
             let t = std::time::Instant::now();
             let wt = if worktree {
-                Some(index_worktree(
-                    &self.local,
-                    index,
-                    paths.unwrap_or(&[]),
-                    &self.options,
-                ))
+                Some(match plan {
+                    Some(plan) => self.tree_worktree(index, plan, stats),
+                    None => index_worktree(&self.local, index, paths.unwrap_or(&[]), &self.options),
+                })
             } else {
                 None
             };
@@ -805,6 +853,47 @@ impl StatusEngine {
             }
         }
         Ok(())
+    }
+
+    /// The whole-worktree check with untracked files from the project tree: gix checks the
+    /// tracked files while `plan` merges the tree with the index on another thread, then
+    /// gix walks only the directories the tree could not classify.
+    fn tree_worktree(
+        &self,
+        index: &gix::index::File,
+        plan: std::thread::ScopedJoinHandle<'_, crate::untracked::Plan>,
+        stats: &mut RefreshStats,
+    ) -> Result<WorktreeOut, GitError> {
+        let tracked_only = StatusOptions {
+            untracked: Untracked::None,
+            ..self.options.clone()
+        };
+        let tracked = index_worktree(&self.local, index, &[], &tracked_only);
+        let plan = plan.join().unwrap_or(crate::untracked::Plan::Fallback);
+        let crate::untracked::Plan::Tree { items, scoped } = plan else {
+            return index_worktree(&self.local, index, &[], &self.options);
+        };
+        if scoped.len() > MAX_PARTIAL_PATHS {
+            return index_worktree(&self.local, index, &[], &self.options);
+        }
+        let mut out = tracked?;
+        stats.untracked_from_tree = true;
+        stats.scoped_dirs = scoped.len();
+        // Tracked results first, so on a path reported both ways (a tracked file replaced
+        // by a directory) the tracked change is kept, as in the full walk's order.
+        out.items.extend(items);
+        if !scoped.is_empty() {
+            let extra = index_worktree(&self.local, index, &scoped, &self.options)?;
+            out.items.extend(
+                extra
+                    .items
+                    .into_iter()
+                    .filter(|e| matches!(e.kind, EntryKind::Untracked | EntryKind::UntrackedDir)),
+            );
+        }
+        out.items.sort_by(|a, b| a.path.cmp(&b.path));
+        out.items.dedup_by(|a, b| a.path == b.path);
+        Ok(out)
     }
 
     fn snapshot(&self, bases_changed: bool) -> Status {

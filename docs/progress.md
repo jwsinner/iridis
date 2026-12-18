@@ -311,6 +311,51 @@ Running log of ticket work, decisions and deviations, newest first.
   - Lead applied the ADR 0256 budget `s2f.test.ide` p95 ≤ 200 ms on `library`, plus its manifest entry.
   - Lead also stopped two `mix run` nodes an earlier lane had leaked; they had been orphaned for 4.5 h in `scratchpad/dist`.
   - Left: all D GUI work (9-step checklist in the ide-exunit README).
+- **Founder confirmed the working mode (2026-12-18):** keep working through tickets autonomously with up to 3 agents, using the same decision process as the overnight run (research, ADR, priorities perf > devx > polish). Lead decision: build the Windows demo locally by cross-compiling, with shader bytecode extracted from the known-good published exe (`GPUI_SHADERS_DIR`); lane started, ADR 0280+. Running lanes: P-01/P-02, D GUI, demo cross-build.
+- **Windows demo builds locally** (ADR 0280). `cargo xtask demo shaders|windows|check`
+  extracts the fxc-compiled DXBC shaders from the known-good published exe (15 blobs, 16
+  names; mapping verified by stage, RDEF, signatures and blob order) and cross-builds with
+  `cargo xwin` in Docker using `GPUI_SHADERS_DIR`. It packages the zip as demo.yml did. Checks
+  against the CI exe: same 36 DLLs, byte-identical shaders, same manifest, 1.08× the size. It
+  has not been run on Windows; no Wine here. Published as the pre-release `demo-local`
+  (product code = 32f35b9). Gap: the zip has no third-party licence notices (also true of
+  the CI zip), which must be fixed before any public build (F-02).
+- **P-01/P-02 incremental work** merged (ADRs 0260–0263).
+  - P-01: a dependency index cache in the user cache directory, keyed by each `mix.lock`
+    entry plus the scanner/grammar revision. It lives in the new leaf crate `ide-mixlock`
+    (ADR 0261). Path, git and override deps are stat-validated, and corrupt files are
+    discarded. Warm open of `phoenix-with-deps`: 5.96 ms against 12.8 ms cold, with
+    results identical to a fresh scan. Lead applied the ADR 0262 budget
+    `index.open_cached` (p95 ≤ 10 ms on `phoenix-with-deps`) and its manifest entry.
+  - Merge fix: D's `Scanner::exunit_decls_into` changed the scanner's output, so the
+    lead bumped `FACTS_REVISION` to 2 and updated the source-hash guard. That guard
+    exists to catch exactly this.
+  - P-02: untracked files come from the ide-fs `ProjectTree`, with a scoped gix walk
+    only for directories the tree did not load. First status on the 100k synthetic repo:
+    37 ms against 50 ms for git (was 64 ms). Identical to git in a randomized
+    oracle test; still no repository writes. Case-insensitive filesystems fall back to
+    the full walk.
+  - Found: gix 0.91 collapses untracked directories differently from git in one
+    case (ADR 0263 lists it); it can be reported upstream.
+  - Windows clippy passes for ide-fs, ide-index, ide-git and ide-mixlock (cargo xwin).
+- **P-03/P-04 lane started** (ADRs 0300–0309): tree snapshots that share structure, then session state persisted across opens. Running lanes: D GUI, Phase E runtime core, P-03/P-04.
+- **F-02 notices, the generated half** (ADR 0281). `cargo xtask notices` builds
+  `THIRD-PARTY-NOTICES.txt` from ide-ui's normal-dependency graph on the target: 485 crates,
+  276 distinct texts, 860 KB. The 19 crates whose package has no licence file get the
+  vendored MIT or Apache-2.0 text under their Cargo.toml authors. `demo windows` puts the
+  file in the zip. Still the founder's: the licence for Iridis itself and the trademark
+  check. Before a public release, check the 19 fallback crates against their repositories.
+  - `demo-local` republished from 3a83ce5 with the notices and the P-01/P-02 work (zip sha256 203654f3…). It passes the same checks as before against the CI exe and is still untested on Windows.
+- **Phase E BEAM workspace core** merged (ADRs 0290–0297). tickets.md §7.5: the epics are now tickets E-01 to E-05, each with core and GUI parts.
+  - E-01: `RuntimeRun` (instrumented or plain, pipes or PTY), RT-01 header, states that say why the helper is absent; a missing helper is never injected (it would abort the boot); detach leaves no helper process or cache, stop leaves nothing.
+  - E-02: persistent `SupervisionTree` and `ProcessTable` with restart detection and an incremental refresh: reduction stamps as dirty bits in the helper (helper 0.2.0, capability bits 3–5). 10,000 processes, release: tree refresh p50 2.4–2.8 ms → 0.22–0.25 ms; 2,000-row process refresh 6.1–8.7 ms → 1.5–1.6 ms with ~1 row on the wire. Helper idle: one process, ~18 KB, ~1 reduction per 2 s.
+  - E-03: lazy `TermView` with fetch by path and page, masking along paths, `Inspector` states; Big snapshot → view p50 1.35 ms.
+  - E-04: SOURCE request and `source::link` with "compiled source" differences (VM runs older code, source changed, unsaved edits) and toolchain remapping.
+  - E-05: the header follows distribution started by the app; reconnect generation tested.
+  - 8 gated tests in `crates/ide-runtime/tests/phase_e.rs`; instruction benches in `benches/instr_runtime_models.rs`; `docs/perf/e-runtime.md`.
+  - Budget proposal for the lead: ADR 0297 (exact TOML). Left: all E GUI work (8-step checklist in the ide-runtime README).
+  - Lead applied the ADR 0297 budgets (`runtime.refresh.incremental` p95 ≤ 10 ms and `runtime.refresh.full` p95 ≤ 25 ms on `otp-lab-10k`; `runtime.state` p95 ≤ 10 ms on `otp-lab`), adding both as harness fixtures in the manifest. 17 budgets. Lead re-ran the 21 gated ide-runtime tests, `helper --check` with OTP 27, the GUI check and Windows clippy.
+- **C-08/C-13 core lane started** (ADRs 0310–0319): warm on open, and fetch with rollback for dependency edits. GUI parts wait for the D GUI lane to finish in ide-ui. Running lanes: D GUI, P-03/P-04, C-08/C-13. Disk is the constraint (~13 GB free); lanes build with `CARGO_INCREMENTAL=0` and line-tables-only debug info.
 - **Phase D GUI** on `ticket/d-gui` (ADRs 0270–0275, docs/perf/d-gui.md), with C-05 GUI steps 3, 5 and 9.
   - TESTS navigator (from source before trust and before any run, then live), gutter markers that run their line, palette and context-menu run actions, disabled with the reason when untrusted.
   - RUN dock for test runs and Mix jobs: exact command, Queued / Waiting for Mix (held by process N), Stop/Cancel, records, bounded output. Palette Mix: Compile / Get Dependencies / Run Task… through the queue.
