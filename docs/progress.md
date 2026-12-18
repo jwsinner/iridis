@@ -172,3 +172,18 @@ Running log of ticket work, decisions and deviations, newest first.
   Infra: cargo fingerprints don't depend on the path, so a target dir shared between
   worktrees mounted at the same `/w` can serve stale artifacts. The lead's GUI check now
   runs `cargo clean -p <workspace crates>` first.
+
+- **A-03 fixture half** (ADRs 0180–0184; comparator half not started). `fixtures/manifest.toml`
+  lists every fixture with source, pin, licence, size and the budgets that use it.
+  `cargo xtask fixtures fetch` pins hexpm (`phoenix-with-deps`, Apache-2.0, 156 deps,
+  138 MB) and elixir-ls (`umbrella-with-deps`, Apache-2.0, 16 deps, 53 MB) by commit,
+  `mix.lock` SHA-256 and a deps digest, with the pinned toolchain and isolated Mix/Hex homes,
+  into `<target>/fixtures`. A seeded generator writes `parse-3k`, `large-file-10k`,
+  `large-file` (50k) and `large-file-200k`; tree-sitter-elixir parses all of them cleanly.
+  New committed fixtures: DB-free Phoenix app, generated path/platform tree, distributed,
+  package shapes, fault inputs. Re-measured (docs/perf/a-03-fixtures.md): `fs.walk` 2.1×,
+  `index.cold` 1.8×, quick-open p95 3.2 ms, project search 0.2–0.75× rg, all met.
+  **`index.reparse` fails on parse-3k: p95 ≈ 6.6 ms against 2 ms.** tree-sitter-elixir
+  reparses are superlinear in stab-clause blocks; real files take 4–20 ms. This is for the
+  ide-index owner. Also found a scanner bug: `not in?(…)` lexes as the `not in` operator.
+  CI fetching is proposed in ADR 0184 (protected workflows).

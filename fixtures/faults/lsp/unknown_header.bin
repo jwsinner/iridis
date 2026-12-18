@@ -1,0 +1,5 @@
+Content-Length: 81
+Content-Type: application/vscode-jsonrpc; charset=utf-8
+X-Unknown: 1
+
+{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":3,"message":"hi"}}

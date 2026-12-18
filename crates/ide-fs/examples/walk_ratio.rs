@@ -2,9 +2,14 @@
 //! Tier 3 reference runs:
 //!
 //! ```text
-//! cargo run --release -p ide-fs --example walk_ratio            # generated fixtures
+//! cargo run --release -p ide-fs --example walk_ratio            # A-03 + generated fixtures
 //! cargo run --release -p ide-fs --example walk_ratio -- <dir>…  # any trees
 //! ```
+//!
+//! With no arguments: the fetched project fixtures of `fixtures/manifest.toml`
+//! (`phoenix-with-deps`, the `fs.walk` budget fixture, and `umbrella-with-deps`; skipped with
+//! a message until `cargo xtask fixtures fetch`), then the generated `phoenix-660` and
+//! `umbrella-10x660` trees.
 //!
 //! Warm page cache (three warm-up walks), 15 timed runs each; medians reported.
 
@@ -12,6 +17,8 @@
 
 #[path = "../tests/common/fixture.rs"]
 mod fixture;
+#[path = "../../../fixtures/support/fixture_paths.rs"]
+mod fixture_paths;
 #[path = "../benches/floor.rs"]
 mod floor;
 
@@ -47,9 +54,14 @@ fn ms(d: Duration) -> f64 {
 fn main() {
     let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     let roots = if args.is_empty() {
+        let mut roots: Vec<PathBuf> = fixture_paths::fetched_names()
+            .into_iter()
+            .filter_map(fixture_paths::project_or_skip)
+            .collect();
         let d = fixture::fixture_dir();
         eprintln!("generating fixtures in {} (once)…", d.display());
-        vec![fixture::phoenix(&d, 660), fixture::umbrella(&d, 10, 660)]
+        roots.extend([fixture::phoenix(&d, 660), fixture::umbrella(&d, 10, 660)]);
+        roots
     } else {
         args
     };

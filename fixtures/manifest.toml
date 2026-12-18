@@ -1,0 +1,241 @@
+# Fixtures manifest (spec §11.1, ticket A-03; ADRs 0180–0183). Protected path (fixtures/).
+#
+# Every fixture a test, benchmark or budget names is listed here: what it is, where it
+# comes from, its pin, its licence, its size and the budgets measured on it.
+# `cargo xtask fixtures fetch` produces the ones that are not committed, into
+# $IRIDIS_FIXTURES_DIR or <target>/fixtures (ADR 0181); `cargo xtask fixtures list` shows
+# what is present. Schema: xtask/src/fixtures.rs (`Fixture`). Each value a bench reads
+# (`name`, `kind`, `commit`, `subdir`, `file`) stays a one-line string:
+# fixtures/support/fixture_paths.rs scans this file without a TOML parser.
+#
+# kind: committed (in fixtures/) | git (pinned project + fetched deps) | generated (one
+#       file from fixtures/support/elixir_gen.rs) | tree (directory built by xtask) |
+#       harness (made by the perf harness itself)
+
+schema = 1
+
+# --- Committed, hand-written (spec §11.1) ---------------------------------------------
+
+[[fixture]]
+name = "library"
+kind = "committed"
+path = "fixtures/library"
+spec = "§11.1 item 1"
+description = "Library: aliases/imports, nested modules, clauses, guards, protocol, behaviour, macros, docs, specs, ExUnit (normal and macro-generated)"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "16 files, 20 KB"
+budgets = []
+produced_by = "committed"
+
+[[fixture]]
+name = "parse"
+kind = "committed"
+path = "fixtures/parse"
+spec = "§11.1 item 2"
+description = "Parse: incomplete code mid-edit, heredocs, every sigil delimiter, nested interpolation, ~H in .ex, partial HEEx tags; large files are the generated fixtures below"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "9 files, 12 KB"
+budgets = []
+produced_by = "committed"
+
+[[fixture]]
+name = "phoenix"
+kind = "committed"
+path = "fixtures/phoenix"
+spec = "§11.1 item 3"
+description = "Small Phoenix app: router, controller, context, schema, HEEx and LiveView component with attr/slot, verified routes, tests, formatter plugin, esbuild/tailwind watchers; DB-free subset. Its deps are not committed (mix.lock is)"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "see fixtures/phoenix/README.md"
+budgets = []
+produced_by = "committed"
+
+[[fixture]]
+name = "otp"
+kind = "committed"
+path = "fixtures/otp"
+spec = "§11.1 item 4"
+description = "OTP: supervision tree, DynamicSupervisor, registered/unregistered GenServers, bursts, crash/restart, slow call, large state, shutdown"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "10 files, 16 KB"
+budgets = []
+produced_by = "committed"
+
+[[fixture]]
+name = "umbrella"
+kind = "committed"
+path = "fixtures/umbrella"
+spec = "§11.1 item 5"
+description = "Umbrella: two apps with an in-umbrella dep, duplicate test names, two formatter configs, app and root tasks"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "22 files, 24 KB"
+budgets = []
+produced_by = "committed"
+
+[[fixture]]
+name = "distributed"
+kind = "committed"
+path = "fixtures/distributed"
+spec = "§11.1 item 7"
+description = "Distributed dev: scripts for two named nodes with preconfigured connections, a hidden peer, reconnect, and an unnamed instance"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "see fixtures/distributed/README.md"
+budgets = []
+produced_by = "committed"
+
+[[fixture]]
+name = "packages"
+kind = "committed"
+path = "fixtures/packages"
+spec = "§11.1 item 8"
+description = "Package edits: deps-list shapes (simple, comments, trailing commas, declared, conditional, concatenated, helper-built, conflicting, umbrella child)"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "see fixtures/packages/README.md"
+budgets = []
+produced_by = "committed"
+
+[[fixture]]
+name = "faults"
+kind = "committed"
+path = "fixtures/faults"
+spec = "§11.1 item 9"
+description = "Faults: malformed LSP frames, test compile failure, dependency install failure, huge output, out-of-window toolchain"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "see fixtures/faults/README.md"
+budgets = []
+produced_by = "committed"
+
+# --- Generated tree (spec §11.1 item 6) ------------------------------------------------
+
+[[fixture]]
+name = "path-platform"
+kind = "tree"
+generator = "build_path_platform v1"
+sha256 = "7c3751a71c30f42b6ae1d44752338129b349126d89f681dbad45952bf233f344"
+spec = "§11.1 item 6"
+description = "Spaces, punctuation, non-ASCII (NFC and NFD), emoji, case-only twins, symlinks (file, dir, dangling, loop), a near-MAX_PATH path, CRLF, BOM, no final newline; built per OS because git can't carry symlinks and case twins to every OS"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "≈ 25 files"
+budgets = []
+produced_by = "cargo xtask fixtures fetch path-platform"
+
+# --- Generated large files (spec §11.1 item 2; ADR 0182) -------------------------------
+
+[[fixture]]
+name = "parse-3k"
+kind = "generated"
+generator = "elixir_gen v1"
+seed = 3000
+lines = 3000
+file = "parse_3k.ex"
+sha256 = "71bf19b513c904e22053010daeaad5da2028ec0b1c8af5268e9ee785a43a86a9"
+spec = "§3.2 index.reparse"
+description = "3,049 lines of generated Elixir (nine module shapes)"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "3,049 lines, 85 KB"
+budgets = ["index.reparse"]
+produced_by = "cargo xtask fixtures fetch parse-3k (or elixir_gen::generate in memory)"
+
+[[fixture]]
+name = "large-file-10k"
+kind = "generated"
+generator = "elixir_gen v1"
+seed = 10000
+lines = 10000
+file = "large_file_10k.ex"
+sha256 = "509d39cc520d5445064fbe13b947a295b0122ccaf66413e0dc20a4636b5f1871"
+spec = "§3.2 edit.open (cached 10k-line file)"
+description = "10,051 lines of generated Elixir"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "10,051 lines, 277 KB"
+budgets = ["edit.open"]
+produced_by = "cargo xtask fixtures fetch large-file-10k (or elixir_gen::generate in memory)"
+
+[[fixture]]
+name = "large-file"
+kind = "generated"
+generator = "elixir_gen v1"
+seed = 50000
+lines = 50000
+file = "large_file_50k.ex"
+sha256 = "b3f2b3bd0bf9fac25ce6ff8863eac0d2fba59f4c70af7cce2d03fbb78357c2a5"
+spec = "§11.1 item 2 large-file fixture (≥ 50k lines)"
+description = "50,025 lines of generated Elixir"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "50,025 lines, 1.38 MB"
+budgets = ["edit.input"]
+produced_by = "cargo xtask fixtures fetch large-file (or elixir_gen::generate in memory)"
+
+[[fixture]]
+name = "large-file-200k"
+kind = "generated"
+generator = "elixir_gen v1"
+seed = 200000
+lines = 200000
+file = "large_file_200k.ex"
+sha256 = "e531988e18e5a75e92bc6b7c2b0433f485d54cddc5957dabca96fc33a5b0bedd"
+spec = "A-03 200k-line stress file"
+description = "200,074 lines of generated Elixir"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "200,074 lines, 5.51 MB"
+budgets = []
+produced_by = "cargo xtask fixtures fetch large-file-200k (or elixir_gen::generate in memory)"
+
+# --- Real-world projects with deps fetched (A-03; ADR 0180) ----------------------------
+
+[[fixture]]
+name = "phoenix-with-deps"
+kind = "git"
+url = "https://github.com/hexpm/hexpm.git"
+commit = "3403e0a5860438cc574608fbfcd8c1aa396bc8cf"
+subdir = ""
+lock_sha256 = "1735e13599a9732d0b0d3c1e2b8d964c71ee15b69bbb4a1ea6327a9223265dcd"
+deps_sha256 = "df5048e16e24b5737d25434bc5c7f2ac77b384aeacab727daeda696486454a15"
+elixir = "1.20.5"
+otp = "29.2"
+hex = "2.8.0"
+spec = "§11.1 item 3 at scale; A-03"
+description = "hexpm/hexpm (the hex.pm Phoenix 1.8 / LiveView 1.2 / Ecto application, 2026-12-17) with all 156 deps fetched, not compiled"
+licence = "Apache-2.0"
+deps_licences = "156 packages: MIT 104, Apache-2.0 48 (incl. 1 Apache-2.0 OR MIT), BSD 1, ISC 1, BSD-3-Clause OR ISC OR BSD-4-Clause 1 (bcrypt_elixir), MPL-2.0 1 (open_api_spex); none GPL/LGPL/AGPL/SSPL. 3 git deps (finch fork MIT, git_diff MIT, hex_core Apache-2.0)"
+size = "138 MB on disk: source 1,488 files / 27.1 MB, deps 3,553 files / 78.7 MB (excl. git metadata), .git 18 MB"
+budgets = ["index.cold", "fs.walk", "search.quickopen", "search.project", "mem.idle"]
+produced_by = "cargo xtask fixtures fetch phoenix-with-deps"
+
+[[fixture]]
+name = "umbrella-with-deps"
+kind = "git"
+url = "https://github.com/elixir-lsp/elixir-ls.git"
+commit = "45d989acb01e0cedc8ada2b03cc2b7cd06319f36"
+subdir = ""
+lock_sha256 = "3bc325d82b7379f17e3a9edfbeeb0a1ffe15255ea9bb6266b553b5653659b00b"
+deps_sha256 = "dcdfff56447447b6eef9a28b9ab661000241fef6dd795e35533399677ccaea70"
+elixir = "1.20.5"
+otp = "29.2"
+hex = "2.8.0"
+spec = "§11.1 item 5 at scale; A-03"
+description = "elixir-lsp/elixir-ls (umbrella: language_server, debug_adapter, elixir_ls_utils) with its 16 deps fetched, not compiled"
+licence = "Apache-2.0"
+deps_licences = "16 packages: MIT 7, Apache-2.0 7, BSD 1, no licence declared 1 (toxic2, a git dep by an elixir-ls maintainer, pulled in by elixir_sense; downloaded into the local cache only); none GPL/LGPL/AGPL/SSPL. 8 git deps (elixir-lsp forks)"
+size = "53 MB on disk: source 1,086 files / 4.1 MB, deps 1,138 files / 25.2 MB (excl. git metadata), .git 1.4 MB"
+budgets = []
+produced_by = "cargo xtask fixtures fetch umbrella-with-deps"
+
+# --- Made by the perf harness ----------------------------------------------------------
+
+[[fixture]]
+name = "empty"
+kind = "harness"
+spec = "§3.2 launch.cold"
+description = "An empty folder (perf/e2e.toml scenario launch-empty)"
+licence = "n/a"
+budgets = ["launch.cold"]
+produced_by = "cargo xtask perf-e2e --scenario launch-empty"
+
+[[fixture]]
+name = "e2e-suite"
+kind = "harness"
+spec = "§3.2 compile.redundant"
+description = "All perf/e2e.toml scenarios together"
+licence = "n/a"
+budgets = ["compile.redundant"]
+produced_by = "cargo xtask perf-e2e"
