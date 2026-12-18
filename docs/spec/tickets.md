@@ -950,6 +950,27 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - A whole-file reformat of `large-file-10k`, and its undo, drop no frame: no frame over 16.7 ms on the UI thread on the Intel GPU, reported for both renderers.
 - `edit.input` not worse.
 
+### C-16 — New Project wizard (an Initializr for Elixir)
+**Status:** ready (founder request, 2026-12-18: "something similar to IntelliJ's Spring Boot builder that mirrors spring.io") · **Depends on:** C-14 (toolchain), C-11/C-12 (Hex search) · **Crates:** `ide-mix`, `ide-hex`, `ide-ui` · **Budgets:** none on the open path; the wizard opens instantly from cached data
+
+**Goal:** File → New Project builds a working Elixir or Phoenix project from choices, as start.spring.io does for Spring.
+
+**Scope:**
+- Templates: `mix new` (`--sup`, `--umbrella`), `mix phx.new` (database, LiveView, Tailwind, mailer, binary IDs, `--no-ecto` and so on), and `mix igniter.new` with package installers. Research and record in an ADR how the templates and their options map to generator flags and versions, and how they stay current.
+- Packages: Hex search; a package's Igniter installer when it has one, otherwise a plain dep.
+- Preview: the generated file tree and the exact command before anything is written.
+- Prerequisites with consent: a missing toolchain goes through C-14; the `phx_new`/`igniter_new` archive installs per user after a click.
+- Trust: generators and installers run package code, so the run is the user's explicit action (G9). The new project opens trusted, with dependencies fetched through the C-13 path.
+
+**Acceptance:** from a machine with the toolchain, a Phoenix + Postgres + Oban project and a plain `--sup` library generate, open and pass `mix test`. The command shown equals the one run. Cancelling leaves no partial directory.
+
+### C-17 — Preview generators before they write
+**Status:** ready · **Depends on:** C-12 (preview diff), C-05 (job queue) · **Crates:** `ide-mix`, `ide-ui`
+
+**Goal:** `mix phx.gen.*`, `ecto.gen.migration` and Igniter tasks run against a scratch copy first, appear as a reviewable diff (new files and edits), and apply in one undoable step. A form builds the arguments, for example the fields of `phx.gen.live`.
+
+**Acceptance:** `phx.gen.live` and `phx.gen.auth` on the Phoenix fixture show a diff byte-identical to what applying writes. Applying is one undo. An untrusted project runs nothing.
+
 ### U-01 — Visual design pass: a polished native feel
 **Status:** ready (founder feedback, 2026-12-18) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress
 
