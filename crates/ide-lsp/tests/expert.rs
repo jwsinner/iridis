@@ -151,6 +151,14 @@ impl Events {
 }
 
 fn start(sup: &Supervisor, root: &Path) -> (Session, Events, Instant) {
+    start_with(sup, root, None)
+}
+
+fn start_with(
+    sup: &Supervisor,
+    root: &Path,
+    settings: Option<serde_json::Value>,
+) -> (Session, Events, Instant) {
     // The test is the user trusting the fixture copy.
     let token = ide_mix::TrustStore::in_memory().trust(root, None).unwrap();
     let mut req = Request::trusted(&token);
@@ -163,7 +171,8 @@ fn start(sup: &Supervisor, root: &Path) -> (Session, Events, Instant) {
         consent: DownloadConsent::Given, // the test is the user agreeing to the download
         ..ProvisionOptions::default()
     };
-    let cfg = SessionConfig::new(root, tc, expert);
+    let mut cfg = SessionConfig::new(root, tc, expert);
+    cfg.settings = settings;
     let t0 = Instant::now();
     let (s, rx) = Session::start(sup, cfg).unwrap();
     (
@@ -685,5 +694,169 @@ fn non_utf8_locale() {
         "the latin1 warning reached Expert"
     );
     assert!(s.stop_and_wait(Duration::from_secs(10)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// C-03 research (ADR 0423): what Expert reports for definitions that macros generate.
+/// Adds a module made by a macro and functions made by `unquote` in a `for` to the fixture
+/// copy, waits until Expert answers, then asks `textDocument/documentSymbol` and
+/// `workspace/symbol` for them and for the fixture's own `use`/`defconst` functions
+/// (`SampleBank.InterestScheduler.default_currency/0`, `max_rate_bps/0`). Records what it
+/// saw (`IRIDIS_EXPERT_SYMBOLS_REPORT=<file>` writes the raw answers as JSON); asserts only
+/// that both requests are answered, so a later Expert that reports more is noticed in the
+/// report, not as a failure.
+#[test]
+fn macro_generated_symbols() {
+    if !enabled() {
+        return;
+    }
+    let sup = Supervisor::new();
+    let root = fixture_copy("macrosyms");
+    let lib = root.join("lib/sample_bank");
+    std::fs::write(
+        lib.join("generated.ex"),
+        "defmodule SampleBank.Generated do\n  @moduledoc false\n  defmacro defmodule_named(name) do\n    quote do\n      defmodule unquote(name) do\n        def generated?, do: true\n      end\n    end\n  end\nend\n",
+    )
+    .unwrap();
+    let user = lib.join("generated_user.ex");
+    let user_text = "defmodule SampleBank.GeneratedUser do\n  require SampleBank.Generated\n  SampleBank.Generated.defmodule_named(SampleBank.MacroMade)\n\n  for name <- [:alpha, :beta] do\n    def unquote(name)(), do: unquote(name)\n  end\n\n  def plain, do: SampleBank.MacroMade.generated?()\nend\n";
+    std::fs::write(&user, user_text).unwrap();
+    let sched = lib.join("interest_scheduler.ex");
+    let sched_text = std::fs::read_to_string(&sched).unwrap();
+    let account = lib.join("account.ex");
+    let account_text = std::fs::read_to_string(&account).unwrap();
+
+    // `minQueryLength: 0` (Expert's `workspaceSymbols` setting, default 2) makes an empty
+    // query list every definition in Expert's search store.
+    let (mut s, mut ev, t0) = start_with(
+        &sup,
+        &root,
+        Some(json!({ "workspaceSymbols": { "minQueryLength": 0 } })),
+    );
+    let caps = wait_ready(&mut ev);
+    eprintln!("ready: {:?} {:?}", caps.server_name, caps.server_version);
+    s.open(&account, 1, account_text.clone());
+    let call = find(&account_text, "Ledger.record(", 0, "Ledger.".len() as u32);
+    poll_definition(&s, &account, 1, call, LONG);
+    eprintln!("engine answered after {:?}", t0.elapsed());
+    s.open(&sched, 1, sched_text);
+    s.open(&user, 1, user_text.to_owned());
+
+    // The workspace index fills after the build: wait until it knows a fixture module.
+    let ws = |q: &str| {
+        s.request_raw("workspace/symbol", json!({ "query": q }))
+            .wait(Duration::from_secs(60))
+    };
+    let deadline = Instant::now() + LONG;
+    loop {
+        match ws("SampleBank.Ledger") {
+            Ok(v) if v.as_array().is_some_and(|a| !a.is_empty()) => break,
+            Ok(_) | Err(LspError::NotReady) => {}
+            Err(e) => panic!("workspace/symbol: {e}"),
+        }
+        assert!(Instant::now() < deadline, "workspace/symbol never answered");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // Let the indexer settle a little more (it indexes files in batches).
+    std::thread::sleep(Duration::from_secs(5));
+
+    let mut report = serde_json::Map::new();
+    for path in [&sched, &user] {
+        let uri = ide_lsp::uri::path_to_uri(path);
+        let r = s
+            .request_raw(
+                "textDocument/documentSymbol",
+                json!({ "textDocument": { "uri": uri } }),
+            )
+            .wait(Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("documentSymbol {path:?}: {e}"));
+        let key = format!(
+            "documentSymbol {}",
+            path.file_name().unwrap().to_string_lossy()
+        );
+        eprintln!("{key}: {r}");
+        report.insert(key, r);
+    }
+    let t_all = Instant::now();
+    let all = ws("").unwrap();
+    let all_ms = t_all.elapsed().as_secs_f64() * 1000.0;
+    let all_n = all.as_array().map_or(0, Vec::len);
+    let all_bytes = all.to_string().len();
+    let deps = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["location"]["uri"].as_str().is_some_and(|u| u.contains("/deps/")))
+        .count();
+    eprintln!("workspace/symbol \"\" (all): {all_n} entries, {deps} under deps/, {all_bytes} bytes JSON, {all_ms:.1} ms");
+    let mut generated: Vec<String> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            let n = e["name"].as_str().unwrap_or("");
+            ["alpha", "beta", "max_rate_bps", "default_currency", "MacroMade", "__struct__"]
+                .iter()
+                .any(|g| n.contains(g))
+        })
+        .map(|e| {
+            format!(
+                "{} kind {} line {}",
+                e["name"].as_str().unwrap_or("?"),
+                e["kind"],
+                e["location"]["range"]["start"]["line"]
+            )
+        })
+        .collect();
+    generated.sort();
+    eprintln!("macro-made in the full list: {generated:#?}");
+    for q in [
+        "MacroMade",
+        "generated?",
+        "alpha",
+        "max_rate_bps",
+        "default_currency",
+        "InterestScheduler",
+        "__struct__",
+        "SampleBank.InterestScheduler.",
+        "SampleBank.GeneratedUser.",
+        "SampleBank.",
+        "SampleBank",
+        "a",
+    ] {
+        let r = ws(q).unwrap_or_else(|e| panic!("workspace/symbol {q:?}: {e}"));
+        let n = r.as_array().map_or(0, Vec::len);
+        let names: Vec<String> = r
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(40)
+            .map(|e| {
+                let loc = &e["location"];
+                format!(
+                    "{} (kind {}, {}:{})",
+                    e["name"].as_str().unwrap_or("?"),
+                    e["kind"],
+                    loc["uri"]
+                        .as_str()
+                        .unwrap_or("")
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(""),
+                    loc["range"]["start"]["line"]
+                )
+            })
+            .collect();
+        eprintln!("workspace/symbol {q:?}: {n} entries {names:?}");
+        report.insert(format!("workspace/symbol {q:?}"), r);
+    }
+    if let Some(out) = std::env::var_os("IRIDIS_EXPERT_SYMBOLS_REPORT") {
+        std::fs::write(
+            out,
+            serde_json::to_string_pretty(&serde_json::Value::Object(report)).unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(s.stop_and_wait(Duration::from_secs(30)));
     let _ = std::fs::remove_dir_all(&root);
 }
