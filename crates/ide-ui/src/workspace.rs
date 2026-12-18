@@ -14,6 +14,7 @@
 //! the restored active file, focused; `index.syntactic_ready` (`ttw.s2`) the moment the
 //! outline and symbol search are built. `ttw.s3`/`ttw.s4` come from [`ProjectServices`].
 
+use crate::design::{TypeScale as _, size};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,8 +22,7 @@ use std::time::Instant;
 
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_resizable, resizable_panel,
-    v_resizable,
+    ActiveTheme as _, Icon, IconName, WindowExt as _, h_resizable, resizable_panel, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -43,6 +43,8 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 
 #[path = "workspace_app.rs"]
 mod app_flow;
+#[path = "workspace_chrome.rs"]
+pub(crate) mod chrome;
 #[path = "workspace_fetch.rs"]
 mod fetch_flow;
 #[path = "workspace_files.rs"]
@@ -237,6 +239,8 @@ impl Workspace {
         crate::runtime_ui::view::bind_keys(cx);
         crate::toolchain_ui::bind_keys(cx);
         crate::outline::bind_keys(cx);
+        // Last, so its lines win over every default above (ADR 0454).
+        crate::keymap::apply(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|cx| OutlineView::new(window, cx));
         let editors = cx.new(Editors::new);
@@ -314,6 +318,7 @@ impl Workspace {
                         this.app_buffer_outline(path.clone(), outline.clone(), cx)
                     }
                     EditorsEvent::Saved(path) => {
+                        this.user_file_saved(path, cx);
                         this.format_saved(path);
                         this.services.update(cx, |s, cx| s.file_changed(path, cx));
                         this.tests_saved(path, cx);
@@ -388,10 +393,6 @@ impl Workspace {
                         this.lsp_ui.bottom = Some(lsp_ui::Bottom::Run);
                         cx.notify();
                     }
-                    StatusEvent::Git => {
-                        this.show_nav(NavTab::Changes, cx);
-                        this.git_refresh(cx);
-                    }
                     StatusEvent::Toolchain => this.open_toolchain(window, cx),
                     StatusEvent::Warm => this.warm_status_clicked(cx),
                 },
@@ -411,6 +412,10 @@ impl Workspace {
                     this.reload_trust(cx);
                     this.git_window_activated();
                 }
+            }),
+            // Light/dark follows the OS when the theme setting is System (B-07, ADR 0452).
+            cx.observe_window_appearance(window, |_, window, cx| {
+                crate::design::system_appearance_changed(window, cx)
             }),
         ];
 
@@ -1005,13 +1010,13 @@ impl Workspace {
                     .py_1()
                     .child(
                         div()
-                            .text_sm()
+                            .text_ui()
                             .font_family(mono.clone())
                             .child(path.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_small()
                             .text_color(if *warn { warn_color } else { muted })
                             .child(detail.clone()),
                     )
@@ -1050,14 +1055,14 @@ impl Workspace {
                 } else {
                     format!("Restore unsaved changes to {count} files?")
                 })
-                .w(px(560.))
+                .w(size::DIALOG_SM)
                 .close_button(false)
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(div().text_sm().text_color(muted).child(
+                        .child(div().text_ui().text_color(muted).child(
                             "Iridis closed without saving these files. Restore puts the \
                              unsaved text back in the editor (not saved yet; Undo returns to \
                              the file on disk).",
@@ -1280,7 +1285,7 @@ impl Workspace {
             PickerMode::Commands => {
                 let trusted = self.trust_ui.trusted;
                 PickerSource::Palette(
-                    command_items(trusted),
+                    command_items(trusted, cx),
                     actions::COMMANDS.iter().map(|c| c.aliases).collect(),
                 )
             }
@@ -1301,8 +1306,14 @@ impl Workspace {
             |this, _, ev: &PickerEvent, window, cx| match ev {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
                 PickerEvent::Disabled(why) => {
-                    let why = why.clone();
-                    this.status.update(cx, |s, cx| s.notice(why, cx));
+                    // In a restricted folder the reason is trust: ask (ADR 0455).
+                    if !this.trust_ui.trusted && this.root.is_some() {
+                        this.close_picker(window, cx);
+                        this.needs_trust(cx);
+                    } else {
+                        let why = why.clone();
+                        this.status.update(cx, |s, cx| s.notice(why, cx));
+                    }
                 }
                 PickerEvent::Confirm(payload) => {
                     let payload = payload.clone();
@@ -1434,7 +1445,7 @@ impl Workspace {
                 div()
                     .flex()
                     .gap_3()
-                    .text_sm()
+                    .text_ui()
                     .child(
                         div()
                             .w(px(150.))
@@ -1446,44 +1457,48 @@ impl Workspace {
             });
             dialog
                 .title("About Iridis / Performance")
-                .w(px(640.))
+                .w(size::DIALOG)
                 .child(div().flex().flex_col().gap_1().children(rows))
         });
     }
 
     fn render_nav(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (sidebar, border, fg, muted) = (
-            theme.sidebar,
-            theme.sidebar_border,
-            theme.foreground,
-            theme.muted_foreground,
-        );
-        // Icon tabs (ADR 0324): six navigators do not fit as words in a 300 px column.
-        // The active one's name is written next to them; each icon has a tooltip.
-        let hover = theme.list_hover;
+        use crate::design::{self, icon, radius, size, space};
+        let p = *design::colors(cx);
+        // Icon tabs (ADR 0324, restyled in ADR 0453): six navigators do not fit as words in
+        // the column. The active one is filled and its name follows; each has a tooltip.
         let tab = |id: &'static str,
-                   icon: Icon,
+                   icon_name: Icon,
                    label: &'static str,
                    which: NavTab,
                    active: NavTab,
                    cx: &mut Context<Self>| {
             let is_active = which == active;
+            let (hover, fg, muted, sel) = (p.hover, p.text, p.text_muted, p.selected);
             div()
                 .id(id)
-                .w(px(28.))
-                .h(px(28.))
+                .size(size::ICON_BUTTON)
+                .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_sm()
+                .rounded(radius::SM)
                 .cursor_pointer()
                 .text_color(if is_active { fg } else { muted })
-                .hover(move |s| s.bg(hover))
-                .when(is_active, |d| d.border_b_2().border_color(fg))
-                .child(icon.small())
+                .when(is_active, move |d| d.bg(sel))
+                .when(!is_active, move |d| {
+                    d.hover(move |s| s.bg(hover).text_color(fg))
+                })
+                .child(icon_name.size(icon::MD))
+                // Built on hover only, so the frame allocates nothing for it.
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                    let text: SharedString = match label.split_once('|') {
+                        Some((name, keys)) => {
+                            format!("{name} ({})", crate::actions::shortcut_label(keys)).into()
+                        }
+                        None => label.into(),
+                    };
+                    gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.nav_tab = which;
@@ -1507,35 +1522,27 @@ impl Workspace {
             NavTab::Packages => self.hex.panel.clone().into(),
         };
         let title = match active {
-            NavTab::Files => "FILES",
-            NavTab::Outline => "APPLICATION",
-            NavTab::Search => "SEARCH",
-            NavTab::Tests => "TESTS",
-            NavTab::Changes => "CHANGES",
-            NavTab::Packages => "PACKAGES",
+            NavTab::Files => "Files",
+            NavTab::Outline => "Application",
+            NavTab::Search => "Search",
+            NavTab::Tests => "Tests",
+            NavTab::Changes => "Changes",
+            NavTab::Packages => "Packages",
         };
         use gpui_kit::assets::IconName as X;
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(sidebar)
-            .border_r_1()
-            .border_color(border)
+            .bg(p.panel)
             .child(
-                div()
-                    .h(px(34.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .px_1()
-                    .border_b_1()
-                    .border_color(border)
+                crate::design::ui::panel_header(cx)
+                    .gap(space::S0_5)
+                    .px(space::S1_5)
                     .child(tab(
                         "nav-files",
                         Icon::new(X::Files),
-                        "Files (Ctrl+Shift+E)",
+                        "Files|Ctrl+Shift+E",
                         NavTab::Files,
                         active,
                         cx,
@@ -1543,7 +1550,7 @@ impl Workspace {
                     .child(tab(
                         "nav-outline",
                         Icon::new(IconName::Network),
-                        "Application (Ctrl+Shift+A)",
+                        "Application|Ctrl+Shift+A",
                         NavTab::Outline,
                         active,
                         cx,
@@ -1551,7 +1558,7 @@ impl Workspace {
                     .child(tab(
                         "nav-search",
                         Icon::new(IconName::Search),
-                        "Search (Ctrl+Shift+F)",
+                        "Search|Ctrl+Shift+F",
                         NavTab::Search,
                         active,
                         cx,
@@ -1567,7 +1574,7 @@ impl Workspace {
                     .child(tab(
                         "nav-changes",
                         Icon::new(X::GitCompare),
-                        "Changes (Ctrl+Shift+G)",
+                        "Changes|Ctrl+Shift+G",
                         NavTab::Changes,
                         active,
                         cx,
@@ -1582,10 +1589,10 @@ impl Workspace {
                     ))
                     .child(
                         div()
-                            .pl_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted)
+                            .pl(space::S2)
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(p.text)
                             .truncate()
                             .child(title),
                     ),
@@ -1600,6 +1607,7 @@ impl Render for Workspace {
             crate::perf_edit::frame_started();
         }
         perf::diag_line(format_args!("render"));
+        self.schedule_trust_dialog(window, cx);
         if self.first_render {
             self.first_render = false;
             window.on_next_frame(perf::first_frame);
@@ -1639,8 +1647,8 @@ impl Render for Workspace {
                 .child(resizable_panel().child(center))
                 .child(
                     resizable_panel()
-                        .size(px(220.))
-                        .size_range(px(96.)..px(640.))
+                        .size(size::DOCK)
+                        .size_range(size::DOCK_RANGE)
                         .child(bottom),
                 )
                 .into_any_element(),
@@ -1651,8 +1659,8 @@ impl Render for Workspace {
             h_resizable("workspace-split")
                 .child(
                     resizable_panel()
-                        .size(px(300.))
-                        .size_range(px(180.)..px(640.))
+                        .size(size::SIDEBAR)
+                        .size_range(size::SIDEBAR_RANGE)
                         .child(nav),
                 )
                 .child(resizable_panel().child(editors))
@@ -1671,6 +1679,8 @@ impl Render for Workspace {
             .bg(bg)
             .text_color(fg)
             .font_family(font)
+            // The type scale's default for everything below (ADR 0451).
+            .text_ui()
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_open_folder(window, cx)),
             )
@@ -1719,6 +1729,24 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|_, _: &ToggleTheme, window, cx| crate::theme::toggle(window, cx)),
             )
+            .on_action(cx.listener(|_, _: &ThemeLight, _, cx| {
+                crate::design::set_pref(crate::settings::ThemePref::Light, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ThemeDark, _, cx| {
+                crate::design::set_pref(crate::settings::ThemePref::Dark, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ThemeSystem, _, cx| {
+                crate::design::set_pref(crate::settings::ThemePref::System, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ZoomIn, _, cx| crate::design::zoom(1., cx)))
+            .on_action(cx.listener(|_, _: &ZoomOut, _, cx| crate::design::zoom(-1., cx)))
+            .on_action(cx.listener(|_, _: &ZoomReset, _, cx| crate::design::zoom(0., cx)))
+            .on_action(cx.listener(|this, _: &OpenSettingsFile, window, cx| {
+                this.open_user_file(crate::settings::FILE, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenKeymapFile, window, cx| {
+                this.open_user_file(crate::keymap::FILE, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleNavigator, _, cx| {
                 this.nav_visible = !this.nav_visible;
                 cx.notify();
@@ -1808,7 +1836,6 @@ impl Render for Workspace {
                         s.notice("This folder is already trusted".into(), cx)
                     });
                 } else {
-                    this.trust_ui.banner_hidden = false;
                     this.trust_folder(window, cx);
                 }
             }))
@@ -1926,6 +1953,9 @@ impl Render for Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &RestartExpert, _, cx| {
+                if this.needs_trust(cx) {
+                    return;
+                }
                 let ok = this.services.update(cx, |s, cx| s.restart_expert(cx));
                 let msg = if ok {
                     "Restarting Expert…"
@@ -1960,6 +1990,9 @@ impl Render for Workspace {
                 )
             }))
             .on_action(cx.listener(|this, _: &RerunLastTests, window, cx| {
+                if this.needs_trust(cx) {
+                    return;
+                }
                 let last = this.tests_ui.service.update(cx, |t, cx| t.rerun_last(cx));
                 if let Err(why) = last {
                     this.status.update(cx, |s, cx| s.notice(why, cx));
@@ -2018,7 +2051,7 @@ impl Render for Workspace {
                     cx.quit();
                 }
             }))
-            .children(self.render_trust_banner(cx))
+            .child(self.render_toolbar(window, cx))
             .children(self.render_toolchain_banner(cx))
             .child(
                 div()
@@ -2049,55 +2082,72 @@ impl Render for Workspace {
 }
 
 fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let (border, hover) = (theme.border, theme.list_hover);
+    use crate::design::{self, icon, space, ui};
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    let p = *design::colors(cx);
+    let hint = |label: &'static str, keys: &'static str, cx: &App| {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::S6)
+            .w(rems(16.))
+            .text_ui()
+            .text_color(p.text_muted)
+            .child(label)
+            .child(ui::kbd(crate::actions::shortcut_label(keys), cx))
+    };
     div()
         .size_full()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_3()
-        .child(Icon::new(IconName::FolderOpen).large().text_color(muted))
-        .child(div().text_xl().child("Open an Elixir project"))
+        .gap(space::S3)
+        .bg(p.editor)
+        .child(
+            Icon::new(IconName::FolderOpen)
+                .size(icon::XL)
+                .text_color(p.text_subtle),
+        )
+        .child(div().text_heading().child("Open an Elixir project"))
         .child(
             div()
+                .text_ui()
+                .text_color(p.text_muted)
+                .child("A folder with a mix.exs. Iridis asks before it runs anything in it."),
+        )
+        .child(
+            div()
+                .pt(space::S2)
                 .flex()
-                .gap_2()
-                .child(
-                    div()
-                        .id("welcome-open")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .bg(theme.primary)
-                        .text_color(theme.primary_foreground)
-                        .cursor_pointer()
-                        .child(SharedString::from(format!(
-                            "Open Folder…  ({})",
-                            crate::actions::shortcut_label("Ctrl+O")
-                        )))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx)),
-                        ),
-                )
+                .gap(space::S2)
                 .child(
                     // C-16: start from a template (ADR 0487).
-                    div()
-                        .id("welcome-new")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(border)
-                        .hover(move |s| s.bg(hover))
-                        .cursor_pointer()
-                        .child("New Project…")
+                    Button::new("welcome-new")
+                        .outline()
+                        .label("New Project…")
                         .on_click(
                             cx.listener(|this, _, window, cx| this.open_new_project(window, cx)),
                         ),
+                )
+                .child(
+                    Button::new("welcome-open")
+                        .primary()
+                        .label("Open Folder…")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx)),
+                        ),
                 ),
+        )
+        .child(
+            div()
+                .pt(space::S6)
+                .flex()
+                .flex_col()
+                .gap(space::S2)
+                .child(hint("Open Folder", "Ctrl+O", cx))
+                .child(hint("Command Palette", "Ctrl+Shift+P", cx)),
         )
 }
 
@@ -2127,7 +2177,7 @@ fn file_items(tree: &ProjectTree) -> (Vec<PickerItem>, ide_search::Candidates) {
 
 /// Palette rows. Commands that run project code are shown disabled, with the reason, in
 /// an untrusted folder (ADR 0135; C-05 step 6).
-fn command_items(trusted: bool) -> Arc<[PickerItem]> {
+fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
     actions::COMMANDS
         .iter()
         .enumerate()
@@ -2135,7 +2185,7 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
             label_start: 0,
             label: SharedString::new_static(c.name),
             detail: SharedString::new_static(""),
-            right: crate::actions::shortcut_label(c.shortcut),
+            right: crate::keymap::label((c.action)().as_ref(), c.shortcut, cx),
             badge: "",
             payload: Payload::Command(i),
             disabled: match c.name {

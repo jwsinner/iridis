@@ -14,6 +14,7 @@ pub mod element;
 pub mod panel;
 pub mod run_ui;
 
+use crate::design::{TypeScale as _, radius};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -557,11 +558,11 @@ impl Render for TerminalView {
                         .top_1()
                         .right_2()
                         .px_2()
-                        .rounded_sm()
+                        .rounded(radius::SM)
                         .bg(bg)
                         .border_1()
                         .border_color(muted)
-                        .text_xs()
+                        .text_small()
                         .text_color(if truncated { warn } else { muted })
                         .child(b),
                 )

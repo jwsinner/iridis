@@ -12,7 +12,7 @@
 //! Perf runs (`cargo xtask perf-e2e`) have no one to click "Trust folder": with
 //! [`ENV_TRUST_FOR_PERF`] the store is an in-memory one (never the user's file, and no
 //! fsync before the toolchain starts), and the startup folder is trusted in it through
-//! [`Store::trust`], the same call the banner's button makes. Logged as a warning and shown
+//! [`Store::trust`], the same call the trust dialog's button makes. Logged as a warning and shown
 //! in About.
 
 use std::path::{Path, PathBuf};
@@ -235,16 +235,12 @@ fn describe_open_error(e: &TrustError) -> String {
 /// ADR 0135): the title, then the body as text with the byte ranges set in code type.
 pub const PROMPT_TITLE: &str = "Trust this folder?";
 
-/// The prompt's body for `root` (shown canonical, so a symlinked spelling shows its
-/// target), with the ranges of the code spans (paths and file names).
-pub fn prompt_body(root: &str) -> (String, Vec<std::ops::Range<usize>>) {
+/// The prompt's explanation (the folder's path is shown above it, ADR 0455), with the
+/// ranges of the code spans (file names).
+pub fn prompt_body() -> (String, Vec<std::ops::Range<usize>>) {
     let parts: &[(&str, bool)] = &[
-        ("Iridis has opened ", false),
-        (root, true),
         (
-            " in restricted mode: you can browse, edit, search and see the provisional \
-             application view, but nothing in this folder runs. Trusting lets Iridis run the \
-             project\u{2019}s code: ",
+            "Trusting lets Iridis run this folder\u{2019}s code. ",
             false,
         ),
         ("mix.exs", true),
@@ -255,12 +251,10 @@ pub fn prompt_body(root: &str) -> (String, Vec<std::ops::Range<usize>>) {
         (", ", false),
         ("mise.toml", true),
         (
-            ") and macros all execute code when Iridis reads the project, compiles it, starts \
-             the language server, formats, or runs tests and IEx. ",
+            ") and macros all execute code when Iridis compiles the project, starts Expert, \
+             formats, or runs tests and IEx.",
             false,
         ),
-        ("Trust it only if you trust its authors.", false),
-        (" Folders inside it are trusted too.", false),
     ];
     let mut text = String::new();
     let mut code = Vec::new();
@@ -273,6 +267,11 @@ pub fn prompt_body(root: &str) -> (String, Vec<std::ops::Range<usize>>) {
     }
     (text, code)
 }
+
+/// What restricted mode is, under the explanation.
+pub const PROMPT_RESTRICTED: &str = "In restricted mode you can browse, edit, save and \
+    search, but nothing in this folder runs. Trust it only if you trust its authors; folders \
+    inside it are trusted too.";
 
 /// "What is restricted mode?": the spec §9.2 trust table (capability, restricted, trusted).
 pub const CAPABILITIES: [(&str, &str, &str); 5] = [
@@ -302,7 +301,8 @@ mod tests {
 
     #[test]
     fn prompt_names_everything_that_executes_code() {
-        let (text, code) = prompt_body("/home/me/bank");
+        let (text, code) = prompt_body();
+        let all = format!("{text} {PROMPT_RESTRICTED}");
         // Spec §9.2: mix.exs, config files, formatter plugins, version-manager
         // configuration and macros can all execute code.
         for needle in [
@@ -311,21 +311,17 @@ mod tests {
             "formatter plugins",
             "version-manager configuration",
             "macros",
+            "Expert",
+            "tests and IEx",
             "nothing in this folder runs",
-            "Folders inside it are trusted too.",
+            "folders inside it are trusted too.",
         ] {
-            assert!(text.contains(needle), "{needle}");
+            assert!(all.contains(needle), "{needle}");
         }
         let spans: Vec<&str> = code.iter().map(|r| &text[r.clone()]).collect();
         assert_eq!(
             spans,
-            [
-                "/home/me/bank",
-                "mix.exs",
-                ".formatter.exs",
-                ".tool-versions",
-                "mise.toml"
-            ]
+            ["mix.exs", ".formatter.exs", ".tool-versions", "mise.toml"]
         );
     }
 

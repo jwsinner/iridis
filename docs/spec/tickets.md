@@ -499,7 +499,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Acceptance:** `ttw.s1` warm within budget and at most the A-13 floor plus the budget's allowance; G8 passes; a watcher storm (10k files changed by `git checkout`) doesn't stall the UI.
 
 ### B-07 — Themes, fonts, keybindings
-**Depends on:** B-02 · **Crates:** `ide-ui` · **Spec:** C0, UX-03 · **Budgets:** none
+**Status:** done (2026-12-18, with U-01; ADRs 0451, 0452, 0454): light/dark/system themes with a WCAG AA test, OS fonts with family/size settings applied live, zoom, `keymap.txt` rebinding, per-OS defaults, a keyboard-reachability test · **Depends on:** B-02 · **Crates:** `ide-ui` · **Spec:** C0, UX-03 · **Budgets:** none
 
 **Goal:** Light/dark themes, configurable font family/size, rebindable keys, per-OS default shortcuts, visible focus, contrast checks.
 
@@ -971,8 +971,73 @@ Agents measured both on a loaded machine, so first establish how much of each is
 
 **Acceptance:** `phx.gen.live` and `phx.gen.auth` on the Phoenix fixture show a diff byte-identical to what applying writes. Applying is one undo. An untrusted project runs nothing.
 
+### C-18 — Live macro expansion viewer
+**Status:** ready (founder idea, 2026-12-18: "a macro viewer that shows the expanded elixir code in real time as you're going into and out of quote/unquote") · **Depends on:** C-08 (warm runtime), C-07 (formatter), C-01 (trust) · **Crates:** `ide-runtime`, `helper/`, `ide-ui` · **Budgets:** proposes `macro.expand` (pause-to-panel latency); `edit.input` must not regress
+
+**Goal:** see what Elixir code a macro generates, live, at the call site and while writing the macro.
+
+**Scope:**
+- **Call-site mode:** with the cursor on a macro call (`use`, `schema`, `plug`, user macros), a side panel shows the formatted expansion, one step at a time (`Macro.expand_once`) or fully. It uses the caller's real `__ENV__` (aliases, imports, requires).
+- **Authoring mode:** inside a `defmacro`, the user picks an example call, either one of the project's real call sites (from the workspace index) or a typed one. The panel re-expands from the unsaved buffer when typing pauses.
+  - Hovering an `unquote(...)` highlights its output fragment, and the other way round (track it through AST metadata).
+  - Hygiene is shown: macro-context variables versus caller variables, and aliases resolved.
+- **Errors:** a macro that raises or generates invalid code shows the error at its location instead of an empty panel.
+- **Isolation:** expansion runs in a scratch VM, never the user's running app. It compiles the edited module there, with a timeout and a kill switch. Trusted folders only (G9); untrusted folders explain why.
+- **Performance:** off the UI thread, debounced on pause. Nothing on the keystroke path.
+
+**Acceptance:**
+- On the Phoenix fixture, `use FixtureWeb, :controller` and an Ecto `schema` expand correctly at their call sites.
+- Editing a fixture macro's `quote` body updates the panel within the proposed budget after a pause.
+- An `unquote` hover maps to the right output range.
+- An untrusted folder runs nothing.
+
+### DBG-00 — Debugger: a state-of-the-art BEAM debugger (alpha must-have)
+**Status:** epic. DBG-01 is `ready` and is next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05
+
+**Why it can be a differentiator now:**
+- Today's Elixir debugging is ElixirLS's DAP over `:int`. `:int` interprets modules (many times slower, no NIFs, timeouts in interpreted code), so most people use `dbg`/`IO.inspect`/`IEx.pry` instead.
+- OTP 28 added a native debugger API, `erl_debugger`. It is experimental and needs the emulator started with `+D` and code compiled with `beam_debug_info`. It provides line breakpoints, stack frames, registers and resume without interpreting code.
+- WhatsApp's `edb` (Apache-2.0) is built on it and speaks DAP.
+
+**Bar ("state of the art"):** everything a JetBrains or Xcode user expects, plus what only the BEAM can offer.
+- **Expected:**
+  - line, conditional, hit-count and log breakpoints;
+  - step over, into and out;
+  - call stack, variables under their **Elixir** names (not `_x@1`), structs and maps pretty-printed and lazily expanded;
+  - watches and evaluate in frame;
+  - "break on raise" and "break when a process crashes";
+  - debug a single test from the gutter (Phase D), and debug the running Phoenix app without restarting it (C-08 warm VM, C-10).
+- **BEAM-only:**
+  - pausing one process while the rest of the system runs (non-stop), with the paused process's mailbox and links shown;
+  - breakpoints scoped to a process, or to "this GenServer handling this message";
+  - a warning before a paused process makes its callers time out;
+  - stepping through a pipeline that shows each stage's value;
+  - a call history recorded by tracing (a bounded "what happened before this breakpoint");
+  - attach to nodes from the E-05 node list.
+- **Performance:** zero cost for code without breakpoints; no interpreted modules on the default path; the UI thread never waits for the VM.
+
+**Order:** DBG-01 (spike and decision). Then tickets refined from it: the engine and protocol, breakpoints and stepping, variables and evaluation, process-aware features, test and Phoenix integration, the UI, and attach to remote nodes.
+
+### DBG-01 — Debugger spike: engine choice and Elixir mapping
+**Status:** ready · **Depends on:** E-01 (runtime runs, helper), C-14 (toolchain) · **Crates:** spike under `spikes/` plus ADRs · **Budgets:** proposes `debug.*` budgets (break-to-UI latency, step latency, overhead with no breakpoints)
+
+**Scope:** research, prototype and measure, then decide in ADRs:
+- **`erl_debugger` directly** from our own helper. Check:
+  - how stable the API is across OTP 28/29;
+  - whether Elixir can emit `beam_debug_info` (via `@compile`, `ERL_COMPILER_OPTIONS` or the Mix compiler), and what it costs in compile time and run speed;
+  - mapping Elixir variables and lines (versioned variables, macros, pipelines, `with`/`case` clauses);
+  - the effect of `+D` on the VM and the JIT.
+- **Reusing `edb`** (Apache-2.0) as a library or engine, and whether it still needs a modified OTP.
+- **`:int`** as a fallback for older OTP, and `IEx.break!` for function-entry breaks.
+- **Protocol:** DAP or our own framed channel (ADR A-11a), judged by performance and features.
+
+**Acceptance:**
+- **Prototype:** on the Phoenix fixture, a line breakpoint in a controller action, hit from a real request, shows the stack and Elixir-named variables. Step over and continue work. The rest of the app keeps serving requests while that process is paused.
+- **Measurements:** the overhead of `+D` and `beam_debug_info` against a normal build, and break-to-UI latency.
+- **Decisions:** the engine choice, and a refined ticket list for the epic.
+
 ### U-01 — Visual design pass: a polished native feel
-**Status:** ready (founder feedback, 2026-12-18) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress
+**Status:** done on Linux, awaiting the founder's macOS judgement (2026-12-18; ADRs 0450–0455, `docs/design/README.md`, `docs/perf/u-01-design.md`) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress
 
 **Why (founder, after the first macOS run):** "The UI could use some work (it's a bit utilitarian and Linux looking rather than something more polished like IntelliJ or Xcode). The Elixir install worked and felt snappy but could use UI updates." Speed and behaviour were judged good: "snappy, fast, and seems to be doing what I'd expect."
 

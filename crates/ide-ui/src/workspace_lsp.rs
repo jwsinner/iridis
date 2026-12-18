@@ -3,9 +3,10 @@
 //! and [`Editors`](crate::editor::Editors), the bottom panel (PROBLEMS, REFERENCES), the
 //! language actions and the Expert status dialog (state, last crash, Restart).
 
+use crate::design::{TypeScale as _, radius, size};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -171,31 +172,37 @@ impl Workspace {
 
     /// The bottom panel (PROBLEMS / REFERENCES tabs), if open.
     pub(super) fn render_bottom(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::{self, radius, size, space, ui};
         let shown = self.lsp_ui.bottom?;
-        let theme = cx.theme();
-        let (muted, fg, border, bg, hover) = (
-            theme.muted_foreground,
-            theme.foreground,
-            theme.border,
-            theme.background,
-            theme.list_hover,
-        );
+        let p = *design::colors(cx);
         let counts = self.lsp_ui.problems.read(cx).counts();
         let nrefs = self.lsp_ui.references.read(cx).count();
-        let tab = |id: &'static str, label: String, which: Bottom, cx: &mut Context<Self>| {
+        // Title-case tabs with a count or a running dot after the name (ADR 0453).
+        let tab = |id: &'static str,
+                   label: &'static str,
+                   extra: Option<SharedString>,
+                   live: bool,
+                   which: Bottom,
+                   cx: &mut Context<Self>| {
             let on = shown == which;
+            let (hover, fg, muted, sel) = (p.hover, p.text, p.text_muted, p.selected_inactive);
             div()
                 .id(id)
-                .px_3()
-                .h_full()
+                .h(size::ICON_BUTTON)
+                .px(space::S2)
                 .flex()
                 .items_center()
-                .text_xs()
+                .gap(space::S1_5)
+                .rounded(radius::SM)
                 .cursor_pointer()
                 .text_color(if on { fg } else { muted })
-                .when(on, |d| d.border_b_2().border_color(fg))
-                .hover(move |s| s.bg(hover))
+                .when(on, move |d| d.bg(sel))
+                .when(!on, move |d| d.hover(move |s| s.bg(hover).text_color(fg)))
                 .child(label)
+                .children(extra.map(|e| ui::badge(e, None, cx)))
+                .when(live, |d| {
+                    d.child(div().size(size::DOT).rounded(radius::FULL).bg(p.success))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if which == Bottom::Terminal {
                         this.show_terminal(window, cx);
@@ -205,30 +212,9 @@ impl Workspace {
                     cx.notify();
                 }))
         };
-        let problems_label = if counts.errors + counts.warnings + counts.other == 0 {
-            "PROBLEMS".to_owned()
-        } else {
-            format!(
-                "PROBLEMS  {} {} · {} {}",
-                counts.errors,
-                if counts.errors == 1 {
-                    "error"
-                } else {
-                    "errors"
-                },
-                counts.warnings,
-                if counts.warnings == 1 {
-                    "warning"
-                } else {
-                    "warnings"
-                }
-            )
-        };
-        let refs_label = if nrefs == 0 {
-            "REFERENCES".to_owned()
-        } else {
-            format!("REFERENCES  {nrefs}")
-        };
+        let problems_extra = (counts.errors + counts.warnings + counts.other > 0)
+            .then(|| SharedString::from(format!("{} · {}", counts.errors, counts.warnings)));
+        let refs_extra = (nrefs > 0).then(|| SharedString::from(nrefs.to_string()));
         let content: AnyElement = match shown {
             Bottom::Problems => self.lsp_ui.problems.clone().into_any_element(),
             Bottom::References => self.lsp_ui.references.clone().into_any_element(),
@@ -237,61 +223,72 @@ impl Workspace {
             Bottom::Console => self.runtime.console.clone().into_any_element(),
             Bottom::Terminal => self.terminal.panel.clone().into_any_element(),
         };
-        let terminal_label = if self.terminal.panel.read(cx).active_count() > 0 {
-            "TERMINAL  ●".to_owned()
-        } else {
-            "TERMINAL".to_owned()
-        };
-        let console_label = if self.runtime.service.read(cx).active() {
-            "CONSOLE  ●".to_owned()
-        } else {
-            "CONSOLE".to_owned()
-        };
-        let run_label = if self.tests_ui.dock.read(cx).mix_active()
-            || self.tests_ui.service.read(cx).active_run().is_some()
-        {
-            "RUN  ●".to_owned()
-        } else {
-            "RUN".to_owned()
-        };
+        let terminal_live = self.terminal.panel.read(cx).active_count() > 0;
+        let console_live = self.runtime.service.read(cx).active();
+        let run_live = self.tests_ui.dock.read(cx).mix_active()
+            || self.tests_ui.service.read(cx).active_run().is_some();
         Some(
             div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .bg(bg)
+                .bg(p.panel)
                 .border_t_1()
-                .border_color(border)
+                .border_color(p.border)
                 .child(
                     div()
-                        .h(px(28.))
+                        .h(size::TAB_STRIP)
                         .flex_none()
                         .flex()
                         .items_center()
-                        .child(tab("bottom-problems", problems_label, Bottom::Problems, cx))
-                        .child(tab("bottom-references", refs_label, Bottom::References, cx))
-                        .child(tab("bottom-run", run_label, Bottom::Run, cx))
+                        .gap(space::S0_5)
+                        .px(space::S1_5)
+                        .border_b_1()
+                        .border_color(p.border)
+                        .child(tab(
+                            "bottom-problems",
+                            "Problems",
+                            problems_extra,
+                            false,
+                            Bottom::Problems,
+                            cx,
+                        ))
+                        .child(tab(
+                            "bottom-references",
+                            "References",
+                            refs_extra,
+                            false,
+                            Bottom::References,
+                            cx,
+                        ))
+                        .child(tab("bottom-run", "Run", None, run_live, Bottom::Run, cx))
                         .child(tab(
                             "bottom-results",
-                            "TEST RESULTS".to_owned(),
+                            "Test Results",
+                            None,
+                            false,
                             Bottom::Results,
                             cx,
                         ))
-                        .child(tab("bottom-console", console_label, Bottom::Console, cx))
-                        .child(tab("bottom-terminal", terminal_label, Bottom::Terminal, cx))
-                        .child(div().flex_1())
+                        .child(tab(
+                            "bottom-console",
+                            "Console",
+                            None,
+                            console_live,
+                            Bottom::Console,
+                            cx,
+                        ))
+                        .child(tab(
+                            "bottom-terminal",
+                            "Terminal",
+                            None,
+                            terminal_live,
+                            Bottom::Terminal,
+                            cx,
+                        ))
+                        .child(ui::spacer())
                         .child(
-                            div()
-                                .id("bottom-close")
-                                .px_3()
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .text_xs()
-                                .text_color(muted)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .child("Close")
+                            ui::icon_button("bottom-close", IconName::Close, "Close Panel", cx)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.lsp_ui.bottom = None;
                                     cx.notify();
@@ -355,11 +352,11 @@ impl Workspace {
                             .max_h(px(260.))
                             .overflow_y_scroll()
                             .p_2()
-                            .rounded_md()
+                            .rounded(radius::MD)
                             .border_1()
                             .border_color(border)
                             .font_family(mono.clone())
-                            .text_xs()
+                            .text_small()
                             .whitespace_normal()
                             .child(if stderr.is_empty() {
                                 SharedString::new_static("(nothing)")
@@ -386,13 +383,13 @@ impl Workspace {
             };
             dialog
                 .title(state.label())
-                .w(px(640.))
+                .w(size::DIALOG)
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(explain.clone())
                         .child(div().text_color(muted).child(
                             "Expert's own log is in the project's .expert folder. Editing \
