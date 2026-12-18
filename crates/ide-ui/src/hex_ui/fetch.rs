@@ -7,6 +7,10 @@
 //! installed packages (Open source, Docs) and a Compile button (compiling is a separate
 //! step); on failure or cancel the rollback offer per file.
 //!
+//! The same panel follows a removal (C-15, ADR 0443): the command is `mix deps.unlock
+//! --unused`, success shows the entries that left `mix.lock` and, when asked for, the
+//! `mix deps.clean <app>` that follows; failure offers the same per-file Restore.
+//!
 //! The view only shows data the workspace computed off the UI thread
 //! (`workspace_fetch.rs`) and emits [`FetchEvent`]s; it never writes a file. Restore
 //! buttons appear only for files the core classified `Restorable`, and the workspace
@@ -43,6 +47,26 @@ pub enum FetchEvent {
     Compile,
     /// Open a file (mix.exs).
     Open(PathBuf),
+}
+
+/// Which transaction the panel follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchKind {
+    /// Add Dependency: `mix deps.get`.
+    Add,
+    /// Remove Dependency: `mix deps.unlock --unused` (C-15).
+    Remove,
+}
+
+/// The optional `mix deps.clean <app>` after a removal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CleanState {
+    /// Queued or running.
+    Running(SharedString),
+    /// Finished.
+    Done(SharedString),
+    /// Failed or could not start.
+    Failed(SharedString),
 }
 
 /// How the fetch ended.
@@ -127,6 +151,7 @@ enum Stage {
 
 /// The panel.
 pub struct FetchPanel {
+    kind: FetchKind,
     title: SharedString,
     target: PathBuf,
     command: SharedString,
@@ -142,6 +167,7 @@ pub struct FetchPanel {
     output_len: usize,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
+    clean: Option<CleanState>,
 }
 
 impl EventEmitter<FetchEvent> for FetchPanel {}
@@ -160,9 +186,10 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 impl FetchPanel {
-    /// A panel for the fetch that adds `title` (the tuple) to `target`, running `command`
-    /// in `cwd`.
+    /// A panel for the transaction that adds (or removes) `title` (the tuple, or the
+    /// dependency's name) in `target`, running `command` in `cwd`.
     pub fn new(
+        kind: FetchKind,
         title: SharedString,
         target: PathBuf,
         command: SharedString,
@@ -170,6 +197,7 @@ impl FetchPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            kind,
             title,
             target,
             command,
@@ -188,7 +216,14 @@ impl FetchPanel {
             output_len: 0,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
+            clean: None,
         }
+    }
+
+    /// The `mix deps.clean` step after a removal.
+    pub fn set_clean(&mut self, state: CleanState, cx: &mut Context<Self>) {
+        self.clean = Some(state);
+        cx.notify();
     }
 
     /// The queue's state for the job changed.
@@ -299,10 +334,23 @@ impl FetchPanel {
             theme.mono_font_family.clone(),
         );
         let mut col = div().flex().flex_col().gap_2();
-        let (icon, color, headline) = match o.kind {
-            OutcomeKind::Resolved => (IconName::CircleCheck, success, "Dependencies fetched"),
-            OutcomeKind::Failed => (IconName::CircleX, danger, "mix deps.get failed"),
-            OutcomeKind::Cancelled => (IconName::CircleX, muted, "Fetch cancelled"),
+        let remove = self.kind == FetchKind::Remove;
+        let (icon, color, headline): (_, _, SharedString) = match o.kind {
+            OutcomeKind::Resolved if remove => {
+                (IconName::CircleCheck, success, "Dependency removed".into())
+            }
+            OutcomeKind::Resolved => (
+                IconName::CircleCheck,
+                success,
+                "Dependencies fetched".into(),
+            ),
+            OutcomeKind::Failed => (
+                IconName::CircleX,
+                danger,
+                format!("{} failed", self.command).into(),
+            ),
+            OutcomeKind::Cancelled if remove => (IconName::CircleX, muted, "Cancelled".into()),
+            OutcomeKind::Cancelled => (IconName::CircleX, muted, "Fetch cancelled".into()),
         };
         col = col.child(
             div()
@@ -314,7 +362,59 @@ impl FetchPanel {
                 .child(div().text_sm().text_color(muted).child(o.status.clone())),
         );
         col = col.child(div().text_xs().text_color(muted).child(o.record.clone()));
-        if o.kind == OutcomeKind::Resolved {
+        if o.kind == OutcomeKind::Resolved && remove {
+            col = col.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("mix.lock"),
+            );
+            if o.lock_rows.is_empty() {
+                col =
+                    col.child(div().text_sm().text_color(muted).child(
+                        "mix.lock is unchanged: another declared dependency still needs it.",
+                    ));
+            }
+            let mut rows = div().flex().flex_col().gap_0p5();
+            for r in &o.lock_rows {
+                rows = rows.child(
+                    div()
+                        .pl_2()
+                        .font_family(mono.clone())
+                        .text_sm()
+                        .child(r.clone()),
+                );
+            }
+            col = col.child(rows);
+            col = self.lock_diff_toggle(col, border, cx);
+            match &self.clean {
+                Some(CleanState::Running(t)) => {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .child(Icon::new(IconName::LoaderCircle).small().text_color(muted))
+                            .child(t.clone()),
+                    )
+                }
+                Some(CleanState::Done(t)) => {
+                    col = col.child(div().text_sm().text_color(success).child(t.clone()))
+                }
+                Some(CleanState::Failed(t)) => {
+                    col = col.child(div().text_sm().text_color(danger).child(t.clone()))
+                }
+                None => {
+                    col = col.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("deps/ was left as it is."),
+                    )
+                }
+            }
+        } else if o.kind == OutcomeKind::Resolved {
             col = col.child(
                 div()
                     .flex()
@@ -359,35 +459,7 @@ impl FetchPanel {
                 );
             }
             col = col.child(rows);
-            if let Some(d) = &self.lock_diff {
-                col = col.child(
-                    div().flex().child(
-                        Button::new("fetch-lockdiff")
-                            .label(if self.show_lock_diff {
-                                "Hide mix.lock diff"
-                            } else {
-                                "Show mix.lock diff"
-                            })
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_lock_diff = !this.show_lock_diff;
-                                cx.notify();
-                            })),
-                    ),
-                );
-                if self.show_lock_diff {
-                    col = col.child(
-                        div()
-                            .h(px(220.))
-                            .border_1()
-                            .border_color(border)
-                            .rounded_md()
-                            .overflow_hidden()
-                            .child(Diff::new(d).change_indicator(DiffChangeIndicator::Bars)),
-                    );
-                }
-            }
+            col = self.lock_diff_toggle(col, border, cx);
             let present: Vec<&InstalledRow> = o.installed.iter().filter(|i| i.present).collect();
             if !present.is_empty() {
                 col = col.child(
@@ -459,11 +531,14 @@ impl FetchPanel {
                     RowState::Restorable => row.child(
                         div().flex().child(
                             Button::new(("fetch-restore", i))
-                                .label(match file {
-                                    DepFile::MixExs => {
+                                .label(match (file, remove) {
+                                    (DepFile::MixExs, false) => {
                                         "Restore mix.exs (undo the added dependency)"
                                     }
-                                    DepFile::MixLock => "Restore mix.lock",
+                                    (DepFile::MixExs, true) => {
+                                        "Restore mix.exs (put the dependency back)"
+                                    }
+                                    (DepFile::MixLock, _) => "Restore mix.lock",
                                 })
                                 .outline()
                                 .small()
@@ -491,9 +566,10 @@ impl FetchPanel {
                             .child(format!("Could not restore {name}: {e}")),
                     ),
                     RowState::Conflict => {
+                        let what = if remove { "removed" } else { "added" };
                         let mut row = row.child(div().text_sm().text_color(warn).child(format!(
                             "{name} was changed by something else since the dependency was \
-                             added; it was left alone."
+                             {what}; it was left alone."
                         )));
                         if let Some(Some(d)) = self.conflict_diffs.get(i) {
                             row = row.child(
@@ -552,6 +628,40 @@ impl FetchPanel {
         }
         col.into_any_element()
     }
+
+    /// "Show mix.lock diff" and the diff when shown.
+    fn lock_diff_toggle(&self, mut col: Div, border: Hsla, cx: &mut Context<Self>) -> Div {
+        if let Some(d) = &self.lock_diff {
+            col = col.child(
+                div().flex().child(
+                    Button::new("fetch-lockdiff")
+                        .label(if self.show_lock_diff {
+                            "Hide mix.lock diff"
+                        } else {
+                            "Show mix.lock diff"
+                        })
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_lock_diff = !this.show_lock_diff;
+                            cx.notify();
+                        })),
+                ),
+            );
+            if self.show_lock_diff {
+                col = col.child(
+                    div()
+                        .h(px(220.))
+                        .border_1()
+                        .border_color(border)
+                        .rounded_md()
+                        .overflow_hidden()
+                        .child(Diff::new(d).change_indicator(DiffChangeIndicator::Bars)),
+                );
+            }
+        }
+        col
+    }
 }
 
 /// A duration as the panel shows it.
@@ -584,7 +694,10 @@ impl Render for FetchPanel {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Add {}", self.title)),
+                    .child(match self.kind {
+                        FetchKind::Add => format!("Add {}", self.title),
+                        FetchKind::Remove => format!("Remove {}", self.title),
+                    }),
             )
             .child(div().flex_1())
             .child(

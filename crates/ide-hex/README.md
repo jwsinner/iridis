@@ -1,7 +1,8 @@
 # ide-hex
 
-Hex package discovery, docs, the `mix.exs` dependency edit planner, and fetch and rollback
-for Iridis (tickets C-11, C-12 and C-13). UI-independent: plain data, byte offsets, no UI
+Hex package discovery, docs, the `mix.exs` dependency edit planner (adding and removing),
+fetch and rollback, and the removal usage check for Iridis (tickets C-11, C-12, C-13 and
+C-15). UI-independent: plain data, byte offsets, no UI
 types. Everything here works in **untrusted** projects except
 `docs::fetch_installed_docs` and `fetch::DepTransaction::fetch`, which need a
 `TrustedProject` (spec §9.2, G9).
@@ -10,9 +11,10 @@ types. Everything here works in **untrusted** projects except
 |---|---|---|
 | `api` | `HexClient`: search, package, release; provenance on every result; disk cache; rate limits | ADR 0230, 0231 |
 | `version` | `Version`, `Requirement` (parse, match as Elixir), `default_requirement` | ADR 0233 |
-| `lock` | `MixLock` (text, never evaluated), `ProjectDeps`, `InstalledStatus` | — |
+| `lock` | `MixLock` (text, never evaluated), `ProjectDeps`, `InstalledStatus`, `RemovalEffect` | ADR 0442 |
 | `docs` | HexDocs URLs, `fetch_installed_docs` (`Code.fetch_docs`, trusted), `sanitize` | ADR 0234 |
-| `planner` | `analyze`, `plan_add`, `targets`, `default_target`, `mix_command` | ADR 0232 |
+| `planner` | `analyze`, `plan_add`, `plan_remove`, `targets`, `default_target`, `mix_command`, `unlock_command`, `clean_command` | ADR 0232, 0440 |
+| `usage` | Removal usage check: `dep_modules`, `project_files` (`Scope`), `find_usages` (one lexer pass) | ADR 0441 |
 | `fetch` | `DepTransaction` (snapshot → edit → `deps.get` through the job queue), `FetchOutcome`, `LockChange`, `Rollback` | ADR 0312, 0313 |
 
 Budget: `hex.search` (IDE overhead above the network) is proposed in ADR 0235: p95 ≤ 2 ms;
@@ -100,11 +102,47 @@ match &mut outcome {
 # Ok(()) }
 ```
 
+## Removing a dependency (C-15)
+
+```rust,no_run
+use ide_hex::lock::ProjectDeps;
+use ide_hex::planner::{RemoveOutcome, plan_remove, unlock_command};
+use ide_hex::usage::{Scope, dep_modules, find_usages, project_files};
+# fn demo(model: ide_mix::ProjectModel) -> Result<(), Box<dyn std::error::Error>> {
+let deps = ProjectDeps::load(&model);                 // every mix.exs + mix.lock, as text
+let ti = deps.declarations("jason").first().ok_or("not declared")?.target;
+let target = &deps.targets[ti].0;
+let text = std::fs::read_to_string(&target.mix_exs)?; // or the open buffer's text
+match plan_remove(&text, "jason")? {
+    // Same EditPlan as adding: preview == applied text, stamped base, one undo group.
+    RemoveOutcome::Edit { plan, entry } => { let _ = (plan.preview, entry.span); }
+    RemoveOutcome::ManualOnly { reason, entries, candidates } => {
+        let _ = (reason.describe(), entries, candidates); // "Go to the declaration"
+    }
+    RemoveOutcome::NotDeclared => {}
+}
+// Lock prediction (ADR 0442): still required by / declared elsewhere / leaves the lock.
+let effect = deps.removal_effect(ti, "jason");
+let _ = (&effect.required_by, &effect.leaves_lock, effect.stays_locked());
+// Usage check (ADR 0441); pass the workspace index's table when there is one.
+let modules = dep_modules(None, &model.root.join("deps/jason"), "jason");
+let files = project_files(None, &model.root, &Scope::of(&model, target));
+let report = find_usages(&files, &modules, 5);
+let _ = (report.count, report.files, &report.sites);
+// Then: DepTransaction::begin → apply → fetch(.., &unlock_command(&model), ..), as above.
+let _ = unlock_command(&model);
+# Ok(()) }
+```
+
+Removal never edits a non-literal `deps` (`if`, `++`, helpers), a duplicate or an
+uncertain declaration, or a result that does not re-parse as the same list minus one
+element. `mix deps.clean <app>` (`clean_command`) is a separate, optional job.
+
 ## Tests
 
 `cargo test -p ide-hex` runs everything offline: recorded hex.pm responses in
 `tests/data/hex` (provenance in `tests/data/README.md`), the §11.1 package fixtures in
-`fixtures/packages`, a property test for insertions. Network checks are `#[ignore]`:
+`fixtures/packages`, property tests for insertions and removals (`tests/remove.rs`). Network checks are `#[ignore]`:
 
 ```sh
 cargo test -p ide-hex --test client --test default_requirement -- --ignored
@@ -114,7 +152,7 @@ IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-hex --test elixir -- --nocapture
 
 The Elixir tests read docs from a compiled module through `Code.fetch_docs`, compare the
 requirement grammar and pre-release matching with `Version`, and check that insertions
-into `mix format`ted fixtures stay formatted.
+into and removals from `mix format`ted fixtures stay formatted.
 
 Fetch and rollback (G14, G15) run real Mix and Hex against a local Hex repository built
 per test (`tests/support/fake_hex.exs`: generated packages, a registry signed with a fresh
@@ -126,6 +164,12 @@ Hex for the toolchain (`mix local.hex`):
 . ~/.local/iridis-toolchains/env.sh
 IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-hex --test fetch -- --ignored --nocapture
 ```
+
+The C-15 tests in `fetch.rs` (`c15_*`) remove dependencies with `mix deps.unlock
+--unused`. They check that a dependency another one needs stays locked, that `deps.clean`
+runs through the queue, and that a failed unlock restores `mix.exs` and `mix.lock` byte
+for byte. Removal cost on a large project:
+`cargo run --release -p ide-hex --example remove_cost -- <project> [iterations] [dep…]`.
 
 ## GUI integration checklist (C-11/C-12 GUI half; ide-ui is not touched here)
 
