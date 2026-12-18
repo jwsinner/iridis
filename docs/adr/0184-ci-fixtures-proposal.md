@@ -1,6 +1,6 @@
 # 0184 — CI fetches the pinned fixtures (proposed text for protected workflow files)
 
-**Status:** proposed (protected paths: `.github/workflows/*`; the founder or lead applies it)  
+**Status:** accepted (lead agent applied the workflow text, 2026-12-18; scanner step is continue-on-error until the `not in?` fix)  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for A-03 (fixture half), under spec §13.0 · **Tickets:** A-03
 
 ## Context

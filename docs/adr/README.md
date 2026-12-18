@@ -87,4 +87,4 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0181](0181-fixture-cache-and-pinning.md) | `cargo xtask fixtures`: cache in `<target>/fixtures` (`IRIDIS_FIXTURES_DIR`), pinned by commit + `mix.lock` SHA-256 + deps digest, isolated Mix/Hex homes | accepted |
 | [0182](0182-large-file-generator.md) | Large-file fixtures from a seeded std-only generator shared by xtask, tests and benches; outputs pinned by SHA-256 | accepted |
 | [0183](0183-small-spec-fixtures.md) | Missing §11.1 fixtures: DB-free Phoenix app, per-OS generated path/platform tree, distributed (random cookie), package shapes, fault inputs | accepted |
-| [0184](0184-ci-fixtures-proposal.md) | CI fetches and verifies the pinned fixtures; nightly measures on them (text for protected workflows) | proposed |
+| [0184](0184-ci-fixtures-proposal.md) | CI fetches and verifies the pinned fixtures; nightly measures on them (applied by the lead) | accepted |
