@@ -87,10 +87,17 @@ impl TestsUi {
                     }
                 },
             ),
-            cx.subscribe_in(&dock, window, |this, _, ev: &DockEvent, _, cx| match ev {
-                DockEvent::Notice(msg) => this.status.update(cx, |s, cx| s.notice(msg.clone(), cx)),
-                DockEvent::CancelWarmUp => this.warm_cancel(cx),
-            }),
+            cx.subscribe_in(
+                &dock,
+                window,
+                |this, _, ev: &DockEvent, window, cx| match ev {
+                    DockEvent::Notice(msg) => {
+                        this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                    }
+                    DockEvent::CancelWarmUp => this.warm_cancel(cx),
+                    DockEvent::Link(text, l) => this.open_link(text.clone(), l.clone(), window, cx),
+                },
+            ),
             cx.subscribe_in(
                 &results,
                 window,

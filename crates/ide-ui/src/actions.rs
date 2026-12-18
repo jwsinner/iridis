@@ -82,6 +82,9 @@ actions!(
         ShowRuntime,
         RefreshRuntime,
         ShowConsole,
+        ShowTerminal,
+        NewTerminal,
+        RunConfigurations,
         Quit,
         // The macOS application menu (ADR 0372).
         HideApp,
@@ -136,6 +139,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(sk!("b"), ToggleNavigator, ws),
         KeyBinding::new(sk!("shift-e"), ShowFiles, ws),
         KeyBinding::new(sk!("shift-a"), ShowOutline, ws),
+        // VS Code's terminal keys, on Control on every OS (C-06).
+        KeyBinding::new("ctrl-`", ShowTerminal, ws),
+        KeyBinding::new("ctrl-shift-`", NewTerminal, ws),
         KeyBinding::new("ctrl-tab", NextTab, ws),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, ws),
         KeyBinding::new("ctrl-pagedown", NextTab, ws),
@@ -222,7 +228,7 @@ fn mac_label(s: &str) -> String {
                 Some((k, m)) => (*k, m),
                 None => (chord, &[][..]),
             };
-            let stays_ctrl = matches!(key, "Tab" | "Space" | "PgUp" | "PgDn");
+            let stays_ctrl = matches!(key, "Tab" | "Space" | "PgUp" | "PgDn" | "`");
             let has = |m: &str| mods.contains(&m);
             let mut out = String::new();
             if has("Ctrl") && stays_ctrl {
@@ -591,9 +597,27 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Show Console",
-        aliases: "console output app logs iex terminal",
+        aliases: "console output app logs iex",
         shortcut: "",
         action: || Box::new(ShowConsole),
+    },
+    CommandSpec {
+        name: "Show Terminal",
+        aliases: "terminal shell console pty bash zsh powershell",
+        shortcut: "Ctrl+`",
+        action: || Box::new(ShowTerminal),
+    },
+    CommandSpec {
+        name: "New Terminal",
+        aliases: "terminal shell new tab pty",
+        shortcut: "Ctrl+Shift+`",
+        action: || Box::new(NewTerminal),
+    },
+    CommandSpec {
+        name: "Run Configurations…",
+        aliases: "run configuration launch config env environment phx.server iex custom",
+        shortcut: "",
+        action: || Box::new(RunConfigurations),
     },
     CommandSpec {
         name: "New File…",

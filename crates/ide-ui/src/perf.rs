@@ -87,6 +87,21 @@ pub fn runtime_driver() -> bool {
     *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_RUNTIME").is_some_and(|v| !v.is_empty()))
 }
 
+/// `IRIDIS_PERF_TERMINAL=<file>`: the `terminal.cat` driver (C-06;
+/// `docs/perf/c-06-terminal.md`). Once the folder is open the app opens a terminal, runs
+/// `exec cat <file>` in the user's shell, and when the PTY closes logs the bytes per
+/// second through the screen and the view's frame totals (frames, rows shaped, prepaint
+/// time, the longest gap between frames), then quits.
+pub fn terminal_driver() -> Option<&'static std::path::Path> {
+    static ON: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    ON.get_or_init(|| {
+        std::env::var_os("IRIDIS_PERF_TERMINAL")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    })
+    .as_deref()
+}
+
 /// `IRIDIS_PERF_DIAG=1` (P-07): timestamped diagnostic lines on stderr (see [`diag_line`]).
 pub fn diag() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

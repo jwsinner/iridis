@@ -60,8 +60,12 @@ mod lsp_ui;
 mod runtime_flow;
 #[path = "workspace_session.rs"]
 mod session_flow;
+#[path = "workspace_terminal.rs"]
+mod terminal_flow;
 #[path = "workspace_tests.rs"]
 mod tests_flow;
+/// Command-line splitting, shared with the run configuration editor.
+pub(crate) use tests_flow::split_args;
 #[path = "workspace_toolchain.rs"]
 mod toolchain_flow;
 #[path = "workspace_trust.rs"]
@@ -170,6 +174,8 @@ pub struct Workspace {
     tests_ui: TestsUi,
     /// Runs of the app, CONSOLE, the RUNTIME view (Phase E).
     runtime: runtime_flow::RuntimeUi,
+    /// Shells and run configurations: the TERMINAL tab (C-06).
+    terminal: terminal_flow::TerminalUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -230,6 +236,7 @@ impl Workspace {
         let git = GitUi::new(window, cx);
         let hex = hex_flow::HexUi::new(window, cx);
         let runtime = runtime_flow::RuntimeUi::new(window, cx);
+        let terminal = terminal_flow::TerminalUi::new(window, cx);
 
         let subs = vec![
             cx.subscribe_in(
@@ -322,6 +329,7 @@ impl Workspace {
                         this.status
                             .update(cx, |s, cx| s.set_toolchain(t.clone(), cx));
                         this.toolchain_services_changed(window, cx);
+                        this.terminal_context_changed(cx);
                     }
                     ServicesEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
@@ -337,6 +345,7 @@ impl Workspace {
                         this.tests_services_changed(cx);
                         this.runtime_runnable_changed(window, cx);
                         this.warm_runnable_changed(cx);
+                        this.terminal_context_changed(cx);
                     }
                     ev @ ServicesEvent::ExpertConsent { .. } => {
                         this.trust_services_event(ev, window, cx)
@@ -422,6 +431,7 @@ impl Workspace {
             lsp_ui,
             tests_ui,
             runtime,
+            terminal,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -492,6 +502,7 @@ impl Workspace {
         self.tests_open(root.clone(), tests, cx);
         // The previous folder's run ends with it, and so do its warm-up and fetch panel.
         self.runtime_shutdown(cx);
+        self.terminal_folder_closed(cx);
         self.warm_open(cx);
         self.fetch_reset();
         // First: `open` resets the services, and restoring below hands them the probe file.
@@ -554,6 +565,7 @@ impl Workspace {
         self.root = Some(root.clone());
         self.tree = None;
         self.aux = None;
+        self.terminal_context_changed(cx);
         self.apply_layout(&layout, cx);
         if restore_later {
             self.restore_saved(root.clone(), window, cx);
@@ -1971,6 +1983,13 @@ impl Render for Workspace {
                 this.lsp_ui.bottom = Some(lsp_ui::Bottom::Console);
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowTerminal, window, cx| this.toggle_terminal(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewTerminal, _, cx| this.new_terminal(cx)))
+            .on_action(cx.listener(|this, _: &RunConfigurations, window, cx| {
+                this.show_run_configs(window, cx)
+            }))
             .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
                 if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
                     let _ = std::fs::create_dir_all(&dir);
@@ -2223,6 +2242,7 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
                 | "Run"
                 | "Run in IEx"
                 | "Run Plain (without the runtime helper)"
+                | "Run Configurations…"
                     if !trusted =>
                 {
                     Some(crate::exunit_ui::UNTRUSTED.into())

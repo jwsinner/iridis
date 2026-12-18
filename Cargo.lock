@@ -4961,12 +4961,12 @@ dependencies = [
  "ide-proc",
  "ide-runtime",
  "ide-search",
+ "ide-term",
  "ide-toolchain",
  "libc",
  "log",
  "regex",
  "tree-sitter-heex",
- "vt100",
 ]
 
 [[package]]

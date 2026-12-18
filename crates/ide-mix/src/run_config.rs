@@ -179,7 +179,7 @@ pub fn looks_secret(name: &str, value: &str) -> bool {
 
 /// Secret values entered in this IDE session, by configuration and variable name. Lives
 /// in memory only: it implements neither `Serialize` nor `Debug` output of values.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SessionSecrets {
     values: Vec<(String, String, String)>,
 }
