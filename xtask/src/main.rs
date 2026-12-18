@@ -13,6 +13,8 @@
 //!   perf/README.md).
 //! - `cargo xtask demo shaders|windows|check`: cross-build and package the Windows demo on
 //!   Linux (ADR 0280, docs/demo/build-windows-locally.md).
+//! - `cargo xtask notices [--target <triple>] [--out <file>] [--check <file>]`: third-party
+//!   notices for ide-ui's dependency graph (ticket F-02, ADR 0281).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -23,6 +25,7 @@ use serde::Deserialize;
 
 mod demo;
 mod fixtures;
+mod notices;
 mod perf;
 mod util;
 
@@ -261,6 +264,8 @@ const USAGE: &str = "usage: cargo xtask <command>
                              fixtures/manifest.toml: fetch pinned projects, generate files
   demo shaders|windows|check [opts]
                              build the Windows demo zip on Linux (`cargo xtask demo help`)
+  notices [--target <t>] [--out <f>] [--check <f>]
+                             third-party notices for ide-ui on <t> (F-02, ADR 0281)
 
 See perf/README.md.";
 
@@ -538,6 +543,7 @@ fn main() -> ExitCode {
         ("perf-e2e", _) => e2e_cmd(a),
         ("fixtures", s) => fixtures_cmd(s, a),
         ("demo", s) => demo_cmd(s, a),
+        ("notices", _) => notices::cmd(&a.rest),
         _ => Err(USAGE.into()),
     };
     match result {

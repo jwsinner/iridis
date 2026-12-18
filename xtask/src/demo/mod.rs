@@ -511,7 +511,8 @@ fn crlf(text: &[u8]) -> Vec<u8> {
 }
 
 /// The package demo.yml made: `iridis.exe`, `README.md` (docs/demo/README-windows.md) and
-/// `sample_project/` (the tracked files of fixtures/library, byte-exact: fixtures are `-text`).
+/// `sample_project/` (the tracked files of fixtures/library, byte-exact: fixtures are `-text`),
+/// plus `THIRD-PARTY-NOTICES.txt` for the exe's dependency graph (F-02, ADR 0281).
 fn package_entries(exe: &[u8]) -> Res<Vec<(String, Vec<u8>)>> {
     let root = util::root();
     let mut entries = vec![
@@ -519,6 +520,10 @@ fn package_entries(exe: &[u8]) -> Res<Vec<(String, Vec<u8>)>> {
         (
             "README.md".to_owned(),
             crlf(&read(&root.join("docs/demo/README-windows.md"))?),
+        ),
+        (
+            crate::notices::FILE_NAME.to_owned(),
+            crlf(crate::notices::generate(TARGET)?.as_bytes()),
         ),
     ];
     let listed = util::output(util::git(&root).args(["ls-files", "-z", "--", "fixtures/library"]))?;

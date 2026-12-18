@@ -3,7 +3,8 @@
 The Windows demo zip (`Iridis-demo-windows-x86_64.zip`) is built on Linux, with no Windows machine
 and no GitHub Actions ([ADR 0280](../adr/0280-local-windows-demo-cross-build.md)). It has the
 layout `.github/workflows/demo.yml` used: `iridis.exe`, `README.md` (this folder's
-`README-windows.md`, CRLF) and `sample_project/` (`fixtures/library`).
+`README-windows.md`, CRLF) and `sample_project/` (`fixtures/library`), plus
+`THIRD-PARTY-NOTICES.txt` from `cargo xtask notices` ([ADR 0281](../adr/0281-third-party-notices-xtask.md)).
 
 ## You need
 
