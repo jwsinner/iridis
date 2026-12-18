@@ -163,10 +163,14 @@ fn build(seed: u64) -> TempDir {
     if r.chance(30) {
         write(p, "assets/node_modules/pkg/index.js", "j\n");
     }
+    // Symlinks on Unix only (Windows needs a privilege for them); the draws happen
+    // everywhere so a seed builds the same repository otherwise.
     if r.chance(30) {
+        #[cfg(unix)]
         std::os::unix::fs::symlink("lib", p.join("link_to_dir")).unwrap();
     }
     if r.chance(30) {
+        #[cfg(unix)]
         std::os::unix::fs::symlink("nowhere", p.join("dangling")).unwrap();
     }
     // Some staged changes too.
