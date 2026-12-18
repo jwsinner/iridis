@@ -1,5 +1,10 @@
-# CI tiers (tickets.md §3.5, ADR 0005).
+# CI tiers (tickets.md §3.5, ADRs 0005 and 0042).
 #  - linux: stands in for the Tier 1 merge gate until the self-hosted runner exists.
+#  - bench-instr: Tier 1 instruction-count gate (base vs head, > 1% fails) on every PR.
+#    Hosted until the repository variable IRIDIS_PERF_RUNNER is 'true', then on the
+#    self-hosted runner (perf/machines.md).
+#  - bench-wall: Tier 1 wall-clock gate; self-hosted runner only (skipped until
+#    IRIDIS_PERF_RUNNER is 'true': hosted runners are too noisy).
 #  - cross-os: Tier 2, build and test only, on main and weekly.
 name: ci
 
@@ -38,9 +43,63 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test -p ide-perf --features trace
       - run: cargo xtask check-hot
       - run: cargo xtask matrix --check
+      - run: cargo xtask perf check-budgets
+      - run: cargo xtask perf check-waivers
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  bench-instr:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ vars.IRIDIS_PERF_RUNNER == 'true' && fromJSON('["self-hosted", "linux", "iridis-perf"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the base commit is built from a worktree
+      - name: Valgrind
+        if: vars.IRIDIS_PERF_RUNNER != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bench
+      # Must match gungraun in Cargo.lock; xtask installs the right one itself if not.
+      - run: cargo install --locked gungraun-runner --version 0.20.1
+      - name: Gate self-test (a slowed sample must fail)
+        run: cargo xtask bench instr --selftest
+      - name: Instruction counts, head vs base
+        run: cargo xtask bench instr
+
+  bench-wall:
+    if: vars.IRIDIS_PERF_RUNNER == 'true' && github.event_name == 'pull_request'
+    runs-on: [self-hosted, linux, iridis-perf]
+    timeout-minutes: 60
+    # One benchmark job at a time on the reserved cores.
+    concurrency:
+      group: iridis-perf-runner
+      cancel-in-progress: false
+    env:
+      IRIDIS_BENCH_CPUS: ${{ vars.IRIDIS_BENCH_CPUS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - name: Fix CPU frequency (perf/machines.md)
+        run: sudo -n /usr/local/sbin/iridis-bench-cpu lock
+      - name: Wall clock, head vs base
+        run: cargo xtask bench wall
+      - name: Release CPU frequency
+        if: always()
+        run: sudo -n /usr/local/sbin/iridis-bench-cpu unlock
 
   cross-os:
     if: github.event_name != 'pull_request'

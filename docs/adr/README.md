@@ -21,3 +21,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0012](0012-interim-benchmark-harness.md) | Interim percentile benchmark harness for A-10 | accepted (interim) |
 | [0020](0020-rust-toolchain-1-100.md) | Rust toolchain pin 1.100.1 (needed by gpui 0.3) | accepted |
 | [0021](0021-license-allowlist-additions.md) | Allow 0BSD, CC0-1.0, BSL-1.0 | accepted |
+| [0040](0040-benchmark-frameworks.md) | Benchmarks: gungraun (instruction counts) and criterion (wall clock); gate statistics | accepted |
+| [0041](0041-phase-markers-and-counting-allocator.md) | ide-perf phase markers, ring buffer, Chrome trace format, counting allocator; ide-perf is hot | accepted |
+| [0042](0042-perf-gates-in-ci.md) | Where perf gates run; base vs head via worktree; nightly history and ratchet PRs | accepted |
