@@ -349,6 +349,31 @@ pub enum PlanOutcome {
     },
 }
 
+/// Adds every request to the closed `mix.exs` at `path`, one planned edit at a time, each
+/// written atomically ([`EditPlan::apply_to_disk`]). For a project nobody has opened yet:
+/// the New Project wizard's plain dependencies (C-16; ADR 0485). A package already declared
+/// is skipped; a `deps` the planner cannot edit is an error. Returns the packages added.
+pub fn add_all(path: &Path, reqs: &[AddRequest]) -> Result<Vec<String>, String> {
+    let mut added = Vec::new();
+    for req in reqs {
+        let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let body = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw[..]);
+        let text = std::str::from_utf8(body).map_err(|e| format!("{}: {e}", path.display()))?;
+        match plan_add(text, req).map_err(|e| format!("{}: {e}", req.package))? {
+            PlanOutcome::Edit(plan) => {
+                plan.apply_to_disk(path)
+                    .map_err(|e| format!("{}: {e:?}", req.package))?;
+                added.push(req.package.clone());
+            }
+            PlanOutcome::Declared { .. } => {}
+            PlanOutcome::CopyOnly { reason, .. } => {
+                return Err(format!("{}: {}", req.package, reason.describe()));
+            }
+        }
+    }
+    Ok(added)
+}
+
 /// Plans adding `req` to the `mix.exs` source `text` (BOM excluded).
 pub fn plan_add(text: &str, req: &AddRequest) -> Result<PlanOutcome, RequestError> {
     req.validate()?;
