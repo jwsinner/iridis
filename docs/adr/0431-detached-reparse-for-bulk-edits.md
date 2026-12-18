@@ -48,7 +48,7 @@ under a frame.
 
 | Option | 1. Performance (UI thread, reformat of 10k lines) | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. Detached reparse: move the old tree with the edits (exact in the view, one small edit per run outside it), parse on a worker, install by swap, replay edits made meanwhile** | apply 3.7–8 ms, of which the highlighter is 0.4–3 ms; no stall over 16.7 ms without a frame | One more state (`is_interpolated`) in `ParsedFile`; tested against fresh parses | Highlighting near the view is right at once; off-screen it is right ~30–90 ms later | Symbols, outline and the bracket pair wait for the install |
+| **A. Detached reparse: move the old tree with the edits (exact in the view, one small edit per run outside it), parse on a worker, install by swap, replay edits made meanwhile** | handler 3.3–11.6 ms, of which the highlighter is ≤ 4.6 ms; the edit's work in any stall ≤ 15.5 ms on Intel (ADR 0434) | One more state (`is_interpolated`) in `ParsedFile`; tested against fresh parses | Highlighting near the view is right at once; off-screen it is right ~30–90 ms later | Symbols, outline and the bracket pair wait for the install |
 | B. Reparse on the UI thread, but faster (`edit_disjoint_deferred`) | 33–41 ms | Simple | — | Still 2–3 frames |
 | C. Freeze highlighting until a background parse lands (no interpolation) | ~1 ms | Simple | Visible lines lose or shift colours for 30–90 ms | — |
 | D. Interpolate with every edit (no focus) | 8–10 ms (ts_subtree_edit over every region) | Simpler than A | Same as A | Over half a frame |
@@ -79,7 +79,9 @@ Option A, in `ide_index::ParsedFile` (hot crate) and `ide-ui/src/editor/syntax.r
    - **Stale:** a newer detached reparse or a `set_text` superseded it, and it is dropped.
 
    The replaced tree and symbols come back as a `#[must_use] Retired`, dropped on the
-   background executor. Install costs **µs**.
+   background executor. The swap costs µs. The whole install handler, which also hands
+   the worker's fold candidates to gpui-kit and updates the cursor facts, took ≤ 0.3 ms in
+   49 of 56 measured edits and 1–5 ms in the other 7.
 5. **While interpolated:**
    - `reparse` / `refresh_symbols` skip symbol work. The pause handler skips symbols and
      outline.
@@ -98,8 +100,10 @@ Option A, in `ide_index::ParsedFile` (hot crate) and `ide-ui/src/editor/syntax.r
      differ (`resync_detached`), as ADR 0361 does.
 
 ## Consequences
-- The reformat, its undo and redo, and a project replace in one file each cost the UI
-  thread 3.7–8 ms (in-app, loaded host). Measurements are in docs/perf/p-08-large-file.md.
+- The reformat, its undo and redo, and a project replace in one file and its undo each
+  cost the UI thread a 3.3–11.6 ms handler (median 3.7–7.9 ms over 14 rounds per
+  renderer; one redo at 38.5 ms in gpui-kit's replay at load ~17). On `main` the same
+  handlers took 46–149 ms. Measurements are in docs/perf/p-08-large-file.md.
 - Symbols, the outline and the bracket pair update 30–90 ms after a bulk edit (the
   driver's `settled_ms`), not at once. Diagnostics and LSP are not affected; they never
   used this tree.

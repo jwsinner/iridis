@@ -1,4 +1,4 @@
-# 0430 — `edit.open` broken down: the work is ~3–7 ms, and the rest is the wait for GPUI's frame tick; a 160-line first-screen parse; a proposed split of the metric
+# 0430 — `edit.open` broken down: the open's work is ~10 ms p95, and the miss is the wait for GPUI's frame tick; a 160-line first-screen parse; a proposed split of the metric
 
 **Status:** proposed (the change of the metric's definition: perf/budgets.toml and ADR 0153 are the lead's). The 160-line parse and the instrumentation are accepted.
 **Date:** 2026-12-18 · **Decided by:** implementing agent for P-08, under spec §13.0 · **Tickets:** P-08
@@ -37,16 +37,22 @@ on the software renderer (lavapipe) and on the Intel GPU.
    - `PlatformWindow::schedule_frame` is a no-op on X11. `Window::present` is private.
      Nothing public draws a frame now.
    - So a tab that is ready at a random phase of the tick waits U[0, T] for it.
-2. **The floor of the method is the budget.** Opening a two-line file measured p95
-   **14.5–18.7 ms** (wait p95 12–14 ms, draw ~2.4 ms). For any file, p95 ≥ ~0.95·T + draw
-   ≈ 17 ms on a 60 Hz tick.
-3. **The 10k-line open itself is small.**
-   - Load p95 is 2–4 ms with P-08 (main: 4.9–7.3). It is mostly the first-screen parse:
-     1.6 ms for 160 lines, 3.7 ms for 400.
+2. **The floor of the method is the budget.** Opening a two-line file through the same
+   path measured p95 **8.7–18.7 ms** (median of rounds 14.4–17.2), with draw ~2 ms p50.
+   For any file, p95 ≥ ~0.95·T + draw ≈ 17 ms on a 60 Hz tick.
+3. **The 10k-line open itself fits.** 14 interleaved rounds per renderer, medians of the
+   rounds' p95:
+   - Load is 2.8–3.3 ms with P-08 (main: 6.4–6.6). It is mostly the first-screen parse:
+     1.5 ms p50 for 160 lines, 3.9–4.1 ms for 400.
    - Insert is 0.3 ms.
-   - Draw p95 is 2.4–11 ms, depending on load.
+   - Draw is 5.8–6.2 ms (p50 ~4.1 ms, against ~2.2 ms for the two-line file: about 45
+     more lines to shape and paint; highlighting them is ~0.2 ms).
+   - Work (the open minus the wait) has p95 **10.0–10.1 ms**. The worst round was
+     14.1 ms (main: 12.8–14.0, worst 16.3).
    - The UI thread does none of the load: read, copy and parse run on the background
      executor, and the full parse follows after the first frame (ADR 0150).
+   - Request-to-paint p95 is **20.5–20.6 ms** (main: 23.9–25.7). It is within 16 ms in 2
+     of 28 rounds. The wait p95 is 13.6–14.0 ms on both builds.
 4. **Neither the read nor the rope build matters.** Read is 0.2–0.3 ms and copy 0.02 ms;
    the rope is built inside insert, so ≤ 0.3 ms.
 
@@ -54,7 +60,7 @@ on the software renderer (lavapipe) and on the Intel GPU.
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. Cut the first-screen parse to 160 lines (target line + 160); keep the full parse after the first frame** | Load −1.5 to −2 ms on every large open | — | 160 lines covers a 2160 px window with margin; scrolling past it before the full parse lands (~50 ms) shows unhighlighted lines for a moment | — |
+| **A. Cut the first-screen parse to 160 lines (target line + 160); keep the full parse after the first frame** | Load −2.5 ms p50 on every large open (parse 3.9–4.1 → 1.5 ms) | — | 160 lines covers a 2160 px window with margin; scrolling past it before the full parse lands (~50 ms) shows unhighlighted lines for a moment | — |
 | **B. Report `edit.open` as its work (load + insert + draw) with the wait for the tick reported beside it; keep 16 ms** (proposed) | The budget measures what the IDE controls, as `edit.input` does (frames of work, ADR 0153) | One more number in the JSON | — | Changes what a protected budget means: the lead decides |
 | C. Raise the threshold | — | — | — | Loosening a budget: not allowed |
 | D. Patch GPUI to draw immediately when a tab opens | Saves up to one tick | Fork | — | No fork (ticket). GPUI presents on the tick by design; on macOS (CADisplayLink) and Windows (vsync thread) the same wait exists |
@@ -84,9 +90,10 @@ threshold = 16.0
   emits each part).
 
 ## Consequences
-- With B, `edit.open` p95 on `large-file-10k` is within budget on both renderers. Until B
-  is accepted, the request-to-paint number is reported as measured. It is within budget
-  only in rounds where the tick's phase is kind (P-08's p95 ranged 10–26 ms).
+- With B, `edit.open` p95 on `large-file-10k` is within budget on both renderers in every
+  round measured (worst 14.1 ms). Until B is accepted, the request-to-paint number is
+  reported as measured (P-08's p95 ranged 10–26 ms). It misses the budget, and so does a
+  two-line file's open.
 - At 120 Hz (ProMotion Macs) the tick wait is ≤ 8.3 ms, so request-to-paint p95 is about
   8 + work ≈ 12–15 ms even under the current definition.
 - Upstream note for GPUI (with ADR 0392's): on X11, `schedule_frame` could arm the

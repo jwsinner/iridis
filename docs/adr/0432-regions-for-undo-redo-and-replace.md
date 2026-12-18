@@ -21,7 +21,7 @@ reparses. Project replace in one file (B-05's `apply_file_plan`) set no hint at 
 
 | Option | 1. Performance (undo of a 10k-line reformat) | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. Keep recent bulk edits with their inverses; match an incoming edit by its span and by the text it produced** | Same path as the edit (ADR 0431): 5.8–8.6 ms | Contained in `syntax.rs`; nothing new in gpui-kit | — | Memory: bounded ring |
+| **A. Keep recent bulk edits with their inverses; match an incoming edit by its span and by the text it produced** | Same path as the edit (ADR 0431): undo 4.5–11.6 ms | Contained in `syntax.rs`; nothing new in gpui-kit | — | Memory: bounded ring |
 | B. Treat an undo as a span edit, detached with no focus (ADR 0431's large-span rule) | ~10 ms (one coarse tree edit over the span) | No ring | The view's colours are approximate until the install | — |
 | C. Hook gpui-kit's undo manager to emit our regions | Best | Needs `pub` history APIs (fork) | — | No fork (ticket) |
 | D. A full reparse on undo, off-thread with frozen colours | ~1 ms | Simple | Visible colours wrong for ~50 ms | — |
@@ -53,9 +53,10 @@ Option A (`editor/syntax.rs`):
    any count).
 
 ## Consequences
-- Measured in the app on llvmpipe at load ~20–34, from the UI thread's handler: undo
-  5.8–8.6 ms, redo 7–8 ms, replace 6–6.6 ms, replace undo 5.8 ms. On `main` these took
-  46–149 ms.
+- Measured in the app, the UI thread's handler, 14 interleaved rounds per renderer
+  (median, range). Undo: 7.9 (4.6–9.5) ms on lavapipe and 5.4 (4.5–11.6) on Intel. Redo:
+  7.0 (4.6–38.5) and 5.2 (4.2–9.1). Replace: 6.0 (3.6–7.5) and 3.9 (3.5–7.3). Replace
+  undo: 5.8 (3.5–6.4) and 3.7 (3.3–7.4). On `main` the same handlers took 46–124 ms.
 - Up to 8 MiB of replacement text is held per open large file that saw bulk edits. The
   undo history already holds the same text, so this at most doubles it, and only for the
   last 8 bulk edits.

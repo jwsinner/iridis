@@ -48,7 +48,7 @@ ADR shows it is needed. We pin gpui-kit `=1.0.0` (gpui-base 1.0.0).
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. Shim: one span `replace` + `Split` hint + recent-region ring (ADRs 0361, 0431, 0432); upstream: make `replace_text_in_ranges` public** | UI thread 3.7–8 ms for the reformat (gpui-kit ~3–5 of it) | ~150 lines in `syntax.rs`, tested | One undo step, cursors mapped (ADR 0361) | The hint relies on `replace` reaching the highlighter synchronously (it does, and the text check guards it) |
+| **A. Shim: one span `replace` + `Split` hint + recent-region ring (ADRs 0361, 0431, 0432); upstream: make `replace_text_in_ranges` public** | UI thread 4.5–10.9 ms for the reformat (gpui-kit ~3–5 of it) | ~150 lines in `syntax.rs`, tested | One undo step, cursors mapped (ADR 0361) | The hint relies on `replace` reaching the highlighter synchronously (it does, and the text check guards it) |
 | B. `apply_lsp_edits` with the hunks | N reparses, N undo steps | Simple | Undo walks hunk by hunk | — |
 | C. Fork gpui-base to expose `replace_text_in_ranges` | Unknown vs A (per-edit work × 2,863); undo regions for free | A fork of a pinned dependency to maintain | Same as A | The ticket forbids it unless necessary; it is not necessary, since A meets the budget |
 
