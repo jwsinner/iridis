@@ -97,3 +97,12 @@ Running log of ticket work, decisions and deviations, newest first.
   ConnectionReset flake (reset = PeerClosed). Open: macOS runs, node-list tests on Windows.
 - **Phase A status:** A-01, A-02, A-04, A-07, A-08, A-09, A-10, A-10b, A-11a, A-11, A-12 done.
   A-13 in progress. A-03 (comparators) not started. A-05 not needed unless A-06 reverses.
+- **B-01** merged (ADRs 0120–0124): `ide-doc` canonical store on ropey 2.0.0-beta.1 — the
+  exact rope gpui-component's editor uses, so the store adopts the editor's rope after each
+  change without copying (editor = view; its undo is authoritative while attached). Zero
+  allocations per keystroke; `edit.open` core share 0.22 ms; recovery snapshots off the input
+  path; byte-identical LF/CRLF/mixed/BOM round trips. **Design review (lead):** delete
+  (12.1×), GUI sync (10.1×) and 1 MiB paste (11.4×) sit at the 10× trigger; accepted, because
+  the cost is inside ropey and a second rope type (crop is ~1.5–4× cheaper per op) would add
+  a second edit or conversion to every keystroke. Revisit if gpui-component changes rope.
+  B-02 integration steps are in ADR 0121.

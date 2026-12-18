@@ -1,0 +1,159 @@
+//! Recovery snapshots: schedule, cleanup, and restoration after a real crash (a child
+//! process that aborts with unsaved text).
+
+#![allow(clippy::disallowed_macros)] // HOT-OK: tests only
+
+mod common;
+#[path = "common/fixture.rs"]
+mod fixture;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use ide_doc::{DocStore, RecoveryPolicy, recovery};
+
+const CHILD_ENV: &str = "IDE_DOC_CRASH_CHILD";
+const WAIT: Duration = Duration::from_secs(10);
+
+/// The unsaved text the crashing child produces from `orig`.
+fn edited(orig: &str) -> String {
+    format!("# unsaved é😀\r\n{orig}\nmore\n")
+}
+
+/// Runs in the child: open, edit, let the snapshot be written, then die without cleanup.
+fn child(dir: &Path, file: &Path) -> ! {
+    let mut s = DocStore::with_recovery(dir).unwrap();
+    let id = s.open(file).unwrap();
+    let orig = s.get(id).unwrap().text_string();
+    let d = s.get_mut(id).unwrap();
+    d.insert(0, "# unsaved é😀\r\n").unwrap();
+    let len = d.len();
+    d.insert(len, "\nmore\n").unwrap();
+    assert_eq!(d.text_string(), edited(&orig));
+    s.tick(); // sees the version
+    s.tick(); // unchanged for one tick: snapshot queued
+    assert!(s.flush_recovery(WAIT));
+    // A second untitled buffer.
+    let u = s.create("untitled text\n");
+    let _ = u;
+    s.tick();
+    s.tick();
+    assert!(s.flush_recovery(WAIT));
+    std::process::abort();
+}
+
+#[test]
+fn crash_then_restore_exact_unsaved_text() {
+    if let Ok(spec) = std::env::var(CHILD_ENV) {
+        let (dir, file) = spec.split_once('\n').unwrap();
+        child(Path::new(dir), Path::new(file));
+    }
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("recovery");
+    let file = tmp.path().join("lib.ex");
+    let orig = fixture::large_file(2_000);
+    fs::write(&file, &orig).unwrap();
+
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "crash_then_restore_exact_unsaved_text",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, format!("{}\n{}", dir.display(), file.display()))
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child must crash");
+
+    // The file on disk is untouched; the snapshot holds the unsaved text exactly.
+    assert_eq!(fs::read_to_string(&file).unwrap(), orig);
+    let found = recovery::scan(&dir).unwrap();
+    assert_eq!(found.len(), 2, "{found:?}");
+    let recs: Vec<_> = found.into_iter().map(|(_, r)| r.unwrap()).collect();
+    let rec = recs.iter().find(|r| r.path.is_some()).unwrap();
+    assert_eq!(rec.path.as_deref(), Some(file.as_path()));
+    assert_eq!(rec.text, edited(&orig));
+    assert!(!rec.disk_changed().unwrap());
+    let untitled = recs.iter().find(|r| r.path.is_none()).unwrap();
+    assert_eq!(untitled.text, "untitled text\n");
+
+    // Restore in a new session: the document holds the unsaved text, dirty; saving writes
+    // it and the snapshot goes away.
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let id = s.restore(rec).unwrap();
+    let d = s.get_mut(id).unwrap();
+    assert_eq!(d.text_string(), edited(&orig));
+    assert!(d.is_dirty());
+    d.save().unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited(&orig));
+    untitled.discard().unwrap();
+    s.tick();
+    assert!(s.flush_recovery(WAIT));
+    drop(s); // joins the writer
+    assert!(recovery::scan(&dir).unwrap().is_empty());
+}
+
+#[test]
+fn schedule_snapshots_and_cleans_up() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let file = tmp.path().join("a.ex");
+    fs::write(&file, "abc").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    s.set_recovery_policy(RecoveryPolicy {
+        idle_ticks: 1,
+        max_ticks: 3,
+    });
+    let id = s.open(&file).unwrap();
+    // Clean documents are never snapshotted.
+    s.tick();
+    s.tick();
+    assert!(s.flush_recovery(WAIT));
+    assert!(recovery::scan(&dir).unwrap().is_empty());
+
+    // Continuous typing: a snapshot after max_ticks even though it never pauses.
+    for i in 0..3 {
+        s.get_mut(id).unwrap().insert(i, "x").unwrap();
+        s.tick();
+    }
+    assert!(s.flush_recovery(WAIT));
+    let found = recovery::scan(&dir).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1.as_ref().unwrap().text, "xxxabc");
+
+    // Undo back to the saved text: clean again after refresh, snapshot deleted.
+    let d = s.get_mut(id).unwrap();
+    d.undo().unwrap();
+    d.refresh_dirty();
+    assert!(!d.is_dirty());
+    s.tick();
+    s.tick();
+    assert!(s.flush_recovery(WAIT));
+    drop(s);
+    assert!(recovery::scan(&dir).unwrap().is_empty());
+}
+
+#[test]
+fn close_deletes_snapshot_and_snapshot_all() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let id = s.create("draft");
+    assert!(s.snapshot_all(WAIT));
+    assert_eq!(recovery::scan(&dir).unwrap().len(), 1);
+    s.close(id).unwrap();
+    drop(s);
+    assert!(recovery::scan(&dir).unwrap().is_empty());
+    // Torn or foreign files are reported, not restored.
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("0000000000000001.snap"),
+        "iridis-recovery 1\nversion 1\n\nxx",
+    )
+    .unwrap();
+    let found = recovery::scan(&dir).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].1.is_err());
+}
