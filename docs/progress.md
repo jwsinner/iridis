@@ -253,3 +253,9 @@ Running log of ticket work, decisions and deviations, newest first.
   context menu, search niceties, and C-05 GUI steps 3–5, 8 and 9. Requests: a cancel handle
   for `probe::run` (ide-mix), stop-by-run-id (ide-proc). Windows native tests and demo
   wait for Actions.
+- **GitHub Actions disabled at the founder's request** (2026-12-18). They didn't want CI
+  running on the private repo because of cost. `ci`, `demo` and `perf-nightly` were turned off
+  with `gh workflow disable`; the workflow files stay in the repo, and `gh workflow enable`
+  reverses this. From now on every merge is verified locally (workspace checks, GUI in
+  Docker, xwin compile checks), and Windows demo builds happen without Actions. ADRs 0184,
+  0202 and 0212 describe CI jobs that won't run while Actions is off.
