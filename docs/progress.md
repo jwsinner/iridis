@@ -944,3 +944,16 @@ Running log of ticket work, decisions and deviations, newest first.
   `deps.clean`, with Restore on failure. The founder's hidden Add Dependency is fixed: the
   preview and add buttons sit in a footer that never scrolls. The lead applied ADR 0445: the
   `packages` fixture description now lists the multi-line tuple shape.
+- **C-10 ready to merge** (ADRs 0470–0474, `docs/perf/c-10-iteration.md`). Saving never
+  restarts a VM. The IDE learns that the running app loaded a change from Mix's own compile
+  pub/sub: a loopback listener in `ide-runtime::mix_events`, started with the first session
+  and matched to it by the VM's OS pid. Console output is the fallback for compile errors,
+  `:noop` and Elixir before 1.18. Nothing runs in the user's VM. "Recompile in IEx" types
+  `recompile` only at an empty `iex(N)>` prompt, in trusted folders. Phoenix reloads on the
+  next request as before. The console header and terminal tab show the state: *saved ·
+  Recompile*, *reloaded · 0.16 s*, *compile error* or *compiled elsewhere*. `s2f.app` on
+  phoenix (save → the frame showing *reloaded*): software p50 164 / p95 170 ms, Intel
+  187 / 196 ms. The IDE's share is p95 34 / 75 ms; the rest is the Phoenix compile. The new
+  suite counter `vm.restart` is 0. For the lead: the `s2f-app-phoenix` scenario,
+  `s2f.app.ide` p95 ≤ 100 ms on phoenix, `vm.restart` = 0 on e2e-suite, the manifest
+  entries (ADRs 0472–0473), and a `ctrl-alt-r` Recompile binding for U-01 (ADR 0471).
