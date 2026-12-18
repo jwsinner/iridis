@@ -3,8 +3,9 @@
 This is the first runnable Iridis: the A-04 GUI spike (GPUI + gpui-component) grown into a
 small demo. **It is a spike, not the alpha.** It shows the shell, the editor and the first
 Elixir-aware view. In a trusted folder it starts the language server (Expert) and shows
-diagnostics, hover, completion, go to definition and find references. It doesn't run Mix
-tasks, tests or IEx yet. It makes no stability promises. Please break it and tell us how.
+diagnostics, hover, completion, go to definition and find references, runs your ExUnit
+tests with live results and a failure panel, and runs Mix tasks. It doesn't have IEx or a
+terminal yet. It makes no stability promises. Please break it and tell us how.
 
 ## Run it
 
@@ -110,7 +111,7 @@ toolchain verified and Expert start.
   an alias shows that alias in grey ("— repl").
 - **Commands that can't run yet are greyed, not hidden.** They say why on the row: **Open
   IEx** says "Trust this folder to run project code" in restricted mode, and "Comes with the
-  run dock (not in this build)" once trusted. Pressing Enter on one shows the reason in the
+  runtime console (not in this build)" once trusted. Pressing Enter on one shows the reason in the
   status bar.
 
   ![Palette: "repl" finds Open IEx, disabled in restricted mode](img/palette-alias-disabled.png)
@@ -201,6 +202,70 @@ toolchain verified and Expert start.
     output.
 
     ![Expert status after a crash](img/c04-expert-status-crash.png)
+- **Tests (ExUnit).** The navigator's fourth tab, **TESTS**, lists the project's tests:
+  app → test file → module → `describe` → test.
+  - The tree is read from the test files as soon as the folder opens, before any run and in
+    restricted mode too ("from source"). Tests ExUnit generates (a `for` loop, `doctest`) show
+    a placeholder, "generated: names known after a run", until a run names them; they then
+    appear labelled **runtime**. After a run the badge says **source + last run**, each test
+    shows its result and duration, and modules, describes and files show the worst result
+    below them. Results that came from an older version of the file say "outdated".
+
+    ![Tests before a run](img/tests-navigator-before-run.png)
+    ![Tests after a run: one failure, runtime-discovered doctests](img/tests-navigator-after-run.png)
+  - **Run** from the header (**Run All**, **Rerun Failed**, **Stop**), from a row's ▷ button
+    or its right-click menu, from the palette (**Run All Tests**, **Run Test at Cursor**,
+    **Run Tests in Current File**, **Rerun All Failed Tests**, **Rerun Last Test Run**,
+    **Stop Test Run**), or from the **gutter**: test files show an icon on each module,
+    `describe` and test line (▷ never ran, then the result), and clicking it runs that line.
+    If files are unsaved, Iridis offers **Save All and Run**, **Run Without Saving** or
+    **Cancel** first.
+
+    ![Gutter markers; the RUN dock shows the exact command a gutter click ran](img/tests-gutter-run.png)
+  - Results stream in while the run goes: a 5,000-test suite updates the tree at frame rate
+    without slowing typing. The status bar shows progress, then "Tests: N failing" or "all
+    passed"; click it to open the run.
+  - In restricted mode every run action is greyed with the reason ("Trust this folder to run
+    project code").
+
+    ![Run All disabled in restricted mode](img/tests-run-disabled-untrusted.png)
+  - **Test results.** Click a failed test to open **TEST RESULTS** in the bottom panel: the
+    test, its file and line (click to open), duration and seed; the assertion's code; the
+    **Expected (left)** and **Actual (right)** values with the parts that differ highlighted;
+    the stack frames (your project's frames bold and clickable, dependency frames clickable
+    when the file exists, Elixir/OTP dimmed); the log and console output captured while it
+    ran. **Rerun test (seed N)** and **Rerun original run** reuse the seed (hover for the exact
+    command); **Copy reproduction** copies `cd … && MIX_ENV=test mix test … --seed N` for a
+    terminal. **Rerun All Failed** is at the top.
+
+    ![Failure panel with a struct diff](img/tests-failure-panel.png)
+  - **Stale tests on save** (the checkbox in the TESTS header, or **Toggle Stale Tests on
+    Save** in the palette) runs `mix test --stale` a moment after you save an `.ex`/`.exs`
+    file. It is **off by default**, only works in trusted folders, never gets in the way of a
+    run you start (yours goes first), and stays on after a restart once you turn it on.
+    Results of these runs are marked "stale run" in the tree.
+
+    ![Stale on save, still on after a restart](img/tests-stale-setting.png)
+- **RUN dock.** The bottom panel's **RUN** tab (a dot while something runs) lists the test runs
+  and Mix tasks of this session, newest first. The selected one shows the exact command
+  (**Copy**), the folder it runs in and its build directory, its state and elapsed time, a
+  **Cancel** (queued) or **Stop** button, and its output (the start of very long output is cut,
+  and a line says how much). Finished entries keep the exit code, duration, time spent queued
+  or waiting for Mix, the Elixir/OTP version and the names (not values) of the environment
+  variables Iridis set.
+  - Runs and Mix tasks that need the same build directory wait their turn ("Queued").
+  - If another `mix` (for example in a terminal) holds the build directory, the run says
+    **Waiting for Mix (the build directory held by process N)** until it gets it.
+  - While your build or tests run, Expert steps back ("Expert yields to your build"), so
+    completion may be a little slower until it ends.
+
+    ![Waiting for a mix compile started in a terminal](img/run-dock-waiting-for-mix.png)
+- **Mix commands** (trusted folders, palette): **Mix: Compile**, **Mix: Get Dependencies**
+  and **Mix: Run Task…** (type a task and its arguments, for example `ecto.migrate` or
+  `hex.outdated`). They run in the RUN dock through the same queue, from the umbrella app of
+  the open file when there is one, and offer to save unsaved files first.
+
+  ![mix compile in the RUN dock](img/run-dock-mix-compile.png)
 - **About / Performance** (palette) shows startup timings, project-walk and outline timings,
   and where the log file is.
 
@@ -231,7 +296,12 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 ## Known limitations
 
-- **No Mix tasks, tests, IEx or terminal yet.**
+- **No IEx, runtime console or terminal yet.** Tests and Mix tasks run, but there is no
+  input to a running task (it can be stopped), and no keyboard shortcuts for test commands
+  yet (use the palette, the TESTS header or the gutter).
+- **Tests:** ExUnit only (no coverage, no partitioned runs, no per-test history). The failure
+  panel's diff compares the printed values token by token, not as Elixir terms. "Stale tests
+  on save" uses saved files only.
 - **Language features need a trusted folder** and Expert. Expert builds the project the
   first time, which can take a minute or more on a large project with many dependencies.
   Until it is ready, hover and completion stay empty, and the status bar says what it is
@@ -248,8 +318,8 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
   `end` (planned); in CRLF files new lines are LF (existing line endings are kept). HEEx files
   get no auto-pair context, and the first `.heex` file you open costs a short pause.
-- **One window, one editor group.** No splits, session restore, settings or keybinding
-  customization.
+- **One window, one editor group.** No splits, session restore, settings (beyond the stale
+  tests switch) or keybinding customization.
 - **Project search** shows at most 20,000 matches and skips binary files and files over
   32 MB. There is no "replace" for a single result from the results list yet; use the
   preview's checkboxes.

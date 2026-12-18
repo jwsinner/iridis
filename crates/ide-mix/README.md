@@ -207,7 +207,8 @@ whose probe fails stays fully usable (editing, Expert if it starts, tests).
 
 ## GUI integration for C-05 (for the lead agent to schedule; ide-ui is not touched here)
 
-In order; decisions in ADRs 0170–0172.
+In order; decisions in ADRs 0170–0172. Status: steps 1–7 and 9 are done (C-04, Phase D GUI;
+ADR 0272); step 8 waits for C-08.
 
 1. **One queue.** At startup create `JobQueue::new(sup.clone())` with the IDE's single
    `Supervisor` (the same one Expert, ide-exunit and the runtime use, so

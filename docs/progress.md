@@ -311,3 +311,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - Lead applied the ADR 0256 budget `s2f.test.ide` p95 ≤ 200 ms on `library`, plus its manifest entry.
   - Lead also stopped two `mix run` nodes an earlier lane had leaked; they had been orphaned for 4.5 h in `scratchpad/dist`.
   - Left: all D GUI work (9-step checklist in the ide-exunit README).
+- **Phase D GUI** on `ticket/d-gui` (ADRs 0270–0275, docs/perf/d-gui.md), with C-05 GUI steps 3, 5 and 9.
+  - TESTS navigator (from source before trust and before any run, then live), gutter markers that run their line, palette and context-menu run actions, disabled with the reason when untrusted.
+  - RUN dock for test runs and Mix jobs: exact command, Queued / Waiting for Mix (held by process N), Stop/Cancel, records, bounded output. Palette Mix: Compile / Get Dependencies / Run Task… through the queue.
+  - TEST RESULTS (W2): left/right with diff highlights, clickable frames, reruns with seed, Copy reproduction, Rerun All Failed. Stale on save: off by default, persisted in `settings.txt`.
+  - 5,018-test run: event → frame p95 7.8–11.4 ms. `s2f.test.ide` p50 161.5 / p95 179.4 ms in the proposed perf-e2e scenario (TOML in ADR 0275); perf-e2e now judges budgets on `.ide` parts. No startup or edit.input regression.
+  - Left: C-05 step 8 (needs C-08); the gutter has no tooltip; no keybindings for test commands.
