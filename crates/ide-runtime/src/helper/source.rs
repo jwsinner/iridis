@@ -262,9 +262,38 @@ pub fn unix_secs(t: SystemTime) -> i64 {
         .map_or(0, |d| d.as_secs().min(i64::MAX as u64) as i64)
 }
 
+/// The `defmodule` line for a module line the VM reported. Elixir's documentation chunk
+/// annotates a module with its `@moduledoc` line when it has one (one or a few lines below
+/// `defmodule`); the editor, which has the file's text anyway, calls this when it opens the
+/// file. Looks at most 8 lines up; returns `line` unchanged when no `defmodule` is found
+/// (Erlang modules: their line is the `-module` attribute already).
+pub fn refine_module_line(text: &str, line: u32) -> u32 {
+    if line == 0 {
+        return line;
+    }
+    let lines: Vec<&str> = text.lines().take(line as usize).collect();
+    let start = lines.len().saturating_sub(9);
+    for (i, l) in lines.iter().enumerate().skip(start).rev() {
+        if l.trim_start().starts_with("defmodule ") {
+            return i as u32 + 1;
+        }
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_line_moves_to_defmodule() {
+        let text = "defmodule A do\n  @moduledoc \"x\"\n  def f, do: 1\nend\n";
+        assert_eq!(refine_module_line(text, 2), 1);
+        assert_eq!(refine_module_line(text, 1), 1);
+        assert_eq!(refine_module_line("-module(a).\n", 1), 1);
+        let far = "defmodule A do\n\n\n\n\n\n\n\n\n\n\n  @moduledoc false\n";
+        assert_eq!(refine_module_line(far, 12), 12);
+    }
 
     struct Dirty(PathBuf);
     impl BufferState for Dirty {

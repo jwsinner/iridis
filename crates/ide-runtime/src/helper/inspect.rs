@@ -814,25 +814,14 @@ impl Inspector {
             && let Some(r) = p.poll()
         {
             self.pending = None;
-            self.latency = self.started.map(|s| s.elapsed());
-            self.state = match r {
-                Ok(s) => InspectorState::Ready(TermView::new(s)),
-                Err(e) => InspectorState::Failed(InspectError::from(e, self.opts.timeout)),
-            };
+            self.snapshot_done(r);
             changed = true;
         }
         if let Some((_, p)) = &mut self.part
             && let Some(r) = p.poll()
         {
             let (req, _) = self.part.take().expect("part in flight");
-            match r {
-                Ok(s) => {
-                    if let InspectorState::Ready(v) = &mut self.state {
-                        v.attach(&req, s);
-                    }
-                }
-                Err(e) => self.last_error = Some(InspectError::from(e, self.opts.timeout)),
-            }
+            self.part_done(&req, r);
             changed = true;
         }
         changed
@@ -841,10 +830,32 @@ impl Inspector {
     /// Blocks until the snapshot (and any part fetch) is answered; for background threads
     /// and tests.
     pub fn wait(&mut self) {
-        while self.pending.is_some() || self.part.is_some() {
-            if !self.poll() {
-                std::thread::sleep(Duration::from_millis(2));
+        if let Some(p) = self.pending.take() {
+            let r = p.wait();
+            self.snapshot_done(r);
+        }
+        if let Some((req, p)) = self.part.take() {
+            let r = p.wait();
+            self.part_done(&req, r);
+        }
+    }
+
+    fn snapshot_done(&mut self, r: Result<StateSnapshot, RuntimeError>) {
+        self.latency = self.started.map(|s| s.elapsed());
+        self.state = match r {
+            Ok(s) => InspectorState::Ready(TermView::new(s)),
+            Err(e) => InspectorState::Failed(InspectError::from(e, self.opts.timeout)),
+        };
+    }
+
+    fn part_done(&mut self, req: &FetchRequest, r: Result<StateSnapshot, RuntimeError>) {
+        match r {
+            Ok(s) => {
+                if let InspectorState::Ready(v) = &mut self.state {
+                    v.attach(req, s);
+                }
             }
+            Err(e) => self.last_error = Some(InspectError::from(e, self.opts.timeout)),
         }
     }
 }

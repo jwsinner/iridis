@@ -527,12 +527,24 @@ impl RuntimeRun {
                 .and_then(|t| t.checked_sub(i.uptime)),
             _ => None,
         };
+        // The node list's own entry is newer than the attach-time identity (distribution
+        // can start or stop while the app runs).
+        let own = self
+            .session
+            .as_ref()
+            .map(|s| s.node_table().own())
+            .filter(|o| !o.name.is_empty());
         RunStatus {
             identity: self.identity,
             state: self.state.clone(),
             connection,
-            node: info.map(|i| i.node.clone()),
-            distribution_disabled: info.is_some_and(|i| i.distribution == Distribution::Disabled),
+            node: own
+                .map(|o| o.name.clone())
+                .or_else(|| info.map(|i| i.node.clone())),
+            distribution_disabled: match own {
+                Some(o) => !o.alive,
+                None => info.is_some_and(|i| i.distribution == Distribution::Disabled),
+            },
             otp: info.map(|i| i.otp_release.clone()),
             erts: info.map(|i| i.erts_vsn.clone()),
             elixir: info.and_then(|i| i.elixir_vsn.clone()),
