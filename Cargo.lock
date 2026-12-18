@@ -4871,6 +4871,7 @@ dependencies = [
  "ide-doc",
  "ide-exunit",
  "ide-fs",
+ "ide-git",
  "ide-hex",
  "ide-index",
  "ide-lsp",

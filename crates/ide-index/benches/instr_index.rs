@@ -106,11 +106,46 @@ fn highlight_setup() -> HighlightInput {
     (f, r0..r1, h, out)
 }
 
+/// The first 60 lines of `f`.
+fn first_screen(f: &ParsedFile) -> Range<usize> {
+    0..f.lines()
+        .line_start(60)
+        .map_or(f.text().len(), |b| b as usize)
+}
+
+/// The `~H`-heavy LiveView component fixture, whole, highlighter warm (HEEx trees cached).
+fn heex_setup() -> HighlightInput {
+    let f = ParsedFile::new(include_str!("../../../fixtures/parse/heex_component.ex"));
+    let range = 0..f.text().len();
+    let mut h = Highlighter::new();
+    let mut out = Vec::new();
+    h.highlight(&f, range.clone(), &mut out);
+    (f, range, h, out)
+}
+
 #[library_benchmark]
 #[bench::window_60_lines(setup = highlight_setup)]
-fn highlight((f, range, mut h, mut out): HighlightInput) -> usize {
-    h.highlight(&f, range, &mut out);
-    black_box(out.len())
+#[bench::heex_component(setup = heex_setup)]
+fn highlight((f, range, mut h, mut out): HighlightInput) -> HighlightInput {
+    h.highlight(&f, range.clone(), &mut out);
+    // Returned, so dropping the parsed file is not counted.
+    black_box((f, range, h, out))
+}
+
+/// Parsed in setup (the grammar is loaded); nothing of the highlighter exists yet.
+fn cold_setup() -> ParsedFile {
+    fixture_3k().0
+}
+
+// Startup (ticket P-05): the first highlight in a process, from nothing: whatever the
+// highlighter prepares once per process, plus the first screen of `parse-3k`.
+#[library_benchmark]
+#[bench::first_screen_3k(setup = cold_setup)]
+fn highlight_cold(f: ParsedFile) -> (ParsedFile, Highlighter, Vec<HighlightSpan>) {
+    let mut h = Highlighter::new();
+    let mut out = Vec::new();
+    h.highlight(&f, first_screen(&f), &mut out);
+    black_box((f, h, out))
 }
 
 type KeystrokeInput = (
@@ -165,6 +200,7 @@ library_benchmark_group!(
         reparse_deferred_one_char,
         extract,
         highlight,
+        highlight_cold,
         keystroke_editor_path
     ]
 );

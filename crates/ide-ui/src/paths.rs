@@ -1,7 +1,10 @@
 //! App-data locations, the remembered session, and what to open at startup.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use ide_fs::session::{Session as FsSession, SessionStore};
 
 /// Environment variable overriding the app-data directory (state, logs and caches) with one
 /// directory: isolated profiles, and fresh "first-ever launch" state for `perf-e2e` cold runs.
@@ -42,13 +45,19 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
-const SESSION_FILE: &str = "session.txt";
-const SESSION_HEADER: &str = "iridis-session 1";
+const LEGACY_SESSION_FILE: &str = "session.txt";
+const LEGACY_SESSION_HEADER: &str = "iridis-session 1";
 /// Written by demo builds before sessions existed; read as a fallback.
 const LEGACY_LAST_FOLDER: &str = "last-folder.txt";
 
-/// The workspace state remembered between launches (ticket B-06 replaces it with the real
-/// session store): the folder, its open tabs in order, and the active tab.
+/// The session store: `<data dir>/sessions` (B-06; `ide_fs::session`, ADR 0323).
+pub fn session_store() -> Option<SessionStore> {
+    data_dir().map(|d| SessionStore::new(d.join("sessions")))
+}
+
+/// The workspace state remembered between launches: the folder, its open tabs in order,
+/// the active tab, each tab's view (cursor, selection, scroll) and the window layout.
+/// Stored per folder by `ide_fs::session::SessionStore`; the last one opens at startup.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
     /// Project folder.
@@ -57,14 +66,39 @@ pub struct Session {
     pub tabs: Vec<PathBuf>,
     /// The active file (one of `tabs`).
     pub active: Option<PathBuf>,
+    /// The editor's view string per tab (`editor::view_string`), by path.
+    pub views: HashMap<PathBuf, String>,
+    /// The workspace's layout lines (`Workspace::layout_string`).
+    pub layout: String,
 }
 
 impl Session {
-    /// Parses the session file format: a header line, then `folder <path>`, `tab <path>` and
-    /// `active <path>` lines. Unknown lines are ignored; a wrong header gives an empty session.
-    pub fn parse(text: &str) -> Session {
+    /// The session as the store saved it.
+    pub fn from_saved(s: FsSession) -> Session {
+        let active = s.active_doc().map(|d| d.path.clone());
+        let mut views = HashMap::new();
+        let mut tabs = Vec::with_capacity(s.documents.len());
+        for d in s.documents {
+            if !d.view.is_empty() {
+                views.insert(d.path.clone(), d.view);
+            }
+            tabs.push(d.path);
+        }
+        Session {
+            folder: Some(s.root),
+            tabs,
+            active,
+            views,
+            layout: s.layout,
+        }
+    }
+
+    /// Parses the pre-B-06 `session.txt`: a header line, then `folder <path>`, `tab <path>`
+    /// and `active <path>` lines. Unknown lines are ignored; a wrong header gives an empty
+    /// session.
+    pub fn parse_legacy(text: &str) -> Session {
         let mut lines = text.lines();
-        if lines.next().map(str::trim_end) != Some(SESSION_HEADER) {
+        if lines.next().map(str::trim_end) != Some(LEGACY_SESSION_HEADER) {
             return Session::default();
         }
         let mut s = Session::default();
@@ -87,36 +121,20 @@ impl Session {
         s
     }
 
-    /// The session file's text.
-    pub fn to_text(&self) -> String {
-        let mut out = String::from(SESSION_HEADER);
-        out.push('\n');
-        let mut line = |key: &str, p: &Path| {
-            out.push_str(key);
-            out.push(' ');
-            out.push_str(&p.to_string_lossy());
-            out.push('\n');
-        };
-        if let Some(f) = &self.folder {
-            line("folder", f);
-        }
-        for t in &self.tabs {
-            line("tab", t);
-        }
-        if let Some(a) = &self.active {
-            line("active", a);
-        }
-        out
-    }
-
-    /// Reads the saved session (one small file; called once at startup). Falls back to the
-    /// pre-session `last-folder.txt`. Missing or unreadable files give an empty session.
+    /// Reads the last session (two small files; called once at startup, ≈ 20 µs). Falls
+    /// back to the pre-store `session.txt`, then `last-folder.txt`. Missing or unreadable
+    /// files give an empty session.
     pub fn load() -> Session {
         let Some(dir) = data_dir() else {
             return Session::default();
         };
-        if let Ok(text) = std::fs::read_to_string(dir.join(SESSION_FILE)) {
-            return Session::parse(&text);
+        match session_store().map(|s| s.load_last()) {
+            Some(Ok(Some(s))) => return Session::from_saved(s),
+            Some(Err(e)) => log::warn!("could not read the last session: {e}"),
+            _ => {}
+        }
+        if let Ok(text) = std::fs::read_to_string(dir.join(LEGACY_SESSION_FILE)) {
+            return Session::parse_legacy(&text);
         }
         let folder = std::fs::read_to_string(dir.join(LEGACY_LAST_FOLDER))
             .ok()
@@ -127,17 +145,24 @@ impl Session {
         }
     }
 
-    /// Writes the session (atomically: temporary file, then rename). Blocking file I/O: call
-    /// it off the UI thread. Best effort; failures are logged.
-    pub fn save(&self) {
-        let Some(dir) = data_dir() else { return };
-        let _ = std::fs::create_dir_all(&dir);
-        let tmp = dir.join("session.txt.tmp");
-        let r = std::fs::write(&tmp, self.to_text())
-            .and_then(|()| std::fs::rename(&tmp, dir.join(SESSION_FILE)));
-        if let Err(e) = r {
-            log::warn!("could not save the session: {e}");
+    /// The saved session of `root` (blocking file I/O: off the UI thread).
+    pub fn load_for(root: &Path) -> Option<Session> {
+        match session_store()?.load(root) {
+            Ok(s) => s.map(Session::from_saved),
+            Err(e) => {
+                log::warn!("could not read the session of {}: {e}", root.display());
+                None
+            }
         }
+    }
+}
+
+/// Writes `session` (atomically). Blocking file I/O: call it off the UI thread. Best
+/// effort; failures are logged.
+pub fn save_session(session: &FsSession) {
+    let Some(store) = session_store() else { return };
+    if let Err(e) = store.save(session) {
+        log::warn!("could not save the session: {e}");
     }
 }
 
@@ -248,19 +273,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_round_trips() {
-        let s = Session {
-            folder: Some(PathBuf::from("/p/q r")),
-            tabs: vec![PathBuf::from("/p/q r/a.ex"), PathBuf::from("/p/q r/b.ex")],
-            active: Some(PathBuf::from("/p/q r/b.ex")),
-        };
-        assert_eq!(Session::parse(&s.to_text()), s);
+    fn session_round_trips_through_the_store() {
+        let mut fs = FsSession::new("/p/q r");
+        for (p, v) in [("/p/q r/a.ex", "c 3:4"), ("/p/q r/b.ex", "")] {
+            fs.documents.push(ide_fs::session::SessionDoc {
+                path: PathBuf::from(p),
+                view: v.to_owned(),
+                stamp: None,
+            });
+        }
+        fs.active = Some(1);
+        fs.layout = "nav files".to_owned();
+        let s = Session::from_saved(fs);
+        assert_eq!(s.folder.as_deref(), Some(Path::new("/p/q r")));
+        assert_eq!(s.tabs.len(), 2);
+        assert_eq!(s.active.as_deref(), Some(Path::new("/p/q r/b.ex")));
+        assert_eq!(s.views.len(), 1);
+        assert_eq!(s.views[Path::new("/p/q r/a.ex")], "c 3:4");
+        assert_eq!(s.layout, "nav files");
     }
 
     #[test]
-    fn bad_session_files_are_empty_or_repaired() {
-        assert_eq!(Session::parse("garbage\nfolder /x\n"), Session::default());
-        let s = Session::parse("iridis-session 1\nfolder /x\ntab /x/a\nactive /x/zzz\nnope\n");
+    fn legacy_session_files_still_open() {
+        assert_eq!(
+            Session::parse_legacy("garbage\nfolder /x\n"),
+            Session::default()
+        );
+        let s =
+            Session::parse_legacy("iridis-session 1\nfolder /x\ntab /x/a\nactive /x/zzz\nnope\n");
         assert_eq!(s.folder.as_deref(), Some(Path::new("/x")));
         assert_eq!(s.tabs, vec![PathBuf::from("/x/a")]);
         assert_eq!(s.active, None, "active must be one of the tabs");

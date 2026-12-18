@@ -6,9 +6,10 @@
 //! place of gpui-component's tree-sitter highlighter, so an open `.ex` file is parsed once:
 //! the same incremental tree drives highlighting (ide-index's range highlighter, ADR 0009),
 //! folds, bracket matching, the auto-pairing context, breadcrumbs and the Application view.
-//! Its compiled highlight queries are process-wide and prepared on a background thread at
-//! startup ([`ide_index::prepare_highlighting`]), which removes gpui-component's ~90 ms
-//! per-tab query compile from the UI thread (A-13 finding 1).
+//! ide-index's highlighter compiles no tree-sitter query (ADR 0330: `highlights.scm` as Rust
+//! rules over the tree), so the first Elixir tab is highlighted in its first frame with no
+//! startup preparation; this removed gpui-component's ~90 ms per-tab query compile (A-13
+//! finding 1) and then ide-index's own ~95 ms one (P-05).
 //!
 //! The parse is shared with the tab ([`SharedParse`]). Large files open with a parse of
 //! their first screen ([`DocParse::partial`]) while the whole file parses in the
@@ -149,8 +150,7 @@ impl ElixirHighlighter {
     fn new(parse: SharedParse) -> Self {
         Self {
             parse,
-            // The queries were compiled at startup (`prepare_highlighting`); this only builds
-            // a query cursor and a HEEx parser.
+            // No query compile (ADR 0330): buffers and a HEEx parser.
             highlighter: RefCell::new(Highlighter::new()),
             spans: RefCell::new(Vec::new()),
             cache: RefCell::new(None),

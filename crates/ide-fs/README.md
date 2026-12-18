@@ -49,6 +49,11 @@ ignored directories, symlinked directories, `node_modules`, `.elixir_ls` and `.e
 
 ## GUI integration (what `ide-ui` must change; nothing in ide-ui was changed by B-03/B-06)
 
+Status: steps 1–4 were done by the B-03 GUI lane (ADR 0193); step 5 (session restore) by
+the Phase C GUI lane (ADR 0323, `paths.rs`, `workspace_session.rs`,
+`editor/session_view.rs`), with the compare view for files changed on disk (ADR 0321) and
+the Files context menu (ADR 0325).
+
 The current GUI keeps compiling and working unchanged (`tests/gui_contract.rs` exercises
 every call it makes). Visible differences with the unchanged GUI: `deps/`, `_build/`,
 `cover/`, `doc/` now appear as folders that look empty when expanded, and git-ignored

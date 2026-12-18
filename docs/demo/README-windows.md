@@ -66,13 +66,59 @@ toolchain verified and Expert start.
 - **The tree follows the disk.** Files created, renamed or deleted outside Iridis appear
   within a moment, without losing what you had expanded. If an open file changes on disk
   and you have no unsaved edits, it reloads by itself. If you do have unsaved edits, a bar
-  says so and offers **Reload** or **Keep mine** (`docs/demo/img/changed-on-disk.png`):
-  Iridis never replaces your unsaved text by itself. A file renamed on disk stays open under
+  says so and offers **Reload**, **Keep mine** or **Compare**
+  (`docs/demo/img/changed-on-disk.png`): Iridis never replaces your unsaved text by itself.
+  **Compare** shows the file on disk next to your edits, with the same two choices
+  (`docs/demo/img/compare-changed-on-disk.png`). A file renamed on disk stays open under
   its new name, and a deleted one is shown struck through.
 - **File operations** in the palette: **New File…** (type `accounts/ledger.ex` to create the
   folder too), **New Folder…**, **Rename…** and **Delete…**. They act on the selected entry
   in Files, or on the open file. Delete says how many files and folders it removes and asks
-  first (`docs/demo/img/delete-confirm.png`).
+  first (`docs/demo/img/delete-confirm.png`). Right-click an entry for the same commands
+  plus **Reveal in File Manager**, **Copy Path**, **Copy Relative Path** and, for a changed
+  file, **Open Changes** (`docs/demo/img/files-context-menu.png`).
+- **The navigator's tabs are icons** (Files, Application, Search, Tests, Changes,
+  Packages); hover one for its name and shortcut. The open one's name is written next to
+  them.
+- **Reopening a project puts you back where you were**: the same files in the same order,
+  the active one in front, each with its cursor, selection and scroll position, the same
+  navigator tab, bottom panel and expanded folders. Iridis saves this about a second after
+  you change something, and when you quit.
+- **Git** (also in restricted mode: Iridis reads the repository itself and never runs `git`
+  or writes to `.git`):
+  - The status bar shows the branch (or the commit when detached, "no commits" for a new
+    repository), an operation in progress such as **REBASING**, ahead/behind counts, and
+    how many files changed. Click it to see the changes.
+  - Files shows changed files in colour with a letter (M modified, A added, U untracked,
+    D deleted, R renamed, C conflict) and a dot on folders that contain changes
+    (`docs/demo/img/git-files-badges.png`).
+  - **CHANGES** (Ctrl+Shift+G) lists every changed file with git's two status letters
+    (staged, then unstaged) (`docs/demo/img/git-changes.png`). Click one for its diff; right-click for the staged diff, the
+    file, or Files. Staging and committing stay in your terminal.
+  - Open files show coloured bars next to the line numbers (green added, blue modified, red
+    mark where lines were deleted) and marks in the scrollbar; they follow your typing.
+    Click a bar for the diff at that place; **Go to Next Change** (Alt+F5) and **Go to
+    Previous Change** (Shift+Alt+F5) jump between them.
+  - The diff view (`docs/demo/img/git-diff.png`) shows the index against your file
+    (unsaved edits included) side by side or unified, with **Copy as Patch** and **Open
+    File**; Esc closes it. **Git: Open Staged Changes** shows `HEAD` against the index.
+- **Packages** (the box icon, or **Search Hex Packages** / **Add Dependency…** in the
+  palette): type to search hex.pm (`docs/demo/img/hex-search.png`). Each row says whether
+  the package is already in your project. With an empty search box the list shows your
+  declared dependencies, with buttons to open their source in `deps/` and their docs on
+  HexDocs. Every list says when its data was fetched, and when you are offline it says it
+  shows older data.
+  - Click a package for its description, licences, links and downloads, then choose the
+    release (retired and pre-releases are marked), the requirement (checked as you type;
+    **Exact** pins it), `only:` environments, **Runtime**, and, in an umbrella, which app's
+    `mix.exs`. **Preview Change** shows exactly what changes in `mix.exs`
+    (`docs/demo/img/hex-add-preview.png`). If the package is already declared it shows you
+    where; if your `deps` is built in a way Iridis will not edit, it gives you the line to
+    copy and points at the places it could go.
+  - **Add Dependency** (trusted folders only; in restricted mode the button offers to trust
+    the folder) makes the edit in the open `mix.exs` as one undoable change, or writes the
+    file if it is not open, and shows `mix.exs` at the new line (`docs/demo/img/hex-added.png`). Then run **Mix: Get
+    Dependencies**.
 - **Editor.** Tabs show a dirty dot for unsaved changes, and undoing back to the saved
   text clears it. Middle-click a tab to close it. Highlighting uses tree-sitter in three
   modes:
@@ -287,6 +333,8 @@ toolchain verified and Expert start.
 | Toggle line comment | Ctrl+/ |
 | Toggle navigator | Ctrl+B |
 | Show files / Application view | Ctrl+Shift+E / Ctrl+Shift+A |
+| Show changes (git) | Ctrl+Shift+G |
+| Next / previous change | Alt+F5 / Shift+Alt+F5 |
 | Find in project | Ctrl+Shift+F |
 | Find in file | Ctrl+F |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
@@ -318,8 +366,12 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
   `end` (planned); in CRLF files new lines are LF (existing line endings are kept). HEEx files
   get no auto-pair context, and the first `.heex` file you open costs a short pause.
-- **One window, one editor group.** No splits, session restore, settings (beyond the stale
-  tests switch) or keybinding customization.
+- **One window, one editor group.** No splits, settings (beyond the stale tests switch) or
+  keybinding customization. The navigator's width is not remembered.
+- **Git is read-only**: no staging, committing, branches or blame in Iridis yet; use a
+  terminal. Gutter bars have no hover preview (click them for the diff).
+- **Adding a dependency stops at `mix.exs`**: fetching it is **Mix: Get Dependencies**.
+  Docs of installed dependencies open on HexDocs in your browser.
 - **Project search** shows at most 20,000 matches and skips binary files and files over
   32 MB. There is no "replace" for a single result from the results list yet; use the
   preview's checkboxes.

@@ -129,6 +129,14 @@ IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-hex --test fetch -- --ignored --nocaptur
 
 ## GUI integration checklist (C-11/C-12 GUI half; ide-ui is not touched here)
 
+Done in `crates/ide-ui/src/hex_ui/` and `workspace_hex.rs` (ADRs 0326–0327), steps 1–8 and
+10 as written, with these differences: the client is created on the first background call,
+not at startup (step 1); the `hex.search` measurement is logged per search, not yet a perf
+span (step 3); step 9's Docs opens HexDocs at the locked version in the browser for every
+project (the native rendering of `fetch_installed_docs` for trusted, built projects is not
+wired). Applying stops at the edit: `Workspace::dependency_added` is the C-13 hook
+(`DepTransaction::begin` before the write in `hex_apply`).
+
 In order. Decisions: ADRs 0230–0235.
 
 1. **One client.** At startup create `HexClient::new()` and keep it (it is `Send + Sync`)
@@ -195,7 +203,10 @@ In order. Decisions: ADRs 0230–0235.
 
 ## GUI integration checklist for C-13 fetch and rollback (ide-ui is not touched here)
 
-In order, continuing from item 8 above. Decisions: ADRs 0312, 0313.
+In order, continuing from item 8 above. Decisions: ADRs 0312, 0313. The Phase C GUI's
+apply path (`hex_apply`, ADR 0327) already stops at `Workspace::dependency_added`: take the
+snapshot (`DepTransaction::begin`) before its write, and continue there with item 1's
+`apply`/`edited` and `fetch`.
 
 1. **Confirm.** The preview's Confirm button (trusted projects only; untrusted it reads
    "Trust this folder to add dependencies" and opens the trust banner) runs, on a worker:
