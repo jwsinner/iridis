@@ -312,3 +312,53 @@ fn insertions_keep_formatted_files_formatted() {
     eprintln!("{checked} insertions stay mix-formatted");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn removals_keep_formatted_files_formatted() {
+    if !enabled() {
+        return;
+    }
+    let root = tmp("fmt-remove");
+    let (sup, token, tc) = trusted(&root);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/packages");
+    let script = "[f] = System.argv(); s = File.read!(f); IO.puts(IO.iodata_to_binary([Code.format_string!(s), \"\\n\"]) == s)";
+    let mut checked = 0;
+    for name in [
+        "simple",
+        "comments",
+        "declared",
+        "multiline_tuple",
+        "umbrella",
+        "umbrella/apps/web",
+        "umbrella/apps/core",
+    ] {
+        let text = std::fs::read_to_string(fixtures.join(name).join("mix.exs"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let g = root.join("orig.exs");
+        std::fs::write(&g, &text).unwrap();
+        let before = elixir(&sup, &token, &tc, script, &[g.to_str().unwrap()]);
+        assert_eq!(before.trim(), "true", "{name} is formatted");
+        let analysis = ide_hex::planner::analyze(&text);
+        for e in &analysis.entries {
+            let dep = e.name.clone().unwrap();
+            let ide_hex::RemoveOutcome::Edit { plan, .. } =
+                ide_hex::plan_remove(&text, &dep).unwrap()
+            else {
+                panic!("{name} - {dep}")
+            };
+            let f = root.join(format!("{}-{dep}.exs", name.replace('/', "_")));
+            std::fs::write(&f, &plan.new_text).unwrap();
+            let after = elixir(&sup, &token, &tc, script, &[f.to_str().unwrap()]);
+            assert_eq!(
+                after.trim(),
+                "true",
+                "{name} - {dep} stays formatted:\n{}",
+                plan.new_text
+            );
+            checked += 1;
+        }
+    }
+    eprintln!("{checked} removals stay mix-formatted");
+    let _ = std::fs::remove_dir_all(&root);
+}

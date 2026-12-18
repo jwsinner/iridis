@@ -143,7 +143,9 @@ What to check on Windows (please report each):
     release (retired and pre-releases are marked), the requirement (checked as you type;
     **Exact** pins it), `only:` environments, **Runtime**, and, in an umbrella, which app's
     `mix.exs`. **Preview Change** shows exactly what changes in `mix.exs`
-    (`docs/demo/img/hex-add-preview.png`). If the package is already declared it shows you
+    (`docs/demo/img/hex-add-preview.png`). Preview Change, **Add Dependency** and **Cancel**
+    sit in a bar at the bottom of the view that does not scroll, so the button is always in
+    view after the preview (`docs/demo/img/hex-add-footer.png`). If the package is already declared it shows you
     where; if your `deps` is built in a way Iridis will not edit, it gives you the line to
     copy and points at the places it could go.
   - **Add Dependency** (trusted folders only; in restricted mode the button offers to trust
@@ -167,6 +169,29 @@ What to check on Windows (please report each):
       click.
     - Escape or × hides the fetch. **Show Dependency Fetch** in the palette brings it back
       until the next one.
+  - **Removing a dependency** (trusted folders only). Use the **−** box icon at the end of an
+    INSTALLED row, right-click the row and choose **Remove Dependency…**
+    (`docs/demo/img/hex-remove-menu.png`), or **Remove…** at the top of a declared package's
+    view (`docs/demo/img/hex-package-remove.png`). The editor area then shows the removal
+    before anything changes (`docs/demo/img/hex-remove-confirm.png`):
+    - **Change to mix.exs:** the exact edit. Usually that is one deleted line. Comments
+      stay, and so do the other entries, byte for byte. In an umbrella, **From** picks
+      which app's `mix.exs`. If your `deps` is built by code (`if`, `++`, a helper), nothing
+      is edited, and buttons take you to the declaration to remove it by hand.
+    - **Use in project code:** how many references to the package's modules your code
+      has, in which files, and the first five places (click one to open it). If there are
+      any, the button says **Remove Anyway**.
+    - **mix.lock:** whether another dependency still needs it, so it stays locked
+      (`docs/demo/img/hex-remove-still-needed.png`), or which entries
+      `mix deps.unlock --unused` should drop.
+    - **Also delete deps/<name>** runs `mix deps.clean <name>` afterwards
+      (`docs/demo/img/hex-remove-clean.png`). It is offered only when nothing else
+      needs that folder. Otherwise `deps/` is left as it is.
+    - **Remove Dependency** edits `mix.exs` (one undoable change, saved) and runs
+      `mix deps.unlock --unused` through the job queue. The fetch view then shows the
+      `mix.lock` changes (`docs/demo/img/hex-removed.png`). If the command fails or you
+      cancel, **Restore mix.exs (put the dependency back)** and **Restore mix.lock** follow
+      the same rules as for adding. Removing never needs the network.
 - **Editor.** Tabs show a dirty dot for unsaved changes, and undoing back to the saved
   text clears it. Middle-click a tab to close it. Highlighting uses tree-sitter in three
   modes:

@@ -138,10 +138,10 @@ What to check on your Mac (please report each):
 4. Files Iridis downloads itself carry no quarantine flag, so Gatekeeper should not stop
    `erl` or `beam.smp`. If macOS blocks them anyway, please send the exact message.
 
-## Warm-up on open and adding dependencies
+## Warm-up on open, adding and removing dependencies
 
 These work as described in README-windows.md ("Warm-up on open", and "Packages" → "Add
-Dependency").
+Dependency" and "Removing a dependency").
 - **Warm-up on open:** open **Warm-Up on Open…** from the palette (⇧⌘P) and tick "Warm up
   on open". The next time a trusted project opens, the status bar shows "Warming up:
   compiling (dev)…" and then "Warmed up". A Run or test you start meanwhile goes first.
@@ -149,7 +149,20 @@ Dependency").
   `mix deps.get` and shows the result in the editor area. On success it shows the
   `mix.lock` changes and a **Compile** button. On failure it offers to restore `mix.exs`
   and `mix.lock`.
-- Both need Elixir and Erlang on the `PATH` that Iridis sees (ADR 0370).
+- **The Add Dependency button you could not find:** Preview Change, **Add Dependency** and
+  Cancel now sit in a bar at the bottom of the package view that never scrolls away
+  (`docs/demo/img/hex-add-footer.png`).
+- **Removing a dependency:** in PACKAGES, hover an installed row and click the **−** box
+  icon, or right-click (two-finger click) the row and choose **Remove Dependency…**. A declared package's
+  view also has **Remove…** at the top. Before anything changes, you see the `mix.exs`
+  edit, the references in your code ("2 references to jason's modules in 2 files" with the
+  places), and what happens to `mix.lock`. **Remove Dependency** (or **Remove Anyway**)
+  then runs `mix deps.unlock --unused` and shows the lock changes. Tick **Also delete
+  deps/<name>** to run `mix deps.clean` too. Escape closes the view.
+- **Please check:** remove a dependency your code uses (the warning should list where),
+  then one nothing uses with **Also delete deps/…** ticked. Tell us if the **−** icon or
+  the menu is hard to find.
+- All of these need Elixir and Erlang on the `PATH` that Iridis sees (ADR 0370).
 
 ## Application view
 
