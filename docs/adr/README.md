@@ -76,3 +76,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0145](0145-ide-fs-hot-crate-and-fs-walk-budget.md) | ide-fs is a hot crate; `fs.walk` ≤ 3× floor | accepted |
 | [0146](0146-ide-fs-file-operations.md) | File operations: no-clobber create/rename, delete only through a confirmed request, no trash yet | accepted |
 | [0147](0147-ide-index-keeps-its-walker.md) | ide-index keeps its streaming walker for now; adopts ide-fs ignore rules in a follow-up | accepted |
+| [0160](0160-quick-open-matcher-and-candidate-layout.md) | Quick-open: own fzf-v2-style DP scorer (vs fzf-v1, nucleo, frizbee) over struct-of-arrays candidates; narrowing levels; packed-key top-k; palette aliases | accepted |
+| [0161](0161-project-search-engine.md) | Project search: own worker loop on regex-automata (vs grep-searcher), caller's file list, line-oriented matching, ide-doc overlays, deps/_build/.git opt-in; no deny.toml change for `Unlicense OR MIT` | accepted |
+| [0162](0162-replace-preview-and-conflicts.md) | Replace: plan from the searched text, full preview, per-file edits applied by the caller (editor undo group or atomic disk write), refusal on any change since the search | accepted |

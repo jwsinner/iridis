@@ -148,3 +148,13 @@ Running log of ticket work, decisions and deviations, newest first.
   checks two process snapshots separately and both must match within 10 s; it passed on
   rerun and is queued for a fix.
 
+- **B-04/B-05 core** merged (ADRs 0160–0162). Quick-open uses our own fzf-v2-style
+  scorer (written from fzf's MIT documentation; nucleo MPL-2.0 and frizbee were benchmarked
+  only): p95 3.3 ms on 50k candidates against the 16 ms budget, 0 allocations per keystroke.
+  frizbee was faster but ranked files worst. Project search keeps one `regex-automata`
+  cache per worker (the shared cache was 6× slower), at 0.94–1.00× ripgrep on 1.6 GB and
+  memory-bandwidth bound. Replace plans files that changed since the search as conflicts;
+  open files apply as one undo group. The GUI is unchanged; `picker.rs` should move to
+  `Candidates`/`QuickOpen`/`CommandPalette` (ide-search README). Gaps: there is no
+  `phoenix-with-deps` fixture yet (benches ran on a synthetic or scratch corpus), deps/_build
+  are excluded only as the first path component, and initials queries need ranking work.

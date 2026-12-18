@@ -8,6 +8,39 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Dirty buffers are searched from the document store's snapshots (ADR 0121/0122), and the
+# content hash for replace conflicts is ide-doc's (the same xxh3 as its disk stamps).
+ide-doc = { path = "../ide-doc" }
+# Project search engine (ADR 0161): regex-automata's meta regex (the engine behind the regex
+# crate and ripgrep, with its literal prefilters) over whole file buffers, one cache per
+# worker; regex (same engine) for path globs and escaping; memchr for line bookkeeping. All
+# already in the workspace's lock file.
+regex-automata = "0.4.19"
+regex = "1.13"
+memchr = "2"
+
+[dev-dependencies]
+# examples/search_report.rs builds quick-open candidates from a real symbol table.
+ide-index = { path = "../ide-index" }
+ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
+proptest = "1.12"
+gungraun = "0.20.1"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+# Instruction counts per quick-open keystroke on 50k candidates (budget search.quickopen).
+[[bench]]
+name = "instr_quickopen"
+harness = false
+
+# Instruction counts for project search over in-memory text (budget search.project).
+[[bench]]
+name = "instr_search"
+harness = false
+
+# Wall clock: quick-open first results, project search (budgets search.quickopen/project).
+[[bench]]
+name = "wall_search"
+harness = false
 
 [lints]
 workspace = true
