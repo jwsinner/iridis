@@ -6,8 +6,10 @@
 //! ```
 //!
 //! Prints min / median / max over `runs` for: discovery, a full status (first and
-//! repeated), a refresh after an index rewrite with unchanged entries, a one-path
-//! worktree refresh, and `git --no-optional-locks status --porcelain=v2` (the comparator;
+//! repeated), the first status with untracked files from ide-fs's tree (P-02; the tree
+//! walk itself timed separately, since the file tree pays for it anyway), a refresh after
+//! an index rewrite with unchanged entries, a one-path worktree refresh, and
+//! `git --no-optional-locks status --porcelain=v2` (the comparator;
 //! `--no-optional-locks` keeps git from rewriting the index).
 
 #![allow(clippy::disallowed_macros)] // HOT-OK: example output only
@@ -91,6 +93,31 @@ fn main() {
         e.refresh(&Refresh::all()).unwrap();
         e.last_stats()
     });
+
+    // P-02: untracked files from the project tree.
+    let mut walks = Vec::new();
+    let mut tree_first = Vec::new();
+    let mut tree_stats = None;
+    for _ in 0..runs {
+        let t = Instant::now();
+        let tree = ide_fs::walk(&repo.info().workdir, &ide_fs::WalkOptions::default()).unwrap();
+        walks.push(t.elapsed());
+        let mut eng = StatusEngine::new(&repo, options());
+        let t = Instant::now();
+        let st = eng.refresh_with_tree(&Refresh::all(), &tree).unwrap();
+        tree_first.push(t.elapsed());
+        let full = StatusEngine::new(&repo, options())
+            .refresh(&Refresh::all())
+            .unwrap();
+        assert_eq!(st.len(), full.len(), "tree status has the same entries");
+        tree_stats = Some(eng.last_stats());
+    }
+    println!("ide-fs walk         {}", stats(walks));
+    println!(
+        "status first, tree  {}  {:?}",
+        stats(tree_first),
+        tree_stats
+    );
 
     let mut eng = StatusEngine::new(&repo, options());
     let st = eng.refresh(&Refresh::all()).unwrap();

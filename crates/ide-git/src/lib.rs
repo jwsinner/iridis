@@ -10,6 +10,7 @@ mod myers;
 mod repo;
 pub mod service;
 pub mod status;
+mod untracked;
 
 pub use diff::{DiffOptions, FileDiff, NewSide, diff_file};
 pub use markers::{BaseLines, ByteChange, Hunk, LineMarkers, Marker, MarkerKind};

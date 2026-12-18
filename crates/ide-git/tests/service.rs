@@ -156,3 +156,31 @@ fn linked_worktree_is_watched_too() {
     git(&wt_path, &["commit", "-q", "-m", "x"]);
     wait(&rx, "committed in linked worktree", |s| s.is_empty());
 }
+
+/// P-02: with the project tree, the service's whole-worktree passes take untracked files
+/// from it and agree with git, also after an ignore-rule change.
+#[test]
+fn service_with_the_project_tree() {
+    if !git_available() {
+        return;
+    }
+    let d = repo_with("svc-tree", &[("a.ex", "a\n"), (".gitignore", "*.log\n")]);
+    let p = d.path().to_path_buf();
+    write(&p, "new.ex", "n\n");
+    write(&p, "x.log", "l\n");
+    write(&p, "fresh/dir/f.ex", "f\n");
+    let walk = || Arc::new(ide_fs::walk(&p, &ide_fs::WalkOptions::default()).unwrap());
+    let (tx, rx) = channel();
+    let svc = GitService::start_with_tree(open(&p), ServiceConfig::default(), walk(), move |u| {
+        let _ = tx.send(u);
+    })
+    .unwrap();
+    let (s, _) = wait(&rx, "first status", |_| true);
+    assert_eq!(our_status(&s), git_status(&p, &[]));
+    // Stop ignoring *.log: ide-fs walks again, the GUI forwards the tree, then the batch.
+    write(&p, ".gitignore", "*.tmp\n");
+    svc.tree_changed(walk());
+    svc.paths_changed(vec![p.join(".gitignore")]);
+    let (s, _) = wait(&rx, "x.log untracked", |s| s.get(b"x.log").is_some());
+    assert_eq!(our_status(&s), git_status(&p, &[]));
+}

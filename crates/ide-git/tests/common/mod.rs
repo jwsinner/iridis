@@ -161,7 +161,39 @@ pub fn open(dir: &Path) -> ide_git::Repo {
     }
 }
 
+/// The full status. Also computes it with untracked files from ide-fs's tree (P-02) and
+/// asserts both agree.
 pub fn status(repo: &ide_git::Repo) -> ide_git::Status {
-    let mut e = ide_git::StatusEngine::new(repo, ide_git::StatusOptions::default());
-    e.refresh(&ide_git::Refresh::all()).unwrap()
+    status_with(repo, ide_git::StatusOptions::default())
+}
+
+/// [`status`] with options.
+pub fn status_with(repo: &ide_git::Repo, options: ide_git::StatusOptions) -> ide_git::Status {
+    let mut e = ide_git::StatusEngine::new(repo, options.clone());
+    let full = e.refresh(&ide_git::Refresh::all()).unwrap();
+    let (from_tree, used) = tree_status(repo, options);
+    assert_eq!(
+        our_status(&from_tree),
+        our_status(&full),
+        "untracked from the project tree (used: {used}) differs from gix's walk"
+    );
+    full
+}
+
+/// The status of a fresh engine with untracked files from a fresh ide-fs walk (default
+/// options), and whether the tree was used.
+pub fn tree_status(
+    repo: &ide_git::Repo,
+    options: ide_git::StatusOptions,
+) -> (ide_git::Status, bool) {
+    let tree = ide_fs::walk(&repo.info().workdir, &ide_fs::WalkOptions::default()).unwrap();
+    let mut e = ide_git::StatusEngine::new(repo, options);
+    let st = e
+        .refresh_with_tree(&ide_git::Refresh::all(), &tree)
+        .unwrap();
+    let used = e.last_stats().untracked_from_tree;
+    if std::env::var_os("IDE_GIT_TREE_DEBUG").is_some() {
+        eprintln!("tree status: used {used}, {:?}", e.last_stats());
+    }
+    (st, used)
 }

@@ -129,6 +129,8 @@ fn nothing_ide_git_does_writes() {
     while erx.try_recv().is_ok() {}
 
     let repo = open(p);
+    // P-02: untracked files from ide-fs's tree (its walk only reads, too).
+    let tree = std::sync::Arc::new(ide_fs::walk(p, &ide_fs::WalkOptions::default()).unwrap());
     for untracked in [
         ide_git::Untracked::Collapsed,
         ide_git::Untracked::Files,
@@ -165,6 +167,29 @@ fn nothing_ide_git_does_writes() {
         })
         .unwrap();
         eng.refresh(&Refresh::all()).unwrap();
+        let mut eng = StatusEngine::new(
+            &repo,
+            StatusOptions {
+                untracked,
+                submodules: ide_git::Submodules::Full,
+                ..Default::default()
+            },
+        );
+        let st = eng.refresh_with_tree(&Refresh::all(), &tree).unwrap();
+        assert!(st.get(b"lib/b.ex").is_some());
+        assert_eq!(
+            eng.last_stats().untracked_from_tree,
+            untracked != ide_git::Untracked::None,
+            "{untracked:?}: the tree path ran"
+        );
+        eng.refresh_with_tree(
+            &Refresh {
+                worktree: true,
+                ..Default::default()
+            },
+            &tree,
+        )
+        .unwrap();
     }
     for side in [BaseSide::Index, BaseSide::Head] {
         for f in ["lib/a.ex", "lib/b.ex", "mix.exs", "new.ex", "_build/x.beam"] {
@@ -194,6 +219,26 @@ fn nothing_ide_git_does_writes() {
     svc.paths_changed(vec![p.join("lib/a.ex"), p.join("lib")]);
     let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     svc.refresh();
+    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(svc);
+    // The service with the project tree (P-02).
+    let (tx, rx) = channel();
+    let svc = GitService::start_with_tree(
+        repo.clone(),
+        ServiceConfig::default(),
+        tree.clone(),
+        move |u| {
+            let _ = tx.send(u);
+        },
+    )
+    .unwrap();
+    let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(first, GitUpdate::Status(_)), "{first:?}");
+    svc.tree_changed(tree.clone());
+    svc.worktree_rescan();
+    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    svc.tree_changed(tree.clone());
+    svc.paths_changed(vec![p.join(".gitignore")]);
     let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     drop(svc);
     std::thread::sleep(Duration::from_millis(300));

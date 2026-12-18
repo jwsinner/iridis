@@ -118,14 +118,13 @@ fn ignore_rules() {
     assert_parity(p, "ignore rules");
     // `-uall` lists every file.
     let repo = open(p);
-    let mut e = StatusEngine::new(
+    let ours = our_status(&status_with(
         &repo,
         StatusOptions {
             untracked: ide_git::Untracked::Files,
             ..Default::default()
         },
-    );
-    let ours = our_status(&e.refresh(&Refresh::all()).unwrap());
+    ));
     assert_eq!(ours, git_status(p, &["-uall"]), "-uall");
 }
 
