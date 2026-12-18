@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use ide_doc::Rope;
 
 use super::filter::PathFilter;
-use super::query::CompiledQuery;
+use super::query::{CompiledQuery, SearchCache};
 
 /// A byte range `start..end` (into a file's text, or into a batch's arrays).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -420,6 +420,7 @@ const BINARY_PROBE: usize = 8 << 10;
 
 struct Worker<'w, 's, 'a, P> {
     shared: &'w Shared<'s, 'a, P>,
+    cache: regex_automata::meta::Cache,
     buf: Vec<u8>,
     rel: String,
     batch: SearchBatch,
@@ -432,6 +433,7 @@ impl<'w, 's, 'a, P: AsRef<Path> + Sync> Worker<'w, 's, 'a, P> {
     fn new(shared: &'w Shared<'s, 'a, P>) -> Self {
         Worker {
             shared,
+            cache: shared.search.query.cache(),
             buf: Vec::new(),
             rel: String::new(),
             batch: SearchBatch::default(),
@@ -556,6 +558,7 @@ impl<'w, 's, 'a, P: AsRef<Path> + Sync> Worker<'w, 's, 'a, P> {
         let file_prev_start = self.batch.preview.len();
         let n = collect_hits(
             shared.search.query,
+            &mut self.cache,
             &self.buf[text_start..],
             shared.search.options.max_preview,
             &mut self.batch,
@@ -681,6 +684,7 @@ pub(crate) fn count_lf(s: &[u8]) -> usize {
 /// Appends `text`'s matches to `out` as line hits; returns the number of matches.
 fn collect_hits(
     q: &CompiledQuery,
+    cache: &mut regex_automata::meta::Cache,
     text: &[u8],
     max_preview: usize,
     out: &mut SearchBatch,
@@ -690,7 +694,7 @@ fn collect_hits(
     let mut lines = Lines::new(text);
     let mut n = 0usize;
     let mut have_line = false;
-    q.for_each_match(text, |s, e, _| {
+    q.for_each_match(cache, text, |s, e, _| {
         let changed = lines.seek(text, s);
         if changed || !have_line {
             have_line = true;
@@ -748,6 +752,7 @@ fn collect_hits(
 /// Appends to `out` as file `file` with `source`; returns the number of matches.
 pub fn search_text(
     query: &CompiledQuery,
+    cache: &mut SearchCache,
     text: &[u8],
     file: u32,
     source: Source,
@@ -757,6 +762,7 @@ pub fn search_text(
     let line0 = out.lines.len() as u32;
     let n = collect_hits(
         query,
+        &mut cache.0,
         text,
         max_preview,
         out,
@@ -786,7 +792,15 @@ mod tests {
         let q = SearchQuery::literal("ab").compile().unwrap();
         let mut b = SearchBatch::default();
         let text = b"x\r\nab ab\r\n\r\nzab\n";
-        let n = search_text(&q, text, 0, Source::Buffer { version: 1 }, 256, &mut b);
+        let n = search_text(
+            &q,
+            &mut q.search_cache(),
+            text,
+            0,
+            Source::Buffer { version: 1 },
+            256,
+            &mut b,
+        );
         assert_eq!(n, 3);
         let ls = b.lines_of(&b.files[0]);
         assert_eq!(ls.len(), 2);
@@ -808,6 +822,7 @@ mod tests {
         let mut b = SearchBatch::default();
         search_text(
             &q,
+            &mut q.search_cache(),
             text.as_bytes(),
             0,
             Source::Buffer { version: 1 },
@@ -828,6 +843,7 @@ mod tests {
         let mut b = SearchBatch::default();
         search_text(
             &q,
+            &mut q.search_cache(),
             b"aa\naaa\na",
             0,
             Source::Buffer { version: 1 },

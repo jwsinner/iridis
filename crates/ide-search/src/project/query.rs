@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use regex::bytes::{Regex, RegexBuilder};
+use regex_automata::meta::{self, Cache, Regex};
+use regex_automata::util::captures::Captures;
+use regex_automata::util::syntax;
+use regex_automata::{Input, MatchKind};
 
 /// Case sensitivity of a query.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,13 +116,29 @@ impl SearchQuery {
             Case::Insensitive => true,
             Case::Smart => !has_uppercase(&self.pattern, self.is_regex),
         };
-        let re = RegexBuilder::new(&p)
+        // The configuration `regex::bytes::Regex` uses (ripgrep's dialect), built directly on
+        // regex-automata so each worker keeps its own cache and iterates from any position
+        // with the full haystack as look-around context (ADR 0161).
+        let syntaxc = syntax::Config::new()
             .case_insensitive(insensitive)
             .multi_line(true)
             .crlf(true)
-            .size_limit(64 << 20)
-            .build()
-            .map_err(|e| QueryError::Regex(e.to_string()))?;
+            .utf8(false);
+        let metac = meta::Config::new()
+            .match_kind(MatchKind::LeftmostFirst)
+            .utf8_empty(false)
+            .nfa_size_limit(Some(64 << 20))
+            .hybrid_cache_capacity(2 << 20);
+        let re = meta::Builder::new()
+            .configure(metac)
+            .syntax(syntaxc)
+            .build(&p)
+            .map_err(|e| {
+                QueryError::Regex(match e.syntax_error() {
+                    Some(se) => se.to_string(),
+                    None => e.to_string(),
+                })
+            })?;
         Ok(CompiledQuery {
             re,
             multiline: self.multiline,
@@ -166,6 +185,10 @@ impl fmt::Display for QueryError {
 
 impl std::error::Error for QueryError {}
 
+/// Matching scratch space for one thread (see [`CompiledQuery::search_cache`]).
+#[derive(Clone, Debug)]
+pub struct SearchCache(pub(crate) Cache);
+
 /// A compiled query; cheap to share between threads (`&CompiledQuery` is `Sync`).
 #[derive(Clone, Debug)]
 pub struct CompiledQuery {
@@ -175,28 +198,48 @@ pub struct CompiledQuery {
 }
 
 impl CompiledQuery {
+    /// A search cache (one per thread; reused across files).
+    pub(crate) fn cache(&self) -> Cache {
+        self.re.create_cache()
+    }
+
+    /// Scratch space for [`search_text`](crate::search_text) with this query: create one
+    /// per thread and reuse it (searching with it allocates nothing).
+    pub fn search_cache(&self) -> SearchCache {
+        SearchCache(self.cache())
+    }
+
+    #[inline]
+    fn find(&self, cache: &mut Cache, hay: &[u8], end: usize, at: usize) -> Option<(usize, usize)> {
+        let input = Input::new(&hay[..end]).span(at..end);
+        self.re
+            .search_with(cache, &input)
+            .map(|m| (m.start(), m.end()))
+    }
+
     /// Calls `f(start, end, hay_end)` for every match in `hay`, in order. Unless the query is
     /// multi-line, a match never contains `\n`: a candidate match that would cross a line is
     /// re-run inside its first line (`hay[..hay_end]`), so callers can reproduce it with
-    /// `re.captures_at(&hay[..hay_end], start)`. At most one empty match per line.
+    /// a search of `hay[..hay_end]` from `start`. At most one empty match per line.
     /// `f` returns `false` to stop.
     pub(crate) fn for_each_match(
         &self,
+        cache: &mut Cache,
         hay: &[u8],
         mut f: impl FnMut(usize, usize, usize) -> bool,
     ) {
         let mut pos = 0;
         let mut last_emit: Option<usize> = None;
         while pos <= hay.len() {
-            let Some(m) = self.re.find_at(hay, pos) else {
+            let Some((ms, me)) = self.find(cache, hay, hay.len(), pos) else {
                 break;
             };
-            let (mut s, mut e, mut end) = (m.start(), m.end(), hay.len());
+            let (mut s, mut e, mut end) = (ms, me, hay.len());
             if !self.multiline && memchr::memchr(b'\n', &hay[s..e]).is_some() {
                 let le = memchr::memchr(b'\n', &hay[s..]).map_or(hay.len(), |p| s + p);
-                match self.re.find_at(&hay[..le], s) {
-                    Some(m2) => {
-                        (s, e, end) = (m2.start(), m2.end(), le);
+                match self.find(cache, hay, le, s) {
+                    Some((s2, e2)) => {
+                        (s, e, end) = (s2, e2, le);
                     }
                     None => {
                         pos = le + 1;
@@ -222,19 +265,31 @@ impl CompiledQuery {
 
     /// Writes the replacement for the match at `start..end` of `hay[..hay_end]` into `out`:
     /// `$1`, `${name}` expanded for regex queries, `template` verbatim for literal ones.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn expand(
         &self,
+        cache: &mut Cache,
+        caps: &mut Captures,
         hay: &[u8],
         hay_end: usize,
         start: usize,
-        template: &[u8],
+        template: &str,
         out: &mut Vec<u8>,
     ) {
         if self.literal {
-            out.extend_from_slice(template);
-        } else if let Some(c) = self.re.captures_at(&hay[..hay_end], start) {
-            c.expand(template, out);
+            out.extend_from_slice(template.as_bytes());
+            return;
         }
+        let input = Input::new(&hay[..hay_end]).span(start..hay_end);
+        self.re.search_captures_with(cache, &input, caps);
+        if caps.is_match() {
+            caps.interpolate_bytes_into(&hay[..hay_end], template.as_bytes(), out);
+        }
+    }
+
+    /// Fresh captures for [`expand`](Self::expand).
+    pub(crate) fn captures(&self) -> Captures {
+        self.re.create_captures()
     }
 }
 
@@ -245,7 +300,7 @@ mod tests {
     fn all(q: &SearchQuery, hay: &str) -> Vec<(usize, usize)> {
         let c = q.compile().unwrap();
         let mut v = Vec::new();
-        c.for_each_match(hay.as_bytes(), |s, e, _| {
+        c.for_each_match(&mut c.cache(), hay.as_bytes(), |s, e, _| {
             v.push((s, e));
             true
         });

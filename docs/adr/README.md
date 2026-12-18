@@ -68,3 +68,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0133](0133-project-probe-shipping-schema-and-errors.md) | Project probe: embedded module compiled once per toolchain into the cache, JSON schema 1 with additive versioning, errors as fallback file mode | accepted |
 | [0134](0134-reprobe-triggers-and-debouncing.md) | Re-probe triggers (mix.exs, lock, config, children, toolchain files) and a 250 ms clock-injected debouncer | accepted |
 | [0135](0135-trust-prompt-and-application-view-states.md) | Trust prompt as a non-modal banner; Application view states provisional → probed → file mode; revoke flow (GUI contract) | accepted |
+| [0160](0160-quick-open-matcher-and-candidate-layout.md) | Quick-open: own fzf-v2-style DP scorer (vs fzf-v1, nucleo, frizbee) over struct-of-arrays candidates; narrowing levels; packed-key top-k; palette aliases | accepted |
+| [0161](0161-project-search-engine.md) | Project search: own worker loop on regex-automata (vs grep-searcher), caller's file list, line-oriented matching, ide-doc overlays, deps/_build/.git opt-in; no deny.toml change for `Unlicense OR MIT` | accepted |
+| [0162](0162-replace-preview-and-conflicts.md) | Replace: plan from the searched text, full preview, per-file edits applied by the caller (editor undo group or atomic disk write), refusal on any change since the search | accepted |

@@ -51,9 +51,10 @@ pub(crate) fn top_k(keys: &mut Vec<u64>, limit: usize) {
 /// score (desc), candidate length (asc), index (asc): deterministic, so ranking is stable
 /// across keystrokes and identical to scoring from scratch.
 ///
-/// Invariants: `levels[k] = (query_len, end)`; level `k` holds the indices (ascending) of
-/// every candidate matching `stack[..query_len]`, in `arena[levels[k-1].end..end]`, for the
-/// candidate set revision `seen`. A candidate matching a query matches every prefix of it,
+/// Invariants: `levels[k] = (query_len, end)`; level `k` holds the ranking keys (in
+/// ascending candidate order; the key embeds the index) of every candidate matching
+/// `stack[..query_len]`, in `arena[levels[k-1].end..end]`, for the candidate set revision
+/// `seen`. Returning to a level (backspace) reuses its keys without scoring. A candidate matching a query matches every prefix of it,
 /// so each level is a superset of the next.
 ///
 /// Steady state allocates nothing: every buffer grows to the largest result seen and is
@@ -65,7 +66,7 @@ pub struct QuickOpen {
     scratch: Scratch,
     stack: Vec<u8>,
     levels: Vec<(u32, u32)>,
-    arena: Vec<u32>,
+    arena: Vec<u64>,
     keys: Vec<u64>,
     results: Vec<Match>,
     total: usize,
@@ -161,34 +162,41 @@ impl QuickOpen {
                 (Some(start), top_end)
             }
         };
-        let mut total = 0;
-        let mut visit = |i: u32, arena: &mut Vec<u32>, keys: &mut Vec<u64>| {
-            if !score::prefilter(&self.query, cands.bag(i), cands.byte_len(i)) {
+        // Back to a kept level (backspace, or the same query again): its keys are reused.
+        if let Some(start) = from
+            && self.levels.last().is_some_and(|l| l.0 as usize == q.len())
+        {
+            self.keys.extend_from_slice(&self.arena[start..to]);
+            self.total = to - start;
+            return;
+        }
+        let query = &self.query;
+        let scratch = &mut self.scratch;
+        let mut visit = |i: u32, arena: &mut Vec<u64>| {
+            let len = cands.byte_len(i);
+            if !score::prefilter(query, cands.bag(i), len) {
                 return;
             }
-            if let Some(s) = score::score(&self.query, cands.view(i), &mut self.scratch) {
-                arena.push(i);
-                let len = cands.byte_len(i);
-                keys.push(key(s + cands.bias(i) as i32, len, i));
-                total += 1;
+            if let Some(s) = score::score(query, cands.view(i), scratch) {
+                arena.push(key(s + cands.bias(i) as i32, len, i));
             }
         };
         match from {
             None => {
                 for i in 0..cands.len() as u32 {
-                    visit(i, &mut self.arena, &mut self.keys);
+                    visit(i, &mut self.arena);
                 }
             }
             Some(start) => {
                 for k in start..to {
-                    let i = self.arena[k];
-                    visit(i, &mut self.arena, &mut self.keys);
+                    let i = key_index(self.arena[k]);
+                    visit(i, &mut self.arena);
                 }
             }
         }
-        self.total = total;
-        let same = self.levels.last().is_some_and(|l| l.0 as usize == q.len());
-        if !same && self.levels.len() < MAX_LEVELS {
+        self.keys.extend_from_slice(&self.arena[to..]);
+        self.total = self.arena.len() - to;
+        if self.levels.len() < MAX_LEVELS {
             self.levels.push((q.len() as u32, self.arena.len() as u32));
             self.stack.clear();
             self.stack.extend_from_slice(q);

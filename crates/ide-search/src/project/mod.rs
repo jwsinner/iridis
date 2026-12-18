@@ -15,7 +15,7 @@ pub use engine::{
     SearchSummary, Source, Span, search_text,
 };
 pub use filter::{GlobError, PathFilter};
-pub use query::{Case, CompiledQuery, QueryError, SearchQuery};
+pub use query::{Case, CompiledQuery, QueryError, SearchCache, SearchQuery};
 pub use replace::{
     Conflict, ConflictReason, FilePlan, PlannedEdit, Preview, PreviewLine, ReplacePlan,
     ReplaceTarget,

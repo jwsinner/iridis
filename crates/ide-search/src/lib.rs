@@ -23,8 +23,8 @@ pub use fuzzy::{FuzzyMatcher, Match};
 pub use project::{
     CancelToken, Case, CompiledQuery, Conflict, ConflictReason, FileHits, FilePlan, GlobError,
     LineHit, Overlay, PathFilter, PlannedEdit, Preview, PreviewLine, ProjectSearch, QueryError,
-    ReplacePlan, ReplaceTarget, SearchBatch, SearchOptions, SearchQuery, SearchSummary, Source,
-    Span, search_text,
+    ReplacePlan, ReplaceTarget, SearchBatch, SearchCache, SearchOptions, SearchQuery,
+    SearchSummary, Source, Span, search_text,
 };
 pub use quick::{
     CandidateKind, Candidates, CommandPalette, MAX_CANDIDATES, PaletteMatch, QuickOpen,

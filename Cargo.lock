@@ -3847,6 +3847,17 @@ dependencies = [
 [[package]]
 name = "ide-search"
 version = "0.0.1"
+dependencies = [
+ "criterion",
+ "gungraun",
+ "ide-doc",
+ "ide-index",
+ "ide-perf",
+ "memchr",
+ "proptest",
+ "regex",
+ "regex-automata",
+]
 
 [[package]]
 name = "ide-ui"

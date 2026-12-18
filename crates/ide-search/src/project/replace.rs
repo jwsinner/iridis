@@ -207,14 +207,24 @@ impl FilePlan {
         };
         let mut edits = Vec::new();
         let mut text = Vec::new();
-        let template = replacement.as_bytes();
         let mut line = 0u32;
         let mut counted = 0usize;
-        query.for_each_match(&original, |s, e, hay_end| {
+        let mut cache = query.cache();
+        let mut cache2 = query.cache();
+        let mut caps = query.captures();
+        query.for_each_match(&mut cache, &original, |s, e, hay_end| {
             line += count_lf(&original[counted..s]) as u32;
             counted = s;
             let r0 = text.len() as u32;
-            query.expand(&original, hay_end, s, template, &mut text);
+            query.expand(
+                &mut cache2,
+                &mut caps,
+                &original,
+                hay_end,
+                s,
+                replacement,
+                &mut text,
+            );
             edits.push(PlannedEdit {
                 range: Span {
                     start: s as u32,
