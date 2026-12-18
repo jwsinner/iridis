@@ -38,6 +38,12 @@
 //! - [`format`]: `mix format` on an unsaved buffer (stdin, the file's path for the right
 //!   `.formatter.exs`), the fallback when Expert cannot format; trusted only.
 //!
+//! Ticket C-10:
+//!
+//! - [`reload`]: the fast iteration loop: how a running session loads saved code (IEx
+//!   `recompile`, Phoenix's code reloader, nothing), its state for the UI, the console
+//!   output it reads and the IEx prompt check; nothing here restarts a VM.
+//!
 //! Decisions: ADR 0050 (window, Expert pin, Mix lock and JSON findings), ADR 0051
 //! (resolution order, version managers, shims, login shell), ADR 0370 ([`launch_env`]: what
 //! a Finder launch lacks), ADRs 0130-0135 (trust store,
@@ -54,6 +60,7 @@ pub mod launch_env;
 pub mod manager;
 pub mod probe;
 pub mod project;
+pub mod reload;
 mod run;
 pub mod run_config;
 pub mod search;
