@@ -813,7 +813,7 @@ pub const COMMANDS: &[CommandSpec] = &[
 #[cfg(test)]
 mod tests {
     use super::{COMMANDS, default_bindings, mac_label};
-    use gpui_kit::{KeyBinding, generate_list_of_all_registered_actions};
+    use gpui_kit::generate_list_of_all_registered_actions;
 
     /// macOS application-menu actions: bound to Cmd+H etc. by `macos::init` and reached
     /// from the menu bar; there is nothing to hide on other systems.
@@ -850,7 +850,7 @@ mod tests {
     fn palette_shortcuts_are_the_default_bindings() {
         let mut bindings = default_bindings();
         bindings.extend(crate::file_tree::bindings());
-        let chords = |b: &KeyBinding| -> Vec<String> {
+        let chords = |b: &gpui_kit::KeyBinding| -> Vec<String> {
             b.keystrokes()
                 .iter()
                 .map(|k| crate::keymap::format_keys(std::slice::from_ref(k), false))
