@@ -27,5 +27,14 @@ configurations do not go through a shell: their command is built by
 ## Consequences
 - Deferred: re-applying the toolchain PATH after a macOS login profile reorders it (option
   D). The founder's macOS check includes `which elixir` in a new terminal.
+- Signals (found by the Q-01/C-03 lane): an ignored signal disposition survives exec, so
+  an IDE started with SIGINT ignored (`nohup`, `cmd &` from a non-interactive script, some
+  launchers) handed SIG_IGN to the shell and every job, and Ctrl+C did nothing. ide-proc's
+  Unix PTY spawn now resets signals 1–31 (except SIGKILL and SIGSTOP) to SIG_DFL and
+  clears the signal mask in the child before exec, as a terminal emulator does for its
+  shell. Test: `pty_ctrl_c_works_when_ide_ignores_sigint` runs a helper with SIGINT
+  ignored; Ctrl+C must end `sleep 60` in a PTY shell and a bare PTY `sleep` (it times out
+  without the reset). Pipe mode is unchanged: it keeps the posix_spawn fast path, so a
+  pipe-mode child of an IDE that ignores SIGINT still ignores `interrupt()`.
 - Windows: ConPTY via ide-proc; PowerShell 7 if installed. Type-checked and linted for
   `x86_64-pc-windows-msvc`; the founder verifies it.
