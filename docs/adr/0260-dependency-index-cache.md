@@ -113,7 +113,7 @@ Instruction counts (`cargo xtask bench instr --package ide-index`, 1 thread, the
 - `open_cached`: 2,286,905 Ir, 3.8× fewer.
 
 ### Format alternatives, measured
-156 entries, 948 KB, serial, warm page cache (`scratchpad/p01-p02/mmapbench`):
+156 entries, 948 KB, serial, warm page cache (a throwaway benchmark over the real phoenix-with-deps entries, not committed):
 
 | Layout | Load + validate |
 |---|---|
