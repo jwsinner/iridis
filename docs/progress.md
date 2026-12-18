@@ -802,3 +802,31 @@ Running log of ticket work, decisions and deviations, newest first.
   appears after Preview Change, below the diff. The fixes above stay (the stale model was
   a real latent bug); making the action visible is part of U-01.
 - **C-15 queued** (founder request): remove a dependency from PACKAGES or the package view, with preview, usage warning from the workspace index, `mix deps.unlock --unused` in a `DepTransaction`, and Restore.
+
+- **Q-01 done.** The `ide-git` `no_writes` and `stat_cache` tests built "racy" repositories
+  whose state depended on all writes landing in one clock second (git and gix compare index
+  times in whole seconds); a second boundary under load broke them. They now set every
+  timestamp that matters explicitly. Alongside a looping `cargo test --workspace` at load
+  8–23: 200 of 200 runs pass (the old tests failed 3 of the 150 runs at load 16–23). Also found:
+  PTY children inherit an ignored SIGINT from the IDE process, so Ctrl+C does nothing in a
+  PTY then (handed to C-06).
+- **C-03 done** (ADRs 0420–0424, `docs/perf/c-03-app-browser.md`). The Application view
+  now comes from the workspace index and the application model: apps (umbrella `apps/*`)
+  → Modules / Tests → modules → `function/arity` with clause counts → clause heads, a
+  filter (`acc.dep` finds `SampleBank.Account.deposit/2`) and keyboard navigation. The
+  model is built off the UI thread (~3 ms on phoenix-with-deps, 1,262 modules and 6,818
+  functions) and swapped in by pointer. In a trusted folder, macro-made entries appear
+  with a *macro* tag once Expert has built (one empty `workspace/symbol` query). The
+  prefetch outline is gone; `ttw.s2` now means the view shows the index (with `deps/`):
+  phoenix-with-deps cold 903 → 139 ms, library cold 83 → 118 ms (the index starts after
+  `ttw.s1`). `launch.cold`, `ttw.s1` and `edit.input` unchanged (paired runs, both
+  renderers). Screenshots `docs/demo/img/c03-*.png`.
+- **Q-01 and C-03 merged** (ADRs 0420–0424). Q-01: the `ide-git` tests set timestamps
+  explicitly (git compares index times in whole seconds), 200/200 runs alongside a looping
+  workspace test at load 8–23. C-03: the Application view is built from the workspace index
+  and the app model (app → module → function/arity → clauses), virtualized, with filter and
+  keyboard, clauses parsed on a module's first open, and macro-generated entries from
+  Expert's `workspace/symbol` in italics. `ttw.s2` now waits for the view: phoenix-with-deps
+  cold 903 → 139 ms, umbrella 471 → 107 ms, but library 82.7 → 118.4 ms (the index starts
+  after `ttw.s1`). The lead applied ADR 0424: `app.browser.*` metrics and the
+  `app.browser.cold` budget (p95 ≤ 250 ms on phoenix-with-deps).

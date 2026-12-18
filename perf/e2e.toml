@@ -111,7 +111,7 @@ fixture = "library"
 runs = 5
 warmup = 1
 timeout_s = 300
-exit_after = ["editor.file_visible", "index.syntactic_ready", "lsp.expert_ready", "run.first_runnable"]
+exit_after = ["editor.file_visible", "index.syntactic_ready", "app.browser_ready", "lsp.expert_ready", "run.first_runnable"]
 
 [[scenario.metric]]
 name = "launch.first_frame.cold"
@@ -130,6 +130,11 @@ name = "ttw.s2.cold"
 from = "launch"
 to = "index.syntactic_ready"
 split = true
+
+[[scenario.metric]]
+name = "app.browser.cold"
+from = "launch"
+to = "app.browser_ready"
 
 [[scenario.metric]]
 name = "ttw.s3.cold"
@@ -162,7 +167,7 @@ fixture = "library"
 runs = 5
 warmup = 1
 timeout_s = 300
-exit_after = ["editor.file_visible", "index.syntactic_ready", "lsp.expert_ready", "run.first_runnable"]
+exit_after = ["editor.file_visible", "index.syntactic_ready", "app.browser_ready", "lsp.expert_ready", "run.first_runnable"]
 
 [[scenario.metric]]
 name = "launch.first_frame.warm"
@@ -181,6 +186,11 @@ name = "ttw.s2.warm"
 from = "launch"
 to = "index.syntactic_ready"
 split = true
+
+[[scenario.metric]]
+name = "app.browser.warm"
+from = "launch"
+to = "app.browser_ready"
 
 [[scenario.metric]]
 name = "ttw.s3.warm"
@@ -358,7 +368,7 @@ fixture = "phoenix-with-deps"
 runs = 5
 warmup = 1
 timeout_s = 120
-exit_after = ["editor.file_visible", "index.syntactic_ready", "index.workspace_ready"]
+exit_after = ["editor.file_visible", "index.syntactic_ready", "app.browser_ready", "index.workspace_ready"]
 
 [[scenario.metric]]
 name = "ttw.s1.cold"
@@ -372,6 +382,11 @@ name = "ttw.s2.cold"
 from = "launch"
 to = "index.syntactic_ready"
 split = true
+
+[[scenario.metric]]
+name = "app.browser.cold"
+from = "launch"
+to = "app.browser_ready"
 
 [[scenario.metric]]
 name = "workspace.tree.cold"
@@ -397,7 +412,7 @@ fixture = "phoenix-with-deps"
 runs = 5
 warmup = 2
 timeout_s = 120
-exit_after = ["editor.file_visible", "index.syntactic_ready", "index.workspace_ready"]
+exit_after = ["editor.file_visible", "index.syntactic_ready", "app.browser_ready", "index.workspace_ready"]
 
 [[scenario.metric]]
 name = "ttw.s1.warm"
@@ -411,6 +426,11 @@ name = "ttw.s2.warm"
 from = "launch"
 to = "index.syntactic_ready"
 split = true
+
+[[scenario.metric]]
+name = "app.browser.warm"
+from = "launch"
+to = "app.browser_ready"
 
 [[scenario.metric]]
 name = "workspace.tree.warm"

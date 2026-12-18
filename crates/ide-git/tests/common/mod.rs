@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn git_available() -> bool {
     Command::new("git").arg("--version").output().is_ok()
@@ -84,16 +85,48 @@ pub fn write(root: &Path, rel: &str, content: &str) {
 
 /// A fresh repository with one commit of `files`.
 pub fn repo_with(tag: &str, files: &[(&str, &str)]) -> TempDir {
+    repo_with_mtime(tag, files, None)
+}
+
+/// [`repo_with`], with every file's modification time set to `mtime` before it is staged
+/// (so the index records it), when given.
+pub fn repo_with_mtime(tag: &str, files: &[(&str, &str)], mtime: Option<SystemTime>) -> TempDir {
     let d = TempDir::new(tag);
     git(d.path(), &["init", "-q"]);
     for (p, c) in files {
         write(d.path(), p, c);
+        if let Some(t) = mtime {
+            set_mtime(&d.path().join(p), t);
+        }
     }
     if !files.is_empty() {
         git(d.path(), &["add", "-A"]);
         git(d.path(), &["commit", "-q", "-m", "init"]);
     }
     d
+}
+
+/// Sets a file's modification time (Q-01: tests that depend on how timestamps compare set
+/// them explicitly instead of sleeping, so they hold at any machine load). The change time
+/// becomes "now"; it cannot be set.
+pub fn set_mtime(path: &Path, t: SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap_or_else(|e| panic!("{path:?}: {e}"))
+        .set_modified(t)
+        .unwrap();
+}
+
+/// A whole-second time `secs` seconds before now. Git and gix compare index timestamps in
+/// whole seconds (no `core.checkStat`/nanosecond option is set in these tests), so test
+/// times are whole seconds far enough apart that no clock tick can merge or split them.
+pub fn secs_ago(secs: u64) -> SystemTime {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    UNIX_EPOCH + Duration::from_secs(now - secs)
 }
 
 /// `git status --porcelain=v2` entries as `(XY, path, orig_path)`; untracked as `??`,

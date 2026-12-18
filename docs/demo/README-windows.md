@@ -224,9 +224,27 @@ What to check on Windows (please report each):
     and **Retry**; the apps read from files stay
     (`docs/demo/img/application-view-probe-failed.png`). A folder without `mix.exs` offers
     to open the subfolders that have one.
-  - Every entry is labeled **syntactic**: it comes from parsing, not compilation.
+  - The tree comes from the workspace index (the one Go to Symbol uses), so it is there
+    about 30 ms after the first file shows on a small project and ~60 ms after on
+    phoenix-with-deps (1,262 modules, 6,818 functions). `deps/` is not listed.
+  - Click a module to open it: its functions appear with arity and clause counts, and a
+    function with several clauses opens to one row per clause head
+    (`docs/demo/img/c03-library-tree.png`). A module shows its file name only when the
+    name doesn't imply it.
+  - **Filter** (the field under the header, or Ctrl+F in the view): type part of a module
+    or function name. `acc.dep` finds `SampleBank.Account.deposit/2`
+    (`docs/demo/img/c03-filter.png`).
+  - **Keyboard:** Ctrl+Shift+A focuses the view; Up/Down move; Right opens an entry or
+    moves into it; Left closes it or goes to its parent; Enter opens the source; Escape
+    clears the filter.
+  - An umbrella lists each app under `apps/` (`docs/demo/img/c03-umbrella.png`).
+  - Entries are **syntactic**: they come from parsing, not compilation. In a trusted
+    folder, once Expert has built the project, functions and modules that macros made
+    (and the source doesn't show) appear in italics with a **macro** tag; they open at the
+    macro call (`docs/demo/img/c03-macro-functions.png`).
   - Nested modules, `defprotocol`, and `defimpl` (shown as `Proto.Type`) are listed as parsed.
-  - Click any entry to jump to its line.
+
+    ![Application view: a module open, a function with two clauses](img/c03-library-tree.png)
 - **Go to symbol** (Ctrl+Shift+O or Ctrl+T) does fuzzy search over modules and functions.
   `sbad` finds `SampleBank.Account.deposit/2`.
 - **Find in Project** (Ctrl+Shift+F, or the navigator's third tab, SEARCH) searches every
@@ -474,8 +492,8 @@ What to check on Windows (please report each):
     Open Source on `OtpLab.Vault`: `docs/demo/img/runtime-open-source.png`.
   - In a folder you have not trusted, the Run buttons are disabled and offer **Trust
     Folder…** (`docs/demo/img/runtime-untrusted.png`).
-- **About / Performance** (palette) shows startup timings, project-walk and outline timings,
-  and where the log file is.
+- **About / Performance** (palette) shows startup timings, project-walk timings, the
+  Application view's last build (modules, functions, time), and where the log file is.
 
 ## Keyboard shortcuts
 
@@ -526,11 +544,12 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
   doing. Diagnostics come from Expert's build, so most appear when you save. Rename,
   code actions and signature help are not wired up yet. Tab moving through a
   completion's later arguments is not supported (the first one is selected).
-- **The Application view is syntactic.** It comes from the structural index (`ide-index`):
-  modules, protocols and implementations, then functions with arity and clause counts. It is
-  built when the project opens, updated for an open file a moment after you stop typing, and
-  rebuilt in full by **Refresh Project**. Macro-generated functions don't appear, by design:
-  they're syntactic facts only.
+- **The Application view is syntactic first.** It comes from the workspace index
+  (`ide-index`): modules, protocols and implementations, then functions with arity. Clause
+  counts appear when you first open a module (its file is parsed then). It follows an open
+  file a moment after you stop typing, and files changed on disk with the index.
+  Macro-generated entries appear only in a trusted folder after Expert's build. The filter
+  doesn't search clause heads or `deps/` (Go to Symbol does search `deps/`).
 - **No compare view yet** for a file that changed on disk while you edited it: choose
   Reload or Keep mine. There is no right-click menu in Files yet; use the palette or F2/Del.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
@@ -563,7 +582,7 @@ start (`main()`) to:
 
 - the first frame
 - the project tree being visible
-- the outline being ready
+- the Application view being populated
 - the first file being visible
 
 The same lines are in `%LOCALAPPDATA%\Iridis\logs\iridis.log`. The targets are ≤ 500 ms to an
