@@ -16,12 +16,12 @@
 
 use std::io;
 
-use super::super::{Member, is_never_owned};
+use super::super::{Member, is_never_owned_bytes};
 
 /// Live members of the tree rooted at `leader`, given the escaped members seen before
 /// (`tracked`: `(pid, start)` sorted by PID).
 pub(crate) fn members(leader: u32, tracked: &[(u32, u64)]) -> io::Result<Vec<Member>> {
-    let mut all = Vec::new();
+    let mut all = Vec::with_capacity(1024);
     scan(|p| all.push(p))?;
     Ok(select(&[leader], tracked, all))
 }
@@ -36,19 +36,65 @@ pub(crate) struct Proc {
     /// macOS: microseconds since the epoch). With the PID it names one process: a reused PID
     /// has a later start time.
     pub(crate) start: u64,
-    pub(crate) name: String,
+    /// Short name, inline (a scan visits every process; only members get a `String`).
+    pub(crate) name: Name,
+    /// `epmd` (spec §1.3), decided once per scan.
+    pub(crate) never_owned: bool,
+}
+
+/// A process's short name, stored inline: Linux `comm` is at most 15 bytes, macOS
+/// `pbi_name` at most 32 (longer names are cut).
+#[derive(Clone, Copy)]
+pub(crate) struct Name {
+    len: u8,
+    bytes: [u8; 32],
+}
+
+impl Name {
+    pub(crate) fn new(raw: &[u8]) -> Self {
+        let len = raw.len().min(32);
+        let mut bytes = [0u8; 32];
+        bytes[..len].copy_from_slice(&raw[..len]);
+        Self {
+            len: len as u8,
+            bytes,
+        }
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
 }
 
 impl Proc {
+    pub(crate) fn new(
+        pid: u32,
+        ppid: u32,
+        pgrp: u32,
+        session: u32,
+        start: u64,
+        name: &[u8],
+    ) -> Self {
+        Self {
+            pid,
+            ppid,
+            pgrp,
+            session,
+            start,
+            name: Name::new(name),
+            never_owned: is_never_owned_bytes(name),
+        }
+    }
+
     fn into_member(self, escaped: bool) -> Member {
         Member {
             pid: self.pid,
             group: self.pgrp,
-            never_owned: is_never_owned(&self.name),
+            never_owned: self.never_owned,
             console_host: false,
             escaped,
             start: self.start,
-            name: self.name,
+            name: String::from_utf8_lossy(self.name.as_bytes()).into_owned(),
         }
     }
 }
@@ -68,7 +114,7 @@ pub(crate) fn select(roots: &[u32], tracked: &[(u32, u64)], all: Vec<Proc>) -> V
     // Escaped owned PIDs: leaders whose groups and sessions are owned.
     let mut leaders: Vec<u32> = Vec::new();
     for (i, p) in all.iter().enumerate() {
-        let never = is_never_owned(&p.name);
+        let never = p.never_owned;
         if roots.binary_search(&p.pgrp).is_ok() || roots.binary_search(&p.session).is_ok() {
             state[i] = PRIMARY;
         } else if !never
@@ -103,7 +149,7 @@ pub(crate) fn select(roots: &[u32], tracked: &[(u32, u64)], all: Vec<Proc>) -> V
             if by_parent || by_leader {
                 state[i] = ESCAPED;
                 added = true;
-                if !is_never_owned(&p.name) {
+                if !p.never_owned {
                     parents.push(p.pid);
                     leaders.push(p.pid);
                 }
@@ -123,44 +169,97 @@ pub(crate) fn select(roots: &[u32], tracked: &[(u32, u64)], all: Vec<Proc>) -> V
 }
 
 /// Calls `f` for every live process (`/proc/<pid>/stat`).
+///
+/// Raw `getdents64` and `openat` into stack buffers: a scan visits every process on the
+/// machine, and std's `read_dir` allocates a name per entry and `/proc/<pid>/stat` paths
+/// would be formatted per process.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn scan(mut f: impl FnMut(Proc)) -> io::Result<()> {
-    use std::fmt::Write as _;
-    use std::io::Read as _;
-    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-    let mut path = String::with_capacity(32);
+    // SAFETY: plain syscall with a NUL-terminated path.
+    let dir = unsafe {
+        libc::open(
+            c"/proc".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if dir < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new descriptor we own.
+    let dir = unsafe { OwnedFd::from_raw_fd(dir) };
+    let mut ents = [0u8; 8192];
     // `pid (comm) state ppid pgrp session ... starttime ...`: comm is at most 15 bytes and
     // the 19 numeric fields up to starttime fit with room to spare.
     let mut buf = [0u8; 512];
-    for entry in std::fs::read_dir("/proc")? {
-        let Ok(entry) = entry else { continue };
-        let name = entry.file_name();
-        let Some(pid) = parse_u32(name.as_bytes()) else {
-            continue;
+    loop {
+        // SAFETY: valid buffer and length; `dir` is an open directory.
+        let n = unsafe {
+            libc::syscall(
+                libc::SYS_getdents64,
+                dir.as_raw_fd(),
+                ents.as_mut_ptr(),
+                ents.len(),
+            )
         };
-        path.clear();
-        let _ = write!(path, "/proc/{pid}/stat");
-        let n = match std::fs::File::open(&path).and_then(|mut f| f.read(&mut buf)) {
-            Ok(n) => n,
-            Err(_) => continue, // exited meanwhile, or not readable
-        };
-        let Some(stat) = parse_stat(&buf[..n]) else {
-            continue;
-        };
-        if stat.state == b'Z' || stat.state == b'X' {
-            continue;
+        if n < 0 {
+            return Err(io::Error::last_os_error());
         }
-        f(Proc {
-            pid,
-            ppid: stat.ppid,
-            pgrp: stat.pgrp,
-            session: stat.session,
-            start: stat.start,
-            name: String::from_utf8_lossy(stat.comm).into_owned(),
-        });
+        if n == 0 {
+            return Ok(());
+        }
+        let ents = &ents[..n as usize];
+        let mut off = 0;
+        // linux_dirent64: d_ino u64, d_off i64, d_reclen u16, d_type u8, d_name[].
+        while off + 19 < ents.len() {
+            let reclen = usize::from(u16::from_ne_bytes([ents[off + 16], ents[off + 17]]));
+            let name = &ents[off + 19..(off + reclen).min(ents.len())];
+            off += reclen.max(1);
+            let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+            let Some(pid) = parse_u32(name) else {
+                continue;
+            };
+            // "<pid>/stat\0", relative to /proc.
+            let mut path = [0u8; 24];
+            path[..name.len()].copy_from_slice(name);
+            path[name.len()..name.len() + 6].copy_from_slice(b"/stat\0");
+            // SAFETY: NUL-terminated relative path; `dir` is open.
+            let fd = unsafe {
+                libc::openat(
+                    dir.as_raw_fd(),
+                    path.as_ptr().cast(),
+                    libc::O_RDONLY | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                continue; // exited meanwhile, or not readable
+            }
+            // SAFETY: valid buffer; `fd` is ours and closed right after.
+            let got = unsafe {
+                let got = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+                libc::close(fd);
+                got
+            };
+            if got <= 0 {
+                continue;
+            }
+            let Some(stat) = parse_stat(&buf[..got as usize]) else {
+                continue;
+            };
+            if stat.state == b'Z' || stat.state == b'X' {
+                continue;
+            }
+            f(Proc::new(
+                pid,
+                stat.ppid,
+                stat.pgrp,
+                stat.session,
+                stat.start,
+                stat.comm,
+            ));
+        }
     }
-    Ok(())
 }
 
 /// Start time of the live process `pid` (see `Proc::start`), or `None` if it is gone.
@@ -226,21 +325,36 @@ fn parse_stat(b: &[u8]) -> Option<Stat<'_>> {
     let open = b.iter().position(|&c| c == b'(')?;
     let close = b.iter().rposition(|&c| c == b')')?;
     let comm = b.get(open + 1..close)?;
-    let mut fields = b.get(close + 2..)?.split(|&c| c == b' ');
-    let state = *fields.next()?.first()?;
-    let ppid = parse_u32(fields.next()?)?;
-    let pgrp = parse_u32(fields.next()?)?;
-    let session = parse_u32(fields.next()?)?;
+    let mut at = close + 2;
+    let state = *b.get(at)?;
+    at += 2;
+    let (ppid, at) = field_u64(b, at)?;
+    let (pgrp, at) = field_u64(b, at)?;
+    let (session, mut at) = field_u64(b, at)?;
     // Fields 7..=21 (tty_nr .. itrealvalue), then 22: starttime.
-    let start = parse_u64(fields.nth(15)?)?;
+    for _ in 0..15 {
+        at += b.get(at..)?.iter().position(|&c| c == b' ')? + 1;
+    }
+    let (start, _) = field_u64(b, at)?;
     Some(Stat {
         comm,
         state,
-        ppid,
-        pgrp,
-        session,
+        ppid: u32::try_from(ppid).ok()?,
+        pgrp: u32::try_from(pgrp).ok()?,
+        session: u32::try_from(session).ok()?,
         start,
     })
+}
+
+/// The decimal field starting at `at` and the index just past its trailing space.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn field_u64(b: &[u8], at: usize) -> Option<(u64, usize)> {
+    let rest = b.get(at..)?;
+    let end = rest
+        .iter()
+        .position(|&c| c == b' ' || c == b'\n')
+        .unwrap_or(rest.len());
+    Some((parse_u64(&rest[..end])?, at + end + 1))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -301,29 +415,31 @@ pub(crate) fn scan(mut f: impl FnMut(Proc)) -> io::Result<()> {
         }
         // SAFETY: plain syscall; macOS allows querying any process's session.
         let sid = unsafe { libc::getsid(pid) };
-        let name = c_name(&info.pbi_name)
-            .or_else(|| c_name(&info.pbi_comm))
-            .unwrap_or_default();
-        f(Proc {
-            pid: pid as u32,
-            ppid: info.pbi_ppid,
-            pgrp: info.pbi_pgid,
-            session: if sid < 0 { 0 } else { sid as u32 },
-            start: mac_start(&info),
-            name,
-        });
+        let name = c_name(&info.pbi_name);
+        let name = if name.is_empty() {
+            c_name(&info.pbi_comm)
+        } else {
+            name
+        };
+        f(Proc::new(
+            pid as u32,
+            info.pbi_ppid,
+            info.pbi_pgid,
+            if sid < 0 { 0 } else { sid as u32 },
+            mac_start(&info),
+            name.as_bytes(),
+        ));
     }
     Ok(())
 }
 
+/// The NUL-terminated name in `raw`, without copying.
 #[cfg(target_os = "macos")]
-fn c_name(raw: &[libc::c_char]) -> Option<String> {
-    let bytes: Vec<u8> = raw
-        .iter()
-        .take_while(|&&c| c != 0)
-        .map(|&c| c as u8)
-        .collect();
-    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+fn c_name(raw: &[libc::c_char]) -> Name {
+    let len = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+    // SAFETY: c_char and u8 have the same size and alignment.
+    let bytes = unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(), len) };
+    Name::new(bytes)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
@@ -342,14 +458,14 @@ mod tests {
     }
 
     fn p(pid: u32, ppid: u32, pgrp: u32, session: u32, name: &str) -> Proc {
-        Proc {
+        Proc::new(
             pid,
             ppid,
             pgrp,
             session,
-            start: u64::from(pid) * 7,
-            name: name.into(),
-        }
+            u64::from(pid) * 7,
+            name.as_bytes(),
+        )
     }
 
     /// (pid, escaped, never_owned), sorted by PID.

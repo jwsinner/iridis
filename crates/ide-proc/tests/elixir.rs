@@ -380,13 +380,18 @@ fn ide_crash_with_a_beam_leaves_no_owned_process() {
         .unwrap();
     let mut cleanup = KillOnDrop(vec![helper.id()]);
     let ready = dir.join("ready");
-    if !eventually(BOOT, || std::fs::read_to_string(&ready).is_ok_and(|s| !s.is_empty())) {
+    if !eventually(BOOT, || {
+        std::fs::read_to_string(&ready).is_ok_and(|s| !s.is_empty())
+    }) {
         let _ = helper.kill();
         let _ = helper.wait();
         panic!("BEAM crash helper never got ready");
     }
     assert_eq!(std::fs::read_to_string(&ready).unwrap(), "true");
-    let (beam, port) = (read_pid(&dir.join("beam.pid")), read_pid(&dir.join("port.pid")));
+    let (beam, port) = (
+        read_pid(&dir.join("beam.pid")),
+        read_pid(&dir.join("port.pid")),
+    );
     let setup = ppid(port).unwrap();
     cleanup.0.extend([beam, port, setup]);
     assert!(alive(beam) && alive(port) && alive(setup));

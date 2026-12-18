@@ -61,6 +61,14 @@ impl Member {
 const NEVER_OWNED: &[&str] = &["epmd", "epmd.exe"];
 
 /// True if a process with this executable name is never owned (spec §1.3).
+#[cfg_attr(unix, allow(dead_code))]
 pub(crate) fn is_never_owned(name: &str) -> bool {
-    NEVER_OWNED.iter().any(|n| n.eq_ignore_ascii_case(name))
+    is_never_owned_bytes(name.as_bytes())
+}
+
+/// `is_never_owned` on the raw name bytes, without decoding them.
+pub(crate) fn is_never_owned_bytes(name: &[u8]) -> bool {
+    NEVER_OWNED
+        .iter()
+        .any(|n| n.as_bytes().eq_ignore_ascii_case(name))
 }
