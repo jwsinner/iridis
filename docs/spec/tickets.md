@@ -921,7 +921,7 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Acceptance:** `runtime-otp-lab-10k` p95 within both budgets on the software renderer and on the Intel GPU (10 runs each, interleaved with main); `edit.input` not worse.
 
 ### P-08 — Large-file work on the UI thread: open and whole-file edits
-**Status:** ready · **Depends on:** B-02, C-07 · **Crates:** `ide-ui`, `ide-doc`, `ide-index` · **Spec:** §3.1, ED-01 · **Budgets:** `edit.open` (currently missed), `edit.input`
+**Status:** done except two acceptance items that need the lead's call (ADRs 0430–0435, `docs/perf/p-08-large-file.md`). The first is `edit.open` as request-to-paint, which GPUI's frame tick bounds; ADR 0430 proposes budgeting the open's work. The second is "no frame over 16.7 ms" on Intel, which the harness's sw-WSI present misses even on an idle window (ADR 0434). ADR 0435's waiver is also proposed. Bulk edits on 10k lines: UI-thread handler 3.3–11.6 ms (main 46–149), the edit's work in any stall ≤ 15.5 ms on Intel; the stalls over 16.7 ms that remain are GPUI's present, as on an idle window. `edit.open` work p95 ~10 ms on both renderers (worst round 14.1); request-to-paint p95 20.5 / 20.6 ms (main 25.7 / 23.9), bounded below by GPUI's 16 ms frame tick (a two-line file: p95 14.4–17.2) · **Depends on:** B-02, C-07 · **Crates:** `ide-ui`, `ide-doc`, `ide-index` · **Spec:** §3.1, ED-01 · **Budgets:** `edit.open` (see ADR 0430), `edit.input`
 
 **Why:** two measurements show the UI thread doing whole-file work.
 - **`edit.open`:** p95 is over its 16 ms budget on `large-file-10k` on main. The D GUI lane measured 25–31 ms and the C GUI lane 20–28 ms, with both binaries missing it, so no single lane caused it.

@@ -4,6 +4,41 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **P-08** large-file work on the UI thread (ADRs 0430–0435, `docs/perf/p-08-large-file.md`):
+  - Measured first, in 14 interleaved rounds per renderer (main + instrumentation vs
+    P-08, lavapipe and Intel, load 0.8–38). The in-app driver now splits `edit.open`
+    into queue, read, copy, first-screen parse, hop, insert, wait for the frame tick, and
+    draw. It also records the tick's period and a two-line-file floor. Bulk edits get a
+    1 ms UI-thread heartbeat, with each stall split into our work and the rest, plus an
+    idle control.
+  - `edit.open`: the open's work p95 is ~10 ms on both renderers (worst round 14.1;
+    main 12.8–14.0). The miss is GPUI's 16 ms X11 frame tick: there is no public draw-now,
+    and a two-line file's open has p95 14.4–17.2 ms. The first-screen parse went from 400
+    to 160 lines (load p50 4.4 → 2.1 ms). Request-to-paint p95 is 20.5 / 20.6 ms (main
+    25.7 / 23.9). **Proposed** for the lead: budget the open's work and report the wait
+    beside it (ADR 0430, exact `perf/budgets.toml` text; threshold unchanged).
+  - Bulk edits (reformat 2,863 hunks, its undo and redo, project replace 387 hunks and
+    its undo, on 10k lines):
+    - The UI-thread handler went from 46–149 ms to 3.3–11.6 ms (ADRs 0431, 0432).
+    - The old tree moves with the edits, exactly near the view and with one small edit
+      per run outside it (0.44–0.68 ms for 2,976 edits).
+    - The reparse, symbols, folds and outline run on a worker, installed by a pointer
+      swap. Retired trees are dropped off-thread.
+    - Undo, redo and replace find their regions in a ring of recent bulk edits and their
+      inverses.
+    - The edit's own work in any stall is ≤ 15.5 ms on Intel. The stalls over 16.7 ms
+      that remain are GPUI's present (sw WSI copy-back, lavapipe raster). The idle
+      control has as many of them (ADR 0434).
+  - gpui-kit has the batched edit we want (`replace_text_in_ranges`: one transaction,
+    `update_batch`, batched undo replay), but it is `pub(crate)`. We keep the shim and
+    recommend making it public upstream, no fork (ADR 0433).
+  - No regression:
+    - `edit.input` work p95 6.0 / 5.6 ms (main 6.3 / 5.3);
+    - `launch.cold`, `ttw.s1.cold`, `ttw.s2.cold` p50s equal within 0.6 ms;
+    - ide-index Ir within ±0.01% except `depcache::open_cached` +1.28%. That one is
+      codegen only (std's `sort_by_key` in unchanged code, per-function Callgrind diff);
+      a waiver is **proposed** (ADR 0435, exact `perf/waivers.toml` text).
+
 - **P-07** runtime refresh tail (ADRs 0390–0395):
   - Measured, not assumed (ADR 0391's per-part log lines and frame timeline). The UI-thread
     wait was real but ours: the "Waiting for :otp_lab" redraw right before `Ready` put a
