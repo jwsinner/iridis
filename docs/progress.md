@@ -311,3 +311,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - Lead applied the ADR 0256 budget `s2f.test.ide` p95 ≤ 200 ms on `library`, plus its manifest entry.
   - Lead also stopped two `mix run` nodes an earlier lane had leaked; they had been orphaned for 4.5 h in `scratchpad/dist`.
   - Left: all D GUI work (9-step checklist in the ide-exunit README).
+- **Founder confirmed the working mode (2026-12-18):** keep working through tickets autonomously with up to 3 agents, using the same decision process as the overnight run (research, ADR, priorities perf > devx > polish). Lead decision: build the Windows demo locally by cross-compiling, with shader bytecode extracted from the known-good published exe (`GPUI_SHADERS_DIR`); lane started, ADR 0280+. Running lanes: P-01/P-02, D GUI, demo cross-build.
