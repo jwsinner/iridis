@@ -1,5 +1,5 @@
 //! C-13 fetch and rollback against real Mix and Hex (G14, G15 at the core level; W12 steps
-//! 7–8). Hex resolves against a local repository built per test (`support/fake_hex.exs`:
+//! 7–8), and C-15's removal (`mix deps.unlock --unused` in the same transaction). Hex resolves against a local repository built per test (`support/fake_hex.exs`:
 //! generated packages, a registry signed with a fresh key) and served from 127.0.0.1
 //! (`support/hex_server.rs`), with `hexpm` pointed at it in the test's own `HEX_HOME`.
 //! Nothing talks to hex.pm.
@@ -22,9 +22,12 @@ use hex_server::HexServer;
 use ide_hex::fetch::{
     DepFile, DepTransaction, FetchError, FetchOutcome, RestoreError, RollbackState,
 };
+use ide_hex::lock::{MixLock, ProjectDeps};
 use ide_hex::planner::{
-    AddRequest, PlanOutcome, TargetKind, default_target, mix_command, plan_add, targets,
+    AddRequest, PlanOutcome, RemoveOutcome, TargetKind, clean_command, default_target,
+    mix_command, plan_add, plan_remove, targets, unlock_command,
 };
+use ide_hex::usage::{Scope, dep_modules, find_usages, project_files};
 use ide_hex::{Version, default_requirement};
 use ide_mix::jobs::{JobKind, JobQueue, JobRequest, PriorityPolicy, SubmitError};
 use ide_mix::project::probe::{self, ProbeOptions};
@@ -563,4 +566,171 @@ fn untrusted_fetch_runs_nothing() {
     );
     assert_eq!(env.sup.spawn_attempts(), before, "nothing may run");
     assert!(env.queue.jobs().is_empty() && env.queue.records().is_empty());
+}
+
+// ----- C-15: removing a dependency -----
+
+impl Env {
+    /// Plans removing `name` from `mix_exs` and starts a transaction with the edit applied.
+    fn remove(&self, model: &ProjectModel, mix_exs: &Path, name: &str) -> DepTransaction {
+        let text = std::fs::read_to_string(mix_exs).unwrap();
+        let RemoveOutcome::Edit { plan, .. } = plan_remove(&text, name).unwrap() else {
+            panic!("expected a removal edit for {name}");
+        };
+        let mut tx = DepTransaction::begin(model, mix_exs).unwrap();
+        tx.apply(&plan).unwrap();
+        let after = std::fs::read_to_string(mix_exs).unwrap();
+        assert_eq!(after, plan.new_text, "preview == applied");
+        tx
+    }
+
+    fn unlock(&self, model: &ProjectModel, tx: DepTransaction) -> FetchOutcome {
+        tx.fetch(
+            &self.queue,
+            &self.token,
+            &self.tc,
+            &unlock_command(model),
+            self.hex_env.clone(),
+        )
+        .map_err(|(_, e)| e)
+        .unwrap()
+        .wait(T)
+        .unwrap()
+    }
+}
+
+fn locked(lock: &Path) -> Vec<String> {
+    MixLock::read(lock)
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|e| e.app)
+        .collect()
+}
+
+#[test]
+#[ignore = "needs Elixir with Hex on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
+fn c15_remove_unlocks_unused_and_keeps_what_others_need() {
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("remove", "packages/simple");
+    let model = env.model();
+    let exs = env.project.join("mix.exs");
+    let lock = env.project.join("mix.lock");
+    // iridis_fake_b needs iridis_fake_a; declare both, so removing a leaves it locked.
+    for (pkg, r) in [("iridis_fake_a", "~> 1.0"), ("iridis_fake_b", "~> 0.3.1")] {
+        let tx = env.add(&model, &exs, &AddRequest::new(pkg, r));
+        let out = env.fetch(&model, tx).wait(T).unwrap();
+        assert!(matches!(out, FetchOutcome::Resolved(_)), "{out:?}");
+    }
+    assert!(locked(&lock).contains(&"iridis_fake_a".to_owned()));
+
+    // Usage: project code calling Jason is found through the index of the project.
+    std::fs::create_dir_all(env.project.join("lib")).unwrap();
+    std::fs::write(
+        env.project.join("lib/simple.ex"),
+        "defmodule Simple do\n  # Jason in a comment is not a use\n  def json(x), do: Jason.encode!(x)\nend\n",
+    )
+    .unwrap();
+    let index =
+        ide_index::index_workspace(&env.project, &ide_index::IndexOptions::default()).unwrap();
+    let ts = targets(&model);
+    let mods = dep_modules(Some(&index.table), &model.root.join("deps/jason"), "jason");
+    assert!(mods.elixir.contains("Jason"), "{mods:?}");
+    let files = project_files(Some(&index.table), &model.root, &Scope::of(&model, &ts[0]));
+    let usage = find_usages(&files, &mods, 5);
+    assert_eq!(usage.count, 1, "{usage:?}");
+    assert_eq!(usage.sites[0].line, 2);
+    assert!(usage.sites[0].path.ends_with("lib/simple.ex"));
+    let mods = dep_modules(Some(&index.table), &model.root.join("deps/plug"), "plug");
+    assert_eq!(find_usages(&files, &mods, 5).count, 0);
+
+    // Still required: the prediction says iridis_fake_a stays, and Mix agrees.
+    let pd = ProjectDeps::load(&model);
+    let effect = pd.removal_effect(0, "iridis_fake_a");
+    assert_eq!(effect.required_by, ["iridis_fake_b"]);
+    assert!(effect.stays_locked() && effect.leaves_lock.is_empty());
+    let lock0 = read(&lock);
+    let tx = env.remove(&model, &exs, "iridis_fake_a");
+    let FetchOutcome::Resolved(ok) = env.unlock(&model, tx) else {
+        panic!("unlock failed");
+    };
+    assert_eq!(ok.record.argv[1..], ["deps.unlock", "--unused"]);
+    assert_eq!(ok.record.cwd, model.root);
+    assert!(ok.lock.is_empty(), "{:?}", ok.lock);
+    assert_eq!(read(&lock), lock0);
+
+    // Not required by anything: plug leaves mix.lock, and only plug.
+    let pd = ProjectDeps::load(&model);
+    let effect = pd.removal_effect(0, "plug");
+    assert!(!effect.stays_locked());
+    assert_eq!(effect.leaves_lock, ["plug"]);
+    let tx = env.remove(&model, &exs, "plug");
+    let t = Instant::now();
+    let FetchOutcome::Resolved(ok) = env.unlock(&model, tx) else {
+        panic!("unlock failed");
+    };
+    eprintln!("deps.unlock --unused: {:?}", t.elapsed());
+    let removed: Vec<&str> = ok.lock.removed.iter().map(|e| e.app.as_str()).collect();
+    assert_eq!(removed, ["plug"]);
+    assert!(ok.lock.added.is_empty() && ok.lock.changed.is_empty());
+    assert!(!locked(&lock).contains(&"plug".to_owned()));
+    // deps/plug is left on disk unless asked; `mix deps.clean plug` removes it.
+    let plug_dir = model.root.join("deps/plug");
+    assert!(plug_dir.is_dir());
+    let clean = clean_command(&model, "plug");
+    let job = env
+        .queue
+        .submit(
+            &env.token,
+            &env.tc,
+            JobRequest::new(JobKind::Task(clean.args[0].clone()), &clean.cwd)
+                .args(&clean.args[1..])
+                .env("HEX_HOME", env.dir.join("hex-home")),
+        )
+        .unwrap();
+    let rec = job.wait(T).unwrap();
+    assert!(rec.outcome.success(), "{rec:?}");
+    assert!(!plug_dir.exists(), "deps.clean removed deps/plug");
+    // Mix agrees the project is consistent.
+    let (exit, out) = env.mix(&env.project, &["deps.get", "--check-locked"]);
+    assert_eq!(exit, ExitInfo::Code(0), "{out}");
+}
+
+#[test]
+#[ignore = "needs Elixir with Hex on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
+fn c15_failed_unlock_restores_mix_exs_and_mix_lock_byte_identical() {
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("remove-fail", "packages/simple");
+    let exs = env.project.join("mix.exs");
+    let lock = env.project.join("mix.lock");
+    // A project alias that runs the real `deps.unlock` (it rewrites the lock) and then
+    // fails: the transaction sees a failure after Mix changed the lock.
+    let text = std::fs::read_to_string(&exs).unwrap().replace(
+        "deps: deps()]",
+        "deps: deps(), aliases: [\"deps.unlock\": [\"deps.unlock\", &fail/1]]]\n  end\n\n  defp fail(_), do: Mix.raise(\"boom after unlock\")\n\n  def unused do\n    :ok",
+    );
+    std::fs::write(&exs, &text).unwrap();
+    let model = env.model();
+    let (exs0, lock0) = (read(&exs), read(&lock));
+    let tx = env.remove(&model, &exs, "plug");
+    let edited = read(&exs);
+    let mut out = env.unlock(&model, tx);
+    let FetchOutcome::Failed(f) = &out else {
+        panic!("{out:?}");
+    };
+    let output = String::from_utf8_lossy(&f.output);
+    assert!(output.contains("boom after unlock"), "{output}");
+    assert_ne!(read(&lock), lock0, "Mix unlocked plug before failing");
+    let rb = out.rollback().unwrap();
+    assert_eq!(rb.state(DepFile::MixExs), &RollbackState::Restorable);
+    assert_eq!(rb.state(DepFile::MixLock), &RollbackState::Restorable);
+    // Offered, not done.
+    assert_eq!(read(&exs), edited);
+    assert!(rb.restore_all().is_empty());
+    assert_eq!(read(&exs), exs0, "mix.exs byte-identical");
+    assert_eq!(read(&lock), lock0, "mix.lock byte-identical");
 }
