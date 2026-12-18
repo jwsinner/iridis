@@ -113,6 +113,53 @@ quick_open_keystroke_time`: 570 keystrokes, **p50 1.62 ms, p95 3.40 ms, max 5.32
 (budget p95 ≤ 16 ms). The matcher is ide-search's B-04 engine, so its numbers on the corpus
 built from `phoenix-with-deps` sources are in `docs/perf/b-04-quickopen.md`.
 
+## After merging main 74e4c19 (ide-index reparse fix), and after project search
+
+These runs compare the branch head after the merge ("new") with a release build of
+`origin/main` 74e4c19 ("main"), so the ide-index change is in both. Project search
+(ADR 0195) is in "new"; its panel is created on first use. Machine load was higher than in
+the runs above (load average 3–7).
+
+| Metric (p50, ms) | main | new |
+|---|---:|---:|
+| `floor.ttw_s1` | 84.7 | 86.2 |
+| `launch.cold` | 87.2 | 88.0 |
+| `ttw.s1.cold` | 108.6 | 112.6 |
+| `ttw.s2.cold` | 96.8 | 101.4 |
+| `ttw.s1.warm` | 107.4 | 174.9* |
+
+\* That warm run of "new" overlapped a load spike: its `ttw.s3.warm` doubled to 5.6 s as
+well, and the toolchain does not depend on the GUI.
+
+Warm traces with the two binaries **alternated run by run** (8 each, medians):
+
+| Mark | main | new |
+|---|---:|---:|
+| `process.start` | 4.9 | 2.1 |
+| `toolchain.resolve.start` | 6.2 | 2.5 |
+| `ui.app_init` | 26.1 | 14.3 |
+| `ui.first_frame` = `editor.file_visible` | 111.1 | 102.0 |
+
+When the same binaries ran in blocks (six runs of one, then six of the other), the
+*branch* was the one with `process.start` at about 5 ms and `ui.app_init` at about 27 ms.
+These slow-start runs move between binaries from session to session. They already show at
+`process.start`, before any of `main()` runs, so they come from the environment (the
+loader and the scheduler under load), not from code.
+
+Editor driver, three interleaved runs with the original base, main and new:
+
+| Binary | 10k open p50 / p95 | 10k input painted p50 / p95 | 10k input work p95 | 50k open p50 / p95 | 50k input painted p95 |
+|---|---:|---:|---:|---:|---:|
+| base | 18.60 / 24.29 | 6.17 / 10.76 | 6.71 | 21.14 / 22.66 | 12.32 |
+| main | 16.53 / 27.29 | 6.20 / 10.91 | 6.59 | 23.92 / 28.50 | 12.33 |
+| new | 19.78 / 26.85 | 6.02 / 9.86 | 6.45 | 25.65 / 29.03 | 11.72 |
+
+Under this load all three binaries are slower than in the quiet runs above, and they are
+the same within noise. The reparse fix is not visible in the driver's input numbers at
+this load, so its own measurements are in ide-index's report. The GUI does not yet call
+`refresh_symbols()` per keystroke, which `crates/ide-index/README.md` lists as optional;
+that is left for later.
+
 ## UI-thread work added by the lane
 
 None of the lane's work does I/O on the UI thread:
@@ -122,3 +169,6 @@ None of the lane's work does I/O on the UI thread:
 - **ide-fs:** the walk runs on its own thread, the quick-open list is built on the
   background executor, and disk checks (`stat`, read, hash) and reloads are off-thread.
 - **Pickers:** matching is O(candidates) with no allocations per keystroke.
+- **Project search:** the search and the replace plan run on their own thread or the
+  background executor. Disk writes for closed files are off-thread too. The UI thread turns
+  each batch into rows, which is O(lines in the batch).
