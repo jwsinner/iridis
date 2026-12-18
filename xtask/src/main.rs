@@ -11,6 +11,8 @@
 //! - `cargo xtask bench instr|wall`, `cargo xtask perf-e2e`, `cargo xtask perf
 //!   check-budgets|check-waivers|ratchet`: the performance harness (ticket A-02;
 //!   perf/README.md).
+//! - `cargo xtask demo shaders|windows|check`: cross-build and package the Windows demo on
+//!   Linux (ADR 0280, docs/demo/build-windows-locally.md).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -19,6 +21,7 @@ use std::process::ExitCode;
 
 use serde::Deserialize;
 
+mod demo;
 mod fixtures;
 mod perf;
 mod util;
@@ -256,6 +259,8 @@ const USAGE: &str = "usage: cargo xtask <command>
       --write  --pr-body <file>  --results <dir>  --budgets <file>
   fixtures list|fetch|verify|path|licences [names…] [--force]
                              fixtures/manifest.toml: fetch pinned projects, generate files
+  demo shaders|windows|check [opts]
+                             build the Windows demo zip on Linux (`cargo xtask demo help`)
 
 See perf/README.md.";
 
@@ -309,6 +314,35 @@ fn fixtures_cmd(sub: &str, mut a: Args) -> Res<()> {
         return Err(format!("unknown option {bad}\n\n{}", fixtures::USAGE));
     }
     fixtures::cmd(sub, std::mem::take(&mut a.rest), force)
+}
+
+fn demo_cmd(sub: &str, mut a: Args) -> Res<()> {
+    let path = |v: Option<String>| v.map(PathBuf::from);
+    let from = match (a.value("--from")?, a.value("--shaders-from")?) {
+        (Some(_), Some(_)) => return Err("--from and --shaders-from are the same option".into()),
+        (x, y) => path(x.or(y)),
+    };
+    let opts = demo::Opts {
+        from,
+        out: path(a.value("--out")?),
+        shaders: path(a.value("--shaders")?),
+        target_dir: path(a.value("--target-dir")?),
+        image: a.value("--image")?,
+        host: a.flag("--host"),
+        reference: path(a.value("--reference")?),
+        allow_dirty: a.flag("--allow-dirty"),
+        rest: Vec::new(),
+    };
+    if let Some(bad) = a.rest.iter().find(|x| x.starts_with("--")) {
+        return Err(format!("unknown option {bad}\n\n{}", demo::USAGE));
+    }
+    demo::cmd(
+        sub,
+        demo::Opts {
+            rest: std::mem::take(&mut a.rest),
+            ..opts
+        },
+    )
 }
 
 fn bench_cmd(kind: &str, mut a: Args) -> Res<()> {
@@ -488,7 +522,8 @@ fn main() -> ExitCode {
     } else {
         args.remove(0)
     };
-    let sub = if matches!(cmd.as_str(), "bench" | "perf" | "fixtures") && !args.is_empty() {
+    let sub = if matches!(cmd.as_str(), "bench" | "perf" | "fixtures" | "demo") && !args.is_empty()
+    {
         args.remove(0)
     } else {
         String::new()
@@ -502,6 +537,7 @@ fn main() -> ExitCode {
         ("perf", s) => perf_cmd(s, a),
         ("perf-e2e", _) => e2e_cmd(a),
         ("fixtures", s) => fixtures_cmd(s, a),
+        ("demo", s) => demo_cmd(s, a),
         _ => Err(USAGE.into()),
     };
     match result {

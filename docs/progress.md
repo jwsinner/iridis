@@ -312,3 +312,11 @@ Running log of ticket work, decisions and deviations, newest first.
   - Lead also stopped two `mix run` nodes an earlier lane had leaked; they had been orphaned for 4.5 h in `scratchpad/dist`.
   - Left: all D GUI work (9-step checklist in the ide-exunit README).
 - **Founder confirmed the working mode (2026-12-18):** keep working through tickets autonomously with up to 3 agents, using the same decision process as the overnight run (research, ADR, priorities perf > devx > polish). Lead decision: build the Windows demo locally by cross-compiling, with shader bytecode extracted from the known-good published exe (`GPUI_SHADERS_DIR`); lane started, ADR 0280+. Running lanes: P-01/P-02, D GUI, demo cross-build.
+- **Windows demo builds locally** (ADR 0280). `cargo xtask demo shaders|windows|check`
+  extracts the fxc-compiled DXBC shaders from the known-good published exe (15 blobs, 16
+  names; mapping verified by stage, RDEF, signatures and blob order) and cross-builds with
+  `cargo xwin` in Docker using `GPUI_SHADERS_DIR`. It packages the zip as demo.yml did. Checks
+  against the CI exe: same 36 DLLs, byte-identical shaders, same manifest, 1.08× the size. It
+  has not been run on Windows; no Wine here. Published as the pre-release `demo-local`
+  (product code = 32f35b9). Gap: the zip has no third-party licence notices (also true of
+  the CI zip), which must be fixed before any public build (F-02).

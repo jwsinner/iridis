@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Repository automation: capability matrix, guardrail checks and the performance harness"
+description = "Repository automation: capability matrix, guardrail checks, the performance harness and the Windows demo build"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,8 @@ toml_edit = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+# The demo zip (deflate + CRC-32); already in the tree via image/png.
+flate2 = "1"
 
 [lints]
 workspace = true
