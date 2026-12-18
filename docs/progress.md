@@ -762,3 +762,11 @@ Running log of ticket work, decisions and deviations, newest first.
   object; `#[used]` keeps `INIT`). The `CTOR_RAN` check is unchanged. Linux debug and
   release reaper tests pass, so the constructor is still linked there. `check-macos` cannot
   catch this (it does not link); only the Mac build can.
+- **Founder's first macOS run** (Apple Silicon, after b2ca4dc): the build succeeded; the
+  window renders; ⌘Q asks about unsaved files and the other ⌘ shortcuts work; started
+  from Finder, the right Elixir is found; the C-14 install worked and "felt snappy"; test
+  runs are "VERY fast" with the gutter icons. Smoke: `ui.first_frame` = `editor.file_visible`
+  at 500.9 ms on the first run after the build and 177.1 ms on the second (a trace is
+  requested; Linux Intel GPU is ~57 ms). UI feedback: "a bit utilitarian and Linux looking
+  rather than something more polished like IntelliJ or Xcode", including the install flow.
+  New ticket U-01, a visual design pass, to run together with B-07.

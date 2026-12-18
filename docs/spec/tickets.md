@@ -810,12 +810,7 @@ when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md
 | F-04 Comparator re-baseline | Repeat A-03 against current comparator versions; every `ttw.*` and `s2f.*` budget at or better than best comparator |
 | F-05 Private alpha | Release notes, known limitations, diagnostics export, issue template, 5–10 testers |
 
-**macOS test build (2026-12-18):** ready to build on the founder's Apple Silicon Mac with
-`cargo xtask demo macos --smoke` (docs/demo/README-macos.md; ADRs 0370–0374). It produces an
-ad-hoc-signed `Iridis.app` (min macOS 12.0) and a zip. All macOS Rust code type-checks and
-is clippy-clean from Linux (`cargo xtask check-macos`). Linking, rendering and run-time
-behaviour have not run yet: the founder's first build is the test. F-01 still owns Developer
-ID signing, notarization and installers.
+**macOS test build (2026-12-18):** built and run on the founder's Apple Silicon Mac with `cargo xtask demo macos --smoke` (docs/demo/README-macos.md; ADRs 0370–0374), after one link fix (b2ca4dc, the reaper constructor reference). Founder-verified: the build, rendering, ⌘Q asking about unsaved files and the other ⌘ shortcuts, Elixir found when started from Finder, the C-14 install, and test runs with gutter icons. Smoke `ui.first_frame` = `editor.file_visible`: 500.9 ms on the first run after the build (cold), 177.1 ms on the second; the breakdown is pending a trace (the Linux Intel GPU is ~57 ms). Not yet reported: Retina/multi-display, FSEvents, Expert on macOS, process supervision, memory.
 
 ### 7.7 Incremental work — performance backlog (queued 2026-12-18)
 
@@ -918,6 +913,37 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - `edit.open` p95 within budget on `large-file-10k` on both renderers, interleaved with main.
 - A whole-file reformat of `large-file-10k`, and its undo, drop no frame: no frame over 16.7 ms on the UI thread on the Intel GPU, reported for both renderers.
 - `edit.input` not worse.
+
+### U-01 — Visual design pass: a polished native feel
+**Status:** ready (founder feedback, 2026-12-18) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress
+
+**Why (founder, after the first macOS run):** "The UI could use some work (it's a bit utilitarian and Linux looking rather than something more polished like IntelliJ or Xcode). The Elixir install worked and felt snappy but could use UI updates." Speed and behaviour were judged good: "snappy, fast, and seems to be doing what I'd expect."
+
+**Goal:** Iridis looks and feels like a polished native IDE on macOS and Windows, comparable to the IntelliJ New UI or Xcode, without giving up any speed.
+
+**Scope:**
+- Research what makes IntelliJ's New UI, Xcode and Nova feel polished, and record the findings in an ADR. The areas are spacing scale, typography, icon set, density, colour, borders and dividers, and selection, hover and focus states.
+- Per-OS conventions:
+  - macOS: SF Pro and SF Mono, a unified title bar and toolbar with traffic-light spacing, sidebar material if GPUI allows, and native-feeling scroll bars.
+  - Windows: Segoe UI Variable and Cascadia, and Mica if available.
+  - Linux: keep its look.
+- Design tokens shared by every view (spacing, radii, type scale, colour roles) and a real icon set under a permissive licence (Codicons, Lucide or similar), with the licence recorded.
+- Light and dark themes via B-07, with the WCAG AA contrast check.
+- Then restyle every surface:
+  - the title bar and toolbar;
+  - the navigator sidebar (Files, Applications, CHANGES, PACKAGES, Tests, Runtime);
+  - editor tabs, the gutter, the status bar and bottom panels;
+  - the palette and quick open, dialogs and banners;
+  - the toolchain doctor and install flow (named by the founder);
+  - the test tree, runtime view, Hex views and the fetch panel.
+- Before and after screenshots of every surface on macOS (from the founder) and Linux.
+
+**Acceptance:**
+- The founder judges it polished on macOS.
+- Every surface uses the tokens (no ad hoc colours or sizes; a lint or test checks this).
+- Contrast passes on both themes.
+- No regression in `launch.cold`, `ttw.s1` or `edit.input` (interleaved, both renderers).
+- Binary size growth reported.
 
 ### Q-01 — Tests that fail under machine load
 **Status:** ready · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none
