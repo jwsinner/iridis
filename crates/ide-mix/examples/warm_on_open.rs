@@ -236,6 +236,15 @@ fn one(sup: &Supervisor, a: &Args, dir: &Path, on: bool, delay: f64) -> (f64, f6
     let h = queue.submit(&token, &tc, first).unwrap();
     let rec = h.wait(Duration::from_secs(900)).unwrap();
     let done = Instant::now();
+    eprintln!(
+        "  first run: queue_wait {:.2}s mix_lock_wait {:.2}s ran {:.2}s",
+        rec.queue_wait.as_secs_f64(),
+        rec.mix_lock_wait.as_secs_f64(),
+        rec.stopped
+            .duration_since(rec.started.unwrap())
+            .unwrap_or_default()
+            .as_secs_f64()
+    );
     if !rec.outcome.success() {
         let out = h.output(0).map(|o| o.bytes).unwrap_or_default();
         eprintln!("{}", String::from_utf8_lossy(&out));

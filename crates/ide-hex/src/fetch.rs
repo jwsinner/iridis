@@ -194,7 +194,7 @@ impl std::error::Error for FetchError {}
 /// One dependency add, from snapshot to outcome (module docs).
 #[derive(Debug)]
 pub struct DepTransaction {
-    snapshot: Snapshot,
+    snapshot: Box<Snapshot>,
     applied: Option<Option<Stamp>>,
 }
 
@@ -217,14 +217,14 @@ impl DepTransaction {
             ),
         };
         Ok(Self {
-            snapshot: Snapshot {
+            snapshot: Box::new(Snapshot {
                 mix_exs: FileSnapshot::take(mix_exs)?,
                 mix_lock: FileSnapshot::take(&lockfile)?,
                 deps_before: names(&deps_dir),
                 deps_dir,
                 build_before: build_entries(&build_dir),
                 build_dir,
-            },
+            }),
             applied: None,
         })
     }
@@ -330,7 +330,7 @@ impl FetchJob {
     /// [`JobEvent::Finished`](ide_mix::jobs::JobEvent::Finished)).
     pub fn finish(self, record: Record) -> FetchOutcome {
         let output = self.job.output(0).map(|o| o.bytes).unwrap_or_default();
-        let snap = self.tx.snapshot;
+        let snap = *self.tx.snapshot;
         let at_start = self
             .at_start
             .lock()

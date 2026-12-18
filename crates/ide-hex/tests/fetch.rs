@@ -205,7 +205,9 @@ impl Env {
         let PlanOutcome::Edit(plan) = plan_add(&text, req).unwrap() else {
             panic!("expected an insertion");
         };
+        let t = Instant::now();
         let mut tx = DepTransaction::begin(model, mix_exs).unwrap();
+        eprintln!("snapshot (begin) {:?}", t.elapsed());
         tx.apply(&plan).unwrap();
         // The preview is exactly what was applied (W12 step 6, G14).
         let after = std::fs::read_to_string(mix_exs).unwrap();
@@ -265,7 +267,7 @@ fn g14_add_to_an_umbrella_child_resolves_with_real_mix() {
     // The real command, from the umbrella root (children share its deps and lock).
     assert_eq!(ok.record.cwd, model.root);
     assert_eq!(ok.record.argv[1], "deps.get");
-    assert_eq!(ok.record.outcome.success(), true);
+    assert!(ok.record.outcome.success());
     let output = String::from_utf8_lossy(&ok.output);
     assert!(output.contains("iridis_fake_a"), "{output}");
     // The real lock diff: exactly the new package, at the release the requirement picks.
@@ -340,7 +342,13 @@ fn g15_failed_fetch_offers_restore_and_writes_nothing_by_itself() {
     // Offered, not done: the files are as the operation left them (no silent rewrite).
     assert_eq!(read(&exs), edited);
     assert_eq!(read(&lock), lock0);
+    let t = Instant::now();
+    rb.refresh();
+    let refresh = t.elapsed();
+    let t = Instant::now();
     rb.restore(DepFile::MixExs).unwrap();
+    let restore = t.elapsed();
+    eprintln!("rollback: refresh {refresh:?}, restore mix.exs {restore:?}");
     assert_eq!(read(&exs), exs0);
     assert_eq!(rb.state(DepFile::MixExs), &RollbackState::Restored);
     assert!(matches!(

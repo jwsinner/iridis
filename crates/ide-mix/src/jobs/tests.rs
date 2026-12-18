@@ -920,4 +920,40 @@ exit 0
         assert_eq!(rw.yields, 0);
         assert!(rw.stopped <= ru.started.unwrap());
     }
+
+    #[test]
+    fn a_queued_warm_deps_get_keeps_its_place() {
+        let fx = fixture("jobs-warm-deps-queued");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let a = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::DepsGet, &fx.project).args(["sleep=0.3"]),
+            )
+            .unwrap();
+        let w = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::DepsGet, &fx.project)
+                    .args(["w"])
+                    .origin(Origin::WarmOnOpen),
+            )
+            .unwrap();
+        let u = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project),
+            )
+            .unwrap();
+        assert!(matches!(
+            u.state(),
+            Some(JobState::Queued { position: 2, .. })
+        ));
+        let (ra, rw, ru) = (a.wait(T).unwrap(), w.wait(T).unwrap(), u.wait(T).unwrap());
+        assert!(ra.stopped <= rw.started.unwrap());
+        assert!(rw.stopped <= ru.started.unwrap());
+    }
 }

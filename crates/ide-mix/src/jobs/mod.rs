@@ -1066,11 +1066,13 @@ impl Inner {
         let user = job.origin == Origin::User;
         let compiles = job.kind.compiles();
         let root = job.build_root.dir.clone();
-        // User jobs go before queued warm-on-open jobs on their build root (T5, ADR 0310).
+        // User jobs go before queued warm-on-open compiles on their build root (T5, ADR
+        // 0310). A queued warm `deps.get` keeps its place: the user's job needs the deps.
         let overtaken = if user {
             s.active.iter().position(|a| {
                 matches!(a.phase, ActivePhase::Queued)
                     && a.job.origin == Origin::WarmOnOpen
+                    && a.job.kind.compiles()
                     && a.job.build_root.dir == root
             })
         } else {

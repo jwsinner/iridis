@@ -1,7 +1,7 @@
 # ide-mix
 
-Toolchain resolution, trust store, project probe, application model and job runner for
-Iridis (tickets A-08, C-01, C-02, C-05). UI-independent: no UI dependency; every process goes through
+Toolchain resolution, trust store, project probe, application model, job runner and
+warm-on-open for Iridis (tickets A-08, C-01, C-02, C-05, C-08). UI-independent: no UI dependency; every process goes through
 `ide_proc::Supervisor` (ADR 0011).
 
 | Module | What | Decisions |
@@ -9,7 +9,8 @@ Iridis (tickets A-08, C-01, C-02, C-05). UI-independent: no UI dependency; every
 | `toolchain` | `resolve`: find `elixir`/`mix`/`iex`/`erl`, versions, doctor problems | ADR 0050, 0051 |
 | `trust` | `TrustStore`, `TrustedProject` token, `Revocation` | ADR 0130, 0131 |
 | `project` | `ProjectModel` (apps, source/test paths, deps), `files::detect` (provisional), `probe::run` (trusted), `reprobe` (triggers, debouncer) | ADR 0132, 0133, 0134 |
-| `jobs` | `JobQueue`: one writer per build root, visible queue, "waiting for Mix", job records, Expert's priority while user jobs run, `compile.redundant` | ADR 0170, 0171, 0172 |
+| `jobs` | `JobQueue`: one writer per build root, visible queue, "waiting for Mix", job records, Expert's priority while user jobs run, `compile.redundant`; warm-on-open jobs that make way for user jobs (`WarmYield`) | ADR 0170, 0171, 0172, 0310 |
+| `warm` | Warm on open: `WarmSettings` (off by default), `deps_check`, `plan`, `start` → `WarmRun` | ADR 0310, 0311 |
 
 **The rule (G9): an untrusted project runs nothing.** Only `TrustStore` issues a
 `TrustedProject`; without one, `resolve` reads files only, the resulting `Toolchain` hands
@@ -97,6 +98,30 @@ compile (dev)"), **Running**, **WaitingForMix** `{ lock, held_by }` ("Waiting fo
 directory locked by process 4242", when the user's own `mix` or another window compiles the
 same build root), **Finished**(`Outcome`). `Untrusted` from `submit`/`reserve` means nothing
 was queued or spawned (G9).
+
+## Warm on open (C-08)
+
+```rust,no_run
+use ide_mix::warm::{self, WarmSettings};
+# fn demo(queue: ide_mix::jobs::JobQueue, token: ide_mix::TrustedProject,
+#         toolchain: ide_mix::Toolchain, model: ide_mix::ProjectModel) {
+let settings = WarmSettings { enabled: true, ..WarmSettings::default() }; // envs ["dev"]
+// After the trusted toolchain resolved (and the probe, if it ran). None: disabled, nothing
+// to do, or the token is no longer valid — nothing was spawned.
+if let Some(run) = warm::start(&queue, &token, &toolchain, &model, &settings) {
+    let report = run.report(); // steps: DepsGet(reason) / Compile { env } with results
+    let _ = (report, run.current_job());
+    // Keep `run` with the open project; dropping it (project close) cancels the warm-up.
+}
+# }
+```
+
+Each step is a queue job with `Origin::WarmOnOpen`: lowered (`Priority::Low`), never
+counted in `compile.redundant`, one at a time. User jobs overtake queued warm jobs; a running
+warm compile is stopped and queued again behind a user job on its build root (Linux without
+`CAP_SYS_NICE`), or raised to normal priority where the OS allows it (`WarmYield::auto`,
+ADR 0310). A running warm `deps.get` is never stopped. `deps_check(&model)` tells from files
+alone whether `deps.get` has anything to do (ADR 0311).
 
 ## Re-probing
 
@@ -248,3 +273,35 @@ In order; decisions in ADRs 0170–0172.
 9. **Perf runs.** Before writing the trace in a perf-e2e run, call `queue.scan_audit()`
    (marks `job.compile_redundant` for compiles that bypassed the queue); `cargo xtask
    perf-e2e` sums those events over the suite (`compile.redundant`, budget 0).
+
+## GUI integration for C-08 warm on open (for the lead agent to schedule; ide-ui is not touched here)
+
+In order; decisions in ADRs 0310 and 0311.
+
+1. **Setting.** Settings → Mix: "Warm up on open (fetch dependencies and compile in the
+   background)", unticked by default (`WarmSettings::default()`), with a sub-option "Also
+   compile the test environment" (`envs = ["dev", "test"]`) and "Fetch missing
+   dependencies" (`fetch_deps`). Per-user, with an optional per-project override stored with
+   the trust record's project. Tooltip: "Runs `mix deps.get` (only when dependencies are
+   missing) and `mix compile` at low priority when a trusted project opens. Your own builds
+   always go first."
+2. **When.** In the trusted flow (§3 above) after `resolve(…Request::trusted…)`, and after
+   the probe if it is about to answer (do not wait more than its own timeout): call
+   `warm::start(&queue, &token, &toolchain, &model, &settings)` on a background thread. Never
+   in the untrusted flow; there is no token to pass. When the user trusts a folder later,
+   call it then.
+3. **Keep the handle** (`WarmRun`) in the project's workspace state. Project close, window
+   close and revoke drop it (that cancels it); revoke also calls `queue.revoke` first (C-05
+   item 7), which ends the running warm job as `Revoked`.
+4. **Run dock.** Warm jobs are ordinary rows from `queue.jobs()` with `origin ==
+   Origin::WarmOnOpen`: label them "Warm-up: compile (dev)" / "Warm-up: fetch dependencies
+   (<reason from `Step::DepsGet`>)", muted, with Cancel (cancels the whole warm-up:
+   `WarmRun::cancel`). `JobEvent::Yielded { requeued: true }` → the row shows "Paused for
+   your build", then "Queued"; `requeued: false` → "Continues at normal priority for your
+   build". Finished warm jobs keep their records (`yields`, `promoted`).
+5. **Status bar.** While `run.report()` is not finished: "Warming up…" with the current step;
+   on failure (a step `Ran` with a failed outcome) a non-modal warning "Warm-up failed:
+   `mix compile` exited 1 — Show output" (the job's output); never a dialog.
+6. **First run.** Nothing special: user jobs are submitted as usual (`Origin::User`) and get
+   the build root first. The perf-e2e scenario for warm-on-open (ADR 0314) marks
+   `run.first_run_done` when the first user run's job finishes.

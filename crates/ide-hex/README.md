@@ -1,9 +1,10 @@
 # ide-hex
 
-Hex package discovery, docs and the `mix.exs` dependency edit planner for Iridis (tickets
-C-11 and C-12; C-13 adds fetch and rollback). UI-independent: plain data, byte offsets,
-no UI types. Everything here works in **untrusted** projects except
-`docs::fetch_installed_docs`, which needs a `TrustedProject` (spec §9.2, G9).
+Hex package discovery, docs, the `mix.exs` dependency edit planner, and fetch and rollback
+for Iridis (tickets C-11, C-12 and C-13). UI-independent: plain data, byte offsets, no UI
+types. Everything here works in **untrusted** projects except
+`docs::fetch_installed_docs` and `fetch::DepTransaction::fetch`, which need a
+`TrustedProject` (spec §9.2, G9).
 
 | Module | What | Decisions |
 |---|---|---|
@@ -12,6 +13,7 @@ no UI types. Everything here works in **untrusted** projects except
 | `lock` | `MixLock` (text, never evaluated), `ProjectDeps`, `InstalledStatus` | — |
 | `docs` | HexDocs URLs, `fetch_installed_docs` (`Code.fetch_docs`, trusted), `sanitize` | ADR 0234 |
 | `planner` | `analyze`, `plan_add`, `targets`, `default_target`, `mix_command` | ADR 0232 |
+| `fetch` | `DepTransaction` (snapshot → edit → `deps.get` through the job queue), `FetchOutcome`, `LockChange`, `Rollback` | ADR 0312, 0313 |
 
 Budget: `hex.search` (IDE overhead above the network) is proposed in ADR 0235: p95 ≤ 2 ms;
 measured 0.57 ms on the recorded 30-package page
@@ -64,6 +66,40 @@ match plan_add(&text, &req)? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Fetching and rolling back (C-13)
+
+```rust,no_run
+use std::time::Duration;
+use ide_hex::fetch::{DepFile, DepTransaction, FetchOutcome, RollbackState};
+use ide_hex::planner::mix_command;
+# fn demo(queue: ide_mix::jobs::JobQueue, token: ide_mix::TrustedProject,
+#         toolchain: ide_mix::Toolchain, model: ide_mix::ProjectModel,
+#         plan: ide_hex::EditPlan, mix_exs: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+let mut tx = DepTransaction::begin(&model, &mix_exs)?; // W12 step 8: snapshot first
+tx.apply(&plan)?;            // closed file; an open one: editor undo group + save, then tx.edited(stamp)
+let job = tx
+    .fetch(&queue, &token, &toolchain, &mix_command(&model), Vec::new())
+    .map_err(|(_, e)| e)?;   // untrusted/revoked: nothing queued or spawned
+// job.cancel() from the panel's Cancel button.
+let mut outcome = job.wait(Duration::from_secs(600)).map_err(|_| "still running")?;
+match &mut outcome {
+    FetchOutcome::Resolved(ok) => {
+        let _ = (&ok.output, &ok.record.outcome, &ok.lock.added, &ok.installed);
+    }
+    FetchOutcome::Failed(f) | FetchOutcome::Cancelled(f) => {
+        for file in f.rollback.files() {
+            match &file.state {
+                RollbackState::Restorable => {}               // offer "Restore <file>"
+                RollbackState::Conflict { snapshot, current } => { let _ = (snapshot, current); } // diff
+                RollbackState::Unchanged | RollbackState::Restored => {}
+            }
+        }
+        let _ = f.rollback.restore(DepFile::MixExs); // re-checks; never overwrites a newer edit
+    }
+}
+# Ok(()) }
+```
+
 ## Tests
 
 `cargo test -p ide-hex` runs everything offline: recorded hex.pm responses in
@@ -79,6 +115,17 @@ IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-hex --test elixir -- --nocapture
 The Elixir tests read docs from a compiled module through `Code.fetch_docs`, compare the
 requirement grammar and pre-release matching with `Version`, and check that insertions
 into `mix format`ted fixtures stay formatted.
+
+Fetch and rollback (G14, G15) run real Mix and Hex against a local Hex repository built
+per test (`tests/support/fake_hex.exs`: generated packages, a registry signed with a fresh
+key, `hexpm` pointed at it in a private `HEX_HOME`) and served from 127.0.0.1
+(`tests/support/hex_server.rs`, which can stall downloads). Nothing reaches hex.pm. Needs
+Hex for the toolchain (`mix local.hex`):
+
+```sh
+. ~/.local/iridis-toolchains/env.sh
+IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-hex --test fetch -- --ignored --nocapture
+```
 
 ## GUI integration checklist (C-11/C-12 GUI half; ide-ui is not touched here)
 
@@ -145,3 +192,47 @@ In order. Decisions: ADRs 0230–0235.
    in the browser. Links inside docs (`Inline::Link`) open in the system browser only.
 10. **Never** pass hex.pm text or doc text into a webview or HTML renderer unsanitized, and
     never load images from docs automatically.
+
+## GUI integration checklist for C-13 fetch and rollback (ide-ui is not touched here)
+
+In order, continuing from item 8 above. Decisions: ADRs 0312, 0313.
+
+1. **Confirm.** The preview's Confirm button (trusted projects only; untrusted it reads
+   "Trust this folder to add dependencies" and opens the trust banner) runs, on a worker:
+   `DepTransaction::begin(&model, &target.mix_exs)`, then the edit (closed file:
+   `tx.apply(&plan)`; open document: apply `plan.edits` as one undo group, save, and call
+   `tx.edited(Stamp::of(&bytes_written))`), then `tx.fetch(&queue, &token, &toolchain,
+   &mix_command(&model), Vec::new())`. A `Conflict::Changed` from `apply` re-plans and shows
+   the new preview; nothing has run.
+2. **Progress.** The panel shows the job's state from the queue's events
+   (`job.id()`): "Queued", "Waiting for Mix (held by process N)", "Running `mix deps.get` in
+   <root>"; stream `job.job().output(since)` as monospace text (the resolver output). A
+   Cancel button calls `job.cancel()`.
+3. **Outcome.** On `JobEvent::Finished(record)` for that id call `job.finish(record)` (or
+   `wait` on the worker). Show the exit status and the output in every case.
+4. **Success** (`Resolved`): show `lock.added` / `lock.changed` / `lock.removed` as rows
+   ("+ mint 1.7.1", "jason 1.4.4 → 1.4.5") and the raw `lock.before`/`lock.after` in the
+   diff view (same component as git's, ADR 0221); then trigger the re-probe
+   (`reprobe::trigger` fires on `mix.lock`, ADR 0134), send Expert the watched-files change
+   for `mix.exs` and `mix.lock`, and for each `installed` entry with `present` offer "Open
+   source" (`dir`) and "Docs" (C-11 item 9, locked `version`). Say "Compile is a separate
+   step" with a "Compile" button (a user job); never compile automatically.
+5. **Failure or cancel** (`Failed`/`Cancelled`): a rollback section per file from
+   `rollback.files()`:
+   - `Restorable`: "Restore mix.exs (undo the added dependency)" / "Restore mix.lock" buttons
+     → `rollback.restore(file)`; an open `mix.exs` document then reloads from disk (or, if
+     the edit was applied in the editor, offer the editor's undo instead and call
+     `rollback.refresh()` after the save).
+   - `Conflict { snapshot, current }`: "mix.exs was changed by something else since the
+     dependency was added; it was left alone" plus the diff snapshot → current; no restore
+     button.
+   - `Unchanged`: "mix.lock is unchanged".
+   - A `RestoreError::NotRestorable(state)` from a click: replace the row with `state`'s
+     rendering (the file changed meanwhile).
+   Call `rollback.refresh()` when the watcher reports a change to either file while the
+   section is visible. List `rollback.new_deps` and `rollback.new_build` under "Downloaded
+   files (kept)" with "Reveal in file tree"; never delete them.
+6. **No silent rewrite (G15).** Nothing writes `mix.exs`/`mix.lock` except the explicit
+   Restore buttons; closing the panel discards the offer and leaves the files as they are.
+7. **Docs isolation (G15, first half).** Untrusted package docs stay sanitized Markdown
+   rendered natively (C-11 items 9–10); this lane adds nothing that loads docs.
