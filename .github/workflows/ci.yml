@@ -20,8 +20,14 @@
 #    cancel, host vanishing, compile errors) on the oldest and newest cell, plus one Windows
 #    cell. Run on dispatch and weekly, and on pull requests and pushes only when the
 #    formatter, ide-exunit or what it builds on changes.
-#  - workflow_dispatch with `jobs: toolchain`, `jobs: lsp` or `jobs: exunit` runs only linux
-#    plus that group's jobs.
+#  - runtime, runtime-windows: ticket A-12 (ADRs 0100-0106). The ide-runtime `helper_elixir`
+#    tests (the Erlang runtime helper inside a dev VM of fixtures/otp: applications, children,
+#    sys:get_state, bounds, masking, node list, detach, crash, 500-process refresh) on the
+#    oldest and newest cell; the oldest cell also checks that helper/ebin matches helper/src
+#    (`cargo xtask helper --check`). Windows runs one cell's attach/loopback subset. Same
+#    triggers as exunit.
+#  - workflow_dispatch with `jobs: toolchain`, `jobs: lsp`, `jobs: exunit` or `jobs: runtime`
+#    runs only linux plus that group's jobs.
 name: ci
 
 on:
@@ -33,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "all, toolchain, lsp or exunit (linux plus that group's jobs only)"
+        description: "all, toolchain, lsp, exunit or runtime (linux plus that group's jobs only)"
         required: false
         default: all
 
@@ -145,6 +151,7 @@ jobs:
       toolchain: ${{ steps.diff.outputs.toolchain }}
       lsp: ${{ steps.diff.outputs.lsp }}
       exunit: ${{ steps.diff.outputs.exunit }}
+      runtime: ${{ steps.diff.outputs.runtime }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -158,12 +165,13 @@ jobs:
           toolchain='^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'
           lsp='^(crates/ide-lsp/|crates/ide-mix/|crates/ide-proc/|fixtures/library/|\.github/workflows/ci\.yml|Cargo\.lock)'
           exunit='^(crates/ide-exunit/|formatter/|fixtures/umbrella/|fixtures/library/|crates/ide-runtime/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          runtime='^(crates/ide-runtime/|helper/|fixtures/otp/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
           emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           matches() { eval "re=\$$1"; echo "$files" | grep -qE "$re"; }
           case "${{ github.event_name }}" in
             pull_request)
               files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")
-              for k in toolchain lsp exunit; do
+              for k in toolchain lsp exunit runtime; do
                 if matches $k; then emit $k true; else emit $k false; fi
               done ;;
             push)
@@ -173,16 +181,16 @@ jobs:
                 all=true
               fi
               emit toolchain true
-              for k in lsp exunit; do
+              for k in lsp exunit runtime; do
                 if [ "$all" = true ] || matches $k; then emit $k true; else emit $k false; fi
               done ;;
             workflow_dispatch)
-              for k in toolchain lsp exunit; do
+              for k in toolchain lsp exunit runtime; do
                 if [ "$JOBS" = all ] || [ "$JOBS" = "$k" ]; then emit $k true; else emit $k false; fi
               done ;;
             *)
               # Weekly schedule.
-              emit toolchain true; emit lsp false; emit exunit true ;;
+              emit toolchain true; emit lsp false; emit exunit true; emit runtime true ;;
           esac
 
   # Cells must match capabilities/matrix.toml `cells` and `[window.tested]` (the test reads
@@ -385,3 +393,71 @@ jobs:
         env:
           IRIDIS_CELL: elixir-1.20/otp-29
         run: cargo test -p ide-exunit --test elixir -- --ignored --nocapture --test-threads=1
+
+  # The runtime helper end to end (ticket A-12): oldest and newest cell on Linux. The test
+  # checks IRIDIS_CELL against the toolchain it finds on PATH.
+  runtime:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cell: "elixir-1.20/otp-29", elixir: "1.20.5", otp: "29.2" }
+          - { cell: "elixir-1.19/otp-27", elixir: "1.19.7", otp: "27.3.4.21" }
+    name: runtime (${{ matrix.cell }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-runtime-helper
+          save-if: ${{ matrix.cell == 'elixir-1.20/otp-29' }}
+      - name: Committed helper beams match helper/src (OTP 27 erlc)
+        if: matrix.cell == 'elixir-1.19/otp-27'
+        run: cargo xtask helper --check
+      - name: fixtures/otp is mix-formatted
+        if: matrix.cell == 'elixir-1.20/otp-29'
+        run: cd fixtures/otp && mix format --check-formatted
+      - name: Helper inside a dev VM (attach, children, state, bounds, nodes, detach, refresh)
+        env:
+          IRIDIS_CELL: ${{ matrix.cell }}
+        run: cargo test -p ide-runtime --test helper_elixir -- --ignored --nocapture --test-threads=1
+
+  # One Windows cell: the helper connects back over loopback through erl.exe/ERL_AFLAGS, the
+  # host rejects a bad token, and detach and a crashed VM are handled.
+  runtime-windows:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    name: runtime (windows, elixir-1.20/otp-29)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29.2"
+          elixir-version: "1.20.5"
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-runtime-helper-windows
+      - name: Loopback attach, children, rejected token, detach and crash
+        env:
+          IRIDIS_CELL: elixir-1.20/otp-29
+        run: >-
+          cargo test -p ide-runtime --test helper_elixir -- --ignored --nocapture
+          --test-threads=1 attach_reports_identity children_and_state unauthenticated
+          detach_stops_the_helper
