@@ -61,9 +61,17 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Meta> {
 }
 
 /// A repository in the state where `git status` refreshes (rewrites) the index: files
-/// touched with identical content, files changed right after being staged.
+/// rewritten with identical content (stat-dirty), a file changed after being staged with
+/// its old modification time kept and the index stamped in that same second (racy).
+///
+/// Every timestamp the outcome depends on is set explicitly, in whole seconds far apart
+/// (Q-01): with times from how fast the machine wrote the files, a clock-second boundary
+/// falling between the writes under load left the rewritten files' stat data matching the
+/// index (git and gix compare whole seconds here), so neither git nor ide-git saw them as
+/// stat-dirty.
 fn racy_repo(tag: &str) -> TempDir {
-    let d = repo_with(
+    let base = secs_ago(1_000);
+    let d = repo_with_mtime(
         tag,
         &[
             ("lib/a.ex", "defmodule A do\nend\n"),
@@ -72,16 +80,24 @@ fn racy_repo(tag: &str) -> TempDir {
             ("mix.exs", "defmodule Mix do\nend\n"),
             (".gitignore", "/_build\n"),
         ],
+        Some(base),
     );
     let p = d.path();
-    std::thread::sleep(Duration::from_millis(20));
-    // Stat-dirty, same bytes.
-    write(p, "lib/a.ex", "defmodule A do\nend\n");
-    write(p, "lib/c.ex", "c\n");
-    // Modified, same size, written in the same instant as the index (racy).
+    // Stat-dirty, same bytes: modified 10 s after the time the index recorded.
+    let dirty = base + Duration::from_secs(10);
+    for (f, c) in [("lib/a.ex", "defmodule A do\nend\n"), ("lib/c.ex", "c\n")] {
+        write(p, f, c);
+        set_mtime(&p.join(f), dirty);
+    }
+    // Modified, same size, with the modification time it was staged with, in the same
+    // second as the index timestamp (racy: only the content tells).
+    let racy = base + Duration::from_secs(20);
     write(p, "mix.exs", "defmodule Mix do\nend\n");
+    set_mtime(&p.join("mix.exs"), racy);
     git(p, &["add", "mix.exs"]);
     write(p, "mix.exs", "defmodule Mox do\nend\n");
+    set_mtime(&p.join("mix.exs"), racy);
+    set_mtime(&p.join(".git/index"), racy);
     // Plain changes.
     write(p, "lib/b.ex", "defmodule B do\n  # edited\nend\n");
     write(p, "new.ex", "new\n");
@@ -214,12 +230,12 @@ fn nothing_ide_git_does_writes() {
         let _ = tx.send(u);
     })
     .unwrap();
-    let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let first = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     assert!(matches!(first, GitUpdate::Status(_)), "{first:?}");
     svc.paths_changed(vec![p.join("lib/a.ex"), p.join("lib")]);
-    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let _ = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     svc.refresh();
-    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let _ = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     drop(svc);
     // The service with the project tree (P-02).
     let (tx, rx) = channel();
@@ -232,14 +248,14 @@ fn nothing_ide_git_does_writes() {
         },
     )
     .unwrap();
-    let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let first = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     assert!(matches!(first, GitUpdate::Status(_)), "{first:?}");
     svc.tree_changed(tree.clone());
     svc.worktree_rescan();
-    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let _ = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     svc.tree_changed(tree.clone());
     svc.paths_changed(vec![p.join(".gitignore")]);
-    let _ = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let _ = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     drop(svc);
     std::thread::sleep(Duration::from_millis(300));
 
@@ -256,6 +272,6 @@ fn nothing_ide_git_does_writes() {
     assert_eq!(before, after, "repository or worktree changed");
     // The recorder works: a real write is seen.
     write(&p.join(".git"), "probe.lock", "x");
-    let seen = erx.recv_timeout(Duration::from_secs(5));
+    let seen = erx.recv_timeout(Duration::from_secs(30));
     assert!(seen.is_ok(), "the event recorder saw nothing");
 }

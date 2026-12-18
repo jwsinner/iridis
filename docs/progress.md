@@ -721,3 +721,10 @@ Running log of ticket work, decisions and deviations, newest first.
   1,500 (12.7 s p50 without the warm-up). No startup or `edit.input` regression. The lead
   resolved merge conflicts with C-14 (status bar, aux views, demo READMEs) and applied ADR
   0403's `warm-phoenix` scenario.
+- **Q-01 done.** The `ide-git` `no_writes` and `stat_cache` tests built "racy" repositories
+  whose state depended on all writes landing in one clock second (git and gix compare index
+  times in whole seconds); a second boundary under load broke them. They now set every
+  timestamp that matters explicitly. Alongside a looping `cargo test --workspace` at load
+  8–23: 200 of 200 runs pass (the old tests failed 3 of the 150 runs at load 16–23). Also found:
+  PTY children inherit an ignored SIGINT from the IDE process, so Ctrl+C does nothing in a
+  PTY then (handed to C-06).

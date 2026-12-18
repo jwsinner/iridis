@@ -894,13 +894,15 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Acceptance:** `runtime-otp-lab-10k` p95 within both budgets on the software renderer and on the Intel GPU (10 runs each, interleaved with main); `edit.input` not worse.
 
 ### Q-01 — Tests that fail under machine load
-**Status:** ready · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none
+**Status:** done (2026-12-18; see below) · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none
 
 **Why:** `ide-git`'s `tests/no_writes.rs` (`git_status_itself_writes_the_index_and_the_snapshot_sees_it`, `nothing_ide_git_does_writes`) failed in a full workspace run at load average ~23 on 2026-12-18 and passed alone and in 5 repeat runs. Both build a "racy" repository whose state depends on how close in time files and the index are written. The P-05 lane saw an `ide-git` `stat_cache` failure the same way. Agents share this machine, so load is normal here.
 
 **Goal:** tests set up timestamp-sensitive state explicitly (set mtimes; don't rely on sleeps) and pass at any load.
 
 **Acceptance:** the two tests and `stat_cache` pass 50 times in a row while `cargo test --workspace` runs alongside; a grep of the workspace tests for timing-based setups (`sleep` before asserting on file state) is reviewed and fixed where it matters.
+
+**Done (2026-12-18).** Cause: git and gix compare index timestamps in whole seconds (no nanosecond option set), and both tests' "racy" repositories depended on every file and index write landing in one clock second. Under load a second boundary fell between them (one failure showed the index written 2.6 ms into a new second): the rewritten files' stat data then matched the index, so `git status` did not rewrite it and ide-git hashed nothing. The `stat_cache` tests failed the same way ("racily clean files are hashed once"). Now every timestamp the outcome depends on is set explicitly (`set_mtime`, `repo_with_mtime`, `secs_ago` in `crates/ide-git/tests/common`), in whole seconds 10–1,000 s apart; the 1.1 s and 20 ms sleeps are gone, and a mutation (no pass timestamp) still fails both `stat_cache` tests. Result, alongside a looping `cargo test --workspace --exclude ide-ui`: the new tests passed 50 runs in a row at load 8–15, then three parallel loops of 50 at load 16–23 (0 failures in 200); the old tests, built from main and run in the same rounds, failed 0 of 50 and 3 of 150. The grep found one more: `ide-doc` `saves_refuse_to_overwrite_external_changes` slept 20 ms and accepted either outcome; it now sets the mtime and asserts `Touched`. The other sleeps are reviewed and kept: `ide-fs` `warm_open` waits out a directory's 2 s racy window, which only a real wait can do because directory ctimes cannot be set, and it holds at any load; the rest wait for processes or watchers to settle and do not assert on file timestamps. Found on the way, not a load problem: `ide-proc` `pty_interrupt_ends_sleep` and `pty_echo_resize_and_interrupt` fail whenever the test process inherits an ignored SIGINT (any `cmd &` from a non-interactive shell): PTY children keep the ignored disposition, so Ctrl+C in a PTY does nothing. Handed to C-06 (reset signal dispositions in the child).
 
 ---
 
