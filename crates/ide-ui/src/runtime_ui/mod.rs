@@ -47,8 +47,8 @@ use ide_runtime::helper::model::{
 use ide_runtime::helper::source::{self, BufferState, SourceLink};
 use ide_runtime::helper::{
     ChildrenOptions, HelperDist, LaunchMode, OwnNode, Peer, ProcessOptions, ProcessSelection,
-    RunOptions, RunState, RunStatus, RuntimeClient, RuntimeRun, Stdio, Uninstrumented,
-    default_cache_dir,
+    ReplyTimes, RunOptions, RunState, RunStatus, RuntimeClient, RuntimeRun, Stdio, Uninstrumented,
+    default_cache_dir, take_reply_times,
 };
 
 use crate::perf::{self, Phase};
@@ -135,6 +135,9 @@ fn boot_task(args: &'static [&'static str]) -> (&'static str, &'static [&'static
         [task, rest @ ..] => (task, rest),
     }
 }
+
+/// The longest a redraw is held back for a refresh in flight ([`RuntimeService::notify_quiet`]).
+const QUIET_MAX: Duration = Duration::from_millis(100);
 
 /// How long the first look waits for the project's application after attach.
 pub const APP_WAIT: Duration = Duration::from_secs(20);
@@ -317,11 +320,84 @@ struct Group {
     id: u64,
     left: u8,
     span: Option<Span>,
+    /// When the last of its workers finished so far.
+    workers_done: Option<Instant>,
+}
+
+/// When a refresh part was handed to a worker, ran there and came back (the P-07 breakdown).
+#[derive(Clone, Copy, Debug)]
+struct PartClock {
+    /// Handed to the background executor (UI thread).
+    queued: Instant,
+    /// The worker started on it.
+    ran: Instant,
+    /// The worker finished (request, decode, model update).
+    done: Instant,
+    /// The worker's wait for the VM's answers and their decoding.
+    replies: ReplyTimes,
+    /// The UI thread's continuation started.
+    got: Option<Instant>,
+    /// The model is swapped in.
+    applied: Option<Instant>,
+}
+
+impl PartClock {
+    /// On the worker, once its work is done (`ran`: when it started; the thread's reply
+    /// times were reset then).
+    fn worker(queued: Instant, ran: Instant) -> PartClock {
+        PartClock {
+            queued,
+            ran,
+            done: Instant::now(),
+            replies: take_reply_times(),
+            got: None,
+            applied: None,
+        }
+    }
+}
+
+/// A redraw held back while a refresh is in flight ([`RuntimeService::notify_quiet`]).
+#[derive(Debug, Default)]
+struct Quiet {
+    since: Option<Instant>,
+}
+
+impl Quiet {
+    /// Something changed at `now`: whether to redraw now. With a refresh `in_flight` the
+    /// redraw waits for the refresh's own, unless one has waited [`QUIET_MAX`] already.
+    fn request(&mut self, in_flight: bool, now: Instant) -> bool {
+        if !in_flight {
+            self.since = None;
+            return true;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= QUIET_MAX {
+            self.since = None;
+            return true;
+        }
+        false
+    }
+
+    /// Nothing changed: whether a held-back redraw is due (nothing in flight any more).
+    fn settle(&mut self, in_flight: bool) -> bool {
+        if self.since.is_some() && !in_flight {
+            self.since = None;
+            return true;
+        }
+        false
+    }
+
+    /// The view was notified anyway.
+    fn drawn(&mut self) {
+        self.since = None;
+    }
 }
 
 /// A refresh measured for perf-e2e (ADR 0346): its start and end phases.
 #[derive(Clone, Copy, Debug)]
 pub struct Span {
+    /// Marked with the time the last worker finished (P-07: worker side vs hand-off).
+    pub workers: Phase,
     pub end: Phase,
     pub drawn: Phase,
     pub started: Instant,
@@ -343,6 +419,9 @@ pub struct RuntimeService {
     /// Parts of one Refresh still running; their models are drawn together.
     group: Option<Group>,
     group_serial: u64,
+    /// A redraw held back while a refresh is in flight (see
+    /// [`notify_quiet`](Self::notify_quiet)).
+    quiet: Quiet,
     ticker: Option<Task<()>>,
     term_size: PtySize,
     last_uptime_s: u64,
@@ -400,6 +479,7 @@ impl RuntimeService {
             models_session: 0,
             group: None,
             group_serial: 0,
+            quiet: Quiet::default(),
             ticker: None,
             term_size: PtySize {
                 rows: 24,
@@ -723,6 +803,8 @@ impl RuntimeService {
             }
         }
         if notify {
+            self.notify_quiet(cx);
+        } else if self.quiet.settle(self.refresh_in_flight()) {
             cx.notify();
         }
         let slot = self.slot.as_ref()?;
@@ -776,16 +858,21 @@ impl RuntimeService {
                     return;
                 };
                 slot.waiting_for_app = false;
-                cx.notify();
                 if !ok {
+                    cx.notify();
                     return;
                 }
                 cx.emit(RuntimeEvent::Ready);
-                if crate::perf::runtime_driver() {
-                    return;
+                if !crate::perf::runtime_driver() {
+                    this.tree_job(vec![TreeOp::ExpandAll], true, Some(1), cx);
+                    this.refresh_nodes(cx);
                 }
-                this.tree_job(vec![TreeOp::ExpandAll], true, Some(1), cx);
-                this.refresh_nodes(cx);
+                // "Waiting for :app" goes away with the first look's redraw. Deferred until
+                // the Ready handlers ran: they may start that refresh (the perf driver does).
+                let weak = cx.weak_entity();
+                cx.defer(move |cx| {
+                    weak.update(cx, |this, cx| this.notify_quiet(cx)).ok();
+                });
             })
             .ok();
         })
@@ -802,8 +889,15 @@ impl RuntimeService {
     /// A refresh for the perf-e2e scenario (ADR 0346): every supervisor expanded to depth 8
     /// and the process table; `end` is marked once both models are applied, `drawn` after
     /// the frame that shows them.
-    pub fn refresh_measured(&mut self, end: Phase, drawn: Phase, cx: &mut Context<Self>) {
+    pub fn refresh_measured(
+        &mut self,
+        workers: Phase,
+        end: Phase,
+        drawn: Phase,
+        cx: &mut Context<Self>,
+    ) {
         let span = Span {
+            workers,
             end,
             drawn,
             started: Instant::now(),
@@ -824,32 +918,72 @@ impl RuntimeService {
         if procs {
             left += u8::from(self.refresh_procs_in(id, cx));
         }
-        self.group = (left > 0).then_some(Group { id, left, span });
+        self.group = (left > 0).then_some(Group {
+            id,
+            left,
+            span,
+            workers_done: None,
+        });
     }
 
     /// A part of group `id` is applied. Returns whether to notify the view: no group, a
     /// replaced group, or its last part.
-    fn part_done(&mut self, id: u64, part: &str, worker: Duration, cx: &mut Context<Self>) -> bool {
+    fn part_done(
+        &mut self,
+        id: u64,
+        part: &str,
+        clock: &PartClock,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(g) = self.group.as_mut().filter(|g| id != 0 && g.id == id) else {
             return true;
         };
         if let Some(span) = &g.span {
-            ::log::info!(
-                "perf: {}: {part} applied at {:.2} ms (worker {:.2} ms)",
+            let at = |t: Instant| t.saturating_duration_since(span.started).as_secs_f64() * 1e3;
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            let line = format!(
+                "{}: {part}: queued {:.2}, ran {:.2}, done {:.2} (VM {:.2} in {} answers, decode \
+                 {:.2}), UI got it {:.2}, applied {:.2} ms",
                 span.end.name(),
-                span.started.elapsed().as_secs_f64() * 1e3,
-                worker.as_secs_f64() * 1e3
+                at(clock.queued),
+                at(clock.ran),
+                at(clock.done),
+                ms(clock.replies.waited),
+                clock.replies.replies,
+                ms(clock.replies.decoded),
+                clock.got.map_or(f64::NAN, at),
+                clock.applied.map_or(f64::NAN, at),
             );
+            ::log::info!("perf: {line}");
+            perf::diag_line(format_args!("{line}"));
         }
+        g.workers_done = Some(g.workers_done.map_or(clock.done, |d| d.max(clock.done)));
         g.left -= 1;
         if g.left > 0 {
             return false;
         }
-        if let Some(span) = self.group.take().and_then(|g| g.span) {
+        let g = self.group.take();
+        if let Some((span, done)) = g.and_then(|g| g.span.zip(g.workers_done)) {
+            ide_perf::mark_at(span.workers, done);
             ide_perf::mark(span.end);
             cx.emit(RuntimeEvent::Measured(span));
         }
         true
+    }
+
+    /// A tree or process-table job is in flight: its completion redraws the view.
+    fn refresh_in_flight(&self) -> bool {
+        self.group.is_some() || self.tree.busy || self.procs.busy
+    }
+
+    /// Redraws the view, unless a refresh is in flight: then the redraw waits for it (at
+    /// most until the next tick after [`QUIET_MAX`]). On the software renderer a frame
+    /// takes 4-30 ms of the UI thread, and a model that arrives meanwhile waits for it to
+    /// end (P-07, ADR 0390); the refresh redraws anyway.
+    fn notify_quiet(&mut self, cx: &mut Context<Self>) {
+        if self.quiet.request(self.refresh_in_flight(), Instant::now()) {
+            cx.notify();
+        }
     }
 
     /// Changes the tree (on a worker), then refreshes it when `refresh`.
@@ -895,8 +1029,10 @@ impl RuntimeService {
             }
         }
         opts.confirm = self.tree.confirm_large;
+        let queued = Instant::now();
         let task = cx.background_spawn(async move {
             let t0 = Instant::now();
+            take_reply_times();
             let mut t = (*base).clone();
             let mut needs_fetch = refresh;
             for op in ops {
@@ -929,17 +1065,21 @@ impl RuntimeService {
             };
             let mut rows = Vec::new();
             rows::flatten(&t, &mut rows);
-            (t, rows, r, t0.elapsed())
+            // Allocated here: the UI thread only moves the pointers in.
+            let (t, rows) = (Arc::new(t), Arc::new(rows));
+            let clock = PartClock::worker(queued, t0);
+            (t, rows, r, clock)
         });
         cx.spawn(async move |this, cx| {
-            let (t, rows, r, took) = task.await;
+            let (t, rows, r, mut clock) = task.await;
             this.update(cx, |this, cx| {
+                clock.got = Some(Instant::now());
                 if this.models_session != session {
                     return;
                 }
                 this.tree.busy = false;
-                this.tree.tree = Arc::new(t);
-                this.tree.rows = Arc::new(rows);
+                this.tree.tree = t;
+                this.tree.rows = rows;
                 match r {
                     Some(Ok(r)) => {
                         this.tree.last = Some(r);
@@ -959,7 +1099,8 @@ impl RuntimeService {
                         r.stats.rows
                     );
                 }
-                let notify = this.part_done(group, "tree", took, cx);
+                clock.applied = Some(Instant::now());
+                let notify = this.part_done(group, "tree", &clock, cx);
                 if !this.tree.queue.is_empty() || this.tree.queued_refresh {
                     let ops = std::mem::take(&mut this.tree.queue);
                     let refresh = std::mem::take(&mut this.tree.queued_refresh);
@@ -967,6 +1108,7 @@ impl RuntimeService {
                     this.tree_job_in(g, ops, refresh, None, cx);
                 }
                 if notify {
+                    this.quiet.drawn();
                     cx.notify();
                 }
             })
@@ -997,8 +1139,10 @@ impl RuntimeService {
         self.procs.loaded = true;
         let base = self.procs.table.clone();
         let session = self.models_session;
+        let queued = Instant::now();
         let task = cx.background_spawn(async move {
             let t0 = Instant::now();
+            take_reply_times();
             let mut t = (*base).clone();
             let r = refresh_processes(
                 &client,
@@ -1006,29 +1150,33 @@ impl RuntimeService {
                 &ProcessSelection::All,
                 &ProcessOptions::default(),
             );
-            (t, r, t0.elapsed())
+            (Arc::new(t), r, PartClock::worker(queued, t0))
         });
         cx.spawn(async move |this, cx| {
-            let (t, r, took) = task.await;
+            let (t, r, mut clock) = task.await;
             this.update(cx, |this, cx| {
+                clock.got = Some(Instant::now());
+                let took = clock.done - clock.ran;
                 if this.models_session != session {
                     return;
                 }
                 this.procs.busy = false;
                 match r {
                     Ok(stats) => {
-                        this.procs.table = Arc::new(t);
+                        this.procs.table = t;
                         this.procs.last = Some((stats, took));
                         this.procs.error = None;
                     }
                     Err(e) => this.procs.error = Some(e.to_string().into()),
                 }
-                let notify = this.part_done(group, "processes", took, cx);
+                clock.applied = Some(Instant::now());
+                let notify = this.part_done(group, "processes", &clock, cx);
                 if std::mem::take(&mut this.procs.queued) {
                     let g = std::mem::take(&mut this.procs.queued_group);
                     this.refresh_procs_in(g, cx);
                 }
                 if notify {
+                    this.quiet.drawn();
                     cx.notify();
                 }
             })
@@ -1413,6 +1561,29 @@ mod tests {
         assert!(!is_phoenix(
             "# {:phoenix, \"~> 1.8\"}\n{:phoenix_html, \"~> 4.0\"}"
         ));
+    }
+
+    #[test]
+    fn quiet_holds_redraws_back_while_a_refresh_is_in_flight() {
+        let t0 = Instant::now();
+        let mut q = Quiet::default();
+        // Nothing in flight: draw at once.
+        assert!(q.request(false, t0));
+        assert!(!q.settle(false));
+        // In flight: held back, then drawn by the refresh's own redraw.
+        assert!(!q.request(true, t0));
+        assert!(!q.request(true, t0 + Duration::from_millis(10)));
+        assert!(!q.settle(true));
+        q.drawn();
+        assert!(!q.settle(false));
+        // Held back and the refresh ended without redrawing (a stale session): the next
+        // tick draws it.
+        assert!(!q.request(true, t0));
+        assert!(q.settle(false));
+        // A slow refresh delays a redraw by at most QUIET_MAX (plus a tick).
+        assert!(!q.request(true, t0));
+        assert!(q.request(true, t0 + QUIET_MAX));
+        assert!(!q.request(true, t0 + QUIET_MAX));
     }
 
     #[test]

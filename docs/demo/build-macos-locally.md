@@ -92,6 +92,7 @@ None of these could be tried on Linux. Most likely first:
 | `You have not agreed to the Xcode license agreements` | `sudo xcodebuild -license accept` |
 | `metal: error: … -mmacosx-version-min` or a deployment-target warning | The SDK is older than macOS 12. Update Xcode / the CLT |
 | Linker errors naming `-lutil`, `-framework …` | The SDK is broken or mismatched: `xcrun --show-sdk-path` must print an existing `MacOSX*.sdk`. Try `sudo xcode-select --reset` |
+| Undefined symbol for `ide_proc::sys::unix::reaper::INIT` at link time | Fixed on main (founder's report, 2026-12-18): Apple's linker moves `__mod_init_func` entries into `__init_offsets` and drops the section, so the static had no address. `start()` now refers to the constructor function `init` instead. `git pull` and rebuild |
 | `error[E0463]: can't find crate for std` for x86_64 | `rustup target add x86_64-apple-darwin` (only for `--arch x86_64`/`universal`) |
 | `otool -L` warning about a non-system library | Some build script found a Homebrew library (for example via `pkg-config`). Report it: the app would not run on a Mac without that library |
 | Smoke run times out | Look at `target/demo/macos-work/smoke-data/logs/iridis.log`. Common causes: no Metal device (a VM without GPU passthrough), a crash at startup (`~/Library/Logs/DiagnosticReports/iridis-*.ips`) |

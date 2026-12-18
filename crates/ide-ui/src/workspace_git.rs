@@ -24,6 +24,7 @@ use super::Workspace;
 use crate::diff_view::{Computed, DiffView, DiffViewEvent, Kind};
 use crate::git_ui::changes::{ChangesEvent, ChangesPanel, DiffKind, State};
 use crate::git_ui::{Badges, GitView, branch_label, change_rows};
+use crate::perf;
 
 /// The folder's git state.
 pub(super) struct GitUi {
@@ -304,11 +305,10 @@ impl Workspace {
                 status.generation
             );
         }
-        // Changed paths (a file both staged and modified counts once).
-        let dirty = status.len();
-        let label = branch_label(&status);
-        self.status
-            .update(cx, |s, cx| s.set_git(Some((label, dirty)), cx));
+        // The status bar's branch and count change with the badges and rows, in
+        // `git_view_built`: one redraw per update, so a frame drawing the count cannot hold
+        // up applying the view (P-07, ADR 0393).
+        perf::diag_line(format_args!("git: status {} applied", status.generation));
         self.git.status = Some(status);
         if first || bases_changed {
             let paths = self.editors.read(cx).tab_paths();
@@ -340,16 +340,25 @@ impl Workspace {
                     let prefix = repo.info().project_prefix.clone();
                     let badges = Badges::build(&status, &tree, &prefix);
                     let rows = change_rows(&status, &repo.info().workdir, &prefix);
-                    GitView {
+                    let view = GitView {
                         status,
                         badges: Arc::new(badges),
                         rows: Arc::from(rows),
-                    }
+                    };
+                    (view, std::time::Instant::now())
                 })
                 .await;
+            let (view, built) = view;
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            this.update(cx, |this, cx| this.git_view_built(generation, view, ms, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                perf::diag_line(format_args!(
+                    "git: view of status {} built in {ms:.2} ms, UI got it {:.2} ms later",
+                    view.status.generation,
+                    built.elapsed().as_secs_f64() * 1e3
+                ));
+                this.git_view_built(generation, view, ms, cx)
+            })
+            .ok();
         }));
     }
 
@@ -365,6 +374,10 @@ impl Workspace {
         );
         let counts = view.status.counts();
         let branch = branch_label(&view.status);
+        // Changed paths (a file both staged and modified counts once).
+        let dirty = view.status.len();
+        self.status
+            .update(cx, |s, cx| s.set_git(Some((branch.clone(), dirty)), cx));
         self.file_tree
             .update(cx, |t, cx| t.set_git(Some(view.badges), cx));
         self.git

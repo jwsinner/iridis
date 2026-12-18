@@ -164,6 +164,13 @@ Try it:
 IRIDIS_TRACE=target/trace.json cargo run -p ide-perf --example trace_demo --features trace
 ```
 
+To see what the UI thread was doing during a span, run the app with `IRIDIS_PERF_DIAG=1`
+and GPUI's `GPUI_MEASUREMENTS=1` (ADR 0391). It prints timestamped lines to stderr for
+every frame (`render`, `painted`, `frame duration`), for each runtime refresh part (queued,
+ran, done on the worker with the VM's answer and decode times, UI got it, applied), and
+for git status hand-offs. In a perf-e2e scenario, put both in the scenario's `env`.
+`docs/perf/p-07-refresh-tail.md` shows how to read them.
+
 ## End-to-end runs (`just perf-e2e`)
 
 ```sh

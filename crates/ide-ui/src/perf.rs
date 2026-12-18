@@ -87,6 +87,23 @@ pub fn runtime_driver() -> bool {
     *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_RUNTIME").is_some_and(|v| !v.is_empty()))
 }
 
+/// `IRIDIS_PERF_DIAG=1` (P-07): timestamped diagnostic lines on stderr (see [`diag_line`]).
+pub fn diag() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_DIAG").is_some_and(|v| !v.is_empty()))
+}
+
+/// With [`diag`]: one stderr line, stamped with Unix time in seconds (the clock a pipe
+/// reader stamps GPUI's own `GPUI_MEASUREMENTS` lines with).
+pub fn diag_line(what: std::fmt::Arguments<'_>) {
+    if diag() {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        eprintln!("diag {t:.4} {what}");
+    }
+}
+
 /// Marks `phase` and quits the app if a perf run asked to stop once it was reached.
 pub fn reached(phase: Phase, cx: &mut gpui_kit::App) {
     if mark(phase) {

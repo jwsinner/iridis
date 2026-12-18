@@ -142,8 +142,8 @@ threshold = 10.0
 # applies to each. Measured by perf-e2e scenario runtime-otp-lab-10k from the GUI's refresh
 # span (request on the UI thread to both models applied; ADR 0346); the ide-runtime gated
 # test `phase_e::e02_ten_thousand_processes_limits_and_refresh_cost` measures the core alone.
-# Known miss at merge (2026-12-18): on the software renderer the GUI's incremental p95 was
-# 24.1 ms (p50 4.9; Intel GPU p95 8.5); ticket P-07.
+# P-07 (ADRs 0390-0395) fixed the software-renderer miss: medians of 7 interleaved rounds'
+# p95, full / incremental, llvmpipe 12.6 / 5.5 ms, Intel 18.1 / 6.3 ms.
 [[budget]]
 metric = "runtime.refresh.incremental"
 fixture = "otp-lab-10k"

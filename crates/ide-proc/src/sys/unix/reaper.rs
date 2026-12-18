@@ -137,8 +137,10 @@ fn start() -> Option<Link> {
     if std::env::var(OFF_ENV).is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("off")) {
         return None;
     }
-    // SAFETY: reading our own static; keeps the constructor's object linked.
-    let _ = unsafe { std::ptr::read_volatile(&INIT) };
+    // Keeps this object, and with it the `#[used]` constructor entry `INIT`, in the link.
+    // Refer to the function, not to `INIT`: Apple's linker moves `__mod_init_func` entries
+    // into `__init_offsets` and drops the section, so `INIT` has no address to resolve.
+    let _ = std::hint::black_box(init as extern "C" fn());
     if !CTOR_RAN.load(Ordering::Relaxed) {
         return None;
     }
