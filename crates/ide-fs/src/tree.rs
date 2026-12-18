@@ -85,6 +85,40 @@ pub(crate) struct Chunk {
     /// Root-relative paths of `files`, concatenated, and their end offsets.
     rel: String,
     rel_ends: Vec<u32>,
+    /// Stamps of listed directories (offset, stamp), ascending; only with
+    /// [`WalkOptions::dir_stamps`].
+    stamps: Vec<(u16, DirStamp)>,
+}
+
+/// A directory's stat data when its listing was read ([`WalkOptions::dir_stamps`]): if a
+/// later `stat` gives the same stamp, the listing is still current (ADR 0301). On Linux
+/// and macOS the change time and inode make it exact; `racy` marks a stamp taken within
+/// [`RACY_NS`] of the directory's last change, which a change in the same clock tick could
+/// leave unchanged: such a listing is never trusted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirStamp {
+    /// Modification time, ns since the epoch.
+    pub mtime_ns: i64,
+    /// Change time (Unix) or creation time (Windows), ns since the epoch.
+    pub ctime_ns: i64,
+    /// Inode (Unix), 0 elsewhere.
+    pub ino: u64,
+    /// Taken too soon after the last change to be trusted later.
+    pub racy: bool,
+}
+
+/// A stamp taken this soon after the directory's last change is racy (2 s, as FAT's
+/// timestamp granularity and ADR 0260's racy files).
+pub const RACY_NS: i64 = 2_000_000_000;
+
+impl DirStamp {
+    /// Whether `now` (a later stat) proves the stamped listing still current.
+    pub fn still_current(&self, now: &DirStamp) -> bool {
+        !self.racy
+            && self.mtime_ns == now.mtime_ns
+            && self.ctime_ns == now.ctime_ns
+            && self.ino == now.ino
+    }
 }
 
 impl Chunk {
@@ -152,6 +186,22 @@ impl Chunk {
                     .map(|&e| (e as i64 + rel_shift) as u32),
             );
         }
+        if !src.stamps.is_empty() {
+            let s0 = src.stamps.partition_point(|s| (s.0 as usize) < a);
+            let s1 = src.stamps.partition_point(|s| (s.0 as usize) < b);
+            self.stamps.extend(
+                src.stamps[s0..s1]
+                    .iter()
+                    .map(|&(o, st)| ((o as usize - a + base) as u16, st)),
+            );
+        }
+    }
+
+    fn stamp(&self, off: usize) -> Option<DirStamp> {
+        self.stamps
+            .binary_search_by_key(&(off as u16), |s| s.0)
+            .ok()
+            .map(|i| self.stamps[i].1)
     }
 
     /// Splits off entries `at..` into a new chunk.
@@ -167,6 +217,8 @@ impl Chunk {
         });
         self.files.truncate(k);
         self.rel_ends.truncate(k);
+        let ks = self.stamps.partition_point(|s| (s.0 as usize) < at);
+        self.stamps.truncate(ks);
         self.nodes.truncate(at);
         tail
     }
@@ -255,6 +307,7 @@ impl Fresh {
                 files: Vec::with_capacity(files.min(TARGET)),
                 rel: String::with_capacity(rel),
                 rel_ends: Vec::with_capacity(files.min(TARGET)),
+                stamps: Vec::new(),
             });
         }
         let c = self.chunks.last_mut().unwrap_or_else(|| unreachable!());
@@ -274,6 +327,16 @@ impl Fresh {
     /// Entry `i`, to fix up a directory's length or flags after its contents.
     pub(crate) fn node_mut(&mut self, i: usize) -> &mut Node {
         &mut self.chunks[i / TARGET].nodes[i % TARGET]
+    }
+
+    /// Records directory `i`'s stamp (before anything after it is pushed).
+    pub(crate) fn set_stamp(&mut self, i: usize, stamp: DirStamp) {
+        let c = &mut self.chunks[i / TARGET];
+        let off = (i % TARGET) as u16;
+        match c.stamps.last_mut() {
+            Some(last) if last.0 == off => last.1 = stamp,
+            _ => c.stamps.push((off, stamp)),
+        }
     }
 }
 
@@ -308,6 +371,8 @@ pub struct ProjectTree {
     pub(crate) truncated: bool,
     pub(crate) skipped: u32,
     pub(crate) delta: TreeDelta,
+    /// The root's stamp, with [`WalkOptions::dir_stamps`].
+    pub(crate) root_stamp: Option<DirStamp>,
 }
 
 /// How a tree differs from the one it was refreshed from (what a per-directory watcher and
@@ -521,6 +586,16 @@ impl ProjectTree {
             }
         }
         true
+    }
+
+    /// The stamp of directory `ix` when it was listed ([`NO_PARENT`]: the root), if
+    /// [`WalkOptions::dir_stamps`] was set.
+    pub fn dir_stamp(&self, ix: u32) -> Option<DirStamp> {
+        if ix == NO_PARENT {
+            return self.root_stamp;
+        }
+        let (c, off) = self.locate(ix);
+        self.chunks[c].stamp(off)
     }
 
     /// How this tree differs from the tree it was refreshed from.

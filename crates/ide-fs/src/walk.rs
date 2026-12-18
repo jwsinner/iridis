@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::ignore::{GlobalExcludes, IgnoreFile, IgnoreStack, RepoRules};
 use crate::sys::{self, Kind, Listing};
-pub use crate::tree::{Entry, ProjectTree, TreeDelta};
+pub use crate::tree::{DirStamp, Entry, ProjectTree, TreeDelta};
 use crate::tree::{Fresh, Node, Piece};
 
 /// Directory names never listed: version-control metadata (git itself never lists `.git`).
@@ -80,7 +80,7 @@ impl EntryFlags {
 }
 
 /// Options for [`walk`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalkOptions {
     /// Directory names (exact match) that are not listed at all.
     pub skip_dirs: Vec<String>,
@@ -106,6 +106,9 @@ pub struct WalkOptions {
     pub max_entries: usize,
     /// Maximum directory depth below the root.
     pub max_depth: u16,
+    /// Record each listed directory's [`DirStamp`] (one `fstat` per directory), so a saved
+    /// tree can be validated by `stat` instead of being walked again (ADR 0301).
+    pub dir_stamps: bool,
 }
 
 impl Default for WalkOptions {
@@ -123,6 +126,7 @@ impl Default for WalkOptions {
             show_ignored: true,
             max_entries: 250_000,
             max_depth: 64,
+            dir_stamps: false,
         }
     }
 }
@@ -527,6 +531,7 @@ struct Builder<'a> {
     /// Ignore files read in this build, and the directories whose files were re-read.
     new_rules: Vec<(EntryId, Arc<IgnoreFile>)>,
     relisted: Vec<EntryId>,
+    root_stamp: Option<DirStamp>,
     /// Walked directories new in this tree (IDs) and gone from the old one (old indices).
     added: Vec<EntryId>,
     removed: Vec<u32>,
@@ -569,6 +574,7 @@ impl<'a> Builder<'a> {
             skipped: 0,
             new_rules: Vec::new(),
             relisted: Vec::new(),
+            root_stamp: None,
             added: Vec::new(),
             removed: Vec::new(),
             unloaded_changed: false,
@@ -580,6 +586,7 @@ impl<'a> Builder<'a> {
         let root_dirty = self.dirty_mode(NO_PARENT);
         match (self.old, root_dirty) {
             (Some(old), None) => {
+                self.root_stamp = old.root_stamp;
                 let saved = self.push_old_rules(old, EntryId::ROOT);
                 self.copy_children(old, NO_PARENT, EntryId::ROOT, 0);
                 self.pop_rules(saved);
@@ -589,6 +596,7 @@ impl<'a> Builder<'a> {
                 let old_dir = old.map(|_| NO_PARENT);
                 self.relist(
                     &h,
+                    None,
                     EntryId::ROOT,
                     0,
                     old_dir,
@@ -606,6 +614,7 @@ impl<'a> Builder<'a> {
         t.loaded = self.loaded;
         t.truncated = self.truncated;
         t.skipped = self.skipped;
+        t.root_stamp = self.root_stamp;
         t.install(self.old, &self.pieces, &mut self.fresh);
         // Rules: the old tree's, except for re-read directories and directories gone, plus
         // the files read now.
@@ -749,6 +758,13 @@ impl<'a> Builder<'a> {
         true
     }
 
+    /// Carries old directory `m`'s stamp to its new entry `fi` (not re-listed).
+    fn keep_stamp(&mut self, old: &ProjectTree, m: u32, fi: usize) {
+        if let Some(st) = old.dir_stamp(m) {
+            self.fresh.set_stamp(fi, st);
+        }
+    }
+
     /// Sets a new directory entry's subtree length once its contents are emitted.
     fn close_dir(&mut self, ix: u32, fi: usize) {
         self.fresh.node_mut(fi).len = self.pos - ix;
@@ -843,7 +859,15 @@ impl<'a> Builder<'a> {
                                     self.added.push(e.id);
                                     self.unloaded_changed = true;
                                 }
-                                let _ = self.relist(&h, e.id, depth + 1, Some(c), mode, inherit);
+                                let _ = self.relist(
+                                    &h,
+                                    Some(fi),
+                                    e.id,
+                                    depth + 1,
+                                    Some(c),
+                                    mode,
+                                    inherit,
+                                );
                             } else {
                                 self.fresh.node_mut(fi).flags = e.flags.with(EntryFlags::UNLOADED);
                                 if !was_unloaded {
@@ -856,6 +880,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 None => {
+                    self.keep_stamp(old, c, fi);
                     let saved = self.push_old_rules(old, e.id);
                     self.copy_children(old, c, e.id, depth + 1);
                     self.pop_rules(saved);
@@ -888,9 +913,11 @@ impl<'a> Builder<'a> {
     /// Lists the directory open in `h` (at `self.path`) into children of `dir_id`.
     /// `old_dir` is the same directory in the old tree, for ID matching and (shallow) for
     /// keeping subtrees.
+    #[allow(clippy::too_many_arguments)]
     fn relist(
         &mut self,
         h: &sys::DirHandle,
+        dir_fi: Option<usize>,
         dir_id: EntryId,
         depth: u16,
         old_dir: Option<u32>,
@@ -903,6 +930,14 @@ impl<'a> Builder<'a> {
             _ => Vec::new(),
         };
         self.relisted.push(dir_id);
+        if self.opts.dir_stamps {
+            // Before the listing: a change after this stat changes the stamp.
+            match (sys::stamp(h), dir_fi) {
+                (Some(st), Some(fi)) => self.fresh.set_stamp(fi, st),
+                (st, None) => self.root_stamp = st,
+                (None, Some(_)) => {}
+            }
+        }
         let mut listing = self.listings.pop().unwrap_or_default();
         let mut order = self.order.pop().unwrap_or_default();
         let r = sys::list(h, &self.path, &mut self.buf, &mut listing);
@@ -935,7 +970,8 @@ impl<'a> Builder<'a> {
                 if !base.is_empty() {
                     base.push('/');
                 }
-                if let Some(f) = IgnoreFile::read(&base, &self.path.join(fname)) {
+                if let Some(mut f) = IgnoreFile::read(&base, &self.path.join(fname)) {
+                    f.dot_ignore = *fname == ".ignore";
                     let f = Arc::new(f);
                     if let Some(s) = &mut self.stack {
                         s.levels.push(f.clone());
@@ -1067,24 +1103,34 @@ impl<'a> Builder<'a> {
                 match self.dirty_mode(m) {
                     Some(child_mode) => {
                         if let Ok(ch) = sys::open_child(h, &self.path_parent(), name) {
-                            let _ =
-                                self.relist(&ch, id, depth + 1, Some(m), child_mode, inherit_child);
+                            let _ = self.relist(
+                                &ch,
+                                Some(fi),
+                                id,
+                                depth + 1,
+                                Some(m),
+                                child_mode,
+                                inherit_child,
+                            );
                         } else {
                             self.gone(o, m);
                         }
                     }
                     None if self.dirty_inside(m, oe.subtree_end) => {
+                        self.keep_stamp(o, m, fi);
                         let saved = self.push_old_rules(o, id);
                         self.copy_children(o, m, id, depth + 1);
                         self.pop_rules(saved);
                     }
                     None => {
+                        self.keep_stamp(o, m, fi);
                         self.push_old(m + 1, oe.subtree_end);
                     }
                 }
             } else if let Ok(ch) = sys::open_child(h, &self.path_parent(), name) {
                 let _ = self.relist(
                     &ch,
+                    Some(fi),
                     id,
                     depth + 1,
                     matched.map(|(m, _)| m),

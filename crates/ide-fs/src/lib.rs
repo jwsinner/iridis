@@ -10,6 +10,7 @@
 //! - [`ops`]: create, rename, and delete behind an explicit confirmation.
 //! - [`watch`]: OS file watchers with debounce and bounded storm handling.
 //! - [`docs`]: what to do with open documents when their files change on disk.
+//! - [`snapshot`]: trees saved on close and validated on the next open (P-03).
 //! - [`session`]: the session file (open documents, active document, opaque UI state).
 //! - [`service`]: all of the above on one background thread, publishing tree snapshots.
 //! - [`read_text`] / [`write_text_checked`]: the demo's conflict-checked text I/O (ADR 0034),
@@ -22,6 +23,7 @@ pub mod ignore;
 pub mod ops;
 pub mod service;
 pub mod session;
+pub mod snapshot;
 mod stamp;
 mod sys;
 mod tree;
@@ -29,6 +31,7 @@ mod walk;
 pub mod watch;
 
 pub use stamp::{FileStamp, ReadText, WriteError, current_stamp, read_text, write_text_checked};
+pub use tree::{DirStamp, RACY_NS};
 pub use walk::{
     DEFAULT_LAZY_DIRS, DEFAULT_SKIP_DIRS, DirtyDir, Entry, EntryFlags, EntryId, NO_PARENT,
     ProjectTree, Refresh, TreeDelta, WalkOptions, walk, walk_with_rules,

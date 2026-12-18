@@ -15,12 +15,13 @@
 //! already reflects it.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::walk::{DirtyDir, EntryId, ProjectTree, Refresh, WalkOptions, walk};
+use crate::snapshot::{self, ChangeSource, ColdReason, Outcome, Restat, TreeCache};
+use crate::walk::{DirtyDir, EntryId, ProjectTree, Refresh, WalkOptions, walk_with_rules};
 use crate::watch::{Filter, FsBatch, FsChange, FsWatcher, WATCH_MODE, WatchConfig, WatchMode};
 
 /// What the workspace thread reports.
@@ -49,6 +50,26 @@ pub struct FsWorkspace {
     tx: Sender<Cmd>,
     rx: Receiver<WorkspaceEvent>,
     thread: Option<JoinHandle<()>>,
+    outcome: Arc<OnceLock<Outcome>>,
+}
+
+/// Where a workspace saves its tree on close and how the saved tree is validated on the
+/// next open ([`crate::snapshot`], ADR 0301).
+pub struct Persist {
+    /// Saved trees.
+    pub cache: TreeCache,
+    /// What changed while closed.
+    pub source: Box<dyn ChangeSource + Send>,
+}
+
+impl Default for Persist {
+    /// The user cache directory, validated by [`Restat`].
+    fn default() -> Self {
+        Persist {
+            cache: TreeCache::default(),
+            source: Box::new(Restat),
+        }
+    }
 }
 
 impl FsWorkspace {
@@ -60,15 +81,52 @@ impl FsWorkspace {
         watch: WatchConfig,
         wake: impl Fn() + Send + 'static,
     ) -> FsWorkspace {
+        Self::open_with(root, opts, watch, None, wake)
+    }
+
+    /// [`open`](Self::open), starting from the tree saved by the last session when it
+    /// validates, and saving the tree when the workspace is dropped. The first
+    /// [`WorkspaceEvent::Tree`] is then the validated tree, identical to a walk's.
+    pub fn open_with(
+        root: &Path,
+        mut opts: WalkOptions,
+        watch: WatchConfig,
+        persist: Option<Persist>,
+        wake: impl Fn() + Send + 'static,
+    ) -> FsWorkspace {
+        if persist.is_some() {
+            opts.dir_stamps = true;
+        }
         let (tx, cmd_rx) = channel::<Cmd>();
         let (ev_tx, rx) = channel::<WorkspaceEvent>();
         let root = root.to_path_buf();
         let batch_tx = tx.clone();
+        let outcome = Arc::new(OnceLock::new());
+        let out = outcome.clone();
         let thread = std::thread::Builder::new()
             .name("ide-fs".into())
-            .spawn(move || run(root, opts, watch, cmd_rx, batch_tx, ev_tx, wake))
+            .spawn(move || {
+                let ctx = Ctx {
+                    root,
+                    opts,
+                    watch,
+                    persist,
+                    outcome: out,
+                };
+                run(ctx, cmd_rx, batch_tx, ev_tx, wake)
+            })
             .ok();
-        FsWorkspace { tx, rx, thread }
+        FsWorkspace {
+            tx,
+            rx,
+            thread,
+            outcome,
+        }
+    }
+
+    /// How the first tree was obtained (set before the first [`WorkspaceEvent::Tree`]).
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.outcome.get().copied()
     }
 
     /// The next event, if any.
@@ -230,15 +288,28 @@ impl State {
     }
 }
 
-fn run(
+struct Ctx {
     root: PathBuf,
     opts: WalkOptions,
     watch: WatchConfig,
+    persist: Option<Persist>,
+    outcome: Arc<OnceLock<Outcome>>,
+}
+
+fn run(
+    ctx: Ctx,
     cmds: Receiver<Cmd>,
     batch_tx: Sender<Cmd>,
     ev: Sender<WorkspaceEvent>,
     wake: impl Fn() + Send + 'static,
 ) {
+    let Ctx {
+        root,
+        opts,
+        watch,
+        mut persist,
+        outcome,
+    } = ctx;
     let wake: &dyn Fn() = &wake;
     // Recursive watchers start before the walk, so nothing between the two is missed.
     let start_watcher = || {
@@ -255,8 +326,41 @@ fn run(
             Err(e) => warning = Some(e.to_string()),
         }
     }
-    let tree = match walk(&root, &opts) {
-        Ok(t) => Arc::new(t),
+    let repo = snapshot::discover_rules(&root, &opts);
+    let opened = match persist.as_mut() {
+        None => {
+            walk_with_rules(&root, &opts, repo).map(|t| (t, Outcome::Cold(ColdReason::Disabled)))
+        }
+        Some(p) => match p.cache.load(&root, &opts, repo.clone()) {
+            Err(r) => walk_with_rules(&root, &opts, repo).map(|t| (t, Outcome::Cold(r))),
+            Ok(saved) => {
+                // Watch the saved tree's directories before validating it, so a change
+                // after its stat is an event (the validation covers everything before).
+                if WATCH_MODE == WatchMode::PerDirectory && watcher.is_none() {
+                    match start_watcher() {
+                        Ok(mut w) => {
+                            if let Err(e) = w.sync_dirs(&saved.tree) {
+                                warning = Some(e.to_string());
+                            }
+                            watcher = Some(w);
+                        }
+                        Err(e) => warning = Some(e.to_string()),
+                    }
+                }
+                match snapshot::validate(saved, p.source.as_mut()) {
+                    Ok((Some(t), o)) => Ok((t, o)),
+                    Ok((None, o)) => walk_with_rules(&root, &opts, repo).map(|t| (t, o)),
+                    Err(_) => walk_with_rules(&root, &opts, repo)
+                        .map(|t| (t, Outcome::Cold(ColdReason::Rejected))),
+                }
+            }
+        },
+    };
+    let tree = match opened {
+        Ok((t, o)) => {
+            let _ = outcome.set(o);
+            Arc::new(t)
+        }
         Err(e) => {
             let mut msg = String::from("could not read the folder: ");
             msg.push_str(&e.to_string());
@@ -267,7 +371,7 @@ fn run(
     };
     let _ = ev.send(WorkspaceEvent::Tree(tree.clone()));
     wake();
-    if WATCH_MODE == WatchMode::PerDirectory {
+    if WATCH_MODE == WatchMode::PerDirectory && watcher.is_none() {
         match start_watcher() {
             Ok(w) => watcher = Some(w),
             Err(e) => warning = Some(e.to_string()),
@@ -283,7 +387,8 @@ fn run(
         st.publish(WorkspaceEvent::Warning(w), wake);
     }
     // Initial watch sync. Per-directory watches exist only after the walk, so every
-    // directory is re-read once when its watch is added (inside `install`).
+    // directory is re-read once when its watch is added (inside `install`); after a warm
+    // open they already follow the saved tree, and only its changes are synced.
     match WATCH_MODE {
         WatchMode::PerDirectory if st.watcher.is_some() => {
             let t = (*st.tree).clone();
@@ -299,10 +404,16 @@ fn run(
         let cmd = match cmds.recv_timeout(Duration::from_secs(3600)) {
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                save(&mut persist, &st.tree);
+                return;
+            }
         };
         match cmd {
-            Cmd::Stop => return,
+            Cmd::Stop => {
+                save(&mut persist, &st.tree);
+                return;
+            }
             Cmd::Batch(b) => {
                 let dirty = dirty_dirs(&st.tree, &b);
                 st.apply(&dirty, wake);
@@ -349,5 +460,14 @@ fn run(
                 }
             }
         }
+    }
+}
+
+/// Saves the tree for the next open (errors are not worth reporting at close: the next
+/// open walks).
+fn save(persist: &mut Option<Persist>, tree: &ProjectTree) {
+    if let Some(p) = persist {
+        let cursor = p.source.cursor(tree.root());
+        let _ = p.cache.save(tree, cursor.as_ref());
     }
 }
