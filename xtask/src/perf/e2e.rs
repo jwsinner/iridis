@@ -653,9 +653,14 @@ impl Xvfb {
             if sock.exists() || lock.exists() {
                 continue;
             }
+            // `-noreset`: by default an X server regenerates itself when its last client
+            // disconnects, and a client that connects in the next ~10 ms waits for it. Runs
+            // start back to back, so every run but the first paid 7-8 ms in `ui.app_init`
+            // that a desktop session, whose server always has clients, never sees (ADR 0333).
             let child = Command::new("Xvfb")
                 .arg(format!(":{n}"))
-                .args(["-screen", "0", "1440x900x24", "-nolisten", "tcp"])
+                .args(["-noreset", "-nolisten", "tcp"])
+                .args(["-screen", "0", "1440x900x24"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
