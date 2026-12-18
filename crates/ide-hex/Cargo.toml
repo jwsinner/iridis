@@ -8,6 +8,36 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Static `mix.exs` analysis for the edit planner (ADR 0232): the ide-index grammar (with the
+# reserved-`end` patch, ADR 0200) through `ide_index::elixir_language`, walked here.
+ide-index = { path = "../ide-index" }
+tree-sitter = "0.27"
+# Trust token, toolchain commands and the application model (umbrella targets).
+ide-mix = { path = "../ide-mix" }
+# The one supervisor every spawn goes through (installed-dependency docs, ADR 0234).
+ide-proc = { path = "../ide-proc" }
+# `content_hash` (xxh3-64): the same stamp ide-doc and ide-search use for conflict checks.
+ide-doc = { path = "../ide-doc" }
+# Hex API JSON (ADR 0230) and the docs script's output.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Markdown (MIT) for installed-dependency docs (ADR 0234): the same parser the GUI's
+# component library already links (gpui-base), so it adds nothing to the app.
+markdown = "1.0.0"
+
+# Hex API client (ADR 0230): ureq, the same stack and TLS split as ide-lsp's Expert download
+# (ADR 0081). Windows and macOS: the OS TLS library through native-tls.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+
+# Linux and other Unix: rustls with the ring provider and the OS certificate store.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+
+[dev-dependencies]
+proptest = "1"
 
 [lints]
 workspace = true

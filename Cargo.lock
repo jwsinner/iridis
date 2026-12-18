@@ -3893,6 +3893,20 @@ version = "0.0.1"
 [[package]]
 name = "ide-hex"
 version = "0.0.1"
+dependencies = [
+ "ide-doc",
+ "ide-index",
+ "ide-mix",
+ "ide-proc",
+ "markdown",
+ "proptest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+ "ureq",
+]
 
 [[package]]
 name = "ide-index"
