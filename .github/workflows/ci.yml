@@ -11,7 +11,13 @@
 #    `cells` test (the doctor must report exactly the pinned versions; Mix's build lock is
 #    exercised). Linux only for the full matrix; one Windows cell proves `.bat` resolution.
 #    On pull requests they run only when toolchain-related paths change.
-#  - workflow_dispatch with `jobs: toolchain` runs only linux + the toolchain jobs.
+#  - exunit, exunit-windows: ticket A-11 (ADRs 0090-0094). The ide-exunit `elixir` tests
+#    (formatter events and seed on the library and umbrella fixtures, project untouched,
+#    cancel, host vanishing, compile errors) on the oldest and newest cell, plus one Windows
+#    cell. Run on dispatch and weekly, and on pull requests and pushes only when the
+#    formatter, ide-exunit or what it builds on changes.
+#  - workflow_dispatch with `jobs: toolchain` (or `jobs: exunit`) runs only linux + the
+#    toolchain (or exunit) jobs.
 name: ci
 
 on:
@@ -23,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "all, or toolchain (linux + toolchain matrix only)"
+        description: "all, toolchain (linux + toolchain matrix only) or exunit (linux + ExUnit formatter jobs only)"
         required: false
         default: all
 
@@ -128,27 +134,37 @@ jobs:
       - run: cargo build --workspace
       - run: cargo test --workspace
 
-  # Whether a pull request touches what the toolchain matrix tests.
+  # Whether a pull request (toolchain, exunit) or a push to main (exunit) touches what the
+  # toolchain matrix or the ExUnit formatter jobs test; on dispatch, which jobs were asked for.
   changes:
     runs-on: ubuntu-24.04
     outputs:
       toolchain: ${{ steps.diff.outputs.toolchain }}
+      exunit: ${{ steps.diff.outputs.exunit }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           fetch-depth: 0
       - id: diff
+        env:
+          JOBS: ${{ inputs.jobs || 'all' }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "toolchain=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
-              | grep -qE '^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'; then
-            echo "toolchain=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "toolchain=false" >> "$GITHUB_OUTPUT"
-          fi
+          toolchain='^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          exunit='^(crates/ide-exunit/|formatter/|fixtures/umbrella/|fixtures/library/|crates/ide-runtime/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          case "${{ github.event_name }}" in
+            pull_request)
+              files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")
+              echo "toolchain=$(echo "$files" | grep -qE "$toolchain" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+              echo "exunit=$(echo "$files" | grep -qE "$exunit" && echo true || echo false)" >> "$GITHUB_OUTPUT" ;;
+            push)
+              files=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" 2>/dev/null || echo ci-diff-failed)
+              echo "toolchain=true" >> "$GITHUB_OUTPUT"
+              echo "exunit=$(echo "$files" | grep -qE "$exunit|^ci-diff-failed" && echo true || echo false)" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "toolchain=$([ "$JOBS" = all ] || [ "$JOBS" = toolchain ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+              echo "exunit=$([ "$JOBS" = all ] || [ "$JOBS" = exunit ] && echo true || echo false)" >> "$GITHUB_OUTPUT" ;;
+          esac
 
   # Cells must match capabilities/matrix.toml `cells` and `[window.tested]` (the test reads
   # the expected versions from there, so a drift fails the job).
@@ -211,3 +227,65 @@ jobs:
         env:
           IRIDIS_CELL: elixir-1.20/otp-29
         run: cargo test -p ide-mix --test cells -- --ignored --nocapture --test-threads=1
+
+  # The ExUnit formatter end to end (ticket A-11): oldest and newest cell on Linux. The test
+  # checks IRIDIS_CELL against the toolchain it finds on PATH.
+  exunit:
+    needs: changes
+    if: needs.changes.outputs.exunit == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cell: "elixir-1.20/otp-29", elixir: "1.20.5", otp: "29.2" }
+          - { cell: "elixir-1.19/otp-27", elixir: "1.19.7", otp: "27.3.4.21" }
+    name: exunit (${{ matrix.cell }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-exunit
+          save-if: ${{ matrix.cell == 'elixir-1.20/otp-29' }}
+      - name: Formatter and umbrella fixture are mix-formatted
+        if: matrix.cell == 'elixir-1.20/otp-29'
+        run: |
+          (cd formatter && mix format --check-formatted)
+          (cd fixtures/umbrella && mix format --check-formatted)
+      - name: Formatter events, seed, reruns, cancel, host vanishing
+        env:
+          IRIDIS_CELL: ${{ matrix.cell }}
+        run: cargo test -p ide-exunit --test elixir -- --ignored --nocapture --test-threads=1
+
+  exunit-windows:
+    needs: changes
+    if: needs.changes.outputs.exunit == 'true'
+    name: exunit (windows, elixir-1.20/otp-29)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29.2"
+          elixir-version: "1.20.5"
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-exunit-windows
+      - name: Formatter events via elixir.bat and ERL_AFLAGS; cancel; host vanishing
+        env:
+          IRIDIS_CELL: elixir-1.20/otp-29
+        run: cargo test -p ide-exunit --test elixir -- --ignored --nocapture --test-threads=1
