@@ -62,7 +62,8 @@ enum Row {
 
 /// The Application view.
 pub struct OutlineView {
-    files: Vec<(SharedString, PathBuf)>,
+    /// (project-relative path, absolute path, file name)
+    files: Vec<(SharedString, PathBuf, SharedString)>,
     modules: Vec<ModEntry>,
     group_expanded: [bool; 2],
     mod_expanded: Vec<bool>,
@@ -161,7 +162,8 @@ impl OutlineView {
                     functions,
                 });
             }
-            self.files.push((rel.into(), path));
+            let base = SharedString::from(rel.rsplit('/').next().unwrap_or(&rel).to_owned());
+            self.files.push((rel.into(), path, base));
         }
         self.modules.sort_by(|a, b| a.name.cmp(&b.name));
         self.mod_expanded = vec![false; self.modules.len()];
@@ -181,7 +183,7 @@ impl OutlineView {
     pub fn symbols(&self) -> Vec<Symbol> {
         let mut out = Vec::with_capacity(self.modules.len() + self.function_count);
         for m in &self.modules {
-            let (rel, path) = &self.files[m.file as usize];
+            let (rel, path, _) = &self.files[m.file as usize];
             out.push(Symbol {
                 label: m.name.clone(),
                 detail: format!("{rel}:{}", m.line + 1).into(),
@@ -324,7 +326,7 @@ impl OutlineView {
                             "M",
                             c_mod,
                             m.name.clone(),
-                            self.files[m.file as usize].0.clone(),
+                            self.files[m.file as usize].2.clone(),
                             false,
                         )
                     }
@@ -398,6 +400,8 @@ impl OutlineView {
                         })
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .truncate()
                                 .when(detail_mono, |d| {
                                     d.font_family(mono.clone()).text_xs().text_color(muted)
@@ -410,8 +414,8 @@ impl OutlineView {
                         .when(!detail.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .flex_none()
-                                    .ml_auto()
+                                    .flex_shrink_0()
+                                    .max_w(px(120.))
                                     .pl_2()
                                     .text_xs()
                                     .text_color(muted)

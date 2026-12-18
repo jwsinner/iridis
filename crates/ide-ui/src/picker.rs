@@ -221,6 +221,7 @@ impl Picker {
                 div()
                     .id(("pk", ix))
                     .h(px(ROW_H))
+                    .w_full()
                     .px_3()
                     .flex()
                     .items_center()
@@ -286,6 +287,7 @@ impl Render for Picker {
             .absolute()
             .inset_0()
             .flex()
+            .items_start()
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,

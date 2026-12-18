@@ -164,12 +164,22 @@ fn walk(node: tree_sitter::Node<'_>, src: &[u8], stack: &mut Vec<usize>, out: &m
             match kw {
                 "defmodule" | "defprotocol" | "defimpl" => {
                     if let Some(name) = first_arg(child).map(|a| node_text(a, src)) {
-                        let full = match stack.last() {
-                            Some(&parent) if !name.starts_with("Elixir.") => {
-                                [out.modules[parent].name.as_str(), ".", name].concat()
-                            }
+                        let parent = stack.last().map(|&p| out.modules[p].name.as_str());
+                        let mut full = match parent {
+                            Some(p) if kw != "defimpl" => [p, ".", name].concat(),
                             _ => name.to_owned(),
                         };
+                        if kw == "defimpl" {
+                            // `defimpl Proto, for: Type` defines `Proto.Type`; without `for:`
+                            // the type is the enclosing module.
+                            match impl_for(child, src).or(parent) {
+                                Some(t) => {
+                                    full.push('.');
+                                    full.push_str(t);
+                                }
+                                None => full.push_str(" (impl)"),
+                            }
+                        }
                         out.modules.push(ModuleItem {
                             name: full,
                             line: child.start_position().row as u32,
@@ -210,6 +220,26 @@ fn first_arg(call: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
         .find(|n| n.kind() == "arguments")?;
     let mut c2 = args.walk();
     args.named_children(&mut c2).next()
+}
+
+/// The `for:` type of a `defimpl`, from its keyword arguments.
+fn impl_for<'a>(call: tree_sitter::Node<'_>, src: &'a [u8]) -> Option<&'a str> {
+    let mut c = call.walk();
+    let args = call
+        .named_children(&mut c)
+        .find(|n| n.kind() == "arguments")?;
+    let mut c2 = args.walk();
+    let kw = args
+        .named_children(&mut c2)
+        .find(|n| n.kind() == "keywords")?;
+    let mut c3 = kw.walk();
+    for pair in kw.named_children(&mut c3) {
+        let key = pair.child_by_field_name("key")?;
+        if node_text(key, src).trim_end().trim_end_matches(':') == "for" {
+            return pair.child_by_field_name("value").map(|v| node_text(v, src));
+        }
+    }
+    None
 }
 
 fn do_block(call: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
@@ -302,10 +332,18 @@ defmodule SampleBank.Account do
   defmodule Inner do
     defmacro m(a), do: a
   end
+
+  defimpl String.Chars do
+    def to_string(_), do: "acc"
+  end
+end
+
+defimpl Enumerable, for: SampleBank.Ledger do
+  def count(_), do: {:ok, 0}
 end
 "#;
         let o = StubSource.outline(Path::new("a.ex"), src);
-        assert_eq!(o.modules.len(), 2);
+        assert_eq!(o.modules.len(), 4);
         let m = &o.modules[0];
         assert_eq!(m.name, "SampleBank.Account");
         assert_eq!(m.line, 1);
@@ -322,5 +360,7 @@ end
         assert!(m.functions[1].kind.is_private());
         assert_eq!(o.modules[1].name, "SampleBank.Account.Inner");
         assert_eq!(o.modules[1].functions[0].kind, DefKind::Defmacro);
+        assert_eq!(o.modules[2].name, "String.Chars.SampleBank.Account");
+        assert_eq!(o.modules[3].name, "Enumerable.SampleBank.Ledger");
     }
 }
