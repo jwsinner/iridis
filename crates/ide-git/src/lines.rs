@@ -41,7 +41,7 @@ pub(crate) fn split_bytes(bytes: &[u8], hashes: &mut Vec<u64>, starts: &mut Vec<
 
 /// Writes the hashes of lines `first..first + out.len()` of `text` into `out`.
 ///
-/// Streams over the rope's chunks once; a line inside one chunk is hashed in one call, a
+/// Walks the rope's chunks once; a line inside one chunk is hashed in one call, a
 /// line spanning chunks through a streaming hasher (same result: xxh3's streaming and
 /// one-shot forms agree). Allocates nothing.
 pub(crate) fn hash_rope_lines(text: &Rope, first: usize, out: &mut [u64]) {
@@ -53,8 +53,13 @@ pub(crate) fn hash_rope_lines(text: &Rope, first: usize, out: &mut [u64]) {
     let mut n = 0usize;
     // A line that started in an earlier chunk.
     let mut spanning: Option<Xxh3Default> = None;
-    for chunk in text.slice(start..end).chunks() {
-        let b = chunk.as_bytes();
+    // `Rope::chunk` per chunk rather than a `Chunks` iterator: the iterator keeps its
+    // tree path on the heap.
+    let mut pos = start;
+    while pos < end {
+        let (chunk, chunk_start) = text.chunk(pos);
+        let b = &chunk.as_bytes()[pos - chunk_start..(end - chunk_start).min(chunk.len())];
+        pos += b.len();
         let mut at = 0usize;
         for nl in memchr::memchr_iter(b'\n', b) {
             let piece = &b[at..=nl];
