@@ -135,3 +135,16 @@ Running log of ticket work, decisions and deviations, newest first.
   (MIT OR Apache-2.0), with `ignore` as the fallback, and keeping the black-box parity tests
   that run git. tickets.md T8 now says ports and translations are banned too. Nothing else
   on main says it is a port.
+- **B-03/B-06 core** squash-merged (ADRs 0140–0147), so the GPL-derived matcher never
+  reaches main's history. Ignore matching now uses `gix-ignore`/`gix-glob`: 714
+  instructions per path, against 888 for the rejected port and 1,136 for `ignore`; the
+  whole walk uses 4.8% fewer instructions. `fs.walk` is 1.62× floor on phoenix-660 and
+  1.48× on umbrella. Parity with `git check-ignore`: the curated repo agrees fully. Across
+  30k random rounds the only mismatches come from one documented form, `a**/b`, where gix
+  follows gitignore(5) and git doesn't; it is pinned by `known_differences_from_git`.
+  Lead accepted ADR 0145: ide-fs is a hot crate, and `fs.walk` must stay ≤ 3× floor. The
+  GUI uses interim walk options (deps/_build hidden, ignored files dropped) until the B-03
+  GUI work. Flake seen under load: `ide-proc` `epmd_named_process_in_tree_is_spared`. It
+  checks two process snapshots separately and both must match within 10 s; it passed on
+  rerun and is queued for a fix.
+

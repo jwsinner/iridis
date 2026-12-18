@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
-use ide_fs::{ProjectTree, WalkOptions};
+use ide_fs::ProjectTree;
 
 use crate::editor::{self, Loaded};
 use crate::outline::adapter::{self, FileOutline};
@@ -76,7 +76,7 @@ pub fn start(startup: &Startup, trusted: bool) -> Option<Prefetch> {
         .name("iridis-prefetch-walk".into())
         .spawn(move || {
             let t0 = Instant::now();
-            let tree = ide_fs::walk(&walk_root, &WalkOptions::default())
+            let tree = ide_fs::walk(&walk_root, &crate::workspace::tree_walk_options())
                 .map(Arc::new)
                 .map_err(|e| e.to_string());
             let ms = t0.elapsed().as_secs_f64() * 1000.0;

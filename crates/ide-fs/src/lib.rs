@@ -2,16 +2,36 @@
 //!
 //! UI-independent core crate (tickets.md §4): no dependency on any UI framework.
 //!
-//! First slice (A-04 demo): [`walk`] lists a project as a flat pre-order arena that a
-//! virtualized tree can render without building a node graph, and [`read_text`] /
-//! [`write_text_checked`] guarantee a save never silently overwrites a file that changed on
-//! disk since it was read. Ignore files, watchers and recovery arrive with B-03 and B-06.
+//! - [`walk`] lists a project as a flat pre-order arena with stable [`EntryId`]s that a
+//!   virtualized tree renders without building a node graph; ignore rules follow git
+//!   ([`ignore`], matching by `gix-ignore`); `deps/` and `_build/` are listed, flagged and
+//!   walked on request.
+//!   [`ProjectTree::refresh`] re-reads only dirty directories.
+//! - [`ops`]: create, rename, and delete behind an explicit confirmation.
+//! - [`watch`]: OS file watchers with debounce and bounded storm handling.
+//! - [`docs`]: what to do with open documents when their files change on disk.
+//! - [`session`]: the session file (open documents, active document, opaque UI state).
+//! - [`service`]: all of the above on one background thread, publishing tree snapshots.
+//! - [`read_text`] / [`write_text_checked`]: the demo's conflict-checked text I/O (ADR 0034),
+//!   kept until the GUI moves to `ide-doc` (B-02).
+//!
+//! Decisions: ADR 0140–0145. Speed of light: `docs/perf/b-03-walk.md`.
 
+pub mod docs;
+pub mod ignore;
+pub mod ops;
+pub mod service;
+pub mod session;
 mod stamp;
+mod sys;
 mod walk;
+pub mod watch;
 
 pub use stamp::{FileStamp, ReadText, WriteError, current_stamp, read_text, write_text_checked};
-pub use walk::{DEFAULT_SKIP_DIRS, Entry, NO_PARENT, ProjectTree, WalkOptions, walk};
+pub use walk::{
+    DEFAULT_LAZY_DIRS, DEFAULT_SKIP_DIRS, DirtyDir, Entry, EntryFlags, EntryId, NO_PARENT,
+    ProjectTree, Refresh, WalkOptions, walk, walk_with_rules,
+};
 
 #[cfg(test)]
 mod testutil {
@@ -24,11 +44,11 @@ mod testutil {
     impl TempDir {
         pub(crate) fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
-            let p = std::env::temp_dir().join(format!(
-                "ide-fs-test-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
+            let mut name = String::from("ide-fs-test-");
+            name.push_str(&std::process::id().to_string());
+            name.push('-');
+            name.push_str(&N.fetch_add(1, Ordering::Relaxed).to_string());
+            let p = std::env::temp_dir().join(name);
             std::fs::create_dir_all(&p).unwrap();
             TempDir(p)
         }

@@ -309,7 +309,7 @@ impl Workspace {
                             return w;
                         }
                         let t0 = Instant::now();
-                        let tree = ide_fs::walk(&walk_root, &WalkOptions::default())
+                        let tree = ide_fs::walk(&walk_root, &tree_walk_options())
                             .map(Arc::new)
                             .map_err(|e| e.to_string());
                         (tree, t0.elapsed().as_secs_f64() * 1000.0)
@@ -1271,5 +1271,20 @@ fn resident_memory_mib() -> Option<f64> {
     #[cfg(not(target_os = "linux"))]
     {
         None
+    }
+}
+
+/// Walk options for the file tree until the B-03 GUI work lands (ide-fs README): hide
+/// `deps/` and `_build/` and drop ignored entries, as the tree did before ide-fs started
+/// listing them as lazy, flagged folders.
+pub(crate) fn tree_walk_options() -> WalkOptions {
+    WalkOptions {
+        skip_dirs: ide_fs::DEFAULT_SKIP_DIRS
+            .iter()
+            .chain(&["deps", "_build"])
+            .map(|s| s.to_string())
+            .collect(),
+        show_ignored: false,
+        ..WalkOptions::default()
     }
 }
