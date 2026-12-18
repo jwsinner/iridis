@@ -214,6 +214,19 @@ impl ParsedFile {
         self.reparse();
     }
 
+    /// Like [`ParsedFile::edit_many`] but only reparses (symbols left stale until
+    /// [`ParsedFile::refresh_symbols`]), for multi-cursor changes in large files.
+    pub fn edit_many_deferred(&mut self, edits: &[TextEdit<'_>]) {
+        if edits.is_empty() {
+            return;
+        }
+        for e in edits {
+            self.apply_one(e.start, e.old_end, e.new_text);
+        }
+        self.reparse_tree();
+        self.stale = true;
+    }
+
     /// Replaces the whole text and parses from scratch (file reload).
     pub fn set_text(&mut self, text: &str) {
         self.text.clear();

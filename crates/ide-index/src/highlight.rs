@@ -202,6 +202,16 @@ fn heex_query() -> &'static HighlightQuery {
     Q.get_or_init(|| compile(&Grammar::get().heex, tree_sitter_heex::HIGHLIGHTS_QUERY))
 }
 
+/// Compiles the highlight queries (Elixir, HEEx, sigil lookup) if no highlighter has yet.
+/// Idempotent and thread-safe; ~80 ms the first time. Call it on a background thread at
+/// startup so the first [`Highlighter::new`] on the UI thread finds them compiled (a call
+/// racing an in-progress compile waits for it instead of compiling again).
+pub fn prepare_highlighting() {
+    highlight_query();
+    heex_query();
+    sigil_query();
+}
+
 #[derive(Clone, Copy)]
 struct Cap {
     node_start: u32,

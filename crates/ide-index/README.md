@@ -88,6 +88,18 @@ for s in &spans {
 grown. `~H` templates get HEEx tags, attributes and components (cached per document
 version).
 
+### Editing helpers (B-02, ADR 0150/0151)
+
+```rust
+ide_index::prepare_highlighting();       // compile the queries now (startup thread), not on first use
+doc.edit_many_deferred(&edits);          // several edits, tree only (multi-cursor)
+doc.folds_into(0..=u32::MAX, &mut folds);// Fold { start_line, end_line }: do-blocks, fn, multi-line literals
+doc.matching_pair(cursor);               // Some((open, close)) for ( [ { << and do/fn…end at the cursor
+doc.context_at(byte);                    // TextContext::{Code, String, Comment} (auto-pairing)
+doc.symbols().enclosing(byte);           // Enclosing { module, function, clause, describe, test }
+ide_index::toggle_line_comments(lines, &mut out); // `# ` toggle at the lines' common indent
+```
+
 ## Workspace
 
 ```rust
