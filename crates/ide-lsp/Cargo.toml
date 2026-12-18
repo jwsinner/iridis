@@ -25,11 +25,13 @@ sha2 = "0.11"
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 
-# Linux and other Unix: rustls with the ring provider and the OS certificate store through
-# rustls-platform-verifier. No aws-lc (cmake/NASM), no webpki-roots (CDLA license), no OpenSSL.
+# Linux and other Unix: rustls with the ring provider, verifying against the OS certificate
+# store (rustls-native-certs, as rustls-platform-verifier does on Linux, without its wasm32
+# webpki-roots dependency, which is CDLA-licensed). No aws-lc (cmake/NASM), no OpenSSL.
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
 
 [dev-dependencies]
 proptest = "1"

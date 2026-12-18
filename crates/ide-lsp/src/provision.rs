@@ -452,15 +452,24 @@ fn tls_config() -> ureq::tls::TlsConfig {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn tls_config() -> ureq::tls::TlsConfig {
     use std::sync::Arc;
+    use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
     // rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange. The
     // download is a public file whose integrity comes from the pinned SHA-256, not from TLS
     // confidentiality, so that does not matter here; aws-lc-rs would need cmake (ADR 0081).
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
-    ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
+    // The OS trust store (/etc/ssl/certs or what SSL_CERT_FILE/SSL_CERT_DIR name), so
+    // enterprise roots work. Unreadable entries are skipped; no roots at all fails the
+    // handshake with a clear error.
+    let roots: Vec<Certificate<'static>> = rustls_native_certs::load_native_certs()
+        .certs
+        .iter()
+        .map(|c| Certificate::from_der(c.as_ref()).to_owned())
+        .collect();
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
         .unversioned_rustls_crypto_provider(Arc::new(provider))
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .root_certs(RootCerts::Specific(Arc::new(roots)))
         .build()
 }
 

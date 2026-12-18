@@ -78,21 +78,27 @@ sha256 = "f5f47a4df091d94eb4e45dfa72b8574de624a1a00882651731252c174f799c87"
 capability = "Document sync, definition, completion, hover, diagnostics, formatting"
 provider = "Expert"
 alpha = "required"
+note = "Expert 0.2.6 on the library fixture (crates/ide-lsp/tests/expert.rs, A-09; ADRs 0080-0082): incremental sync, UTF-16 positions; definition from a call site into another file and on an unsaved (dirty) buffer; hover with @doc and @spec; completion of module functions; an introduced compile error is reported after save and cleared after the fix; formatting answers. Killing Expert mid-request fails the request cleanly and the restarted server answers on the reopened unsaved buffer. ttw.s3 toolchain time (spawn to first definition): 22.7-32.7 s on a cell's first run (Expert builds its engine for that Elixir/OTP), 2.0-2.3 s afterwards; see crates/ide-lsp/README.md."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
 
 [[row]]
 capability = "References, signature help, code actions, document symbols"
 provider = "Expert"
 alpha = "dagger"
+note = "Advertised by Expert 0.2.6 in initialize (ide_lsp::Capabilities records it per session) and each answered a smoke request on the library fixture in every cell (A-09). The UI for them is C-04."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
 
 [[row]]
 capability = "HEEx completion and diagnostics"
 provider = "Expert"
 alpha = "dagger"
+note = "LSP has no capability that declares per-language support, so this needs a test on a Phoenix fixture (C-04); ide_lsp reports it as Support::NotDeclarable."
 
 [[row]]
 capability = "Rename"
 provider = "Expert"
 alpha = "not-used"
+results = { "elixir-1.20/otp-29" = "unavailable: Expert 0.2.6 does not offer rename", "elixir-1.20/otp-28" = "unavailable: Expert 0.2.6 does not offer rename", "elixir-1.19/otp-28" = "unavailable: Expert 0.2.6 does not offer rename", "elixir-1.19/otp-27" = "unavailable: Expert 0.2.6 does not offer rename" }
 
 [[row]]
 capability = "Package search"

@@ -31,3 +31,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0042](0042-perf-gates-in-ci.md) | Where perf gates run; base vs head via worktree; nightly history and ratchet PRs | accepted |
 | [0050](0050-toolchain-window-and-expert-pin.md) | Toolchain window 1.20 × OTP 29/28, 1.19 × OTP 28/27; Expert 0.2.6 pin; Mix locks and JSON in every cell | accepted |
 | [0051](0051-toolchain-resolution.md) | Toolchain resolution: files first, one trusted probe; auto order; mise/asdf invocation; shims; login-shell PATH | accepted |
+| [0080](0080-lsp-client-core.md) | LSP client core: lsp-types, one session thread, envelope-first JSON, caller-supplied versions, UTF-8 byte positions in the API | accepted |
+| [0081](0081-expert-provisioning.md) | Expert provisioning: ureq on each OS's TLS stack, consent, SHA-256-verified per-version cache | accepted |
+| [0082](0082-expert-process-and-restart.md) | Running Expert: toolchain via PATH without login shell; restart with exponential backoff | accepted |

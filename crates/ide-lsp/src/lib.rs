@@ -49,3 +49,8 @@ pub use types::{
 /// The LSP protocol types this crate uses (for [`Session::request_raw`] callers and
 /// [`Capabilities::raw`]).
 pub use lsp_types;
+
+/// Compiles the README's examples as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
