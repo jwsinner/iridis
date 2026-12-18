@@ -84,6 +84,10 @@ pub enum LaunchError {
     Untrusted,
     /// The helper could not be injected into the command.
     Inject(InjectError),
+    /// The helper's beams are not in this directory (cache cleaned): nothing was
+    /// started, because `-s` with a missing module aborts the VM's boot. Reinstall with
+    /// [`HelperDist::install`], or start plain ([`RuntimeRun`](super::RuntimeRun) does).
+    HelperMissing(std::path::PathBuf),
     /// The spawn failed.
     Io(io::Error),
 }
@@ -96,6 +100,9 @@ impl std::fmt::Display for LaunchError {
                  started)",
             ),
             LaunchError::Inject(e) => write!(f, "{e}"),
+            LaunchError::HelperMissing(p) => {
+                write!(f, "the runtime helper is missing from {}", p.display())
+            }
             LaunchError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -137,6 +144,10 @@ impl RuntimeListener {
     ) -> Result<OwnedProcess, LaunchError> {
         if !project.covers(cwd) {
             return Err(LaunchError::Untrusted);
+        }
+        if !dist.is_complete() {
+            // Injecting a missing helper would abort the VM's boot.
+            return Err(LaunchError::HelperMissing(dist.ebin().to_path_buf()));
         }
         let spec = self
             .instrument(spec.cwd(cwd), dist)

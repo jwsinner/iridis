@@ -94,9 +94,7 @@ impl SourceLink {
                     out.push_str(" after this module was compiled");
                 }
                 Difference::UnsavedEdits => out.push_str("the editor has unsaved changes"),
-                Difference::SourceMissing => {
-                    out.push_str("the source file is not on this machine")
-                }
+                Difference::SourceMissing => out.push_str("the source file is not on this machine"),
             }
         }
     }
@@ -211,8 +209,13 @@ fn classify(source: &Path, object: Option<&Path>, root: &Path, code: &ObjectCode
         // `_build/<env>/lib/<app>/ebin/...`: a dependency built in the project whose
         // source lives elsewhere (path or git dependency outside the root).
         let parts: Vec<_> = rel.components().collect();
-        if let [Component::Normal(b), _, Component::Normal(l), Component::Normal(app), ..] =
-            parts.as_slice()
+        if let [
+            Component::Normal(b),
+            _,
+            Component::Normal(l),
+            Component::Normal(app),
+            ..,
+        ] = parts.as_slice()
             && *b == "_build"
             && *l == "lib"
         {
@@ -299,8 +302,17 @@ mod tests {
         let now = unix_secs(SystemTime::now());
 
         // Compiled after the last write: fresh.
-        let l = link(&module(&src, &obj, LoadStatus::Loaded, now + 5), Some(7), &root, &()).unwrap();
-        assert_eq!((l.origin.clone(), l.line, l.is_compiled_source()), (Origin::Project, Some(7), false));
+        let l = link(
+            &module(&src, &obj, LoadStatus::Loaded, now + 5),
+            Some(7),
+            &root,
+            &(),
+        )
+        .unwrap();
+        assert_eq!(
+            (l.origin.clone(), l.line, l.is_compiled_source()),
+            (Origin::Project, Some(7), false)
+        );
 
         // Source written 10 min after the compile, VM on older code, buffer dirty.
         let m = module(&src, &obj, LoadStatus::Modified, now - 600);
@@ -318,13 +330,25 @@ mod tests {
         l.describe(&mut s);
         assert!(s.contains("changed 10 min after"), "{s}");
 
-        let d = link(&module(&dep, &obj, LoadStatus::Loaded, now + 5), None, &root, &()).unwrap();
+        let d = link(
+            &module(&dep, &obj, LoadStatus::Loaded, now + 5),
+            None,
+            &root,
+            &(),
+        )
+        .unwrap();
         assert_eq!(d.origin, Origin::Dependency("jason".into()));
 
         // Built elsewhere, no installed copy: missing, toolchain.
         let far = Path::new("/nonexistent/build/lib/elixir/lib/enum.ex");
         let fobj = Path::new("/nonexistent/install/lib/elixir/ebin/Elixir.Enum.beam");
-        let t = link(&module(far, fobj, LoadStatus::Loaded, now), None, &root, &()).unwrap();
+        let t = link(
+            &module(far, fobj, LoadStatus::Loaded, now),
+            None,
+            &root,
+            &(),
+        )
+        .unwrap();
         assert_eq!(t.origin, Origin::Toolchain);
         assert!(!t.exists());
         let _ = std::fs::remove_dir_all(&root);

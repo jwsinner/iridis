@@ -217,7 +217,9 @@ pub fn plain_spec(spec: CommandSpec) -> CommandSpec {
     port.push_str("_PORT");
     let mut token = String::from(ENV_PREFIX);
     token.push_str("_TOKEN");
-    spec.env_remove(port).env_remove(token).env_remove(RESTORE_VAR)
+    spec.env_remove(port)
+        .env_remove(token)
+        .env_remove(RESTORE_VAR)
 }
 
 fn random_session() -> u64 {
@@ -243,7 +245,16 @@ impl RuntimeRun {
         if !project.covers(cwd) {
             return Err(LaunchError::Untrusted);
         }
-        let (listener, spec) = match opts.mode {
+        // `-s iridis_helper start` with the module missing aborts the VM's boot, so a
+        // damaged helper directory must never be injected: run plain and say why
+        // (spec §8.8.1: the app runs; the UI says why the helper did not load).
+        let missing = opts.mode == LaunchMode::Instrumented && !dist.is_complete();
+        let mode = if missing {
+            LaunchMode::Plain
+        } else {
+            opts.mode
+        };
+        let (listener, spec) = match mode {
             LaunchMode::Instrumented => {
                 let l = RuntimeListener::bind().map_err(LaunchError::Io)?;
                 let s = l
@@ -274,9 +285,12 @@ impl RuntimeRun {
             run_id: p.run_id(),
             root_pid: p.pid(),
         };
-        let state = match opts.mode {
-            LaunchMode::Instrumented => RunState::Starting,
-            LaunchMode::Plain => RunState::Uninstrumented(Uninstrumented::Plain),
+        let state = match (mode, missing) {
+            (LaunchMode::Instrumented, _) => RunState::Starting,
+            (LaunchMode::Plain, true) => RunState::Uninstrumented(Uninstrumented::AttachFailed(
+                String::from("the runtime helper's files are missing; started without it"),
+            )),
+            (LaunchMode::Plain, false) => RunState::Uninstrumented(Uninstrumented::Plain),
         };
         Ok(RuntimeRun {
             vm,
@@ -556,7 +570,11 @@ mod tests {
         let token = store.trust(&tmp, None).unwrap();
         // A plain run of a short-lived command, only to exercise note_output.
         let erl_like = if cfg!(windows) { "cmd" } else { "true" };
-        let args: &[&str] = if cfg!(windows) { &["/C", "exit 0"] } else { &[] };
+        let args: &[&str] = if cfg!(windows) {
+            &["/C", "exit 0"]
+        } else {
+            &[]
+        };
         let mut run = RuntimeRun::start(
             &sup,
             &token,
@@ -584,5 +602,70 @@ mod tests {
         assert_eq!(run.status().connection, Connection::Ended);
         let r = run.stop(StopOptions::default()).unwrap();
         assert!(r.remaining.is_empty());
+    }
+
+    /// An instrumented run whose helper never attaches (here: not a VM at all) times out
+    /// into `Uninstrumented::NotConnected`, keeps running, and stops cleanly.
+    #[cfg(unix)]
+    #[test]
+    fn instrumented_run_that_never_attaches_times_out_and_stops() {
+        let sup = Supervisor::new();
+        let tmp = std::env::temp_dir().join({
+            let mut s = String::from("iridis-run-timeout-");
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{}", std::process::id()));
+            s
+        });
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dist = HelperDist::install(&tmp.join("cache")).unwrap();
+        let mut store = ide_mix::TrustStore::in_memory();
+        let token = store.trust(&tmp, None).unwrap();
+        let mut run = RuntimeRun::start(
+            &sup,
+            &token,
+            &tmp,
+            CommandSpec::new("sh").args(["-c", "sleep 30"]),
+            &dist,
+            RunOptions {
+                attach_timeout: Duration::from_millis(300),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(run.state(), &RunState::Starting);
+        assert_eq!(run.status().connection, Connection::Connecting);
+        run.note_output(
+            b"iridis_helper: not connected, the application runs uninstrumented: test\n",
+        );
+        let state = run.wait_attached(Duration::from_secs(10)).clone();
+        assert_eq!(
+            state,
+            RunState::Uninstrumented(Uninstrumented::NotConnected {
+                helper_said: Some(
+                    "not connected, the application runs uninstrumented: test".into()
+                )
+            })
+        );
+        assert!(!run.poll(), "still running, nothing changed");
+        let r = run
+            .stop(StopOptions::with_grace(Duration::from_millis(500)))
+            .unwrap();
+        assert!(r.remaining.is_empty(), "{:?}", r.remaining);
+        assert_eq!(run.state(), &RunState::Stopped { remaining: 0 });
+        // A missing helper is never injected: the run starts plain and says why.
+        let mut run = RuntimeRun::start(
+            &sup,
+            &token,
+            &tmp,
+            CommandSpec::new("true"),
+            &HelperDist::from_ebin(tmp.join("nothing-here")),
+            RunOptions::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            run.state(),
+            RunState::Uninstrumented(Uninstrumented::AttachFailed(_))
+        ));
+        let _ = run.stop(StopOptions::default());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

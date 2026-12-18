@@ -144,6 +144,13 @@ impl HelperDist {
     pub fn ebin(&self) -> &Path {
         &self.ebin
     }
+
+    /// Every beam of [`BEAMS`] is in [`ebin`](Self::ebin) (a few stat calls). A VM started
+    /// with `-s iridis_helper start` and no helper module fails to boot, so callers check
+    /// this right before injecting.
+    pub fn is_complete(&self) -> bool {
+        BEAMS.iter().all(|(file, _)| self.ebin.join(file).is_file())
+    }
 }
 
 /// Whether `dir` holds a finished install: the stamp and every beam at its embedded size.
