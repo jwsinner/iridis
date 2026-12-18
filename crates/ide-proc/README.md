@@ -41,6 +41,10 @@ and signalling are cheap syscalls and fine anywhere.
 
 ## IEx in a PTY
 
+A PTY child starts a new session with the PTY as its controlling terminal, every signal
+disposition at its default and an empty signal mask, so Ctrl+C works even when the IDE
+itself was started with SIGINT ignored (ADR 0411).
+
 ```rust,no_run
 use std::io::{Read, Write};
 use ide_proc::{CommandSpec, PtySize, StopOptions, Supervisor};

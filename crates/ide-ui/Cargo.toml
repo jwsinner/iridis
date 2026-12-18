@@ -38,6 +38,9 @@ ide-mix = { path = "../ide-mix" }
 # The toolchain doctor and installer (C-14; ADRs 0380-0387).
 ide-toolchain = { path = "../ide-toolchain" }
 ide-lsp = { path = "../ide-lsp" }
+# Raw LSP requests and answers (Expert's `workspace/symbol` for the Application view, C-03);
+# already in the tree through ide-lsp.
+serde_json = "1"
 # The documentation sanitizer shared with installed-dependency docs (ADR 0234), for Expert's
 # hovers and completion docs (C-04, ADR 0243); its dependencies are already in the app.
 ide-hex = { path = "../ide-hex" }
@@ -47,8 +50,9 @@ ide-git = { path = "../ide-git" }
 ide-proc = { path = "../ide-proc" }
 # The runtime workspace (Phase E GUI; ADRs 0340-0346): runs, tree, table, inspector, nodes.
 ide-runtime = { path = "../ide-runtime" }
-# The IEx terminal's VT screen (MIT; ADR 0341). Its parser (vte) is MIT/Apache-2.0.
-vt100 = { version = "0.18.1", default-features = false, features = ["std"] }
+# The terminal panel, IEx sessions and stack-frame links (C-06; ADRs 0410-0415): alacritty's
+# VT core (Apache-2.0) behind ide-term. Replaces vt100 here (ADR 0410).
+ide-term = { path = "../ide-term" }
 # Phase markers are always compiled in and recorded (ADR 0110): ~20 marks per launch at
 # ~110 instructions each, read by the About dialog and, with IRIDIS_TRACE, written out.
 ide-perf = { path = "../ide-perf", features = ["trace"] }

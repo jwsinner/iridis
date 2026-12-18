@@ -575,6 +575,22 @@ pub fn resolve(
 }
 
 impl Published {
+    /// A published index over `table` (finished), as a build would make it (tests).
+    #[cfg(test)]
+    pub fn for_tests(root: PathBuf, table: SymbolTable) -> Published {
+        let (items, cands) = symbol_items(&table, &root);
+        let file_modules = file_modules(&table);
+        Published {
+            root,
+            table,
+            file_modules,
+            items,
+            cands,
+            generation: 1,
+            report: Report::default(),
+        }
+    }
+
     /// Module rows defined in `file`.
     fn modules_of(&self, file: FileId) -> Vec<&Candidate> {
         let lo = self.file_modules.partition_point(|&(f, _)| f < file.0);

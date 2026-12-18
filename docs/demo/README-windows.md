@@ -224,9 +224,27 @@ What to check on Windows (please report each):
     and **Retry**; the apps read from files stay
     (`docs/demo/img/application-view-probe-failed.png`). A folder without `mix.exs` offers
     to open the subfolders that have one.
-  - Every entry is labeled **syntactic**: it comes from parsing, not compilation.
+  - The tree comes from the workspace index (the one Go to Symbol uses), so it is there
+    about 30 ms after the first file shows on a small project and ~60 ms after on
+    phoenix-with-deps (1,262 modules, 6,818 functions). `deps/` is not listed.
+  - Click a module to open it: its functions appear with arity and clause counts, and a
+    function with several clauses opens to one row per clause head
+    (`docs/demo/img/c03-library-tree.png`). A module shows its file name only when the
+    name doesn't imply it.
+  - **Filter** (the field under the header, or Ctrl+F in the view): type part of a module
+    or function name. `acc.dep` finds `SampleBank.Account.deposit/2`
+    (`docs/demo/img/c03-filter.png`).
+  - **Keyboard:** Ctrl+Shift+A focuses the view; Up/Down move; Right opens an entry or
+    moves into it; Left closes it or goes to its parent; Enter opens the source; Escape
+    clears the filter.
+  - An umbrella lists each app under `apps/` (`docs/demo/img/c03-umbrella.png`).
+  - Entries are **syntactic**: they come from parsing, not compilation. In a trusted
+    folder, once Expert has built the project, functions and modules that macros made
+    (and the source doesn't show) appear in italics with a **macro** tag; they open at the
+    macro call (`docs/demo/img/c03-macro-functions.png`).
   - Nested modules, `defprotocol`, and `defimpl` (shown as `Proto.Type`) are listed as parsed.
-  - Click any entry to jump to its line.
+
+    ![Application view: a module open, a function with two clauses](img/c03-library-tree.png)
 - **Go to symbol** (Ctrl+Shift+O or Ctrl+T) does fuzzy search over modules and functions.
   `sbad` finds `SampleBank.Account.deposit/2`.
 - **Find in Project** (Ctrl+Shift+F, or the navigator's third tab, SEARCH) searches every
@@ -395,12 +413,48 @@ What to check on Windows (please report each):
     "Queued (next) · the warm-up finishes or makes way for it". The warm-up then either
     pauses ("Paused for your build") or, when it is nearly done, finishes at normal
     priority, whichever gets your run going sooner.
+- **Terminal, run configurations and stack-frame links** (C-06; ADRs 0410–0415):
+  - **Ctrl+`** (or **Show Terminal** in the palette) opens the **TERMINAL** tab. In a
+    trusted folder a shell starts in the project folder with the project's Elixir and
+    Erlang first on `PATH` (PowerShell 7 if installed, else Windows PowerShell, else
+    `cmd.exe`). **+ Terminal** or **Ctrl+Shift+`** opens another tab; × closes one (and
+    stops what runs in it). Ctrl+` again hides the panel when the terminal has focus.
+  - Full-screen programs work (try `vim` or `less` from Git for Windows, or `edit`).
+    Select with the mouse (double-click: word, triple: line, Alt+drag: block),
+    **Ctrl+Shift+C** copies, **Ctrl+Shift+V** or Shift+Insert pastes, Ctrl+Shift+A selects
+    all. The wheel scrolls the history (Shift+PageUp/PageDown/Home/End too); a badge
+    shows where you are, and once more than 10,000 lines went by it says "older output
+    dropped".
+
+    ![A stack trace in the terminal; Ctrl+click opened the frame at money.ex line 23](img/terminal-link-open.png)
+  - **Links:** in a terminal, Ctrl+click `lib/foo.ex:12`, `(app 0.1.0) lib/x.ex:3: Mod.fun/2`,
+    `deps/...` or `(stdlib 8.1.3) erl_eval.erl:1048` frames (they underline while Ctrl is
+    held). In the RUN dock and the CONSOLE's app output they are underlined: a plain click
+    opens them. Project files open for editing; dependency, Elixir and OTP sources open
+    read-only, and the status bar says which.
+
+    ![Frames underlined in the RUN dock's output of a Mix task](img/run-dock-links.png)
+  - **Run Configurations…** (palette, or the button in the TERMINAL tab): name a Mix task,
+    an IEx session (`iex -S mix …`) or a program, with a folder and environment variables.
+    A variable whose name or value looks like a credential (TOKEN, SECRET, PASSWORD, `_KEY`,
+    `user:pass@` in a URL) is ticked **secret**: its value is masked, never saved, and asked
+    for once per session when you run it. **Run** starts it in its own tab with **Stop** and
+    **Restart**; Mix tasks wait for other builds of the project first.
+
+    ![The run configuration editor with a secret variable](img/terminal-run-config.png)
+  - **Restricted mode:** in an untrusted folder the TERMINAL tab starts nothing by itself.
+    **Start Terminal** gives you your own shell, without Iridis's toolchain `PATH`, marked
+    "untrusted"; run configurations are disabled. Revoking trust stops the terminals started
+    while it was trusted.
+
+    ![The TERMINAL tab in an untrusted folder](img/terminal-untrusted.png)
 - **Running your app and looking inside it** (trusted folders; palette **Run**, **Run in
   IEx**, **Run Plain (without the runtime helper)**, **Show Runtime**, **Stop App**):
   - **Run** starts `mix phx.server` (Phoenix projects) or `mix run --no-halt` with a small,
     read-only Iridis helper loaded into the VM. **Run in IEx** starts `iex -S mix` in the
-    **CONSOLE** tab, a terminal: type at the prompt, use the arrow keys for history, Ctrl+C,
-    paste with Ctrl+Shift+V. **Run Plain** starts the same command without the helper. The
+    **CONSOLE** tab, in the same terminal as the TERMINAL tab (below): type at the prompt,
+    use the arrow keys for history, Ctrl+C, select with the mouse, copy with Ctrl+Shift+C,
+    paste with Ctrl+Shift+V, Ctrl+click a `lib/x.ex:12` frame to open it. **Run Plain** starts the same command without the helper. The
     CONSOLE tab shows the app's output (a dot while it runs), with Stop and Detach (detach
     removes the helper and leaves the app running).
 
@@ -438,8 +492,8 @@ What to check on Windows (please report each):
     Open Source on `OtpLab.Vault`: `docs/demo/img/runtime-open-source.png`.
   - In a folder you have not trusted, the Run buttons are disabled and offer **Trust
     Folder…** (`docs/demo/img/runtime-untrusted.png`).
-- **About / Performance** (palette) shows startup timings, project-walk and outline timings,
-  and where the log file is.
+- **About / Performance** (palette) shows startup timings, project-walk timings, the
+  Application view's last build (modules, functions, time), and where the log file is.
 
 ## Keyboard shortcuts
 
@@ -464,6 +518,8 @@ What to check on Windows (please report each):
 | Next / previous change | Alt+F5 / Shift+Alt+F5 |
 | Find in project | Ctrl+Shift+F |
 | Find in file | Ctrl+F |
+| Show / hide terminal, new terminal | Ctrl+` / Ctrl+Shift+` |
+| Terminal copy / paste / select all | Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+A |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Quit | Ctrl+Q |
 
@@ -471,9 +527,11 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 
 ## Known limitations
 
-- **No general terminal yet.** The CONSOLE tab is the app's output, or IEx for Run in IEx:
-  no shell, mouse selection or several terminals. Test runs and Mix tasks take no input
-  (they can be stopped). Test commands have no keyboard shortcuts yet (use the palette,
+- **Terminal:** no search in the terminal, no IME composition (type with a plain keyboard
+  layout), links that wrap onto a second row are not detected, and OSC 8 hyperlinks are not
+  supported yet. Secret values are asked for again after a restart (no keychain yet). Test
+  runs and Mix tasks in the RUN dock take no input (they can be stopped; use a run
+  configuration for interactive tasks). Test commands have no keyboard shortcuts yet (use the palette,
   the TESTS header or the gutter).
 - **Runtime view:** one app run per window. The runtime view shows nothing for a run
   started outside Iridis. Remote nodes are listed but never sampled.
@@ -486,11 +544,12 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
   doing. Diagnostics come from Expert's build, so most appear when you save. Rename,
   code actions and signature help are not wired up yet. Tab moving through a
   completion's later arguments is not supported (the first one is selected).
-- **The Application view is syntactic.** It comes from the structural index (`ide-index`):
-  modules, protocols and implementations, then functions with arity and clause counts. It is
-  built when the project opens, updated for an open file a moment after you stop typing, and
-  rebuilt in full by **Refresh Project**. Macro-generated functions don't appear, by design:
-  they're syntactic facts only.
+- **The Application view is syntactic first.** It comes from the workspace index
+  (`ide-index`): modules, protocols and implementations, then functions with arity. Clause
+  counts appear when you first open a module (its file is parsed then). It follows an open
+  file a moment after you stop typing, and files changed on disk with the index.
+  Macro-generated entries appear only in a trusted folder after Expert's build. The filter
+  doesn't search clause heads or `deps/` (Go to Symbol does search `deps/`).
 - **No compare view yet** for a file that changed on disk while you edited it: choose
   Reload or Keep mine. There is no right-click menu in Files yet; use the palette or F2/Del.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
@@ -523,7 +582,7 @@ start (`main()`) to:
 
 - the first frame
 - the project tree being visible
-- the outline being ready
+- the Application view being populated
 - the first file being visible
 
 The same lines are in `%LOCALAPPDATA%\Iridis\logs\iridis.log`. The targets are ≤ 500 ms to an

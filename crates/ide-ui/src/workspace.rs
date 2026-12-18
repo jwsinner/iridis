@@ -33,15 +33,16 @@ use ide_fs::watch::FsBatch;
 use crate::actions::{self, *};
 use crate::editor::{Editors, EditorsEvent};
 use crate::file_tree::{FileTree, FileTreeEvent};
-use crate::outline::adapter::{self, OutlineSource};
 use crate::outline::{OutlineEvent, OutlineView};
 use crate::paths::Startup;
 use crate::perf::{self, Phase};
 use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode, PickerSource};
-use crate::prefetch::{self, Outlined, Prefetch, Walked};
+use crate::prefetch::{Prefetch, Walked};
 use crate::services::{ProjectServices, ServicesEvent};
 use crate::status::{StatusBar, StatusEvent, Toolchain};
 
+#[path = "workspace_app.rs"]
+mod app_flow;
 #[path = "workspace_fetch.rs"]
 mod fetch_flow;
 #[path = "workspace_files.rs"]
@@ -60,8 +61,12 @@ mod lsp_ui;
 mod runtime_flow;
 #[path = "workspace_session.rs"]
 mod session_flow;
+#[path = "workspace_terminal.rs"]
+mod terminal_flow;
 #[path = "workspace_tests.rs"]
 mod tests_flow;
+/// Command-line splitting, shared with the run configuration editor.
+pub(crate) use tests_flow::split_args;
 #[path = "workspace_toolchain.rs"]
 mod toolchain_flow;
 #[path = "workspace_trust.rs"]
@@ -143,6 +148,8 @@ pub struct Workspace {
     name_op: Option<file_ops::PendingName>,
     file_tree: Entity<FileTree>,
     outline: Entity<OutlineView>,
+    /// The Application view's inputs and builds (C-03).
+    app: app_flow::AppUi,
     /// The SEARCH tab, created when first shown (nothing of it on the startup path).
     search: Option<(Entity<crate::search_panel::SearchPanel>, Subscription)>,
     editors: Entity<Editors>,
@@ -152,11 +159,7 @@ pub struct Workspace {
     nav_tab: NavTab,
     file_items: Arc<[PickerItem]>,
     file_cands: Arc<ide_search::Candidates>,
-    symbol_items: Option<(Arc<[PickerItem]>, Arc<ide_search::Candidates>)>,
-    outline_source: Arc<dyn OutlineSource>,
     walk_ms: f64,
-    /// Per-file outlines as last built (kept to patch one file on save).
-    outline_files: Vec<(String, PathBuf, adapter::FileOutline)>,
     services: Entity<ProjectServices>,
     /// The trust store (the only issuer of `TrustedProject` tokens).
     trust: crate::trust::Shared,
@@ -170,12 +173,14 @@ pub struct Workspace {
     tests_ui: TestsUi,
     /// Runs of the app, CONSOLE, the RUNTIME view (Phase E).
     runtime: runtime_flow::RuntimeUi,
+    /// Shells and run configurations: the TERMINAL tab (C-06).
+    terminal: terminal_flow::TerminalUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
     ttw: TtwState,
-    /// The restored active file and its text, until the outline can name project modules
-    /// for the `ttw.s3` probe.
+    /// The restored active file and its text, until the workspace index can name project
+    /// modules for the `ttw.s3` probe.
     probe_doc: Option<(PathBuf, SharedString)>,
     tasks: Vec<Task<()>>,
     first_render: bool,
@@ -191,7 +196,8 @@ struct TtwState {
     tree_drawn: bool,
     file_drawn: bool,
     s1_marked: bool,
-    /// `ttw.s2` needs both the outline and the test tree.
+    /// `ttw.s2` needs both the Application view (from the workspace index, ADR 0420) and
+    /// the test tree.
     outline_ready: bool,
     tests_ready: bool,
     s2_marked: bool,
@@ -213,8 +219,9 @@ impl Workspace {
         crate::hex_ui::fetch::bind_keys(cx);
         crate::runtime_ui::view::bind_keys(cx);
         crate::toolchain_ui::bind_keys(cx);
+        crate::outline::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
-        let outline = cx.new(|_| OutlineView::new());
+        let outline = cx.new(|cx| OutlineView::new(window, cx));
         let editors = cx.new(Editors::new);
         let status = cx.new(|_| StatusBar::new());
         let services = cx.new(ProjectServices::new);
@@ -230,6 +237,7 @@ impl Workspace {
         let git = GitUi::new(window, cx);
         let hex = hex_flow::HexUi::new(window, cx);
         let runtime = runtime_flow::RuntimeUi::new(window, cx);
+        let terminal = terminal_flow::TerminalUi::new(window, cx);
 
         let subs = vec![
             cx.subscribe_in(
@@ -260,6 +268,7 @@ impl Workspace {
                     OutlineEvent::ProbeDetails(message, detail) => {
                         this.show_probe_details(message.clone(), detail.clone(), window, cx)
                     }
+                    OutlineEvent::NeedDetail(path) => this.app_need_detail(path.clone(), cx),
                 },
             ),
             cx.subscribe_in(
@@ -285,7 +294,7 @@ impl Workspace {
                         this.status.update(cx, |s, cx| s.notice(msg, cx))
                     }
                     EditorsEvent::Outline(path, outline) => {
-                        this.patch_outline(path.clone(), outline.clone(), cx)
+                        this.app_buffer_outline(path.clone(), outline.clone(), cx)
                     }
                     EditorsEvent::Saved(path) => {
                         this.format_saved(path);
@@ -322,6 +331,7 @@ impl Workspace {
                         this.status
                             .update(cx, |s, cx| s.set_toolchain(t.clone(), cx));
                         this.toolchain_services_changed(window, cx);
+                        this.terminal_context_changed(cx);
                     }
                     ServicesEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
@@ -329,14 +339,17 @@ impl Workspace {
                     ServicesEvent::Model { model, probing } => {
                         this.outline
                             .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx));
+                        this.app_project(model, cx);
                         this.tests_model(model, cx);
                         this.hex_model(model, cx);
                         this.warm_model(model, *probing, cx);
                     }
+                    ServicesEvent::ExpertBuilt => this.app_expert_built(cx),
                     ServicesEvent::Runnable => {
                         this.tests_services_changed(cx);
                         this.runtime_runnable_changed(window, cx);
                         this.warm_runnable_changed(cx);
+                        this.terminal_context_changed(cx);
                     }
                     ev @ ServicesEvent::ExpertConsent { .. } => {
                         this.trust_services_event(ev, window, cx)
@@ -403,6 +416,7 @@ impl Workspace {
             format: format_flow::FormatUi::default(),
             file_tree,
             outline,
+            app: app_flow::AppUi::default(),
             search: None,
             editors,
             status,
@@ -411,10 +425,7 @@ impl Workspace {
             nav_tab: NavTab::Files,
             file_items: Arc::from(Vec::new()),
             file_cands: Arc::new(ide_search::Candidates::new()),
-            symbol_items: None,
-            outline_source: adapter::default_source(),
             walk_ms: 0.0,
-            outline_files: Vec::new(),
             services,
             trust,
             trust_ui: TrustUi::default(),
@@ -422,6 +433,7 @@ impl Workspace {
             lsp_ui,
             tests_ui,
             runtime,
+            terminal,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -492,6 +504,7 @@ impl Workspace {
         self.tests_open(root.clone(), tests, cx);
         // The previous folder's run ends with it, and so do its warm-up and fetch panel.
         self.runtime_shutdown(cx);
+        self.terminal_folder_closed(cx);
         self.warm_open(cx);
         self.fetch_reset();
         // First: `open` resets the services, and restoring below hands them the probe file.
@@ -554,13 +567,14 @@ impl Workspace {
         self.root = Some(root.clone());
         self.tree = None;
         self.aux = None;
+        self.terminal_context_changed(cx);
         self.apply_layout(&layout, cx);
         if restore_later {
             self.restore_saved(root.clone(), window, cx);
         }
         self.git_open(root.clone(), cx);
         self.index_reset(cx);
-        self.symbol_items = None;
+        self.app_reset();
         self.file_items = Arc::from(Vec::new());
         self.file_cands = Arc::new(ide_search::Candidates::new());
         let name = self.project_name.clone();
@@ -568,13 +582,12 @@ impl Workspace {
         self.refresh_trust_badge(cx);
         self.editors
             .update(cx, |e, _| e.set_root(Some(root.clone())));
-        self.outline.update(cx, |o, cx| o.clear(cx));
+        self.outline.update(cx, |o, cx| o.clear(window, cx));
         self.update_title(window, cx);
         cx.notify();
 
         let walk_rx = pf.as_mut().and_then(|p| p.walk.take());
         let fs_rx = pf.as_mut().and_then(|p| p.fs.take());
-        let outline_rx = pf.as_mut().and_then(|p| p.outline.take());
         self.tasks.retain(|_| false);
         self.close_fs(cx);
         match (walk_rx, fs_rx) {
@@ -582,7 +595,7 @@ impl Workspace {
                 // Usually the prefetched walk is done by now: the tree goes into the first
                 // frame.
                 if let Ok(walked) = walk_rx.try_recv() {
-                    self.walked(walked, outline_rx, window, cx);
+                    self.walked(walked, window, cx);
                 } else {
                     let task = cx.spawn_in(window, async move |this, cx| {
                         let walked = cx
@@ -590,10 +603,8 @@ impl Workspace {
                             .spawn(async move { walk_rx.recv().ok() })
                             .await;
                         if let Some(walked) = walked {
-                            this.update_in(cx, |this, window, cx| {
-                                this.walked(walked, outline_rx, window, cx)
-                            })
-                            .ok();
+                            this.update_in(cx, |this, window, cx| this.walked(walked, window, cx))
+                                .ok();
                         }
                     });
                     self.tasks.push(task);
@@ -688,7 +699,7 @@ impl Workspace {
                     "first tree: {:?} in {ms:.2} ms",
                     self.fs.as_ref().and_then(FsWorkspace::outcome)
                 );
-                self.walked((Ok(tree), ms), None, window, cx);
+                self.walked((Ok(tree), ms), window, cx);
             }
             WorkspaceEvent::Tree(tree) => self.tree_updated(tree, cx),
             WorkspaceEvent::Changes(batch) => self.disk_changed(batch, window, cx),
@@ -764,7 +775,7 @@ impl Workspace {
     }
 
     /// Files changed on disk: re-probe triggers, open documents (reload / conflict /
-    /// moved / deleted), and the Application view for Elixir files that are not open.
+    /// moved / deleted). The Application view follows the workspace index's rebuild.
     fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
         self.git_disk_changed(&batch);
         self.index_disk_changed(&batch);
@@ -785,47 +796,8 @@ impl Workspace {
                 s.file_changed(&r.join("mix.exs"), cx);
             }
         });
-        let open = self.editors.read(cx).session_tabs().0;
-        let changed: Vec<PathBuf> = batch
-            .changes
-            .iter()
-            .flat_map(|c| c.paths())
-            .filter(|p| {
-                p.to_str().is_some_and(crate::languages::is_elixir_source)
-                    && !open.iter().any(|o| o == p)
-            })
-            .map(std::path::Path::to_path_buf)
-            .collect();
         self.editors
             .update(cx, |e, cx| e.on_disk_changes(&batch, window, cx));
-        if changed.is_empty() {
-            return;
-        }
-        let source = self.outline_source.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let outlines = cx
-                .background_executor()
-                .spawn(async move {
-                    changed
-                        .into_iter()
-                        .map(|p| {
-                            let outline = match ide_fs::read_text(&p) {
-                                Ok(r) => source.outline(&p, &r.text),
-                                Err(_) => adapter::FileOutline::default(),
-                            };
-                            (p, outline)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                for (p, o) in outlines {
-                    this.patch_outline(p, o, cx);
-                }
-            })
-            .ok();
-        });
-        task.detach();
     }
 
     /// Open documents are reported even under unloaded folders (`deps/`).
@@ -835,13 +807,7 @@ impl Workspace {
         }
     }
 
-    fn walked(
-        &mut self,
-        (result, walk_ms): Walked,
-        outline_rx: Option<std::sync::mpsc::Receiver<Outlined>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn walked(&mut self, (result, walk_ms): Walked, window: &mut Window, cx: &mut Context<Self>) {
         if self.tree.is_some() {
             return; // a later snapshot from the workspace got here first
         }
@@ -855,7 +821,7 @@ impl Workspace {
                 );
                 self.walk_ms = walk_ms;
                 perf::mark(Phase::ProjectWalked);
-                self.set_tree(tree, outline_rx, window, cx);
+                self.set_tree(tree, window, cx);
                 self.index_after_first_tree(cx);
             }
             Err(e) => {
@@ -891,31 +857,20 @@ impl Workspace {
         }
     }
 
-    /// Hands the restored active file to the services once the outline names the project's
-    /// modules (the `ttw.s3` probe asks for a call to one of them).
+    /// Hands the restored active file to the services once the workspace index names the
+    /// project's modules (the `ttw.s3` probe asks for a call to one of them).
     fn offer_probe_doc(&mut self, cx: &mut Context<Self>) {
-        if !self.outline.read(cx).is_loaded() {
+        let Some(modules) = self.app_module_names() else {
             return;
-        }
+        };
         let Some((path, text)) = self.probe_doc.take() else {
             return;
         };
-        let modules: Vec<String> = self
-            .outline_files
-            .iter()
-            .flat_map(|f| f.2.modules.iter().map(|m| m.name.clone()))
-            .collect();
         self.services
             .update(cx, |s, _| s.set_probe_document(&path, &text, &modules));
     }
 
-    fn set_tree(
-        &mut self,
-        tree: Arc<ProjectTree>,
-        outline_rx: Option<std::sync::mpsc::Receiver<Outlined>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_tree(&mut self, tree: Arc<ProjectTree>, _window: &mut Window, cx: &mut Context<Self>) {
         self.file_tree
             .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
         self.rebuild_file_items(tree.clone(), cx);
@@ -923,100 +878,16 @@ impl Workspace {
         self.git_tree(&tree, cx);
         // `render` marks `workspace.restored` after the frame showing the tree.
         cx.notify();
-        self.build_outline(tree, outline_rx, window, cx);
     }
 
-    fn build_outline(
-        &mut self,
-        tree: Arc<ProjectTree>,
-        prefetched: Option<std::sync::mpsc::Receiver<Outlined>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(rx) = &prefetched
-            && let Ok(outlined) = rx.try_recv()
-        {
-            self.set_outline(outlined, cx);
-            return;
-        }
-        let source = self.outline_source.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let outlined = cx
-                .background_executor()
-                .spawn(async move {
-                    match prefetched.and_then(|rx| rx.recv().ok()) {
-                        Some(o) => o,
-                        None => prefetch::outline_tree(&tree, source.as_ref()),
-                    }
-                })
-                .await;
-            this.update(cx, |this, cx| this.set_outline(outlined, cx))
-                .ok();
-        });
-        self.tasks.push(task);
-    }
-
-    /// Applies a built outline: `ttw.s2`.
-    fn set_outline(&mut self, (files, name, ms): Outlined, cx: &mut Context<Self>) {
-        log::info!(
-            "outline: {} files with modules in {ms:.1} ms ({name})",
-            files.len()
-        );
-        self.outline_files = files.clone();
-        self.outline
-            .update(cx, |o, cx| o.set_outline(files, name, ms, cx));
-        self.symbol_items = None;
-        self.ttw.outline_ready = true;
-        self.maybe_ttw_s2(cx);
-        self.offer_probe_doc(cx);
-    }
-
-    /// `ttw.s2`: the outline and symbol search are built and the test tree is discovered.
-    fn maybe_ttw_s2(&mut self, cx: &mut Context<Self>) {
+    /// `ttw.s2`: the Application view shows the workspace index (symbol search and go to
+    /// module read the same index) and the test tree is discovered (ADR 0420).
+    pub(super) fn maybe_ttw_s2(&mut self, cx: &mut Context<Self>) {
         if self.ttw.s2_marked || !self.ttw.outline_ready || !self.ttw.tests_ready {
             return;
         }
         self.ttw.s2_marked = true;
         perf::reached(Phase::SyntacticIndexReady, cx);
-    }
-
-    /// An open file's symbols changed (typing paused, or its whole parse landed): patch its
-    /// entry in the Application view if its outline differs.
-    fn patch_outline(
-        &mut self,
-        path: PathBuf,
-        outline: adapter::FileOutline,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self.root.as_ref() else {
-            return;
-        };
-        let Ok(rel) = path.strip_prefix(root) else {
-            return;
-        };
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        if !crate::languages::is_elixir_source(&rel) || !self.outline.read(cx).is_loaded() {
-            return;
-        }
-        let files = &mut self.outline_files;
-        match files.iter().position(|f| f.1 == path) {
-            Some(i) if files[i].2 == outline => return,
-            Some(i) if outline.modules.is_empty() => {
-                files.remove(i);
-            }
-            Some(i) => files[i].2 = outline,
-            None if !outline.modules.is_empty() => {
-                let at = files.partition_point(|f| f.0 < rel);
-                files.insert(at, (rel, path, outline));
-            }
-            None => return,
-        }
-        let files = self.outline_files.clone();
-        self.outline.update(cx, |o, cx| {
-            let (name, ms) = o.build_info();
-            o.set_outline(files, name, ms, cx)
-        });
-        self.symbol_items = None;
     }
 
     /// Waits (off the UI thread) for the startup recovery triage, then offers what it found.
@@ -1397,13 +1268,11 @@ impl Workspace {
             PickerMode::Symbols => match self.index_symbol_items() {
                 // Project and `deps/`, built with the index on its worker (P-06).
                 Some((items, cands)) => PickerSource::Quick(items, cands),
-                None => {
-                    let (items, cands) = self.symbol_items.get_or_insert_with(|| {
-                        let symbols = self.outline.read(cx).symbols();
-                        symbol_items(symbols)
-                    });
-                    PickerSource::Quick(items.clone(), cands.clone())
-                }
+                // Not built yet (it follows `ttw.s1` within tens of milliseconds).
+                None => PickerSource::Quick(
+                    Arc::from(Vec::new()),
+                    Arc::new(ide_search::Candidates::new()),
+                ),
             },
         };
         let picker = cx.new(|cx| Picker::new(mode, source, window, cx));
@@ -1489,15 +1358,8 @@ impl Workspace {
         if let Some(r) = self.index_report() {
             lines.push(("Workspace index".into(), r.into()));
         }
-        let o = self.outline.read(cx);
-        if o.is_loaded() {
-            let (src, ms) = o.build_info();
-            let (m, f) = o.counts();
-            lines.push((
-                "Outline".into(),
-                format!("{m} modules, {f} functions in {ms:.0} ms").into(),
-            ));
-            lines.push(("Outline source".into(), src.into()));
+        if let Some(r) = self.app_report(cx) {
+            lines.push(("Application view".into(), r.into()));
         }
         if let Some(rss) = resident_memory_mib() {
             lines.push(("Memory (RSS)".into(), format!("{rss:.0} MiB").into()));
@@ -1851,9 +1713,12 @@ impl Render for Workspace {
                 crate::search_panel::SearchPanel::focus(&search, window, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ShowOutline, _, cx| {
+            .on_action(cx.listener(|this, _: &ShowOutline, window, cx| {
                 this.nav_visible = true;
                 this.nav_tab = NavTab::Outline;
+                // Keyboard navigation starts in the Application view (C-03).
+                let focus = this.outline.read(cx).focus_handle().clone();
+                window.focus(&focus, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
@@ -1970,6 +1835,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowConsole, _, cx| {
                 this.lsp_ui.bottom = Some(lsp_ui::Bottom::Console);
                 cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowTerminal, window, cx| this.toggle_terminal(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewTerminal, _, cx| this.new_terminal(cx)))
+            .on_action(cx.listener(|this, _: &RunConfigurations, window, cx| {
+                this.show_run_configs(window, cx)
             }))
             .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
                 if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
@@ -2223,6 +2095,7 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
                 | "Run"
                 | "Run in IEx"
                 | "Run Plain (without the runtime helper)"
+                | "Run Configurations…"
                     if !trusted =>
                 {
                     Some(crate::exunit_ui::UNTRUSTED.into())
@@ -2237,35 +2110,6 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
             },
         })
         .collect()
-}
-
-fn symbol_items(
-    symbols: Vec<crate::outline::Symbol>,
-) -> (Arc<[PickerItem]>, Arc<ide_search::Candidates>) {
-    use adapter::DefKind;
-    let mut cands = ide_search::Candidates::with_capacity(symbols.len(), symbols.len() * 24);
-    let items: Vec<PickerItem> = symbols
-        .into_iter()
-        .map(|s| {
-            cands.push(ide_search::CandidateKind::Symbol, &s.label);
-            PickerItem {
-                label_start: 0,
-                badge: match s.kind {
-                    None => "M",
-                    Some(DefKind::Defp) => "p",
-                    Some(DefKind::Defmacro | DefKind::Defmacrop) => "m",
-                    Some(DefKind::Defguard | DefKind::Defguardp) => "g",
-                    Some(_) => "f",
-                },
-                label: s.label,
-                detail: s.detail,
-                right: SharedString::new_static(""),
-                payload: Payload::Symbol(Arc::from(s.path), s.line),
-                disabled: None,
-            }
-        })
-        .collect();
-    (Arc::from(items), Arc::new(cands))
 }
 
 /// Resident memory of this process in MiB (Linux, macOS; `None` elsewhere for now).

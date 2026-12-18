@@ -74,15 +74,8 @@ pub struct FileOutline {
 
 /// Something that can outline Elixir source.
 pub trait OutlineSource: Send + Sync + 'static {
-    /// Short name for logs and the About panel.
-    fn name(&self) -> &'static str;
     /// Outline one file's text.
     fn outline(&self, path: &Path, text: &str) -> FileOutline;
-}
-
-/// The source the app uses.
-pub fn default_source() -> std::sync::Arc<dyn OutlineSource> {
-    std::sync::Arc::new(IndexSource)
 }
 
 /// Outline via `ide-index` (structural index, ST-01).
@@ -107,10 +100,6 @@ fn map_kind(k: ide_index::DefKind) -> DefKind {
 }
 
 impl OutlineSource for IndexSource {
-    fn name(&self) -> &'static str {
-        "ide-index (tree-sitter, syntactic)"
-    }
-
     fn outline(&self, _path: &Path, text: &str) -> FileOutline {
         INDEXER.with(|cell| {
             let mut cell = cell.borrow_mut();

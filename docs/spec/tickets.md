@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). Not started: B-07, C-03, C-06, C-10, C-15 (queued).
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). C-03 is done (ADRs 0420–0424). C-06 is done, core and GUI (ADRs 0410–0416). Not started: B-07, C-10, C-15 (queued).
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -526,9 +526,11 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Acceptance:** umbrella and single-app fixtures produce correct app lists, source paths and deps; probe output unaffected by noisy Mix output; nonstandard project falls back to file mode.
 
 ### C-03 — Application browser
-**Depends on:** C-02, A-10, B-02 · **Crates:** `ide-ui` · **Spec:** NV-01, §3.2 · **Budgets:** `ttw.s2`
+**Status:** done (2026-12-18; ADRs 0420–0424, `docs/perf/c-03-app-browser.md`; the perf-e2e metrics of ADR 0424 are proposed) · **Depends on:** C-02, A-10, B-02 · **Crates:** `ide-ui` · **Spec:** NV-01, §3.2 · **Budgets:** `ttw.s2`
 
 **Acceptance:** app → module → function/arity → clause tree for all fixtures, populated within `ttw.s2` cold; selecting opens the source; macro-generated entries labeled once Expert reports them.
+
+**Done (2026-12-18).** The Application view is built from the workspace index (P-06) and the application model (provisional, then probed): an immutable model built on the background executor and swapped in by pointer, rows virtualized, a substring filter and keyboard navigation (ADRs 0420, 0422). Clauses come from parsing a file when one of its modules is first opened, or from the editor's parse of an open buffer (ADR 0421). Expert 0.2.6 reports macro-made definitions only through `workspace/symbol` (an empty query with `minQueryLength: 0`); those the index lacks are shown in italics with a *macro* tag (ADR 0423). New phase `app.browser_ready`; `ttw.s2` now waits for it, so stage 2 includes `deps/`: library cold 82.7 → 118.4 ms, phoenix-with-deps cold 903 → 139 ms, umbrella-with-deps 471 → 107 ms (software, paired). No change in `launch.cold`, `ttw.s1` or `edit.input`. A unit test builds the full tree for every committed fixture. Deferred: clause counts before a module is opened (ADR 0421 option A); compiler-reported definitions when Expert is not running; Expert's answer size on phoenix-with-deps (not measured).
 
 ### C-04 — Language features
 **Depends on:** A-09, B-02 · **Crates:** `ide-lsp`, `ide-ui` · **Spec:** LS-01–LS-04 · **Budgets:** `s2f.diag` (IDE overhead)
@@ -550,6 +552,8 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Depends on:** A-07, B-02 · **Crates:** `ide-ui`, `ide-proc` · **Spec:** RE-01, RE-02, MX-04 · **Budgets:** none new
 
 **Acceptance:** G4 passes; stack-frame links open the right file and line in workspace and dependency sources; output buffers bounded with visible truncation (G10); run configs never persist secret values.
+
+*Refined by ADRs 0410–0416.* **Done (2026-12-18), core and GUI.** New crate `ide-term` on `alacritty_terminal` =0.26.0 (Apache-2.0; the PTY stays ide-proc's): the TERMINAL tab (tabs, the user's shell in the project root, toolchain PATH in trusted folders, selection and copy/paste, mouse reporting, bounded 10,000-line history with an "older output dropped" badge), IEx in the CONSOLE on the same terminal (vt100 retired), stack-frame links in RUN, CONSOLE and terminals (workspace files editable; dependency, Elixir and OTP sources read-only), run configurations (Mix task / IEx / program, env, directory; secret values never written, asked once per session; trust and the job queue). Untrusted folders: no terminal starts by itself, a started one gets no toolchain PATH. G4 gated test passes (IEx run configuration in a PTY, env and secret reach the VM, saved file has no secret, frame link resolves, stop leaves nothing). 50 MB flood: UI timer p99 ≤ 24 ms late; `ttw.s1`, `edit.input` unchanged. Proposed: `ide-term` hot crate, `terminal.flood.ui_lateness` budget (ADR 0416). Details: `docs/perf/c-06-terminal.md`.
 
 ### C-07 — Formatting
 **Depends on:** C-04, C-01 · **Crates:** `ide-lsp`, `ide-mix` · **Spec:** ED-05 · **Budgets:** new `format.time` (IDE overhead)
@@ -979,13 +983,15 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - Binary size growth reported.
 
 ### Q-01 — Tests that fail under machine load
-**Status:** ready · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none
+**Status:** done (2026-12-18; see below) · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none
 
 **Why:** `ide-git`'s `tests/no_writes.rs` (`git_status_itself_writes_the_index_and_the_snapshot_sees_it`, `nothing_ide_git_does_writes`) failed in a full workspace run at load average ~23 on 2026-12-18 and passed alone and in 5 repeat runs. Both build a "racy" repository whose state depends on how close in time files and the index are written. The P-05 lane saw an `ide-git` `stat_cache` failure the same way. Agents share this machine, so load is normal here.
 
 **Goal:** tests set up timestamp-sensitive state explicitly (set mtimes; don't rely on sleeps) and pass at any load.
 
 **Acceptance:** the two tests and `stat_cache` pass 50 times in a row while `cargo test --workspace` runs alongside; a grep of the workspace tests for timing-based setups (`sleep` before asserting on file state) is reviewed and fixed where it matters.
+
+**Done (2026-12-18).** Cause: git and gix compare index timestamps in whole seconds (no nanosecond option set), and both tests' "racy" repositories depended on every file and index write landing in one clock second. Under load a second boundary fell between them (one failure showed the index written 2.6 ms into a new second): the rewritten files' stat data then matched the index, so `git status` did not rewrite it and ide-git hashed nothing. The `stat_cache` tests failed the same way ("racily clean files are hashed once"). Now every timestamp the outcome depends on is set explicitly (`set_mtime`, `repo_with_mtime`, `secs_ago` in `crates/ide-git/tests/common`), in whole seconds 10–1,000 s apart; the 1.1 s and 20 ms sleeps are gone, and a mutation (no pass timestamp) still fails both `stat_cache` tests. Result, alongside a looping `cargo test --workspace --exclude ide-ui`: the new tests passed 50 runs in a row at load 8–15, then three parallel loops of 50 at load 16–23 (0 failures in 200); the old tests, built from main and run in the same rounds, failed 0 of 50 and 3 of 150. The grep found one more: `ide-doc` `saves_refuse_to_overwrite_external_changes` slept 20 ms and accepted either outcome; it now sets the mtime and asserts `Touched`. The other sleeps are reviewed and kept: `ide-fs` `warm_open` waits out a directory's 2 s racy window, which only a real wait can do because directory ctimes cannot be set, and it holds at any load; the rest wait for processes or watchers to settle and do not assert on file timestamps. Found on the way, not a load problem: `ide-proc` `pty_interrupt_ends_sleep` and `pty_echo_resize_and_interrupt` fail whenever the test process inherits an ignored SIGINT (any `cmd &` from a non-interactive shell): PTY children keep the ignored disposition, so Ctrl+C in a PTY does nothing. Handed to C-06 (reset signal dispositions in the child).
 
 ---
 

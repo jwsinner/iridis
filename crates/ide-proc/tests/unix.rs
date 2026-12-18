@@ -516,6 +516,89 @@ fn pty_shell_with_job_control_is_fully_stopped() {
     assert!(pty.process().live_processes().unwrap().is_empty());
 }
 
+/// Child half of `pty_ctrl_c_works_when_ide_ignores_sigint`: runs with SIGINT ignored, as
+/// an IDE started by `nohup` or `cmd &` from a script does, and checks that Ctrl+C still
+/// ends `sleep` in a PTY shell and a bare PTY `sleep`. Does nothing unless started by that
+/// test.
+#[test]
+#[ignore = "helper process for pty_ctrl_c_works_when_ide_ignores_sigint"]
+fn sigint_ignored_helper() {
+    if std::env::var_os("IRIDIS_PROC_SIGINT_HELPER").is_none() {
+        return;
+    }
+    // SAFETY: querying the disposition only.
+    let ignored = unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old);
+        old.sa_sigaction == libc::SIG_IGN
+    };
+    assert!(ignored, "helper should start with SIGINT ignored");
+    let sup = Supervisor::new();
+
+    // A shell: Ctrl+C ends the foreground `sleep` and the prompt takes the next line long
+    // before the sleep would have finished.
+    let spec = CommandSpec::new("/bin/sh").arg("-i").env("PS1", "$ ");
+    let mut pty = sup.spawn_pty(&spec, PtySize::default()).unwrap();
+    let mut out = Collector::new(pty.take_reader().unwrap());
+    let mut w = pty.writer().unwrap();
+    w.write_all(b"echo sleep-starting; sleep 60\n").unwrap();
+    out.wait_for("sleep-starting", LONG);
+    std::thread::sleep(Duration::from_millis(300));
+    let t0 = std::time::Instant::now();
+    pty.interrupt().unwrap();
+    w.write_all(b"echo after-$((40+2))\n").unwrap();
+    out.wait_for("after-42", LONG);
+    assert!(t0.elapsed() < LONG, "Ctrl+C did not end sleep");
+    pty.stop(StopOptions::with_grace(Duration::from_secs(2)))
+        .unwrap();
+
+    // A bare program as the session leader.
+    let mut pty = sup
+        .spawn_pty(&CommandSpec::new("sleep").arg("60"), PtySize::default())
+        .unwrap();
+    let _out = Collector::new(pty.take_reader().unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    pty.interrupt().unwrap();
+    let exit = pty.process_mut().wait_timeout(LONG).unwrap();
+    assert_eq!(exit, Some(ExitInfo::Signal(libc::SIGINT)));
+    pty.stop(StopOptions::default()).unwrap();
+}
+
+/// A PTY child must not inherit an ignored SIGINT from the IDE (signal dispositions set to
+/// SIG_IGN survive exec): the helper runs with SIGINT ignored and Ctrl+C must still work.
+#[test]
+fn pty_ctrl_c_works_when_ide_ignores_sigint() {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "sigint_ignored_helper",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env("IRIDIS_PROC_SIGINT_HELPER", "1");
+    // SAFETY: signal is async-signal-safe; the disposition survives exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "helper failed: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "helper did not run: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
 #[test]
 fn priority_lowered_and_restored() {
     let sup = Supervisor::new();

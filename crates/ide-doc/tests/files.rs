@@ -116,14 +116,17 @@ fn saves_refuse_to_overwrite_external_changes() {
     assert_eq!(fs::read_to_string(&p).unwrap(), "mine");
     assert!(!d.is_dirty());
 
-    // Same content rewritten (touch): not a conflict.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Same content rewritten (touch): not a conflict. The new modification time is set
+    // explicitly (Q-01) so the touch is always seen, whatever the clock's granularity.
     fs::write(&p, "mine").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(100))
+        .unwrap();
     let st = d.check_disk().unwrap().unwrap();
-    assert!(
-        matches!(st, DiskState::Unchanged | DiskState::Touched(_)),
-        "{st:?}"
-    );
+    assert!(matches!(st, DiskState::Touched(_)), "{st:?}");
     d.insert(4, "!").unwrap();
     d.save().unwrap();
 

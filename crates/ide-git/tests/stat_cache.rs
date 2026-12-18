@@ -7,9 +7,10 @@
 
 mod common;
 
-use std::time::Duration;
-
-use common::{TempDir, git, git_available, git_status, open, our_status, repo_with, write};
+use common::{
+    TempDir, git, git_available, git_status, open, our_status, repo_with_mtime, secs_ago,
+    set_mtime, write,
+};
 use ide_git::{Refresh, StatusEngine, StatusOptions};
 
 fn files() -> Vec<(String, String)> {
@@ -23,13 +24,16 @@ fn files() -> Vec<(String, String)> {
         .collect()
 }
 
-/// A repository whose files were written in the same second as its index (racily clean,
-/// as after any checkout), then a pause so a pass starts in a later second.
+/// A repository whose files were modified in the same second as its index was written
+/// (racily clean, as after any checkout), that second well in the past so every pass starts
+/// in a later one. Set explicitly (Q-01): the files' and the index's timestamps, not how
+/// fast the machine wrote them.
 fn racy_repo(tag: &str) -> TempDir {
     let f = files();
     let refs: Vec<(&str, &str)> = f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let d = repo_with(tag, &refs);
-    std::thread::sleep(Duration::from_millis(1_100));
+    let t = secs_ago(1_000);
+    let d = repo_with_mtime(tag, &refs, Some(t));
+    set_mtime(&d.path().join(".git/index"), t);
     d
 }
 
@@ -52,8 +56,8 @@ fn whole_pass_marks_checked_files_clean() {
     };
     e.refresh(&worktree).unwrap();
     assert_eq!(e.last_stats().stat_updates, 0);
-    // An edit right after a pass (same second, same size) is still found: its mtime is not
-    // before the pass's start, so it stays racy.
+    // An edit after a pass (same size) is found: its modification time is not the one the
+    // pass recorded.
     write(d.path(), "lib/f03.ex", "defmodule G3 do\nend\n");
     let st = e.refresh(&Refresh::all()).unwrap();
     assert_eq!(our_status(&st), git_status(d.path(), &[]));
@@ -79,7 +83,6 @@ fn saved_stats_are_used_for_the_same_index_only() {
     drop(e);
 
     // Changed while closed: same size, new content.
-    std::thread::sleep(Duration::from_millis(1_100));
     write(d.path(), "lib/f07.ex", "defmodule H7 do\nend\n");
     write(d.path(), "lib/new.ex", "x");
     let mut warm = StatusEngine::new(&repo, StatusOptions::default());

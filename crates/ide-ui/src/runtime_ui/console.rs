@@ -2,22 +2,25 @@
 //! output, or its IEx terminal.
 //!
 //! Pipe output is a [`LogBuf`](super::log::LogBuf) drawn by a `uniform_list` (only the
-//! visible lines are laid out; it follows the end unless the user scrolled up). An IEx run
-//! is a [`Term`](super::term::Term): the visible screen is copied under its lock and drawn
-//! as styled rows; keystrokes are encoded and queued to the PTY's writer thread; the cell
-//! grid follows the panel's size (the PTY is resized with it). The reader threads wake
-//! this view through a bounded(1) channel, so nothing runs while the app is quiet.
+//! visible lines are laid out; it follows the end unless the user scrolled up); its
+//! `path:line` stack-frame links are underlined and open on click (C-06, ADR 0413). An IEx
+//! run is a [`TerminalView`] (C-06, ADR 0410) on the run's [`ide_term::Session`]: the same
+//! terminal as the TERMINAL panel (selection, copy and paste, history, Ctrl/Cmd+click
+//! links); its grid follows the panel's size (the PTY is resized with it). The reader
+//! threads wake this view through a bounded(1) channel, so nothing runs while the app is
+//! quiet.
 
-use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ide_term::links::{Link, Roots, Target};
 
-use super::term::{self, Color, Line, Mods};
 use super::{ConsoleData, RuntimeEvent, RuntimeService, lock};
+use crate::terminal::{TerminalEvent, TerminalView};
 
 const LINE_H: f32 = 17.;
 const FONT: f32 = 12.;
@@ -26,6 +29,12 @@ const FONT: f32 = 12.;
 pub enum ConsoleEvent {
     /// Show the runtime workspace.
     ShowRuntime,
+    /// A resolved link of the IEx terminal (Ctrl/Cmd+click).
+    Open(Target),
+    /// A link clicked in pipe output, to resolve against the project (row text, link).
+    Link(String, Link),
+    /// A message for the status bar.
+    Notice(SharedString),
 }
 
 /// See the module docs.
@@ -34,10 +43,11 @@ pub struct ConsoleView {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     follow: bool,
-    rows: Vec<Line>,
-    /// The terminal area as last laid out.
-    area: Rc<Cell<Bounds<Pixels>>>,
-    cell_w: Option<Pixels>,
+    /// The IEx run's terminal (by run serial).
+    term: Option<(u64, Entity<TerminalView>, Subscription)>,
+    roots: Option<Arc<Roots>>,
+    /// Focus the terminal once it exists (Run in IEx focuses before the VM starts).
+    focus_term: bool,
     wake: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -45,32 +55,101 @@ pub struct ConsoleView {
 impl EventEmitter<ConsoleEvent> for ConsoleView {}
 
 impl ConsoleView {
-    pub fn new(service: Entity<RuntimeService>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        service: Entity<RuntimeService>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subs = vec![
             cx.observe(&service, |_, _, cx| cx.notify()),
-            cx.subscribe(&service, |this, _, ev: &RuntimeEvent, cx| {
-                if let RuntimeEvent::Started = ev {
-                    this.follow = true;
-                    this.listen(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &service,
+                window,
+                |this, _, ev: &RuntimeEvent, window, cx| {
+                    if let RuntimeEvent::Started = ev {
+                        this.follow = true;
+                        this.listen(cx);
+                        this.attach_terminal(window, cx);
+                    }
+                },
+            ),
         ];
         Self {
             service,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             follow: true,
-            rows: Vec::new(),
-            area: Rc::new(Cell::new(Bounds::default())),
-            cell_w: None,
+            term: None,
+            roots: None,
+            focus_term: false,
             wake: None,
             _subs: subs,
         }
     }
 
-    /// Focus for typing into IEx.
-    pub fn focus_handle(&self) -> &FocusHandle {
-        &self.focus
+    /// Focuses the IEx terminal, now or as soon as the run starts.
+    pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.term {
+            Some((_, view, _)) => {
+                let f = view.read(cx).focus_handle().clone();
+                window.focus(&f, cx);
+            }
+            None => {
+                self.focus_term = true;
+                window.focus(&self.focus.clone(), cx);
+            }
+        }
+    }
+
+    /// Where the IEx terminal's links are looked up (the workspace's [`Roots`]).
+    pub fn set_roots(&mut self, roots: Option<Arc<Roots>>, cx: &mut Context<Self>) {
+        if let (Some((_, view, _)), Some(r)) = (&self.term, roots.clone()) {
+            view.update(cx, |v, _| v.set_roots(r));
+        }
+        self.roots = roots;
+    }
+
+    /// A [`TerminalView`] for the new run's session (IEx), replacing the last run's.
+    fn attach_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let svc = self.service.read(cx);
+        let Some(slot) = svc.slot.as_ref() else {
+            self.term = None;
+            return;
+        };
+        let ConsoleData::Term { session, wake } = &slot.console else {
+            self.term = None;
+            return;
+        };
+        if self
+            .term
+            .as_ref()
+            .is_some_and(|(s, _, _)| *s == slot.serial)
+        {
+            return;
+        }
+        let (serial, session, wake) = (slot.serial, session.clone(), wake.clone());
+        let service = self.service.clone();
+        let on_resize: crate::terminal::element::OnResize = Rc::new(move |size, cx: &mut App| {
+            service.update(cx, |s, _| s.resize_term(size.rows, size.cols));
+        });
+        let roots = self.roots.clone();
+        let view = cx.new(|cx| {
+            let mut v = TerminalView::new(session, wake, on_resize, cx);
+            if let Some(r) = roots {
+                v.set_roots(r);
+            }
+            v
+        });
+        let sub = cx.subscribe(&view, |_, _, ev: &TerminalEvent, cx| match ev {
+            TerminalEvent::Open(t) => cx.emit(ConsoleEvent::Open(t.clone())),
+            TerminalEvent::Notice(n) => cx.emit(ConsoleEvent::Notice(n.clone())),
+            TerminalEvent::Title(_) | TerminalEvent::Ended => cx.notify(),
+        });
+        if std::mem::take(&mut self.focus_term) {
+            let f = view.read(cx).focus_handle().clone();
+            window.focus(&f, cx);
+        }
+        self.term = Some((serial, view, sub));
     }
 
     fn listen(&mut self, cx: &mut Context<Self>) {
@@ -111,38 +190,6 @@ impl ConsoleView {
             .map(|s| s.console.clone())
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(ConsoleData::Term { term, input }) = self.console(cx) else {
-            return;
-        };
-        let k = &ev.keystroke;
-        let m = Mods {
-            ctrl: k.modifiers.control,
-            alt: k.modifiers.alt,
-            shift: k.modifiers.shift,
-            platform: k.modifiers.platform,
-        };
-        // Paste: Ctrl+Shift+V (Cmd+V on macOS).
-        let paste = (m.ctrl && m.shift && k.key == "v") || (m.platform && k.key == "v");
-        if paste {
-            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                let bracketed = lock(&term).bracketed_paste();
-                let _ = input.send(term::paste_bytes(&text, bracketed));
-            }
-            cx.stop_propagation();
-            return;
-        }
-        let mut t = lock(&term);
-        let app_cursor = t.application_cursor();
-        if let Some(bytes) = term::encode_key(&k.key, k.key_char.as_deref(), m, app_cursor) {
-            t.scroll_to_live();
-            drop(t);
-            let _ = input.send(bytes);
-            cx.stop_propagation();
-            cx.notify();
-        }
-    }
-
     fn render_log_lines(
         &mut self,
         range: std::ops::Range<usize>,
@@ -153,28 +200,36 @@ impl ConsoleView {
             return Vec::new();
         };
         let theme = cx.theme();
-        let (fg, warn) = (theme.foreground, theme.warning);
+        let (fg, warn, link) = (theme.foreground, theme.warning, theme.link);
         let mono = theme.mono_font_family.clone();
         let b = lock(&buf);
         let extra = usize::from(b.dropped_lines() > 0);
+        let me = cx.entity().downgrade();
         range
             .map(|i| {
-                let (text, color): (SharedString, Hsla) = if extra == 1 && i == 0 {
-                    (
-                        format!("[… {} earlier lines dropped …]", b.dropped_lines()).into(),
-                        warn,
-                    )
-                } else {
-                    (b.line(i - extra).to_owned().into(), fg)
-                };
-                div()
+                let row = div()
                     .h(px(LINE_H))
                     .px_2()
                     .font_family(mono.clone())
                     .text_size(px(FONT))
-                    .whitespace_nowrap()
-                    .text_color(color)
-                    .child(text)
+                    .whitespace_nowrap();
+                if extra == 1 && i == 0 {
+                    let text: SharedString =
+                        format!("[… {} earlier lines dropped …]", b.dropped_lines()).into();
+                    return row.text_color(warn).child(text).into_any_element();
+                }
+                let text: SharedString = b.line(i - extra).to_owned().into();
+                let me = me.clone();
+                row.text_color(fg)
+                    .child(crate::terminal::linked_text(
+                        ("console-line", i),
+                        text,
+                        link,
+                        move |text, l, _, cx| {
+                            me.update(cx, |_, cx| cx.emit(ConsoleEvent::Link(text, l)))
+                                .ok();
+                        },
+                    ))
                     .into_any_element()
             })
             .collect()
@@ -244,146 +299,18 @@ impl ConsoleView {
     }
 
     fn terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(ConsoleData::Term { term, .. }) = self.console(cx) else {
-            return div().into_any_element();
-        };
-        let theme = cx.theme();
-        let mono = theme.mono_font_family.clone();
-        let (fg, bg) = (theme.foreground, theme.background);
-        let dark = theme.is_dark();
-        let cell_w = *self.cell_w.get_or_insert_with(|| {
-            let id = window.text_system().resolve_font(&font(mono.clone()));
-            window
-                .text_system()
-                .ch_width(id, px(FONT))
-                .unwrap_or(px(FONT * 0.6))
-        });
-        let focused = self.focus.is_focused(window);
-        lock(&term).visible(focused, &mut self.rows);
-        let lines: Vec<AnyElement> = self
-            .rows
-            .iter()
-            .map(|l| {
-                let hl = l
-                    .runs
-                    .iter()
-                    .map(|(r, s)| (r.clone(), highlight(s, fg, bg, dark)))
-                    .collect::<Vec<_>>();
-                div()
-                    .h(px(LINE_H))
-                    .whitespace_nowrap()
-                    .child(StyledText::new(SharedString::from(l.text.clone())).with_highlights(hl))
-                    .into_any_element()
-            })
-            .collect();
-        let area = self.area.clone();
-        let svc = self.service.clone();
-        let term_scroll = term.clone();
-        div()
-            .id("console-terminal")
-            .key_context("Terminal")
-            .track_focus(&self.focus)
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .px_2()
-            .font_family(mono)
-            .text_size(px(FONT))
-            .text_color(fg)
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus.clone(), cx);
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(Self::on_key))
-            .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
-                let dy = ev.delta.pixel_delta(px(LINE_H)).y;
-                let rows = (f32::from(dy) / LINE_H).round() as i32;
-                if rows != 0 {
-                    lock(&term_scroll).scroll(rows);
-                    cx.notify();
-                }
-            }))
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        if area.get() != bounds {
-                            area.set(bounds);
-                            let cols = (f32::from(bounds.size.width) / f32::from(cell_w)).floor();
-                            let rows = (f32::from(bounds.size.height) / LINE_H).floor();
-                            svc.update(cx, |s, _| {
-                                s.resize_term(rows.max(2.) as u16, cols.max(10.) as u16)
-                            });
-                            window.refresh();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .children(lines)
-            .into_any_element()
-    }
-}
-
-/// xterm's 16 colours, a little softened for the dark theme.
-fn ansi(i: u8, dark: bool) -> Hsla {
-    const DARK: [u32; 16] = [
-        0x1e1e1e, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd0d0d0, 0x7f848e,
-        0xff7a85, 0xb5e890, 0xffd68a, 0x82c4ff, 0xde9bf0, 0x7fd8e3, 0xffffff,
-    ];
-    const LIGHT: [u32; 16] = [
-        0x000000, 0xc0392b, 0x2e7d32, 0x9a6700, 0x1f5fbf, 0x8e3fa8, 0x0f7c86, 0x6e6e6e, 0x555555,
-        0xe53935, 0x388e3c, 0xb7791f, 0x1e88e5, 0xab47bc, 0x00838f, 0x111111,
-    ];
-    let table = if dark { &DARK } else { &LIGHT };
-    let v = match i {
-        0..=15 => table[i as usize],
-        16..=231 => {
-            let n = i - 16;
-            let c = |x: u8| if x == 0 { 0 } else { 55 + 40 * x as u32 };
-            (c(n / 36) << 16) | (c((n / 6) % 6) << 8) | c(n % 6)
+        if self.term.is_none() {
+            self.attach_terminal(window, cx);
         }
-        _ => {
-            let g = 8 + 10 * (i - 232) as u32;
-            (g << 16) | (g << 8) | g
+        match &self.term {
+            Some((_, view, _)) => div()
+                .flex_1()
+                .min_h_0()
+                .track_focus(&self.focus)
+                .child(view.clone())
+                .into_any_element(),
+            None => div().into_any_element(),
         }
-    };
-    rgb(v).into()
-}
-
-fn color(c: Color, dark: bool) -> Option<Hsla> {
-    match c {
-        Color::Default => None,
-        Color::Idx(i) => Some(ansi(i, dark)),
-        Color::Rgb(r, g, b) => Some(rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()),
-    }
-}
-
-fn highlight(s: &term::Style, fg: Hsla, bg: Hsla, dark: bool) -> HighlightStyle {
-    let (mut f, mut b) = (color(s.fg, dark), color(s.bg, dark));
-    if s.inverse {
-        let nf = b.unwrap_or(bg);
-        let nb = f.unwrap_or(fg);
-        f = Some(nf);
-        b = Some(nb);
-    }
-    HighlightStyle {
-        color: f,
-        background_color: b,
-        font_weight: s.bold.then_some(FontWeight::BOLD),
-        font_style: s.italic.then_some(FontStyle::Italic),
-        underline: s.underline.then(|| UnderlineStyle {
-            thickness: px(1.),
-            color: f,
-            wavy: false,
-        }),
-        ..HighlightStyle::default()
     }
 }
 
@@ -451,30 +378,5 @@ impl Render for ConsoleView {
             .child(header)
             .child(body)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
-    use core::prelude::v1::test;
-
-    use super::*;
-
-    #[test]
-    fn colours_cover_the_256_palette() {
-        assert_ne!(ansi(1, true), ansi(2, true));
-        let _ = ansi(200, false);
-        let _ = ansi(250, true);
-        assert_eq!(color(Color::Default, true), None);
-        let s = term::Style {
-            inverse: true,
-            ..term::Style::default()
-        };
-        let fg: Hsla = rgb(0xffffff).into();
-        let bg: Hsla = rgb(0x000000).into();
-        let h = highlight(&s, fg, bg, true);
-        assert_eq!(h.color, Some(bg));
-        assert_eq!(h.background_color, Some(fg));
     }
 }

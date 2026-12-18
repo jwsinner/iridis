@@ -204,3 +204,25 @@ fixture = "library"
 percentile = 95
 unit = "ms"
 threshold = 5.0
+
+# Launch to the Application view populated from the workspace index (C-03, ADRs 0420/0424):
+# perf-e2e scenario ttw-phoenix-cold (fresh data directory: tree walked, index built).
+# Measured 2026-12-18, llvmpipe: p95 151.7 ms (perf-e2e), 154.4 ms (paired runs).
+[[budget]]
+metric = "app.browser.cold"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 250.0
+
+# Terminal flood (C-06, ADR 0416): how late a 10 ms timer wakes on the UI thread while
+# `exec cat` of 50 MB of mixed text (SGR colour, UTF-8) streams through a TERMINAL tab
+# (what a keystroke waits). Measured by the IRIDIS_PERF_TERMINAL driver
+# ("perf: terminal.cat UI timer lateness" log line), release build, library fixture open.
+# 2026-12-18 at load ~17: p99 8.6-20.4 ms (llvmpipe), 18.4-23.6 ms (Intel).
+[[budget]]
+metric = "terminal.flood.ui_lateness"
+fixture = "library"
+percentile = 99
+unit = "ms"
+threshold = 33.0

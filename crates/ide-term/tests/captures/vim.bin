@@ -1,0 +1,25 @@
+[?1049h[22;0;0t[>4;2m[?1h=[?2004h[?1004h[1;24r[?12h[?12l[22;2t[22;1t[27m[23m[29m[m[H[2J[?25l[24;1H"sample.ex" 9L, 180B[2;1H▽[6n[2;1H  [3;1HPzz\[0%m[6n[3;1H           [1;1H[>c]10;?]11;?[1;1Hdefmodule Sample do
+  @moduledoc "A sample module for the terminal capture."[2;57H[K[3;1H[K[4;3Hdef hello(name) do
+    "Hello, #{name}!"
+  end
+
+  def sum(list), do: Enum.reduce(list, 0, &+/2)
+end
+[94m~                                                                               [11;1H~                                                                               [12;1H~                                                                               [13;1H~                                                                               [14;1H~                                                                               [15;1H~                                                                               [16;1H~                                                                               [17;1H~                                                                               [18;1H~                                                                               [19;1H~                                                                               [20;1H~                                                                               [21;1H~                                                                               [22;1H~                                                                               [23;1H~                                                                               [1;1H[?25h[?4mP+q436f\P+q6b75\P+q6b64\P+q6b72\P+q6b6c\P+q2332\P+q2334\P+q2569\P+q2a37\P+q6b31\P$q q\[?12$p[27m[23m[29m[m[H[2J[?25l[1;1Hdefmodule Sample do
+  @moduledoc "A sample module for the terminal capture."
+
+  def hello(name) do
+    "Hello, #{name}!"
+  end
+
+  def sum(list), do: Enum.reduce(list, 0, &+/2)
+end
+[94m~                                                                               [11;1H~                                                                               [12;1H~                                                                               [13;1H~                                                                               [14;1H~                                                                               [15;1H~                                                                               [16;1H~                                                                               [17;1H~                                                                               [18;1H~                                                                               [19;1H~                                                                               [20;1H~                                                                               [21;1H~                                                                               [22;1H~                                                                               [23;1H~                                                                               [m[24;1H"sample.ex" 9L, 180B[1;1H[?25h[?25l[24;1H[K[24;1H:set number[1;1H[93m  1 [mdefmodule Sample do
+[93m  2 [m  @moduledoc "A sample module for the terminal capture."
+[93m  3 
+  4 [m  def hello(name) do
+[93m  5 [m    "Hello, #{name}!"
+[93m  6 [m  end
+[93m  7 
+  8 [m  def sum(list), do: Enum.reduce(list, 0, &+/2)
+[93m  9 [mend[1;5H[?25h[2;5H[3;5H[4;5H[?25l[24;1H[K[24;1H:q![?2004l[>4;m[23;2t[23;1t[24;1H[K[24;1H[?1004l[?2004l[?1l>[?1049l[23;0;0t[?25h[>4;m

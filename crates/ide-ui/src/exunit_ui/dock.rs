@@ -43,6 +43,9 @@ pub enum DockEvent {
     Notice(SharedString),
     /// Cancel was pressed on a warm-up row: the whole warm-up stops (C-08, ADR 0401).
     CancelWarmUp,
+    /// A `path:line` link in the output was clicked (C-06, ADR 0413): the line's text and
+    /// the link, resolved by the workspace against the project.
+    Link(String, ide_term::links::Link),
 }
 
 /// A Mix job the user started from the palette (C-05 step 3).
@@ -426,30 +429,41 @@ impl RunDock {
             return Vec::new();
         };
         let theme = cx.theme();
-        let (fg, warn) = (theme.foreground, theme.warning);
+        let (fg, warn, link) = (theme.foreground, theme.warning, theme.link);
         let mono = theme.mono_font_family.clone();
         let extra = usize::from(l.dropped > 0);
+        let me = cx.entity().downgrade();
         range
             .map(|i| {
-                let text: SharedString = if extra == 1 && i == 0 {
-                    format!("[... {} bytes of earlier output truncated ...]", l.dropped).into()
-                } else {
-                    let j = i - extra;
-                    let a = l.starts[j] as usize;
-                    let b = l
-                        .starts
-                        .get(j + 1)
-                        .map_or(l.text.len(), |&e| e as usize - 1);
-                    l.text[a..b.max(a)].to_owned().into()
-                };
-                div()
+                let row = div()
                     .h(px(LINE_H))
                     .px_2()
                     .font_family(mono.clone())
                     .text_xs()
-                    .whitespace_nowrap()
-                    .text_color(if extra == 1 && i == 0 { warn } else { fg })
-                    .child(text)
+                    .whitespace_nowrap();
+                if extra == 1 && i == 0 {
+                    let text: SharedString =
+                        format!("[... {} bytes of earlier output truncated ...]", l.dropped).into();
+                    return row.text_color(warn).child(text).into_any_element();
+                }
+                let j = i - extra;
+                let a = l.starts[j] as usize;
+                let b = l
+                    .starts
+                    .get(j + 1)
+                    .map_or(l.text.len(), |&e| e as usize - 1);
+                let text: SharedString = l.text[a..b.max(a)].to_owned().into();
+                let me = me.clone();
+                row.text_color(fg)
+                    .child(crate::terminal::linked_text(
+                        ("dock-line", i),
+                        text,
+                        link,
+                        move |text, l, _, cx| {
+                            me.update(cx, |_, cx| cx.emit(DockEvent::Link(text, l)))
+                                .ok();
+                        },
+                    ))
                     .into_any_element()
             })
             .collect()

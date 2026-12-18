@@ -40,7 +40,7 @@ pub(super) struct RuntimeUi {
 impl RuntimeUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> RuntimeUi {
         let service = cx.new(RuntimeService::new);
-        let console = cx.new(|cx| ConsoleView::new(service.clone(), cx));
+        let console = cx.new(|cx| ConsoleView::new(service.clone(), window, cx));
         let subs = vec![
             cx.subscribe_in(
                 &service,
@@ -52,6 +52,13 @@ impl RuntimeUi {
                 window,
                 |this, _, ev: &ConsoleEvent, window, cx| match ev {
                     ConsoleEvent::ShowRuntime => this.show_runtime(window, cx),
+                    ConsoleEvent::Open(t) => this.open_target(t, window, cx),
+                    ConsoleEvent::Link(text, l) => {
+                        this.open_link(text.clone(), l.clone(), window, cx)
+                    }
+                    ConsoleEvent::Notice(n) => {
+                        this.status.update(cx, |s, cx| s.notice(n.clone(), cx))
+                    }
                 },
             ),
         ];
@@ -88,8 +95,9 @@ impl Workspace {
             .update(cx, |s, cx| s.start(kind, root, token, toolchain, cx));
         self.lsp_ui.bottom = Some(Bottom::Console);
         if kind == RunKind::Iex {
-            let f = self.runtime.console.read(cx).focus_handle().clone();
-            window.focus(&f, cx);
+            self.runtime
+                .console
+                .update(cx, |c, cx| c.focus_terminal(window, cx));
         }
         cx.notify();
     }

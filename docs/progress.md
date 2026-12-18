@@ -39,6 +39,27 @@ Running log of ticket work, decisions and deviations, newest first.
       codegen only (std's `sort_by_key` in unchanged code, per-function Callgrind diff);
       a waiver is **proposed** (ADR 0435, exact `perf/waivers.toml` text).
 
+- **C-06** run dock, IEx and terminal (ADRs 0410–0416):
+  - New crate `ide-term` on `alacritty_terminal` =0.26.0 (Apache-2.0; ide-proc keeps the
+    PTY): screen with reflow, bounded scrollback (10,000 lines) with a dropped-lines count,
+    selection, synchronized updates, OSC 52 copy-only, damage-driven snapshots; sessions on
+    reader/writer threads under a fair lock; xterm keys, paste, mouse and focus encoding;
+    the user's shell; stack-frame links. Parse 92–129 MB/s (vt100 52–107).
+  - TERMINAL tab: tabs, login shell on macOS, project root, toolchain PATH in trusted
+    folders; selection, copy/paste, wheel and Shift+PageUp history, a badge with "older
+    output dropped"; Ctrl+` / Ctrl+Shift+`. The CONSOLE's Run in IEx uses the same terminal
+    (vt100 and `runtime_ui::term` removed).
+  - Links (`lib/x.ex:12`, `(app vsn) lib/x.ex:3: M.f/2`, deps, Elixir and OTP sources) in
+    the RUN dock, the CONSOLE and terminals; workspace files editable, the rest read-only.
+  - Run configurations (Mix task / IEx / program, env, directory), per project in app
+    data; secret variables never written, asked once per session; Stop and Restart; through
+    trust and the job queue.
+  - Untrusted folders: no terminal starts by itself; a started one is the user's shell
+    without toolchain PATH, marked untrusted; run configurations disabled.
+  - GUI flood (50 MB): UI timer p99 ≤ 24 ms late, prepaint ~0.5 ms per frame;
+    `ttw.s1` and `edit.input` unchanged in paired A/B on both renderers.
+    Report: `docs/perf/c-06-terminal.md`. Proposed (ADR 0416, exact TOML): `ide-term` in
+    `perf/hot-crates.toml`, budget `terminal.flood.ui_lateness` p99 ≤ 33 ms.
 - **P-07** runtime refresh tail (ADRs 0390–0395):
   - Measured, not assumed (ADR 0391's per-part log lines and frame timeline). The UI-thread
     wait was real but ours: the "Waiting for :otp_lab" redraw right before `Ready` put a
@@ -816,3 +837,41 @@ Running log of ticket work, decisions and deviations, newest first.
   appears after Preview Change, below the diff. The fixes above stay (the stale model was
   a real latent bug); making the action visible is part of U-01.
 - **C-15 queued** (founder request): remove a dependency from PACKAGES or the package view, with preview, usage warning from the workspace index, `mix deps.unlock --unused` in a `DepTransaction`, and Restore.
+
+- **Q-01 done.** The `ide-git` `no_writes` and `stat_cache` tests built "racy" repositories
+  whose state depended on all writes landing in one clock second (git and gix compare index
+  times in whole seconds); a second boundary under load broke them. They now set every
+  timestamp that matters explicitly. Alongside a looping `cargo test --workspace` at load
+  8–23: 200 of 200 runs pass (the old tests failed 3 of the 150 runs at load 16–23). Also found:
+  PTY children inherit an ignored SIGINT from the IDE process, so Ctrl+C does nothing in a
+  PTY then (handed to C-06).
+- **C-03 done** (ADRs 0420–0424, `docs/perf/c-03-app-browser.md`). The Application view
+  now comes from the workspace index and the application model: apps (umbrella `apps/*`)
+  → Modules / Tests → modules → `function/arity` with clause counts → clause heads, a
+  filter (`acc.dep` finds `SampleBank.Account.deposit/2`) and keyboard navigation. The
+  model is built off the UI thread (~3 ms on phoenix-with-deps, 1,262 modules and 6,818
+  functions) and swapped in by pointer. In a trusted folder, macro-made entries appear
+  with a *macro* tag once Expert has built (one empty `workspace/symbol` query). The
+  prefetch outline is gone; `ttw.s2` now means the view shows the index (with `deps/`):
+  phoenix-with-deps cold 903 → 139 ms, library cold 83 → 118 ms (the index starts after
+  `ttw.s1`). `launch.cold`, `ttw.s1` and `edit.input` unchanged (paired runs, both
+  renderers). Screenshots `docs/demo/img/c03-*.png`.
+- **Q-01 and C-03 merged** (ADRs 0420–0424). Q-01: the `ide-git` tests set timestamps
+  explicitly (git compares index times in whole seconds), 200/200 runs alongside a looping
+  workspace test at load 8–23. C-03: the Application view is built from the workspace index
+  and the app model (app → module → function/arity → clauses), virtualized, with filter and
+  keyboard, clauses parsed on a module's first open, and macro-generated entries from
+  Expert's `workspace/symbol` in italics. `ttw.s2` now waits for the view: phoenix-with-deps
+  cold 903 → 139 ms, umbrella 471 → 107 ms, but library 82.7 → 118.4 ms (the index starts
+  after `ttw.s1`). The lead applied ADR 0424: `app.browser.*` metrics and the
+  `app.browser.cold` budget (p95 ≤ 250 ms on phoenix-with-deps).
+- **C-06 merged** (ADRs 0410–0416; 0341 superseded). New hot crate `ide-term` on
+  alacritty_terminal 0.26 (`Term` and the vte parser only; ide-proc owns the PTY). TERMINAL
+  tabs in the bottom dock (Ctrl+`), IEx on the same terminal, stack-frame links in TERMINAL,
+  RUN and CONSOLE (dependency and OTP sources read-only), run configurations whose secret
+  values are prompted at run time and never written. Untrusted folders open the user's own
+  shell only after a click, without the toolchain PATH. PTY children now reset inherited
+  signal dispositions (an IDE started with SIGINT ignored made Ctrl+C dead in the
+  terminal); pipe-mode spawns still inherit it (ADR 0411). 50 MB `cat` flood: 43–52 MB/s,
+  UI timer lateness p99 8.6–23.6 ms. The lead applied ADR 0416: `ide-term` in
+  hot-crates.toml and the `terminal.flood.ui_lateness` budget (p99 ≤ 33 ms on library).
