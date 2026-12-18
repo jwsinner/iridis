@@ -296,7 +296,41 @@ impl Workspace {
             perf::reached(Phase::AppBrowserReady, cx);
             self.ttw.outline_ready = true;
             self.maybe_ttw_s2(cx);
+            self.app_demo(cx);
         }
+    }
+
+    /// `IRIDIS_APP_DEMO="Mod.A,Mod.B/fun/2;filter text"`: shows the Application view with
+    /// those modules (and functions) open and the filter typed, once the first model is in
+    /// (screenshots and manual checks; read once).
+    fn app_demo(&mut self, cx: &mut Context<Self>) {
+        let Some(spec) = std::env::var_os("IRIDIS_APP_DEMO") else {
+            return;
+        };
+        let spec = spec.to_string_lossy().into_owned();
+        let (open, filter) = spec.split_once(';').unwrap_or((spec.as_str(), ""));
+        self.nav_visible = true;
+        self.nav_tab = super::NavTab::Outline;
+        for entry in open.split(',').filter(|e| !e.is_empty()) {
+            // `Mod.Name` or `Mod.Name/fun/arity`.
+            let (module, function) = match entry.split_once('/') {
+                Some((m, f)) => (m, Some(f)),
+                None => (entry, None),
+            };
+            self.outline
+                .update(cx, |o, cx| o.open_entry(module, function, cx));
+        }
+        if !filter.is_empty() {
+            let filter = filter.to_owned();
+            let outline = self.outline.clone();
+            let window = self.window;
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    outline.update(cx, |o, cx| o.type_filter(&filter, window, cx));
+                });
+            });
+        }
+        cx.notify();
     }
 
     /// The project's own module names, for the `ttw.s3` probe (from the index).
