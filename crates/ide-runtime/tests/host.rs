@@ -772,9 +772,10 @@ fn drop_policy_discards_and_marks() {
     for i in 0..10u8 {
         c.event(1, &[i]).unwrap();
     }
-    c.request(1, 2, b"").unwrap();
     c.event(1, b"x").unwrap(); // also dropped: the queue is still full
-    // Wait until the reader has processed everything (the BUSY answer is the last effect).
+    c.request(1, 2, b"").unwrap();
+    // Wait until the reader has processed everything: the reader handles frames in order, so
+    // the BUSY answer to the request, sent last, is the last effect.
     let h = c.recv().unwrap().unwrap();
     assert_eq!((h.kind, h.id), (Kind::Error, 1));
     assert_eq!(

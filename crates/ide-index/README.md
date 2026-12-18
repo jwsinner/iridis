@@ -165,6 +165,13 @@ use an entry validated by an `lstat` fingerprint of their files. Bump `FACTS_REV
 any change to the scanner's output; `tests/depcache.rs::facts_revision_guard` enforces it.
 `DepCache::new(None)` disables the cache.
 
+**Project files (P-03, ADR 0303).** `DepCache::default().with_project_cache(true)` also
+keeps one entry per project root: the rows of every project file with its `lstat` fields,
+taken before the file was read. Workers `lstat` each project file and take its rows from
+the entry when the fields match; changed, new and racy files are scanned. The result is
+identical to a fresh scan. `DepCacheStats::{project_hits, project_misses}` report it. It is
+off by default; the GUI should turn it on when it adopts the cached index (step 1 below).
+
 GUI checklist (ide-ui is not changed by P-01):
 1. Where the workspace index is built, call
    `index_workspace_cached(root, &IndexOptions::default(), &DepCache::default())` on the
@@ -213,8 +220,11 @@ unterminated literals, and recovery differs (ADR 0071). Use `ParsedFile` for ope
 - `tests/depcache.rs`: the cached index equals a fresh scan on every committed and fetched
   fixture; lock, marker, facts-version and file changes invalidate; corrupt, partial and
   swapped entries are discarded; pruning keeps the cap.
+- `tests/project_cache.rs`: with the project entry, warm opens equal a fresh scan after
+  edits, additions and removals made while closed; only changed files are scanned.
 - `cargo run --release -p ide-index --example depcache_report -- [runs]`: fresh vs cold vs
-  warm `index.cold` on the fetched fixtures, with an equality check.
+  warm (and warm + project entry) `index.cold` on the fetched fixtures, with an equality
+  check; `DEPCACHE_REPORT_THREADS` limits the threads.
 - `cargo run --release -p ide-index --example corpus -- /path` — floors, both engines, cold
   index vs floor.
 - `cargo run -p ide-index --example dump_tree -- file.ex` — the tree-sitter tree (patched

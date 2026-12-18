@@ -376,3 +376,17 @@ Running log of ticket work, decisions and deviations, newest first.
     ide-ui, ide-mix and ide-exunit.
   - Left for C-08: C-05 step 8 (jobs with `Origin::WarmOnOpen` appear in the dock as is).
 - **Phase C GUI lane started** (ADRs 0320–0329): the C-09 git GUI, the C-11/C-12 Hex GUI, and the B-06 leftovers (session restore, compare view, Files context menu). Running lanes: P-03/P-04, C-08/C-13 core, Phase C GUI.
+- **P-03/P-04** merged (ADRs 0300–0304).
+  - P-04: tree snapshots share copy-on-write chunks. A one-file refresh on a 100k-entry tree
+    went from 3.1–4.3 ms to 19–38 µs, and publishing now costs nothing. The walk sort uses a
+    key built once per entry: `walk_phoenix` −19% instructions.
+  - P-03: the tree, git stat data and project index are saved and re-validated by re-stat on
+    open. Warm tree open on phoenix-with-deps: 0.31 ms against 1.63 ms. Repeat git status:
+    11.8 → 2.6 ms.
+  - The macOS FSEvents and Windows USN backends are deferred (the trait exists; re-stat runs
+    everywhere).
+  - Not yet used by ide-ui: `Persist` for `FsWorkspace::open_with`, the git `stat_cache` and
+    the index project cache are all opt-in.
+  - Lead applied the ADR 0304 budget `open.warm` (p95 ≤ 1.0 ms, phoenix-with-deps). 18 budgets.
+  - Lead fixed a race in the ide-runtime test `drop_policy_discards_and_marks`: the last event
+    was sent after the request whose reply the test waits on.

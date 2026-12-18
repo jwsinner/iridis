@@ -12,6 +12,8 @@
 use std::io;
 use std::path::Path;
 
+use crate::tree::{DirStamp, RACY_NS};
+
 /// What a directory entry is, as far as the walk cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -81,6 +83,16 @@ mod imp {
         rustix::fs::openat(&parent.0, name, FLAGS, Mode::empty())
             .map(DirHandle)
             .map_err(io::Error::from)
+    }
+
+    /// The open directory's stamp (`fstat`: no path lookup).
+    pub(crate) fn stamp(dir: &DirHandle) -> Option<DirStamp> {
+        let st = rustix::fs::fstat(&dir.0).ok()?;
+        Some(super::make_stamp(
+            st.st_mtime as i64 * 1_000_000_000 + st.st_mtime_nsec as i64,
+            st.st_ctime as i64 * 1_000_000_000 + st.st_ctime_nsec as i64,
+            st.st_ino as u64,
+        ))
     }
 
     /// Reused getdents buffer.
@@ -168,6 +180,11 @@ mod imp {
         Ok(DirHandle(parent_path.join(name)))
     }
 
+    /// The directory's stamp.
+    pub(crate) fn stamp(dir: &DirHandle) -> Option<DirStamp> {
+        super::stamp_path(&dir.0).map(|(s, _)| s)
+    }
+
     /// No buffer is needed on this path.
     pub(crate) struct Buf;
 
@@ -214,7 +231,53 @@ pub(crate) fn list_std(path: &Path, out: &mut Listing) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) use imp::{Buf, DirHandle, list, open, open_child};
+pub(crate) use imp::{Buf, DirHandle, list, open, open_child, stamp};
+
+/// A stamp from its parts, marked racy if taken within [`RACY_NS`] of the last change.
+pub(crate) fn make_stamp(mtime_ns: i64, ctime_ns: i64, ino: u64) -> DirStamp {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(i64::MAX, |d| d.as_nanos() as i64);
+    DirStamp {
+        mtime_ns,
+        ctime_ns,
+        ino,
+        racy: now.saturating_sub(mtime_ns.max(ctime_ns)) < RACY_NS,
+    }
+}
+
+/// `stat` of `path` (links followed, as opening a directory does): its stamp and whether
+/// it is a directory.
+pub(crate) fn stamp_path(path: &Path) -> Option<(DirStamp, bool)> {
+    let m = std::fs::metadata(path).ok()?;
+    let is_dir = m.is_dir();
+    #[cfg(unix)]
+    let s = {
+        use std::os::unix::fs::MetadataExt;
+        make_stamp(
+            m.mtime() * 1_000_000_000 + m.mtime_nsec(),
+            m.ctime() * 1_000_000_000 + m.ctime_nsec(),
+            m.ino(),
+        )
+    };
+    #[cfg(windows)]
+    let s = {
+        use std::os::windows::fs::MetadataExt;
+        // FILETIME: 100 ns units since 1601.
+        let ns = |t: u64| (t as i64 - 116_444_736_000_000_000).saturating_mul(100);
+        make_stamp(ns(m.last_write_time()), ns(m.creation_time()), 0)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let s = {
+        let ns = |t: io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i64)
+        };
+        make_stamp(ns(m.modified()), ns(m.created()), 0)
+    };
+    Some((s, is_dir))
+}
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {

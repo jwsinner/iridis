@@ -13,7 +13,7 @@ pub fn floor(tree: &ProjectTree) -> usize {
 }
 
 fn walked(tree: &ProjectTree, ix: u32) -> bool {
-    let e = &tree.entries()[ix as usize];
+    let e = tree.entry(ix);
     e.is_dir && !e.flags.contains(EntryFlags::UNLOADED)
 }
 

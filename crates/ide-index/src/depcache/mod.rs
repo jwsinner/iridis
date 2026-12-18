@@ -23,6 +23,9 @@
 //! names and rows; `tests/depcache.rs`).
 
 mod format;
+mod project;
+
+pub(crate) use self::project::{FileCheck, ProjectJob, ProjectWalk};
 
 use std::fs;
 use std::io::{self, Read};
@@ -67,6 +70,7 @@ pub struct DepCache {
     dir: Option<PathBuf>,
     max_bytes: u64,
     salt: u64,
+    project: bool,
 }
 
 impl Default for DepCache {
@@ -104,6 +108,11 @@ pub struct DepCacheStats {
     /// Time on the calling thread spent encoding entries after the index was built (the
     /// writes and pruning run on a background thread).
     pub write: Duration,
+    /// With [`DepCache::with_project_cache`]: project files whose rows came from the
+    /// project entry (also counted in `cached_files`).
+    pub project_hits: usize,
+    /// Project files scanned (new, changed, racy, or no entry).
+    pub project_misses: usize,
 }
 
 /// Result of [`index_workspace_cached`].
@@ -139,6 +148,7 @@ impl DepCache {
             dir,
             max_bytes: 256 << 20,
             salt: 0,
+            project: false,
         }
     }
 
@@ -162,6 +172,13 @@ impl DepCache {
                 .or_else(|| var("HOME").map(|h| h.join(".cache/iridis")))
         };
         base.map(|b| b.join("index"))
+    }
+
+    /// Also cache the project's own files, each validated by its `lstat` fields
+    /// (P-03, ADR 0303): a warm open reads only files changed since the last one.
+    pub fn with_project_cache(mut self, on: bool) -> Self {
+        self.project = on;
+        self
     }
 
     /// The directory, if enabled.
@@ -219,7 +236,7 @@ pub fn index_workspace_cached(
         .as_deref()
         .filter(|_| opts.include_deps && opts.engine == IndexEngine::Scanner)
     else {
-        let index = index_impl(root, opts, None)?;
+        let index = index_impl(root, opts, None, None)?;
         let scanned_files = index.stats.files;
         return Ok(CachedIndex {
             index,
@@ -236,11 +253,25 @@ pub fn index_workspace_cached(
     } else {
         opts.threads
     };
-    let mut walk = DepWalk::new(root, dir, &cache.version(opts.engine), threads);
+    let version = cache.version(opts.engine);
+    let mut walk = DepWalk::new(root, dir, &version, threads);
+    let mut project = cache.project.then(|| {
+        let mut h = version.clone();
+        h.update(b"project");
+        h.update(root.as_os_str().as_encoded_bytes());
+        ProjectWalk::new(root, dir, h.digest128(), walk.started)
+    });
     walk.stats.lookup = t.elapsed();
-    let index = index_impl(root, opts, Some(&mut walk))?;
+    let index = index_impl(root, opts, Some(&mut walk), project.as_mut())?;
     let t = Instant::now();
-    let encoded = walk.finish(&index.table);
+    let mut encoded = walk.finish(&index.table);
+    if let Some(p) = &project {
+        walk.stats.project_hits = p.hits;
+        walk.stats.project_misses = p.misses;
+        walk.stats.cached_files += p.hits;
+        walk.stats.discarded += usize::from(p.discarded);
+        encoded.extend(p.finish(&index.table));
+    }
     walk.stats.write = t.elapsed();
     walk.stats.pending_writes = encoded.len();
     walk.stats.scanned_files = index.stats.files - walk.stats.cached_files;
@@ -302,7 +333,7 @@ impl CachedJob {
             for seg in rel.split('/') {
                 p.push(seg);
             }
-            paths.push((id, p));
+            paths.push((id, p, true));
         }
         let map = |id: u32| {
             if id == NameId::NONE.0 {
@@ -428,6 +459,7 @@ fn entry_path(dir: &Path, kind: Kind, key: u128) -> PathBuf {
         match kind {
             Kind::Locked => b'h',
             Kind::Stat => b's',
+            Kind::Project => b'p',
         },
     ))
 }
@@ -701,7 +733,7 @@ impl DepWalk {
             Pre::Hit { kind, files, bytes } => {
                 match kind {
                     Kind::Locked => self.stats.locked_hits += 1,
-                    Kind::Stat => self.stats.stat_hits += 1,
+                    Kind::Stat | Kind::Project => self.stats.stat_hits += 1,
                 }
                 self.stats.cached_files += files;
                 DepDecision::Cached(Box::new(CachedJob {

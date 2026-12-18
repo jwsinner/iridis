@@ -198,7 +198,7 @@ description = "hexpm/hexpm (the hex.pm Phoenix 1.8 / LiveView 1.2 / Ecto applica
 licence = "Apache-2.0"
 deps_licences = "156 packages: MIT 104, Apache-2.0 48 (incl. 1 Apache-2.0 OR MIT), BSD 1, ISC 1, BSD-3-Clause OR ISC OR BSD-4-Clause 1 (bcrypt_elixir), MPL-2.0 1 (open_api_spex); none GPL/LGPL/AGPL/SSPL. 3 git deps (finch fork MIT, git_diff MIT, hex_core Apache-2.0)"
 size = "138 MB on disk: source 1,488 files / 27.1 MB, deps 3,553 files / 78.7 MB (excl. git metadata), .git 18 MB"
-budgets = ["index.cold", "fs.walk", "search.quickopen", "search.project", "mem.idle", "index.open_cached"]
+budgets = ["index.cold", "fs.walk", "search.quickopen", "search.project", "mem.idle", "index.open_cached", "open.warm"]
 produced_by = "cargo xtask fixtures fetch phoenix-with-deps"
 
 [[fixture]]

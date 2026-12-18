@@ -13,7 +13,8 @@ Decisions: [0220](../../docs/adr/0220-git-backend.md) backend (gix),
 [0224](../../docs/adr/0224-git-service-and-watching.md) service and watching,
 [0225](../../docs/adr/0225-ide-git-hot-crate-proposal.md) hot crate,
 [0263](../../docs/adr/0263-git-untracked-from-project-tree.md) untracked files from the
-project tree (P-02).
+project tree (P-02), [0302](../../docs/adr/0302-git-index-stat-cache.md) stat data kept
+across refreshes and sessions (P-03).
 Performance: [docs/perf/c-09-git.md](../../docs/perf/c-09-git.md):
 - status takes 2.2 ms on a clean 1.5k-file checkout (git: 3.0 ms) and 11.5 ms on a
   stat-dirty one (git: 69 ms);
@@ -35,6 +36,7 @@ Performance: [docs/perf/c-09-git.md](../../docs/perf/c-09-git.md):
 | `Entry` | `path`, `orig_path` (renames), `staged`, `unstaged`, `kind`. `state()` gives one `FileState` for badges; `xy()` gives porcelain-v2 letters |
 | `GitService::start(repo, ServiceConfig, sink)` | Background thread, git-dir watcher, coalesced scoped refreshes. The sink receives `GitUpdate::{Status(Arc<Status>), Error, WatchUnavailable}`. Calls: `worktree_changed(&FsBatch)`, `paths_changed`, `worktree_rescan`, `refresh` |
 | `GitService::start_with_tree(repo, config, Arc<ProjectTree>, sink)`, `tree_changed(Arc<ProjectTree>)` | The service with ide-fs's tree: whole-worktree passes use it while it is current (ADR 0263) |
+| `StatusEngine::save_stats(dir)`, `load_stats(dir)`; `ServiceConfig::stat_cache` | The index stat data and timestamp this engine proved, saved per index checksum and restored on the next open when `.git/index` is unchanged (ADR 0302); `statcache::default_dir()` is the user cache dir. `last_stats().stats_restored` reports it. After every whole pass the in-memory index timestamp is set to the pass's start, so files already checked are not hashed again |
 | `BaseLines::new(Arc<[u8]>)` | Base text split into hashed lines; share one per file between tabs |
 | `LineMarkers::new(base, &rope)` | Gutter state. `update(&rope, ByteChange)` per edit; `markers(rows)` per paint; `hunks()`, `hunk_at`, `next_hunk`, `prev_hunk`. `needs_recompute()` → `recompute(&rope)`; `set_base` when the base changes |
 | `ByteChange::from_edits(old_len, [(start, old_end, inserted_len)])`, `from_doc_edits` | The edit summary `update` takes |
@@ -138,5 +140,6 @@ The GUI lane does this; ide-ui is not touched by C-09.
 | `tests/no_writes.rs` | Every operation leaves mtimes, lengths and contents unchanged, and no file-system events occur; a sensitivity test shows plain `git status` writes |
 | `tests/service.rs` | External `add`, `commit`, `checkout -b`, `stash`, `reset`, `fetch`, merge and foreign `git status` are picked up; linked worktree |
 | `tests/discovery.rs` | Repository kinds, bases (BOM, `eol=crlf`, binary, missing), filter drivers never run |
+| `tests/stat_cache.rs` | Whole passes mark checked files clean (a same-second edit is still found); saved stat data is used for the same index only, results equal `git status`; damaged files are deleted |
 | `tests/allocs.rs` | Zero allocations per marker update and paint |
 | `benches/instr_git.rs` | Instruction counts for the keystroke path |

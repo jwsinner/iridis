@@ -805,14 +805,14 @@ Asked for by the founder: stop re-checking everything when only a little changed
 **Acceptance:** first status on the 100k-file synthetic repo at or below `git status` (today 63–67 ms against 51.5 ms; ide-fs walks the tree in about 30 ms); identical results to the gix full status on every fixture and in the randomized tests; still no repository writes (ADR 0223 test).
 
 ### P-03 — Session state persisted across opens
-**Status:** in progress · **Depends on:** P-01, P-02, B-06 · **Crates:** `ide-fs`, `ide-git`, `ide-index` · **Spec:** T5 · **Budgets:** `ttw.s1`, new `open.warm` (proposed by the ticket)
+**Status:** done, Linux re-stat path; FSEvents/USN backends deferred (ADRs 0301–0304) · **Depends on:** P-01, P-02, B-06 · **Crates:** `ide-fs`, `ide-git`, `ide-index` · **Spec:** T5 · **Budgets:** `ttw.s1`, new `open.warm` (proposed by the ticket)
 
 **Goal:** Save the tree snapshot, git stat cache and project index on close. On open, validate instead of rebuilding: replay macOS FSEvents (event IDs) and the Windows NTFS USN journal since the saved point; on Linux, which has no change journal, re-stat (never re-read) the saved entries.
 
 **Acceptance:** results identical to a cold open on every fixture, after scripted changes made while the IDE was closed (comparison test per OS); journal gaps or a wrapped journal fall back to a full scan; warm-open time reported against cold.
 
 ### P-04 — Tree snapshots that share structure
-**Status:** in progress · **Depends on:** B-03 · **Crates:** `ide-fs` · **Spec:** — · **Budgets:** `fs.walk` (unchanged)
+**Status:** done (ADR 0300) · **Depends on:** B-03 · **Crates:** `ide-fs` · **Spec:** — · **Budgets:** `fs.walk` (unchanged)
 
 **Goal:** Publishing a refreshed `ProjectTree` copies the whole entry list (about 3 ms per 10k entries) even when one file changed. Make a refresh cost only what changed (persistent/chunked structure), keeping stable `EntryId`s and the GUI's flat-row access.
 

@@ -114,14 +114,14 @@ fn our_ignored(t: &ProjectTree, paths: &[String]) -> BTreeSet<String> {
             match next {
                 Some(c) => {
                     cur = c;
-                    if t.entries()[c as usize].flags.contains(EntryFlags::IGNORED) {
+                    if t.entry(c).flags.contains(EntryFlags::IGNORED) {
                         ignored = true;
                         break;
                     }
                 }
                 None => {
                     assert!(cur != NO_PARENT, "{p}: not listed at the top level");
-                    let e = t.entries()[cur as usize];
+                    let e = t.entry(cur);
                     assert!(
                         e.flags.contains(EntryFlags::UNLOADED),
                         "{p}: not listed, but its parent {} is walked",
