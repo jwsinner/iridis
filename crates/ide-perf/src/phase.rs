@@ -66,11 +66,22 @@ pub enum Phase {
     /// `cargo xtask perf-e2e` counts these across the whole suite as `compile.redundant`,
     /// whose budget is 0 (ADR 0172).
     CompileRedundant = 24,
+    /// The runtime helper attached to a run of the user's app (E-01; informational).
+    RuntimeAttached = 25,
+    /// The first measured runtime-workspace refresh started (perf-e2e driver; ADR 0346):
+    /// a new tree with every supervisor expanded and a new 2,000-row process table.
+    RuntimeRefreshFullStart = 26,
+    /// That refresh's tree and table are applied and drawn. Ends `runtime.refresh.full`.
+    RuntimeRefreshFullEnd = 27,
+    /// The second measured refresh started (incremental: stamps and deltas, ADR 0292).
+    RuntimeRefreshIncrementalStart = 28,
+    /// Its models are applied and drawn. Ends `runtime.refresh.incremental`.
+    RuntimeRefreshIncrementalEnd = 29,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 25] = [
+    pub const ALL: [Phase; 30] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -96,6 +107,11 @@ impl Phase {
         Phase::JobSpawned,
         Phase::JobExited,
         Phase::CompileRedundant,
+        Phase::RuntimeAttached,
+        Phase::RuntimeRefreshFullStart,
+        Phase::RuntimeRefreshFullEnd,
+        Phase::RuntimeRefreshIncrementalStart,
+        Phase::RuntimeRefreshIncrementalEnd,
     ];
 
     /// The stable name written to trace files.
@@ -126,6 +142,11 @@ impl Phase {
             Phase::JobSpawned => "job.spawned",
             Phase::JobExited => "job.exited",
             Phase::CompileRedundant => "job.compile_redundant",
+            Phase::RuntimeAttached => "runtime.attached",
+            Phase::RuntimeRefreshFullStart => "runtime.refresh.full.start",
+            Phase::RuntimeRefreshFullEnd => "runtime.refresh.full.end",
+            Phase::RuntimeRefreshIncrementalStart => "runtime.refresh.incremental.start",
+            Phase::RuntimeRefreshIncrementalEnd => "runtime.refresh.incremental.end",
         }
     }
 
