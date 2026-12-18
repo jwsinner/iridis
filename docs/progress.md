@@ -754,3 +754,11 @@ Running log of ticket work, decisions and deviations, newest first.
   interleaved rounds' p95, full / incremental: llvmpipe 22.6 / 9.0 → 12.6 / 5.5 ms, Intel
   30.7 / 8.0 → 18.1 / 6.3 ms (budgets 25 / 10). The lead applied ADR 0391's informational
   worker/hand-off metrics. `ide-git` `stat_cache` flaked again under load (Q-01, in progress).
+- **First macOS build (founder, Apple Silicon):** the link failed in `ide-proc`'s reaper.
+  `start()` kept the pre-main constructor linked by reading `INIT`, the static in
+  `__DATA,__mod_init_func`; Apple's linker moves that section's entries into
+  `__init_offsets` and removes the section, so `INIT` had no address. Per the founder's
+  diagnosis, `start()` now refers to the constructor function `init` (ordinary code, same
+  object; `#[used]` keeps `INIT`). The `CTOR_RAN` check is unchanged. Linux debug and
+  release reaper tests pass, so the constructor is still linked there. `check-macos` cannot
+  catch this (it does not link); only the Mac build can.
