@@ -99,11 +99,14 @@ pub enum Phase {
     RuntimeRefreshFullWorkers = 35,
     /// The same for the incremental measured refresh.
     RuntimeRefreshIncrementalWorkers = 36,
+    /// The Application view (C-03, ADR 0420) shows the folder's apps, modules and
+    /// functions from the workspace index for the first time.
+    AppBrowserReady = 37,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 37] = [
+    pub const ALL: [Phase; 38] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -141,6 +144,7 @@ impl Phase {
         Phase::RunFirstRunDone,
         Phase::RuntimeRefreshFullWorkers,
         Phase::RuntimeRefreshIncrementalWorkers,
+        Phase::AppBrowserReady,
     ];
 
     /// The stable name written to trace files.
@@ -183,6 +187,7 @@ impl Phase {
             Phase::RunFirstRunDone => "run.first_run_done",
             Phase::RuntimeRefreshFullWorkers => "runtime.refresh.full.workers",
             Phase::RuntimeRefreshIncrementalWorkers => "runtime.refresh.incremental.workers",
+            Phase::AppBrowserReady => "app.browser_ready",
         }
     }
 

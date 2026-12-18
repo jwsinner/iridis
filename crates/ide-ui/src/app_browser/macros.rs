@@ -124,10 +124,7 @@ mod tests {
             split_function("SampleBank.GeneratedUser.alpha/0"),
             Some(("SampleBank.GeneratedUser", "alpha", 0))
         );
-        assert_eq!(
-            split_function("A.B.valid?/1"),
-            Some(("A.B", "valid?", 1))
-        );
+        assert_eq!(split_function("A.B.valid?/1"), Some(("A.B", "valid?", 1)));
         assert_eq!(split_function("A.<>/2"), Some(("A", "<>", 2)));
         assert_eq!(split_function("nodot/1"), None);
         assert_eq!(split_function("A.f/x"), None);

@@ -786,18 +786,31 @@ fn macro_generated_symbols() {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|e| e["location"]["uri"].as_str().is_some_and(|u| u.contains("/deps/")))
+        .filter(|e| {
+            e["location"]["uri"]
+                .as_str()
+                .is_some_and(|u| u.contains("/deps/"))
+        })
         .count();
-    eprintln!("workspace/symbol \"\" (all): {all_n} entries, {deps} under deps/, {all_bytes} bytes JSON, {all_ms:.1} ms");
+    eprintln!(
+        "workspace/symbol \"\" (all): {all_n} entries, {deps} under deps/, {all_bytes} bytes JSON, {all_ms:.1} ms"
+    );
     let mut generated: Vec<String> = all
         .as_array()
         .into_iter()
         .flatten()
         .filter(|e| {
             let n = e["name"].as_str().unwrap_or("");
-            ["alpha", "beta", "max_rate_bps", "default_currency", "MacroMade", "__struct__"]
-                .iter()
-                .any(|g| n.contains(g))
+            [
+                "alpha",
+                "beta",
+                "max_rate_bps",
+                "default_currency",
+                "MacroMade",
+                "__struct__",
+            ]
+            .iter()
+            .any(|g| n.contains(g))
         })
         .map(|e| {
             format!(

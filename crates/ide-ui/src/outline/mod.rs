@@ -1,24 +1,27 @@
-//! Application view (spec §3.2, NV-01): applications → Modules and Tests → modules →
-//! functions/arity (with clause counts) → clauses, all labeled *syntactic*. Click jumps to the
-//! line.
+//! Application view (spec §3.2, NV-01; C-03): applications → Modules and Tests → modules →
+//! functions/arity (with clause counts) → clauses, labelled *syntactic*, plus what Expert
+//! reports that the source does not show, labelled *macro*. Selecting an entry opens its
+//! source.
 //!
-//! Two inputs: the structural outline per file ([`adapter`]) and the project's application
-//! model ([`ProjectModel`], C-02), which says which apps exist and which directories are
-//! sources and tests. The model is provisional (from files) first and probed (Mix) once a
-//! trusted project's probe answers; the header says which (ADR 0135), and swapping one model
-//! for the other keeps expansion (keyed by app directory and module name). Without a model,
-//! or with no apps, modules are grouped as before (Modules / Tests).
+//! The data is an immutable [`BrowserModel`] built off the UI thread from the workspace
+//! index (ADR 0420) and swapped in by pointer ([`OutlineView::set_model`]); this view keeps
+//! only the user's expansion (by app directory, module name and function label, so it
+//! survives every swap), the filter and the selection, and flattens them into a row list
+//! rendered with `uniform_list`. Nothing is allocated per frame: labels are built with the
+//! model. A module's clauses come from parsing its file the first time it is expanded
+//! ([`OutlineEvent::NeedDetail`], ADR 0421).
 //!
-//! This module is presentation. Rows are a flat `Vec<Row>` rebuilt on expand/collapse,
-//! rendered with `uniform_list`; labels are `SharedString`s built once per update.
+//! The header line says which application model is shown (provisional, Mix, file mode)
+//! and offers its actions (ADR 0135).
 
 pub mod adapter;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
@@ -26,8 +29,10 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use adapter::{DefKind, FileOutline};
-use ide_mix::project::{App, FileModeReason, Origin, ProjectModel};
+use adapter::DefKind;
+use ide_mix::project::{FileModeReason, Origin, ProjectModel};
+
+use crate::app_browser::model::{self, BrowserModel, Expansion, Filter, Origin as From, Row};
 
 /// Emitted when the user picks an entry or a project-state action.
 pub enum OutlineEvent {
@@ -39,58 +44,41 @@ pub enum OutlineEvent {
     RetryProbe,
     /// "Show details" after a failed probe: the message and the raw output.
     ProbeDetails(SharedString, SharedString),
+    /// A module of this file was expanded and its clauses are not known yet: parse it.
+    NeedDetail(PathBuf),
 }
 
 /// The spinner for a running probe appears only after this, so a fast probe never flashes
 /// (ADR 0135).
 const SPINNER_DELAY: Duration = Duration::from_millis(150);
 
-/// A symbol for go-to-symbol.
-#[derive(Clone)]
-pub struct Symbol {
-    /// `Module` or `Module.fun/arity`.
-    pub label: SharedString,
-    /// `path:line`.
-    pub detail: SharedString,
-    /// File.
-    pub path: PathBuf,
-    /// 0-based line.
-    pub line: u32,
-    /// Module or function kind.
-    pub kind: Option<DefKind>,
-}
+actions!(
+    app_browser,
+    [Up, Down, Left, Right, Open, FocusFilter, ClearFilter]
+);
 
-struct FnEntry {
-    label: SharedString,
-    kind: DefKind,
-    clause_label: SharedString,
-    clauses: Vec<(u32, SharedString)>,
-}
-
-struct ModEntry {
-    name: SharedString,
-    file: u32,
-    line: u32,
-    /// Index into `slots`.
-    slot: u32,
-    is_test: bool,
-    functions: Vec<FnEntry>,
-}
-
-/// A top-level entry: one application of the model, or "Other files" for modules outside
-/// every app (an umbrella's root, a folder without `mix.exs`).
-struct Slot {
-    name: SharedString,
-    /// Version, or the directory relative to the root.
-    detail: SharedString,
-    /// The app's directory: the expansion key across model swaps (`None`: "Other files").
-    dir: Option<PathBuf>,
-    /// Tooltip naming what was guessed (provisional models only).
-    guessed: Option<SharedString>,
-    test_dirs: Vec<PathBuf>,
-    expanded: bool,
-    /// Modules / Tests expanded under this slot.
-    groups: [bool; 2],
+/// Key bindings (context `AppBrowser` for the rows, `AppBrowserFilter` for the filter).
+pub fn bind_keys(cx: &mut App) {
+    let ctx = Some("AppBrowser");
+    cx.bind_keys([
+        KeyBinding::new("up", Up, ctx),
+        KeyBinding::new("down", Down, ctx),
+        KeyBinding::new("left", Left, ctx),
+        KeyBinding::new("right", Right, ctx),
+        KeyBinding::new("enter", Open, ctx),
+        KeyBinding::new("escape", ClearFilter, ctx),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            },
+            FocusFilter,
+            ctx,
+        ),
+        KeyBinding::new("down", Down, Some("AppBrowserFilter")),
+        KeyBinding::new("escape", ClearFilter, Some("AppBrowserFilter")),
+    ]);
 }
 
 /// The model the view shows and its state line.
@@ -106,43 +94,31 @@ struct ProjectState {
     error: Option<(SharedString, SharedString)>,
 }
 
-/// Expansion state captured before a rebuild, restored after it.
-struct Expansion {
-    /// Expanded modules (sorted by name) and their expanded functions.
-    modules: Vec<(SharedString, Vec<SharedString>)>,
-    /// Per slot key: expanded, groups.
-    slots: Vec<(Option<PathBuf>, bool, [bool; 2])>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Row {
-    Slot(u32),
-    Group(u32, bool),
-    Module(u32),
-    Function(u32, u32),
-    Clause(u32, u32, u32),
+/// A row's identity across model swaps (for keeping the selection).
+#[derive(Clone, PartialEq, Eq)]
+enum Key {
+    Slot(Option<PathBuf>),
+    Group(Option<PathBuf>, bool),
+    Module(SharedString),
+    Function(SharedString, SharedString),
+    Clause(SharedString, SharedString, u32),
 }
 
 /// The Application view.
 pub struct OutlineView {
-    /// (project-relative path, absolute path, file name)
-    files: Vec<(SharedString, PathBuf, SharedString)>,
-    modules: Vec<ModEntry>,
-    /// Top-level entries; exactly one hidden slot when there is no model with apps.
-    slots: Vec<Slot>,
-    /// Whether slot rows are shown (the model has apps).
-    show_slots: bool,
+    model: Arc<BrowserModel>,
+    /// A model from the index was set.
+    loaded: bool,
+    expansion: Expansion,
+    filter: Filter,
+    filter_input: Entity<InputState>,
     project: Option<ProjectState>,
     spinner_timer: Option<Task<()>>,
-    mod_expanded: Vec<bool>,
-    fn_expanded: Vec<Vec<bool>>,
     rows: Vec<Row>,
-    selected: Option<Row>,
+    selected: Option<usize>,
     scroll: UniformListScrollHandle,
-    loaded: bool,
-    function_count: usize,
-    source_name: &'static str,
-    index_ms: f64,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<OutlineEvent> for OutlineView {}
@@ -152,114 +128,109 @@ const INDENT: f32 = 14.;
 
 impl OutlineView {
     /// Empty view (shows "Indexing…").
-    pub fn new() -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter modules and functions"));
+        let subs = vec![cx.subscribe_in(
+            &filter_input,
+            window,
+            |this, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let text = input.read(cx).value();
+                    this.set_filter(&text, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    // To the first entry below the groups.
+                    this.selected = this
+                        .rows
+                        .iter()
+                        .position(|r| matches!(r, Row::Module(_) | Row::Function(_)));
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )];
         Self {
-            files: Vec::new(),
-            modules: Vec::new(),
-            slots: vec![Slot::other()],
-            show_slots: false,
+            model: Arc::new(BrowserModel::default()),
+            loaded: false,
+            expansion: Expansion::default(),
+            filter: Filter::default(),
+            filter_input,
             project: None,
             spinner_timer: None,
-            mod_expanded: Vec::new(),
-            fn_expanded: Vec::new(),
             rows: Vec::new(),
             selected: None,
             scroll: UniformListScrollHandle::new(),
-            loaded: false,
-            function_count: 0,
-            source_name: "",
-            index_ms: 0.0,
+            focus: cx.focus_handle(),
+            _subs: subs,
         }
     }
 
+    /// The rows' focus handle.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
     /// Forget the current project.
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        *self = Self::new();
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model = Arc::new(BrowserModel::default());
+        self.loaded = false;
+        self.expansion = Expansion::default();
+        self.project = None;
+        self.rows.clear();
+        self.selected = None;
+        if !self.filter.is_empty() {
+            self.filter = Filter::default();
+            self.filter_input
+                .update(cx, |i, cx| i.set_value("", window, cx));
+        }
         cx.notify();
     }
 
-    /// Number of modules and functions.
-    pub fn counts(&self) -> (usize, usize) {
-        (self.modules.len(), self.function_count)
-    }
-
-    /// Whether the outline has been built.
+    /// Whether a model from the index is shown.
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
 
-    /// How long the last full build took and which source produced it.
-    pub fn build_info(&self) -> (&'static str, f64) {
-        (self.source_name, self.index_ms)
+    /// The model shown.
+    pub fn model(&self) -> &Arc<BrowserModel> {
+        &self.model
     }
 
-    /// Replace the outline. `files` are `(project-relative path, absolute path, outline)`.
-    pub fn set_outline(
+    /// Swaps in a new model: expansion and the selected entry are kept by name.
+    pub fn set_model(
         &mut self,
-        files: Vec<(String, PathBuf, FileOutline)>,
-        source_name: &'static str,
-        index_ms: f64,
+        model: Arc<BrowserModel>,
         cx: &mut Context<Self>,
-    ) {
-        self.load(files, source_name, index_ms);
+    ) -> Arc<BrowserModel> {
+        let key = self
+            .selected
+            .and_then(|i| self.rows.get(i))
+            .map(|r| self.key(*r));
+        let old = std::mem::replace(&mut self.model, model);
+        self.loaded = true;
+        self.rebuild_rows();
+        self.selected = key.and_then(|k| self.rows.iter().position(|r| self.key(*r) == k));
+        cx.notify();
+        old
+    }
+
+    fn set_filter(&mut self, text: &str, cx: &mut Context<Self>) {
+        let f = Filter::new(text);
+        if f.all == self.filter.all {
+            return;
+        }
+        self.filter = f;
+        self.rebuild_rows();
+        self.selected = None;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
-    fn load(
-        &mut self,
-        files: Vec<(String, PathBuf, FileOutline)>,
-        source_name: &'static str,
-        index_ms: f64,
-    ) {
-        // Keep expansion state across rebuilds (e.g. after a save), keyed by module name.
-        let was = self.capture();
-        self.files.clear();
-        self.modules.clear();
-        self.function_count = 0;
-        for (fi, (rel, path, outline)) in files.into_iter().enumerate() {
-            for m in outline.modules {
-                self.function_count += m.functions.len();
-                let functions = m
-                    .functions
-                    .into_iter()
-                    .map(|f| FnEntry {
-                        label: if f.arity_min < f.arity {
-                            format!("{}/{}..{}", f.name, f.arity_min, f.arity).into()
-                        } else {
-                            format!("{}/{}", f.name, f.arity).into()
-                        },
-                        kind: f.kind,
-                        clause_label: match f.clauses.len() {
-                            1 => SharedString::new_static(""),
-                            n => format!("{n} clauses").into(),
-                        },
-                        clauses: f
-                            .clauses
-                            .into_iter()
-                            .map(|c| (c.line, c.head.into()))
-                            .collect(),
-                    })
-                    .collect();
-                self.modules.push(ModEntry {
-                    name: m.name.into(),
-                    file: fi as u32,
-                    line: m.line,
-                    slot: 0,
-                    is_test: false,
-                    functions,
-                });
-            }
-            let base = SharedString::from(rel.rsplit('/').next().unwrap_or(&rel).to_owned());
-            self.files.push((rel.into(), path, base));
-        }
-        self.loaded = true;
-        self.source_name = source_name;
-        self.index_ms = index_ms;
-        self.regroup(was);
-    }
-
-    /// Replace the application model (provisional, probed or file mode); `probing`: a probe
-    /// is running. Expansion and the tree are kept: only grouping and the header change.
+    /// Replace the application model (provisional, probed or file mode) for the header;
+    /// `probing`: a probe is running. The tree regroups when the workspace rebuilds the
+    /// browser model with it.
     pub fn set_project(&mut self, model: Arc<ProjectModel>, probing: bool, cx: &mut Context<Self>) {
         let since = match &self.project {
             Some(p) if probing => p.probing_since.or_else(|| Some(Instant::now())),
@@ -277,255 +248,265 @@ impl OutlineView {
                 .ok();
             }));
         }
-        self.apply_project(model, since);
-        cx.notify();
-    }
-
-    fn apply_project(&mut self, model: Arc<ProjectModel>, since: Option<Instant>) {
-        let same = self.project.as_ref().is_some_and(|p| p.model == model);
         self.project = Some(ProjectState::new(model, since));
-        if !same {
-            let was = self.capture();
-            self.regroup(was);
-        }
+        cx.notify();
     }
 
-    fn capture(&self) -> Expansion {
-        let mut modules: Vec<(SharedString, Vec<SharedString>)> = self
-            .modules
-            .iter()
-            .zip(&self.mod_expanded)
-            .zip(&self.fn_expanded)
-            .filter(|((_, open), fns)| **open || fns.iter().any(|f| *f))
-            .map(|((m, _), fns)| {
-                let open_fns = m
-                    .functions
-                    .iter()
-                    .zip(fns)
-                    .filter(|(_, o)| **o)
-                    .map(|(f, _)| f.label.clone())
-                    .collect();
-                (m.name.clone(), open_fns)
-            })
-            .collect();
-        modules.sort_by(|a, b| a.0.cmp(&b.0));
-        // The hidden slot of a view without apps is not carried over: its defaults would
-        // expand "Other files" once the model arrives.
-        let slots = self
-            .slots
-            .iter()
-            .filter(|_| self.show_slots)
-            .map(|s| (s.dir.clone(), s.expanded, s.groups))
-            .collect();
-        Expansion { modules, slots }
-    }
-
-    /// Rebuilds slots from the model, assigns each module to its app and Modules/Tests,
-    /// sorts, and restores `was`.
-    fn regroup(&mut self, was: Expansion) {
-        let model = self.project.as_ref().map(|p| p.model.clone());
-        let apps: &[App] = model.as_ref().map_or(&[], |m| &m.apps);
-        let root = model.as_ref().map(|m| m.root.as_path());
-        self.slots = apps.iter().map(|a| Slot::app(a, root)).collect();
-        self.show_slots = !self.slots.is_empty();
-        let other = self.slots.len() as u32;
-        let mut other_used = false;
-        for m in &mut self.modules {
-            let (rel, path, _) = &self.files[m.file as usize];
-            let app = model
-                .as_ref()
-                .and_then(|md| md.app_for(path))
-                .and_then(|a| apps.iter().position(|b| b.dir == a.dir));
-            m.slot = match app {
-                Some(i) => i as u32,
-                None => {
-                    other_used = true;
-                    other
-                }
-            };
-            m.is_test = match app {
-                Some(i) => {
-                    self.slots[i].test_dirs.iter().any(|d| path.starts_with(d))
-                        || rel.ends_with("_test.exs")
-                }
-                None => is_test_path(rel),
-            };
-        }
-        if other_used || self.slots.is_empty() {
-            self.slots.push(Slot::other());
-        }
-        for (i, s) in self.slots.iter_mut().enumerate() {
-            match was.slots.iter().find(|w| w.0 == s.dir) {
-                Some(w) => (s.expanded, s.groups) = (w.1, w.2),
-                // A single app opens expanded; an umbrella's apps start collapsed.
-                None => s.expanded = i == 0 && apps.len() <= 1,
-            }
-        }
-        self.modules
-            .sort_by(|a, b| (a.slot, a.is_test, &a.name).cmp(&(b.slot, b.is_test, &b.name)));
-        self.mod_expanded = vec![false; self.modules.len()];
-        self.fn_expanded = self
-            .modules
-            .iter()
-            .map(|m| vec![false; m.functions.len()])
-            .collect();
-        for (mi, m) in self.modules.iter().enumerate() {
-            if let Ok(w) = was.modules.binary_search_by(|e| e.0.cmp(&m.name)) {
-                self.mod_expanded[mi] = true;
-                for (fi, f) in m.functions.iter().enumerate() {
-                    self.fn_expanded[mi][fi] = was.modules[w].1.contains(&f.label);
-                }
-            }
-        }
-        // Indices moved: drop the selection rather than point at another entry.
-        self.selected = None;
-        self.rebuild_rows();
-    }
-
-    /// All modules and functions, for go-to-symbol.
-    pub fn symbols(&self) -> Vec<Symbol> {
-        let mut out = Vec::with_capacity(self.modules.len() + self.function_count);
-        for m in &self.modules {
-            let (rel, path, _) = &self.files[m.file as usize];
-            out.push(Symbol {
-                label: m.name.clone(),
-                detail: format!("{rel}:{}", m.line + 1).into(),
-                path: path.clone(),
-                line: m.line,
-                kind: None,
-            });
-            for f in &m.functions {
-                let line = f.clauses.first().map_or(m.line, |c| c.0);
-                out.push(Symbol {
-                    label: format!("{}.{}", m.name, f.label).into(),
-                    detail: format!("{rel}:{}", line + 1).into(),
-                    path: path.clone(),
-                    line,
-                    kind: Some(f.kind),
-                });
-            }
-        }
-        out
-    }
-
-    /// Modules are sorted by (slot, is_test, name), so each group is one contiguous range.
     fn rebuild_rows(&mut self) {
-        self.rows.clear();
-        let mut at = 0;
-        for (si, slot) in self.slots.iter().enumerate() {
-            let si = si as u32;
-            let end = at + self.modules[at..].partition_point(|m| m.slot == si);
-            if self.show_slots {
-                if slot.dir.is_none() && at == end {
-                    continue; // "Other files" with nothing in it
-                }
-                self.rows.push(Row::Slot(si));
-                if !slot.expanded {
-                    at = end;
-                    continue;
-                }
+        let mut rows = std::mem::take(&mut self.rows);
+        model::flatten(&self.model, &self.expansion, &self.filter, &mut rows);
+        self.rows = rows;
+    }
+
+    fn key(&self, row: Row) -> Key {
+        let m = &self.model;
+        match row {
+            Row::Slot(s) => Key::Slot(m.slots[s as usize].dir.clone()),
+            Row::Group(s, t) => Key::Group(m.slots[s as usize].dir.clone(), t),
+            Row::Module(i) => Key::Module(m.modules[i as usize].name.clone()),
+            Row::Function(f) => {
+                let f = &m.functions[f as usize];
+                Key::Function(m.modules[f.module as usize].name.clone(), f.label.clone())
             }
-            let split = at + self.modules[at..end].partition_point(|m| !m.is_test);
-            for (is_test, range) in [(false, at..split), (true, split..end)] {
-                if range.is_empty() {
-                    continue;
-                }
-                self.rows.push(Row::Group(si, is_test));
-                if !slot.groups[is_test as usize] {
-                    continue;
-                }
-                for mi in range {
-                    self.rows.push(Row::Module(mi as u32));
-                    if !self.mod_expanded[mi] {
-                        continue;
-                    }
-                    for (fi, f) in self.modules[mi].functions.iter().enumerate() {
-                        self.rows.push(Row::Function(mi as u32, fi as u32));
-                        if self.fn_expanded[mi][fi] && f.clauses.len() > 1 {
-                            for ci in 0..f.clauses.len() {
-                                self.rows.push(Row::Clause(mi as u32, fi as u32, ci as u32));
-                            }
-                        }
-                    }
-                }
+            Row::Clause(f, c) => {
+                let f = &m.functions[f as usize];
+                Key::Clause(
+                    m.modules[f.module as usize].name.clone(),
+                    f.label.clone(),
+                    c - f.clause_start,
+                )
             }
-            at = end;
         }
     }
 
-    fn jump(&self, mi: u32, line: u32, cx: &mut Context<Self>) {
-        let m = &self.modules[mi as usize];
-        cx.emit(OutlineEvent::Jump(
-            self.files[m.file as usize].1.clone(),
-            line,
-        ));
+    /// Whether `row` is open (`None`: it cannot open).
+    fn is_open(&self, row: Row) -> Option<bool> {
+        let m = &self.model;
+        match row {
+            Row::Slot(s) => Some(self.expansion.slot(m, s).0),
+            Row::Group(s, t) => Some(self.expansion.slot(m, s).1[t as usize]),
+            Row::Module(i) => Some(self.expansion.modules.contains(&m.modules[i as usize].name)),
+            Row::Function(fi) => {
+                let f = &m.functions[fi as usize];
+                (f.clause_count() > 1).then(|| {
+                    let mn = &m.modules[f.module as usize].name;
+                    self.expansion
+                        .functions
+                        .contains(&(mn.clone(), f.label.clone()))
+                })
+            }
+            Row::Clause(..) => None,
+        }
     }
 
-    fn click(&mut self, row: Row, cx: &mut Context<Self>) {
-        self.selected = Some(row);
+    /// Opens or closes `row`; asks for the clauses of a module opened for the first time.
+    fn toggle(&mut self, row: Row, cx: &mut Context<Self>) {
+        let Some(open) = self.is_open(row) else {
+            return;
+        };
+        let m = self.model.clone();
         match row {
-            Row::Slot(si) => {
-                let s = &mut self.slots[si as usize];
-                s.expanded = !s.expanded;
-                self.rebuild_rows();
-            }
-            Row::Group(si, t) => {
-                let g = &mut self.slots[si as usize].groups[t as usize];
-                *g = !*g;
-                self.rebuild_rows();
-            }
-            Row::Module(mi) => {
-                self.mod_expanded[mi as usize] = !self.mod_expanded[mi as usize];
-                self.rebuild_rows();
-                self.jump(mi, self.modules[mi as usize].line, cx);
-            }
-            Row::Function(mi, fi) => {
-                let f = &self.modules[mi as usize].functions[fi as usize];
-                let line = f.clauses[0].0;
-                if f.clauses.len() > 1 {
-                    let e = &mut self.fn_expanded[mi as usize][fi as usize];
-                    *e = !*e;
-                    self.rebuild_rows();
+            Row::Slot(s) | Row::Group(s, _) => {
+                let dir = m.slots[s as usize].dir.clone();
+                let mut st = self.expansion.slot(&m, s);
+                match row {
+                    Row::Slot(_) => st.0 = !open,
+                    Row::Group(_, t) => st.1[t as usize] = !open,
+                    _ => {}
                 }
-                self.jump(mi, line, cx);
+                self.expansion.slots.insert(dir, st);
             }
-            Row::Clause(mi, fi, ci) => {
-                let line = self.modules[mi as usize].functions[fi as usize].clauses[ci as usize].0;
-                self.jump(mi, line, cx);
+            Row::Module(i) => {
+                let md = &m.modules[i as usize];
+                if open {
+                    self.expansion.modules.remove(&md.name);
+                } else {
+                    self.expansion.modules.insert(md.name.clone());
+                    if !md.detailed && md.origin == From::Syntactic {
+                        cx.emit(OutlineEvent::NeedDetail(
+                            m.files[md.file as usize].path.clone(),
+                        ));
+                    }
+                }
             }
+            Row::Function(fi) => {
+                let f = &m.functions[fi as usize];
+                let k = (m.modules[f.module as usize].name.clone(), f.label.clone());
+                if open {
+                    self.expansion.functions.remove(&k);
+                } else {
+                    self.expansion.functions.insert(k);
+                }
+            }
+            Row::Clause(..) => {}
+        }
+        let key = self
+            .selected
+            .and_then(|i| self.rows.get(i))
+            .map(|r| self.key(*r));
+        self.rebuild_rows();
+        self.selected = key.and_then(|k| self.rows.iter().position(|r| self.key(*r) == k));
+    }
+
+    /// Where `row` points: (file, line).
+    fn target(&self, row: Row) -> Option<(PathBuf, u32)> {
+        let m = &self.model;
+        let at = |mi: u32, line: u32| {
+            (
+                m.files[m.modules[mi as usize].file as usize].path.clone(),
+                line,
+            )
+        };
+        match row {
+            Row::Module(i) => Some(at(i, m.modules[i as usize].line)),
+            Row::Function(fi) => {
+                let f = &m.functions[fi as usize];
+                Some(at(f.module, f.line))
+            }
+            Row::Clause(fi, ci) => {
+                let f = &m.functions[fi as usize];
+                Some(at(f.module, m.clauses[ci as usize].line))
+            }
+            Row::Slot(_) | Row::Group(..) => None,
+        }
+    }
+
+    fn click(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(&row) = self.rows.get(ix) else {
+            return;
+        };
+        self.selected = Some(ix);
+        self.toggle(row, cx);
+        if let Some((path, line)) = self.target(row) {
+            cx.emit(OutlineEvent::Jump(path, line));
         }
         cx.notify();
+    }
+
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let ix = ix.min(self.rows.len() - 1);
+        self.selected = Some(ix);
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.selected.map_or(0, |i| i.saturating_sub(1));
+        self.select(ix, cx);
+    }
+
+    fn on_down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            // From the filter: into the list.
+            window.focus(&self.focus, cx);
+            self.select(0, cx);
+            return;
+        }
+        let ix = self.selected.map_or(0, |i| i + 1);
+        self.select(ix, cx);
+    }
+
+    fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected else { return };
+        let row = self.rows[ix];
+        if self.is_open(row) == Some(true) {
+            self.toggle(row, cx);
+            cx.notify();
+            return;
+        }
+        // To the parent: the nearest row above with a smaller depth.
+        let d = self.depth(row);
+        if let Some(p) = (0..ix).rev().find(|&i| self.depth(self.rows[i]) < d) {
+            self.select(p, cx);
+        }
+    }
+
+    fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected else { return };
+        let row = self.rows[ix];
+        match self.is_open(row) {
+            Some(false) => {
+                self.toggle(row, cx);
+                cx.notify();
+            }
+            Some(true) => self.select(ix + 1, cx),
+            None => {}
+        }
+    }
+
+    fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected else { return };
+        let row = self.rows[ix];
+        match self.target(row) {
+            Some((path, line)) => cx.emit(OutlineEvent::Jump(path, line)),
+            None => {
+                self.toggle(row, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_input.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    fn on_clear_filter(&mut self, _: &ClearFilter, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.filter.is_empty() {
+            self.filter_input
+                .update(cx, |i, cx| i.set_value("", window, cx));
+            self.set_filter("", cx);
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    fn depth(&self, row: Row) -> usize {
+        let s = self.model.show_slots as usize;
+        match row {
+            Row::Slot(_) => 0,
+            Row::Group(..) => s,
+            Row::Module(_) => 1 + s,
+            Row::Function(_) => 2 + s,
+            Row::Clause(..) => 3 + s,
+        }
     }
 
     fn render_rows(
         &mut self,
         range: std::ops::Range<usize>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (fg, muted, sel_bg, hover_bg) = (
+        let (fg, muted, sel_bg, hover_bg, ring) = (
             theme.foreground,
             theme.muted_foreground,
             theme.list_active,
             theme.list_hover,
+            theme.ring,
         );
-        let (c_mod, c_def, c_defp, c_macro) = (
+        let (c_mod, c_def, c_defp, c_macro, c_app, c_gen) = (
             theme.cyan,
             theme.blue,
             theme.muted_foreground,
             theme.magenta,
+            theme.green,
+            theme.yellow,
         );
         let mono = theme.mono_font_family.clone();
-        let c_app = theme.green;
-        let s = self.show_slots as usize;
+        let focused = self.focus.contains_focused(window, cx);
+        let m = self.model.clone();
         range
             .filter_map(|ix| {
                 let row = *self.rows.get(ix)?;
-                let selected = self.selected == Some(row);
-                let (depth, chevron, badge, badge_color, label, detail, detail_mono): (
-                    usize,
-                    Option<bool>,
+                let selected = self.selected == Some(ix);
+                let chevron = self.is_open(row);
+                let depth = self.depth(row);
+                let mut generated = false;
+                let mut tip: Option<SharedString> = None;
+                let (badge, badge_color, label, detail, mono_label): (
                     &'static str,
                     Hsla,
                     SharedString,
@@ -533,10 +514,9 @@ impl OutlineView {
                     bool,
                 ) = match row {
                     Row::Slot(si) => {
-                        let slot = &self.slots[si as usize];
+                        let slot = &m.slots[si as usize];
+                        tip = slot.guessed.clone();
                         (
-                            0,
-                            Some(slot.expanded),
                             if slot.dir.is_some() { "A" } else { "" },
                             c_app,
                             slot.name.clone(),
@@ -544,9 +524,7 @@ impl OutlineView {
                             false,
                         )
                     }
-                    Row::Group(si, t) => (
-                        s,
-                        Some(self.slots[si as usize].groups[t as usize]),
+                    Row::Group(_, t) => (
                         "",
                         fg,
                         SharedString::new_static(if t { "Tests" } else { "Modules" }),
@@ -554,55 +532,43 @@ impl OutlineView {
                         false,
                     ),
                     Row::Module(mi) => {
-                        let m = &self.modules[mi as usize];
+                        let md = &m.modules[mi as usize];
+                        generated = md.origin == From::Macro;
                         (
-                            1 + s,
-                            Some(self.mod_expanded[mi as usize]),
                             "M",
                             c_mod,
-                            m.name.clone(),
-                            self.files[m.file as usize].2.clone(),
+                            md.name.clone(),
+                            m.files[md.file as usize].name.clone(),
                             false,
                         )
                     }
-                    Row::Function(mi, fi) => {
-                        let f = &self.modules[mi as usize].functions[fi as usize];
-                        let multi = f.clauses.len() > 1;
+                    Row::Function(fi) => {
+                        let f = &m.functions[fi as usize];
+                        generated = f.origin == From::Macro;
                         let (b, c) = match f.kind {
                             DefKind::Def | DefKind::Defdelegate => ("f", c_def),
                             DefKind::Defp => ("p", c_defp),
                             DefKind::Defmacro | DefKind::Defmacrop => ("m", c_macro),
                             DefKind::Defguard | DefKind::Defguardp => ("g", c_macro),
                         };
-                        (
-                            2 + s,
-                            multi.then_some(self.fn_expanded[mi as usize][fi as usize]),
-                            b,
-                            c,
-                            f.label.clone(),
-                            f.clause_label.clone(),
-                            false,
-                        )
+                        (b, c, f.label.clone(), f.count.clone(), false)
                     }
-                    Row::Clause(mi, fi, ci) => {
-                        let (line, head) =
-                            &self.modules[mi as usize].functions[fi as usize].clauses[ci as usize];
-                        let _ = line;
-                        (
-                            3 + s,
-                            None,
-                            "",
-                            fg,
-                            head.clone(),
-                            SharedString::new_static(""),
-                            true,
-                        )
-                    }
+                    Row::Clause(_, ci) => (
+                        "",
+                        fg,
+                        m.clauses[ci as usize].head.clone(),
+                        SharedString::new_static(""),
+                        true,
+                    ),
                 };
-                let guessed = match row {
-                    Row::Slot(si) => self.slots[si as usize].guessed.clone(),
-                    _ => None,
-                };
+                if generated {
+                    tip = Some(SharedString::new_static(
+                        "Reported by Expert from compilation; not in the source as parsed \
+                         (generated by a macro, or written in a way the syntactic index does \
+                         not resolve). Opens the macro call.",
+                    ));
+                }
+                let guessed = matches!(row, Row::Slot(_)) && tip.is_some();
                 Some(
                     div()
                         .id(("ol", ix))
@@ -616,6 +582,7 @@ impl OutlineView {
                         .text_sm()
                         .text_color(fg)
                         .when(selected, |d| d.bg(sel_bg))
+                        .when(selected && focused, |d| d.border_1().border_color(ring))
                         .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
                         .child(div().w(px(14.)).flex_none().children(chevron.map(|open| {
                             Icon::new(if open {
@@ -642,15 +609,16 @@ impl OutlineView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .when(detail_mono, |d| {
+                                .when(mono_label, |d| {
                                     d.font_family(mono.clone()).text_xs().text_color(muted)
                                 })
+                                .when(generated, |d| d.italic())
                                 .when(matches!(row, Row::Group(..) | Row::Slot(_)), |d| {
                                     d.font_weight(FontWeight::SEMIBOLD)
                                 })
                                 .child(label),
                         )
-                        .when(guessed.is_some(), |d| {
+                        .when(guessed, |d| {
                             d.child(
                                 div()
                                     .flex_none()
@@ -659,7 +627,20 @@ impl OutlineView {
                                     .child("guessed"),
                             )
                         })
-                        .when_some(guessed, |d, text| {
+                        .when(generated, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(c_gen)
+                                    .text_xs()
+                                    .text_color(c_gen)
+                                    .child("macro"),
+                            )
+                        })
+                        .when_some(tip, |d, text| {
                             d.tooltip(move |window, cx| {
                                 Tooltip::new(text.clone()).build(window, cx)
                             })
@@ -676,7 +657,10 @@ impl OutlineView {
                                     .child(detail),
                             )
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| this.click(row, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.click(ix, cx)
+                        }))
                         .into_any_element(),
                 )
             })
@@ -699,13 +683,9 @@ impl Render for OutlineView {
             .border_b_1()
             .border_color(border)
             .child(if self.loaded {
-                format!(
-                    "{} modules · {} functions",
-                    self.modules.len(),
-                    self.function_count
-                )
+                self.model.summary.clone()
             } else {
-                "Indexing…".to_owned()
+                SharedString::new_static("Indexing…")
             })
             .child(
                 div()
@@ -718,12 +698,25 @@ impl Render for OutlineView {
                     .child(adapter::ORIGIN_LABEL),
             );
         let state = self.render_project_state(cx);
-        let body = if self.loaded && self.modules.is_empty() && !self.show_slots {
+        let filter = div()
+            .key_context("AppBrowserFilter")
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(border)
+            .on_action(cx.listener(Self::on_down))
+            .on_action(cx.listener(Self::on_clear_filter))
+            .child(Input::new(&self.filter_input).small().cleanable(true));
+        let body = if self.loaded && self.rows.is_empty() {
             div()
                 .p_3()
                 .text_sm()
                 .text_color(muted)
-                .child("No Elixir modules found")
+                .child(if self.filter.is_empty() {
+                    "No Elixir modules found"
+                } else {
+                    "No matches"
+                })
                 .into_any_element()
         } else {
             div()
@@ -744,11 +737,22 @@ impl Render for OutlineView {
                 .into_any_element()
         };
         div()
+            .id("app-browser")
+            .key_context("AppBrowser")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_up))
+            .on_action(cx.listener(Self::on_down))
+            .on_action(cx.listener(Self::on_left))
+            .on_action(cx.listener(Self::on_right))
+            .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_focus_filter))
+            .on_action(cx.listener(Self::on_clear_filter))
             .size_full()
             .flex()
             .flex_col()
             .child(header)
             .children(state)
+            .child(filter)
             .child(body)
     }
 }
@@ -853,55 +857,6 @@ impl OutlineView {
     }
 }
 
-impl Slot {
-    fn other() -> Self {
-        Slot {
-            name: SharedString::new_static("Other files"),
-            detail: SharedString::new_static(""),
-            dir: None,
-            guessed: None,
-            test_dirs: Vec::new(),
-            expanded: true,
-            groups: [true, false],
-        }
-    }
-
-    fn app(a: &App, root: Option<&Path>) -> Self {
-        let mut guesses = Vec::new();
-        if !a.name_declared {
-            guesses.push("the name (from the folder)");
-        }
-        if !a.paths_exact {
-            guesses.push("the source and test paths");
-        }
-        if !a.deps_exact {
-            guesses.push("the dependencies");
-        }
-        let detail = match (&a.version, root.and_then(|r| a.dir.strip_prefix(r).ok())) {
-            (Some(v), _) => SharedString::from(v.clone()),
-            (None, Some(rel)) if !rel.as_os_str().is_empty() => {
-                rel.to_string_lossy().replace('\\', "/").into()
-            }
-            _ => SharedString::new_static(""),
-        };
-        Slot {
-            name: a.name.clone().into(),
-            detail,
-            dir: Some(a.dir.clone()),
-            guessed: (!guesses.is_empty()).then(|| {
-                format!(
-                    "Read from files without running mix.exs; guessed: {}.",
-                    guesses.join(", ")
-                )
-                .into()
-            }),
-            test_dirs: a.test_dirs().collect(),
-            expanded: false,
-            groups: [true, false],
-        }
-    }
-}
-
 impl ProjectState {
     fn new(model: Arc<ProjectModel>, probing_since: Option<Instant>) -> Self {
         let label = match &model.origin {
@@ -940,41 +895,14 @@ impl ProjectState {
     }
 }
 
-/// Without an application model: test files by path convention.
-fn is_test_path(rel: &str) -> bool {
-    rel.starts_with("test/") || rel.contains("/test/") || rel.ends_with("_test.exs")
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
 
     use ide_mix::project::{App, FileModeReason, Origin, ProjectModel};
 
-    use super::adapter::{ClauseItem, DefKind, FileOutline, FunctionItem, ModuleItem};
-    use super::{OutlineView, Row};
-
-    fn file(root: &Path, rel: &str, module: &str) -> (String, PathBuf, FileOutline) {
-        let f = FunctionItem {
-            name: "run".into(),
-            arity: 0,
-            arity_min: 0,
-            kind: DefKind::Def,
-            clauses: vec![ClauseItem {
-                line: 1,
-                head: "run()".into(),
-            }],
-        };
-        let outline = FileOutline {
-            modules: vec![ModuleItem {
-                name: module.into(),
-                line: 0,
-                functions: vec![f],
-            }],
-        };
-        (rel.into(), root.join(rel), outline)
-    }
+    use super::ProjectState;
 
     fn app(root: &Path, name: &str, exact: bool) -> App {
         App {
@@ -991,142 +919,29 @@ mod tests {
         }
     }
 
-    fn umbrella(root: &Path, origin: Origin) -> Arc<ProjectModel> {
+    fn umbrella(root: &Path, origin: Origin) -> ProjectModel {
         let exact = origin == Origin::Probed;
-        Arc::new(ProjectModel {
+        ProjectModel {
             root: root.into(),
             origin,
             umbrella: true,
             apps_path: Some("apps".into()),
             apps: vec![app(root, "ledger", exact), app(root, "notify", exact)],
             probe: None,
-        })
-    }
-
-    fn labels(v: &OutlineView) -> Vec<String> {
-        v.rows
-            .iter()
-            .map(|r| match *r {
-                Row::Slot(s) => format!("app {}", v.slots[s as usize].name),
-                Row::Group(_, t) => if t { "Tests" } else { "Modules" }.to_owned(),
-                Row::Module(m) => format!("mod {}", v.modules[m as usize].name),
-                Row::Function(m, f) => {
-                    format!("fn {}", v.modules[m as usize].functions[f as usize].label)
-                }
-                Row::Clause(..) => "clause".to_owned(),
-            })
-            .collect()
-    }
-
-    fn row_of(v: &OutlineView, label: &str) -> Row {
-        let i = labels(v).iter().position(|l| l == label).unwrap();
-        v.rows[i]
+        }
     }
 
     #[test]
-    fn modules_group_by_app_and_keep_expansion_from_provisional_to_probed() {
+    fn header_says_which_model_and_offers_its_actions() {
         let root = Path::new("/p");
-        let mut v = OutlineView::new();
-        v.load(
-            vec![
-                file(root, "apps/ledger/lib/ledger.ex", "Ledger"),
-                file(root, "apps/ledger/test/ledger_test.exs", "LedgerTest"),
-                file(root, "apps/notify/lib/notify.ex", "Notify"),
-                file(root, "mix.exs", "Umbrella.MixProject"),
-            ],
-            "test",
-            0.0,
-        );
-        // No model yet: the flat Modules / Tests grouping.
-        assert_eq!(
-            labels(&v),
-            [
-                "Modules",
-                "mod Ledger",
-                "mod Notify",
-                "mod Umbrella.MixProject",
-                "Tests"
-            ]
-        );
-
-        v.apply_project(umbrella(root, Origin::Provisional), None);
-        assert_eq!(
-            labels(&v),
-            ["app ledger", "app notify", "app Other files"],
-            "umbrella apps and other files start collapsed"
-        );
-        assert!(v.slots[0].guessed.as_ref().unwrap().contains("guessed"));
-        let ledger = row_of(&v, "app ledger");
-        v.rebuild_rows();
-        let Row::Slot(si) = ledger else { panic!() };
-        v.slots[si as usize].expanded = true;
-        v.slots[si as usize].groups = [true, true];
-        v.rebuild_rows();
-        assert_eq!(
-            labels(&v),
-            [
-                "app ledger",
-                "Modules",
-                "mod Ledger",
-                "Tests",
-                "mod LedgerTest",
-                "app notify",
-                "app Other files"
-            ]
-        );
-        let Row::Module(mi) = row_of(&v, "mod Ledger") else {
-            panic!()
-        };
-        v.mod_expanded[mi as usize] = true;
-        v.rebuild_rows();
-
-        // The probe answers: same apps, exact facts. Nothing collapses.
-        let before = labels(&v);
-        v.apply_project(umbrella(root, Origin::Probed), None);
-        assert_eq!(labels(&v), before);
-        assert!(v.slots.iter().all(|s| s.guessed.is_none()));
-        assert_eq!(
-            v.project.as_ref().unwrap().label.as_ref(),
-            "Mix · dev",
-            "probed label"
-        );
-
-        // A failed re-probe keeps the provisional apps and shows the error.
-        let failed = (*umbrella(root, Origin::Provisional))
-            .clone()
-            .into_file_mode(ide_mix::ProbeError::NoElixir);
-        v.apply_project(Arc::new(failed), None);
-        assert_eq!(labels(&v), before);
-        let p = v.project.as_ref().unwrap();
-        assert!(p.error.as_ref().unwrap().0.contains("Elixir"));
+        let p = ProjectState::new(Arc::new(umbrella(root, Origin::Provisional)), None);
         assert_eq!(p.label.as_ref(), "Provisional · read from files");
-    }
-
-    #[test]
-    fn single_app_opens_expanded_and_no_mix_project_offers_candidates() {
-        let root = Path::new("/s");
-        let mut v = OutlineView::new();
-        v.load(
-            vec![
-                file(root, "lib/a.ex", "A"),
-                file(root, "test/a_test.exs", "ATest"),
-            ],
-            "test",
-            0.0,
-        );
-        let mut one = app(root, "a", true);
-        one.dir = root.into();
-        let model = ProjectModel {
-            root: root.into(),
-            origin: Origin::Provisional,
-            umbrella: false,
-            apps_path: None,
-            apps: vec![one],
-            probe: None,
-        };
-        v.apply_project(Arc::new(model), None);
-        assert_eq!(labels(&v), ["app a", "Modules", "mod A", "Tests"]);
-
+        let p = ProjectState::new(Arc::new(umbrella(root, Origin::Probed)), None);
+        assert_eq!(p.label.as_ref(), "Mix · dev");
+        let failed =
+            umbrella(root, Origin::Provisional).into_file_mode(ide_mix::ProbeError::NoElixir);
+        let p = ProjectState::new(Arc::new(failed), None);
+        assert!(p.error.as_ref().unwrap().0.contains("Elixir"));
         let none = ProjectModel {
             root: root.into(),
             origin: Origin::FileMode(FileModeReason::NoMixProject {
@@ -1137,9 +952,7 @@ mod tests {
             apps: Vec::new(),
             probe: None,
         };
-        v.apply_project(Arc::new(none), None);
-        assert_eq!(labels(&v), ["Modules", "mod A", "Tests"]);
-        let p = v.project.as_ref().unwrap();
+        let p = ProjectState::new(Arc::new(none), None);
         assert_eq!(p.candidates[0].1.as_ref(), "Open server");
     }
 }

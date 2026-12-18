@@ -220,6 +220,12 @@ impl Pipeline {
                     ..ProvisionOptions::default()
                 };
                 let mut cfg = SessionConfig::new(root, (*tc).clone(), expert);
+                // An empty `workspace/symbol` query lists every definition (Expert's
+                // default minimum is 2 characters): the Application view's macro-generated
+                // entries (ADR 0423).
+                cfg.settings = Some(serde_json::json!({
+                    "workspaceSymbols": { "minQueryLength": 0 }
+                }));
                 // Called on the session thread after every delivery; never blocks.
                 cfg.waker = Some(Arc::new(move || {
                     let _ = waker_tx.try_send(());
@@ -268,6 +274,9 @@ pub enum ServicesEvent {
     Session,
     /// Diagnostics for one file.
     Diagnostics(FileDiagnostics),
+    /// Expert answered for the first time, or finished a build or indexing pass: its
+    /// `workspace/symbol` store may have changed (C-03, ADR 0423).
+    ExpertBuilt,
     /// Whether tests can run changed (D-02): trust, the toolchain, the ExUnit formatter.
     /// Read [`ProjectServices::test_context`] for the current state.
     Runnable,
@@ -1121,11 +1130,17 @@ impl ProjectServices {
                     self.expert_status =
                         format!("answers definitions ({ms:.0} ms after spawn)").into();
                     perf::check_exit(Phase::ExpertReady, cx);
+                    cx.emit(ServicesEvent::ExpertBuilt);
                 }
                 Event::Progress(p) => {
                     log::debug!("Expert progress: {p:?}");
                     if p.done {
-                        self.progress.remove(&p.token);
+                        if self.progress.remove(&p.token).is_some()
+                            && self.progress.is_empty()
+                            && self.semantic
+                        {
+                            cx.emit(ServicesEvent::ExpertBuilt);
+                        }
                     } else {
                         self.progress
                             .insert(p.token, (p.title.into(), p.percentage));
