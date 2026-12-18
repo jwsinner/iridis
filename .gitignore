@@ -2,3 +2,4 @@
 /perf/results/*/tmp
 *.swp
 .DS_Store
+/.claude/
