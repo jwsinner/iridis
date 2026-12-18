@@ -101,6 +101,11 @@ handles). Warm-on-open jobs are lowered after spawn (one-way is fine for a one-o
    outcome; the record answers "what exactly ran, with which toolchain".
 
 ## Consequences
+- Checked against real Mix 1.20.5 (`crates/ide-mix/tests/jobs.rs`, `IRIDIS_ELIXIR_TESTS=1`). A CLI
+  `mix compile` holding the build lock makes the queue's compile show `WaitingForMix { Build,
+  held_by: <CLI pid> }` for about 3.7 s. When it gets the lock, it has nothing left to compile
+  and exits silently, so `Finished` ends the wait (no `Resumed`). The run dock must treat
+  either one as leaving the waiting state.
 - The GUI must route test runs through `reserve` (checklist in `crates/ide-mix/README.md`).
 - `JobKind::writes_build_root` is true for every kind today (conservative: `format` may
   compile plugins, `deps.get` rewrites `deps/`); a later ticket may exempt `format` without

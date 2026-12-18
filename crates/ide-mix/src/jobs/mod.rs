@@ -55,7 +55,9 @@ use crate::doctor::ToolKind;
 use crate::toolchain::{Method, Toolchain};
 use crate::trust::{Revocation, TrustedProject, canonical_or_lexical, is_within};
 
-pub use classify::{MixLock, compile_task, mix_task, parse_lock_wait, task_compiles};
+pub use classify::{
+    MixLock, compile_task, compiles_with, mix_task, parse_lock_wait, task_compiles,
+};
 pub use priority::{Background, BackgroundId, PriorityPolicy};
 
 use priority::Coordinator;
