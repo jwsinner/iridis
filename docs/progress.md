@@ -48,7 +48,11 @@ Running log of ticket work, decisions and deviations, newest first.
     `fixtures/manifest.toml` (ADR 0445, exact line).
   - Screenshots: `docs/demo/img/hex-remove-*.png`, `hex-removed.png`,
     `hex-package-remove.png`, `hex-add-footer.png`.
-  - PERF_PLACEHOLDER
+  - No regression (paired main/branch, both renderers, load 17–40):
+    - `edit.input` work p95 6.95 / 6.95 ms (main 6.91 / 6.80);
+    - Intel `ttw.s1` p50 52.9 ms (main 52.5, paired −0.16 ms);
+    - `launch.cold` rounds disagree in sign, and the branch is slower in 17–23 of 40 pairs;
+    - the only new work before the first frame is one key binding.
 
 - **P-08** large-file work on the UI thread (ADRs 0430–0435, `docs/perf/p-08-large-file.md`):
   - Measured first, in 14 interleaved rounds per renderer (main + instrumentation vs
