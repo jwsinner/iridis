@@ -1,6 +1,6 @@
 # 0003 — Frontend: GPUI with gpui-kit (provisional until A-04's measurements)
 
-**Status:** accepted, provisional: confirmed or reversed by the A-04 measurements (A-06)  
+**Status:** accepted: confirmed by Gate A (ADR 0004), with unmeasured items tracked there  
 **Date:** 2026-12-18 · **Decided by:** lead agent (Claude) under spec §13.0 (A-06 was a founder decision; §13.0 delegates it) · **Tickets:** A-04, A-05, A-06
 
 ## Context

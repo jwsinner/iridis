@@ -43,7 +43,7 @@ These change or extend spec 0.4. They are folded into spec 0.5 after A-14 (§8 l
 | T3 | **Performance is designed against the hardware floor**, not profiled afterwards: speed-of-light analysis before code, achieved ÷ floor reported, deterministic instruction and allocation counts in CI, hot-crate lint rules. | Adopted | §3.3–3.5 |
 | T4 | **As fast or faster than named comparators** on matched workloads: VS Code + Expert, Zed + Expert, IntelliJ IDEA + its current Elixir plugin. Baselines measured in A-03. | Adopted; comparator list to confirm (§9) | §3.2 |
 | T5 | **IDE never adds compile work.** No IDE-initiated compiles except opt-in warm-on-open; user-triggered compiles and tests take priority over Expert's background compile; VMs are kept warm (IEx `recompile`, Phoenix code reloader) rather than restarted. | Adopted | C-05, C-08, C-10 |
-| T6 | **Stale-test runs on save** (`mix test --stale`) promoted from P1 to alpha, opt-in. | Proposed; confirm (§9) | D-04 |
+| T6 | **Stale-test runs on save** (`mix test --stale`) promoted from P1 to alpha, opt-in. | Adopted (ADR 0004): new P0 TE-05 | D-04 |
 | T7 | **Cold workspace index may use a purpose-built scanner** instead of tree-sitter, if A-10 shows tree-sitter is far above the floor. Tree-sitter stays for open buffers. | Conditional | A-10, A-10b |
 | T8 | **Licensing kept open for charging later:** permissive-only dependencies, no GPL/AGPL code, sole copyright until a contributor policy exists. | Adopted | §2 |
 | T9 | **UI-independent core.** All domain logic lives in crates with no UI dependency, so the frontend can change without touching the core, and a future paid module can be a separate crate. | Adopted | §4 |
@@ -446,7 +446,7 @@ Record in `docs/adr/0004-gate-a.md`: results per OS, frontend decision (A-06), s
 
 ### 7.1 Phase B — Dependable editing shell ◆
 
-All B tickets: **Status** `blocked (A-14)` until the frontend is chosen, then `ready`. Core-crate parts of B-01, B-03, B-04 and B-05 can start after A-10 because they are UI-independent.
+All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; frontend GPUI). Core-crate parts of B-01, B-03, B-04 and B-05 can start after A-10 because they are UI-independent.
 
 ### B-01 — Document store
 **Depends on:** A-10 · **Crates:** `ide-doc` · **Spec:** ED-01, UX-02 · **Budgets:** `edit.input` (core share), `edit.open`

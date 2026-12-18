@@ -115,3 +115,7 @@ Running log of ticket work, decisions and deviations, newest first.
   `launch.cold` 189 ms, s1 369 ms (1.5× floor), s2 202 ms. Findings: ~90 ms of s1 is
   gpui-component compiling tree-sitter queries on the UI thread (B-02 fix); Expert fails
   under a non-UTF-8 locale (C-04: set the child's locale); toolchain resolve (192 ms) gates s3/s4.
+- **A-14 Gate A** (ADR 0004): passed with tracked gaps. Frontend GPUI confirmed (ADR 0003).
+  §9 answered: comparators unchanged; `launch.cold` ≤ 500 ms stays hard; T6 adopted as TE-05;
+  licensing and contributor policy stay deferred. Phase B tickets are `ready`. Carried gaps:
+  A-03 comparators, real-GPU memory/latency, IME/screen readers, macOS GUI and Elixir runs.

@@ -10,7 +10,8 @@ decision and the Gate A record. Other decisions start at 0005.
 
 | # | Decision | Status |
 |---|---|---|
-| [0003](0003-frontend-decision.md) | Frontend: GPUI + gpui-kit (provisional until A-04 measurements) | accepted, provisional |
+| [0003](0003-frontend-decision.md) | Frontend: GPUI + gpui-kit | accepted (confirmed by 0004) |
+| [0004](0004-gate-a.md) | Gate A: Phase A results per OS, §9 answers, Phase B ready | accepted |
 | [0005](0005-interim-ci-and-repository.md) | Interim CI tiers and private GitHub repository | accepted |
 | [0006](0006-hot-crate-lint-mechanism.md) | Hot-crate code rules via per-crate clippy.toml | accepted |
 | [0007](0007-overnight-work-order-and-windows-demo.md) | Demo-first work order for the first session; Windows demo via hosted CI | accepted |
