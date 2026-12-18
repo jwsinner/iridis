@@ -31,7 +31,9 @@ pub mod model;
 mod nodes;
 mod protocol;
 pub mod render;
+mod run;
 mod session;
+pub mod source;
 pub mod term;
 
 pub use launch::{
@@ -47,6 +49,10 @@ pub use protocol::{
     PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION, PathStep, PeerKind, ProcRef,
     ProcessList, ProcessOptions, ProcessRow, ProcessSelection, ProcessStatus, RuntimeError,
     SOURCE_LIMIT, STREAMS, SourceInfo, StateOptions, StateSnapshot, Target, code, method,
+};
+pub use run::{
+    Connection, LaunchMode, RunIdentity, RunOptions, RunState, RunStatus, RuntimeRun, Stdio,
+    Uninstrumented, plain_spec,
 };
 pub use session::{
     AttachError, LaunchError, PendingReply, RuntimeClient, RuntimeListener, RuntimeSession,
