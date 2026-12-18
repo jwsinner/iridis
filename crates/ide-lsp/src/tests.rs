@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -529,6 +530,12 @@ fn waker_fires() {
         while c.recv().is_some() {}
     });
     h.wait_ready();
+    // The waker runs just after each event is queued, so the Ready event can be seen
+    // before its wake-up lands: poll briefly.
+    let deadline = Instant::now() + T;
+    while n.load(Ordering::Relaxed) < 2 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(n.load(Ordering::Relaxed) >= 2); // Starting, Ready
     assert!(h.session.stop_and_wait(T));
 }

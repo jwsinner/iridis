@@ -523,15 +523,53 @@ fn library_fixture() {
     let dirty_again = format!("{header}{account_text}");
     s.change(&account, 6, vec![TextChange::insert(0, header)]);
     let pid = s.server_pid().expect("server running");
+    // The killer runs on its own thread (taskkill alone takes ~100 ms on Windows) while this
+    // thread keeps requests in flight, so some are guaranteed to be pending when the pipes
+    // close. Raw requests are never superseded, so each one must end Ok or with a clean error.
     let inflight = s.definition(&account, 6, call2);
-    kill_server(&sup, pid);
+    let killed = std::sync::atomic::AtomicBool::new(false);
+    let mut burst = Vec::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            kill_server(&sup, pid);
+            killed.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut after_kill = None;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(20) {
+            burst.push(s.request_raw(
+                "textDocument/documentSymbol",
+                json!({"textDocument": {"uri": uri}}),
+            ));
+            std::thread::sleep(Duration::from_millis(2));
+            if killed.load(std::sync::atomic::Ordering::SeqCst) {
+                let since = *after_kill.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_millis(300) {
+                    break;
+                }
+            }
+        }
+    });
     let r = inflight.wait(Duration::from_secs(30));
-    eprintln!("in-flight request at kill: {r:?}");
+    eprintln!("typed definition at kill: {r:?}");
     assert!(
         matches!(r, Err(LspError::ServerCrashed)) || r.as_ref().is_ok_and(|v| !v.is_empty()),
         "{r:?}"
     );
-    let crash_was_clean = matches!(r, Err(LspError::ServerCrashed));
+    let (mut ok, mut crashed, mut not_ready) = (0, 0, 0);
+    for p in burst {
+        match p.wait(Duration::from_secs(30)) {
+            Ok(_) => ok += 1,
+            Err(LspError::ServerCrashed) => crashed += 1,
+            Err(LspError::NotReady) => not_ready += 1,
+            Err(e) => panic!("request around the kill ended with {e:?}"),
+        }
+    }
+    eprintln!(
+        "in-flight requests at kill: {crashed} ServerCrashed, {ok} answered before, {not_ready} NotReady after"
+    );
+    let crash_was_clean = crashed > 0 || matches!(r, Err(LspError::ServerCrashed));
+    assert!(crash_was_clean, "no request was in flight at the kill");
     ev.wait("crash", Duration::from_secs(30), |e| match e {
         Event::Status(Status::Crashed { restart_in, .. }) => {
             assert!(restart_in.is_some());
