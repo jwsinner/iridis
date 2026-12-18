@@ -254,7 +254,12 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
                 continue;
             }
         };
-        let r = measure(editors, &path, lines, cx).await;
+        // `IRIDIS_PERF_EDIT_BULK_ONLY=1`: only the bulk edits (for profiling them).
+        let r = if std::env::var_os("IRIDIS_PERF_EDIT_BULK_ONLY").is_some() {
+            Run::default()
+        } else {
+            measure(editors, &path, lines, cx).await
+        };
         let bulk = if lines <= 20_000 {
             bulk_edits(editors, &dir, lines, cx).await
         } else {
@@ -605,6 +610,38 @@ struct Recording {
     beats: Vec<Instant>,
     /// Frames drawn: start of the draw, and the draw (render start → editor paint end).
     frames: Vec<(Instant, Duration)>,
+    /// Time in our own handlers, by [`Part`]: total ms and the longest call.
+    parts: [(f64, f64); Part::COUNT],
+}
+
+/// Our handlers on the UI thread that a bulk edit runs through.
+#[derive(Clone, Copy)]
+pub enum Part {
+    /// The Elixir highlighter's edit handling (reparse).
+    Highlight,
+    /// `Editors::on_edits` (ide-doc sync, language client, diagnostics, git marks).
+    OnEdits,
+    /// `Editors::on_pause` (symbols, outline, dirty check).
+    Pause,
+    /// Installing a background parse.
+    Install,
+}
+
+impl Part {
+    const COUNT: usize = 4;
+    const NAMES: [&'static str; Part::COUNT] = ["highlight", "on_edits", "pause", "install"];
+}
+
+/// Records time spent in `part` while a bulk edit is measured.
+pub fn part(part: Part, d: Duration) {
+    REC.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.on {
+            let e = &mut r.parts[part as usize];
+            e.0 += ms(d);
+            e.1 = e.1.max(ms(d));
+        }
+    });
 }
 
 thread_local!(static REC: RefCell<Recording> = RefCell::new(Recording::default()));
@@ -631,6 +668,7 @@ struct Bulk {
     draws: Vec<f64>,
     /// Edit → the tab's parse is exact again (background reparse landed), ms.
     settled: f64,
+    parts: [(f64, f64); Part::COUNT],
 }
 
 impl Bulk {
@@ -647,8 +685,16 @@ impl Bulk {
             s.push(']');
             s
         };
+        let mut parts = String::from("{");
+        for (i, (name, (total, max))) in Part::NAMES.iter().zip(self.parts).enumerate() {
+            if i > 0 {
+                parts.push_str(", ");
+            }
+            let _ = write!(parts, "\"{name}\": [{total:.2}, {max:.2}]");
+        }
+        parts.push('}');
         format!(
-            "{{\"hunks\": {}, \"apply_ms\": {:.2}, \"max_stall_ms\": {:.2}, \"stalls_over_2ms\": {}, \
+            "{{\"hunks\": {}, \"apply_ms\": {:.2}, \"parts_total_max_ms\": {parts}, \"max_stall_ms\": {:.2}, \"stalls_over_2ms\": {}, \
              \"max_draw_ms\": {:.2}, \"frames\": {}, \"draws_ms\": {}, \"settled_ms\": {:.1}}}",
             self.hunks,
             self.apply,
@@ -713,6 +759,7 @@ async fn record_bulk(
         .map(|w| ms(w[1] - w[0]))
         .filter(|g| *g > 2.0)
         .collect();
+    b.parts = rec.parts;
     b.draws = rec
         .frames
         .iter()

@@ -135,6 +135,8 @@ pub struct Tab {
     deleted: bool,
     pause: Option<Task<()>>,
     full_parse: Option<Task<()>>,
+    /// A bulk edit's reparse running off the UI thread (ADR 0431).
+    reparse: Option<Task<()>>,
     brackets: Option<RangeDecorationCollection>,
     /// Cursor and parse version the cursor facts were last computed for.
     facts_at: Option<(usize, u64, bool)>,
@@ -371,6 +373,22 @@ impl Editors {
         }
         text.push_str(&original[at..span.end]);
         let state = tab.state.clone();
+        // The highlighter reparses the replaced regions, not the span between the first
+        // and the last, and off the UI thread when there are many (ADRs 0431, 0432).
+        let parse = tab.parse.clone().filter(|_| enabled.len() >= 2);
+        if let Some(parse) = &parse {
+            let mut pieces = Vec::with_capacity(enabled.len());
+            for e in &enabled {
+                let r = e.range.start as usize..e.range.end as usize;
+                pieces.push((r, plan.replacement_str(e).unwrap_or_default().to_owned()));
+            }
+            parse.borrow_mut().split = Some(syntax::Split {
+                start: span.start,
+                old_end: span.end,
+                new_end: span.start + text.len(),
+                pieces,
+            });
+        }
         state.update(cx, |s, cx| {
             let keep = s.selected_range();
             s.set_selected_range(span.clone(), cx);
@@ -380,6 +398,9 @@ impl Editors {
                 s.set_selected_range(keep, cx);
             }
         });
+        if let Some(parse) = &parse {
+            parse.borrow_mut().split = None;
+        }
         Ok(())
     }
 
@@ -718,7 +739,11 @@ impl Editors {
             }
         }
         let sub = cx.subscribe(&state, |this, state, ev: &InputEditsEvent, cx| {
-            this.on_edits(&state, ev, cx)
+            let t0 = crate::perf_edit::active().then(Instant::now);
+            this.on_edits(&state, ev, cx);
+            if let Some(t0) = t0 {
+                crate::perf_edit::part(crate::perf_edit::Part::OnEdits, t0.elapsed());
+            }
         });
         let title = SharedString::from(
             path.file_name()
@@ -739,6 +764,7 @@ impl Editors {
             deleted: false,
             pause: None,
             full_parse: None,
+            reparse: None,
             brackets: None,
             facts_at: None,
             bracket_pair: None,
@@ -819,6 +845,12 @@ impl Editors {
             cx.emit(EditorsEvent::DirtyChanged);
             cx.notify();
         }
+        // A bulk edit left its reparse for a worker (ADR 0431).
+        let job = tab.parse.as_ref().and_then(|p| p.borrow_mut().job.take());
+        if let Some(job) = job {
+            self.start_reparse(ix, job, cx);
+        }
+        let tab = &mut self.tabs[ix];
         let snippet = tab
             .providers
             .as_ref()
@@ -846,7 +878,14 @@ impl Editors {
         let tab = &mut self.tabs[ix];
         tab.pause = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
-            this.update(cx, |this, cx| this.on_pause(&state, cx)).ok();
+            this.update(cx, |this, cx| {
+                let t0 = crate::perf_edit::active().then(Instant::now);
+                this.on_pause(&state, cx);
+                if let Some(t0) = t0 {
+                    crate::perf_edit::part(crate::perf_edit::Part::Pause, t0.elapsed());
+                }
+            })
+            .ok();
         }));
     }
 
@@ -868,7 +907,8 @@ impl Editors {
         }
         if let Some(parse) = &tab.parse {
             let mut p = parse.borrow_mut();
-            if !p.partial {
+            // While a bulk edit's reparse runs, its install refreshes symbols and outline.
+            if !p.partial && !p.file.is_interpolated() {
                 // Guard: the parse must be the document's text (~40 µs per MB).
                 if *doc.rope() != p.file.text() {
                     log::error!(
@@ -971,6 +1011,67 @@ impl Editors {
             cx.emit(EditorsEvent::GutterRun(tab.path.clone(), row));
         }
         marked
+    }
+
+    /// Runs a bulk edit's reparse on a worker and installs it (ADR 0431). A newer one
+    /// replaces this task (dropping it cancels the old install, which would be stale).
+    fn start_reparse(&mut self, ix: usize, job: ide_index::Reparse, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[ix];
+        let state = tab.state.clone();
+        tab.reparse = Some(cx.spawn(async move |this, cx| {
+            let t0 = Instant::now();
+            let bytes = job.len();
+            let done = cx.background_executor().spawn(async move { job.run() }).await;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            this.update(cx, |this, cx| {
+                let t = crate::perf_edit::active().then(Instant::now);
+                this.install_reparse(&state, done, bytes, ms, cx);
+                if let Some(t) = t {
+                    crate::perf_edit::part(crate::perf_edit::Part::Install, t.elapsed());
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn install_reparse(
+        &mut self,
+        state: &Entity<EditorState>,
+        done: ide_index::Reparsed,
+        bytes: usize,
+        ms: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
+            return;
+        };
+        let tab = &mut self.tabs[ix];
+        tab.reparse = None;
+        let Some(parse) = tab.parse.clone() else {
+            return;
+        };
+        let installed = parse.borrow_mut().file.install(done);
+        log::debug!(
+            "{}: reparse of {bytes} bytes in {ms:.1} ms (background): {installed:?}",
+            tab.title
+        );
+        if installed == ide_index::Installed::Stale {
+            return;
+        }
+        let outline = {
+            let mut p = parse.borrow_mut();
+            p.file.refresh_symbols();
+            adapter::outline_of(&p.file)
+        };
+        let folds = syntax::fold_candidates(&parse.borrow());
+        state.update(cx, |s, cx| {
+            s.apply_highlighter_fold_candidates(folds, cx);
+            cx.notify();
+        });
+        cx.emit(EditorsEvent::Outline(tab.path.clone(), outline));
+        if self.active == Some(ix) {
+            self.update_cursor_facts(cx);
+        }
     }
 
     /// Parses a partially parsed tab's whole text in the background, then installs it.
@@ -1764,8 +1865,15 @@ impl Editors {
     }
 
     /// Perf driver: whether `path`'s parse is the editor's text (no reparse in flight).
-    pub(crate) fn perf_parse_settled(&self, _path: &Path) -> bool {
-        true
+    pub(crate) fn perf_parse_settled(&self, path: &Path) -> bool {
+        self.tabs
+            .iter()
+            .find(|t| t.path == path)
+            .is_none_or(|t| {
+                t.parse
+                    .as_ref()
+                    .is_none_or(|p| !p.borrow().file.is_interpolated())
+            })
     }
 
     /// Perf driver: close `path`'s tab, discarding its edits.
