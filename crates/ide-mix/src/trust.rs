@@ -468,6 +468,20 @@ impl TrustStore {
         })
     }
 
+    /// What [`revoke`](Self::revoke) would return for `path`, without revoking: for the
+    /// confirmation ("this stops N processes"). `None` if `path` is not trusted.
+    pub fn preview_revoke(&self, path: &Path) -> Option<Revocation> {
+        let p = canonical_or_lexical(path);
+        self.entries
+            .iter()
+            .filter(|e| is_within(&p, &e.record.root))
+            .max_by_key(|e| e.record.root.as_os_str().len())
+            .map(|e| Revocation {
+                root: e.record.root.clone(),
+                runs: e.token.runs(),
+            })
+    }
+
     /// Removes the trust that covers `path` (its own root, or the innermost trusted
     /// ancestor) and persists the change. Every token for that root is revoked before this
     /// returns. `Ok(None)` if `path` was not trusted.

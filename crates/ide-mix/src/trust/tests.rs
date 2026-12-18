@@ -227,7 +227,10 @@ fn revoke_lists_and_blocks_project_runs() {
     // Unrelated: neither through the token nor in the project.
     let mut c = sup.spawn(&sleep().cwd(t.path())).unwrap();
 
+    let preview = s.preview_revoke(&proj).unwrap();
+    assert!(tok.is_valid(), "preview revokes nothing");
     let rev = s.revoke(&proj).unwrap().unwrap();
+    assert_eq!(rev, preview);
     assert_eq!(rev.runs, vec![a.run_id()]);
     let stop = rev.to_stop(&sup.audit());
     assert_eq!(stop, {

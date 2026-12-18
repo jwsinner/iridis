@@ -40,7 +40,8 @@ use ide_runtime::helper::{HelperDist, RuntimeListener, default_cache_dir};
 
 let sup = Supervisor::new();
 let project = std::path::Path::new("/path/to/project");
-let trusted = store.get(project).expect("runtime sessions need trust"); // ide_mix::TrustStore
+let store = ide_mix::TrustStore::open_default()?;            // the IDE keeps one
+let trusted = store.get(project).expect("runtime sessions need trust");
 let toolchain = resolve(&sup, &Request::trusted(&trusted));
 
 // Once per IDE start (a few stat calls after the first time).

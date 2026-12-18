@@ -35,7 +35,8 @@ let cache = FormatterCache::new(ide_exunit::default_cache_dir().expect("cache di
 let runner = ExUnitRunner::new(sup.clone(), cache);
 
 let project = std::path::Path::new("/path/to/project");
-let trusted = store.get(project).expect("tests run in trusted projects only"); // ide_mix::TrustStore
+let store = ide_mix::TrustStore::open_default()?;            // the IDE keeps one
+let trusted = store.get(project).expect("tests run in trusted projects only");
 let toolchain = resolve(&sup, &Request::trusted(&trusted));
 // Optional, in the background when the toolchain resolves: compiles the formatter
 // (~0.4 s, once per Elixir minor × OTP major) so the first run starts at once.

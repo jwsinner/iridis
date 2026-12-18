@@ -40,7 +40,8 @@ fn tmp(tag: &str) -> PathBuf {
         .join(format!("probe-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(&d).unwrap()
+    // Canonical without a `\\?\` prefix (cmd.exe cannot use one as a working directory).
+    ide_mix::trust::canonical_root(&d).unwrap()
 }
 
 fn copy_dir(src: &Path, dst: &Path) {
@@ -240,6 +241,10 @@ fn umbrella_fixture() {
     let root = fixture("umbrella", "umb");
     let env = trusted(&root);
     let test = probe_clean(&env, &root, "test").unwrap();
+    println!(
+        "probe.time umbrella test, first run (compiles the module): {:?}",
+        test.probe.as_ref().unwrap().elapsed
+    );
     assert_eq!(test, golden("probe-umbrella-test.json", &root, &test));
     let dev = probe_clean(&env, &root, "dev").unwrap();
     assert!(dev.umbrella);
