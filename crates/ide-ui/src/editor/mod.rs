@@ -237,6 +237,13 @@ pub struct Editors {
     read_only_next: Vec<PathBuf>,
 }
 
+/// A bulk edit's reparse with what the worker derived from it (ADR 0431).
+struct Reparsed {
+    done: ide_index::Reparsed,
+    folds: Vec<gpui_kit::component::input::FoldRange>,
+    outline: FileOutline,
+}
+
 /// One open document to compare with its file (off the UI thread).
 struct DiskCheck {
     doc: DocId,
@@ -1013,15 +1020,31 @@ impl Editors {
         marked
     }
 
-    /// Runs a bulk edit's reparse on a worker and installs it (ADR 0431). A newer one
-    /// replaces this task (dropping it cancels the old install, which would be stale).
+    /// Runs a bulk edit's reparse on a worker and installs it (ADR 0431). The worker also
+    /// derives the folds and the outline, so the install on the UI thread is a swap. A newer
+    /// reparse replaces this task (dropping it cancels the old install, which would be
+    /// stale).
     fn start_reparse(&mut self, ix: usize, job: ide_index::Reparse, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[ix];
         let state = tab.state.clone();
         tab.reparse = Some(cx.spawn(async move |this, cx| {
             let t0 = Instant::now();
             let bytes = job.len();
-            let done = cx.background_executor().spawn(async move { job.run() }).await;
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let done = job.run();
+                    let mut folds = Vec::new();
+                    done.folds_into(0..=u32::MAX, &mut folds);
+                    let folds = syntax::fold_ranges(&folds);
+                    let outline = adapter::from_symbols(done.symbols(), done.text());
+                    Reparsed {
+                        done,
+                        folds,
+                        outline,
+                    }
+                })
+                .await;
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             this.update(cx, |this, cx| {
                 let t = crate::perf_edit::active().then(Instant::now);
@@ -1037,7 +1060,7 @@ impl Editors {
     fn install_reparse(
         &mut self,
         state: &Entity<EditorState>,
-        done: ide_index::Reparsed,
+        r: Reparsed,
         bytes: usize,
         ms: f64,
         cx: &mut Context<Self>,
@@ -1050,20 +1073,30 @@ impl Editors {
         let Some(parse) = tab.parse.clone() else {
             return;
         };
-        let installed = parse.borrow_mut().file.install(done);
+        let Reparsed {
+            done,
+            folds,
+            outline,
+        } = r;
+        let (installed, retired) = parse.borrow_mut().file.install(done);
+        // Freeing the replaced tree takes milliseconds: not on this thread.
+        cx.background_executor()
+            .spawn(async move { drop(retired) })
+            .detach();
         log::debug!(
             "{}: reparse of {bytes} bytes in {ms:.1} ms (background): {installed:?}",
             tab.title
         );
-        if installed == ide_index::Installed::Stale {
-            return;
-        }
-        let outline = {
-            let mut p = parse.borrow_mut();
-            p.file.refresh_symbols();
-            adapter::outline_of(&p.file)
+        let (folds, outline) = match installed {
+            ide_index::Installed::Stale => return,
+            ide_index::Installed::Current => (folds, outline),
+            // Typed into meanwhile: the folds and the outline of the text now.
+            ide_index::Installed::Replayed => {
+                let mut p = parse.borrow_mut();
+                p.file.refresh_symbols();
+                (syntax::fold_candidates(&p), adapter::outline_of(&p.file))
+            }
         };
-        let folds = syntax::fold_candidates(&parse.borrow());
         state.update(cx, |s, cx| {
             s.apply_highlighter_fold_candidates(folds, cx);
             cx.notify();
@@ -1161,7 +1194,8 @@ impl Editors {
             return;
         }
         tab.facts_at = Some(key);
-        let pair = if cursor <= p.file.text().len() {
+        // An interpolated tree (a bulk edit's reparse in flight) has no reliable pairs.
+        let pair = if cursor <= p.file.text().len() && !p.file.is_interpolated() {
             p.file.matching_pair(cursor)
         } else {
             None

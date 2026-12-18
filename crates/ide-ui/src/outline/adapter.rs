@@ -220,7 +220,8 @@ pub fn crumbs(parsed: &ide_index::ParsedFile, byte: usize) -> Crumbs {
     out
 }
 
-fn from_symbols(syms: &ide_index::FileSymbols, text: &str) -> FileOutline {
+/// The outline of `syms` over `text` (any thread).
+pub fn from_symbols(syms: &ide_index::FileSymbols, text: &str) -> FileOutline {
     let slice = |sp: ide_index::Span| text.get(sp.bytes()).unwrap_or("");
     let mut out = FileOutline::default();
     for (m, name) in syms.modules.iter().zip(module_names(syms, text)) {

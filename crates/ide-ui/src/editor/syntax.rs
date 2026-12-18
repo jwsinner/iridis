@@ -143,6 +143,8 @@ const DETACH_MIN_FILE: usize = FULL_PARSE_MAX_BYTES;
 /// keystroke's (~1-3 ms on a 10k-line file).
 const DETACH_PIECES: usize = 16;
 const DETACH_BYTES: usize = 16 * 1024;
+/// Around the last highlighted range, the bytes a detached edit interpolates exactly.
+const FOCUS_MARGIN: usize = 16 * 1024;
 
 /// A tab's parse, shared between the tab, its highlighter and its syntax-context provider.
 pub type SharedParse = Rc<RefCell<DocParse>>;
@@ -325,7 +327,13 @@ impl ElixirHighlighter {
             if p.file.text().len() > DETACH_MIN_FILE
                 && (edits.len() > DETACH_PIECES || changed > DETACH_BYTES)
             {
-                p.job = Some(p.file.edit_disjoint_detached(&edits));
+                // Exact interpolation where the editor last asked for highlights (the
+                // visible lines), coarse elsewhere until the reparse lands.
+                let focus = self.cache.borrow().as_ref().map(|c| {
+                    let r = &c.key.2;
+                    r.start.saturating_sub(FOCUS_MARGIN)..r.end.saturating_add(FOCUS_MARGIN)
+                });
+                p.job = Some(p.file.edit_disjoint_detached(&edits, focus));
             } else {
                 p.file.edit_disjoint_deferred(&edits);
             }
@@ -351,11 +359,14 @@ impl ElixirHighlighter {
             for chunk in text.slice(start..new_end).chunks() {
                 self.scratch.push_str(chunk);
             }
-            p.job = Some(p.file.edit_disjoint_detached(&[ide_index::TextEdit {
-                start,
-                old_end,
-                new_text: &self.scratch,
-            }]));
+            p.job = Some(p.file.edit_disjoint_detached(
+                &[ide_index::TextEdit {
+                    start,
+                    old_end,
+                    new_text: &self.scratch,
+                }],
+                None,
+            ));
             return;
         }
         self.scratch.clear();
@@ -419,11 +430,14 @@ fn resync_detached(p: &mut DocParse, text: &Rope) {
         s.push_str(chunk);
     }
     let len = p.file.text().len();
-    p.job = Some(p.file.edit_disjoint_detached(&[ide_index::TextEdit {
-        start: 0,
-        old_end: len,
-        new_text: &s,
-    }]));
+    p.job = Some(p.file.edit_disjoint_detached(
+        &[ide_index::TextEdit {
+            start: 0,
+            old_end: len,
+            new_text: &s,
+        }],
+        None,
+    ));
     p.partial = false;
 }
 
@@ -564,6 +578,11 @@ impl ElixirHighlighter {
 pub fn fold_candidates(parse: &DocParse) -> Vec<FoldRange> {
     let mut folds = Vec::new();
     parse.file.folds_into(0..=u32::MAX, &mut folds);
+    fold_ranges(&folds)
+}
+
+/// ide-index's folds as the editor's (any thread).
+pub fn fold_ranges(folds: &[Fold]) -> Vec<FoldRange> {
     folds
         .iter()
         .map(|f| FoldRange::new(f.start_line as usize, f.end_line as usize))

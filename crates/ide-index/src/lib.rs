@@ -41,7 +41,8 @@ pub use extract::{
 pub use highlight::{HighlightKind, HighlightSpan, Highlighter, prepare_highlighting};
 pub use intern::{Interner, NameId};
 pub use parsed::{
-    Installed, OutlineItem, OutlineKind, ParsedFile, Reparse, Reparsed, TextEdit, outline_into,
+    Installed, OutlineItem, OutlineKind, ParsedFile, Reparse, Reparsed, Retired, TextEdit,
+    outline_into,
 };
 pub use scan::{ExUnitDecl, ExUnitDeclKind, Scanner};
 pub use span::{LineIndex, Pos, Span};
