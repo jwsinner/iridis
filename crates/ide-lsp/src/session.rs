@@ -407,6 +407,29 @@ impl Session {
         )
     }
 
+    /// Formats an open document at `version` (`textDocument/formatting`): the document's
+    /// whole text after the server's edits, or `None` when the server answered `null`
+    /// (Expert does when its engine is not up or the formatter raised, e.g. on a syntax
+    /// error). An edit to the document before the answer fails it as [`LspError::Stale`];
+    /// a newer format request for the document supersedes it. Apply the result through
+    /// `ide_doc::Reformat` (one minimal edit), never as a whole-buffer replace.
+    pub fn format(
+        &self,
+        path: impl Into<PathBuf>,
+        version: i32,
+        options: crate::types::FormatOptions,
+    ) -> Pending<Option<String>> {
+        let path = uri::normalize(&path.into());
+        self.request(
+            ReqKind::Formatting {
+                path,
+                version,
+                options,
+            },
+            Reply::Formatting,
+        )
+    }
+
     /// Files changed on disk outside the open documents (created, changed, deleted), as
     /// `workspace/didChangeWatchedFiles`. Dropped while no server is ready (a new server
     /// reads the disk anyway).

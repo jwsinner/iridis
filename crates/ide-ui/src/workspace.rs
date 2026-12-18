@@ -44,6 +44,8 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 
 #[path = "workspace_files.rs"]
 mod file_ops;
+#[path = "workspace_format.rs"]
+mod format_flow;
 #[path = "workspace_git.rs"]
 mod git_flow;
 #[path = "workspace_hex.rs"]
@@ -112,6 +114,8 @@ pub struct Workspace {
     aux: Option<Aux>,
     /// Hex packages: PACKAGES navigator and package view (C-11/C-12).
     hex: hex_flow::HexUi,
+    /// Formatting: format on save, the format in flight, the last failure (C-07).
+    format: format_flow::FormatUi,
     /// Session saving and the startup session (B-06).
     session: session_flow::SessionUi,
     /// The workspace index: project and `deps/` symbols from the caches (P-06).
@@ -262,12 +266,14 @@ impl Workspace {
                     }
                     EditorsEvent::DirtyChanged => this.update_title(window, cx),
                     EditorsEvent::Notice(msg) => {
-                        this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                        let msg = this.format_notice(msg);
+                        this.status.update(cx, |s, cx| s.notice(msg, cx))
                     }
                     EditorsEvent::Outline(path, outline) => {
                         this.patch_outline(path.clone(), outline.clone(), cx)
                     }
                     EditorsEvent::Saved(path) => {
+                        this.format_saved(path);
                         this.services.update(cx, |s, cx| s.file_changed(path, cx));
                         this.tests_saved(path, cx);
                         this.hex_file_changed(path, cx);
@@ -373,6 +379,7 @@ impl Workspace {
             session: session_flow::SessionUi::default(),
             index,
             hex,
+            format: format_flow::FormatUi::default(),
             file_tree,
             outline,
             search: None,
@@ -418,6 +425,7 @@ impl Workspace {
             this.offer_trust_store_reset(window, cx)
         });
         this.session.startup = Some(startup.session);
+        this.format_init(cx);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
@@ -1758,8 +1766,23 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_open_folder(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &Save, window, cx| {
-                this.editors.update(cx, |e, cx| e.save_active(window, cx))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
+            // Formatting commands, like the editor commands below, give the editor its
+            // focus back when they come from the palette.
+            .on_action(cx.listener(|this, _: &FormatDocument, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.format_command(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatSelection, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.format_command(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFormatOnSave, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.toggle_format_on_save(cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowFormatterOutput, window, cx| {
+                this.show_formatter_output(window, cx)
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.editors.update(cx, |e, cx| e.close_active(window, cx))

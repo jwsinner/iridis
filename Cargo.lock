@@ -4700,6 +4700,7 @@ dependencies = [
  "crop",
  "gungraun",
  "ide-perf",
+ "imara-diff",
  "memchr",
  "proptest",
  "ropey",
@@ -4790,6 +4791,7 @@ dependencies = [
 name = "ide-lsp"
 version = "0.0.1"
 dependencies = [
+ "ide-doc",
  "ide-mix",
  "ide-perf",
  "ide-proc",

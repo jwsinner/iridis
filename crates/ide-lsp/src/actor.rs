@@ -132,6 +132,11 @@ pub(crate) enum ReqKind {
         pos: TextPos,
         include_declaration: bool,
     },
+    Formatting {
+        path: PathBuf,
+        version: i32,
+        options: crate::types::FormatOptions,
+    },
     Raw {
         method: String,
         params: serde_json::Value,
@@ -144,6 +149,7 @@ pub(crate) enum Reply {
     Hover(Sender<Result<Option<Hover>, LspError>>),
     Completion(Sender<Result<CompletionList, LspError>>),
     References(Sender<Result<Vec<Location>, LspError>>),
+    Formatting(Sender<Result<Option<String>, LspError>>),
     Raw(Sender<Result<serde_json::Value, LspError>>),
 }
 
@@ -155,6 +161,7 @@ impl Reply {
             Reply::Hover(t) => drop(t.send(Err(e))),
             Reply::Completion(t) => drop(t.send(Err(e))),
             Reply::References(t) => drop(t.send(Err(e))),
+            Reply::Formatting(t) => drop(t.send(Err(e))),
             Reply::Raw(t) => drop(t.send(Err(e))),
         }
     }
@@ -167,6 +174,7 @@ enum Kind {
     Hover,
     Completion,
     References,
+    Formatting,
 }
 
 struct PendingReq {
@@ -938,6 +946,28 @@ impl Actor {
                 }
                 Err(e) => return r.reply.fail(e),
             },
+            ReqKind::Formatting {
+                path,
+                version,
+                options,
+            } => match self.docs.get(&path) {
+                None => return r.reply.fail(LspError::NotOpen(path)),
+                Some(d) if d.version != version => return r.reply.fail(LspError::Stale),
+                Some(_) => (
+                    "textDocument/formatting".into(),
+                    json!({
+                        "textDocument": {"uri": uri::path_to_uri(&path)},
+                        "options": {
+                            "tabSize": options.tab_size,
+                            "insertSpaces": options.insert_spaces,
+                            "trimTrailingWhitespace": true,
+                            "insertFinalNewline": true,
+                        }
+                    }),
+                    Some((path, version)),
+                    Some(Kind::Formatting),
+                ),
+            },
             ReqKind::Definition { path, version, pos } => {
                 match self.doc_params(&path, version, pos) {
                     Ok(p) => (
@@ -1112,6 +1142,13 @@ impl Actor {
             Reply::References(tx) => {
                 // `Location[] | null`: the same shape as a definition's array form.
                 let _ = tx.send(convert::definition(raw, &mut ctx));
+            }
+            Reply::Formatting(tx) => {
+                let r = match self.docs.get(&doc_path) {
+                    Some(d) => convert::formatting(raw, d, self.encoding),
+                    None => Err(LspError::NotOpen(doc_path.clone())),
+                };
+                let _ = tx.send(r);
             }
             Reply::Raw(tx) => {
                 let _ = tx.send(

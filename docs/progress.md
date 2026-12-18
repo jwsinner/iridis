@@ -4,6 +4,28 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **C-07** formatting, core and GUI (ADRs 0360–0364):
+  - Route: Expert first, when it is ready and has the buffer's version. Otherwise, or on
+    `null`/error, or if Expert hasn't answered after 1 s, Iridis runs its own `mix format`
+    runner (`ide-mix` `format`). The first answer wins. The runner resolves the formatter
+    as `mix format --stdin-filename` does but never compiles; it returns typed errors
+    (syntax line/column, missing dependency, plugin not compiled) as JSON. Gated tests
+    cover umbrella subdirectories, `import_deps`, a plugin from a path dependency and the
+    error cases on 1.19.7 and 1.20.5 (OTP 27/28/29). They also check that Expert and the
+    runner agree.
+  - Applying: one minimal, undoable, version-checked edit planned off the UI thread
+    (`ide_doc::Reformat`). Cursors follow the code, the view keeps its line, CRLF is kept.
+    Format Selection applies the hunks on the selected lines. The highlighter reparses
+    only the changed regions: on a 10k-line file with 5 lines formatted, the UI-thread step
+    went from ~100 ms to ~5 ms.
+  - Format on save: off by default. It formats, then saves once (one stale-test run); on
+    failure the file is saved as typed, with a notice. Save All doesn't format.
+  - Keys and palette: Shift+Alt+F, Ctrl+K Ctrl+F, Toggle Format on Save, Show Formatter
+    Output.
+  - `format.time` (IDE overhead) p95 5.3–5.4 ms on `large-file-10k` with a third of the
+    lines changed. The budget (p95 ≤ 16 ms) is proposed in ADR 0364 with the exact TOML.
+  - Report: `docs/perf/c-07-format.md`. Screenshots: `docs/demo/img/c07-*.png`.
+
 - **macOS test build prep** (ADRs 0370–0374; no Mac here, so nothing has run yet):
   - `cargo xtask check-macos` type-checks and runs clippy `-D warnings` for
     aarch64- and x86_64-apple-darwin on Linux, with no Apple SDK (stub `cc`/`ar`, empty
@@ -608,3 +630,11 @@ Running log of ticket work, decisions and deviations, newest first.
   Same 36 DLL imports, shaders and manifest as the `demo-latest` exe; exe 1.41× its size.
   Adds P-05 startup, P-06 caches, the ExUnit cockpit, git and Hex GUIs, session restore
   and the runtime workspace. Still untested on Windows.
+- **C-07 merged** (ADRs 0360–0364). Expert formats when ready; otherwise, or after 1 s,
+  Iridis's own runner (`Mix.Tasks.Format.formatter_for_file`, never compiles) does, so
+  umbrella subdirectories, `import_deps` and plugins resolve as `mix format` does. The
+  result is one version-checked, undoable minimal edit planned off the UI thread; format on
+  save is opt-in and saves once. A split reparse hint cut the UI-thread step for a 5-line
+  format in a 10k-line file from ~100 ms to ~5 ms. The lead applied ADR 0364's `format.time`
+  budget (p95 ≤ 16 ms on large-file-10k; measured 5.3–5.4 ms). Open: a whole-file reformat
+  still costs 65–73 ms on the UI thread, and that step has no budget yet.
