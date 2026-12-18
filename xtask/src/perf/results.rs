@@ -7,7 +7,8 @@
 //!   "date": "2026-12-18T061500Z",
 //!   "commit": "0123abcd…",
 //!   "dirty": false,
-//!   "machine": { "label": "founder-linux", "cpu": "…", "logical_cpus": 16 },
+//!   "machine": { "label": "founder-linux", "cpu": "…", "logical_cpus": 16,
+//!                "renderer": "software (Mesa lavapipe), shader cache warm" },  // optional
 //!   "scenarios": [
 //!     { "name": "trace-demo", "runs": 10,           // "state": "cold" | "warm" for ttw-*
 //!       "metrics": [
@@ -60,6 +61,10 @@ pub struct Machine {
     pub cpu: String,
     /// Logical CPUs available to the process.
     pub logical_cpus: u32,
+    /// What GUI scenarios rendered with, as requested (`perf-e2e --gpu`, ADR 0331), e.g.
+    /// `software (Mesa lavapipe), shader cache warm`. Absent in files before P-05.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<String>,
 }
 
 /// Results of one scenario.
@@ -72,6 +77,10 @@ pub struct ScenarioResult {
     /// `cold` or `warm` for time-to-work scenarios (absent otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// The adapter the app reported drawing with (GUI scenarios, ADR 0331), e.g.
+    /// `Intel(R) UHD Graphics (TGL GT1); Intel open-source Mesa driver; Mesa 25.2.8`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<String>,
     /// Metrics.
     pub metrics: Vec<MetricResult>,
 }

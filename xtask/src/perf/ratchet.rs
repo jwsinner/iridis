@@ -69,7 +69,12 @@ pub struct Proposal {
 pub fn propose(budgets: &Budgets, results_dir: &Path, p: &Params) -> Res<Vec<Proposal>> {
     let mut out = Vec::new();
     for os in Os::ALL {
-        let files = results::load_os(results_dir, os)?;
+        // Budgets are judged on the default renderer: Linux runs on a GPU (`perf-e2e --gpu`,
+        // ADR 0331) are evidence of their own, not of the software-rendered budgets.
+        let files: Vec<_> = results::load_os(results_dir, os)?
+            .into_iter()
+            .filter(|(_, r)| default_renderer(r))
+            .collect();
         for (index, b) in budgets.entries.iter().enumerate() {
             if b.os.is_some_and(|o| o != os) {
                 continue;
@@ -116,6 +121,14 @@ pub fn propose(budgets: &Budgets, results_dir: &Path, p: &Params) -> Res<Vec<Pro
         }
     }
     Ok(out)
+}
+
+/// Whether `r` was measured with the default renderer (files before ADR 0331 record none).
+fn default_renderer(r: &results::ResultFile) -> bool {
+    match (r.os, r.machine.renderer.as_deref()) {
+        (Os::Linux, Some(x)) => x.starts_with("software"),
+        _ => true,
+    }
 }
 
 /// Applies proposals to the budgets file text, preserving comments and layout.
@@ -319,6 +332,7 @@ threshold = 16.0
                     name: "synthetic".into(),
                     runs: launch.len() as u32,
                     state: None,
+                    renderer: None,
                     metrics: vec![
                         MetricResult::new("launch.cold", "empty", "ms", launch.clone()),
                         MetricResult::new("edit.open", "large-file-10k", "ms", open.clone()),
@@ -431,6 +445,30 @@ threshold = 16.0
         // Fixed point: the same seven runs do not tighten the new budgets again.
         assert!(propose(&nb, &dir, &p).unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gpu_runs_are_not_budget_evidence() {
+        let mut r = ResultFile {
+            schema: results::SCHEMA,
+            os: Os::Linux,
+            date: "2026-12-18T000000Z".into(),
+            commit: "c0ffee".into(),
+            dirty: false,
+            machine: Machine::default(),
+            scenarios: Vec::new(),
+        };
+        assert!(
+            default_renderer(&r),
+            "files before ADR 0331 record no renderer"
+        );
+        r.machine.renderer = Some("software (Mesa lavapipe), shader cache warm".into());
+        assert!(default_renderer(&r));
+        r.machine.renderer = Some("intel (Mesa ANV), shader cache cold".into());
+        assert!(!default_renderer(&r));
+        r.os = Os::Macos;
+        r.machine.renderer = Some("system".into());
+        assert!(default_renderer(&r));
     }
 
     #[test]
