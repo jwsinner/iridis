@@ -248,7 +248,11 @@ fn analyse(
     let ti = declaring[chosen];
     let target = &deps.targets[ti].0;
     let path = target.mix_exs.clone();
-    let text = match texts.iter().find(|(p, _)| *p == path).and_then(|(_, t)| t.clone()) {
+    let text = match texts
+        .iter()
+        .find(|(p, _)| *p == path)
+        .and_then(|(_, t)| t.clone())
+    {
         Some(t) => t,
         None => {
             let raw = std::fs::read(&path).map_err(|e| format!("Could not read mix.exs: {e}"))?;
@@ -334,7 +338,11 @@ fn analyse(
             format!(
                 "{} still {} on {app}, so it stays in mix.lock and deps/.",
                 names(&effect.required_by, 3),
-                if effect.required_by.len() == 1 { "depends" } else { "depend" }
+                if effect.required_by.len() == 1 {
+                    "depends"
+                } else {
+                    "depend"
+                }
             )
             .into(),
             true,
@@ -422,8 +430,7 @@ fn analyse(
             .into(),
         ),
         (_, false) => Some(
-            "The workspace index is still building: files and modules were read from disk."
-                .into(),
+            "The workspace index is still building: files and modules were read from disk.".into(),
         ),
         _ => None,
     };

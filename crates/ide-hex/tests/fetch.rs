@@ -24,8 +24,8 @@ use ide_hex::fetch::{
 };
 use ide_hex::lock::{MixLock, ProjectDeps};
 use ide_hex::planner::{
-    AddRequest, PlanOutcome, RemoveOutcome, TargetKind, clean_command, default_target,
-    mix_command, plan_add, plan_remove, targets, unlock_command,
+    AddRequest, PlanOutcome, RemoveOutcome, TargetKind, clean_command, default_target, mix_command,
+    plan_add, plan_remove, targets, unlock_command,
 };
 use ide_hex::usage::{Scope, dep_modules, find_usages, project_files};
 use ide_hex::{Version, default_requirement};

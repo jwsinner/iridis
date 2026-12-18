@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ide_doc::DocStore;
 use ide_hex::planner::{
-    AddRequest, DepsShape, ManualReason, NotLiteral, PlanOutcome, Placement, RemoveOutcome,
+    AddRequest, DepsShape, ManualReason, NotLiteral, Placement, PlanOutcome, RemoveOutcome,
     analyze, plan_add, plan_remove,
 };
 use proptest::prelude::*;
@@ -159,7 +159,10 @@ fn comments_stay_and_commented_entries_are_not_declarations() {
         "[\n      # JSON\n      {:jason, \"~> 1.4\"}\n      # {:poison, \"~> 6.0\"},  <- commented out, must not count as declared\n      # trailing comment after the last entry\n    ]"
     );
     // The commented-out dependency is not declared: nothing to remove.
-    assert_eq!(plan_remove(&t, "poison").unwrap(), RemoveOutcome::NotDeclared);
+    assert_eq!(
+        plan_remove(&t, "poison").unwrap(),
+        RemoveOutcome::NotDeclared
+    );
 }
 
 #[test]
@@ -249,8 +252,7 @@ fn non_literal_deps_show_the_declaration_and_never_edit() {
     assert_eq!(entries.len(), 2);
 }
 
-const PROJECT: &str =
-    "defmodule X.MixProject do\n  use Mix.Project\n\n  def project, do: [app: :x, deps: deps()]\n\n";
+const PROJECT: &str = "defmodule X.MixProject do\n  use Mix.Project\n\n  def project, do: [app: :x, deps: deps()]\n\n";
 
 fn deps(list: &str) -> String {
     format!("{PROJECT}  defp deps do\n    {list}\n  end\nend\n")
@@ -413,10 +415,12 @@ proptest! {
         let expect: Vec<String> = names.iter().filter(|x| *x != victim).cloned().collect();
         prop_assert_eq!(order, expect);
         // Round trip: add `new` and remove it again (multi-line, sorted lists).
-        if !one_line && !names.contains(&new) {
-            if let PlanOutcome::Edit(p) = plan_add(&text, &AddRequest::new(new.as_str(), "~> 2.0")).unwrap() {
-                prop_assert_eq!(removed(&p.new_text, &new), text);
-            }
+        let req = AddRequest::new(new.as_str(), "~> 2.0");
+        if !one_line
+            && !names.contains(&new)
+            && let PlanOutcome::Edit(p) = plan_add(&text, &req).unwrap()
+        {
+            prop_assert_eq!(removed(&p.new_text, &new), text);
         }
     }
 }

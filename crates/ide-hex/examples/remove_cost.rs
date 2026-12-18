@@ -39,7 +39,12 @@ fn main() {
     );
     let pd = ProjectDeps::load(&model);
     if deps.is_empty() {
-        deps = vec!["jason".into(), "phoenix".into(), "plug".into(), "mox".into()];
+        deps = vec![
+            "jason".into(),
+            "phoenix".into(),
+            "plug".into(),
+            "mox".into(),
+        ];
     }
     println!(
         "{:<18} {:>10} {:>10} {:>10} {:>10} {:>8} {:>7} {:>6}",
@@ -66,7 +71,12 @@ fn main() {
             report = Some((find_usages(&files, &mods, 5), mods.len(), files.len()));
             usage.push(t.elapsed().as_secs_f64() * 1e3);
             if std::env::var_os("PROF").is_some() {
-                eprintln!("mods {:?} files {:?} find {:?}", t1, t2 - t1, t.elapsed() - t2);
+                eprintln!(
+                    "mods {:?} files {:?} find {:?}",
+                    t1,
+                    t2 - t1,
+                    t.elapsed() - t2
+                );
             }
         }
         let (r, nmods, nfiles) = report.unwrap();

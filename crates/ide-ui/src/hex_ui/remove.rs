@@ -307,7 +307,9 @@ impl RemoveView {
             .label(p.label.clone())
             .ghost()
             .xsmall()
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(RemoveEvent::Goto(path.clone(), line))))
+            .on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(RemoveEvent::Goto(path.clone(), line))),
+            )
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -396,42 +398,47 @@ impl RemoveView {
         };
         // The change.
         col = col.child(Self::section("CHANGE TO MIX.EXS", muted));
-        col = match &r.planned {
-            Planned::Edit { diff, .. } => col.child(
-                div()
-                    .h(px(200.))
-                    .border_1()
-                    .border_color(border)
-                    .rounded_md()
-                    .overflow_hidden()
-                    .child(Diff::new(diff).change_indicator(DiffChangeIndicator::Bars)),
-            ),
-            Planned::Manual {
-                reason,
-                entries,
-                candidates,
-            } => {
-                let mut c = div().flex().flex_col().gap_1().child(
+        col =
+            match &r.planned {
+                Planned::Edit { diff, .. } => col.child(
                     div()
-                        .text_sm()
-                        .text_color(warning)
-                        .child(format!("Iridis will not edit this mix.exs: {reason}. Remove it by hand:")),
-                );
-                for (i, e) in entries.iter().enumerate() {
-                    c = c.child(div().flex().child(Self::goto_button(("remove-decl", i), e, cx)));
+                        .h(px(200.))
+                        .border_1()
+                        .border_color(border)
+                        .rounded_md()
+                        .overflow_hidden()
+                        .child(Diff::new(diff).change_indicator(DiffChangeIndicator::Bars)),
+                ),
+                Planned::Manual {
+                    reason,
+                    entries,
+                    candidates,
+                } => {
+                    let mut c = div().flex().flex_col().gap_1().child(
+                        div().text_sm().text_color(warning).child(format!(
+                            "Iridis will not edit this mix.exs: {reason}. Remove it by hand:"
+                        )),
+                    );
+                    for (i, e) in entries.iter().enumerate() {
+                        c = c.child(div().flex().child(Self::goto_button(
+                            ("remove-decl", i),
+                            e,
+                            cx,
+                        )));
+                    }
+                    for (i, e) in candidates.iter().enumerate() {
+                        c = c.child(div().flex().child(Self::goto_button(
+                            ("remove-cand", i),
+                            e,
+                            cx,
+                        )));
+                    }
+                    col.child(c)
                 }
-                for (i, e) in candidates.iter().enumerate() {
-                    c = c.child(div().flex().child(Self::goto_button(("remove-cand", i), e, cx)));
-                }
-                col.child(c)
-            }
-            Planned::NotDeclared => col.child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("This mix.exs no longer declares it (it changed since PACKAGES read it)."),
-            ),
-        };
+                Planned::NotDeclared => col.child(div().text_sm().text_color(muted).child(
+                    "This mix.exs no longer declares it (it changed since PACKAGES read it).",
+                )),
+            };
         // Usage.
         let u = &r.usage;
         col = col.child(Self::section("USE IN PROJECT CODE", muted));
@@ -600,7 +607,9 @@ impl RemoveView {
         );
         let note: SharedString = match why {
             Some(w) => w.into(),
-            None if self.clean => format!("{}, then mix deps.clean {}", self.command, self.app).into(),
+            None if self.clean => {
+                format!("{}, then mix deps.clean {}", self.command, self.app).into()
+            }
             None => self.command.clone(),
         };
         bar.child(
@@ -636,7 +645,12 @@ impl Render for RemoveView {
                     .child(format!("Remove {}", self.name)),
             )
             .when_some(self.version.clone(), |d, v| {
-                d.child(div().text_sm().text_color(muted).child(format!("locked {v}")))
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(format!("locked {v}")),
+                )
             })
             .child(div().flex_1())
             .child(

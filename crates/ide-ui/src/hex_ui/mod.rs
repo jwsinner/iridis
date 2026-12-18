@@ -411,24 +411,38 @@ impl PackagesPanel {
                 move |menu: gpui_kit::component::menu::PopupMenu,
                       _: &mut Window,
                       _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
-                    let item = |label: &'static str, ev: fn(&str, &str, &Option<String>, &std::path::Path) -> PackagesEvent| {
-                        let (w, pkg, app, locked, exs) =
-                            (w.clone(), pkg.clone(), app.clone(), locked.clone(), exs.clone());
+                    let item = |label: &'static str,
+                                ev: fn(
+                        &str,
+                        &str,
+                        &Option<String>,
+                        &std::path::Path,
+                    ) -> PackagesEvent| {
+                        let (w, pkg, app, locked, exs) = (
+                            w.clone(),
+                            pkg.clone(),
+                            app.clone(),
+                            locked.clone(),
+                            exs.clone(),
+                        );
                         PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            w.update(cx, |_, cx| cx.emit(ev(&pkg, &app, &locked, &exs))).ok();
+                            w.update(cx, |_, cx| cx.emit(ev(&pkg, &app, &locked, &exs)))
+                                .ok();
                         })
                     };
-                    menu.item(item("Open Package", |p, _, _, _| PackagesEvent::Open(p.to_owned())))
-                        .item(item("Open Source (deps/)", |_, a, _, _| {
-                            PackagesEvent::OpenSource(a.to_owned())
-                        }))
-                        .item(item("Docs (HexDocs)", |p, _, l, _| {
-                            PackagesEvent::Docs(p.to_owned(), l.clone())
-                        }))
-                        .separator()
-                        .item(item("Remove Dependency…", |p, _, _, e| {
-                            PackagesEvent::Remove(p.to_owned(), e.to_owned())
-                        }))
+                    menu.item(item("Open Package", |p, _, _, _| {
+                        PackagesEvent::Open(p.to_owned())
+                    }))
+                    .item(item("Open Source (deps/)", |_, a, _, _| {
+                        PackagesEvent::OpenSource(a.to_owned())
+                    }))
+                    .item(item("Docs (HexDocs)", |p, _, l, _| {
+                        PackagesEvent::Docs(p.to_owned(), l.clone())
+                    }))
+                    .separator()
+                    .item(item("Remove Dependency…", |p, _, _, e| {
+                        PackagesEvent::Remove(p.to_owned(), e.to_owned())
+                    }))
                 }
             };
             div()

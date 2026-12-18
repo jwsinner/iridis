@@ -208,9 +208,16 @@ fn removal(t: &str, list: Node<'_>, entries: &[DepEntry], i: usize) -> Vec<TextE
     let comma_after = |k: usize| {
         let lo = span(k).end;
         let hi = if k + 1 < n { span(k + 1).start } else { close };
-        commas.iter().find(|c| c.start >= lo && c.end <= hi).cloned()
+        commas
+            .iter()
+            .find(|c| c.start >= lo && c.end <= hi)
+            .cloned()
     };
-    let has_comment = |r: Range<usize>| comments.iter().any(|c| c.start >= r.start && c.end <= r.end);
+    let has_comment = |r: Range<usize>| {
+        comments
+            .iter()
+            .any(|c| c.start >= r.start && c.end <= r.end)
+    };
     let del = |r: Range<usize>| TextEdit {
         range: r,
         text: String::new(),
@@ -246,9 +253,7 @@ fn removal(t: &str, list: Node<'_>, entries: &[DepEntry], i: usize) -> Vec<TextE
     // Shares a line with the previous one, or is last with `]` on its line: the separator
     // before it and the element (a trailing comma, or this element's comma, stays after
     // the previous element).
-    if i > 0
-        && (one_line(t, span(i - 1).end..s) || i + 1 == n)
-        && !has_comment(span(i - 1).end..s)
+    if i > 0 && (one_line(t, span(i - 1).end..s) || i + 1 == n) && !has_comment(span(i - 1).end..s)
     {
         return vec![del(span(i - 1).end..e)];
     }

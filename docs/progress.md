@@ -4,6 +4,52 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **C-15** remove a dependency, core and GUI (ADRs 0440–0445, `docs/perf/c-15-remove-dep.md`;
+  founder request "being able to remove dependencies from that panel would be helpful"):
+  - Planner (`ide_hex::plan_remove`): deletes the one `deps` element with exactly one
+    separator, chosen by layout. Own lines go whole, with the previous comma when it was
+    last. Shared lines lose the element and one comma. A lone element leaves `[]`.
+    Whole-line comments stay. The result is re-parsed (literal, n − 1 entries, no new
+    errors) or refused. Non-literal `deps`, duplicates and helper-built entries get "Go to
+    the declaration" and no edit. Same `EditPlan` as adding, so preview equals applied text
+    and one undo reverts it. Covered by 10 tests over every `fixtures/packages` shape plus
+    the new `multiline_tuple/`, synthetic layouts and a proptest (any element; add then
+    remove round-trips). A gated test checks that 16 removals from formatted fixtures stay
+    `mix format`ted. 1.5 ms p50 on phoenix-with-deps (ADR 0440).
+  - Usage check (`ide_hex::usage`): the dependency's modules come from the workspace index
+    (or `defmodule` lines, `.erl` names, or a camelized guess when `deps/` is missing). The
+    project files in scope come from the index. One lexer pass skips comments, strings,
+    sigils and char literals and reads alias chains and `:erl` calls. 17 ms p50 over 1,110
+    files of phoenix-with-deps, against 85–820 ms with tree-sitter, same counts. The view
+    shows the count, the files and the first 5 sites, and the button becomes Remove Anyway
+    (ADR 0441).
+  - Lock: `ProjectDeps::removal_effect` predicts "still required by" (reachability over
+    non-optional lock edges), "declared elsewhere" and the entries that leave. Applying runs
+    `mix deps.unlock --unused` as the `DepTransaction` job through the queue. The fetch
+    panel shows the lock diff, and Restore on failure follows ADR 0313. `mix deps.clean
+    <app>` runs only when ticked, and is offered only when nothing else needs the folder
+    (ADR 0442).
+  - Gated real-Mix tests with the local Hex repository:
+    - a dependency another one needs stays locked, byte-identical lock;
+    - the unneeded one and its own dependencies leave;
+    - `deps.clean` runs through the queue;
+    - a failed unlock restores `mix.exs` and `mix.lock` byte-identical.
+  - GUI:
+    - Remove (`package-minus`) button and context menu (Open Package, Open Source, Docs,
+      Remove Dependency…) on PACKAGES rows;
+    - Remove… in a declared package's view;
+    - a remove view in the editor area (From, CHANGE TO MIX.EXS, USE IN PROJECT CODE,
+      MIX.LOCK, the clean checkbox), then the fetch panel. Trusted only (ADR 0443).
+  - The founder's hidden Add Dependency: Preview Change, Add Dependency and Cancel now sit
+    in a footer that does not scroll, and so does the remove view's action (ADR 0444, part
+    of U-01).
+  - `package-minus` was added to the embedded icons: it is not in gpui-kit's default set.
+  - **Proposed** for the lead: add "multi-line tuple" to the `packages` description in
+    `fixtures/manifest.toml` (ADR 0445, exact line).
+  - Screenshots: `docs/demo/img/hex-remove-*.png`, `hex-removed.png`,
+    `hex-package-remove.png`, `hex-add-footer.png`.
+  - PERF_PLACEHOLDER
+
 - **P-08** large-file work on the UI thread (ADRs 0430–0435, `docs/perf/p-08-large-file.md`):
   - Measured first, in 14 interleaved rounds per renderer (main + instrumentation vs
     P-08, lavapipe and Intel, load 0.8–38). The in-app driver now splits `edit.open`

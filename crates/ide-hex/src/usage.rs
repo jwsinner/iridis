@@ -66,7 +66,10 @@ impl DepModules {
             p.push('.');
             return self
                 .elixir
-                .range::<str, _>((std::ops::Bound::Included(p.as_str()), std::ops::Bound::Unbounded))
+                .range::<str, _>((
+                    std::ops::Bound::Included(p.as_str()),
+                    std::ops::Bound::Unbounded,
+                ))
                 .next()
                 .is_some_and(|m| m.starts_with(&p));
         }
@@ -198,7 +201,8 @@ impl Scope {
     }
 
     fn contains(&self, p: &Path) -> bool {
-        self.include.iter().any(|d| p.starts_with(d)) && !self.exclude.iter().any(|d| p.starts_with(d))
+        self.include.iter().any(|d| p.starts_with(d))
+            && !self.exclude.iter().any(|d| p.starts_with(d))
     }
 }
 
@@ -262,7 +266,9 @@ pub fn find_usages(files: &[PathBuf], modules: &DepModules, keep: usize) -> Usag
     let mut buf = Vec::new();
     for path in files {
         buf.clear();
-        let Ok(mut f) = fs::File::open(path) else { continue };
+        let Ok(mut f) = fs::File::open(path) else {
+            continue;
+        };
         if std::io::Read::read_to_end(&mut f, &mut buf).is_err() {
             continue;
         }
@@ -319,7 +325,10 @@ impl Lexer<'_> {
             let prev = if i > 0 { s[i - 1] } else { b' ' };
             match b {
                 b'#' => {
-                    i = s[i..].iter().position(|c| *c == b'\n').map_or(s.len(), |p| i + p);
+                    i = s[i..]
+                        .iter()
+                        .position(|c| *c == b'\n')
+                        .map_or(s.len(), |p| i + p);
                 }
                 b'"' | b'\'' => i = self.string(i, b, true),
                 b'~' if self.at(i + 1).is_ascii_alphabetic() => i = self.sigil(i),
@@ -444,8 +453,14 @@ impl Lexer<'_> {
 }
 
 fn site(path: &Path, s: &[u8], at: usize, module: String) -> UsageSite {
-    let ls = s[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-    let le = s[at..].iter().position(|b| *b == b'\n').map_or(s.len(), |p| at + p);
+    let ls = s[..at]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |p| p + 1);
+    let le = s[at..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(s.len(), |p| at + p);
     let line = s[..at].iter().filter(|b| **b == b'\n').count() as u32;
     let mut text = String::from_utf8_lossy(&s[ls..le]).trim().to_owned();
     if text.len() > 160 {
@@ -489,7 +504,10 @@ mod tests {
 
     #[test]
     fn aliases_calls_and_erlang_modules() {
-        let m = mods(&["Jason", "Jason.Encoder", "Jason.Fragment"], &["cowboy_req"]);
+        let m = mods(
+            &["Jason", "Jason.Encoder", "Jason.Fragment"],
+            &["cowboy_req"],
+        );
         let src = r##"defmodule MyApp.Api do
   alias Jason.{Encoder}
   @derive Jason.Encoder

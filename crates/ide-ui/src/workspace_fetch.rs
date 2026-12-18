@@ -402,7 +402,11 @@ impl Workspace {
         let handle = job.job().clone();
         log::info!(
             "hex: {} for {} as {}",
-            if op == DepOp::Add { "fetching" } else { "unlocking" },
+            if op == DepOp::Add {
+                "fetching"
+            } else {
+                "unlocking"
+            },
             plan.tuple,
             job.id()
         );
@@ -413,9 +417,11 @@ impl Workspace {
                 plan.tuple.clone(),
                 super::hex_flow::added_line(plan),
             ),
-            DepOp::Remove { app, .. } => {
-                (FetchKind::Remove, app.clone(), Some(plan.preview.first_line))
-            }
+            DepOp::Remove { app, .. } => (
+                FetchKind::Remove,
+                app.clone(),
+                Some(plan.preview.first_line),
+            ),
         };
         self.open_file(path.clone(), line, window, cx);
         match &op {
@@ -584,10 +590,9 @@ impl Workspace {
                 },
                 true,
             ),
-            Some(JobState::Running { .. }) => (
-                format!("Running `{}` in {cwd}", self.fetch.command),
-                false,
-            ),
+            Some(JobState::Running { .. }) => {
+                (format!("Running `{}` in {cwd}", self.fetch.command), false)
+            }
             _ => return,
         };
         panel.update(cx, |p, cx| p.set_state(text.into(), waiting, cx));
@@ -734,8 +739,11 @@ impl Workspace {
                     CleanState::Done(format!("Deleted deps/{app} ({shown})").into())
                 }
                 Ok(rec) => CleanState::Failed(
-                    format!("{shown} did not finish: {:?}; deps/{app} may remain", rec.outcome)
-                        .into(),
+                    format!(
+                        "{shown} did not finish: {:?}; deps/{app} may remain",
+                        rec.outcome
+                    )
+                    .into(),
                 ),
                 Err(e) => CleanState::Failed(format!("{shown} did not start: {e}").into()),
             };

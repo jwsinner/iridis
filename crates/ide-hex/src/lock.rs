@@ -253,7 +253,10 @@ mod tests {
     #[test]
     fn removal_effect_follows_the_lock_graph() {
         // plug is needed by bandit: it stays; nothing leaves the lock.
-        let d = deps_with(&[r#"{:bandit, "~> 1.0"}, {:plug, "~> 1.18"}, {:decimal, "~> 2.0"}"#], GRAPH);
+        let d = deps_with(
+            &[r#"{:bandit, "~> 1.0"}, {:plug, "~> 1.18"}, {:decimal, "~> 2.0"}"#],
+            GRAPH,
+        );
         let e = d.removal_effect(0, "plug");
         assert_eq!(e.app, "plug");
         assert_eq!(e.required_by, ["bandit"]);
@@ -270,7 +273,13 @@ mod tests {
         assert!(e.required_by.is_empty());
         assert_eq!(e.leaves_lock, ["decimal"]);
         // Declared by another umbrella app: stays.
-        let d = deps_with(&[r#"{:jason, "~> 1.4"}"#, r#"{:jason, "~> 1.4"}, {:plug, "~> 1.0"}"#], GRAPH);
+        let d = deps_with(
+            &[
+                r#"{:jason, "~> 1.4"}"#,
+                r#"{:jason, "~> 1.4"}, {:plug, "~> 1.0"}"#,
+            ],
+            GRAPH,
+        );
         let e = d.removal_effect(0, "jason");
         assert_eq!(e.declared_elsewhere, [1]);
         assert!(e.stays_locked() && e.leaves_lock.is_empty());

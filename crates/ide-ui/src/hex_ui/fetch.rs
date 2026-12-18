@@ -339,7 +339,11 @@ impl FetchPanel {
             OutcomeKind::Resolved if remove => {
                 (IconName::CircleCheck, success, "Dependency removed".into())
             }
-            OutcomeKind::Resolved => (IconName::CircleCheck, success, "Dependencies fetched".into()),
+            OutcomeKind::Resolved => (
+                IconName::CircleCheck,
+                success,
+                "Dependencies fetched".into(),
+            ),
             OutcomeKind::Failed => (
                 IconName::CircleX,
                 danger,
@@ -366,9 +370,10 @@ impl FetchPanel {
                     .child("mix.lock"),
             );
             if o.lock_rows.is_empty() {
-                col = col.child(div().text_sm().text_color(muted).child(
-                    "mix.lock is unchanged: another declared dependency still needs it.",
-                ));
+                col =
+                    col.child(div().text_sm().text_color(muted).child(
+                        "mix.lock is unchanged: another declared dependency still needs it.",
+                    ));
             }
             let mut rows = div().flex().flex_col().gap_0p5();
             for r in &o.lock_rows {
