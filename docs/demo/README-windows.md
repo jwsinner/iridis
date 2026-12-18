@@ -248,6 +248,27 @@ toolchain verified and Expert start.
     output.
 
     ![Expert status after a crash](img/c04-expert-status-crash.png)
+- **Formatting** (trusted folders; `.ex`, `.exs`, `.heex`). **Format Document**
+  (Shift+Alt+F) formats the file with the project's own formatter: `.formatter.exs`,
+  umbrella `subdirectories`, `import_deps` and plugins. The change is one edit, so one
+  Ctrl+Z undoes it. The cursor stays on the code it was on, and the view does not jump.
+  **Format Selection** (Ctrl+K Ctrl+F) formats only the selected lines, or the cursor's
+  line. The status bar says what changed and who formatted it: Expert when it is ready, or
+  a short `mix format` run (about half a second) while Expert is still starting.
+
+  ![Format Document: five changes, by Expert](img/c07-format-document.png)
+  ![Format Selection: only line 13 changed](img/c07-format-selection.png)
+
+  - **Format on save** is off by default; turn it on with **Toggle Format on Save** in the
+    palette (it is remembered). Ctrl+S then formats and saves, and the stale-tests run (if
+    on) runs once, on the formatted file. If the file cannot be formatted (it doesn't parse,
+    a dependency the formatter imports is not fetched, a plugin is not compiled), it is
+    saved as you typed it, and the status bar says why. **Show Formatter Output** in the
+    palette shows the formatter's full message. Save All does not format.
+
+    ![Saved without formatting: the file does not parse](img/c07-format-on-save-unparsable.png)
+  - Formatting never compiles your project. If `.formatter.exs` uses a plugin from a
+    dependency that isn't compiled yet, run **Mix: Compile** first.
 - **Tests (ExUnit).** The navigator's fourth tab, **TESTS**, lists the project's tests:
   app → test file → module → `describe` → test.
   - The tree is read from the test files as soon as the folder opens, before any run and in
@@ -374,6 +395,7 @@ toolchain verified and Expert start.
 | Close tab | Ctrl+W |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab (also Ctrl+PgDn / Ctrl+PgUp) |
 | Toggle line comment | Ctrl+/ |
+| Format document / selection | Shift+Alt+F / Ctrl+K Ctrl+F |
 | Toggle navigator | Ctrl+B |
 | Show files / Application view | Ctrl+Shift+E / Ctrl+Shift+A |
 | Show changes (git) | Ctrl+Shift+G |
@@ -400,7 +422,7 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
   first time, which can take a minute or more on a large project with many dependencies.
   Until it is ready, hover and completion stay empty, and the status bar says what it is
   doing. Diagnostics come from Expert's build, so most appear when you save. Rename,
-  code actions, formatting and signature help are not wired up yet. Tab moving through a
+  code actions and signature help are not wired up yet. Tab moving through a
   completion's later arguments is not supported (the first one is selected).
 - **The Application view is syntactic.** It comes from the structural index (`ide-index`):
   modules, protocols and implementations, then functions with arity and clause counts. It is
@@ -412,8 +434,8 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
   `end` (planned); in CRLF files new lines are LF (existing line endings are kept). HEEx files
   get no auto-pair context, and the first `.heex` file you open costs a short pause.
-- **One window, one editor group.** No splits, settings (beyond the stale tests switch) or
-  keybinding customization. The navigator's width is not remembered.
+- **One window, one editor group.** No splits, settings (beyond the stale tests and format on
+  save switches) or keybinding customization. The navigator's width is not remembered.
 - **Git is read-only**: no staging, committing, branches or blame in Iridis yet; use a
   terminal. Gutter bars have no hover preview (click them for the diff).
 - **Adding a dependency stops at `mix.exs`**: fetching it is **Mix: Get Dependencies**.

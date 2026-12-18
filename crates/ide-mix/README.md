@@ -124,6 +124,43 @@ if it started less than 3 s ago, else only if it has not finished within 3× its
 (`WarmYield::auto`, `WarmYield::bounded`, ADR 0310). A running warm `deps.get` is never stopped. `deps_check(&model)` tells from files
 alone whether `deps.get` has anything to do (ADR 0311).
 
+## Formatting fallback (C-07, ADR 0360)
+
+`format::mix_format(&sup, &token, &toolchain, &file, buffer, format::TIMEOUT)` formats a
+buffer with the project's own formatter, in the outermost Mix project between the folder
+root and the file (`format::project_dir`), through the trust token. It runs an
+IDE-owned script (`elixir/format.exs`, installed content-addressed under the cache dir)
+that calls `Mix.Tasks.Format.formatter_for_file/2`, so umbrella `subdirectories`,
+`import_deps` and plugins resolve as `mix format` does. Unlike `mix format -` it **never
+compiles** (on Elixir 1.18/1.19 the task compiles the project when a plugin is not loaded)
+and starts no Mix listeners. Errors are typed (`FormatError`: `Syntax { line, column, .. }`,
+`MissingDependency`, `PluginNotCompiled`, `NoProject`, `TimedOut`, `Failed`, …) with the
+full output in `output()`; the result travels as JSON in a file, so `.formatter.exs` output
+on stdout cannot corrupt it. ~0.33–0.46 s per call (a BEAM boot); nothing is cached.
+
+Caveat (Expert, not this crate): Expert formats **without** a plugin that is not loaded;
+the runner refuses with "Formatter plugin X is not compiled: run Mix: Compile".
+
+## Formatting fallback (C-07, ADR 0360)
+
+`format::mix_format(&sup, &token, &toolchain, &file, buffer, format::TIMEOUT)` formats a
+buffer with the project's own formatter, in the outermost Mix project between the folder
+root and the file (`format::project_dir`), through the trust token. It runs an IDE-owned
+script (`elixir/format.exs`, installed content-addressed under the cache dir) that calls
+`Mix.Tasks.Format.formatter_for_file/2`, so umbrella `subdirectories`, `import_deps` and
+plugins resolve as `mix format` does. Unlike `mix format -` it **never compiles** (on
+Elixir 1.18/1.19 the task compiles the project when a plugin is not loaded) and starts no
+Mix listeners. Errors are typed (`FormatError`: `Syntax { line, column, .. }`,
+`MissingDependency`, `PluginNotCompiled`, `NoProject`, `TimedOut`, `Failed`, ...) with the
+full output in `output()`; the result travels as JSON in a file, so `.formatter.exs`
+output on stdout cannot corrupt it. About 0.33-0.46 s per call (a BEAM boot); nothing is
+cached. Gated tests: `IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-mix --test format -- --ignored`
+(umbrella subdirectories, `import_deps` and a plugin from a path dependency, syntax and
+configuration errors, timeout), passing on 1.19.7 and 1.20.5 with OTP 27-29.
+
+Caveat (Expert, not this crate): Expert formats **without** a plugin that is not loaded;
+the runner refuses with "Formatter plugin X is not compiled: run Mix: Compile".
+
 ## Re-probing
 
 Feed every watcher event to `reprobe::trigger(&model, path)`; on `Some(_)` call
