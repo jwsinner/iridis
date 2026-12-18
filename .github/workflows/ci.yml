@@ -173,7 +173,7 @@ jobs:
           lsp='^(crates/ide-lsp/|crates/ide-mix/|crates/ide-proc/|fixtures/library/|\.github/workflows/ci\.yml|Cargo\.lock)'
           exunit='^(crates/ide-exunit/|formatter/|fixtures/umbrella/|fixtures/library/|crates/ide-runtime/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
           runtime='^(crates/ide-runtime/|helper/|fixtures/otp/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
-          fixtures='^(fixtures/|xtask/src/fixtures\.rs|\.github/workflows/ci\.yml)'
+          fixtures='^(fixtures/|xtask/src/fixtures\.rs|crates/ide-index/src/(scan/|grammar|reextract\.rs|extract\.rs|parsed\.rs)|crates/ide-index/tests/(scan_diff|reserved_end|incremental)\.rs|\.github/workflows/ci\.yml|Cargo\.lock)'
           emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           matches() { eval "re=\$$1"; echo "$files" | grep -qE "$re"; }
           case "${{ github.event_name }}" in
@@ -508,8 +508,14 @@ jobs:
       - name: Dependency licences (copyleft is flagged for review)
         run: cargo xtask fixtures licences
       - name: Scanner agrees with tree-sitter on the fixtures
-        # Known failure until ide-index fixes `not in?(…)` (docs/perf/a-03-fixtures.md).
-        continue-on-error: true
         run: |
           IRIDIS_CORPUS="$(cargo xtask fixtures path phoenix-with-deps):$(cargo xtask fixtures path umbrella-with-deps)" \
             cargo test --release -p ide-index --test scan_diff -- --ignored --nocapture
+      - name: Reserved-`end` lexer patch leaves valid trees unchanged (ADR 0200)
+        run: |
+          IRIDIS_CORPUS="$(cargo xtask fixtures path phoenix-with-deps):$(cargo xtask fixtures path umbrella-with-deps)" \
+            cargo test --release -p ide-index --test reserved_end -- --ignored --nocapture
+      - name: Edit-local symbol refresh equals a full extraction (ADR 0201)
+        run: |
+          IRIDIS_CORPUS="$(cargo xtask fixtures path phoenix-with-deps):$(cargo xtask fixtures path umbrella-with-deps)" \
+            cargo test --release -p ide-index --test incremental -- --ignored --nocapture

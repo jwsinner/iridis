@@ -13,7 +13,8 @@ Decisions: [ADR 0008](../../docs/adr/0008-structural-index-parser-stack.md) (par
 [0070](../../docs/adr/0070-cold-scanner-tokenizer.md)–[0072](../../docs/adr/0072-cold-index-pipeline-parallelism.md)
 (cold scanner, its scope, the parallel pipeline).
 Performance: [docs/perf/a-10-index.md](../../docs/perf/a-10-index.md),
-[docs/perf/a-10b-scanner.md](../../docs/perf/a-10b-scanner.md).
+[docs/perf/a-10b-scanner.md](../../docs/perf/a-10b-scanner.md),
+[docs/perf/index-reparse.md](../../docs/perf/index-reparse.md) (keystroke cost, ADRs 0200/0201).
 
 ## Open documents
 
@@ -21,7 +22,7 @@ Performance: [docs/perf/a-10-index.md](../../docs/perf/a-10-index.md),
 use ide_index::{Highlighter, HighlightSpan, ParsedFile, OutlineItem};
 
 let mut doc = ParsedFile::new(std::fs::read_to_string(path)?); // parse + extract
-doc.edit(start_byte, old_end_byte, "new text");                  // incremental, ~0.6 ms @ 3k lines
+doc.edit(start_byte, old_end_byte, "new text");                  // incremental, ~0.1 ms @ 3k lines
 doc.edit_many(&edits);                                           // several edits, one reparse
 doc.set_text(&reloaded);                                         // full reload
 
@@ -35,10 +36,26 @@ doc.lines().line_start(line); // Option<u32> byte offset
 `ParsedFile` is `Send`: keep it on the UI thread for small files or move it to a worker. Each
 call leaves text, tree, line index and symbols consistent.
 
-Large files: extraction costs ~0.3 µs per line (0.5 ms at 3k lines, ~15 ms at 50k), the
-reparse itself 0.1–0.5 ms. For big files call `doc.edit_deferred(start, old_end, text)` per
-keystroke (tree and highlighting stay current), and `doc.refresh_symbols()` when typing
-pauses or the outline is visible; `doc.symbols_stale()` tells you which state you are in.
+Keystroke cost (p95, see docs/perf/index-reparse.md): `edit` ~0.1 ms at 3k lines, ~0.3 ms
+at 10k, ~2 ms at 50k. Two things keep it there:
+
+- The grammar is loaded with a lexer patch that makes `end` a reserved word (ADR 0200), so a
+  reparse reuses the untouched subtrees instead of rebuilding the file.
+  `ide_index::elixir_language()` returns the patched language and
+  `ide_index::elixir_language_is_patched()` says whether the patch applied (it falls back to
+  the stock grammar if the grammar's layout ever changes).
+- An edit inside one `do … end` body that holds no symbol facts shifts the existing facts
+  instead of re-walking the tree (ADR 0201). Any other edit re-extracts the whole file at
+  about 0.3 µs per line.
+
+`doc.edit_deferred(start, old_end, text)` still works as before: it updates the tree (and so
+highlighting) and leaves the symbols stale until `doc.refresh_symbols()`. Use it for files
+over ~50k lines. `doc.symbols_stale()` tells you which state you are in.
+
+GUI: no change is required. ide-ui may now call `refresh_symbols()` on every keystroke
+instead of waiting for a pause, which keeps breadcrumbs live. After a body edit, that call
+plus `outline_into` costs ~0.15 ms at 10k lines. Any other edit falls back to a full
+extraction (~2 ms at 10k lines).
 
 ### Outline and symbols
 
@@ -148,6 +165,10 @@ unterminated literals, and recovery differs (ADR 0071). Use `ParsedFile` for ope
 
 - `cargo test -p ide-index`: unit, golden (`tests/golden/`; regenerate with
   `UPDATE_GOLDEN=1` and review), incremental-vs-fresh differential, allocation counts.
+- `tests/reserved_end.rs`: the patched grammar gives the same tree as the stock one on valid
+  code (fixtures, generated programs; corpus with `IRIDIS_CORPUS=a:b … -- --ignored`).
+- `tests/incremental.rs`: typing in bodies gives the same symbols as a full extraction, and
+  valid edits stay on the edit-local path (corpus variant `-- --ignored`).
 - Conformance corpus (not committed):
   `IRIDIS_CORPUS=/path/to/elixir-src cargo test -p ide-index --release --test corpus -- --ignored --nocapture`
 - `cargo run --release -p ide-index --example bench_index` — reparse, extraction,
@@ -156,7 +177,10 @@ unterminated literals, and recovery differs (ADR 0071). Use `ParsedFile` for ope
   `IRIDIS_CORPUS=a:b … -- --ignored`), `tests/scan_props.rs` (edge cases, generated programs,
   invalid input; `SCAN_PROPS_CASES=n` for more), `tests/workspace_merge.rs` (parallel table
   equals serial, any thread count).
-- `cargo xtask bench instr --package ide-index` — instruction counts (`benches/instr_*.rs`).
+- `cargo xtask bench instr --package ide-index` — instruction counts (`benches/instr_*.rs`;
+  reparse on parse-3k, large-file-10k and the case-heavy shape from
+  `fixtures/support/elixir_gen.rs`).
 - `cargo run --release -p ide-index --example corpus -- /path` — floors, both engines, cold
   index vs floor.
-- `cargo run -p ide-index --example dump_tree -- file.ex` — raw tree-sitter tree.
+- `cargo run -p ide-index --example dump_tree -- file.ex` — the tree-sitter tree (patched
+  grammar, as the IDE parses it).

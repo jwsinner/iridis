@@ -1,17 +1,27 @@
-//! Instruction counts for the steady-state structural-index operations on the generated
-//! 3k-line file (budget `index.reparse`; ADR 0012 hands these scenarios to the A-02 harness).
-//! Run with `cargo xtask bench instr --package ide-index`. Parsing the file happens in setup
-//! and is not counted.
+//! Instruction counts for the steady-state structural-index operations (budget
+//! `index.reparse`; ADR 0012 hands these scenarios to the A-02 harness). Run with
+//! `cargo xtask bench instr --package ide-index`. Parsing the file happens in setup and is not
+//! counted.
+//!
+//! Inputs: `ide_index::testgen` (A-10's 3k-line file, few `case` blocks), and the A-03
+//! generator (`fixtures/support/elixir_gen.rs`, deterministic): the `parse-3k` and
+//! `large-file-10k` fixtures and the case-heavy stress shape whose reparse was superlinear
+//! before ADR 0200.
 
 // gungraun's macros generate undocumented public items and call `format!`.
 #![allow(missing_docs)]
 #![allow(clippy::disallowed_macros)] // HOT-OK: benchmark harness only
 
+// Its `#[cfg(test)]` module imports unused items when built without the test harness.
+#[allow(unused_imports)]
+#[path = "../../../fixtures/support/elixir_gen.rs"]
+mod elixir_gen;
+
 use std::hint::black_box;
 use std::ops::Range;
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
-use ide_index::{HighlightSpan, Highlighter, ParsedFile, testgen};
+use ide_index::{Fold, HighlightSpan, Highlighter, ParsedFile, TextContext, testgen};
 
 /// The parsed 3k-line file and the byte offset of a typical keystroke in the middle.
 fn parsed_3k() -> (ParsedFile, usize) {
@@ -24,8 +34,41 @@ fn parsed_3k() -> (ParsedFile, usize) {
     (ParsedFile::new(text), at)
 }
 
+/// A generated fixture, parsed, with a keystroke site two bytes into the function called
+/// after a pipe in the middle of the file (as `examples/bench_index.rs --fixtures` edits).
+fn parsed_fixture(spec: &elixir_gen::Spec) -> (ParsedFile, usize) {
+    let text = elixir_gen::generate(spec);
+    let at = text[..text.len() / 2]
+        .rfind("    |> ")
+        .expect("generated text has pipelines")
+        + "    |> ".len()
+        + 2;
+    (ParsedFile::new(text), at)
+}
+
+fn fixture_3k() -> (ParsedFile, usize) {
+    parsed_fixture(&elixir_gen::PARSE_3K)
+}
+
+fn fixture_10k() -> (ParsedFile, usize) {
+    parsed_fixture(&elixir_gen::LARGE_FILE_10K)
+}
+
+/// 1,000 `def … do case … end end` functions (6k lines); the keystroke renames the middle one.
+fn case_heavy_1000() -> (ParsedFile, usize) {
+    let text = elixir_gen::case_heavy(1_000);
+    let at = text
+        .match_indices("  def f")
+        .nth(500)
+        .expect("1000 functions")
+        .0
+        + "  def f".len();
+    (ParsedFile::new(text), at)
+}
+
 #[library_benchmark]
 #[bench::middle_3k(setup = parsed_3k)]
+#[bench::fixture_parse_3k(setup = fixture_3k)]
 fn reparse_one_char((mut f, at): (ParsedFile, usize)) -> ParsedFile {
     f.edit(at, at, "x");
     black_box(f)
@@ -33,6 +76,9 @@ fn reparse_one_char((mut f, at): (ParsedFile, usize)) -> ParsedFile {
 
 #[library_benchmark]
 #[bench::middle_3k(setup = parsed_3k)]
+#[bench::fixture_parse_3k(setup = fixture_3k)]
+#[bench::fixture_large_file_10k(setup = fixture_10k)]
+#[bench::case_heavy_1000(setup = case_heavy_1000)]
 fn reparse_deferred_one_char((mut f, at): (ParsedFile, usize)) -> ParsedFile {
     f.edit_deferred(at, at, "x");
     black_box(f)
@@ -67,13 +113,59 @@ fn highlight((f, range, mut h, mut out): HighlightInput) -> usize {
     black_box(out.len())
 }
 
+type KeystrokeInput = (
+    ParsedFile,
+    usize,
+    Highlighter,
+    Vec<HighlightSpan>,
+    Vec<Fold>,
+);
+
+/// The editor's per-keystroke work (ide-ui `editor/syntax.rs`, ADR 0150) on `parse-3k`, with
+/// the highlighter's and the folds' buffers warm.
+fn keystroke_setup() -> KeystrokeInput {
+    let (f, at) = fixture_3k();
+    let mut h = Highlighter::new();
+    let mut spans = Vec::new();
+    let mut folds = Vec::new();
+    let line = f.pos(at).line;
+    f.folds_into(line..=line, &mut folds);
+    h.highlight(&f, window(&f, line), &mut spans);
+    (f, at, h, spans, folds)
+}
+
+/// The 60 lines around `line`.
+fn window(f: &ParsedFile, line: u32) -> Range<usize> {
+    let first = line.saturating_sub(30);
+    let r0 = f.lines().line_start(first).unwrap_or(0) as usize;
+    let r1 = f
+        .lines()
+        .line_start(first + 60)
+        .map_or(f.text().len(), |b| b as usize);
+    r0..r1
+}
+
+#[library_benchmark]
+#[bench::fixture_parse_3k(setup = keystroke_setup)]
+fn keystroke_editor_path(
+    (mut f, at, mut h, mut spans, mut folds): KeystrokeInput,
+) -> (usize, usize, bool, TextContext) {
+    f.edit_deferred(at, at, "x");
+    let line = f.pos(at).line;
+    f.folds_into(line..=line, &mut folds);
+    h.highlight(&f, window(&f, line), &mut spans);
+    let pair = f.matching_pair(at + 1).is_some();
+    black_box((spans.len(), folds.len(), pair, f.context_at(at + 1)))
+}
+
 library_benchmark_group!(
     name = index,
     benchmarks = [
         reparse_one_char,
         reparse_deferred_one_char,
         extract,
-        highlight
+        highlight,
+        keystroke_editor_path
     ]
 );
 main!(library_benchmark_groups = index);

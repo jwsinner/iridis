@@ -11,14 +11,30 @@ Every spawn creates one **owned tree** (spec §1.3): the root process and all it
 
 | | Tree is | Graceful stop | Forced stop |
 |---|---|---|---|
-| Linux, macOS, pipe mode | process group of the root | SIGTERM (repeated every 1 s) | SIGKILL to the group |
-| Linux, macOS, PTY mode | session of the root (all its process groups) | SIGHUP + SIGTERM | SIGKILL to each group |
+| Linux, macOS, pipe mode | process group of the root, plus `setsid` descendants | SIGTERM (repeated every 1 s); descendants once the group is gone | SIGKILL to the group, then the descendants |
+| Linux, macOS, PTY mode | session of the root (all its process groups), plus `setsid` descendants | SIGHUP + SIGTERM; descendants once the session is gone | SIGKILL to each group, then the descendants |
 | Windows, pipe mode | Job Object | CTRL_BREAK (if the IDE has a console) + WM_CLOSE | `TerminateJobObject` |
 | Windows, PTY mode | Job Object | close the pseudoconsole (CTRL_CLOSE_EVENT) | `TerminateJobObject` |
 
 `epmd` is never owned: never signalled, never killed, never reported as a leak. Dropping an
 `OwnedProcess` or `PtyProcess` that was not stopped force-kills its tree, so nothing outlives
-its handle. On Windows the job also dies with the IDE process (`KILL_ON_JOB_CLOSE`).
+its handle.
+
+**`setsid` descendants (Unix, ADR 0210).** The BEAM starts every port program (Phoenix
+watchers, Expert's engine node) through `erl_child_setup`, which calls `setsid`. These
+processes are owned: they are found by parent PID while they descend from the tree, and
+remembered (PID + start time, a pidfd on Linux) so they stay owned after their parent exits.
+`stop`, `wait`, priority changes and `refresh_processes()` remember. `live_processes()` finds
+them too but remembers nothing, so poll leaks with `refresh_processes()`. A process that has
+finished daemonizing (fork, `setsid`, fork, the middle one exits) is not owned.
+
+**IDE crash (ADR 0211).** Windows: every job has `KILL_ON_JOB_CLOSE`. Linux and macOS: the
+first owned spawn starts a reaper, which is this executable started again and entered before
+`main` by a constructor in ide-proc, so no hook is needed in your `main`. It shows as
+`iridis-reaper` in `ps`. If the IDE dies without stopping its trees (crash, `kill -9`,
+`std::process::exit`), the reaper sends SIGTERM, waits up to 1 s, then freezes and kills
+what is left, sparing `epmd`, and exits. `ide_proc::crash_cleanup_active()` says whether
+this protection is on. Set `IRIDIS_PROC_CRASH_CLEANUP=off` to disable it when debugging.
 
 All blocking calls (`wait`, `stop`, reading output) belong on a background thread; spawning
 and signalling are cheap syscalls and fine anywhere.

@@ -116,32 +116,175 @@ fn root_exit_with_orphaned_grandchild_is_still_owned() {
 
 #[test]
 fn daemonizing_grandchild_is_not_owned() {
-    // Stand-in for `epmd -daemon`: a grandchild that calls setsid() and leaves the tree.
+    // Stand-in for `epmd -daemon` or any daemon(3): fork, setsid, fork again, and the
+    // intermediate exits, so the daemon has no owned ancestor left. It writes its PID only
+    // once it has been re-parented, so the tree is never seen mid-daemonization.
     let dir = tempdir("daemon");
     let pidfile = dir.join("pid");
-    let script = format!(
-        "perl -MPOSIX -e 'POSIX::setsid() or die; open(F, \">{}\"); print F $$; close F; \
-         exec \"sleep\", \"100\"' & wait",
-        pidfile.display()
-    );
     let sup = Supervisor::new();
-    let mut p = sup.spawn(&sh(&script)).unwrap();
-    assert!(eventually(LONG, || std::fs::read_to_string(&pidfile)
-        .is_ok_and(|s| !s.is_empty())));
-    let daemon: u32 = std::fs::read_to_string(&pidfile)
-        .unwrap()
-        .trim()
-        .parse()
+    let mut p = sup
+        .spawn(&sh(&format!("{} & wait", daemon_cmd(&pidfile))))
         .unwrap();
+    let daemon = read_pid(&pidfile);
+    let _cleanup = KillOnDrop(vec![daemon]);
     assert!(alive(daemon));
     assert!(p.live_processes().unwrap().iter().all(|i| i.pid != daemon));
 
     let r = p.stop(StopOptions::default()).unwrap();
     assert!(r.remaining.is_empty(), "{r:?}");
     assert!(alive(daemon), "the detached process must not be killed");
-    // Clean up the stand-in ourselves.
-    // SAFETY: plain syscall on a PID we just read and checked.
-    unsafe { libc::kill(daemon as libc::pid_t, libc::SIGKILL) };
+}
+
+/// A process that daemonizes like daemon(3) and writes its PID to `pidfile` once its
+/// parent has exited.
+fn daemon_cmd(pidfile: &std::path::Path) -> String {
+    format!(
+        "perl -MPOSIX -e 'fork and exit; POSIX::setsid() or die; my $mid = $$; \
+         exit if fork; select(undef, undef, undef, 0.01) while getppid() == $mid; \
+         open(F, \">{}\"); print F $$; close F; exec \"sleep\", \"100\"'",
+        pidfile.display()
+    )
+}
+
+#[test]
+fn setsid_child_is_owned_and_stopped() {
+    // Stand-in for `erl_child_setup`: a child that calls setsid() but stays a child.
+    let dir = tempdir("setsid-owned");
+    let pidfile = dir.join("pid");
+    let sup = Supervisor::new();
+    let mut p = sup
+        .spawn(&sh(&format!("{} & wait", setsid_child_cmd(&pidfile))))
+        .unwrap();
+    let child = read_pid(&pidfile);
+    let _cleanup = KillOnDrop(vec![child]);
+    assert!(
+        p.live_processes().unwrap().iter().any(|i| i.pid == child),
+        "a setsid descendant is owned (spec §1.3: port programs are owned)"
+    );
+    let r = p
+        .stop(StopOptions::with_grace(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(r.terminated_by, TerminatedBy::Graceful, "{r:?}");
+    assert!(r.remaining.is_empty(), "{r:?}");
+    assert!(!alive(child), "the setsid child survived the stop");
+}
+
+/// `perl` calls setsid() (it is not a group leader: `sh -c` has no job control), writes
+/// its PID and becomes `sleep 100`, still a child of the root `sh`.
+fn setsid_child_cmd(pidfile: &std::path::Path) -> String {
+    format!(
+        "perl -MPOSIX -e 'POSIX::setsid() or die; open(F, \">{}\"); print F $$; close F; \
+         exec \"sleep\", \"100\"'",
+        pidfile.display()
+    )
+}
+
+/// Models a BEAM port program that ignores its stdin closing, the case ADR 0171 found: the
+/// root's group holds `sleep` (the "VM"), whose stdout is the stdin of a setsid'ed `perl`
+/// (the "erl_child_setup"), which exits on EOF. Its child (the "port program") calls setsid
+/// too and ignores SIGTERM, SIGHUP and EOF. Once the VM dies the port program is
+/// re-parented and no longer descends from the tree: the stop must still find and kill it.
+#[test]
+fn orphaned_port_program_ignoring_eof_is_stopped() {
+    let dir = tempdir("orphan-port");
+    let (mid, port) = (dir.join("mid"), dir.join("port"));
+    let sup = Supervisor::new();
+    let mut p = sup
+        .spawn(&sh(&format!("{} & wait", attached_port_cmd(&mid, &port))))
+        .unwrap();
+    let (mid, port) = (read_pid(&mid), read_pid(&port));
+    let _cleanup = KillOnDrop(vec![mid, port]);
+    let live: Vec<u32> = p.live_processes().unwrap().iter().map(|i| i.pid).collect();
+    assert!(live.contains(&mid) && live.contains(&port), "{live:?}");
+
+    let r = p
+        .stop(StopOptions::with_grace(Duration::from_millis(500)))
+        .unwrap();
+    assert!(r.remaining.is_empty(), "{r:?}");
+    assert_eq!(r.terminated_by, TerminatedBy::Forced, "{r:?}");
+    assert!(!alive(mid), "the erl_child_setup stand-in survived");
+    assert!(!alive(port), "the port program survived the stop");
+    assert!(p.live_processes().unwrap().is_empty());
+}
+
+/// See `orphaned_port_program_ignoring_eof_is_stopped`. `mid` and `port` get the PIDs.
+fn attached_port_cmd(mid: &std::path::Path, port: &std::path::Path) -> String {
+    format!(
+        "sleep 100 | perl -MPOSIX -e 'POSIX::setsid() or die; my $c = fork; \
+         if ($c == 0) {{ {port} }} \
+         open(F, \">{mid}\"); print F $$; close F; 1 while <STDIN>; exit 0'",
+        port = port_program(port),
+        mid = mid.display(),
+    )
+}
+
+/// Perl for a port program: setsid, ignore SIGTERM and SIGHUP, record the PID in `pidfile`
+/// and become `sleep 100` (which never reads stdin, so it ignores \OF too).
+fn port_program(pidfile: &std::path::Path) -> String {
+    format!(
+        "POSIX::setsid(); $SIG{{TERM}} = $SIG{{HUP}} = \"IGNORE\"; \
+         open(F, \">{}\"); print F $$; close F; exec \"sleep\", \"100\"",
+        pidfile.display()
+    )
+}
+
+/// Like `attached_port_cmd`, but the "erl_child_setup" exits as soon as `go` exists, so the
+/// port program is re-parented while the tree still runs.
+fn orphaning_port_cmd(
+    mid: &std::path::Path,
+    port: &std::path::Path,
+    go: &std::path::Path,
+) -> String {
+    format!(
+        "perl -MPOSIX -e 'POSIX::setsid() or die; my $c = fork; \
+         if ($c == 0) {{ {port} }} \
+         open(F, \">{mid}\"); print F $$; close F; \
+         select(undef, undef, undef, 0.01) until -e \"{go}\"; exit 0'",
+        port = port_program(port),
+        mid = mid.display(),
+        go = go.display(),
+    )
+}
+
+/// Waits for `pidfile` to hold a PID and returns it.
+fn read_pid(pidfile: &std::path::Path) -> u32 {
+    let mut pid = None;
+    assert!(
+        eventually(LONG, || {
+            pid = std::fs::read_to_string(pidfile)
+                .ok()
+                .and_then(|s| s.trim().parse().ok());
+            pid.is_some()
+        }),
+        "no PID in {}",
+        pidfile.display()
+    );
+    pid.unwrap()
+}
+
+/// Test cleanup that runs even when an assertion fails: SIGKILL to processes this test
+/// started that ide-proc is not expected to stop (or that a failing stop left behind).
+struct KillOnDrop(Vec<u32>);
+
+/// Like `KillOnDrop` for the process group led by this test's tree root.
+struct KillGroupOnDrop(u32);
+
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        // SAFETY: plain syscall on the group of a tree this test started; ESRCH if gone.
+        unsafe { libc::killpg(self.0 as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for &pid in &self.0 {
+            if alive(pid) {
+                // SAFETY: plain syscall on a PID this test started and still sees alive.
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            }
+        }
+    }
 }
 
 #[test]
@@ -425,22 +568,14 @@ fn priority_reaches_descendants_that_left_the_session() {
     // child (no double fork), like Expert's engine node under the manager node.
     let dir = tempdir("setsid-child");
     let pidfile = dir.join("pid");
-    let script = format!(
-        "perl -MPOSIX -e 'POSIX::setsid() or die; open(F, \">{}\"); print F $$; close F; \
-         exec \"sleep\", \"100\"' & wait",
-        pidfile.display()
-    );
     let sup = Supervisor::new();
-    let mut p = sup.spawn(&sh(&script)).unwrap();
-    assert!(eventually(LONG, || std::fs::read_to_string(&pidfile)
-        .is_ok_and(|s| !s.is_empty())));
-    let child: u32 = std::fs::read_to_string(&pidfile)
-        .unwrap()
-        .trim()
-        .parse()
+    let mut p = sup
+        .spawn(&sh(&format!("{} & wait", setsid_child_cmd(&pidfile))))
         .unwrap();
-    // Not owned (it left the tree), but its priority follows the tree's.
-    assert!(p.live_processes().unwrap().iter().all(|i| i.pid != child));
+    let child = read_pid(&pidfile);
+    let _cleanup = KillOnDrop(vec![child]);
+    // Owned although it left the group and session, and its priority follows the tree's.
+    assert!(p.live_processes().unwrap().iter().any(|i| i.pid == child));
     let before = os_priority(child);
     p.lower_priority(Priority::Low).unwrap();
     assert_ne!(
@@ -454,9 +589,164 @@ fn priority_reaches_descendants_that_left_the_session() {
     if restored.is_ok() {
         assert_eq!(os_priority(child), before);
     }
-    p.stop(StopOptions::default()).unwrap();
-    // SAFETY: test cleanup of the stand-in this test started (it is not owned).
-    unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+    let r = p.stop(StopOptions::default()).unwrap();
+    assert!(r.remaining.is_empty(), "{r:?}");
+    assert!(!alive(child));
+}
+
+/// The processes of the crash scenario, by role; each records its PID in `<dir>/<role>`.
+const CRASH_OWNED: &[&str] = &["root", "group", "setsid", "mid1", "port1", "port2"];
+const CRASH_SPARED: &[&str] = &["epmd", "daemon"];
+
+/// Child half of `ide_crash_leaves_no_owned_process`: plays the IDE. Supervises one tree
+/// holding a plain group member, a setsid grandchild, an "erl_child_setup" with a port
+/// program that ignores SIGTERM and EOF, a second port program already re-parented (its
+/// "erl_child_setup" exited after a leak check had seen it), an `epmd` and a daemon. Then
+/// it waits to be killed. Does nothing unless started by that test.
+#[test]
+#[ignore = "helper process for ide_crash_leaves_no_owned_process"]
+fn crash_supervisor_helper() {
+    let Some(dir) = std::env::var_os("IRIDIS_PROC_CRASH_HELPER") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let f = |role: &str| dir.join(role);
+    let script = format!(
+        "echo $$ > '{root}'; sleep 100 & echo $! > '{group}'; {setsid} & {attached} & \
+         {orphaning} & cp '{sleep}' '{epmd_exe}' || exit 97; '{epmd_exe}' 100 & \
+         echo $! > '{epmd}'; {daemon} & wait",
+        root = f("root").display(),
+        group = f("group").display(),
+        setsid = setsid_child_cmd(&f("setsid")),
+        attached = attached_port_cmd(&f("mid1"), &f("port1")),
+        orphaning = orphaning_port_cmd(&f("mid2"), &f("port2"), &f("go")),
+        sleep = which("sleep").display(),
+        epmd_exe = f("bin/epmd").display(),
+        epmd = f("epmd").display(),
+        daemon = daemon_cmd(&f("daemon")),
+    );
+    std::fs::create_dir_all(f("bin")).unwrap();
+    let sup = Supervisor::new();
+    let mut p = sup
+        .spawn(&sh(&script).stdout(StdioMode::Null).stderr(StdioMode::Null))
+        .unwrap();
+    let all: Vec<&str> = CRASH_OWNED.iter().chain(CRASH_SPARED).copied().collect();
+    for role in all.iter().chain(&["mid2"]) {
+        read_pid(&f(role));
+    }
+    // A leak check while mid2 still runs remembers port2; then mid2 exits.
+    p.refresh_processes().unwrap();
+    let mid2 = read_pid(&f("mid2"));
+    std::fs::write(f("go"), "").unwrap();
+    assert!(eventually(LONG, || !alive(mid2)), "mid2 did not exit");
+    std::fs::write(f("ready"), format!("{}", ide_proc::crash_cleanup_active())).unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Gate A gap (ADR 0004, ADR 0211): kill -9 of the supervising process must not leak owned
+/// processes, `setsid` descendants and port programs included; `epmd` and daemons are
+/// spared as in a normal stop.
+#[test]
+fn ide_crash_leaves_no_owned_process() {
+    let dir = tempdir("crash");
+    let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "crash_supervisor_helper",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("IRIDIS_PROC_CRASH_HELPER", &dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let helper_pid = helper.id();
+    let mut cleanup = KillOnDrop(vec![helper_pid]);
+    let ready = dir.join("ready");
+    let started = eventually(Duration::from_secs(30), || {
+        std::fs::read_to_string(&ready).is_ok_and(|s| !s.is_empty())
+    });
+    if !started {
+        let _ = helper.kill();
+        let _ = helper.wait();
+        panic!("crash helper never got ready");
+    }
+    let pids = |roles: &[&str]| -> Vec<(String, u32)> {
+        roles
+            .iter()
+            .map(|r| (r.to_string(), read_pid(&dir.join(r))))
+            .collect()
+    };
+    let (owned, spared) = (pids(CRASH_OWNED), pids(CRASH_SPARED));
+    // The root's group also holds processes that record no PID (the pipeline's `sleep`).
+    let _group = KillGroupOnDrop(owned[0].1);
+    let reaper = children_named(helper_pid, "iridis-reaper");
+    cleanup.0.extend(
+        owned
+            .iter()
+            .chain(&spared)
+            .map(|(_, p)| *p)
+            .chain(reaper.iter().copied()),
+    );
+    assert_eq!(
+        std::fs::read_to_string(&ready).unwrap(),
+        "true",
+        "reaper not active"
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(reaper.len(), 1, "expected one reaper child of the helper");
+    for (role, pid) in owned.iter().chain(&spared) {
+        assert!(alive(*pid), "{role} ({pid}) not running before the crash");
+    }
+
+    let t0 = std::time::Instant::now();
+    helper.kill().unwrap(); // SIGKILL
+    helper.wait().unwrap();
+    let gone = eventually(Duration::from_secs(10), || {
+        owned.iter().all(|(_, pid)| !alive(*pid))
+    });
+    let elapsed = t0.elapsed();
+    let left: Vec<_> = owned.iter().filter(|(_, pid)| alive(*pid)).collect();
+    assert!(gone, "owned processes survived the IDE crash: {left:?}");
+    eprintln!("note: owned tree gone {elapsed:?} after kill -9 of the supervisor");
+    for (role, pid) in &spared {
+        assert!(alive(*pid), "{role} ({pid}) must survive the IDE crash");
+    }
+    for pid in reaper {
+        assert!(
+            eventually(LONG, || !alive(pid)),
+            "the reaper ({pid}) did not exit after cleaning up"
+        );
+    }
+}
+
+/// Live children of `parent` whose short name is `name` (Linux `/proc`; empty elsewhere).
+fn children_named(parent: u32, name: &str) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else {
+                continue;
+            };
+            let Some((head, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let comm = head.split_once('(').map_or("", |(_, c)| c);
+            let ppid: Option<u32> = rest.split_whitespace().nth(1).and_then(|v| v.parse().ok());
+            if comm == name && ppid == Some(parent) {
+                out.extend(e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()));
+            }
+        }
+        out
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (parent, name);
+        Vec::new()
+    }
 }
 
 /// Linux without CAP_SYS_NICE: refusing the restore is only acceptable if RLIMIT_NICE

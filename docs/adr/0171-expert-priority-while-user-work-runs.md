@@ -36,6 +36,8 @@ All of this was measured on this machine (Linux 6.8, Ubuntu, 16 cores, no sudo; 
   The pgid/sid-based members list never included the engine. `lower_priority` and
   `restore_priority` now also apply to every live descendant by parent PID (`epmd` excepted).
   Those processes stay *not owned*, so they are neither stopped nor counted as leaks.
+  *(Superseded by [ADR 0210](0210-unix-owned-trees-include-setsid-descendants.md): they are
+  now owned, stopped and leak-checked; priority uses the same member list.)*
   Finding for the lead (A-07 area): stop and leak checks have the same blind spot on Unix.
   The engine exited with the manager in every run here, but a port program that ignores
   its stdin closing would outlive the tree.

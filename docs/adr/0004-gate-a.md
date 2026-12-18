@@ -76,7 +76,7 @@ Each is a lead decision the founder can overrule.
 | IME (CJK, dead keys), screen readers, Wayland, fractional scaling | P0 (UX-03) but needs real desktops | Founder machines; a C-milestone exit criterion |
 | macOS: no GUI build or Elixir-dependent runs yet | Core crates build and test on macOS CI | Add macOS to the demo workflow and to the exunit/runtime jobs (one cell) |
 | Linux priority restore needs RLIMIT_NICE | Only affects C-05's Expert deprioritization on Linux | C-05 |
-| Unix owned trees survive an IDE crash | Windows Job Objects already handle it | A follow-up to A-07, before F |
+| Unix owned trees survive an IDE crash | Windows Job Objects already handle it | A follow-up to A-07, before F. *Closed by [ADR 0211](0211-unix-crash-cleanup-reaper.md) (reaper process); `setsid` descendants by [ADR 0210](0210-unix-owned-trees-include-setsid-descendants.md)* |
 
 ## Consequences
 - tickets.md: Phase B tickets move to `ready`; T6 is adopted (TE-05 via D-04).

@@ -209,3 +209,14 @@ class as its baseline and lowers strictly below it. (2) Windows epmd stand-in: s
 argument containing `"` as `\"`, which `cmd.exe /c` does not understand, so
 `start /b "" "...\epmd.exe"` never started the stand-in; the script now finds it through
 `PATH` without quotes.
+
+### R2 (2026-12-18): Unix trees follow `setsid` descendants and survive no IDE crash
+
+D2 A is extended on Unix by [ADR 0210](0210-unix-owned-trees-include-setsid-descendants.md).
+Members are also the descendants, by parent PID, that left the group and session (every
+BEAM port program does, through `erl_child_setup`), and those stay owned once re-parented
+(tracked by PID and start time, with pidfds on Linux). This replaces the consequence "a
+process that daemonizes itself escapes leak checks". A process that has finished
+daemonizing (double fork) still does. The consequence "if the IDE crashes, owned trees
+survive" is closed by [ADR 0211](0211-unix-crash-cleanup-reaper.md): a reaper process kills
+them, and the run-file follow-up is dropped.

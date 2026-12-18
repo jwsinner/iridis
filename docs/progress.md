@@ -204,3 +204,36 @@ Running log of ticket work, decisions and deviations, newest first.
   accepts either git verdict but still fails if gix's verdict changes. The parity tests are
   now Unix-only: their random names are illegal on Windows, and `core.ignorecase=false`
   doesn't hold on NTFS.
+- **GitHub Actions blocked (2026-12-18, from the d90efca run on):** jobs don't start
+  ("recent account payments have failed or your spending limit needs to be increased").
+  **The founder needs to act on the billing.** `demo-latest` is still the 5cd3cca build,
+  which includes B-02. Until Actions is back, merges are verified locally: workspace checks,
+  the GUI in Docker, and xwin compile checks. Windows and macOS tests and new demo builds
+  wait. Once it's back, re-run CI on main's head and check the cost of the macOS jobs (macOS
+  minutes are billed at about 10×).
+- **A-07 setsid / crash cleanup** merged (ADRs 0210–0212). On Unix, owned trees now include
+  `setsid` descendants by parent-PID ancestry. Escapees are recorded by (pid, start time)
+  and signalled through pidfds; epmd and finished daemons are spared. A lazily started
+  `iridis-reaper` (the same binary, entered from a pre-main constructor) cleans up owned
+  trees when the IDE is killed with -9: all 6 owned processes were gone in about 1.03 s over 5
+  runs, and a real BEAM with a stubborn port in 1.07 s. This closes the ADR 0004 gap
+  "Unix trees surviving an IDE crash". Instruction counts went down: spawn −9.5%, stop
+  −40%, `live_processes` −35%. The first spawn now costs 366 µs against 162 µs because it
+  starts the reaper, which uses 1.9 MB RSS. Behaviour change: stopping a tree whose port
+  programs ignore EOF reports Forced instead of a falsely Graceful stop that leaked them.
+  macOS is compile-checked only. ADR 0212's CI text (real-BEAM proc tests, plus a
+  `proc-macos` job) stays proposed until GitHub Actions billing is back.
+- **index.reparse fixed** (ADRs 0200–0202): p95 on parse-3k went from 6.6 ms to 0.10 ms (budget 2 ms).
+  Root cause: tree-sitter-elixir 0.3.5 has no `word` rule, so in stab clauses a GLR
+  "phantom" version lexes `end` as an identifier and survives to EOF. That makes every node
+  fragile, so incremental reparse reuses nothing. Fix: a load-time reserved-`end` lexer
+  wrapper on a copy of the ABI-14 `TSLanguage`; it is guarded and falls back, `patch_is_applied`
+  fails if it stops applying, and the grammar is now pinned `=0.3.5`. Trees are identical on
+  all 4,525 corpus files. Plus an edit-local symbol refresh that matched a full extraction in
+  all 84,105 corpus cases, with 0 allocations. Per-keystroke `edit`: 10k 32 → 0.25 ms, 50k
+  236 → about 2 ms; Callgrind −97 to −99.8%. Cold parse 10k: 60 → about 48 ms. Scanner
+  `not in?` fixed; scan_diff is 0 differing on 4,525 files. The lead applied ADR 0202: the
+  CI fixtures job gates on scan_diff, reserved_end and incremental again. Left: about 1 µs
+  per sibling at 200k lines (12–40 ms keystroke), `outline_into` takes about 22 ms at 200k, and an
+  upstream report is drafted in docs/upstream/ but not filed. The lane's download of the
+  tree-sitter CLI was refused by the permission classifier, and it did not work around that.
