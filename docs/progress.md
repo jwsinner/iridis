@@ -4,6 +4,44 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **C-08 and C-13 GUI** (ADRs 0400–0403):
+  - **Warm-up on open.** It is opt-in through the palette's **Warm-Up on Open…** dialog:
+    on/off, also compile `test`, fetch missing dependencies, and a per-folder
+    "always/never". It is stored in `settings.txt` (`warm.*`).
+    - **When it runs:** once per open of a trusted folder, after the toolchain is usable and
+      the probe answered, on a worker. Opening another folder, revoking trust or quitting
+      cancels it.
+    - **Visibility:**
+      - The status bar shows "Warming up: compiling (dev)…" / "Warm-up paused for your
+        build" / "Warmed up (dev) in 22.7 s". A failure stays as a warning.
+      - Warm jobs are muted RUN dock rows with **Cancel warm-up**. A user run queued behind
+        one says "the warm-up finishes or makes way for it", and the warm row says "Paused
+        for your build" when it yields (ADR 0310).
+    - **Perf driver:** `IRIDIS_PERF_WARM=1|off` with new markers `run.first_run_start` /
+      `run.first_run_done` (phases 33/34). `warm.first_run` in the GUI is p50 455 / p95
+      905 ms (budget 1500), against 12.7 s for the same first run with the warm-up off.
+      The `warm-phoenix` scenario for `perf/e2e.toml` is proposed in ADR 0403 (protected
+      path).
+    - **Core change:** `ide_mix::warm::WarmRun::jobs()`.
+  - **Dependency fetch.** **Add Dependency** now takes the snapshot before the write. An open
+    `mix.exs` is saved first, the edit is applied as one undo step and saved in the next
+    effect cycle, then `edited(stamp)` is called. It then runs `mix deps.get` through the
+    queue.
+    - A fetch panel in the editor area shows progress ("Queued", "Waiting for Mix",
+      "Running …"), the output and Cancel.
+    - **Success:** mix.lock rows ("+ ex_doc 0.40.5") and the diff, installed packages with
+      Open source / Docs, and **Compile** as a separate step. Re-probe, Expert
+      `didChangeWatchedFiles` and PACKAGES reload follow.
+    - **Failure or cancel:** a per-file **Restore**. A file changed elsewhere shows as a
+      conflict with its diff and is left alone; the watcher refreshes the offer. Downloads
+      are listed and kept.
+    - Escape hides the panel, and **Show Dependency Fetch** brings it back.
+  - **Verified in the GUI** (Xvfb, offline Hex mirror, recorded Hex API). Warm-up on
+    phoenix: fetch, compile, a user run during it, the hand-over. Fetch: add `ex_doc`
+    (resolved), add `mint` (failed; restore, and a conflict after an external edit).
+    Screenshots: `docs/demo/img/warm-*.png`, `docs/demo/img/fetch-*.png`. Report:
+    `docs/perf/c-08-c-13-gui.md`.
+
 - **C-07** formatting, core and GUI (ADRs 0360–0364):
   - Route: Expert first, when it is ready and has the buffer's version. Otherwise, or on
     `null`/error, or if Expert hasn't answered after 1 s, Iridis runs its own `mix format`
