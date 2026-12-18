@@ -178,3 +178,16 @@ fixture = "phoenix-with-deps"
 percentile = 95
 unit = "ms"
 threshold = 1.0
+
+# Formatting, IDE overhead above the formatter (C-07, ADR 0364): decoding the formatter's
+# answer, planning the one minimal edit and mapping the cursor, for a Format Document of
+# large-file-10k with a third of its lines changed (2,976 Expert-style whole-line edits,
+# simulated deterministically); the formatter's own time is excluded. Measured by
+# `cargo run --release -p ide-lsp --example format_overhead` until a perf-e2e scenario
+# records the GUI's `format` log span.
+[[budget]]
+metric = "format.time"
+fixture = "large-file-10k"
+percentile = 95
+unit = "ms"
+threshold = 16.0

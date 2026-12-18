@@ -121,6 +121,29 @@ Convert `TextPos` (byte column) through the rope, not by copying the column. The
 (`ide-ui/src/lsp`, ADR 0241) does that for completion edits. Its definition links carry byte
 columns, because they reach only its own `show_document` hook.
 
+### Formatting (C-07)
+
+`session.format(&path, version, FormatOptions::default())` → `Pending<Option<String>>`:
+the **whole formatted text** (Expert's edits spliced into the session's copy, in the
+server's position encoding), `None` when Expert answers `null` (a file that does not
+parse, or its engine is not up), `Stale` if the document changed. A newer format of the
+same document supersedes the older one. Expert 0.2.6 offers no range formatting.
+`ide_lsp::apply_formatting(text, index, json, encoding)` is the same splice, public for
+the `format.time` measurement (`cargo run --release -p ide-lsp --example format_overhead`,
+ADR 0364). The GUI chooses between Expert and the `ide-mix` runner (ADR 0360).
+
+### Formatting (C-07)
+
+`session.format(&path, version, FormatOptions::default())` returns
+`Pending<Option<String>>`: the **whole formatted text** (Expert's edits spliced into the
+session's copy, in the server's position encoding), `None` when Expert answers `null` (a
+file that does not parse, or its engine is not up), `Stale` if the document changed. A
+newer format of the same document supersedes the older one. Expert 0.2.6 offers no range
+formatting. `ide_lsp::apply_formatting(text, index, json, encoding)` is the same splice,
+public for the `format.time` measurement
+(`cargo run --release -p ide-lsp --example format_overhead`, ADR 0364). The GUI chooses
+between Expert and the `ide-mix` runner (ADR 0360).
+
 ## Events
 
 | Event | Meaning |

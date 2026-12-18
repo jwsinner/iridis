@@ -482,6 +482,68 @@ fn references_and_watched_files() {
 }
 
 #[test]
+fn formatting_applies_edits_in_utf16_and_handles_null_and_stale() {
+    // Expert's shape: whole-line edits, last edit first, UTF-16 columns.
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "documentFormattingProvider": true}));
+        let mut n = 0;
+        while let Some(m) = c.recv() {
+            if m["method"] != "textDocument/formatting" {
+                continue;
+            }
+            n += 1;
+            assert_eq!(m["params"]["options"]["tabSize"], 2);
+            match n {
+                1 => c.reply(
+                    &m,
+                    json!([
+                        {"range": {"start": {"line": 1, "character": 0}, "end": {"line": 2, "character": 0}},
+                         "newText": "y = 1\n"},
+                        // After the emoji (two UTF-16 units, four bytes): column 10 is
+                        // after `<>`; inserts at one position keep their order.
+                        {"range": {"start": {"line": 0, "character": 10}, "end": {"line": 0, "character": 10}},
+                         "newText": " "},
+                        {"range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 8}},
+                         "newText": " "},
+                        {"range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 8}},
+                         "newText": "<"},
+                        {"range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 9}},
+                         "newText": ""},
+                    ]),
+                ),
+                2 => c.reply(&m, Value::Null),
+                3 => c.reply(&m, json!([])),
+                // 4: answered after the document changed.
+                _ => {
+                    thread::sleep(Duration::from_millis(100));
+                    c.reply(&m, json!([]));
+                }
+            }
+        }
+    });
+    let p = h.path("f.ex");
+    let text = "x = \"😀\"<>foo()\ny  =  1\n";
+    h.session.open(&p, 1, text);
+    h.wait_ready();
+    let opts = FormatOptions::default();
+    let out = h.session.format(&p, 1, opts).wait(T).unwrap().unwrap();
+    assert_eq!(out, "x = \"😀\" <> foo()\ny = 1\n");
+    assert_eq!(h.session.format(&p, 1, opts).wait(T).unwrap(), None);
+    assert_eq!(
+        h.session.format(&p, 1, opts).wait(T).unwrap().as_deref(),
+        Some(text)
+    );
+    // A request at an old version fails before it is sent; an edit while in flight too.
+    assert!(matches!(
+        h.session.format(&p, 0, opts).wait(T),
+        Err(LspError::Stale)
+    ));
+    let pending = h.session.format(&p, 1, opts);
+    h.session.change(&p, 2, vec![TextChange::insert(0, "#\n")]);
+    assert!(matches!(pending.wait(T), Err(LspError::Stale)));
+}
+
+#[test]
 fn timeout_diagnostics_progress_and_server_requests() {
     let mut o = opts();
     o.request_timeout = Duration::from_millis(100);

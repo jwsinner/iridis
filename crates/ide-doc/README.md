@@ -67,6 +67,46 @@ Edits that do not come from typing (format, code actions, replace in an open fil
 through the editor (`apply_lsp_edits` with `doc.pos_chars(..)` positions, or
 `set_selected_range` + `replace`); they come back through `sync_from_view`.
 
+## Formatting: one minimal edit (C-07, ADR 0361)
+
+`reformat::Reformat::plan(old, formatted, keep)` (pure, off the UI thread) turns a
+formatter's whole-file answer into one edit: the byte range from the first change to the
+last and its replacement, from a histogram line diff (imara-diff). With `keep` (a selection)
+only the hunks touching those lines are applied (Format Selection). `map(old, offset)`
+moves a cursor with the code it was on; `pieces(old)` lists the changed regions inside the
+edit, for consumers whose cost grows with an edit's size (the GUI's highlighter reparses
+only those, ADR 0361); `with_line_ending` turns LF output into CRLF for CRLF documents.
+
+```rust
+use ide_doc::Reformat;
+let old = "defmodule A do\ndef f(  x ),do: x\nend\n";
+let new = "defmodule A do\n  def f(x), do: x\nend\n";
+let plan = Reformat::plan(old, new, None).unwrap();
+assert_eq!(plan.apply(old), new);
+let cursor = old.find("x )").unwrap();                 // on the `x`
+assert_eq!(&new[plan.map(old, cursor)..][..1], "x");
+```
+
+## Formatting: one minimal edit (C-07, ADR 0361)
+
+`reformat::Reformat::plan(old, formatted, keep)` (pure, off the UI thread) turns a
+formatter's whole-file answer into one edit: the byte range from the first change to the
+last and its replacement, from a histogram line diff (imara-diff). With `keep` (a selection)
+only the hunks touching those lines are applied (Format Selection). `map(old, offset)`
+moves a cursor with the code it was on; `pieces(old)` lists the changed regions inside the
+edit, for consumers whose cost grows with an edit's size (the GUI's highlighter reparses
+only those, ADR 0361); `with_line_ending` turns LF output into CRLF for CRLF documents.
+
+```rust
+use ide_doc::Reformat;
+let old = "defmodule A do\ndef f(  x ),do: x\nend\n";
+let new = "defmodule A do\n  def f(x), do: x\nend\n";
+let plan = Reformat::plan(old, new, None).unwrap();
+assert_eq!(plan.apply(old), new);
+let cursor = old.find("x )").unwrap(); // on the `x`
+assert_eq!(&new[plan.map(old, cursor)..][..1], "x");
+```
+
 ## For consumers (index, LSP, search)
 
 Keep a `Cursor` per document and poll it when notified (or on a debounce):

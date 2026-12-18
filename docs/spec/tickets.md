@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are done (ADRs 0310–0314; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`); their GUI halves are not started (checklists at the end of the ide-mix and ide-hex READMEs). C-07 is in progress. Not started: B-07, C-03, C-06, C-10, C-14 (queued).
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are done (ADRs 0310–0314; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`); their GUI halves are not started (checklists at the end of the ide-mix and ide-hex READMEs). C-07 is done, core and GUI (ADRs 0360–0364; the `format.time` budget is proposed in ADR 0364). Not started: B-07, C-03, C-06, C-10, C-14 (queued).
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -555,6 +555,8 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Depends on:** C-04, C-01 · **Crates:** `ide-lsp`, `ide-mix` · **Spec:** ED-05 · **Budgets:** new `format.time` (IDE overhead)
 
 **Acceptance:** Expert formatting by default; `mix format -` fallback with stdin filename picks the right `.formatter.exs` in umbrella subdirectories and with `import_deps`/plugins; failure leaves the buffer unchanged.
+
+*Refined by ADRs 0360–0364.* **Done (2026-12-18), core and GUI.** Expert first when it is ready and holds the buffer's version; otherwise, on `null`/error, or after a 1 s hedge, an IDE-owned runner (`ide-mix` `format::mix_format`, `elixir/format.exs`) that resolves the formatter as `mix format --stdin-filename` does (umbrella `subdirectories`, `import_deps`, plugins) but never compiles and starts no listeners (on 1.18/1.19 `mix format` compiles when a plugin is not loaded; `--no-compile` exists only from 1.20). The result is one minimal undoable edit (ide-doc `Reformat`, version-checked, cursors mapped, CRLF kept; the highlighter reparses only the changed regions). Format Selection keeps the hunks touching the selected lines (Expert 0.2.6 has no range formatting). Format on save is off by default, formats then saves once (one D-04 run), and saves as typed on failure. Commands: Shift+Alt+F, Ctrl+K Ctrl+F, palette, Show Formatter Output. `format.time` IDE overhead p95 5.3–5.4 ms on `large-file-10k` (proposed budget 16 ms). Gated tests on Elixir 1.19.7 and 1.20.5 with OTP 27–29. Details: `docs/perf/c-07-format.md`.
 
 ### C-08 — Warm on open
 **Depends on:** C-01, C-02, C-05 · **Crates:** `ide-mix` · **Spec:** T5 · **Budgets:** `ttw.s4`

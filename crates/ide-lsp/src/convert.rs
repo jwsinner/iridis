@@ -194,6 +194,61 @@ pub(crate) fn completion(
     })
 }
 
+/// `TextEdit[] | null` for an open document → the document's text after the edits, or
+/// `None` for `null` (Expert answers `null` when it cannot format: engine not up, or the
+/// formatter raised). Edits refer to the text the request was made at (`doc`); they are
+/// applied in position order, inserts at one position in the order given and before a
+/// replacement starting there; overlapping
+/// edits are a protocol error.
+pub(crate) fn formatting(
+    raw: &RawValue,
+    doc: &Doc,
+    encoding: PositionEncoding,
+) -> Result<Option<String>, LspError> {
+    apply_formatting(&doc.text, &doc.index, raw.get(), encoding)
+}
+
+/// A `textDocument/formatting` answer (`raw`, JSON: `TextEdit[]` or `null`) applied to
+/// `text`: the formatted text, or `None` for `null`. Overlapping edits are an error. Public
+/// for the `format.time` measurement (`examples/format_overhead.rs`, ADR 0364); the session
+/// calls it on its own document copy.
+pub fn apply_formatting(
+    text: &str,
+    index: &LineIndex,
+    raw: &str,
+    encoding: PositionEncoding,
+) -> Result<Option<String>, LspError> {
+    let edits: Option<Vec<lsp::TextEdit>> =
+        serde_json::from_str(raw).map_err(|e| LspError::Decode(e.to_string()))?;
+    let Some(edits) = edits else {
+        return Ok(None);
+    };
+    let mut spans: Vec<(usize, usize, usize, &str)> = edits
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let a = index.from_lsp(text, e.range.start.into(), encoding);
+            let b = index.from_lsp(text, e.range.end.into(), encoding).max(a);
+            (a, i, b, e.new_text.as_str())
+        })
+        .collect();
+    // Position order; at one position, inserts (in the order given) before a replacement.
+    spans.sort_unstable_by_key(|&(a, i, b, _)| (a, b > a, i));
+    let grow: usize = spans.iter().map(|s| s.3.len()).sum();
+    let mut out = String::with_capacity(text.len() + grow);
+    let mut at = 0;
+    for (a, _, b, new) in spans {
+        if a < at {
+            return Err(LspError::Decode("overlapping formatting edits".into()));
+        }
+        out.push_str(&text[at..a]);
+        out.push_str(new);
+        at = b;
+    }
+    out.push_str(&text[at..]);
+    Ok(Some(out))
+}
+
 pub(crate) fn diagnostics(
     path: &Path,
     ds: Vec<lsp::Diagnostic>,

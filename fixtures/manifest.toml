@@ -147,7 +147,7 @@ spec = "§3.2 edit.open (cached 10k-line file)"
 description = "10,051 lines of generated Elixir"
 licence = "LicenseRef-Proprietary (Iridis)"
 size = "10,051 lines, 277 KB"
-budgets = ["edit.open"]
+budgets = ["edit.open", "format.time"]
 produced_by = "cargo xtask fixtures fetch large-file-10k (or elixir_gen::generate in memory)"
 
 [[fixture]]
