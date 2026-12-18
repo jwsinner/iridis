@@ -33,8 +33,13 @@ documentation and source only: there is no Mac here.
 - **macOS.** There is no subreaper, no pdeathsig and no cgroup. kqueue `EVFILT_PROC` with
   `NOTE_EXIT` reports another process's exit to any process of the same user. `NOTE_TRACK`
   (follow forks) is not supported by XNU: `filt_procattach` rejects `NOTE_TRACK` with
-  `ENOTSUP`. That is from reading the XNU source, not run here. Public `posix_spawn`
-  attributes have nothing like "kill on parent death".
+  `ENOTSUP`. That is from reading the XNU source, not run here. `NOTE_FORK` alone says that
+  a watched process forked, but not the child's PID. Continuous tracking with it would mean
+  one kqueue registration per owned process, plus a process-table scan after every fork to
+  find and register the child. A BEAM compiling a project forks constantly, so that is a
+  scan per fork. A crash needs none of it: the reaper scans once, when the IDE dies. Public
+  `posix_spawn` attributes have nothing like "kill on parent death"; `POSIX_SPAWN_SETSID`
+  and friends only shape the child's session.
 - **A watchdog process is the portable answer.** The open question is where its code comes
   from:
   - *`fork` without `exec`* from the IDE. The child inherits every open descriptor, which
