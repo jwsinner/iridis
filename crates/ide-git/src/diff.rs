@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn context_groups() {
-        let old: String = (0..30).map(|i| line(i)).collect();
+        let old: String = (0..30).map(line).collect();
         let mut new = old.replace("l5\n", "L5\n");
         new = new.replace("l20\n", "L20\n");
         let d = FileDiff::compute(old.as_bytes(), new.as_bytes(), DiffOptions::default());

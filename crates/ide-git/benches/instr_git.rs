@@ -51,7 +51,11 @@ fn char_in_unchanged_line() -> Case {
 fn char_in_changed_line() -> Case {
     case(|m, r| {
         let h = m.hunks()[m.hunks().len() / 2];
-        let row = if h.row_end > h.row_start { h.row_start } else { h.row_start.saturating_sub(1) };
+        let row = if h.row_end > h.row_start {
+            h.row_start
+        } else {
+            h.row_start.saturating_sub(1)
+        };
         let at = mid_row(r, row as usize);
         (at, at, "x")
     })

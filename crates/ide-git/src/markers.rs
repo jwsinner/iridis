@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn newline_insert_delete_and_paste() {
-        let src: String = (0..50).map(|i| format_line(i)).collect();
+        let src: String = (0..50).map(format_line).collect();
         let b = base(&src);
         let mut t = Rope::from_str(&src);
         let mut m = LineMarkers::new(b, &t);
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn edits_merging_hunks_and_at_the_ends() {
-        let src: String = (0..20).map(|i| format_line(i)).collect();
+        let src: String = (0..20).map(format_line).collect();
         let mut t = Rope::from_str(&src);
         let mut m = LineMarkers::new(base(&src), &t);
         // Two hunks two lines apart, then edit the line between them.

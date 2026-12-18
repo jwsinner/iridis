@@ -29,15 +29,20 @@ fn marker_updates_allocate_nothing() {
     for _ in 0..20 {
         let old = rope.len();
         rope.insert(pos, "x");
-        assert_allocs!(0, || m.update(&rope, ide_git::ByteChange::from_edits(old, [(pos, pos, 1)])));
+        assert_allocs!(0, || m
+            .update(&rope, ide_git::ByteChange::from_edits(old, [(pos, pos, 1)])));
         pos += 1;
     }
     let old = rope.len();
     rope.insert(pos, "\n");
-    assert_allocs!(0, || m.update(&rope, ide_git::ByteChange::from_edits(old, [(pos, pos, 1)])));
+    assert_allocs!(0, || m
+        .update(&rope, ide_git::ByteChange::from_edits(old, [(pos, pos, 1)])));
     let old = rope.len();
     rope.remove(pos..pos + 1);
-    assert_allocs!(0, || m.update(&rope, ide_git::ByteChange::from_edits(old, [(pos, pos + 1, 0)])));
+    assert_allocs!(0, || m.update(
+        &rope,
+        ide_git::ByteChange::from_edits(old, [(pos, pos + 1, 0)])
+    ));
     // Painting the visible rows.
     let n = assert_allocs!(0, || m.markers(0..m.rows()).count());
     assert!(n >= 20, "{n}");

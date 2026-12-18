@@ -154,7 +154,8 @@ pub const MAX_BASE_BYTES: u64 = 32 << 20;
 /// A discovered repository with a working tree. Cheap to clone; `Send + Sync`.
 #[derive(Clone)]
 pub struct Repo {
-    inner: gix::ThreadSafeRepository,
+    // Shared: the handle is about 1 KiB, and clones of `Repo` must stay cheap.
+    inner: Arc<gix::ThreadSafeRepository>,
     info: Arc<RepoInfo>,
 }
 
@@ -228,7 +229,7 @@ impl Repo {
             project_prefix,
         };
         Ok(Discovery::Found(Repo {
-            inner: repo.into_sync(),
+            inner: Arc::new(repo.into_sync()),
             info: Arc::new(info),
         }))
     }
@@ -295,10 +296,8 @@ impl Repo {
                     return Ok(BaseRead::Missing);
                 };
                 let rel_path = gix::path::from_bstr(rel.as_bstr())?;
-                match tree.lookup_entry_by_path(rel_path)? {
-                    Some(e) => Some((e.object_id(), e.mode().is_blob())),
-                    None => None,
-                }
+                tree.lookup_entry_by_path(rel_path)?
+                    .map(|e| (e.object_id(), e.mode().is_blob()))
             }
         };
         let Some((id, is_file)) = found else {
