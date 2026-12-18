@@ -88,3 +88,12 @@ Running log of ticket work, decisions and deviations, newest first.
   92.8 ms, **2.8× floor** (budget `index.cold` ≤ 3× met); full corpus 2.7×; stdlib alone 3.6×
   (not a budgeted fixture; SIMD string/comment skipping is the next step). Differential test:
   0 differences on 1,102 corpus files and 5,000 generated programs; 0 allocations per file warm.
+- **A-12** merged (ADRs 0100–0106): Erlang `helper/` (compiled with OTP 27, committed beams
+  verified against sources by `cargo xtask helper --check`) and `ide_runtime::helper`
+  (applications, supervision children, process rows, bounded `sys:get_state` term trees with
+  masking, node list without ever connecting). ETF confirmed for payloads (2,000 process rows:
+  0.40 ms encode vs 7.6 ms JSON). Full refresh of ~578 processes: p50 3.3–3.6 ms. All 13 gated
+  tests pass on all four cells; CI Linux (OTP 27, 29) and Windows green. Also fixed the
+  ConnectionReset flake (reset = PeerClosed). Open: macOS runs, node-list tests on Windows.
+- **Phase A status:** A-01, A-02, A-04, A-07, A-08, A-09, A-10, A-10b, A-11a, A-11, A-12 done.
+  A-13 in progress. A-03 (comparators) not started. A-05 not needed unless A-06 reverses.
