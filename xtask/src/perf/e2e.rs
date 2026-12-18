@@ -63,9 +63,12 @@
 //!
 //! **Suite counters** (ADR 0172): events that must not happen anywhere in the suite are
 //! counted over every run's trace, warm-ups included, and reported once as a metric of the
-//! pseudo-scenario `suite` with fixture `e2e-suite` and unit `count`. Today that is
-//! `compile.redundant`: the `job.compile_redundant` events `ide-mix`'s job queue marks for
-//! each compile the user did not request (T5); its budget is 0.
+//! pseudo-scenario `suite` with fixture `e2e-suite` and unit `count`. Each counter allows a
+//! number of events per run that are not counted. `compile.redundant`: the
+//! `job.compile_redundant` events `ide-mix`'s job queue marks for each compile the user did
+//! not request (T5), none allowed; its budget is 0. `vm.restart` (C-10, ADR 0473): the
+//! `run.vm_started` events beyond the first of each run (no scenario starts the user's app
+//! twice, so a second start in a run is a VM the IDE restarted).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -477,9 +480,17 @@ fn gpu_env(gpu: Gpu, work: &Path, private_xvfb: bool) -> Res<(Vec<(String, Strin
     Ok((env, cache))
 }
 
-/// Suite counters: (metric, fixture, trace event counted). See the module docs.
-pub const SUITE_COUNTERS: &[(&str, &str, &str)] =
-    &[("compile.redundant", "e2e-suite", "job.compile_redundant")];
+/// Suite counters: (metric, fixture, trace event counted, events per run not counted). See
+/// the module docs.
+pub const SUITE_COUNTERS: &[(&str, &str, &str, u64)] = &[
+    ("compile.redundant", "e2e-suite", "job.compile_redundant", 0),
+    ("vm.restart", "e2e-suite", "run.vm_started", 1),
+];
+
+/// What one run adds to a suite counter: its events beyond the `allowed` ones.
+pub fn counted(events: u64, allowed: u64) -> u64 {
+    events.saturating_sub(allowed)
+}
 
 /// Event name -> number of instant events with that name, from a trace file.
 pub fn count_events(path: &Path) -> Res<BTreeMap<String, u64>> {
@@ -1149,8 +1160,8 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             }
             let counts = count_events(&trace)?;
             suite_runs += 1;
-            for (n, (_, _, event)) in suite_counts.iter_mut().zip(SUITE_COUNTERS) {
-                *n += counts.get(*event).copied().unwrap_or(0);
+            for (n, (_, _, event, allowed)) in suite_counts.iter_mut().zip(SUITE_COUNTERS) {
+                *n += counted(counts.get(*event).copied().unwrap_or(0), *allowed);
             }
             println!(
                 "perf-e2e: {} {} {}/{} done in {:.1} s",
@@ -1247,7 +1258,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     drop(xvfb);
     if suite_runs > 0 {
         let mut metrics = Vec::new();
-        for ((metric, fixture, event), n) in SUITE_COUNTERS.iter().zip(&suite_counts) {
+        for ((metric, fixture, event, _), n) in SUITE_COUNTERS.iter().zip(&suite_counts) {
             let mut r = MetricResult::new(metric, fixture, "count", vec![*n as f64]);
             let mut verdict = "no budget".to_owned();
             let mut budget_cell = "–".to_owned();
@@ -1258,7 +1269,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                     "ok".into()
                 } else {
                     failures.push(format!(
-                        "{metric} [{fixture}] on {os}: {n} `{event}` events in {suite_runs} runs > {}",
+                        "{metric} [{fixture}] on {os}: {n} counted `{event}` events in {suite_runs} runs > {}",
                         b.threshold
                     ));
                     "**OVER BUDGET**".into()
@@ -1505,9 +1516,14 @@ mod tests {
         let phase_rs =
             std::fs::read_to_string(crate::util::root().join("crates/ide-perf/src/phase.rs"))
                 .unwrap();
-        for (_, _, event) in SUITE_COUNTERS {
+        for (_, _, event, _) in SUITE_COUNTERS {
             assert!(phase_rs.contains(&format!("=> \"{event}\"")), "{event}");
         }
+        // vm.restart: the first VM start of a run is the scenario's own.
+        assert_eq!(counted(0, 1), 0);
+        assert_eq!(counted(1, 1), 0);
+        assert_eq!(counted(3, 1), 2);
+        assert_eq!(counted(2, 0), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
