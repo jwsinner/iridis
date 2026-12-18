@@ -1,0 +1,100 @@
+//! Minimal `log` backend: stderr in debug builds, a file in the app-data directory in release
+//! builds (Windows release builds have no console). `RUST_LOG=debug|info|warn|error` sets the
+//! level for Iridis; dependencies log at `warn` and above unless `RUST_LOG=trace`.
+
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+struct Logger {
+    file: Option<Mutex<File>>,
+    level: log::LevelFilter,
+}
+
+static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Where release builds write their log, once [`init`] ran.
+pub fn log_path() -> Option<&'static PathBuf> {
+    LOG_PATH.get()
+}
+
+impl log::Log for Logger {
+    fn enabled(&self, meta: &log::Metadata) -> bool {
+        let ours = meta.target().starts_with("iridis") || meta.target().starts_with("ide_");
+        if ours || self.level >= log::LevelFilter::Trace {
+            meta.level() <= self.level
+        } else {
+            meta.level() <= log::Level::Warn
+        }
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let elapsed = crate::perf::get_elapsed_ms();
+        let line = format!(
+            "[{elapsed:>9.1}ms {:<5} {}] {}\n",
+            record.level(),
+            record.target(),
+            record.args()
+        );
+        match &self.file {
+            Some(f) => {
+                if let Ok(mut f) = f.lock() {
+                    let _ = f.write_all(line.as_bytes());
+                }
+            }
+            None => {
+                let _ = std::io::stderr().write_all(line.as_bytes());
+            }
+        }
+    }
+
+    fn flush(&self) {
+        if let Some(f) = &self.file
+            && let Ok(mut f) = f.lock()
+        {
+            let _ = f.flush();
+        }
+    }
+}
+
+/// Install the logger. Never fails: without a writable app-data dir, logs go to stderr.
+pub fn init() {
+    let level = match std::env::var("RUST_LOG")
+        .ok()
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+    {
+        Some(ref s) if s.contains("trace") => log::LevelFilter::Trace,
+        Some(ref s) if s.contains("debug") => log::LevelFilter::Debug,
+        Some(ref s) if s.contains("warn") => log::LevelFilter::Warn,
+        Some(ref s) if s.contains("error") => log::LevelFilter::Error,
+        _ => log::LevelFilter::Info,
+    };
+    let file = if cfg!(debug_assertions) {
+        None
+    } else {
+        open_log_file()
+    };
+    let logger = Logger {
+        file: file.map(Mutex::new),
+        level,
+    };
+    if log::set_boxed_logger(Box::new(logger)).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
+fn open_log_file() -> Option<File> {
+    let dir = crate::paths::data_dir()?.join("logs");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("iridis.log");
+    // Keep the previous run's log next to it.
+    let _ = std::fs::rename(&path, dir.join("iridis.previous.log"));
+    let f = File::create(&path).ok()?;
+    let _ = LOG_PATH.set(path);
+    Some(f)
+}

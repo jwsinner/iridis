@@ -1,0 +1,827 @@
+//! The main window: navigator (Files / Application), editor tabs, status bar, picker overlay.
+//!
+//! State model (ADR 0030): one `Workspace` entity owns the project and child entities
+//! (`FileTree`, `OutlineView`, `Editors`, `StatusBar`, optional `Picker`). Children never reach
+//! into each other; they emit events and the workspace routes them. Background work (walk,
+//! outline, toolchain probe, file I/O) runs on GPUI's background executor and is applied back on
+//! the UI thread; the UI thread never blocks on disk or child processes.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_resizable, resizable_panel,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_fs::{ProjectTree, WalkOptions};
+
+use crate::actions::{self, *};
+use crate::editor::{Editors, EditorsEvent};
+use crate::file_tree::{FileTree, FileTreeEvent};
+use crate::outline::adapter::{self, OutlineSource};
+use crate::outline::{OutlineEvent, OutlineView};
+use crate::perf::{self, Phase};
+use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode};
+use crate::status::{StatusBar, Toolchain};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Files,
+    Outline,
+}
+
+/// The main window's root view.
+pub struct Workspace {
+    root: Option<PathBuf>,
+    project_name: SharedString,
+    tree: Option<Arc<ProjectTree>>,
+    file_tree: Entity<FileTree>,
+    outline: Entity<OutlineView>,
+    editors: Entity<Editors>,
+    status: Entity<StatusBar>,
+    picker: Option<(Entity<Picker>, Subscription)>,
+    nav_visible: bool,
+    nav_tab: NavTab,
+    file_items: Rc<[PickerItem]>,
+    symbol_items: Option<Rc<[PickerItem]>>,
+    command_items: Rc<[PickerItem]>,
+    outline_source: Arc<dyn OutlineSource>,
+    walk_ms: f64,
+    tasks: Vec<Task<()>>,
+    first_render: bool,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl Workspace {
+    /// Build the workspace and start opening `initial` (or ask for a folder).
+    pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::file_tree::bind_keys(cx);
+        let file_tree = cx.new(FileTree::new);
+        let outline = cx.new(|_| OutlineView::new());
+        let editors = cx.new(|_| Editors::new());
+        let status = cx.new(|_| StatusBar::new());
+
+        let subs = vec![
+            cx.subscribe_in(
+                &file_tree,
+                window,
+                |this, _, ev: &FileTreeEvent, window, cx| match ev {
+                    FileTreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &outline,
+                window,
+                |this, _, ev: &OutlineEvent, window, cx| match ev {
+                    OutlineEvent::Jump(path, line) => {
+                        this.open_file(path.clone(), Some(*line), window, cx)
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &editors,
+                window,
+                |this, _, ev: &EditorsEvent, window, cx| match ev {
+                    EditorsEvent::ActiveChanged => this.sync_active(window, cx),
+                    EditorsEvent::DirtyChanged => this.update_title(window, cx),
+                    EditorsEvent::Notice(msg) => {
+                        this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                    }
+                },
+            ),
+        ];
+
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.confirm_close(false, window, cx))
+                .unwrap_or(true)
+        });
+
+        let mut this = Self {
+            root: None,
+            project_name: SharedString::new_static(""),
+            tree: None,
+            file_tree,
+            outline,
+            editors,
+            status,
+            picker: None,
+            nav_visible: true,
+            nav_tab: NavTab::Files,
+            file_items: Rc::from(Vec::new()),
+            symbol_items: None,
+            command_items: command_items(),
+            outline_source: adapter::default_source(),
+            walk_ms: 0.0,
+            tasks: Vec::new(),
+            first_render: true,
+            focus: cx.focus_handle(),
+            _subs: subs,
+        };
+        this.probe_toolchain(cx);
+        match initial {
+            Some(p) => this.open_folder(p, window, cx),
+            None => {
+                // Let the window appear first, then ask.
+                cx.defer_in(window, |this, window, cx| {
+                    this.prompt_open_folder(window, cx)
+                });
+            }
+        }
+        this
+    }
+
+    fn probe_toolchain(&mut self, cx: &mut Context<Self>) {
+        let status = self.status.clone();
+        let task = cx.spawn(async move |_, cx| {
+            let t0 = Instant::now();
+            let probe = cx
+                .background_executor()
+                .spawn(async move { ide_mix::toolchain::probe_elixir(Duration::from_secs(20)) })
+                .await;
+            log::info!(
+                "toolchain probe: {probe:?} in {:.0} ms",
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+            status.update(cx, |s, cx| s.set_toolchain(Toolchain::Done(probe), cx));
+        });
+        self.tasks.push(task);
+    }
+
+    fn prompt_open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.open_folder(crate::paths::canonical(&path), window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Open `root` as the project: walk it off-thread, then build the outline.
+    pub fn open_folder(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("opening folder {}", root.display());
+        crate::paths::remember_folder(&root);
+        self.project_name = SharedString::from(
+            root.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.display().to_string()),
+        );
+        self.root = Some(root.clone());
+        self.tree = None;
+        self.symbol_items = None;
+        self.file_items = Rc::from(Vec::new());
+        let name = self.project_name.clone();
+        self.status.update(cx, |s, cx| s.set_project(name, cx));
+        self.editors
+            .update(cx, |e, _| e.set_root(Some(root.clone())));
+        self.outline.update(cx, |o, cx| o.clear(cx));
+        self.update_title(window, cx);
+        cx.notify();
+
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let walk_root = root.clone();
+            let t0 = Instant::now();
+            let result = cx
+                .background_executor()
+                .spawn(async move { ide_fs::walk(&walk_root, &WalkOptions::default()) })
+                .await;
+            let walk_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(tree) => {
+                    log::info!(
+                        "walked {} entries ({} files) in {walk_ms:.1} ms{}",
+                        tree.len(),
+                        tree.file_count(),
+                        if tree.truncated() { " (truncated)" } else { "" }
+                    );
+                    this.walk_ms = walk_ms;
+                    this.set_tree(Arc::new(tree), window, cx);
+                }
+                Err(e) => {
+                    log::warn!("could not read {}: {e}", root.display());
+                    this.status.update(cx, |s, cx| {
+                        s.notice(format!("Could not open folder: {e}").into(), cx)
+                    });
+                }
+            })
+            .ok();
+        });
+        self.tasks.retain(|_| false);
+        self.tasks.push(task);
+        self.probe_toolchain(cx);
+    }
+
+    fn set_tree(&mut self, tree: Arc<ProjectTree>, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_tree
+            .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
+        self.file_items = file_items(&tree);
+        self.tree = Some(tree.clone());
+        window.on_next_frame(|_, _| perf::mark(Phase::ProjectVisible));
+        cx.notify();
+        self.build_outline(tree, window, cx);
+    }
+
+    fn build_outline(
+        &mut self,
+        tree: Arc<ProjectTree>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.outline_source.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let t0 = Instant::now();
+            let files = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out = Vec::new();
+                    for n in 0..tree.file_count() {
+                        let rel = tree.file_rel_path(n);
+                        if !crate::languages::is_elixir_source(rel) {
+                            continue;
+                        }
+                        let path = tree.path(tree.file_entry(n));
+                        let Ok(read) = ide_fs::read_text(&path) else {
+                            continue;
+                        };
+                        let outline = source.outline(&path, &read.text);
+                        if !outline.modules.is_empty() {
+                            out.push((rel.to_owned(), path, outline));
+                        }
+                    }
+                    (out, source.name())
+                })
+                .await;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            this.update_in(cx, |this, _window, cx| {
+                let (files, name) = files;
+                log::info!(
+                    "outline: {} files with modules in {ms:.1} ms ({name})",
+                    files.len()
+                );
+                this.outline
+                    .update(cx, |o, cx| o.set_outline(files, name, ms, cx));
+                this.symbol_items = None;
+                perf::mark(Phase::OutlineReady);
+            })
+            .ok();
+        });
+        self.tasks.push(task);
+    }
+
+    fn open_file(
+        &mut self,
+        path: PathBuf,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editors
+            .update(cx, |e, cx| e.open(path, line, window, cx));
+    }
+
+    fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, lang, state) = match self.editors.read(cx).active() {
+            Some(t) => (
+                t.display_path.clone(),
+                SharedString::new_static(t.lang.label),
+                Some(t.state.clone()),
+            ),
+            None => (
+                SharedString::new_static(""),
+                SharedString::new_static(""),
+                None,
+            ),
+        };
+        self.status
+            .update(cx, |s, cx| s.set_active(path, lang, state, cx));
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editors = self.editors.read(cx);
+        let mut title = String::from("Iridis");
+        if !self.project_name.is_empty() {
+            title.push_str(" — ");
+            title.push_str(&self.project_name);
+        }
+        if let Some(t) = editors.active() {
+            title.push_str(" — ");
+            title.push_str(&t.title);
+            if t.dirty {
+                title.push_str(" •");
+            }
+        }
+        window.set_window_title(&title);
+    }
+
+    /// Ask about unsaved files before closing. Returns whether the window may close now.
+    fn confirm_close(
+        &mut self,
+        then_quit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let dirty = self.editors.read(cx).dirty_count();
+        if dirty == 0 {
+            return true;
+        }
+        let msg = if dirty == 1 {
+            "You have 1 unsaved file.".to_owned()
+        } else {
+            format!("You have {dirty} unsaved files.")
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &msg,
+            Some("Save them before closing?"),
+            &["Save All", "Don't Save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let close = match choice {
+                    0 => {
+                        let failed = this.editors.update(cx, |e, cx| e.save_all_blocking(cx));
+                        if failed.is_empty() {
+                            true
+                        } else {
+                            let detail = failed.join("\n");
+                            let _ = window.prompt(
+                                PromptLevel::Critical,
+                                "Some files were not saved.",
+                                Some(&detail),
+                                &["OK"],
+                                cx,
+                            );
+                            false
+                        }
+                    }
+                    1 => true,
+                    _ => false,
+                };
+                if close {
+                    if then_quit {
+                        cx.quit();
+                    } else {
+                        window.remove_window();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        false
+    }
+
+    fn open_picker(&mut self, mode: PickerMode, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((p, _)) = &self.picker
+            && p.read(cx).mode() == mode
+        {
+            self.close_picker(window, cx);
+            return;
+        }
+        let items = match mode {
+            PickerMode::Files => self.file_items.clone(),
+            PickerMode::Commands => self.command_items.clone(),
+            PickerMode::Symbols => {
+                if self.symbol_items.is_none() {
+                    let symbols = self.outline.read(cx).symbols();
+                    self.symbol_items = Some(symbol_items(symbols));
+                }
+                self.symbol_items
+                    .clone()
+                    .unwrap_or_else(|| Rc::from(Vec::new()))
+            }
+        };
+        let picker = cx.new(|cx| Picker::new(mode, items, window, cx));
+        let sub = cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, ev: &PickerEvent, window, cx| match ev {
+                PickerEvent::Dismiss => this.close_picker(window, cx),
+                PickerEvent::Confirm(payload) => {
+                    let payload = payload.clone();
+                    this.close_picker(window, cx);
+                    this.run_payload(payload, window, cx);
+                }
+            },
+        );
+        self.picker = Some((picker, sub));
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.take().is_some() {
+            let editors = self.editors.clone();
+            editors.update(cx, |e, cx| e.focus_active(window, cx));
+            if self.editors.read(cx).is_empty() {
+                window.focus(&self.focus.clone(), cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn run_payload(&mut self, payload: Payload, window: &mut Window, cx: &mut Context<Self>) {
+        match payload {
+            Payload::File(path) => self.open_file(path, None, window, cx),
+            Payload::Symbol(path, line) => self.open_file(path, Some(line), window, cx),
+            Payload::Command(i) => {
+                let action = (actions::COMMANDS[i].action)();
+                // Dispatch from the workspace root so the handlers below see it regardless of
+                // where focus went when the picker closed.
+                window.focus(&self.focus.clone(), cx);
+                window.dispatch_action(action, cx);
+            }
+        }
+    }
+
+    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut lines: Vec<(SharedString, SharedString)> = Vec::new();
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        lines.push((
+            "Version".into(),
+            format!(
+                "{} ({profile}, {})",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS
+            )
+            .into(),
+        ));
+        for (phase, ms) in perf::all() {
+            let v = ms.map_or("—".to_owned(), |ms| format!("{ms:.0} ms after start"));
+            lines.push((phase.label().to_owned().into(), v.into()));
+        }
+        if let Some(tree) = &self.tree {
+            lines.push((
+                "Project walk".into(),
+                format!(
+                    "{} entries, {} files in {:.1} ms",
+                    tree.len(),
+                    tree.file_count(),
+                    self.walk_ms
+                )
+                .into(),
+            ));
+        }
+        let o = self.outline.read(cx);
+        if o.is_loaded() {
+            let (src, ms) = o.build_info();
+            let (m, f) = o.counts();
+            lines.push((
+                "Outline".into(),
+                format!("{m} modules, {f} functions in {ms:.0} ms").into(),
+            ));
+            lines.push(("Outline source".into(), src.into()));
+        }
+        if let Some(rss) = resident_memory_mib() {
+            lines.push(("Memory (RSS)".into(), format!("{rss:.0} MiB").into()));
+        }
+        let tc = match self.status.read(cx).toolchain() {
+            Toolchain::Checking => "checking…".to_owned(),
+            Toolchain::Done(ide_mix::toolchain::ElixirProbe::Found { path, version, otp }) => {
+                format!(
+                    "Elixir {version} (OTP {}) at {}",
+                    otp.as_deref().unwrap_or("?"),
+                    path.display()
+                )
+            }
+            Toolchain::Done(ide_mix::toolchain::ElixirProbe::Broken { path, reason }) => {
+                format!("{} — {reason}", path.display())
+            }
+            Toolchain::Done(ide_mix::toolchain::ElixirProbe::NotFound) => {
+                "not found on PATH".to_owned()
+            }
+        };
+        lines.push(("Elixir".into(), tc.into()));
+        if let Some(p) = crate::logging::log_path() {
+            lines.push(("Log file".into(), p.display().to_string().into()));
+        }
+        lines.push((
+            "Times".into(),
+            "measured from main() entry; OS loader time not included".into(),
+        ));
+        let lines = Rc::new(lines);
+        window.open_dialog(cx, move |dialog: Dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let rows = lines.iter().map(|(k, v)| {
+                div()
+                    .flex()
+                    .gap_3()
+                    .text_sm()
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex_none()
+                            .text_color(muted)
+                            .child(k.clone()),
+                    )
+                    .child(div().flex_1().child(v.clone()))
+            });
+            dialog
+                .title("About Iridis / Performance")
+                .w(px(640.))
+                .child(div().flex().flex_col().gap_1().children(rows))
+        });
+    }
+
+    fn render_nav(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (sidebar, border, fg, muted) = (
+            theme.sidebar,
+            theme.sidebar_border,
+            theme.foreground,
+            theme.muted_foreground,
+        );
+        let tab = |id: &'static str,
+                   label: &'static str,
+                   which: NavTab,
+                   active: NavTab,
+                   cx: &mut Context<Self>| {
+            let is_active = which == active;
+            div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .text_color(if is_active { fg } else { muted })
+                .when(is_active, |d| d.border_b_2().border_color(fg))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.nav_tab = which;
+                    cx.notify();
+                }))
+        };
+        let active = self.nav_tab;
+        let content: AnyView = match active {
+            NavTab::Files => self.file_tree.clone().into(),
+            NavTab::Outline => self.outline.clone().into(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(sidebar)
+            .border_r_1()
+            .border_color(border)
+            .child(
+                div()
+                    .h(px(34.))
+                    .flex_none()
+                    .flex()
+                    .items_end()
+                    .gap_1()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(tab("nav-files", "FILES", NavTab::Files, active, cx))
+                    .child(tab(
+                        "nav-outline",
+                        "APPLICATION",
+                        NavTab::Outline,
+                        active,
+                        cx,
+                    )),
+            )
+            .child(div().flex_1().min_h_0().child(content))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.first_render {
+            self.first_render = false;
+            window.on_next_frame(|_, _| perf::mark(Phase::FirstFrame));
+        }
+        let theme = cx.theme();
+        let (bg, fg, font) = (
+            theme.background,
+            theme.foreground,
+            theme.font_family.clone(),
+        );
+        let editors = self.editors.clone();
+        let main: AnyElement = if self.nav_visible {
+            let nav = self.render_nav(cx);
+            h_resizable("workspace-split")
+                .child(
+                    resizable_panel()
+                        .size(px(300.))
+                        .size_range(px(180.)..px(640.))
+                        .child(nav),
+                )
+                .child(resizable_panel().child(editors))
+                .into_any_element()
+        } else {
+            div().size_full().child(editors).into_any_element()
+        };
+        let no_project = self.root.is_none();
+        div()
+            .id("workspace")
+            .key_context(actions::WORKSPACE)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .text_color(fg)
+            .font_family(font)
+            .on_action(
+                cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_open_folder(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.editors.update(cx, |e, cx| e.save_active(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.editors.update(cx, |e, cx| e.close_active(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
+                this.open_picker(PickerMode::Files, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
+                this.open_picker(PickerMode::Commands, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToSymbol, window, cx| {
+                this.open_picker(PickerMode::Symbols, window, cx)
+            }))
+            .on_action(
+                cx.listener(|_, _: &ToggleTheme, window, cx| crate::theme::toggle(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleNavigator, _, cx| {
+                this.nav_visible = !this.nav_visible;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
+                this.nav_visible = true;
+                this.nav_tab = NavTab::Files;
+                let f = this.file_tree.read(cx).focus_handle().clone();
+                window.focus(&f, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowOutline, _, cx| {
+                this.nav_visible = true;
+                this.nav_tab = NavTab::Outline;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.editors.update(cx, |e, cx| e.cycle(1, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.editors.update(cx, |e, cx| e.cycle(-1, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &RevealActiveFile, _, cx| {
+                if let Some(path) = this.editors.read(cx).active().map(|t| t.path.clone()) {
+                    this.nav_visible = true;
+                    this.nav_tab = NavTab::Files;
+                    this.file_tree.update(cx, |t, cx| t.reveal(&path, cx));
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RefreshProject, window, cx| {
+                if let Some(root) = this.root.clone() {
+                    this.open_folder(root, window, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &AboutPerformance, window, cx| this.show_about(window, cx)),
+            )
+            .on_action(cx.listener(|_, _: &OpenLogFolder, _, cx| {
+                if let Some(dir) = crate::paths::data_dir().map(|d| d.join("logs")) {
+                    let _ = std::fs::create_dir_all(&dir);
+                    cx.open_with_system(&dir);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.confirm_close(true, window, cx) {
+                    cx.quit();
+                }
+            }))
+            .child(div().flex_1().min_h_0().child(if no_project {
+                welcome(cx).into_any_element()
+            } else {
+                main
+            }))
+            .child(self.status.clone())
+            .children(self.picker.as_ref().map(|(p, _)| p.clone()))
+    }
+}
+
+fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .child(Icon::new(IconName::FolderOpen).large().text_color(muted))
+        .child(div().text_xl().child("Open an Elixir project"))
+        .child(
+            div()
+                .id("welcome-open")
+                .px_4()
+                .py_2()
+                .rounded_md()
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .cursor_pointer()
+                .child("Open Folder…  (Ctrl+O)")
+                .on_click(cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx))),
+        )
+}
+
+fn file_items(tree: &ProjectTree) -> Rc<[PickerItem]> {
+    tree.file_rel_paths()
+        .enumerate()
+        .map(|(n, rel)| {
+            let base = rel.rfind('/').map_or(0, |i| i + 1);
+            PickerItem {
+                search: SharedString::from(rel.to_owned()),
+                label_start: base as u32,
+                label: SharedString::from(rel[base..].to_owned()),
+                detail: SharedString::from(rel[..base.saturating_sub(1)].to_owned()),
+                right: SharedString::new_static(""),
+                badge: "",
+                payload: Payload::File(tree.path(tree.file_entry(n))),
+            }
+        })
+        .collect()
+}
+
+fn command_items() -> Rc<[PickerItem]> {
+    actions::COMMANDS
+        .iter()
+        .enumerate()
+        .map(|(i, c)| PickerItem {
+            search: SharedString::from([c.name, "  ", c.aliases].concat()),
+            label_start: 0,
+            label: SharedString::new_static(c.name),
+            detail: SharedString::new_static(""),
+            right: SharedString::new_static(c.shortcut),
+            badge: "",
+            payload: Payload::Command(i),
+        })
+        .collect()
+}
+
+fn symbol_items(symbols: Vec<crate::outline::Symbol>) -> Rc<[PickerItem]> {
+    use adapter::DefKind;
+    symbols
+        .into_iter()
+        .map(|s| PickerItem {
+            search: s.label.clone(),
+            label_start: 0,
+            badge: match s.kind {
+                None => "M",
+                Some(DefKind::Defp) => "p",
+                Some(DefKind::Defmacro | DefKind::Defmacrop) => "m",
+                Some(DefKind::Defguard | DefKind::Defguardp) => "g",
+                Some(_) => "f",
+            },
+            label: s.label,
+            detail: s.detail,
+            right: SharedString::new_static(""),
+            payload: Payload::Symbol(s.path, s.line),
+        })
+        .collect()
+}
+
+/// Resident memory of this process in MiB (Linux; `None` elsewhere for now).
+fn resident_memory_mib() -> Option<f64> {
+    #[cfg(target_os = "linux")]
+    {
+        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let pages: f64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        Some(pages * 4096.0 / (1024.0 * 1024.0))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}

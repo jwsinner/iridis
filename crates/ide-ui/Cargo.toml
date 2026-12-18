@@ -1,0 +1,35 @@
+[package]
+name = "ide-ui"
+description = "Iridis desktop frontend (GPUI + gpui-component): workspace shell, navigator, editor, palette"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+default-run = "iridis"
+
+[[bin]]
+name = "iridis"
+path = "src/main.rs"
+
+[features]
+# In-process UI driver (debug builds only) for scripted screenshots on Linux:
+# `GPUI_KIT_DRIVER=stdin`. Never enabled in the demo build.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-elixir"] }
+tree-sitter-heex = "=0.8.1"
+# Outline adapter stub only (src/outline/adapter.rs); replaced by ide-index (A-10).
+tree-sitter = "0.27"
+tree-sitter-elixir = "0.3.5"
+log = "0.4"
+ide-fs = { path = "../ide-fs" }
+ide-search = { path = "../ide-search" }
+ide-mix = { path = "../ide-mix" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# gpui-kit enables X11 only; add Wayland.
+gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
+
+[lints]
+workspace = true
