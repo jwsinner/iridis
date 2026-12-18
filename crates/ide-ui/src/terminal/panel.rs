@@ -242,8 +242,7 @@ impl TerminalPanel {
         let g = lock(&t.pty);
         let Some(p) = g.as_ref() else { return false };
         p.process().pid() == pid
-            || p
-                .process()
+            || p.process()
                 .live_processes()
                 .is_ok_and(|ps| ps.iter().any(|x| x.pid == pid))
     }

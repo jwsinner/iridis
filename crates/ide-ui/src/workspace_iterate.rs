@@ -54,9 +54,14 @@ enum Driver {
     /// Waiting for the server to answer, then for Expert to settle.
     Waiting,
     /// The edit is typed and saved; `marker` must appear in the response.
-    Saved { marker: String, path: PathBuf },
+    Saved {
+        marker: String,
+        path: PathBuf,
+    },
     /// The request is out.
-    Requested { marker: String },
+    Requested {
+        marker: String,
+    },
     Done,
 }
 
@@ -580,7 +585,10 @@ impl Workspace {
                 log::warn!("perf: app driver: no active file to edit");
                 return;
             };
-            log::info!("perf: app driver: typing `{marker}` at the top of {}", path.display());
+            log::info!(
+                "perf: app driver: typing `{marker}` at the top of {}",
+                path.display()
+            );
             // Outside the workspace's update: dispatching may draw the window.
             cx.update(|window, cx| {
                 window.dispatch_keystroke(Keystroke::parse("ctrl-home").expect("key"), cx);
@@ -659,7 +667,12 @@ impl Workspace {
 
     /// The session's VM loaded the change: `app.compiled` at the notification's arrival,
     /// `save.app_reflected` once the frame showing it was drawn.
-    fn iterate_driver_compiled(&mut self, at: Instant, window: &mut Window, cx: &mut Context<Self>) {
+    fn iterate_driver_compiled(
+        &mut self,
+        at: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !perf::app_driver() || !matches!(self.iterate.driver, Driver::Requested { .. }) {
             return;
         }

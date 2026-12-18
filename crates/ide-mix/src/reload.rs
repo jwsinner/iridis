@@ -56,10 +56,13 @@ impl Reloader {
 
     /// For a run configuration (custom programs: [`Reloader::None`]).
     pub fn for_config(cfg: &RunConfig) -> Reloader {
-        let env = cfg.env.iter().find_map(|e| match (&e.value, e.name.as_str()) {
-            (EnvValue::Plain(v), "MIX_ENV") => Some(v.as_str()),
-            _ => None,
-        });
+        let env = cfg
+            .env
+            .iter()
+            .find_map(|e| match (&e.value, e.name.as_str()) {
+                (EnvValue::Plain(v), "MIX_ENV") => Some(v.as_str()),
+                _ => None,
+            });
         match &cfg.command {
             Command::Iex { args } => {
                 let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -77,7 +80,10 @@ impl Reloader {
 
     /// The session recompiles by itself on requests.
     pub fn on_request(self) -> bool {
-        matches!(self, Reloader::CodeReloader | Reloader::Iex { server: true })
+        matches!(
+            self,
+            Reloader::CodeReloader | Reloader::Iex { server: true }
+        )
     }
 }
 
@@ -101,7 +107,10 @@ pub fn save_kind(root: &Path, path: &Path) -> SaveKind {
     };
     let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
     let first = parts.next().unwrap_or_default();
-    if matches!(&*first, "deps" | "_build" | "test" | ".elixir_ls" | ".expert") {
+    if matches!(
+        &*first,
+        "deps" | "_build" | "test" | ".elixir_ls" | ".expert"
+    ) {
         return SaveKind::Other;
     }
     let name = rel
@@ -321,7 +330,10 @@ impl Iteration {
                     }
                     IexResult::Error => {
                         if !matches!(self.last, Some(Outcome::Failed { .. })) {
-                            self.last = Some(Outcome::Failed { at: now, file: None });
+                            self.last = Some(Outcome::Failed {
+                                at: now,
+                                file: None,
+                            });
                         }
                     }
                 }
@@ -339,10 +351,18 @@ impl Iteration {
         };
         match self.inflight {
             Some(Inflight::Recompile(_)) => {
-                return s(Level::Busy, "recompiling…", "Recompiling in IEx…".to_owned());
+                return s(
+                    Level::Busy,
+                    "recompiling…",
+                    "Recompiling in IEx…".to_owned(),
+                );
             }
             Some(Inflight::Compiling(_)) => {
-                return s(Level::Busy, "reloading…", "The app is compiling the change…".to_owned());
+                return s(
+                    Level::Busy,
+                    "reloading…",
+                    "The app is compiling the change…".to_owned(),
+                );
             }
             None => {}
         }
@@ -718,7 +738,10 @@ mod tests {
         let root = Path::new("/p");
         let k = |p: &str| save_kind(root, &root.join(p));
         assert_eq!(k("lib/shop_web/controllers/page.ex"), SaveKind::Code);
-        assert_eq!(k("lib/shop_web/controllers/page_html/index.html.heex"), SaveKind::Code);
+        assert_eq!(
+            k("lib/shop_web/controllers/page_html/index.html.heex"),
+            SaveKind::Code
+        );
         assert_eq!(k("apps/a/lib/a.ex"), SaveKind::Code);
         assert_eq!(k("src/thing.erl"), SaveKind::Code);
         assert_eq!(k("config/dev.exs"), SaveKind::Config);
@@ -730,7 +753,10 @@ mod tests {
         assert_eq!(k("deps/phoenix/lib/phoenix.ex"), SaveKind::Other);
         assert_eq!(k("assets/js/app.js"), SaveKind::Other);
         assert_eq!(k("README.md"), SaveKind::Other);
-        assert_eq!(save_kind(root, Path::new("/elsewhere/lib/x.ex")), SaveKind::Other);
+        assert_eq!(
+            save_kind(root, Path::new("/elsewhere/lib/x.ex")),
+            SaveKind::Other
+        );
     }
 
     #[test]
@@ -745,7 +771,11 @@ mod tests {
         let s = it.status();
         assert_eq!(s.level, Level::Pending);
         assert_eq!(s.badge, "saved · next request");
-        assert!(s.detail.starts_with("2 saved changes are not loaded yet"), "{}", s.detail);
+        assert!(
+            s.detail.starts_with("2 saved changes are not loaded yet"),
+            "{}",
+            s.detail
+        );
         assert!(it.output(&OutputEvent::Compiling, t + Duration::from_millis(60)));
         assert_eq!(it.status().level, Level::Busy);
         let a = it.compiled(true, 1, t + Duration::from_millis(310));
@@ -758,7 +788,10 @@ mod tests {
         let s = it.status();
         assert_eq!(s.level, Level::Ok);
         assert_eq!(s.badge, "reloaded · 0.31 s");
-        assert_eq!(s.detail, "The running app reloaded 1 module 0.31 s after the save.");
+        assert_eq!(
+            s.detail,
+            "The running app reloaded 1 module 0.31 s after the save."
+        );
         assert!(it.pending.is_none() && it.inflight.is_none());
     }
 
@@ -783,7 +816,10 @@ mod tests {
         // A Compiling line during our recompile does not change the state.
         assert!(!it.output(&OutputEvent::Compiling, t));
         it.compiled(true, 2, t + Duration::from_millis(400));
-        assert!(!it.output(&OutputEvent::Iex(IexResult::Ok), t + Duration::from_millis(401)));
+        assert!(!it.output(
+            &OutputEvent::Iex(IexResult::Ok),
+            t + Duration::from_millis(401)
+        ));
         assert_eq!(it.status().badge, "reloaded · 0.4 s");
         // :noop
         it.recompile_sent(t);
@@ -794,7 +830,10 @@ mod tests {
         // Without notifications (older Elixir), `:ok` alone means loaded.
         it.saved(SaveKind::Code, t);
         it.recompile_sent(t + Duration::from_secs(10));
-        assert!(it.output(&OutputEvent::Iex(IexResult::Ok), t + Duration::from_secs(10)));
+        assert!(it.output(
+            &OutputEvent::Iex(IexResult::Ok),
+            t + Duration::from_secs(10)
+        ));
         assert_eq!(it.status().badge, "reloaded · 10 s");
         // Error.
         it.saved(SaveKind::Code, t);
@@ -853,7 +892,10 @@ mod tests {
             vec![OutputEvent::Compiling, OutputEvent::Iex(IexResult::Ok)]
         );
         out.clear();
-        w.feed(b"recompile\r\n:noop\r\n:error\r\n** (CompileError) lib/a.ex: oops\r\n", &mut out);
+        w.feed(
+            b"recompile\r\n:noop\r\n:error\r\n** (CompileError) lib/a.ex: oops\r\n",
+            &mut out,
+        );
         assert_eq!(
             out,
             vec![
@@ -871,11 +913,20 @@ mod tests {
     fn prompt_states() {
         assert_eq!(prompt_state("iex(3)> ", Some(8)), PromptState::Idle);
         assert_eq!(prompt_state("iex(3)> ", None), PromptState::Idle);
-        assert_eq!(prompt_state("iex(shop@host)12> ", Some(18)), PromptState::Idle);
-        assert_eq!(prompt_state("iex(3)> Enum.ma", Some(15)), PromptState::HasInput);
+        assert_eq!(
+            prompt_state("iex(shop@host)12> ", Some(18)),
+            PromptState::Idle
+        );
+        assert_eq!(
+            prompt_state("iex(3)> Enum.ma", Some(15)),
+            PromptState::HasInput
+        );
         assert_eq!(prompt_state("iex(3)>  ", Some(12)), PromptState::HasInput);
         assert_eq!(prompt_state("...(3)> ", Some(8)), PromptState::Continuation);
-        assert_eq!(prompt_state("Compiling 1 file (.ex)", Some(0)), PromptState::NotPrompt);
+        assert_eq!(
+            prompt_state("Compiling 1 file (.ex)", Some(0)),
+            PromptState::NotPrompt
+        );
         assert_eq!(prompt_state("", Some(0)), PromptState::NotPrompt);
         assert_eq!(prompt_state("iex(3)", Some(6)), PromptState::NotPrompt);
     }

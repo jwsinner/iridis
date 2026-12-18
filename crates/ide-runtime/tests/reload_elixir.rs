@@ -146,7 +146,13 @@ fn start_iex(sup: &Supervisor, tc: &Toolchain, dir: &Path) -> Iex {
         .env("MIX_ENV", "dev")
         .env("TERM", "xterm-256color");
     let mut pty = sup
-        .spawn_pty(&spec, PtySize { rows: 40, cols: 160 })
+        .spawn_pty(
+            &spec,
+            PtySize {
+                rows: 40,
+                cols: 160,
+            },
+        )
         .unwrap();
     let mut reader = pty.take_reader().unwrap();
     let mut replies = pty.writer().unwrap();
@@ -182,7 +188,10 @@ fn start_iex(sup: &Supervisor, tc: &Toolchain, dir: &Path) -> Iex {
     }
 }
 
-fn next_compile(rx: &mpsc::Receiver<Received>, timeout: Duration) -> Option<(Instant, u32, Vec<String>)> {
+fn next_compile(
+    rx: &mpsc::Receiver<Received>,
+    timeout: Duration,
+) -> Option<(Instant, u32, Vec<String>)> {
     let t0 = Instant::now();
     loop {
         let r = rx.recv_timeout(timeout.saturating_sub(t0.elapsed())).ok()?;
@@ -208,8 +217,8 @@ fn iex_recompile_is_seen_by_mix_events_and_output() {
         tc.versions.otp.as_ref().unwrap().full
     );
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("c10-reload-{}", std::process::id()));
+    let dir: PathBuf =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("c10-reload-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy_dir(&repo.join("fixtures/otp"), &dir);
     let module = dir.join("lib/otp_lab/c10.ex");
@@ -260,7 +269,10 @@ fn iex_recompile_is_seen_by_mix_events_and_output() {
     );
     iex.send(b"OtpLab.C10.v()\r");
     iex.wait_text("\n2\r");
-    assert!(iex.pty.process_mut().try_wait().unwrap().is_none(), "VM still running");
+    assert!(
+        iex.pty.process_mut().try_wait().unwrap().is_none(),
+        "VM still running"
+    );
 
     // 2. Nothing changed: `:noop`, no event.
     iex.send(RECOMPILE_INPUT);
@@ -282,7 +294,10 @@ fn iex_recompile_is_seen_by_mix_events_and_output() {
     assert!(next_compile(&rx, Duration::from_millis(500)).is_none());
     // The VM is the same one; IEx purged the stale module before compiling, so it is not
     // loaded until the file compiles again.
-    assert!(iex.pty.process_mut().try_wait().unwrap().is_none(), "VM still running");
+    assert!(
+        iex.pty.process_mut().try_wait().unwrap().is_none(),
+        "VM still running"
+    );
 
     // 4. A compile in another OS process (a terminal's `mix compile`) is announced with
     // that process's pid: not this session's load.

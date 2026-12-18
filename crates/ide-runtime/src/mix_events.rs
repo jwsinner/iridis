@@ -217,8 +217,7 @@ fn expand(cwd: &str, p: &str) -> String {
     let absolute = p.starts_with('/') || p.as_bytes().get(1) == Some(&b':');
     let mut parts: Vec<&str> = Vec::new();
     let base = if absolute { p } else { cwd };
-    let prefix_len = if p.as_bytes().get(1) == Some(&b':') || cwd.as_bytes().get(1) == Some(&b':')
-    {
+    let prefix_len = if p.as_bytes().get(1) == Some(&b':') || cwd.as_bytes().get(1) == Some(&b':') {
         2
     } else {
         0
@@ -305,7 +304,12 @@ pub fn tmp_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 /// The user's directories under `tmp` that Mix may list for `key`: Elixir 1.19+
 /// (`mix_pubsub_user<uid>`, `uid` as `File.stat/1` reports it for a new file: 0 on
 /// Windows) and 1.18 (`mix_pubsub_<base64url(USER or "default")>`).
-pub fn subscription_dirs(tmp: &Path, key: &str, uid: Option<u32>, user: Option<&str>) -> Vec<PathBuf> {
+pub fn subscription_dirs(
+    tmp: &Path,
+    key: &str,
+    uid: Option<u32>,
+    user: Option<&str>,
+) -> Vec<PathBuf> {
     let hash = base64url(&key_hash(key));
     let mut users: Vec<String> = Vec::new();
     let mut a = String::from("mix_pubsub_user");
@@ -361,7 +365,10 @@ impl Listener {
     /// Listens for the build paths `keys` (see [`build_keys`]) in the directories Mix uses
     /// under the current environment's temporary directory; `sink` is called on the
     /// listener's thread for each event.
-    pub fn start(keys: &[String], sink: impl FnMut(Received) + Send + 'static) -> io::Result<Listener> {
+    pub fn start(
+        keys: &[String],
+        sink: impl FnMut(Received) + Send + 'static,
+    ) -> io::Result<Listener> {
         let tmp = tmp_dir(|v| std::env::var(v).ok())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no temporary directory"))?;
         let uid = detect_uid(&tmp);
@@ -536,7 +543,8 @@ mod tests {
     #[test]
     fn decodes_the_captured_frame() {
         // Bytes 33.. of the frame Elixir 1.20.5 / OTP 29 wrote (head of the payload).
-        let head: &[u8] = b"\x83h\x02w\x10modules_compiledt\x00\x00\x00\x04w\x06os_pidm\x00\x00\x00\x072104356";
+        let head: &[u8] =
+            b"\x83h\x02w\x10modules_compiledt\x00\x00\x00\x04w\x06os_pidm\x00\x00\x00\x072104356";
         assert!(sample("2104356", &["X"]).starts_with(head));
     }
 
@@ -571,7 +579,10 @@ mod tests {
             Path::new("/tmp/mix_pubsub_user1000/-Jmg9DPNUNbN8Yv7Cjjlwg")
         );
         // 1.18: base64url("sinner") = "c2lubmVy".
-        assert_eq!(dirs[1], Path::new("/tmp/mix_pubsub_c2lubmVy/-Jmg9DPNUNbN8Yv7Cjjlwg"));
+        assert_eq!(
+            dirs[1],
+            Path::new("/tmp/mix_pubsub_c2lubmVy/-Jmg9DPNUNbN8Yv7Cjjlwg")
+        );
         assert_eq!(base64url(b"default"), "ZGVmYXVsdA");
         assert_eq!(base64url(b""), "");
         assert_eq!(base64url(b"a"), "YQ");
