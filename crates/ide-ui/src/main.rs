@@ -17,8 +17,10 @@ mod logging;
 mod outline;
 mod paths;
 mod perf;
+mod perf_edit;
 mod picker;
 mod prefetch;
+mod recovery;
 mod services;
 mod status;
 mod theme;
@@ -48,7 +50,13 @@ fn main() {
         startup.folder,
         startup.files
     );
-    // Window-independent startup work runs during UI init (ADR 0110).
+    // Window-independent startup work runs during UI init (ADR 0110): the Elixir highlight
+    // queries (~80 ms to compile, ADR 0150), the recovery triage (ADR 0152), and the
+    // project walk, outline and restored file.
+    let _ = std::thread::Builder::new()
+        .name("iridis-queries".into())
+        .spawn(ide_index::prepare_highlighting);
+    let recovery = recovery::start();
     let prefetch = prefetch::start(&startup, services::trusted_for_perf());
 
     gpui_kit::application()
@@ -57,6 +65,7 @@ fn main() {
             perf::mark(perf::Phase::AppInit);
             gpui_kit::init(cx);
             languages::register();
+            editor::elixir::init(cx);
             theme::init(cx);
             actions::init(cx);
 
@@ -68,7 +77,7 @@ fn main() {
             .detach();
 
             let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
-            let options = WindowOptions {
+            let mut options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Iridis".into()),
                     ..Default::default()
@@ -78,9 +87,13 @@ fn main() {
                 app_id: Some("dev.iridis.Iridis".into()),
                 ..Default::default()
             };
+            if perf_edit::active() {
+                // Xvfb without a window manager never activates the window (ADR 0153).
+                options.inactive_frame_interval = None;
+            }
             gpui_kit::open_window(options, cx, move |window, cx| {
                 perf::mark(perf::Phase::WindowOpened);
-                cx.new(|cx| workspace::Workspace::new(startup, prefetch, window, cx))
+                cx.new(|cx| workspace::Workspace::new(startup, prefetch, recovery, window, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);

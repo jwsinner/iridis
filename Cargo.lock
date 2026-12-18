@@ -3854,6 +3854,7 @@ version = "0.0.1"
 dependencies = [
  "gpui-kit",
  "gpui_platform",
+ "ide-doc",
  "ide-exunit",
  "ide-fs",
  "ide-index",
@@ -3863,6 +3864,7 @@ dependencies = [
  "ide-proc",
  "ide-search",
  "log",
+ "regex",
  "tree-sitter-heex",
 ]
 

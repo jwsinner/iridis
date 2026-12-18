@@ -121,10 +121,16 @@ impl OutlineSource for IndexSource {
     }
 }
 
-fn from_symbols(syms: &ide_index::FileSymbols, text: &str) -> FileOutline {
+/// Outline of an open document's current parse (symbols must be fresh).
+pub fn outline_of(parsed: &ide_index::ParsedFile) -> FileOutline {
+    from_symbols(parsed.symbols(), parsed.text())
+}
+
+/// Full names of every module of `syms`, index-aligned with `syms.modules`: nested modules
+/// are prefixed by their parent's name; `defimpl P, for: T` is `P.T`.
+pub fn module_names(syms: &ide_index::FileSymbols, text: &str) -> Vec<String> {
     let slice = |sp: ide_index::Span| text.get(sp.bytes()).unwrap_or("");
-    let mut out = FileOutline::default();
-    // Full names: parents precede children, so a parent's full name is already built.
+    // Parents precede children, so a parent's full name is already built.
     let mut full_names: Vec<String> = Vec::with_capacity(syms.modules.len());
     for m in &syms.modules {
         let written = slice(m.name);
@@ -152,7 +158,72 @@ fn from_symbols(syms: &ide_index::FileSymbols, text: &str) -> FileOutline {
                 None => name.push_str(" (impl)"),
             }
         }
-        full_names.push(name.clone());
+        full_names.push(name);
+    }
+    full_names
+}
+
+/// Where the cursor is, for the breadcrumb bar (C0: enclosing function and clause).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Crumbs {
+    /// Full name of the innermost module.
+    pub module: Option<String>,
+    /// `describe` and `test` names (test files).
+    pub tests: Vec<String>,
+    /// `name/arity` of the innermost function and its kind.
+    pub function: Option<(String, DefKind)>,
+    /// The clause: 1-based number, the function's clause count, and its head.
+    pub clause: Option<(u32, u32, String)>,
+}
+
+/// The breadcrumb for byte offset `byte` of an open document (symbols must be fresh).
+pub fn crumbs(parsed: &ide_index::ParsedFile, byte: usize) -> Crumbs {
+    let syms = parsed.symbols();
+    let text = parsed.text();
+    let e = syms.enclosing(byte as u32);
+    let mut out = Crumbs::default();
+    if let Some(m) = e.module {
+        out.module = module_names(syms, text).into_iter().nth(m as usize);
+    }
+    for t in [e.describe, e.test].into_iter().flatten() {
+        if let Some(t) = syms.tests.get(t as usize) {
+            out.tests
+                .push(text.get(t.name.bytes()).unwrap_or("").to_owned());
+        }
+    }
+    if let Some(f) = e.function.and_then(|f| syms.functions.get(f as usize)) {
+        let name = text.get(f.name.bytes()).unwrap_or("");
+        let label = if f.arity_min < f.arity_max {
+            [
+                name,
+                "/",
+                &f.arity_min.to_string(),
+                "..",
+                &f.arity_max.to_string(),
+            ]
+            .concat()
+        } else {
+            [name, "/", &f.arity_max.to_string()].concat()
+        };
+        out.function = Some((label, map_kind(f.kind)));
+        if let Some(ci) = e.clause
+            && f.clause_count > 1
+        {
+            let c = &syms.clauses_of(f)[ci as usize];
+            out.clause = Some((
+                ci + 1,
+                f.clause_count,
+                clause_head(c.span.start_byte as usize, text),
+            ));
+        }
+    }
+    out
+}
+
+fn from_symbols(syms: &ide_index::FileSymbols, text: &str) -> FileOutline {
+    let slice = |sp: ide_index::Span| text.get(sp.bytes()).unwrap_or("");
+    let mut out = FileOutline::default();
+    for (m, name) in syms.modules.iter().zip(module_names(syms, text)) {
         out.modules.push(ModuleItem {
             name,
             line: m.span.start.line,
@@ -244,5 +315,25 @@ end
         assert_eq!(o.modules[1].functions[0].kind, DefKind::Defmacro);
         assert_eq!(o.modules[2].name, "String.Chars.SampleBank.Account");
         assert_eq!(o.modules[3].name, "Enumerable.SampleBank.Ledger");
+    }
+
+    #[test]
+    fn crumbs_name_module_function_and_clause() {
+        let src = "defmodule Bank.Account do\n  defmodule Inner do\n    def f(0), do: :zero\n    def f(n) when n > 0 do\n      n - 1\n    end\n  end\n\n  defp g(a, b \\\\ 1), do: a + b\nend\n";
+        let parsed = ide_index::ParsedFile::new(src);
+        let at = |needle: &str| src.find(needle).unwrap();
+        let c = crumbs(&parsed, at("n - 1"));
+        assert_eq!(c.module.as_deref(), Some("Bank.Account.Inner"));
+        assert_eq!(c.function, Some(("f/1".to_owned(), DefKind::Def)));
+        let (n, of, head) = c.clause.unwrap();
+        assert_eq!((n, of), (2, 2));
+        assert!(head.starts_with("def f(n) when n > 0"), "{head}");
+        let c = crumbs(&parsed, at("a + b"));
+        assert_eq!(c.module.as_deref(), Some("Bank.Account"));
+        assert_eq!(c.function, Some(("g/1..2".to_owned(), DefKind::Defp)));
+        assert_eq!(c.clause, None);
+        let c = crumbs(&parsed, 0);
+        assert_eq!(c.module.as_deref(), Some("Bank.Account"));
+        assert_eq!(c.function, None);
     }
 }

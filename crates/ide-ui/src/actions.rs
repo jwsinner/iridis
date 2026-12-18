@@ -23,6 +23,10 @@ actions!(
         RefreshProject,
         AboutPerformance,
         OpenLogFolder,
+        ToggleComment,
+        FoldAll,
+        UnfoldAll,
+        RestoreUnsaved,
         Quit,
     ]
 );
@@ -75,6 +79,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-pagedown", NextTab, ws),
         KeyBinding::new("ctrl-pageup", PreviousTab, ws),
         KeyBinding::new(sk!("q"), Quit, ws),
+        KeyBinding::new(sk!("/"), ToggleComment, ws),
         KeyBinding::new("up", picker::SelectPrev, pk),
         KeyBinding::new("down", picker::SelectNext, pk),
         KeyBinding::new("ctrl-p", picker::SelectPrev, pk),
@@ -129,6 +134,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "close editor file",
         shortcut: "Ctrl+W",
         action: || Box::new(CloseTab),
+    },
+    CommandSpec {
+        name: "Toggle Line Comment",
+        aliases: "comment uncomment # editor",
+        shortcut: "Ctrl+/",
+        action: || Box::new(ToggleComment),
+    },
+    CommandSpec {
+        name: "Fold All",
+        aliases: "collapse folding regions modules functions editor",
+        shortcut: "",
+        action: || Box::new(FoldAll),
+    },
+    CommandSpec {
+        name: "Unfold All",
+        aliases: "expand folding regions editor",
+        shortcut: "",
+        action: || Box::new(UnfoldAll),
+    },
+    CommandSpec {
+        name: "Restore Unsaved Changes…",
+        aliases: "recovery crash snapshot recover unsaved backup",
+        shortcut: "",
+        action: || Box::new(RestoreUnsaved),
     },
     CommandSpec {
         name: "Toggle Light/Dark Theme",
