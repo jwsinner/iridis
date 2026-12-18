@@ -93,6 +93,18 @@ pub enum Priority {
     Idle,
 }
 
+/// Whether [`OwnedProcess::restore_priority`] can succeed in this IDE process, decided
+/// without changing anything.
+///
+/// Always true on macOS (Darwin background state) and Windows (priority classes). On Linux
+/// only with `CAP_SYS_NICE` or an `RLIMIT_NICE` that reaches this process's own nice value;
+/// most desktop distributions grant neither (`RLIMIT_NICE` 0), and then a lowered tree stays
+/// lowered. Callers that need a reversible change (C-05's build coordination) choose their
+/// strategy from this answer instead of finding out from a failed restore (ADR 0171).
+pub fn priority_restorable() -> bool {
+    sys::priority_restorable()
+}
+
 /// Options for [`OwnedProcess::stop`].
 #[derive(Clone, Copy, Debug)]
 pub struct StopOptions {

@@ -333,6 +333,12 @@ impl Tree {
     }
 }
 
+/// Whether this process may undo a priority lowering: always on Windows, where any
+/// process with `PROCESS_SET_INFORMATION` access may set NORMAL, BELOW_NORMAL or IDLE.
+pub(crate) fn priority_restorable() -> bool {
+    true
+}
+
 /// Priority class value.
 pub(crate) type RawPriority = u32;
 

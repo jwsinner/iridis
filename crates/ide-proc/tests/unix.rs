@@ -401,10 +401,20 @@ fn priority_lowered_and_restored() {
 
     match p.restore_priority() {
         Ok(()) => {
+            assert!(
+                ide_proc::priority_restorable(),
+                "restore worked unannounced"
+            );
             assert_eq!(p.priority().unwrap(), Priority::Normal);
             assert_eq!(os_priority(p.pid()), 0);
         }
-        Err(e) => restore_refused(&p, &e),
+        Err(e) => {
+            assert!(
+                !ide_proc::priority_restorable(),
+                "announced restore failed: {e}"
+            );
+            restore_refused(&p, &e);
+        }
     }
     p.stop(StopOptions::default()).unwrap();
 }

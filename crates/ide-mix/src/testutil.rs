@@ -41,14 +41,36 @@ impl TempDir {
     }
 
     /// Writes an executable script (mode 755 on Unix).
+    ///
+    /// On Unix the file is written by a `sh` child, never through a descriptor of this
+    /// (multi-threaded) test process: a test thread that forks while such a descriptor is
+    /// open hands it to its child until the child execs, and executing the script then
+    /// fails with ETXTBSY ("Text file busy"). That flaked `ide-proc`'s epmd test under load.
     pub(crate) fn write_exec(&self, rel: &str, content: &str) -> PathBuf {
-        let p = self.write(rel, content);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            use std::io::Write as _;
+            let p = self.root.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+                .arg(&p)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(content.as_bytes())
+                .unwrap();
+            assert!(child.wait().unwrap().success(), "writing {}", p.display());
+            p
         }
-        p
+        #[cfg(not(unix))]
+        self.write(rel, content)
     }
 
     /// A fake OTP installation at `rel` (`bin/erl`, `releases/<major>/OTP_VERSION`,

@@ -385,6 +385,7 @@ fn priority_lowered_and_restored() {
     for i in p.live_processes().unwrap() {
         assert_eq!(priority_class(i.pid), class, "{i:?}; {diag}");
     }
+    assert!(ide_proc::priority_restorable());
     p.restore_priority().unwrap();
     assert_eq!(priority_class(p.pid()), base, "{diag}");
     assert_eq!(p.priority().unwrap(), expected, "{diag}");

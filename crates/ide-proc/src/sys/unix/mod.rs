@@ -209,6 +209,49 @@ fn set_raw_priority(pid: u32, value: RawPriority) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether this process may undo a priority lowering (see `crate::priority_restorable`).
+/// macOS: the Darwin background state is cleared by the same unprivileged user that set it.
+#[cfg(target_os = "macos")]
+pub(crate) fn priority_restorable() -> bool {
+    true
+}
+
+/// Whether this process may undo a priority lowering (see `crate::priority_restorable`).
+///
+/// Linux lets an unprivileged process lower a nice value only down to `20 - RLIMIT_NICE`
+/// (kernel `can_nice`); `CAP_SYS_NICE` lifts the limit. A tree started by this process
+/// inherits this process's nice value, so a restore needs that value to be reachable.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn priority_restorable() -> bool {
+    let own = get_raw_priority(0).unwrap_or(0);
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain syscall with a valid out-pointer.
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_NICE, &mut lim) } == 0;
+    let lowest = if ok {
+        20 - lim.rlim_cur.min(40) as i32
+    } else {
+        20
+    };
+    lowest <= own || has_cap_sys_nice()
+}
+
+/// `CAP_SYS_NICE` (capability 23) in this process's effective set, from `/proc/self/status`.
+#[cfg(not(target_os = "macos"))]
+fn has_cap_sys_nice() -> bool {
+    const CAP_SYS_NICE: u32 = 23;
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("CapEff:"))
+        .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+        .is_some_and(|caps| caps & (1 << CAP_SYS_NICE) != 0)
+}
+
 /// Darwin background state of `pid` as set by another process (`setpriority` from the IDE
 /// sets the *external* flag), read from `proc_pidinfo(PROC_PIDTBSDINFO)`.
 ///
