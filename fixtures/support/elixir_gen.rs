@@ -100,6 +100,24 @@ pub fn generate_lines(seed: u64, min_lines: usize) -> String {
     out
 }
 
+/// The `index.reparse` stress shape (docs/perf/a-03-fixtures.md finding 1, ADR 0200): one
+/// module of `functions` functions, each `def fN(x) do case x do y -> y end end`. Every
+/// `case` clause body forks a GLR stack version in tree-sitter-elixir; unpatched, the cost of
+/// a one-character edit grows with the square of `functions`. Not a fixture in the manifest
+/// (no seed, nothing cached); benchmarks and tests generate it in memory.
+pub fn case_heavy(functions: usize) -> String {
+    let mut out = String::with_capacity(functions * 60 + 32);
+    out.push_str("defmodule CaseHeavy do\n");
+    for i in 0..functions {
+        let _ = write!(
+            out,
+            "  def f{i}(x) do\n    case x do\n      y -> y\n    end\n  end\n\n"
+        );
+    }
+    out.push_str("end\n");
+    out
+}
+
 /// SplitMix64: tiny, fast, and the same everywhere.
 struct Rng(u64);
 
