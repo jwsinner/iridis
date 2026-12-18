@@ -44,12 +44,12 @@ impl std::fmt::Display for RunError {
     }
 }
 
-fn reader<R: Read + Send + 'static>(r: Option<R>) -> mpsc::Receiver<String> {
+fn reader<R: Read + Send + 'static>(r: Option<R>, cap: u64) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
     if let Some(r) = r {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = r.take(MAX_OUTPUT).read_to_end(&mut buf);
+            let _ = r.take(cap).read_to_end(&mut buf);
             let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
         });
     } else {
@@ -68,8 +68,26 @@ pub(crate) fn capture(
     spec: CommandSpec,
     timeout: Duration,
 ) -> Result<Captured, RunError> {
+    capture_input(sup, grant, spec, None, MAX_OUTPUT, timeout)
+}
+
+/// [`capture`] with `input` written to stdin (then closed) from a thread of its own, so a
+/// child that writes before it has read everything never deadlocks against the IDE, and
+/// stdout capped at `stdout_cap` bytes (stderr at the usual 1 MiB).
+pub(crate) fn capture_input(
+    sup: &Supervisor,
+    grant: Option<&TrustedProject>,
+    spec: CommandSpec,
+    input: Option<String>,
+    stdout_cap: u64,
+    timeout: Duration,
+) -> Result<Captured, RunError> {
     let spec = spec
-        .stdin(StdioMode::Null)
+        .stdin(if input.is_some() {
+            StdioMode::Piped
+        } else {
+            StdioMode::Null
+        })
         .stdout(StdioMode::Piped)
         .stderr(StdioMode::Piped);
     let spawned = match grant {
@@ -78,8 +96,16 @@ pub(crate) fn capture(
     };
     let mut p = spawned.map_err(RunError::Spawn)?;
     let deadline = Instant::now() + timeout;
-    let out = reader(p.take_stdout());
-    let err = reader(p.take_stderr());
+    if let (Some(text), Some(mut stdin)) = (input, p.take_stdin()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            // A child that exits without reading (an error before the format) closes the
+            // pipe: the write fails, which is fine.
+            let _ = stdin.write_all(text.as_bytes());
+        });
+    }
+    let out = reader(p.take_stdout(), stdout_cap);
+    let err = reader(p.take_stderr(), MAX_OUTPUT);
     // End of stdout normally coincides with the exit: block on it rather than poll the
     // process (ide-proc's poll backs off to 32 ms, which would add ~16 ms on average to
     // every short command; ADR 0133). A process that exits while something it started

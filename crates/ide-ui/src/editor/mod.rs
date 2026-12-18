@@ -16,6 +16,7 @@
 
 pub mod breadcrumbs;
 pub mod elixir;
+pub mod format;
 mod git_marks;
 mod lsp_sync;
 mod session_view;

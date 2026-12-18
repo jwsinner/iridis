@@ -9,6 +9,7 @@
 //! - [`Document`]: rope, [`Version`], undo groups, change log, encoding and line endings,
 //!   disk stamp, save.
 //! - Consumers (index, LSP) follow a document with a [`Cursor`] and pull [`Changes`].
+//! - [`reformat`]: a formatter's output as one minimal edit, with cursor mapping (C-07).
 //!
 //! See `README.md` for usage from the GUI (B-02) and from consumers, and
 //! `docs/perf/b-01-doc.md` for the speed-of-light analysis.
@@ -20,6 +21,7 @@ mod id;
 mod io;
 mod log;
 pub mod recovery;
+pub mod reformat;
 mod store;
 mod text;
 
@@ -31,6 +33,7 @@ pub use io::{
 };
 pub use log::{Changes, Cursor, Edit, EditIter, LogLimits};
 pub use recovery::{Recovered, RecoveryError};
+pub use reformat::Reformat;
 pub use store::{DocStore, Opened, RecoveryPolicy};
 pub use text::{Encoding, LineEnding, LineEndings, Pos};
 

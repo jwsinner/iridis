@@ -35,6 +35,7 @@ pub mod uri;
 mod tests;
 
 pub use caps::{Capabilities, Feature, Support, SyncKind};
+pub use convert::apply_formatting;
 pub use pos::{LineIndex, PositionEncoding, TextPos, TextRange};
 pub use provision::{
     BinarySource, DownloadConsent, ExpertBinary, ProvisionError, ProvisionOptions,
@@ -44,8 +45,8 @@ pub use session::{
 };
 pub use types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionTrigger, Diagnostic, Event,
-    Failure, FileChange, FileDiagnostics, Hover, Location, LspError, MessageLevel, Progress,
-    Severity, Status, TextChange,
+    Failure, FileChange, FileDiagnostics, FormatOptions, Hover, Location, LspError, MessageLevel,
+    Progress, Severity, Status, TextChange,
 };
 
 /// The LSP protocol types this crate uses (for [`Session::request_raw`] callers and

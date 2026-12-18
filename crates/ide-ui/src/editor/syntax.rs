@@ -47,6 +47,31 @@ pub struct DocParse {
     pub edits: u64,
     /// The parse was compared with the editor's text once (first highlighter update).
     verified: bool,
+    /// The editor's next edit as its changed regions (set just before a formatter's edit,
+    /// ADR 0361): see [`Split`].
+    pub split: Option<Split>,
+}
+
+/// One editor edit described as the smaller regions it changes.
+///
+/// A formatter's result reaches the editor as one edit from the first changed byte to the
+/// last (one undo step), and reparsing that span costs as much as parsing it from scratch:
+/// ~40-50 ms on a 10k-line file even when five lines changed. When the edit with exactly
+/// this `start`, `old_end` and `new_end` arrives, the parse instead applies `pieces` (byte
+/// ranges of the text before the edit, ascending and disjoint, with their replacements)
+/// and reparses once, reusing the tree between them: ~0.5 ms for five lines, ~7 ms for
+/// 300 (C-07 measurement). Any other edit clears it.
+pub struct Split {
+    pub start: usize,
+    pub old_end: usize,
+    pub new_end: usize,
+    pub pieces: Vec<(Range<usize>, String)>,
+}
+
+impl Split {
+    /// Above this many regions, applying them one by one (each moves the rest of the text)
+    /// costs about what the single reparse does; the caller then sends no split.
+    pub const MAX_PIECES: usize = 256;
 }
 
 /// A tab's parse, shared between the tab, its highlighter and its syntax-context provider.
@@ -60,6 +85,7 @@ impl DocParse {
             partial,
             edits: 0,
             verified: false,
+            split: None,
         }))
     }
 }
@@ -161,6 +187,7 @@ impl ElixirHighlighter {
 
     fn apply(&mut self, edit: InputEdit, text: &Rope) {
         let mut p = self.parse.borrow_mut();
+        let split = p.split.take();
         let (start, old_end, new_end) = (edit.start_byte, edit.old_end_byte, edit.new_end_byte);
         if !p.verified {
             if verify(&mut p, text) {
@@ -198,6 +225,37 @@ impl ElixirHighlighter {
         }
         if !p.file.text().is_char_boundary(start) || !p.file.text().is_char_boundary(old_end) {
             resync(&mut p, text);
+            return;
+        }
+        if let Some(split) = split.filter(|s| {
+            !p.partial
+                && (s.start, s.old_end, s.new_end) == (start, old_end, new_end)
+                && s.pieces.windows(2).all(|w| w[0].0.end <= w[1].0.start)
+                && s.pieces.iter().all(|(r, _)| {
+                    r.start <= r.end
+                        && r.end <= len
+                        && p.file.text().is_char_boundary(r.start)
+                        && p.file.text().is_char_boundary(r.end)
+                })
+        }) {
+            // Last first: each region's offsets are still those of the text before the edit.
+            let edits: Vec<ide_index::TextEdit<'_>> = split
+                .pieces
+                .iter()
+                .rev()
+                .map(|(r, t)| ide_index::TextEdit {
+                    start: r.start,
+                    old_end: r.end,
+                    new_text: t,
+                })
+                .collect();
+            p.file.edit_many_deferred(&edits);
+            // The regions came from the formatter's plan, not the editor: check (~30 µs on
+            // a 10k-line file) that they produced the editor's text.
+            if p.file.text().len() != text.len() || *text != p.file.text() {
+                log::warn!("highlighter: split edit out of step with the editor; resyncing");
+                resync(&mut p, text);
+            }
             return;
         }
         self.scratch.clear();
@@ -266,6 +324,7 @@ impl InputHighlighter for ElixirHighlighter {
             // A full refresh (first layout, or after `set_value`).
             None => {
                 let mut p = self.parse.borrow_mut();
+                p.split = None;
                 if verify(&mut p, text) {
                     // A background full parse of the old text is stale.
                     p.edits += 1;
