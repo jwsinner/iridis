@@ -320,3 +320,11 @@ Running log of ticket work, decisions and deviations, newest first.
   has not been run on Windows; no Wine here. Published as the pre-release `demo-local`
   (product code = 32f35b9). Gap: the zip has no third-party licence notices (also true of
   the CI zip), which must be fixed before any public build (F-02).
+- **Phase E BEAM workspace core** (branch `ticket/e-runtime-core`, ADRs 0290–0297). tickets.md §7.5: the epics are now tickets E-01 to E-05, each with core and GUI parts.
+  - E-01: `RuntimeRun` (instrumented or plain, pipes or PTY), RT-01 header, states that say why the helper is absent; a missing helper is never injected (it would abort the boot); detach leaves no helper process or cache, stop leaves nothing.
+  - E-02: persistent `SupervisionTree` and `ProcessTable` with restart detection and an incremental refresh: reduction stamps as dirty bits in the helper (helper 0.2.0, capability bits 3–5). 10,000 processes, release: tree refresh p50 2.4–2.8 ms → 0.22–0.25 ms; 2,000-row process refresh 6.1–8.7 ms → 1.5–1.6 ms with ~1 row on the wire. Helper idle: one process, ~18 KB, ~1 reduction per 2 s.
+  - E-03: lazy `TermView` with fetch by path and page, masking along paths, `Inspector` states; Big snapshot → view p50 1.35 ms.
+  - E-04: SOURCE request and `source::link` with "compiled source" differences (VM runs older code, source changed, unsaved edits) and toolchain remapping.
+  - E-05: the header follows distribution started by the app; reconnect generation tested.
+  - 8 gated tests in `crates/ide-runtime/tests/phase_e.rs`; instruction benches in `benches/instr_runtime_models.rs`; `docs/perf/e-runtime.md`.
+  - Budget proposal for the lead: ADR 0297 (exact TOML). Left: all E GUI work (8-step checklist in the ide-runtime README).
