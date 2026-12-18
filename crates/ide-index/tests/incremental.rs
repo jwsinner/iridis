@@ -3,6 +3,9 @@
 
 use std::path::Path;
 
+#[path = "../../../fixtures/support/elixir_gen.rs"]
+mod elixir_gen;
+
 use ide_index::{ParsedFile, TextEdit, testgen};
 
 /// Small deterministic PRNG (xorshift) so failures reproduce.
@@ -149,4 +152,205 @@ fn deferred_edits_then_refresh() {
     assert!(!f.symbols_stale());
     assert_eq!(f.dump(), ParsedFile::new(f.text().to_owned()).dump());
     assert_eq!(f.symbols().functions.len(), 2);
+}
+
+/// Keystrokes inside function and test bodies (ADR 0201's edit-local refresh): after each
+/// one, the symbols equal a full extraction's exactly (every span and position), with immediate
+/// (`edit`) and deferred (`edit_deferred` + `refresh_symbols`) extraction. Typing realistic
+/// fragments, including ones that break the structure (`end`, `do`, quotes, `~H`), so both
+/// the edit-local path and its fallbacks run.
+#[test]
+fn typing_in_bodies_matches_fresh_parse() {
+    const TYPED: &[&str] = &[
+        "x",
+        "y1",
+        " ",
+        "\n",
+        "\n    ",
+        "(",
+        ")",
+        "[",
+        "]",
+        "{",
+        "}",
+        ",",
+        " |> f()",
+        "_",
+        ".",
+        "=",
+        "\"",
+        "\"s\"",
+        "#",
+        "# c\n",
+        ":a",
+        "1",
+        "@x",
+        "fn a -> a end",
+        "case a do\n b -> b\nend",
+        "end",
+        "do",
+        "~H\"<p/>\"",
+        "defmodule Q do\nend\n",
+        "é",
+        "\\\\",
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut texts: Vec<String> = [
+        "library/lib/sample_bank/account.ex",
+        "library/test/sample_bank/account_test.exs",
+        "library/mix.exs",
+        "parse/heex_component.ex",
+    ]
+    .iter()
+    .map(|f| std::fs::read_to_string(root.join(f)).unwrap())
+    .collect();
+    texts.push(testgen::large_file(400));
+    let mut local = 0u64;
+    let mut full = 0u64;
+    for (n, text) in texts.iter().enumerate() {
+        for deferred in [false, true] {
+            let mut rng = Rng(0x5eed + n as u64 * 2 + u64::from(deferred));
+            let mut file = ParsedFile::new(text.clone());
+            for step in 0..120 {
+                if step % 4 == 0 {
+                    // Back to valid code now and then, as an undo would.
+                    file.set_text(text);
+                }
+                // A spot inside a body most of the time: just after a newline + indentation of
+                // four spaces, which in these files is inside a `do` block.
+                let t = file.text();
+                let probe = char_boundary(t, rng.below(t.len()));
+                let at = t[probe..].find("\n    ").map_or(probe, |i| probe + i + 5);
+                let at = char_boundary(t, at.min(t.len()));
+                let del = if rng.below(4) == 0 {
+                    char_boundary(t, (at + rng.below(3)).min(t.len()))
+                } else {
+                    at
+                };
+                let ins = TYPED[rng.below(TYPED.len())];
+                if deferred {
+                    file.edit_deferred(at, del, ins);
+                    if step % 3 == 2 {
+                        file.refresh_symbols();
+                    } else {
+                        continue;
+                    }
+                } else {
+                    file.edit(at, del, ins);
+                }
+                // The contract: exactly what a full extraction of the same tree gives. (A
+                // fresh parse is not the reference: on invalid code tree-sitter's incremental
+                // and fresh parses can recover differently, with or without ADR 0200's patch.)
+                let refreshed = file.symbols().clone();
+                file.bench_reextract();
+                assert_eq!(
+                    &refreshed,
+                    file.symbols(),
+                    "file {n} deferred {deferred} step {step}: edit-local refresh differs from a \
+                     full extraction\n{}",
+                    file.text()
+                );
+            }
+            let (l, f) = file.refresh_counts();
+            local += l;
+            full += f;
+        }
+    }
+    println!("edit-local refreshes {local}, full {full}");
+    assert!(
+        local > 100,
+        "the edit-local path barely ran: {local} local, {full} full"
+    );
+    assert!(
+        full > 20,
+        "the fallback barely ran: {local} local, {full} full"
+    );
+}
+
+/// Valid typing inside bodies of the generated `parse-3k` fixture (a line inserted, then
+/// edited and removed again): most refreshes are edit-local, and each equals a fresh parse's
+/// symbols exactly.
+#[test]
+fn valid_typing_in_bodies_stays_edit_local() {
+    let text = elixir_gen::generate(&elixir_gen::PARSE_3K);
+    let sites: Vec<usize> = text
+        .match_indices("\n    |> ")
+        .map(|(i, _)| i + 1)
+        .step_by(2)
+        .collect();
+    assert!(sites.len() > 50);
+    let mut file = ParsedFile::new(text.clone());
+    for (k, &at) in sites.iter().enumerate() {
+        let deferred = k % 2 == 1;
+        // `    x = 1\n` typed in three keystrokes, then deleted in one.
+        let steps: [(usize, usize, &str); 4] = [
+            (at, at, "    x"),
+            (at + 5, at + 5, " = 1"),
+            (at + 9, at + 9, "\n"),
+            (at, at + 10, ""),
+        ];
+        for (i, &(s, e, ins)) in steps.iter().enumerate() {
+            if deferred {
+                file.edit_deferred(s, e, ins);
+                if i % 2 == 1 {
+                    file.refresh_symbols();
+                }
+            } else {
+                file.edit(s, e, ins);
+            }
+            if !file.symbols_stale() {
+                let fresh = ParsedFile::new(file.text().to_owned());
+                assert_eq!(file.symbols(), fresh.symbols(), "site {k} step {i}");
+            }
+        }
+    }
+    assert_eq!(file.text(), text);
+    let (local, full) = file.refresh_counts();
+    println!("edit-local refreshes {local}, full {full}");
+    // The full ones are inside DSL macro blocks (`rule :x do … end` at module level): the
+    // extractor walks those (they may hold `def`s), so they are re-extracted in full.
+    assert!(
+        full * 5 <= local,
+        "valid body edits should stay edit-local: {local} local, {full} full"
+    );
+}
+
+/// ADR 0201 on real code: in every file of a corpus, keystrokes at a few spots inside blocks
+/// (typed, then deleted), each refresh compared with a full extraction of the same tree.
+///
+/// ```text
+/// IRIDIS_CORPUS="$(cargo xtask fixtures path phoenix-with-deps):$(cargo xtask fixtures path umbrella-with-deps)" \
+///     cargo test --release -p ide-index --test incremental -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs IRIDIS_CORPUS pointing at Elixir sources (e.g. the fetched fixtures)"]
+fn corpus_body_edits_match_full_extraction() {
+    let Some(var) = std::env::var_os("IRIDIS_CORPUS") else {
+        panic!("set IRIDIS_CORPUS to one or more directories of Elixir sources");
+    };
+    let (mut files, mut local, mut full) = (0usize, 0u64, 0u64);
+    for root in std::env::split_paths(&var) {
+        for (p, _) in ide_index::list_sources(&root, true).expect("walk") {
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            files += 1;
+            let mut file = ParsedFile::new(text.clone());
+            let sites: Vec<usize> = text.match_indices("\n    ").map(|(i, _)| i + 5).collect();
+            for &at in sites.iter().step_by((sites.len() / 6).max(1)) {
+                for (s, e, ins) in [(at, at, "x"), (at + 1, at + 1, "y("), (at, at + 3, "")] {
+                    file.edit(s, e, ins);
+                    let refreshed = file.symbols().clone();
+                    file.bench_reextract();
+                    assert_eq!(&refreshed, file.symbols(), "{} at {at}", p.display());
+                }
+            }
+            assert_eq!(file.text(), text);
+            let (l, f) = file.refresh_counts();
+            local += l;
+            full += f;
+        }
+    }
+    println!("{files} files: edit-local refreshes {local}, full {full}");
+    assert!(files > 0);
 }

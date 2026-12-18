@@ -20,6 +20,7 @@ mod grammar;
 mod highlight;
 mod intern;
 mod parsed;
+mod reextract;
 mod scan;
 mod span;
 mod table;
