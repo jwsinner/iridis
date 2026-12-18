@@ -533,7 +533,7 @@ mod model_tests {
     }
 
     fn finished(id: TestId, state: TestState) -> Event {
-        Event::TestFinished(TestResult {
+        Event::TestFinished(std::sync::Arc::new(TestResult {
             id,
             state,
             time_us: 10,
@@ -542,7 +542,7 @@ mod model_tests {
             failures: vec![],
             formatted: None,
             truncated: vec![],
-        })
+        }))
     }
 
     /// A run with: a.exs:3 failed, a.exs:7 passed, g.exs:5 three generated tests (2 failed).

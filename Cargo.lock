@@ -4701,9 +4701,12 @@ dependencies = [
 name = "ide-exunit"
 version = "0.0.1"
 dependencies = [
+ "ide-index",
  "ide-mix",
+ "ide-perf",
  "ide-proc",
  "ide-runtime",
+ "xxhash-rust",
 ]
 
 [[package]]

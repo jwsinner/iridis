@@ -8,9 +8,17 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Static test discovery (D-01): the cold scanner and its ExUnit declarations; the interner.
+ide-index = { path = "../ide-index" }
+# Content hashes of discovered test files (same crate and version as ide-doc, ide-git).
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 ide-mix = { path = "../ide-mix" }
 ide-proc = { path = "../ide-proc" }
 ide-runtime = { path = "../ide-runtime" }
+
+[dev-dependencies]
+# Allocation assertions for the per-event model and catalog updates (tickets §3.4).
+ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
 
 [lints]
 workspace = true

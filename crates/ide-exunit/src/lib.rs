@@ -18,6 +18,8 @@
 //! (formatter build and loading), 0093 (project formatters and `test_helper.exs`), 0094
 //! (rerun commands).
 
+pub mod catalog;
+pub mod discovery;
 pub mod etf;
 pub mod event;
 pub mod formatter;
@@ -26,9 +28,16 @@ pub mod project;
 mod rerun;
 mod runner;
 
+pub use catalog::{
+    AppEntry, AppId, Catalog, FileEntry, FileId, LastResult, Live, Location, Node, NodeId,
+    NodeKind, Origin, ResultStatus, Row, RunInfo, RunReason, RunSeq,
+};
+pub use discovery::{Discoverer, FileTests, StaticKind};
 pub use event::{Event, TestState};
 pub use formatter::{FormatterCache, PrepareError, Prepared, default_cache_dir};
-pub use model::{Counts, Outcome, RunRequest, Status, Suite, TestKey, TestRecord, TestRun};
+pub use model::{
+    ConsoleSpan, Counts, Outcome, RunRequest, Status, Suite, TestKey, TestRecord, TestRun,
+};
 pub use project::{FormatterSource, ProjectFormatters};
 pub use rerun::{MAX_EXPLICIT_LOCATIONS, RERUN_CAVEAT, RerunCommand, RerunKind};
 pub use runner::{Canceller, ExUnitRunner, Run, RunEvent, RunOptions, StartError, Stream};
