@@ -14,5 +14,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0005](0005-interim-ci-and-repository.md) | Interim CI tiers and private GitHub repository | accepted |
 | [0006](0006-hot-crate-lint-mechanism.md) | Hot-crate code rules via per-crate clippy.toml | accepted |
 | [0007](0007-overnight-work-order-and-windows-demo.md) | Demo-first work order for the first session; Windows demo via hosted CI | accepted |
+| [0011](0011-process-supervision.md) | Owned-process supervision: own PTY layer, process groups/Job Objects, stop escalation timings, priority | accepted |
 | [0020](0020-rust-toolchain-1-100.md) | Rust toolchain pin 1.100.1 (needed by gpui 0.3) | accepted |
 | [0021](0021-license-allowlist-additions.md) | Allow 0BSD, CC0-1.0, BSL-1.0 | accepted |
