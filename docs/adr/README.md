@@ -68,3 +68,7 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0133](0133-project-probe-shipping-schema-and-errors.md) | Project probe: embedded module compiled once per toolchain into the cache, JSON schema 1 with additive versioning, errors as fallback file mode | accepted |
 | [0134](0134-reprobe-triggers-and-debouncing.md) | Re-probe triggers (mix.exs, lock, config, children, toolchain files) and a 250 ms clock-injected debouncer | accepted |
 | [0135](0135-trust-prompt-and-application-view-states.md) | Trust prompt as a non-modal banner; Application view states provisional → probed → file mode; revoke flow (GUI contract) | accepted |
+| [0150](0150-editor-syntax-from-one-parse.md) | Elixir tabs highlighted, folded and outlined from one ide-index parse; queries compiled off the UI thread; first-screen parse for large files; no soft wrap; index fed from editor edits (0121 step 4 deviation) | accepted |
+| [0151](0151-elixir-editing-rules.md) | Own editor language provider: Elixir brackets, auto-pairs, indentation regexes; context, bracket matching, comment toggle and folds from the parse | accepted |
+| [0152](0152-startup-recovery-dialog.md) | Startup recovery: triage off the UI thread, undecided snapshots held in `recovery/held/`, Restore / Discard / Decide Later dialog; snapshots dropped on clean exit | accepted |
+| [0153](0153-in-app-editor-benchmark.md) | `edit.input` / `edit.open` measured by an in-app driver (`IRIDIS_PERF_EDIT`) with internal paint markers; inactive-window frame cap off under the driver | accepted |

@@ -30,14 +30,31 @@ its version.
   `node_modules` and `.elixir_ls` are hidden. Click a folder to expand or collapse it, and a
   file to open it. In the tree, arrow keys move the selection, ← and → collapse and expand,
   and Enter opens.
-- **Editor.** Tabs show a dirty dot for unsaved changes; middle-click a tab to close it.
-  Highlighting uses tree-sitter in three modes:
+- **Editor.** Tabs show a dirty dot for unsaved changes, and undoing back to the saved
+  text clears it. Middle-click a tab to close it. Highlighting uses tree-sitter in three
+  modes:
   - Elixir for `.ex` and `.exs`.
   - HEEx for `.heex`, and inside `~H` sigils.
   - Plain text for everything else.
 
-  The editor has line numbers, indent guides, folding, undo/redo, multi-cursor
-  (Ctrl+Alt+↑/↓) and search (Ctrl+F).
+  The editor has line numbers, indent guides, undo/redo, multi-cursor (Ctrl+Alt+↑/↓) and
+  search (Ctrl+F). Long lines don't wrap.
+- **Elixir editing.** In `.ex`/`.exs` files:
+  - **Breadcrumbs** above the editor show where the cursor is: file › module › `function/arity`
+    › clause *n* of *m* and its head (`docs/demo/img/breadcrumbs.png`). They follow typing.
+  - **Bracket matching**: the pair around the cursor is framed (`( [ { <<`, `do`/`fn` … `end`).
+  - **Toggle line comment**: Ctrl+/ adds or removes `# ` on the selected lines.
+  - **Auto-pairing** of `( [ { " '` (not inside strings and comments), and **indentation**
+    after `do`, `fn`, `->`, `else`/`rescue`/… and opening brackets.
+  - **Folding** of modules, functions, `fn`, multi-line lists/maps and heredocs (gutter
+    arrows; Fold All / Unfold All in the palette).
+- **Large files** open fast: a 10k-line file shows highlighted in ~10 ms and a 50k-line file
+  in ~12 ms (Linux software rendering); the rest of a big file is parsed in the background
+  and gets highlighting a moment later.
+- **Unsaved work survives a crash.** Unsaved text is snapshotted about once a second. If
+  Iridis is killed or crashes, the next start asks to **Restore**, **Discard** or **Decide
+  Later** (`docs/demo/img/recovery-dialog.png`). Restore puts the text back unsaved; Undo
+  returns to the file on disk. "Restore Unsaved Changes…" in the palette asks again.
 - **Saving is safe.** Ctrl+S saves. If the file changed on disk since you opened it, Iridis
   asks whether to **Overwrite**, **Reload from Disk** or **Cancel**. It never overwrites a
   file silently. Closing a tab or the window with unsaved changes asks first.
@@ -71,6 +88,7 @@ its version.
 | Save | Ctrl+S |
 | Close tab | Ctrl+W |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab (also Ctrl+PgDn / Ctrl+PgUp) |
+| Toggle line comment | Ctrl+/ |
 | Toggle navigator | Ctrl+B |
 | Show files / Application view | Ctrl+Shift+E / Ctrl+Shift+A |
 | Find in file | Ctrl+F |
@@ -85,16 +103,18 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
   go-to-definition. Those are later tickets.
 - **The Application view is syntactic.** It comes from the structural index (`ide-index`):
   modules, protocols and implementations, then functions with arity and clause counts. It is
-  built when the project opens, rebuilt for a file when you save it, and rebuilt in full by
-  **Refresh Project**. It doesn't update as you type. Macro-generated functions don't appear,
-  by design: they're syntactic facts only.
+  built when the project opens, updated for an open file a moment after you stop typing, and
+  rebuilt in full by **Refresh Project**. Macro-generated functions don't appear, by design:
+  they're syntactic facts only.
 - **No file watching.** Files added or removed outside Iridis show up after Refresh Project.
   Changed files are caught at save time (see above).
-- **Dirty state isn't undo-aware.** Undoing back to the saved text still shows the file as
-  modified.
+- **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
+  `end` (planned); in CRLF files new lines are LF (existing line endings are kept). HEEx files
+  get no auto-pair context, and the first `.heex` file you open costs a short pause.
 - **One window, one editor group.** No splits, session restore, project-wide search, settings
   or keybinding customization.
-- **Large files are unmeasured.** Files over about 50k lines haven't been measured on Windows.
+- **Large files on Windows are unmeasured.** The numbers above are from Linux with a software
+  renderer; files beyond 50k lines haven't been tried.
 - **Not measured on Windows yet:** IME composition (CJK, dead keys), screen readers and
   fractional scaling. Reports are especially welcome here.
 - Files that aren't valid UTF-8 open read-only.
