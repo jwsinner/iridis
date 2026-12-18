@@ -508,16 +508,14 @@ fn reconnect_invalidates_stale_handles() {
     );
     // The old socket is closed; the new connection works.
     let mut c1 = c1;
-    let h = c1.recv_timeout(T).unwrap().unwrap();
-    assert_eq!(
-        h.kind,
-        Kind::Request,
-        "the request sent before the reconnect"
-    );
-    assert!(
-        c1.recv_timeout(T).unwrap().is_none(),
-        "then the old socket is closed"
-    );
+    // The request sent before the reconnect may or may not have reached the old socket
+    // before it was shut down; then the old socket is closed.
+    let mut frames = 0;
+    while let Some(h) = c1.recv_timeout(T).unwrap() {
+        assert_eq!(h.kind, Kind::Request);
+        frames += 1;
+    }
+    assert!(frames <= 1);
     conn2.notify(5, b"new").unwrap();
     let h = c2.recv().unwrap().unwrap();
     assert_eq!((h.kind, h.method, h.seq), (Kind::Event, 5, 1));
