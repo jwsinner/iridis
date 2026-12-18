@@ -40,6 +40,7 @@ mod search_panel;
 mod services;
 mod settings;
 mod status;
+mod terminal;
 mod theme;
 mod toolchain_ui;
 mod trust;

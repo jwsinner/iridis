@@ -148,9 +148,10 @@ impl Editors {
                 };
                 (added - removed) * lh
             });
-            // The highlighter reparses only the changed regions, not the whole span.
+            // The highlighter reparses only the changed regions, not the whole span, and
+            // off the UI thread when there are many (ADRs 0361, 0431).
             if let Some(parse) = &parse
-                && (2..=Split::MAX_PIECES).contains(&plan.hunks())
+                && plan.hunks() >= 2
             {
                 parse.borrow_mut().split = Some(Split {
                     start: range.start,

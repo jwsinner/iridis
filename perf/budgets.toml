@@ -16,6 +16,10 @@ fixture = "large-file-10k"
 percentile = 95
 unit = "ms"
 threshold = 16.0
+# Measured as the open's work (ADR 0430): background load + tab insert + the draw of the
+# first frame showing it (IRIDIS_PERF_EDIT `open_work_ms`). The wait for GPUI's frame tick
+# (U[0, one refresh period]) is reported beside it as `open_wait_ms` and is not budgeted:
+# a two-line file's open has p95 ~17 ms at 60 Hz (`floor_open_ms`).
 
 [[budget]]
 metric = "index.reparse"
@@ -214,3 +218,15 @@ fixture = "phoenix-with-deps"
 percentile = 95
 unit = "ms"
 threshold = 250.0
+
+# Terminal flood (C-06, ADR 0416): how late a 10 ms timer wakes on the UI thread while
+# `exec cat` of 50 MB of mixed text (SGR colour, UTF-8) streams through a TERMINAL tab
+# (what a keystroke waits). Measured by the IRIDIS_PERF_TERMINAL driver
+# ("perf: terminal.cat UI timer lateness" log line), release build, library fixture open.
+# 2026-12-18 at load ~17: p99 8.6-20.4 ms (llvmpipe), 18.4-23.6 ms (Intel).
+[[budget]]
+metric = "terminal.flood.ui_lateness"
+fixture = "library"
+percentile = 99
+unit = "ms"
+threshold = 33.0

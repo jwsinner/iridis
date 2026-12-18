@@ -162,6 +162,23 @@ built the project. What to check: open `sample_project`, press ⇧⌘A, open a m
 in the filter; trust the folder and, after Expert is ready, look for *macro* entries
 (`SampleBank.InterestScheduler.max_rate_bps/0`, made by `defconst`: `docs/demo/img/c03-macro-maxrate.png`).
 
+## Terminal, run configurations and links
+
+These work as described in README-windows.md ("Terminal, run configurations and stack-frame
+links"), with Mac keys:
+- **⌃`** (Control, as in VS Code) shows the **TERMINAL** tab; **⌃⇧`** opens another. The
+  shell is your login shell (`$SHELL -l`, as Terminal.app does), in the project folder, with
+  the project's Elixir and Erlang put first on `PATH`.
+- **⌘C** copies the selection, **⌘V** pastes, **⌘A** selects all. **⌘-click** a
+  `lib/foo.ex:12` frame to open it (underlined while ⌘ is held). Plain click in the RUN
+  dock and the CONSOLE's app output.
+- **Please check:** in a new terminal tab, run `which elixir` and `elixir --version`. They
+  should name the toolchain shown in the status bar. If they name Homebrew's
+  (`/opt/homebrew/bin/elixir`), your login profile (`/etc/zprofile`'s `path_helper` or
+  `brew shellenv` in `~/.zprofile`) moved it ahead of the project's: tell us (ADR 0411
+  defers the fix). Also try `vim`, `htop` (if installed) and `less` on a long file, a
+  selection with the mouse and ⌘C/⌘V, and a run configuration with a secret variable.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |
@@ -185,13 +202,15 @@ in the filter; trust the folder and, after Expert is ready, look for *macro* ent
 | Find in project / in file | ⇧⌘F / ⌘F |
 | Undo / redo | ⌘Z / ⇧⌘Z |
 | Rename / delete in Files | F2 / ⌘⌫ |
+| Show / hide terminal, new terminal | ⌃` / ⌃⇧` |
+| Terminal copy / paste / select all | ⌘C / ⌘V / ⌘A |
 | Hide / quit | ⌘H / ⌘Q |
 
 The command palette shows these Mac shortcuts. Hover tooltips on the navigator icons
 still say "Ctrl+…" (known). F-keys on a laptop need **fn** unless you have set them as
 standard function keys. ⌃Space is also macOS's default "previous input source" shortcut:
 if completion doesn't open, turn that off in System Settings → Keyboard → Keyboard
-Shortcuts → Input Sources. In the CONSOLE terminal (Run in IEx), ⌘V pastes.
+Shortcuts → Input Sources. In the terminals (TERMINAL tab, Run in IEx), ⌘C copies and ⌘V pastes.
 
 ## Performance numbers to look at
 

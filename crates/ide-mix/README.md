@@ -10,6 +10,7 @@ warm-on-open for Iridis (tickets A-08, C-01, C-02, C-05, C-08). UI-independent: 
 | `trust` | `TrustStore`, `TrustedProject` token, `Revocation` | ADR 0130, 0131 |
 | `project` | `ProjectModel` (apps, source/test paths, deps), `files::detect` (provisional), `probe::run` (trusted), `reprobe` (triggers, debouncer) | ADR 0132, 0133, 0134 |
 | `jobs` | `JobQueue`: one writer per build root, visible queue, "waiting for Mix", job records, Expert's priority while user jobs run, `compile.redundant`; warm-on-open jobs that make way for user jobs (`WarmYield`) | ADR 0170, 0171, 0172, 0310 |
+| `run_config` | Run configurations (MX-04): `RunConfigs` TOML per project in app data (secret values never written), `SessionSecrets` (memory only), `command_spec` (needs trust), `job_for`, `BootWatch` | ADR 0414 |
 | `warm` | Warm on open: `WarmSettings` (off by default), `deps_check`, `plan`, `start` → `WarmRun` | ADR 0310, 0311 |
 
 **The rule (G9): an untrusted project runs nothing.** Only `TrustStore` issues a

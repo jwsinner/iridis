@@ -102,14 +102,7 @@ impl ParsedFile {
     /// `out` (cleared first): `do ... end` blocks, `fn ... end`, heredocs and multi-line
     /// sigils, and multi-line lists, tuples, maps and bitstrings.
     pub fn folds_into(&self, lines: std::ops::RangeInclusive<u32>, out: &mut Vec<Fold>) {
-        out.clear();
-        let root = self.tree().root_node();
-        let mut cursor = root.walk();
-        for child in root.named_children(&mut cursor) {
-            collect_folds(child, &lines, out);
-        }
-        out.sort_unstable_by_key(|f| (f.start_line, std::cmp::Reverse(f.end_line)));
-        out.dedup_by_key(|f| f.start_line);
+        folds_of(self.tree(), lines, out);
     }
 
     /// The delimiter pair at the cursor: when `byte` is at or just after an opening or
@@ -174,6 +167,22 @@ impl ParsedFile {
         }
         TextContext::Code
     }
+}
+
+/// [`ParsedFile::folds_into`] for any tree (a detached reparse's, on its worker).
+pub(crate) fn folds_of(
+    tree: &tree_sitter::Tree,
+    lines: std::ops::RangeInclusive<u32>,
+    out: &mut Vec<Fold>,
+) {
+    out.clear();
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    for child in root.named_children(&mut cursor) {
+        collect_folds(child, &lines, out);
+    }
+    out.sort_unstable_by_key(|f| (f.start_line, std::cmp::Reverse(f.end_line)));
+    out.dedup_by_key(|f| f.start_line);
 }
 
 fn collect_folds(node: Node<'_>, lines: &std::ops::RangeInclusive<u32>, out: &mut Vec<Fold>) {

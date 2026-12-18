@@ -275,6 +275,8 @@ impl Workspace {
         self.trust_ui = TrustUi::for_folder(&root, None);
         // The app's run ends with the trust (G9).
         self.runtime_shutdown(cx);
+        // So do the terminals started with it (ADR 0415).
+        self.terminal_trust_revoked(cx);
         self.status
             .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
         self.refresh_trust_badge(cx);

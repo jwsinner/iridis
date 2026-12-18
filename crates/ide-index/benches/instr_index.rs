@@ -21,7 +21,7 @@ use std::hint::black_box;
 use std::ops::Range;
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
-use ide_index::{Fold, HighlightSpan, Highlighter, ParsedFile, TextContext, testgen};
+use ide_index::{Fold, HighlightSpan, Highlighter, ParsedFile, TextContext, TextEdit, testgen};
 
 /// The parsed 3k-line file and the byte offset of a typical keystroke in the middle.
 fn parsed_3k() -> (ParsedFile, usize) {
@@ -193,6 +193,75 @@ fn keystroke_editor_path(
     black_box((spans.len(), folds.len(), pair, f.context_at(at + 1)))
 }
 
+/// A whole-file reformat of `large-file-10k` (P-08, ADR 0431): the file with a third of its
+/// lines disturbed (indentation removed on five lines in fifteen, `", "` doubled on two, as
+/// `ide-lsp`'s `format_overhead` example), and the edits that restore it, one per changed
+/// line, sorted, in the disturbed text's coordinates.
+type BulkInput = (ParsedFile, Vec<(usize, usize, String)>);
+
+fn bulk_setup() -> BulkInput {
+    let formatted = elixir_gen::generate(&elixir_gen::LARGE_FILE_10K);
+    let mut disturbed = String::with_capacity(formatted.len());
+    let mut edits = Vec::new();
+    for (i, line) in formatted.split_inclusive('\n').enumerate() {
+        let changed = match i % 15 {
+            0 | 3 | 6 | 9 | 12 if line.starts_with(' ') => Some(line.trim_start().to_owned()),
+            5 | 10 if line.contains(", ") => Some(line.replace(", ", ",  ")),
+            _ => None,
+        };
+        let at = disturbed.len();
+        match changed {
+            Some(c) => {
+                disturbed.push_str(&c);
+                edits.push((at, disturbed.len(), line.to_owned()));
+            }
+            None => disturbed.push_str(line),
+        }
+    }
+    (ParsedFile::new(disturbed), edits)
+}
+
+fn text_edits(edits: &[(usize, usize, String)]) -> Vec<TextEdit<'_>> {
+    edits
+        .iter()
+        .map(|(s, e, t)| TextEdit {
+            start: *s,
+            old_end: *e,
+            new_text: t,
+        })
+        .collect()
+}
+
+// The UI thread's share of a bulk edit since ADR 0431: text, line index and tree moved in
+// one pass, no parse (that runs on a worker).
+#[library_benchmark]
+#[bench::reformat_10k(setup = bulk_setup)]
+fn bulk_detached((mut f, edits): BulkInput) -> (ParsedFile, ide_index::Reparse) {
+    // The visible lines: 60 around the middle (as the editor's last highlighted range).
+    let focus = window(&f, f.lines().line_count() as u32 / 2);
+    let job = f.edit_disjoint_detached(&text_edits(&edits), Some(focus));
+    black_box((f, job))
+}
+
+// The same edits applied in one pass and reparsed once on this thread.
+#[library_benchmark]
+#[bench::reformat_10k(setup = bulk_setup)]
+fn bulk_disjoint_deferred((mut f, edits): BulkInput) -> ParsedFile {
+    f.edit_disjoint_deferred(&text_edits(&edits));
+    black_box(f)
+}
+
+// The path before ADR 0431 (ADR 0361's split): each edit moves the rest of the text, last
+// first, then one reparse.
+#[library_benchmark]
+#[bench::reformat_10k(setup = bulk_setup)]
+fn bulk_many_deferred((mut f, edits): BulkInput) -> ParsedFile {
+    let mut e = text_edits(&edits);
+    e.reverse();
+    f.edit_many_deferred(&e);
+    black_box(f)
+}
+
 library_benchmark_group!(
     name = index,
     benchmarks = [
@@ -201,7 +270,10 @@ library_benchmark_group!(
         extract,
         highlight,
         highlight_cold,
-        keystroke_editor_path
+        keystroke_editor_path,
+        bulk_detached,
+        bulk_disjoint_deferred,
+        bulk_many_deferred
     ]
 );
 main!(library_benchmark_groups = index);

@@ -489,6 +489,22 @@ impl ProjectServices {
         self.token.as_ref().is_some_and(TrustedProject::is_valid)
     }
 
+    /// The open project's valid trust token, if it is trusted (terminals record their
+    /// shells under it; C-06, ADR 0415).
+    pub fn trust_token(&self) -> Option<TrustedProject> {
+        self.token.clone().filter(TrustedProject::is_valid)
+    }
+
+    /// The trusted resolution of the project's toolchain, usable or not (`None` while
+    /// resolving, and in an untrusted folder).
+    pub fn trusted_toolchain(&self) -> Option<Arc<Toolchain>> {
+        if self.trusted() {
+            self.toolchain.clone()
+        } else {
+            None
+        }
+    }
+
     /// The trust token and the resolved, usable toolchain, for Mix jobs (C-05 step 3);
     /// otherwise why there are none (shown on the disabled command).
     pub fn mix_context(&self) -> Result<(TrustedProject, Arc<Toolchain>), SharedString> {

@@ -583,9 +583,11 @@ pub(crate) fn spawn_pty(
     cmd.stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)
         .stderr(slave);
-    // SAFETY: the closure only calls async-signal-safe functions (setsid, ioctl).
+    // SAFETY: the closure only calls async-signal-safe functions (signal, sigprocmask,
+    // setsid, ioctl).
     unsafe {
         cmd.pre_exec(|| {
+            reset_signals();
             // New session (and process group) led by the child, with the PTY as its
             // controlling terminal, so job control and Ctrl+C behave as in a terminal.
             if libc::setsid() == -1 {
@@ -603,6 +605,32 @@ pub(crate) fn spawn_pty(
     drop(cmd);
     let pid = child.id();
     Ok((Leader { child }, Tree::new(pid, true), master))
+}
+
+/// Gives a PTY child the signal state a terminal emulator gives its shell: every
+/// disposition at its default and nothing blocked. Handlers reset on exec by themselves,
+/// but an *ignored* signal stays ignored across exec: an IDE started with SIGINT ignored
+/// (`nohup`, a `cmd &` from a non-interactive script, some launchers) would otherwise hand
+/// SIG_IGN to the shell and its jobs, and Ctrl+C in the terminal would do nothing. std
+/// already resets SIGPIPE and the mask; this covers the rest. Runs in the forked child
+/// before exec, so it may only call async-signal-safe functions.
+///
+/// # Safety
+/// Only call between fork and exec.
+unsafe fn reset_signals() {
+    // SAFETY: signal, sigemptyset and sigprocmask are async-signal-safe; SIGKILL and SIGSTOP
+    // are skipped (they cannot be changed) and errors for numbers the OS does not use are
+    // ignored.
+    unsafe {
+        for sig in 1..32 {
+            if sig != libc::SIGKILL && sig != libc::SIGSTOP {
+                libc::signal(sig, libc::SIG_DFL);
+            }
+        }
+        let mut empty: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut empty);
+        libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+    }
 }
 
 pub(crate) fn pty_resize(master: &PtyMaster, _tree: &Tree, size: PtySize) -> io::Result<()> {
