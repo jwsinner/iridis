@@ -29,6 +29,7 @@ mod model;
 pub mod project;
 mod rerun;
 mod runner;
+mod stale;
 mod target;
 
 pub use catalog::{
@@ -46,4 +47,7 @@ pub use model::{
 pub use project::{FormatterSource, ProjectFormatters};
 pub use rerun::{MAX_EXPLICIT_LOCATIONS, RERUN_CAVEAT, RerunCommand, RerunKind};
 pub use runner::{Canceller, ExUnitRunner, Run, RunEvent, RunOptions, StartError, Stream};
+pub use stale::{
+    DEFAULT_DEBOUNCE, StaleContext, StaleDecision, StaleRunner, StaleScheduler, StaleSettings,
+};
 pub use target::{Target, TargetCommand, TargetError};
