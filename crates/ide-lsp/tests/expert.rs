@@ -1,0 +1,634 @@
+//! A-09 acceptance tests against the real, pinned Expert on the library fixture.
+//!
+//! Gated: they need an Elixir/OTP toolchain on `PATH`, network for the first Expert
+//! download (the test gives download consent) and Hex access for the fixture's dev deps.
+//!
+//! ```sh
+//! . ~/.local/iridis-toolchains/env.sh            # a supported cell on PATH
+//! IRIDIS_EXPERT_TESTS=1 cargo test -p ide-lsp --test expert -- --nocapture --test-threads=1
+//! ```
+//!
+//! Optional: `IRIDIS_CELL=elixir-1.20/otp-29` (recorded in the report),
+//! `IRIDIS_EXPERT_CACHE=<dir>` (Expert binary cache; default `~/.cache/iridis-test/expert`),
+//! `IRIDIS_EXPERT_REPORT=<file>` (writes the measurements as JSON),
+//! `IRIDIS_TEST_TMP=<dir>` (where the fixture copy goes; default the OS temp dir).
+//!
+//! The fixture is copied to a temporary directory first: Expert writes `.expert/`,
+//! `deps/` and `mix.lock` into the project it serves.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use ide_lsp::{
+    CompletionTrigger, DownloadConsent, Event, Feature, LspError, ProvisionOptions, Session,
+    SessionConfig, Severity, StartError, Status, TextChange, TextPos,
+};
+use ide_mix::toolchain::{MethodConfig, Request, Trust};
+use ide_proc::{CommandSpec, Supervisor};
+use serde_json::json;
+
+const LONG: Duration = Duration::from_secs(300);
+
+fn enabled() -> bool {
+    let on = std::env::var("IRIDIS_EXPERT_TESTS").is_ok_and(|v| v == "1");
+    if !on {
+        eprintln!("skipped: set IRIDIS_EXPERT_TESTS=1 with a supported toolchain on PATH");
+    }
+    on
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name();
+        if matches!(
+            name.to_str(),
+            Some("_build" | "deps" | ".expert" | ".elixir_ls")
+        ) {
+            continue;
+        }
+        let dst = to.join(&name);
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dst);
+        } else {
+            std::fs::copy(e.path(), dst).unwrap();
+        }
+    }
+}
+
+fn fixture_copy(tag: &str) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/library");
+    let base = std::env::var_os("IRIDIS_TEST_TMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dst = base.join(format!("iridis-expert-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dst);
+    copy_dir(&src, &dst);
+    // Canonical, so paths compare equal with what Expert reports (without Windows' `\\?\`
+    // verbatim prefix, which is not a path Expert or a file URI uses).
+    let c = dst.canonicalize().unwrap();
+    match c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => c,
+    }
+}
+
+fn expert_cache() -> PathBuf {
+    std::env::var_os("IRIDIS_EXPERT_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .unwrap();
+            PathBuf::from(home).join(".cache/iridis-test/expert")
+        })
+}
+
+/// (line, byte column) of the `nth` occurrence of `needle` in `text`, plus `delta` bytes.
+fn find(text: &str, needle: &str, nth: usize, delta: u32) -> TextPos {
+    let off = text
+        .match_indices(needle)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{needle:?} #{nth} not in text"))
+        .0;
+    let line = text[..off].matches('\n').count() as u32;
+    let col = (off - text[..off].rfind('\n').map_or(0, |i| i + 1)) as u32;
+    TextPos::new(line, col + delta)
+}
+
+struct Events {
+    rx: Receiver<Event>,
+    seen: Vec<String>,
+}
+
+impl Events {
+    fn wait<T>(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        mut f: impl FnMut(&Event) -> Option<T>,
+    ) -> T {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(e) => {
+                    let r = f(&e);
+                    self.note(&e);
+                    if let Some(v) = r {
+                        return v;
+                    }
+                }
+                Err(_) => panic!(
+                    "timed out waiting for {what}; last events:\n{}",
+                    self.seen[self.seen.len().saturating_sub(40)..].join("\n")
+                ),
+            }
+        }
+    }
+
+    fn note(&mut self, e: &Event) {
+        let s = match e {
+            Event::Log { text, .. } => {
+                format!("log: {}", text.chars().take(200).collect::<String>())
+            }
+            Event::Progress(p) => format!(
+                "progress: {} {:?} {:?} done={}",
+                p.title, p.message, p.percentage, p.done
+            ),
+            other => format!("{other:?}").chars().take(300).collect(),
+        };
+        self.seen.push(s);
+    }
+
+    fn drain(&mut self) {
+        while let Ok(e) = self.rx.try_recv() {
+            self.note(&e);
+        }
+    }
+}
+
+fn start(sup: &Supervisor, root: &Path) -> (Session, Events, Instant) {
+    let mut req = Request::new(Some(root), Trust::Trusted);
+    req.method = MethodConfig::Inherited;
+    let tc = ide_mix::resolve(sup, &req);
+    assert!(tc.is_usable(), "{}", tc.diagnostic_text());
+    eprintln!("toolchain: {}", tc.summary());
+    let expert = ProvisionOptions {
+        cache_root: Some(expert_cache()),
+        consent: DownloadConsent::Given, // the test is the user agreeing to the download
+        ..ProvisionOptions::default()
+    };
+    let cfg = SessionConfig::new(root, tc, expert);
+    let t0 = Instant::now();
+    let (s, rx) = Session::start(sup, cfg).unwrap();
+    (
+        s,
+        Events {
+            rx,
+            seen: Vec::new(),
+        },
+        t0,
+    )
+}
+
+fn wait_ready(ev: &mut Events) -> std::sync::Arc<ide_lsp::Capabilities> {
+    ev.wait("Ready", LONG, |e| match e {
+        Event::Status(Status::Ready(c)) => Some(c.clone()),
+        Event::Status(Status::Failed(f)) => panic!("session failed: {f}"),
+        _ => None,
+    })
+}
+
+/// Polls definition until it answers non-empty (Expert answers `null` until its engine has
+/// built the project).
+fn poll_definition(
+    s: &Session,
+    path: &Path,
+    version: i32,
+    pos: TextPos,
+    timeout: Duration,
+) -> Vec<ide_lsp::Location> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match s
+            .definition(path, version, pos)
+            .wait(Duration::from_secs(30))
+        {
+            Ok(v) if !v.is_empty() => return v,
+            Ok(_) | Err(LspError::NotReady) | Err(LspError::ServerCrashed) => {}
+            Err(e) => panic!("definition failed: {e}"),
+        }
+        assert!(Instant::now() < deadline, "definition never answered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn run(sup: &Supervisor, argv: &[&str]) -> bool {
+    let mut p = sup
+        .spawn(&CommandSpec::new(argv[0]).args(&argv[1..]))
+        .unwrap();
+    matches!(p.wait(), Ok(ide_proc::ExitInfo::Code(0)))
+}
+
+/// Simulates a crash. Unix: kills the server's root process only (the manager BEAM; Burrito
+/// execs it), so the session must notice, clean up the orphaned engine and restart.
+/// Windows: the root is Burrito's launcher with the BEAM as its child holding the pipes, so
+/// the whole tree is killed.
+fn kill_server(sup: &Supervisor, pid: u32) {
+    let pid = pid.to_string();
+    if cfg!(windows) {
+        assert!(run(sup, &["taskkill", "/F", "/T", "/PID", &pid]));
+    } else {
+        assert!(run(sup, &["kill", "-9", &pid]));
+    }
+}
+
+/// Resident memory of the server's whole process group in MiB (Linux only; informational:
+/// Expert documents much higher memory on OTP 27, ADR 0050).
+fn group_rss_mib(sup: &Supervisor, pgid: u32) -> Option<u64> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    use std::io::Read;
+    let spec = CommandSpec::new("ps").args(["-e", "-o", "pgid=,rss="]);
+    let mut p = sup.spawn(&spec).ok()?;
+    let mut out = String::new();
+    p.take_stdout()?.read_to_string(&mut out).ok()?;
+    let _ = p.wait();
+    let kib: u64 = out
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let g: u32 = it.next()?.parse().ok()?;
+            let rss: u64 = it.next()?.parse().ok()?;
+            (g == pgid).then_some(rss)
+        })
+        .sum();
+    Some(kib / 1024)
+}
+
+/// True if any process is left in the (Unix) process group `pgid`.
+fn group_alive(sup: &Supervisor, pgid: u32) -> bool {
+    if cfg!(windows) {
+        return false; // Job Object teardown is ide-proc's tested invariant
+    }
+    run(sup, &["kill", "-0", "--", &format!("-{pgid}")])
+}
+
+#[test]
+fn untrusted_project_is_refused() {
+    let sup = Supervisor::new();
+    let root = std::env::temp_dir();
+    let tc = ide_mix::resolve(&sup, &Request::new(Some(&root), Trust::Untrusted));
+    let cfg = SessionConfig::new(&root, tc, ProvisionOptions::default());
+    assert!(matches!(
+        Session::start(&sup, cfg),
+        Err(StartError::Untrusted)
+    ));
+    assert_eq!(
+        sup.spawn_attempts(),
+        0,
+        "nothing may run for an untrusted project"
+    );
+}
+
+#[test]
+fn library_fixture() {
+    if !enabled() {
+        return;
+    }
+    let cell = std::env::var("IRIDIS_CELL").unwrap_or_else(|_| "local".into());
+    let sup = Supervisor::new();
+    let root = fixture_copy("lib");
+    let lib = root.join("lib/sample_bank");
+    let account = lib.join("account.ex");
+    let money = lib.join("money.ex");
+    let ledger = lib.join("ledger.ex");
+    let account_text = std::fs::read_to_string(&account).unwrap();
+
+    // ---- start, handshake, capabilities -------------------------------------------------
+    let (mut s, mut ev, t0) = start(&sup, &root);
+    let caps = wait_ready(&mut ev);
+    let t_ready = t0.elapsed();
+    eprintln!(
+        "ready in {t_ready:?}: {:?} {:?}, encoding {:?}, sync {:?}",
+        caps.server_name, caps.server_version, caps.position_encoding, caps.sync
+    );
+    let rows: Vec<_> = caps
+        .rows()
+        .map(|(f, sup)| (f.name(), format!("{sup:?}")))
+        .collect();
+    eprintln!("capabilities: {rows:?}");
+    for f in [
+        Feature::DocumentSync,
+        Feature::Definition,
+        Feature::Hover,
+        Feature::Completion,
+        Feature::Formatting,
+    ] {
+        assert!(caps.support(f).is_available(), "{f} not advertised");
+    }
+
+    // ---- definition from a call site to another file (ttw.s3) ---------------------------
+    s.open(&account, 1, account_text.clone());
+    let call = find(&account_text, "Ledger.record(", 0, "Ledger.".len() as u32);
+    let defs = poll_definition(&s, &account, 1, call, LONG);
+    let t_def = t0.elapsed();
+    let ttw_s3 = ev.wait("SemanticReady", Duration::from_secs(5), |e| match e {
+        Event::SemanticReady { since_spawn } => Some(*since_spawn),
+        _ => None,
+    });
+    let ledger_text = std::fs::read_to_string(&ledger).unwrap();
+    let want = find(&ledger_text, "def record(", 0, 4);
+    assert_eq!(defs[0].path, ledger, "{defs:?}");
+    assert_eq!(defs[0].range.start.line, want.line, "{defs:?}");
+    eprintln!("definition after {t_def:?}; ttw.s3 toolchain time {ttw_s3:?}");
+    let rss = s.server_pid().and_then(|p| group_rss_mib(&sup, p));
+    eprintln!("Expert process group RSS: {rss:?} MiB");
+
+    // ---- hover: docs and spec -------------------------------------------------------------
+    let add = find(&account_text, "Money.add(", 0, "Money.".len() as u32);
+    let h = s
+        .hover(&account, 1, add)
+        .wait(Duration::from_secs(30))
+        .unwrap()
+        .expect("hover");
+    eprintln!("hover: {:?}", h.markdown);
+    assert!(
+        h.markdown.contains("Adds two amounts of the same currency"),
+        "{}",
+        h.markdown
+    );
+    assert!(
+        h.markdown.contains("currency_mismatch"),
+        "spec missing: {}",
+        h.markdown
+    );
+
+    // ---- dirty document: edits not saved shift every line ---------------------------------
+    let header = "# unsaved edit 1\n# unsaved edit 2\n# ünïcödé 😀 line\n";
+    s.change(&account, 2, vec![TextChange::insert(0, header)]);
+    let dirty = format!("{header}{account_text}");
+    let call2 = find(&dirty, "Ledger.record(", 0, "Ledger.".len() as u32);
+    assert_eq!(call2.line, call.line + 3);
+    let defs2 = s
+        .definition(&account, 2, call2)
+        .wait(Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(
+        defs2.first().map(|d| (&d.path, d.range.start.line)),
+        Some((&ledger, want.line)),
+        "{defs2:?}"
+    );
+    let add2 = find(&dirty, "Money.add(", 0, "Money.".len() as u32);
+    let h2 = s
+        .hover(&account, 2, add2)
+        .wait(Duration::from_secs(30))
+        .unwrap()
+        .expect("hover");
+    assert!(h2.markdown.contains("Adds two amounts"), "{}", h2.markdown);
+    // A function added only in the buffer, with a non-ASCII line before the call: its
+    // definition must point into the unsaved text (UTF-16 ↔ UTF-8 translation on a line
+    // with an emoji).
+    let tail =
+        "\n  def über_dirty(x), do: \"😀\" <> local_helper(x)\n  defp local_helper(x), do: x\n";
+    let end = dirty.rfind("end").unwrap();
+    s.change(&account, 3, vec![TextChange::insert(end, tail)]);
+    let dirty3 = format!("{}{tail}{}", &dirty[..end], &dirty[end..]);
+    let use_site = find(&dirty3, "local_helper(x)\n", 0, 0);
+    let target = find(&dirty3, "defp local_helper", 0, 5);
+    let defs3 = poll_definition(&s, &account, 3, use_site, Duration::from_secs(30));
+    assert_eq!(defs3[0].path, account);
+    assert_eq!(defs3[0].range.start, target, "{defs3:?}");
+    eprintln!("dirty-document definition and hover: ok");
+
+    // ---- completion of module functions ---------------------------------------------------
+    let probe = "\n  def probe, do: SampleBank.Money.\n";
+    let end3 = dirty3.rfind("end").unwrap();
+    s.change(&account, 4, vec![TextChange::insert(end3, probe)]);
+    let dirty4 = format!("{}{probe}{}", &dirty3[..end3], &dirty3[end3..]);
+    let at = find(
+        &dirty4,
+        "SampleBank.Money.\n",
+        0,
+        "SampleBank.Money.".len() as u32,
+    );
+    let list = s
+        .completion(&account, 4, at, CompletionTrigger::Character('.'))
+        .wait(Duration::from_secs(30))
+        .unwrap();
+    let labels: Vec<_> = list.items.iter().map(|i| i.label.as_str()).collect();
+    eprintln!(
+        "completion: {} items, e.g. {:?}",
+        labels.len(),
+        &labels[..labels.len().min(8)]
+    );
+    for f in ["add", "new", "subtract", "interest"] {
+        assert!(
+            labels.iter().any(|l| l.starts_with(f)),
+            "{f} missing from {labels:?}"
+        );
+    }
+    // Restore the buffer to the saved text.
+    s.replace(&account, 5, account_text.clone());
+
+    // ---- diagnostics: introduce a compile error, then fix it ------------------------------
+    let money_text = std::fs::read_to_string(&money).unwrap();
+    s.open(&money, 1, money_text.clone());
+    let broken_fn = "  def broken, do: undefined_function_xyz()\n";
+    let at_end = money_text.rfind("end").unwrap();
+    let broken = format!(
+        "{}{broken_fn}{}",
+        &money_text[..at_end],
+        &money_text[at_end..]
+    );
+    let t_save = Instant::now();
+    std::fs::write(&money, &broken).unwrap();
+    s.change(&money, 2, vec![TextChange::insert(at_end, broken_fn)]);
+    s.save(&money);
+    let diag = ev.wait(
+        "compile error diagnostic",
+        Duration::from_secs(120),
+        |e| match e {
+            Event::Diagnostics(d)
+                if d.path == money
+                    && d.diagnostics.iter().any(|x| x.severity == Severity::Error) =>
+            {
+                Some(d.clone())
+            }
+            _ => None,
+        },
+    );
+    let s2f_diag = t_save.elapsed();
+    let err = diag
+        .diagnostics
+        .iter()
+        .find(|x| x.severity == Severity::Error)
+        .unwrap();
+    eprintln!(
+        "diagnostic after {s2f_diag:?}: {:?} at {:?}",
+        err.message, err.range
+    );
+    assert!(
+        err.message.contains("undefined_function_xyz"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        err.range.start.line,
+        find(&broken, "undefined_function_xyz", 0, 0).line
+    );
+    std::fs::write(&money, &money_text).unwrap();
+    s.replace(&money, 3, money_text.clone());
+    s.save(&money);
+    ev.wait(
+        "diagnostics cleared",
+        Duration::from_secs(120),
+        |e| match e {
+            Event::Diagnostics(d)
+                if d.path == money
+                    && !d.diagnostics.iter().any(|x| x.severity == Severity::Error) =>
+            {
+                Some(())
+            }
+            _ => None,
+        },
+    );
+    eprintln!("diagnostics cleared");
+
+    // ---- † capabilities: smoke requests ---------------------------------------------------
+    let uri = ide_lsp::uri::path_to_uri(&account);
+    // Positions in the saved text (buffer was restored); ASCII lines, so UTF-16 = bytes.
+    let p = |t: TextPos| json!({"line": t.line, "character": t.col});
+    let deposit = find(&account_text, "def deposit(", 0, 4);
+    let smoke = [
+        (
+            "textDocument/references",
+            json!({"textDocument": {"uri": uri}, "position": p(deposit), "context": {"includeDeclaration": true}}),
+        ),
+        (
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        ),
+        (
+            "textDocument/signatureHelp",
+            json!({"textDocument": {"uri": uri}, "position": p(find(&account_text, "Money.add(", 0, 10))}),
+        ),
+        (
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": uri}, "range": {"start": p(deposit), "end": p(deposit)}, "context": {"diagnostics": []}}),
+        ),
+        (
+            "textDocument/formatting",
+            json!({"textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": true}}),
+        ),
+    ];
+    let mut smoke_results = Vec::new();
+    for (method, params) in smoke {
+        let r = s.request_raw(method, params).wait(Duration::from_secs(60));
+        let summary = match &r {
+            Ok(v) if v.is_array() => format!("ok ({} entries)", v.as_array().unwrap().len()),
+            Ok(v) => format!("ok ({})", if v.is_null() { "null" } else { "object" }),
+            Err(e) => format!("error: {e}"),
+        };
+        eprintln!("{method}: {summary}");
+        assert!(r.is_ok(), "{method}: {summary}");
+        smoke_results.push((method, summary));
+    }
+
+    // ---- kill Expert mid-request: clean error, restart, reopened dirty buffer -------------
+    let dirty_again = format!("{header}{account_text}");
+    s.change(&account, 6, vec![TextChange::insert(0, header)]);
+    let pid = s.server_pid().expect("server running");
+    // The killer runs on its own thread (taskkill alone takes ~100 ms on Windows) while this
+    // thread keeps requests in flight, so some are guaranteed to be pending when the pipes
+    // close. Raw requests are never superseded, so each one must end Ok or with a clean error.
+    let inflight = s.definition(&account, 6, call2);
+    let killed = std::sync::atomic::AtomicBool::new(false);
+    let mut burst = Vec::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            kill_server(&sup, pid);
+            killed.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut after_kill = None;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(20) {
+            burst.push(s.request_raw(
+                "textDocument/documentSymbol",
+                json!({"textDocument": {"uri": uri}}),
+            ));
+            std::thread::sleep(Duration::from_millis(2));
+            if killed.load(std::sync::atomic::Ordering::SeqCst) {
+                let since = *after_kill.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_millis(300) {
+                    break;
+                }
+            }
+        }
+    });
+    let r = inflight.wait(Duration::from_secs(30));
+    eprintln!("typed definition at kill: {r:?}");
+    assert!(
+        matches!(r, Err(LspError::ServerCrashed)) || r.as_ref().is_ok_and(|v| !v.is_empty()),
+        "{r:?}"
+    );
+    let (mut ok, mut crashed, mut not_ready) = (0, 0, 0);
+    for p in burst {
+        match p.wait(Duration::from_secs(30)) {
+            Ok(_) => ok += 1,
+            Err(LspError::ServerCrashed) => crashed += 1,
+            Err(LspError::NotReady) => not_ready += 1,
+            Err(e) => panic!("request around the kill ended with {e:?}"),
+        }
+    }
+    eprintln!(
+        "in-flight requests at kill: {crashed} ServerCrashed, {ok} answered before, {not_ready} NotReady after"
+    );
+    let crash_was_clean = crashed > 0 || matches!(r, Err(LspError::ServerCrashed));
+    assert!(crash_was_clean, "no request was in flight at the kill");
+    ev.wait("crash", Duration::from_secs(30), |e| match e {
+        Event::Status(Status::Crashed { restart_in, .. }) => {
+            assert!(restart_in.is_some());
+            Some(())
+        }
+        _ => None,
+    });
+    ev.wait("restart", Duration::from_secs(30), |e| {
+        matches!(e, Event::Status(Status::Starting { attempt: 2 })).then_some(())
+    });
+    assert!(
+        !group_alive(&sup, pid),
+        "the crashed server's process group still has processes"
+    );
+    wait_ready(&mut ev);
+    let t_restart = Instant::now();
+    // The dirty buffer (version 6) was reopened: the shifted position still resolves.
+    let defs4 = poll_definition(&s, &account, 6, call2, LONG);
+    assert_eq!(defs4[0].path, ledger);
+    let _ = dirty_again;
+    let restart_ttw = t_restart.elapsed();
+    eprintln!("after restart: definition in {restart_ttw:?}");
+
+    // ---- stop -----------------------------------------------------------------------------
+    let pid2 = s.server_pid().unwrap();
+    assert!(s.stop_and_wait(Duration::from_secs(15)));
+    assert!(!group_alive(&sup, pid2), "processes left after stop");
+    ev.drain();
+
+    // ---- second session on the same (now built) project: warm ttw.s3 ----------------------
+    let (mut s2, mut ev2, t1) = start(&sup, &root);
+    wait_ready(&mut ev2);
+    s2.open(&account, 1, account_text.clone());
+    poll_definition(&s2, &account, 1, call, LONG);
+    let warm = ev2.wait("SemanticReady", Duration::from_secs(5), |e| match e {
+        Event::SemanticReady { since_spawn } => Some(*since_spawn),
+        _ => None,
+    });
+    let warm_wall = t1.elapsed();
+    assert!(s2.stop_and_wait(Duration::from_secs(15)));
+    eprintln!("warm session: ttw.s3 toolchain time {warm:?} (wall {warm_wall:?})");
+
+    let report = json!({
+        "cell": cell,
+        "expert": caps.server_version,
+        "position_encoding": caps.position_encoding.as_str(),
+        "capabilities": rows.iter().map(|(f, s)| json!([f, s])).collect::<Vec<_>>(),
+        "ready_ms": t_ready.as_millis() as u64,
+        "ttw_s3_first_ms": ttw_s3.as_millis() as u64,
+        "ttw_s3_warm_ms": warm.as_millis() as u64,
+        "diag_after_save_ms": s2f_diag.as_millis() as u64,
+        "restart_to_definition_ms": restart_ttw.as_millis() as u64,
+        "kill_mid_request_clean_error": crash_was_clean,
+        "rss_mib_after_first_definition": rss,
+        "smoke": smoke_results.iter().map(|(m, r)| json!([m, r])).collect::<Vec<_>>(),
+    });
+    eprintln!("REPORT {report}");
+    if let Some(p) = std::env::var_os("IRIDIS_EXPERT_REPORT") {
+        std::fs::write(p, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

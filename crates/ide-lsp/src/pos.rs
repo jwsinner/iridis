@@ -1,0 +1,460 @@
+//! Positions: the API's UTF-8 positions and their translation to LSP positions.
+//!
+//! The IDE (and this crate's public API) addresses text by **UTF-8 byte offsets**, or by
+//! [`TextPos`] (zero-based line, UTF-8 byte column). LSP addresses text by line and a column
+//! counted in the negotiated [`PositionEncoding`] (spec §8.3): UTF-8 code units if the server
+//! offers them, else UTF-16 code units, the protocol default. [`LineIndex`] translates
+//! between the two.
+//!
+//! Line breaks are those of LSP: `\n`, `\r\n` and a lone `\r`. A column past the end of its
+//! line is clamped to the line's end (LSP 3.17 §Position); an offset or column that falls
+//! inside a character is moved back to the character's start, so every result is a char
+//! boundary of the text.
+
+use std::cmp::Ordering;
+
+/// How LSP columns are counted, negotiated in `initialize` (`general.positionEncodings`
+/// offered by the client, `capabilities.positionEncoding` chosen by the server).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PositionEncoding {
+    /// UTF-8 code units (bytes): no translation needed.
+    Utf8,
+    /// UTF-16 code units: the protocol default when the server names no encoding.
+    #[default]
+    Utf16,
+}
+
+impl PositionEncoding {
+    /// The protocol's name for it (`utf-8`, `utf-16`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Utf16 => "utf-16",
+        }
+    }
+}
+
+/// A position in a document: zero-based line and UTF-8 byte column within the line.
+///
+/// This is the position type of the whole public API, for requests and results alike. It
+/// maps directly to an editor's (row, byte column) point; to get a byte offset use
+/// [`LineIndex::offset`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TextPos {
+    /// Zero-based line.
+    pub line: u32,
+    /// UTF-8 bytes from the start of the line.
+    pub col: u32,
+}
+
+impl TextPos {
+    /// A position.
+    pub const fn new(line: u32, col: u32) -> Self {
+        Self { line, col }
+    }
+}
+
+/// A half-open range `[start, end)` of [`TextPos`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TextRange {
+    /// First position in the range.
+    pub start: TextPos,
+    /// Position just past the range.
+    pub end: TextPos,
+}
+
+/// Line starts of one text, for translating offsets and positions.
+///
+/// Invariant: `starts[0] == 0`, strictly increasing, one entry per line (a text ending in a
+/// line break has an empty last line). Built in one pass over the bytes; the translations
+/// touch only the line in question (and only scan it when it contains non-ASCII text and
+/// the encoding is UTF-16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineIndex {
+    starts: Vec<u32>,
+    len: u32,
+}
+
+impl LineIndex {
+    /// Indexes `text`. Texts over 4 GiB are not supported (offsets are `u32`).
+    pub fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut starts = Vec::with_capacity(bytes.len() / 32 + 1);
+        starts.push(0u32);
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' => starts.push((i + 1) as u32),
+                b'\r' => {
+                    if bytes.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                    }
+                    starts.push((i + 1) as u32);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        Self {
+            starts,
+            len: bytes.len() as u32,
+        }
+    }
+
+    /// Number of lines (at least 1).
+    pub fn line_count(&self) -> u32 {
+        self.starts.len() as u32
+    }
+
+    /// Byte length of the indexed text.
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// True if the indexed text is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Byte range of line `line`'s content, without its line break. Lines past the end map
+    /// to the empty range at the end of the text.
+    pub fn line_range(&self, text: &str, line: u32) -> std::ops::Range<usize> {
+        let Some(&start) = self.starts.get(line as usize) else {
+            return self.len()..self.len();
+        };
+        let start = start as usize;
+        let next = self
+            .starts
+            .get(line as usize + 1)
+            .map_or(self.len(), |&s| s as usize);
+        let b = text.as_bytes();
+        let mut end = next;
+        if end > start && b[end - 1] == b'\n' {
+            end -= 1;
+        }
+        if end > start && b[end - 1] == b'\r' {
+            end -= 1;
+        }
+        start..end
+    }
+
+    /// The line containing byte `offset` (clamped to the text).
+    fn line_of(&self, offset: usize) -> u32 {
+        let off = offset.min(self.len()) as u32;
+        match self.starts.binary_search(&off) {
+            Ok(i) => i as u32,
+            Err(i) => (i - 1) as u32,
+        }
+    }
+
+    /// The [`TextPos`] of byte `offset`. Offsets past the end clamp to the end; an offset
+    /// inside a line break maps to the end of that line; inside a character, to its start.
+    pub fn pos(&self, text: &str, offset: usize) -> TextPos {
+        let offset = floor_boundary(text, offset.min(self.len()));
+        let line = self.line_of(offset);
+        let r = self.line_range(text, line);
+        TextPos {
+            line,
+            col: (offset.min(r.end) - r.start) as u32,
+        }
+    }
+
+    /// The byte offset of `pos`. A column past the line's end clamps to it; a line past the
+    /// end clamps to the end of the text.
+    pub fn offset(&self, text: &str, pos: TextPos) -> usize {
+        let r = self.line_range(text, pos.line);
+        if pos.line as usize >= self.starts.len() {
+            return self.len();
+        }
+        floor_boundary(text, (r.start + pos.col as usize).min(r.end))
+    }
+
+    /// The LSP position of byte `offset` in `encoding`.
+    pub fn to_lsp(&self, text: &str, offset: usize, encoding: PositionEncoding) -> LspPosition {
+        let p = self.pos(text, offset);
+        let r = self.line_range(text, p.line);
+        let prefix = &text[r.start..r.start + p.col as usize];
+        LspPosition {
+            line: p.line,
+            character: encoded_len(prefix, encoding),
+        }
+    }
+
+    /// The byte offset of LSP position `pos` in `encoding`. Columns past the line's end clamp
+    /// to it; a UTF-16 column inside a surrogate pair moves back to the character's start.
+    pub fn from_lsp(&self, text: &str, pos: LspPosition, encoding: PositionEncoding) -> usize {
+        if pos.line as usize >= self.starts.len() {
+            return self.len();
+        }
+        let r = self.line_range(text, pos.line);
+        let line = &text[r.clone()];
+        r.start + byte_col(line, pos.character, encoding)
+    }
+
+    /// [`TextPos`] to LSP position.
+    pub fn text_pos_to_lsp(
+        &self,
+        text: &str,
+        pos: TextPos,
+        encoding: PositionEncoding,
+    ) -> LspPosition {
+        self.to_lsp(text, self.offset(text, pos), encoding)
+    }
+
+    /// LSP position to [`TextPos`].
+    pub fn lsp_to_text_pos(
+        &self,
+        text: &str,
+        pos: LspPosition,
+        encoding: PositionEncoding,
+    ) -> TextPos {
+        self.pos(text, self.from_lsp(text, pos, encoding))
+    }
+}
+
+/// An LSP position (line, column in the negotiated encoding). Same fields as
+/// `lsp_types::Position`, kept separate so the translation code stays dependency-free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LspPosition {
+    /// Zero-based line.
+    pub line: u32,
+    /// Column in code units of the negotiated encoding.
+    pub character: u32,
+}
+
+impl PartialOrd for LspPosition {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for LspPosition {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.line, self.character).cmp(&(other.line, other.character))
+    }
+}
+
+impl From<lsp_types::Position> for LspPosition {
+    fn from(p: lsp_types::Position) -> Self {
+        Self {
+            line: p.line,
+            character: p.character,
+        }
+    }
+}
+
+impl From<LspPosition> for lsp_types::Position {
+    fn from(p: LspPosition) -> Self {
+        lsp_types::Position::new(p.line, p.character)
+    }
+}
+
+/// Length of `s` in code units of `encoding`.
+pub fn encoded_len(s: &str, encoding: PositionEncoding) -> u32 {
+    match encoding {
+        PositionEncoding::Utf8 => s.len() as u32,
+        PositionEncoding::Utf16 if s.is_ascii() => s.len() as u32,
+        PositionEncoding::Utf16 => s.chars().map(|c| c.len_utf16() as u32).sum(),
+    }
+}
+
+/// Byte column in `line` of column `col` (in `encoding` units), clamped to the line and
+/// floored to a char boundary.
+fn byte_col(line: &str, col: u32, encoding: PositionEncoding) -> usize {
+    match encoding {
+        PositionEncoding::Utf8 => floor_boundary(line, (col as usize).min(line.len())),
+        PositionEncoding::Utf16 if line.is_ascii() => (col as usize).min(line.len()),
+        PositionEncoding::Utf16 => {
+            let mut units = 0u32;
+            for (i, c) in line.char_indices() {
+                let next = units + c.len_utf16() as u32;
+                if next > col {
+                    return i;
+                }
+                units = next;
+            }
+            line.len()
+        }
+    }
+}
+
+/// The largest char boundary of `s` at or below `i` (`i <= s.len()`).
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const U8: PositionEncoding = PositionEncoding::Utf8;
+    const U16: PositionEncoding = PositionEncoding::Utf16;
+
+    #[test]
+    fn line_breaks() {
+        let t = "a\r\nb\rc\n\nd";
+        let ix = LineIndex::new(t);
+        assert_eq!(ix.line_count(), 5);
+        assert_eq!(&t[ix.line_range(t, 0)], "a");
+        assert_eq!(&t[ix.line_range(t, 1)], "b");
+        assert_eq!(&t[ix.line_range(t, 2)], "c");
+        assert_eq!(&t[ix.line_range(t, 3)], "");
+        assert_eq!(&t[ix.line_range(t, 4)], "d");
+        assert_eq!(ix.line_range(t, 9), t.len()..t.len());
+        // Inside "\r\n": end of line 0.
+        assert_eq!(ix.pos(t, 2), TextPos::new(0, 1));
+        let ix = LineIndex::new("x\n");
+        assert_eq!(ix.line_count(), 2);
+        assert_eq!(LineIndex::new("").line_count(), 1);
+    }
+
+    #[test]
+    fn utf16_columns() {
+        // "é" is 2 bytes / 1 UTF-16 unit; "😀" is 4 bytes / 2 units; "€" 3 bytes / 1 unit.
+        let t = "é😀€x\nzé";
+        let ix = LineIndex::new(t);
+        let x = t.find('x').unwrap();
+        assert_eq!(
+            ix.to_lsp(t, x, U16),
+            LspPosition {
+                line: 0,
+                character: 4
+            }
+        );
+        assert_eq!(
+            ix.to_lsp(t, x, U8),
+            LspPosition {
+                line: 0,
+                character: 9
+            }
+        );
+        assert_eq!(
+            ix.from_lsp(
+                t,
+                LspPosition {
+                    line: 0,
+                    character: 4
+                },
+                U16
+            ),
+            x
+        );
+        // Inside the surrogate pair: back to the emoji's start.
+        assert_eq!(
+            ix.from_lsp(
+                t,
+                LspPosition {
+                    line: 0,
+                    character: 2
+                },
+                U16
+            ),
+            2
+        );
+        // Past the end of the line: clamped to the line end (before "\n").
+        assert_eq!(
+            ix.from_lsp(
+                t,
+                LspPosition {
+                    line: 0,
+                    character: 99
+                },
+                U16
+            ),
+            x + 1
+        );
+        // Past the last line: end of text.
+        assert_eq!(
+            ix.from_lsp(
+                t,
+                LspPosition {
+                    line: 7,
+                    character: 0
+                },
+                U16
+            ),
+            t.len()
+        );
+        // UTF-8 column inside a character floors to its start.
+        assert_eq!(
+            ix.from_lsp(
+                t,
+                LspPosition {
+                    line: 1,
+                    character: 2
+                },
+                U8
+            ),
+            t.len() - 2
+        );
+        assert_eq!(
+            ix.lsp_to_text_pos(
+                t,
+                LspPosition {
+                    line: 1,
+                    character: 2
+                },
+                U16
+            ),
+            TextPos::new(1, 3)
+        );
+    }
+
+    fn text_strategy() -> impl Strategy<Value = String> {
+        // ASCII, line breaks of all three kinds, 2-, 3- and 4-byte characters.
+        prop::collection::vec(
+            prop::sample::select(vec![
+                "a", "Z", " ", "\n", "\r\n", "\r", "é", "ß", "€", "中", "😀", "𝄞", "\t",
+            ]),
+            0..64,
+        )
+        .prop_map(|parts| parts.concat())
+    }
+
+    proptest! {
+        #[test]
+        fn round_trips_on_char_boundaries(t in text_strategy()) {
+            let ix = LineIndex::new(&t);
+            let mut prev: Option<LspPosition> = None;
+            for (off, _) in t.char_indices().chain(std::iter::once((t.len(), ' '))) {
+                // Offsets inside "\r\n" are not positions of their own.
+                if off > 0 && t.as_bytes()[off - 1] == b'\r' && t.as_bytes().get(off) == Some(&b'\n') {
+                    continue;
+                }
+                for enc in [U8, U16] {
+                    let p = ix.to_lsp(&t, off, enc);
+                    prop_assert_eq!(ix.from_lsp(&t, p, enc), off, "{:?} {:?}", enc, p);
+                }
+                let tp = ix.pos(&t, off);
+                prop_assert_eq!(ix.offset(&t, tp), off);
+                // UTF-16 column equals the UTF-16 length of the line prefix.
+                let p16 = ix.to_lsp(&t, off, U16);
+                let r = ix.line_range(&t, p16.line);
+                let units = t[r.start..off].encode_utf16().count() as u32;
+                prop_assert_eq!(p16.character, units);
+                // Monotone in the offset.
+                if let Some(q) = prev {
+                    prop_assert!(q < p16);
+                }
+                prev = Some(p16);
+            }
+        }
+
+        #[test]
+        fn arbitrary_inputs_land_on_boundaries(t in text_strategy(), line in 0u32..20, col in 0u32..80, off in 0usize..300) {
+            let ix = LineIndex::new(&t);
+            for enc in [U8, U16] {
+                let o = ix.from_lsp(&t, LspPosition { line, character: col }, enc);
+                prop_assert!(t.is_char_boundary(o));
+            }
+            let o = ix.offset(&t, TextPos::new(line, col));
+            prop_assert!(t.is_char_boundary(o));
+            let p = ix.pos(&t, off);
+            prop_assert!(p.line < ix.line_count());
+        }
+    }
+}

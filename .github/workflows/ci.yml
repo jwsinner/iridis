@@ -11,7 +11,12 @@
 #    `cells` test (the doctor must report exactly the pinned versions; Mix's build lock is
 #    exercised). Linux only for the full matrix; one Windows cell proves `.bat` resolution.
 #    On pull requests they run only when toolchain-related paths change.
-#  - workflow_dispatch with `jobs: toolchain` runs only linux + the toolchain jobs.
+#  - expert, expert-windows: ticket A-09 (ADRs 0080-0082). The ide-lsp integration test
+#    against the pinned Expert on the library fixture, one cell (1.20/OTP 29); the test gives
+#    download consent itself. Windows also runs ide-lsp's unit tests and the real download
+#    (SChannel TLS path). Only when ide-lsp (or what it is built from) changes, or on dispatch.
+#  - workflow_dispatch with `jobs: toolchain` runs only linux + the toolchain jobs;
+#    `jobs: lsp` only linux + the expert jobs.
 name: ci
 
 on:
@@ -23,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "all, or toolchain (linux + toolchain matrix only)"
+        description: "all, toolchain (linux + toolchain matrix only) or lsp (linux + expert jobs only)"
         required: false
         default: all
 
@@ -133,22 +138,50 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       toolchain: ${{ steps.diff.outputs.toolchain }}
+      lsp: ${{ steps.diff.outputs.lsp }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           fetch-depth: 0
       - id: diff
+        env:
+          JOBS: ${{ inputs.jobs || 'all' }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "toolchain=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
-              | grep -qE '^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'; then
-            echo "toolchain=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "toolchain=false" >> "$GITHUB_OUTPUT"
-          fi
+          lsp_paths='^(crates/ide-lsp/|crates/ide-mix/|crates/ide-proc/|fixtures/library/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          case "${{ github.event_name }}" in
+            pull_request)
+              files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")
+              if echo "$files" | grep -qE '^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'; then
+                echo "toolchain=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "toolchain=false" >> "$GITHUB_OUTPUT"
+              fi
+              if echo "$files" | grep -qE "$lsp_paths"; then
+                echo "lsp=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "lsp=false" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            workflow_dispatch)
+              [ "$JOBS" = "lsp" ] && echo "toolchain=false" >> "$GITHUB_OUTPUT" || echo "toolchain=true" >> "$GITHUB_OUTPUT"
+              [ "$JOBS" = "toolchain" ] && echo "lsp=false" >> "$GITHUB_OUTPUT" || echo "lsp=true" >> "$GITHUB_OUTPUT"
+              ;;
+            push)
+              echo "toolchain=true" >> "$GITHUB_OUTPUT"
+              if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
+                  || git diff --name-only "$BEFORE" "${{ github.sha }}" | grep -qE "$lsp_paths"; then
+                echo "lsp=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "lsp=false" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            *)
+              echo "toolchain=true" >> "$GITHUB_OUTPUT"
+              echo "lsp=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
   # Cells must match capabilities/matrix.toml `cells` and `[window.tested]` (the test reads
   # the expected versions from there, so a drift fails the job).
@@ -211,3 +244,80 @@ jobs:
         env:
           IRIDIS_CELL: elixir-1.20/otp-29
         run: cargo test -p ide-mix --test cells -- --ignored --nocapture --test-threads=1
+
+  # A-09: ide-lsp against the pinned Expert (crates/ide-lsp/tests/expert.rs), one cell.
+  expert:
+    needs: changes
+    if: needs.changes.outputs.lsp == 'true'
+    name: expert (elixir-1.20/otp-29)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29.2"
+          elixir-version: "1.20.5"
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-lsp-expert
+      - name: Expert integration tests (the test gives download consent)
+        env:
+          IRIDIS_EXPERT_TESTS: "1"
+          IRIDIS_CELL: elixir-1.20/otp-29
+          IRIDIS_EXPERT_CACHE: ${{ runner.temp }}/expert
+          IRIDIS_TEST_TMP: ${{ runner.temp }}
+          IRIDIS_EXPERT_REPORT: ${{ runner.temp }}/expert-report.json
+        run: cargo test -p ide-lsp --test expert -- --nocapture --test-threads=1
+      - name: Real download through the Linux TLS path
+        env:
+          IRIDIS_EXPERT_DOWNLOAD_TEST: "1"
+        run: cargo test -p ide-lsp --lib -- --ignored download
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: expert-report-linux
+          path: ${{ runner.temp }}/expert-report.json
+          if-no-files-found: ignore
+
+  expert-windows:
+    needs: changes
+    if: needs.changes.outputs.lsp == 'true'
+    name: expert (windows, elixir-1.20/otp-29)
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29.2"
+          elixir-version: "1.20.5"
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-lsp-expert-windows
+      - name: ide-lsp unit tests and the real download (SChannel TLS path)
+        env:
+          IRIDIS_EXPERT_DOWNLOAD_TEST: "1"
+        run: cargo test -p ide-lsp --lib -- --include-ignored
+      - name: Expert integration tests (the test gives download consent)
+        env:
+          IRIDIS_EXPERT_TESTS: "1"
+          IRIDIS_CELL: elixir-1.20/otp-29
+          IRIDIS_EXPERT_CACHE: ${{ runner.temp }}/expert
+          IRIDIS_TEST_TMP: ${{ runner.temp }}
+          IRIDIS_EXPERT_REPORT: ${{ runner.temp }}/expert-report.json
+        run: cargo test -p ide-lsp --test expert -- --nocapture --test-threads=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: expert-report-windows
+          path: ${{ runner.temp }}/expert-report.json
+          if-no-files-found: ignore

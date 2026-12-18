@@ -32,10 +32,10 @@ Platforms: linux-x86_64, linux-aarch64, macos-aarch64, macos-x86_64, windows-x86
 
 | Capability | Provider | Alpha status | elixir-1.20/otp-29 | elixir-1.20/otp-28 | elixir-1.19/otp-28 | elixir-1.19/otp-27 |
 |---|---|---|---|---|---|---|
-| Document sync, definition, completion, hover, diagnostics, formatting | Expert | **Required** | untested | untested | untested | untested |
-| References, signature help, code actions, document symbols | Expert | † | untested | untested | untested | untested |
+| Document sync, definition, completion, hover, diagnostics, formatting | Expert | **Required** | supported | supported | supported | supported |
+| References, signature help, code actions, document symbols | Expert | † | supported | supported | supported | supported |
 | HEEx completion and diagnostics | Expert | † | untested | untested | untested | untested |
-| Rename | Expert | Not used in alpha | untested | untested | untested | untested |
+| Rename | Expert | Not used in alpha | unavailable: Expert 0.2.6 does not offer rename | unavailable: Expert 0.2.6 does not offer rename | unavailable: Expert 0.2.6 does not offer rename | unavailable: Expert 0.2.6 does not offer rename |
 | Package search | Hex HTTP API or mix hex.package search | **Required** | untested | untested | untested | untested |
 | Documentation search (mix hex.search) | Hex CLI | † | untested | untested | untested | untested |
 | Retirement and advisory metadata | Hex | † | untested | untested | untested | untested |
@@ -48,5 +48,8 @@ Platforms: linux-x86_64, linux-aarch64, macos-aarch64, macos-x86_64, windows-x86
 
 Notes:
 
+- **Document sync, definition, completion, hover, diagnostics, formatting:** Expert 0.2.6 on the library fixture (crates/ide-lsp/tests/expert.rs, A-09; ADRs 0080-0082): incremental sync, UTF-16 positions; definition from a call site into another file and on an unsaved (dirty) buffer; hover with @doc and @spec; completion of module functions; an introduced compile error is reported after save and cleared after the fix; formatting answers. Killing Expert mid-request fails the request cleanly and the restarted server answers on the reopened unsaved buffer. ttw.s3 toolchain time (spawn to first definition): 22.7-32.7 s on a cell's first run (Expert builds its engine for that Elixir/OTP), 2.0-2.3 s afterwards; see crates/ide-lsp/README.md.
+- **References, signature help, code actions, document symbols:** Advertised by Expert 0.2.6 in initialize (ide_lsp::Capabilities records it per session) and each answered a smoke request on the library fixture in every cell (A-09). The UI for them is C-04.
+- **HEEx completion and diagnostics:** LSP has no capability that declares per-language support, so this needs a test on a Phoenix fixture (C-04); ide_lsp reports it as Support::NotDeclarable.
 - **Mix locks concurrent compilation:** Mix.Project.with_build_lock (Mix >= 1.18) serializes compiles of one build path across OS processes; the waiting process prints "Waiting for lock on the build directory (held by process N)" to stderr, so MX-05 shows contention with a CLI run as "waiting for Mix". Verified by running two `mix compile` at once (ide-mix `cells` test; ADR 0050). MIX_OS_CONCURRENCY_LOCK=0 disables it.
 - **Standard-library JSON encoding (project probe):** The JSON module was added in Elixir 1.18; every cell has it. Checked by the toolchain probe (Code.ensure_loaded?(JSON)) and JSON.encode!/1 per cell (ADR 0050).

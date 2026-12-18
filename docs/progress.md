@@ -66,3 +66,11 @@ Running log of ticket work, decisions and deviations, newest first.
   constant time; Block or DropNewest backpressure; reconnects invalidated by generation;
   `TestClient` stand-in. Wire format in `docs/protocol/framed-channel.md`. Within 1–3.9× of
   measured floors; zero steady-state allocations. `ide-runtime` added to the hot crates.
+- **A-09** merged (ADRs 0080–0082): `ide-lsp` — Expert v0.2.6 provisioning (explicit consent,
+  SHA-256, per-version cache, override path, offline), non-blocking LSP session (UTF-16
+  position translation, host-supplied versions, cancellation, stale-response discard,
+  progress events, crash → `ServerCrashed` → restart with backoff). Integration tests pass on
+  all four cells locally and on CI Linux + Windows: cross-file definition, hover, completion,
+  diagnostics appear/clear, definition/hover on an unsaved buffer, kill mid-request → restart.
+  ttw.s3: cold 23–33 s locally (Expert builds its engine), warm 2.0–2.3 s. Expert advertises
+  references, signature help, code actions, document symbols; no rename; HEEx untested.
