@@ -75,8 +75,11 @@ experience, UI polish.
   as "Elixir 1.20.5 · OTP 29.2 (not verified)". With no folder open, nothing is resolved.
   `crates/ide-ui/src/g9.rs` drives the open path with tripwires and checks the audit log and
   the process table.
-- **Perf runs:** `IRIDIS_TRUST_FOR_PERF=1` makes the store a throwaway file in the temp
-  directory, never the user's store. The startup folder is trusted in it through
+- **Perf runs:** `IRIDIS_TRUST_FOR_PERF=1` makes the store an in-memory one, never the
+  user's store. (A throwaway file in the temp directory was tried first: its `trust` write
+  fsyncs on the main thread before the toolchain thread starts, which put 4–45 ms on
+  `ttw.s1.warm` and the IDE part of `ttw.s3`/`s4` that a user's trusted folder never pays;
+  see `docs/perf/c-01-gui.md`.) The startup folder is trusted in it through
   `Store::trust`, the call the banner's button makes. Expert download consent is given only
   in this mode. This replaces `services::perf_trust`.
 - **Prompt:** the non-modal banner of ADR 0135, with the wording of

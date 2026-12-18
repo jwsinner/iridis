@@ -10,9 +10,10 @@
 //! a millisecond) so a trusted project's toolchain work can start during UI init.
 //!
 //! Perf runs (`cargo xtask perf-e2e`) have no one to click "Trust folder": with
-//! [`ENV_TRUST_FOR_PERF`] the store is a throwaway file in the temp directory (never the
-//! user's), and the startup folder is trusted in it through [`Store::trust`], the same call
-//! the banner's button makes. Logged as a warning and shown in About.
+//! [`ENV_TRUST_FOR_PERF`] the store is an in-memory one (never the user's file, and no
+//! fsync before the toolchain starts), and the startup folder is trusted in it through
+//! [`Store::trust`], the same call the banner's button makes. Logged as a warning and shown
+//! in About.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,7 +34,7 @@ pub fn lock(s: &Shared) -> std::sync::MutexGuard<'_, Store> {
 }
 
 /// **Perf-harness-only switch.** `IRIDIS_TRUST_FOR_PERF=1` trusts the startup folder in a
-/// throwaway store (see the module docs) so `cargo xtask perf-e2e` can measure `ttw.s3` and
+/// in-memory store (see the module docs) so `cargo xtask perf-e2e` can measure `ttw.s3` and
 /// `ttw.s4`: the IDE then runs the project's toolchain, downloads the pinned Expert if it is
 /// missing (SHA-256 verified) and starts it. Never set by default and not a user setting.
 pub const ENV_TRUST_FOR_PERF: &str = "IRIDIS_TRUST_FOR_PERF";
@@ -63,7 +64,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the user's store; with [`ENV_TRUST_FOR_PERF`], a throwaway store with
+    /// Opens the user's store; with [`ENV_TRUST_FOR_PERF`], an in-memory store with
     /// `startup_root` trusted instead.
     pub fn open(startup_root: Option<&Path>) -> Store {
         if trusted_for_perf() {
@@ -106,14 +107,17 @@ impl Store {
     }
 
     fn open_for_perf(startup_root: Option<&Path>) -> Store {
-        let file =
-            std::env::temp_dir().join(format!("iridis-perf-trust-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&file);
-        let mut s = Self::open_file(file);
-        s.perf = true;
+        // In memory: a file store would fsync on `trust` before the toolchain thread starts,
+        // which a user's trusted folder never does at startup (it only reads the store).
+        let mut s = Store {
+            store: TrustStore::in_memory(),
+            problem: None,
+            damaged: None,
+            perf: true,
+        };
         if let Some(root) = startup_root {
             log::warn!(
-                "{ENV_TRUST_FOR_PERF}=1: trusting {} in a throwaway store for a perf run; its \
+                "{ENV_TRUST_FOR_PERF}=1: trusting {} in an in-memory store for a perf run; its \
                  toolchain and Expert will run",
                 root.display()
             );
