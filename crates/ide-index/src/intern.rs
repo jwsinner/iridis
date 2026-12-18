@@ -36,7 +36,7 @@ impl Default for Interner {
 }
 
 #[inline]
-fn hash(bytes: &[u8]) -> u64 {
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
     // FxHash-style word mixing: fast for short identifiers, good enough for a private table.
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut h: u64 = bytes.len() as u64;
@@ -60,6 +60,36 @@ impl Interner {
             ends: Vec::new(),
             slots: vec![0; 64],
         }
+    }
+
+    /// Creates an interner sized for `names` names totalling `bytes` bytes.
+    pub(crate) fn with_capacity(names: usize, bytes: usize) -> Self {
+        let slots = (names * 2).next_power_of_two().max(64);
+        Self {
+            arena: String::with_capacity(bytes),
+            ends: Vec::with_capacity(names),
+            slots: vec![0; slots],
+        }
+    }
+
+    /// Appends `name` (hashed as [`hash`] would), which the caller guarantees is not
+    /// interned yet.
+    pub(crate) fn push_hashed(&mut self, name: &str, h: u64) -> NameId {
+        debug_assert!(self.get(name).is_none(), "push_hashed of an interned name");
+        debug_assert_eq!(h, hash(name.as_bytes()));
+        if (self.ends.len() + 1) * 2 > self.slots.len() {
+            self.grow();
+        }
+        let id = self.ends.len() as u32;
+        self.arena.push_str(name);
+        self.ends.push(self.arena.len() as u32);
+        let mask = self.slots.len() - 1;
+        let mut i = h as usize & mask;
+        while self.slots[i] != 0 {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = id + 1;
+        NameId(id)
     }
 
     /// Number of distinct names.

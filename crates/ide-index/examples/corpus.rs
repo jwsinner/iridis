@@ -107,6 +107,7 @@ fn main() {
             &IndexOptions {
                 include_deps: true,
                 threads,
+                ..IndexOptions::default()
             },
         )
         .expect("index");
