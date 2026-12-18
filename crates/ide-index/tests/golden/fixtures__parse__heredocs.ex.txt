@@ -1,0 +1,10 @@
+Module Parse.Heredocs @ 1:1-28:4
+  def double/1 (Public) @ 12:3-12:27
+    clause/1 name@12:7-12:13 @ 12:3-12:27
+  def charlist_doc/0 (Public) @ 17:3-17:28
+    clause/0 name@17:7-17:19 @ 17:3-17:28
+  def message/1 (Public) @ 19:3-25:6
+    clause/1 name@19:7-19:14 @ 19:3-25:6
+  def after_heredocs/1..2 (Public) @ 27:3-27:43
+    clause/2 name@27:7-27:21 defaults=1 @ 27:3-27:43
+errors=0 missing=0

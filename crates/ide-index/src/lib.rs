@@ -1,3 +1,44 @@
 //! Structural index (ST-01): tree-sitter parsing and symbol tables.
 //!
-//! UI-independent core crate (tickets.md §4): no dependency on any UI framework.
+//! UI-independent core crate (tickets.md §4): no dependency on any UI framework. Every fact
+//! produced here is *syntactic* ([`Origin::Syntactic`]).
+//!
+//! - [`ParsedFile`]: an open document kept parsed under edits; [`ParsedFile::symbols`] and
+//!   [`ParsedFile::outline`] give its modules, functions, clauses, tests and more.
+//! - [`Highlighter`]: highlight spans for a visible byte range.
+//! - [`SymbolTable`]: workspace-wide `Module.function/arity` lookup and the quick-open
+//!   candidate list, with names interned in a string arena.
+//! - [`index_workspace`]: cold index of a project directory, dependencies included.
+//!
+//! See `crates/ide-index/README.md` for usage examples.
+
+mod dump;
+mod extract;
+mod grammar;
+mod highlight;
+mod intern;
+mod parsed;
+mod span;
+mod table;
+#[doc(hidden)]
+pub mod testgen;
+mod workspace;
+
+pub use dump::dump;
+pub use extract::{
+    AttrKind, AttributeDecl, Clause, DefKind, DepElement, DepsDecl, Extractor, FileSymbols,
+    FunctionDef, HeexRegion, ModuleDef, ModuleKind, NONE, Origin, TestBlock, TestKind, Visibility,
+};
+pub use highlight::{HighlightKind, HighlightSpan, Highlighter};
+pub use intern::{Interner, NameId};
+pub use parsed::{OutlineItem, OutlineKind, ParsedFile, TextEdit, outline_into};
+pub use span::{LineIndex, Pos, Span};
+pub use table::{Candidate, CandidateKind, FileId, FileInfo, SymbolTable};
+pub use workspace::{
+    FileIndexer, IndexOptions, IndexStats, SKIP_DIRS, WorkspaceIndex, index_workspace, list_sources,
+};
+
+/// The tree-sitter Elixir language, for callers that need raw trees (tests, tools).
+pub fn elixir_language() -> tree_sitter::Language {
+    grammar::Grammar::get().elixir.clone()
+}

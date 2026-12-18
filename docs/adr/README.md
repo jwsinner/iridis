@@ -14,6 +14,10 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0005](0005-interim-ci-and-repository.md) | Interim CI tiers and private GitHub repository | accepted |
 | [0006](0006-hot-crate-lint-mechanism.md) | Hot-crate code rules via per-crate clippy.toml | accepted |
 | [0007](0007-overnight-work-order-and-windows-demo.md) | Demo-first work order for the first session; Windows demo via hosted CI | accepted |
+| [0008](0008-structural-index-parser-stack.md) | Structural index on tree-sitter 0.27 with crates.io Elixir/HEEx grammars | accepted |
+| [0009](0009-highlighting-query-cursor.md) | Highlighting via range-limited QueryCursor, not tree-sitter-highlight | accepted |
+| [0010](0010-index-data-layout-and-cold-scan.md) | Index data layout (interner, sorted rows) and cold-scan threads | accepted |
 | [0011](0011-process-supervision.md) | Owned-process supervision: own PTY layer, process groups/Job Objects, stop escalation timings, priority | accepted |
+| [0012](0012-interim-benchmark-harness.md) | Interim percentile benchmark harness for A-10 | accepted (interim) |
 | [0020](0020-rust-toolchain-1-100.md) | Rust toolchain pin 1.100.1 (needed by gpui 0.3) | accepted |
 | [0021](0021-license-allowlist-additions.md) | Allow 0BSD, CC0-1.0, BSL-1.0 | accepted |

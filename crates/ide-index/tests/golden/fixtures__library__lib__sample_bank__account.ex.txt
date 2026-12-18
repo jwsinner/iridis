@@ -1,0 +1,30 @@
+Module SampleBank.Account @ 1:1-86:4
+  @type holder/0 @ 12:3-12:29
+  @spec balance/1 @ 22:3-22:39
+  @spec deposit/2 @ 26:3-26:76
+  @spec withdraw/2 @ 34:3-35:64
+  def start_link/1 (Public) @ 16:3-19:6
+    clause/1 name@16:7-16:17 @ 16:3-19:6
+  def balance/1 (Public) @ 23:3-23:65
+    clause/1 name@23:7-23:14 @ 23:3-23:65
+  def deposit/2 (Public) @ 27:3-31:62
+    clause/2 name@27:7-27:14 guard @ 27:3-29:6
+    clause/2 name@31:7-31:14 @ 31:3-31:62
+  def withdraw/2 (Public) @ 36:3-40:63
+    clause/2 name@36:7-36:15 guard @ 36:3-38:6
+    clause/2 name@40:7-40:15 @ 40:3-40:63
+  def apply_interest/2 (Public) @ 43:3-43:95
+    clause/2 name@43:7-43:21 @ 43:3-43:95
+  def holder/1 (Public) @ 46:3-46:69
+    clause/1 name@46:7-46:13 guard @ 46:3-46:69
+  defp via/1 (Private) @ 48:3-48:72
+    clause/1 name@48:8-48:11 @ 48:3-48:72
+  def init/1 (Public) @ 53:3-60:6
+    clause/1 name@53:7-53:11 @ 53:3-60:6
+  def handle_call/3 (Public) @ 63:3-85:6
+    clause/3 name@63:7-63:18 @ 63:3-63:78
+    clause/3 name@64:7-64:18 @ 64:3-64:76
+    clause/3 name@66:7-66:18 @ 66:3-70:6
+    clause/3 name@72:7-72:18 @ 72:3-81:6
+    clause/3 name@83:7-83:18 @ 83:3-85:6
+errors=0 missing=0

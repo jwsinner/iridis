@@ -1,0 +1,27 @@
+Module SampleBank.Money @ 1:1-53:4
+  @type currency/0 @ 12:3-12:39
+  @type t/0 @ 13:3-13:65
+  @spec new/2 @ 16:3-16:42
+  @spec add/2 @ 22:3-22:67
+  @spec subtract/2 @ 29:3-29:87
+  @spec interest/2 @ 38:3-38:48
+  @spec to_string/1 @ 44:3-44:37
+  def new/1..2 (Public) @ 17:3-19:6
+    clause/2 name@17:7-17:10 guard defaults=1 @ 17:3-19:6
+  def add/2 (Public) @ 23:3-26:74
+    clause/2 name@23:7-23:10 @ 23:3-24:57
+    clause/2 name@26:7-26:10 @ 26:3-26:74
+  def subtract/2 (Public) @ 30:3-35:96
+    clause/2 name@30:7-30:15 guard @ 30:3-33:6
+    clause/2 name@35:7-35:15 guard @ 35:3-35:96
+  def interest/2 (Public) @ 39:3-41:6
+    clause/2 name@39:7-39:15 guard @ 39:3-41:6
+  def to_string/1 (Public) @ 45:3-49:6
+    clause/1 name@45:7-45:16 @ 45:3-49:6
+  defp pad/1 (Private) @ 51:3-52:40
+    clause/1 name@51:8-51:11 guard @ 51:3-51:59
+    clause/1 name@52:8-52:11 @ 52:3-52:40
+Impl String.Chars for SampleBank.Money @ 55:1-57:4
+  def to_string/1 (Public) @ 56:3-56:62
+    clause/1 name@56:7-56:16 @ 56:3-56:62
+errors=0 missing=0

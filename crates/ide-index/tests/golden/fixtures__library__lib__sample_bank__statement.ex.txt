@@ -1,0 +1,5 @@
+Module SampleBank.Statement @ 1:1-24:4
+  @spec render/2 @ 13:3-13:92
+  def render/1..2 (Public) @ 14:3-23:6
+    clause/2 name@14:7-14:13 defaults=1 @ 14:3-23:6
+errors=0 missing=0

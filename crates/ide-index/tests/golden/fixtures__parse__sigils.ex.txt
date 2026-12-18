@@ -1,0 +1,12 @@
+Module Parse.Sigils @ 1:1-35:4
+  def strings/0 (Public) @ 4:3-17:6
+    clause/0 name@4:7-4:14 @ 4:3-17:6
+  def others/0 (Public) @ 19:3-22:6
+    clause/0 name@19:7-19:13 @ 19:3-22:6
+  def heredoc_sigils/0 (Public) @ 24:3-30:6
+    clause/0 name@24:7-24:21 @ 24:3-30:6
+  def multi_letter/0 (Public) @ 32:3-32:39
+    clause/0 name@32:7-32:19 @ 32:3-32:39
+  def last_one/0 (Public) @ 34:3-34:26
+    clause/0 name@34:7-34:15 @ 34:3-34:26
+errors=0 missing=0

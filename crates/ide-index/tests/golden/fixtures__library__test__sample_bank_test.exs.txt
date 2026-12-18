@@ -1,0 +1,12 @@
+Module SampleBankTest @ 1:1-55:4
+tests:
+  describe "deposit/2 and withdraw/2" in SampleBankTest @ 13:3-28:6
+    test "deposit increases the balance" in SampleBankTest @ 14:5-17:8
+    test "withdraw cannot overdraw" in SampleBankTest @ 19:5-22:8
+    test "rejects non-positive amounts" in SampleBankTest @ 24:5-27:8
+  describe "transfer/3" in SampleBankTest @ 30:3-50:6
+    test "moves money and records it" in SampleBankTest @ 37:5-41:8
+    test "refuses the same account" in SampleBankTest @ 43:5-45:8
+    test "rejects invalid amounts" in SampleBankTest @ 47:5-49:8
+  test "interest is paid to every open account" in SampleBankTest @ 52:3-54:6
+errors=0 missing=0

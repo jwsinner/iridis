@@ -1,0 +1,21 @@
+Module SampleBank @ 1:1-49:4
+  @type holder/0 @ 14:3-14:29
+  @spec open_account/2 @ 17:3-17:85
+  @spec transfer/3 @ 32:3-32:78
+  @spec history/0 @ 47:3-47:38
+  def open_account/1..2 (Public) @ 18:3-20:6
+    clause/2 name@18:7-18:19 guard defaults=1 @ 18:3-20:6
+  defdelegate balance/1 (Public) @ 23:3-23:43
+    clause/1 name@23:15-23:22 @ 23:3-23:43
+  defdelegate deposit/2 (Public) @ 26:3-26:50
+    clause/2 name@26:15-26:22 @ 26:3-26:50
+  defdelegate withdraw/2 (Public) @ 29:3-29:51
+    clause/2 name@29:15-29:23 @ 29:3-29:51
+  def transfer/3 (Public) @ 33:3-44:66
+    clause/3 name@33:7-33:15 bodyless @ 33:3-33:32
+    clause/3 name@35:7-35:15 @ 35:3-35:64
+    clause/3 name@37:7-37:15 guard @ 37:3-42:6
+    clause/3 name@44:7-44:15 @ 44:3-44:66
+  def history/0 (Public) @ 48:3-48:36
+    clause/0 name@48:7-48:14 @ 48:3-48:36
+errors=0 missing=0
