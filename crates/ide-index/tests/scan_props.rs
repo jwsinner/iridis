@@ -363,9 +363,18 @@ impl Gen {
     fn def(&mut self, out: &mut String) {
         let name = self.name("f");
         let kind = self.rng.pick(&["def", "defp", "defmacro"]);
-        let args = self
-            .rng
-            .pick(&["", "()", "(a)", "(a, b \\\\ 1)", "(%{} = m)"]);
+        let args = self.rng.pick(&[
+            "",
+            "()",
+            "(a)",
+            "(a, b \\\\ 1)",
+            "(%{} = m)",
+            // Heads without parentheses.
+            " a",
+            " a, b \\\\ 1",
+            " (x)",
+            " [h | t]",
+        ]);
         let depth = 1 + self.rng.below(4);
         let body = self.stmt(depth);
         match self.rng.below(3) {

@@ -680,6 +680,18 @@ impl Parse<'_> {
         None
     }
 
+    /// Whether the definition head at `a..b` is a named call without parentheses
+    /// (`foo a, b`, `foo (x)`, `foo -1`), the rare style tree-sitter parses as a nested
+    /// call taking the rest of the arguments.
+    fn no_parens_head(&self, a: usize, b: usize) -> bool {
+        let t = self.toks[a];
+        t.kind == T::Ident
+            && !matches!(t.kw(), Kw::Literal | Kw::Unquote)
+            && a + 1 < b
+            && self.toks[a + 1].sp()
+            && self.arg_start(a + 1)
+    }
+
     // ---- constructs ---------------------------------------------------------------------
 
     /// Handles a special identifier at `i`; returns the next token to look at.
@@ -817,38 +829,53 @@ impl Parse<'_> {
     }
 
     fn def(&mut self, i: usize, kind: DefKind, m: u32, c: Call, a: usize, b: usize) {
-        let Some((pa, pb)) = self.first_piece(a, b) else {
-            return;
-        };
-        if self.is_kw_piece(pa) {
-            return;
-        }
-        let Some(mut root) = self.root(pa, pb) else {
-            return;
-        };
-        let mut has_guard = false;
-        if let Root::Binary(op) = root
-            && self.toks[op].is_op(Op::When)
-        {
-            has_guard = true;
-            let Some(left) = self.root(pa, op) else {
+        let (name, arity, defaults, has_guard, do_kw) = if self.no_parens_head(a, b) {
+            // `def foo a, b do`, `def foo (x)`: the head is a call without parentheses,
+            // which takes every remaining argument of `def` (keywords and `when` included,
+            // as tree-sitter nests them), so `def` itself has no `do:` and no guard.
+            let (arity, defaults) = self.call_arity(a + 1, b);
+            (a, arity, defaults, false, false)
+        } else {
+            let Some((pa, pb)) = self.first_piece(a, b) else {
                 return;
             };
-            root = left;
-        }
-        let (name, arity, defaults) = match root {
-            Root::Binary(op) => (op, 2, 0),
-            Root::Unary(op) => (op, 1, 0),
-            Root::Primary(..) => match self.named_head(root, false) {
-                Some(h) => h,
-                None => return,
-            },
+            if self.is_kw_piece(pa) {
+                return;
+            }
+            let Some(mut root) = self.root(pa, pb) else {
+                return;
+            };
+            let mut has_guard = false;
+            if let Root::Binary(op) = root
+                && self.toks[op].is_op(Op::When)
+            {
+                has_guard = true;
+                let Some(left) = self.root(pa, op) else {
+                    return;
+                };
+                root = left;
+            }
+            let (name, arity, defaults) = match root {
+                Root::Binary(op) => (op, 2, 0),
+                Root::Unary(op) => (op, 1, 0),
+                Root::Primary(..) => match self.named_head(root, false) {
+                    Some(h) => h,
+                    None => return,
+                },
+            };
+            (
+                name,
+                arity,
+                defaults,
+                has_guard,
+                self.do_keyword(a, b).is_some(),
+            )
         };
         let has_body = match kind {
             // A guard's body is its `when` expression; a delegate is a complete definition.
             DefKind::Defguard | DefKind::Defguardp => has_guard,
             DefKind::Defdelegate => true,
-            _ => c.do_tok.is_some() || self.do_keyword(a, b).is_some(),
+            _ => c.do_tok.is_some() || do_kw,
         };
         let span = self.range_span(i, c.last);
         let name_span = self.tok_span(name);
