@@ -1,7 +1,8 @@
 # Package-edit fixtures
 
 Spec §11.1 item 8 (ticket A-03), for the dependency edit planner (C-12). Each directory is
-one `mix.exs` shape; the planner's expected behaviour is in the right column. Nothing here
+one `mix.exs` shape; the planner's expected behaviour is in the right column. Removal
+(C-15) uses every directory: see `crates/ide-hex/tests/remove.rs`. Nothing here
 is fetched or compiled.
 
 | Directory | Shape | Expected |
@@ -18,6 +19,7 @@ is fetched or compiled.
 | `conflicting/` | `plug ~> 1.16` with `plug_cowboy ~> 1.0` | resolution fails with a conflict (needs Hex) |
 | `retired/` | a package that doesn't exist, a version that doesn't exist | missing release / package errors (needs Hex) |
 | `umbrella/` | umbrella root with tooling deps; `apps/core`, `apps/web` (`in_umbrella`) | a runtime package targets the chosen child app |
+| `multiline_tuple/` | a tuple split over two lines (`github:`, `branch:`, `override:`), a comment line before an entry with `only:`/`runtime:` (C-15) | removing any entry deletes exactly its lines or its element; the comment line stays |
 
 Also relevant: `fixtures/parse/mix_not_literal.exs`. Recorded Hex metadata, a fixture
 server, network failure, external edits during fetch, lock changes and cancellation are

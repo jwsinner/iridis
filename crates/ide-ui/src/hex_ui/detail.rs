@@ -2,6 +2,10 @@
 //! provenance, the add form, and the preview of the `mix.exs` edit. The workspace reads
 //! the target text (open document or disk), plans and applies (`workspace_hex.rs`); this
 //! view only collects the request and shows the answers.
+//!
+//! Preview Change, Add Dependency and Cancel live in a footer that never scrolls away
+//! (U-01's rule for confirm steps, ADR 0444): the founder did not find Add Dependency below
+//! the diff. A declared package also gets Remove… in the header (C-15).
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -71,6 +75,8 @@ pub enum PackageEvent {
     Trust,
     /// Copy text.
     Copy(String),
+    /// Remove this declared package (C-15): the package and the `mix.exs` declaring it.
+    Remove(String, Option<PathBuf>),
 }
 
 /// The package view.
@@ -92,6 +98,8 @@ pub struct PackageView {
     envs: Vec<(String, bool)>,
     runtime: bool,
     preview: Option<PreviewState>,
+    /// The `mix.exs` declaring this package, when one does (Remove…).
+    declared: Option<PathBuf>,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -159,6 +167,7 @@ impl PackageView {
             envs,
             runtime: true,
             preview: None,
+            declared: None,
             focus: cx.focus_handle(),
             _sub: sub,
         };
@@ -170,6 +179,17 @@ impl PackageView {
     /// The trust state changed.
     pub fn set_trusted(&mut self, trusted: bool, cx: &mut Context<Self>) {
         self.trusted = trusted;
+        cx.notify();
+    }
+
+    /// The package.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether (and where) the project declares this package.
+    pub fn set_declared(&mut self, declared: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.declared = declared;
         cx.notify();
     }
 
@@ -565,8 +585,6 @@ impl PackageView {
                     menu
                 }
             });
-        let blocked = self.preview_blocked();
-        let can_preview = blocked.is_none() && self.req_error.is_none();
         let row = |label: &'static str| {
             div()
                 .flex()
@@ -661,33 +679,101 @@ impl PackageView {
                     r.child(target_btn)
                 }
             }))
-            .child(
-                div()
-                    .pl(px(104.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("hex-preview")
-                            .label("Preview Change")
-                            .primary()
-                            .small()
-                            .disabled(!can_preview)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(path) = this.target_path() {
-                                    let req = this.request(cx);
-                                    this.preview = Some(PreviewState::Planning);
-                                    cx.emit(PackageEvent::Preview(path, req));
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    // Say why the button is unavailable (a bad requirement shows its own error).
-                    .when_some(blocked, |d, why| {
-                        d.child(div().text_sm().text_color(muted).child(why))
-                    }),
-            )
             .into_any_element()
+    }
+
+    /// The footer: the step's primary action and Cancel, always visible (ADR 0444).
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border, bg) = (theme.muted_foreground, theme.border, theme.background);
+        let bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(border)
+            .bg(bg);
+        let cancel = |id: &'static str, cx: &mut Context<Self>| {
+            Button::new(id)
+                .label("Cancel")
+                .ghost()
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.preview = None;
+                    cx.notify();
+                }))
+        };
+        let note = |t: SharedString| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .text_color(muted)
+                .child(t)
+        };
+        match &self.preview {
+            Some(PreviewState::Applying(msg)) => bar
+                .text_sm()
+                .text_color(muted)
+                .child(Icon::new(IconName::LoaderCircle).small())
+                .child(msg.clone())
+                .child(div().flex_1())
+                .child(cancel("hex-apply-cancel", cx))
+                .into_any_element(),
+            Some(PreviewState::Edit { plan, command, .. }) => {
+                let plan = plan.clone();
+                let confirm = if self.trusted {
+                    Button::new("hex-apply")
+                        .label("Add Dependency")
+                        .primary()
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(p) = this.target_path() {
+                                cx.emit(PackageEvent::Apply(p, plan.clone()))
+                            }
+                        }))
+                } else {
+                    Button::new("hex-apply")
+                        .label("Trust this folder to add dependencies")
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageEvent::Trust)))
+                };
+                let text = format!(
+                    "{command} runs next, through the job queue; compiling stays a separate step"
+                );
+                bar.child(confirm)
+                    .child(cancel("hex-cancel", cx))
+                    .child(note(text.into()))
+                    .into_any_element()
+            }
+            _ => {
+                let blocked = self.preview_blocked();
+                let can_preview = blocked.is_none() && self.req_error.is_none();
+                bar.child(
+                    Button::new("hex-preview")
+                        .label("Preview Change")
+                        .primary()
+                        .small()
+                        .disabled(!can_preview)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(path) = this.target_path() {
+                                let req = this.request(cx);
+                                this.preview = Some(PreviewState::Planning);
+                                cx.emit(PackageEvent::Preview(path, req));
+                                cx.notify();
+                            }
+                        })),
+                )
+                // Say why the button is unavailable (a bad requirement shows its own error).
+                .when_some(blocked, |d, why| d.child(note(why.into())))
+                .into_any_element()
+            }
+        }
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -711,79 +797,29 @@ impl PackageView {
                     .text_color(danger)
                     .child(msg.clone())
                     .into_any_element(),
-                PreviewState::Applying(msg) => div()
+                // The step's text and buttons are in the footer (ADR 0444).
+                PreviewState::Applying(_) => return None,
+                PreviewState::Edit { diff, .. } => div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(Icon::new(IconName::LoaderCircle).small())
-                    .child(msg.clone())
                     .child(
-                        Button::new("hex-apply-cancel")
-                            .label("Cancel")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.preview = None;
-                                cx.notify();
-                            })),
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child("CHANGE TO MIX.EXS"),
+                    )
+                    .child(
+                        div()
+                            .h(px(220.))
+                            .border_1()
+                            .border_color(border)
+                            .rounded_md()
+                            .overflow_hidden()
+                            .child(Diff::new(diff).change_indicator(DiffChangeIndicator::Bars)),
                     )
                     .into_any_element(),
-                PreviewState::Edit {
-                    plan,
-                    diff,
-                    command,
-                } => {
-                    let plan = plan.clone();
-                    let confirm = if self.trusted {
-                        Button::new("hex-apply")
-                            .label("Add Dependency")
-                            .primary()
-                            .small()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(p) = this.target_path() {
-                                    cx.emit(PackageEvent::Apply(p, plan.clone()))
-                                }
-                            }))
-                    } else {
-                        Button::new("hex-apply")
-                            .label("Trust this folder to add dependencies")
-                            .outline()
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageEvent::Trust)))
-                    };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .h(px(220.))
-                                .border_1()
-                                .border_color(border)
-                                .rounded_md()
-                                .overflow_hidden()
-                                .child(Diff::new(diff).change_indicator(DiffChangeIndicator::Bars)),
-                        )
-                        .child(div().text_sm().text_color(muted).child(format!(
-                            "{command} runs next, through the job queue; compiling \
-                                     stays a separate step"
-                        )))
-                        .child(
-                            div().flex().gap_2().child(confirm).child(
-                                Button::new("hex-cancel")
-                                    .label("Cancel")
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.preview = None;
-                                        cx.notify();
-                                    })),
-                            ),
-                        )
-                        .into_any_element()
-                }
                 PreviewState::Declared(entries) => {
                     let rows = entries.iter().enumerate().map(|(i, e)| {
                         let mut text = e.name.clone().unwrap_or_default();
@@ -922,6 +958,20 @@ impl Render for PackageView {
             )
             .child(div().text_sm().text_color(muted).child(version))
             .child(div().flex_1())
+            .when(self.declared.is_some(), |d| {
+                let (name, exs) = (self.name.clone(), self.declared.clone());
+                d.child(
+                    Button::new("hex-remove")
+                        .label("Remove…")
+                        .icon(gpui_kit::assets::IconName::PackageMinus)
+                        .ghost()
+                        .small()
+                        .tooltip("Remove this dependency from mix.exs")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PackageEvent::Remove(name.clone(), exs.clone()))
+                        })),
+                )
+            })
             .when_some(
                 self.package.as_ref().and_then(|p| p.value.html_url.clone()),
                 |d, url| {
@@ -945,6 +995,8 @@ impl Render for PackageView {
                     .tooltip("Close (Escape)")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageEvent::Close))),
             );
+        let footer =
+            (self.package.is_some() && self.error.is_none()).then(|| self.render_footer(cx));
         let body: AnyElement = match (&self.package, &self.error) {
             (_, Some((msg, retry))) => div()
                 .flex()
@@ -1007,5 +1059,6 @@ impl Render for PackageView {
                     .p_3()
                     .child(body),
             )
+            .children(footer)
     }
 }
