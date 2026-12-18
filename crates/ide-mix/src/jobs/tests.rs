@@ -38,7 +38,7 @@ fn build_roots_follow_mix_precedence() {
 }
 
 #[cfg(unix)]
-mod unix {
+pub(crate) mod unix {
     use std::sync::Mutex as StdMutex;
 
     use super::*;
@@ -68,16 +68,16 @@ done
 exit 0
 "#;
 
-    struct Fx {
-        _t: TempDir,
-        project: PathBuf,
-        store: TrustStore,
-        token: TrustedProject,
-        tc: Toolchain,
-        sup: Supervisor,
+    pub(crate) struct Fx {
+        pub(crate) _t: TempDir,
+        pub(crate) project: PathBuf,
+        pub(crate) store: TrustStore,
+        pub(crate) token: TrustedProject,
+        pub(crate) tc: Toolchain,
+        pub(crate) sup: Supervisor,
     }
 
-    fn fixture(tag: &str) -> Fx {
+    pub(crate) fn fixture(tag: &str) -> Fx {
         let t = TempDir::new(tag);
         let otp = t.fake_otp("otp", "28.5.0.10", "16.4.0.9");
         let root = otp.parent().unwrap().to_owned();
@@ -683,5 +683,241 @@ exit 0
         assert_eq!(rb.outcome, Outcome::Revoked { started: false });
         // The revoked token's runs need no further stopping.
         assert!(rev.to_stop(&fx.sup.audit()).is_empty());
+    }
+
+    fn warm(fx: &Fx, args: &[&str]) -> JobRequest {
+        JobRequest::new(JobKind::Compile, &fx.project)
+            .args(args)
+            .origin(Origin::WarmOnOpen)
+    }
+
+    #[test]
+    fn user_jobs_overtake_queued_warm_jobs() {
+        let fx = fixture("jobs-overtake");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let rx = q.subscribe();
+        let a = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project).args(["sleep=0.4"]),
+            )
+            .unwrap();
+        let w = q.submit(&fx.token, &fx.tc, warm(&fx, &["w"])).unwrap();
+        let b = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project).args(["b"]),
+            )
+            .unwrap();
+        // b went first in the queue, the warm job moved to 2nd.
+        assert_eq!(
+            b.state(),
+            Some(JobState::Queued {
+                position: 1,
+                behind: a.id()
+            })
+        );
+        assert_eq!(
+            w.state(),
+            Some(JobState::Queued {
+                position: 2,
+                behind: a.id()
+            })
+        );
+        let (ra, rb, rw) = (a.wait(T).unwrap(), b.wait(T).unwrap(), w.wait(T).unwrap());
+        assert!(ra.stopped <= rb.started.unwrap());
+        assert!(rb.stopped <= rw.started.unwrap(), "{rb:?}\n{rw:?}");
+        assert_eq!(rw.yields, 0);
+        assert!(
+            events(&rx).iter().any(|e| matches!(
+                e,
+                JobEvent::Queued { id, position: 2, .. } if *id == w.id()
+            )),
+            "the warm job's new position is announced"
+        );
+    }
+
+    #[test]
+    fn running_warm_job_is_requeued_for_a_user_compile() {
+        let fx = fixture("jobs-requeue");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        q.set_warm_yield(WarmYield::Requeue);
+        let rx = q.subscribe();
+        let w = q
+            .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=1"]))
+            .unwrap();
+        assert!(matches!(w.state(), Some(JobState::Running { .. })));
+        let t0 = Instant::now();
+        let u = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project).args(["u"]),
+            )
+            .unwrap();
+        let ru = u.wait(T).unwrap();
+        // The user's compile did not wait for the warm job's second.
+        assert!(
+            t0.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert!(ru.outcome.success());
+        let rw = w.wait(T).unwrap();
+        assert!(rw.outcome.success(), "the warm job ran again: {rw:?}");
+        assert_eq!(rw.yields, 1);
+        assert!(!rw.promoted);
+        assert!(ru.stopped <= SystemTime::now());
+        assert_eq!(q.counters().warm_yields, 1);
+        let ev = events(&rx);
+        let yielded = ev.iter().position(|e| {
+            matches!(e, JobEvent::Yielded { id, to, requeued: true } if *id == w.id() && *to == u.id())
+        });
+        assert!(yielded.is_some(), "{ev:?}");
+        // Two runs, both known to the queue (not counted as redundant compiles).
+        let runs = fx
+            .sup
+            .audit()
+            .iter()
+            .filter(|r| r.argv.iter().any(|a| a == "sleep=1"))
+            .count();
+        assert_eq!(runs, 2);
+        assert!(q.scan_audit().is_empty());
+        assert_eq!(q.counters().compile_redundant, 0);
+    }
+
+    #[test]
+    fn a_user_job_that_does_not_compile_always_requeues_the_warm_job() {
+        let fx = fixture("jobs-requeue-deps");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        q.set_warm_yield(WarmYield::Wait);
+        let w = q
+            .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=1"]))
+            .unwrap();
+        let t0 = Instant::now();
+        let d = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::DepsGet, &fx.project),
+            )
+            .unwrap();
+        assert!(d.wait(T).unwrap().outcome.success());
+        assert!(t0.elapsed() < Duration::from_millis(900));
+        assert_eq!(w.wait(T).unwrap().yields, 1);
+    }
+
+    #[test]
+    fn wait_and_unrestorable_promote_keep_the_warm_job_running() {
+        for policy in [WarmYield::Wait, WarmYield::Promote] {
+            let fx = fixture("jobs-wait");
+            let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+            q.set_warm_yield(policy);
+            let w = q
+                .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=0.5"]))
+                .unwrap();
+            let u = q
+                .submit(
+                    &fx.token,
+                    &fx.tc,
+                    JobRequest::new(JobKind::Compile, &fx.project),
+                )
+                .unwrap();
+            assert!(matches!(u.state(), Some(JobState::Queued { behind, .. }) if behind == w.id()));
+            let (rw, ru) = (w.wait(T).unwrap(), u.wait(T).unwrap());
+            assert!(rw.outcome.success() && ru.outcome.success());
+            assert_eq!(rw.yields, 0);
+            assert!(rw.stopped <= ru.started.unwrap());
+            let promoted = policy == WarmYield::Promote && ide_proc::priority_restorable();
+            assert_eq!(rw.promoted, promoted, "{policy:?}");
+            assert_eq!(q.counters().warm_yields, u64::from(promoted));
+        }
+    }
+
+    #[test]
+    fn cancel_while_yielding_ends_the_warm_job() {
+        let fx = fixture("jobs-yield-cancel");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        q.set_warm_yield(WarmYield::Requeue);
+        let w = q
+            .submit(&fx.token, &fx.tc, warm(&fx, &["sleep=5"]))
+            .unwrap();
+        let u = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project).args(["sleep=0.5"]),
+            )
+            .unwrap();
+        // Requeued behind u; cancel it there.
+        let t0 = Instant::now();
+        while !matches!(w.state(), Some(JobState::Queued { .. })) {
+            assert!(t0.elapsed() < T, "{:?}", w.state());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        w.cancel();
+        let rw = w.wait(T).unwrap();
+        assert!(matches!(rw.outcome, Outcome::Cancelled { .. }), "{rw:?}");
+        assert_eq!(rw.yields, 1);
+        assert!(u.wait(T).unwrap().outcome.success());
+    }
+
+    #[test]
+    fn start_hook_runs_right_before_each_start() {
+        let fx = fixture("jobs-hook");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let hits = Arc::new(StdMutex::new(Vec::<usize>::new()));
+        let base = fx.sup.audit().iter().count();
+        let a = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project).args(["sleep=0.3"]),
+            )
+            .unwrap();
+        let (h, sup) = (hits.clone(), fx.sup.clone());
+        let b = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::DepsGet, &fx.project).before_start(StartHook::new(
+                    move || h.lock().unwrap().push(sup.audit().iter().count()),
+                )),
+            )
+            .unwrap();
+        assert!(hits.lock().unwrap().is_empty(), "not before it starts");
+        a.wait(T).unwrap();
+        b.wait(T).unwrap();
+        // Once, after a's spawn and before b's.
+        assert_eq!(*hits.lock().unwrap(), [base + 1]);
+    }
+
+    #[test]
+    fn a_running_warm_deps_get_is_never_stopped() {
+        let fx = fixture("jobs-warm-deps");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        q.set_warm_yield(WarmYield::Requeue);
+        let w = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::DepsGet, &fx.project)
+                    .args(["sleep=0.4"])
+                    .origin(Origin::WarmOnOpen),
+            )
+            .unwrap();
+        let u = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project),
+            )
+            .unwrap();
+        let (rw, ru) = (w.wait(T).unwrap(), u.wait(T).unwrap());
+        assert!(rw.outcome.success());
+        assert_eq!(rw.yields, 0);
+        assert!(rw.stopped <= ru.started.unwrap());
     }
 }
