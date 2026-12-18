@@ -375,3 +375,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - Lead re-ran: GUI check (40 passed), the 15 gated ExUnit tests, and Windows clippy for
     ide-ui, ide-mix and ide-exunit.
   - Left for C-08: C-05 step 8 (jobs with `Origin::WarmOnOpen` appear in the dock as is).
+- **Phase C GUI lane started** (ADRs 0320–0329): the C-09 git GUI, the C-11/C-12 Hex GUI, and the B-06 leftovers (session restore, compare view, Files context menu). Running lanes: P-03/P-04, C-08/C-13 core, Phase C GUI.
