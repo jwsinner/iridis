@@ -44,6 +44,7 @@ pub(crate) fn members(leader: u32) -> io::Result<Vec<Member>> {
                 pid,
                 group: stat.pgrp,
                 never_owned: is_never_owned(&comm),
+                console_host: false,
                 name: comm,
             });
         }
@@ -151,6 +152,7 @@ pub(crate) fn members(leader: u32) -> io::Result<Vec<Member>> {
             pid: pid as u32,
             group: info.pbi_pgid,
             never_owned: is_never_owned(&name),
+            console_host: false,
             name,
         });
     }

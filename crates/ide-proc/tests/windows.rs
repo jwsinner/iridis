@@ -17,9 +17,9 @@ use ide_proc::{
 };
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass, NORMAL_PRIORITY_CLASS, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
-    WaitForSingleObject,
+    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS,
+    NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
 const LONG: Duration = Duration::from_secs(20);
@@ -117,34 +117,55 @@ fn zero_grace_is_forced() {
 
 #[test]
 fn exited_tree_reports_exited() {
+    // When the test runner has no console to share, Windows starts a conhost.exe for the
+    // child inside the job, and it outlives the child briefly: it must not count as owned.
     let sup = Supervisor::new();
     let mut p = sup.spawn(&cmd("exit 3")).unwrap();
     assert_eq!(p.wait().unwrap(), ExitInfo::Code(3));
+    let live = p.live_processes().unwrap();
+    let rec = sup.audit().records()[0].clone();
     let r = p.stop(StopOptions::default()).unwrap();
-    assert_eq!(r.terminated_by, TerminatedBy::Exited);
+    assert_eq!(
+        r.terminated_by,
+        TerminatedBy::Exited,
+        "live after wait: {live:?}; report: {r:?}"
+    );
+    assert!(
+        matches!(
+            rec.state,
+            JobState::Finished {
+                terminated_by: TerminatedBy::Exited,
+                ..
+            }
+        ),
+        "wait() must record Exited: {rec:?}"
+    );
 }
 
 #[test]
 fn epmd_in_job_is_spared_and_survives_drop() {
     // erl.exe starts `epmd -daemon` without CREATE_BREAKAWAY_FROM_JOB, so epmd lands in the
-    // job. Stand-in: a copy of ping.exe named epmd.exe.
+    // job. Stand-in: a copy of ping.exe named epmd.exe, found through PATH. The script has
+    // no quotes on purpose: std quotes an argument containing `"` as `\"`, which cmd.exe
+    // does not understand.
     let dir = std::env::temp_dir().join(format!("ide-proc-epmd-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sysdir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let epmd = dir.join("epmd.exe");
     std::fs::copy(format!(r"{sysdir}\System32\PING.EXE"), &epmd).unwrap();
-    let script = format!(
-        "start /b \"\" \"{}\" -n 100 127.0.0.1 >nul & {SLEEP}",
-        epmd.display()
-    );
+    let path = format!("{};{}", dir.display(), std::env::var("PATH").unwrap());
+    let script = format!("start /b epmd.exe -n 100 127.0.0.1 >nul & {SLEEP}");
     let sup = Supervisor::new();
-    let mut p = sup.spawn(&cmd(&script)).unwrap();
-    assert!(eventually(LONG, || p
-        .never_owned_processes()
-        .unwrap()
-        .len()
-        == 1));
+    let mut p = sup
+        .spawn(&cmd(&script).env("PATH", &path).cwd(&dir))
+        .unwrap();
+    assert!(
+        eventually(LONG, || p.never_owned_processes().unwrap().len() == 1),
+        "never owned: {:?}; owned: {:?}",
+        p.never_owned_processes().unwrap(),
+        p.live_processes().unwrap()
+    );
     let epmd_pid = p.never_owned_processes().unwrap()[0].pid;
     assert!(
         p.live_processes()
@@ -289,19 +310,34 @@ fn pty_interrupt_ends_ping() {
 
 #[test]
 fn priority_lowered_and_restored() {
+    // A child inherits BELOW_NORMAL or IDLE from its creator (CreateProcess docs), and CI
+    // runners may run the test process below normal: the baseline is whatever the child
+    // started with, and the lowered class is one strictly below it.
+    // SAFETY: plain call on the pseudo-handle of this process.
+    let own = unsafe { GetPriorityClass(GetCurrentProcess()) };
     let sup = Supervisor::new();
     let mut p = sup.spawn(&cmd(SLEEP)).unwrap();
     assert!(eventually(LONG, || p.live_processes().unwrap().len() >= 2));
-    assert_eq!(p.priority().unwrap(), Priority::Normal);
-    p.lower_priority(Priority::Low).unwrap();
+    let base = priority_class(p.pid());
+    let diag = format!("test process class {own:#x}, child class at start {base:#x}");
+    let expected = match own {
+        BELOW_NORMAL_PRIORITY_CLASS => Priority::Low,
+        IDLE_PRIORITY_CLASS => Priority::Idle,
+        _ => Priority::Normal,
+    };
+    assert_eq!(p.priority().unwrap(), expected, "{diag}");
+    let (to, class) = if base == NORMAL_PRIORITY_CLASS {
+        (Priority::Low, BELOW_NORMAL_PRIORITY_CLASS)
+    } else {
+        (Priority::Idle, IDLE_PRIORITY_CLASS)
+    };
+    p.lower_priority(to).unwrap();
+    assert_eq!(p.priority().unwrap(), to, "{diag}");
     for i in p.live_processes().unwrap() {
-        if i.name.eq_ignore_ascii_case("conhost.exe") {
-            continue;
-        }
-        assert_eq!(priority_class(i.pid), BELOW_NORMAL_PRIORITY_CLASS, "{i:?}");
+        assert_eq!(priority_class(i.pid), class, "{i:?}; {diag}");
     }
     p.restore_priority().unwrap();
-    assert_eq!(priority_class(p.pid()), NORMAL_PRIORITY_CLASS);
-    assert_eq!(p.priority().unwrap(), Priority::Normal);
+    assert_eq!(priority_class(p.pid()), base, "{diag}");
+    assert_eq!(p.priority().unwrap(), expected, "{diag}");
     p.stop(StopOptions::with_grace(Duration::ZERO)).unwrap();
 }

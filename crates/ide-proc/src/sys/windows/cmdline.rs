@@ -106,13 +106,18 @@ pub(crate) fn is_batch(p: &Path) -> bool {
 
 /// `%SystemRoot%\System32\cmd.exe`, from the system directory rather than `PATH`.
 pub(crate) fn cmd_exe() -> io::Result<PathBuf> {
+    system_file("cmd.exe")
+}
+
+/// `name` inside the system directory (`%SystemRoot%\System32`).
+pub(crate) fn system_file(name: &str) -> io::Result<PathBuf> {
     let mut buf = [0u16; 512];
     // SAFETY: buffer and length describe `buf`.
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
         return Err(io::Error::last_os_error());
     }
-    Ok(PathBuf::from(OsString::from_wide(&buf[..n])).join("cmd.exe"))
+    Ok(PathBuf::from(OsString::from_wide(&buf[..n])).join(name))
 }
 
 fn ensure_no_nuls(s: &OsStr) -> io::Result<()> {

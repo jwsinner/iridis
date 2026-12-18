@@ -451,7 +451,7 @@ impl OwnedProcess {
         let t0 = Instant::now();
         self.poll_leader()?;
         let members = self.tree.members()?;
-        let owned_left = members.iter().any(|m| !m.never_owned);
+        let owned_left = members.iter().any(sys::Member::owned);
         let mut graceful_delivered = false;
         let terminated_by = if !owned_left && self.exit.is_some() {
             TerminatedBy::Exited
@@ -466,7 +466,7 @@ impl OwnedProcess {
                             .resend
                             .map_or(deadline, |d| deadline.min(Instant::now() + d));
                         remaining = self.wait_empty(until)?;
-                        let done = self.exit.is_some() && remaining.iter().all(|m| m.never_owned);
+                        let done = self.exit.is_some() && !remaining.iter().any(sys::Member::owned);
                         if done || Instant::now() >= deadline {
                             break;
                         }
@@ -474,7 +474,7 @@ impl OwnedProcess {
                     }
                 }
             }
-            if self.exit.is_some() && remaining.iter().all(|m| m.never_owned) {
+            if self.exit.is_some() && !remaining.iter().any(sys::Member::owned) {
                 TerminatedBy::Graceful
             } else {
                 let deadline = Instant::now() + opts.kill_wait;
@@ -484,7 +484,7 @@ impl OwnedProcess {
                     self.tree.force(&remaining)?;
                     self.poll_leader()?;
                     remaining = self.tree.members()?;
-                    let done = self.exit.is_some() && remaining.iter().all(|m| m.never_owned);
+                    let done = self.exit.is_some() && !remaining.iter().any(sys::Member::owned);
                     if done || !backoff.sleep_until(deadline) {
                         break;
                     }
@@ -493,8 +493,11 @@ impl OwnedProcess {
             }
         };
         let members = self.tree.members()?;
-        let (spared, remaining): (Vec<_>, Vec<_>) =
-            members.into_iter().partition(|m| m.never_owned);
+        // Console hosts (Windows) are neither: they exit with their last client.
+        let (spared, remaining): (Vec<_>, Vec<_>) = members
+            .into_iter()
+            .filter(|m| m.never_owned || m.owned())
+            .partition(|m| m.never_owned);
         self.tree.release(!spared.is_empty());
         self.finish(terminated_by);
         Ok(StopReport {
@@ -516,7 +519,7 @@ impl OwnedProcess {
 
     fn owned_members(&self) -> io::Result<Vec<sys::Member>> {
         let mut m = self.tree.members()?;
-        m.retain(|m| !m.never_owned);
+        m.retain(sys::Member::owned);
         Ok(m)
     }
 
@@ -527,7 +530,7 @@ impl OwnedProcess {
             // While the root is alive the tree cannot be empty: skip the process-table scan.
             if self.poll_leader()?.is_some() {
                 let m = self.tree.members()?;
-                if m.iter().all(|m| m.never_owned) {
+                if !m.iter().any(sys::Member::owned) {
                     return Ok(m);
                 }
                 if !backoff.sleep_until(deadline) {
@@ -570,7 +573,7 @@ impl OwnedProcess {
         let _ = self.poll_leader();
         let members = self.tree.members().unwrap_or_default();
         let spared = members.iter().any(|m| m.never_owned);
-        if members.iter().any(|m| !m.never_owned) || self.exit.is_none() {
+        if members.iter().any(sys::Member::owned) || self.exit.is_none() {
             let _ = self.tree.force(&members);
             // Reap the root briefly so it does not linger as a zombie; never block long.
             let deadline = Instant::now() + Duration::from_millis(100);

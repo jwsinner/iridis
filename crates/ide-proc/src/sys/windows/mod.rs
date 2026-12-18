@@ -10,11 +10,12 @@ mod pty;
 use std::ffi::OsString;
 use std::io;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
@@ -181,11 +182,12 @@ impl Tree {
         let pids = job_pids(&self.job)?;
         let mut out = Vec::with_capacity(pids.len());
         for pid in pids {
-            let name = image_name(pid).unwrap_or_default();
+            let (name, console_host) = image(pid).unwrap_or_default();
             out.push(Member {
                 pid,
                 group: 0,
                 never_owned: is_never_owned(&name),
+                console_host,
                 name,
             });
         }
@@ -193,7 +195,7 @@ impl Tree {
     }
 
     pub(crate) fn graceful(&mut self, members: &[Member]) -> bool {
-        if members.iter().all(|m| m.never_owned) {
+        if !members.iter().any(Member::owned) {
             return true;
         }
         if let Some(con) = self.pty.take() {
@@ -206,8 +208,15 @@ impl Tree {
         let mut delivered = false;
         // Only while the root lives is its PID certainly a live process-group ID: Windows
         // treats an ID that names no group like 0 and signals the whole console, which
-        // would include the IDE itself.
-        if self.console_shared && members.iter().any(|m| m.pid == self.leader) {
+        // would include the IDE itself. Not at all while epmd is in the job: a console
+        // event reaches the whole group, and an epmd that shares the console (one not
+        // started DETACHED_PROCESS like erl.exe's) would die of it. Same rule as Unix,
+        // which then signals process by process instead of the group.
+        let never_owned_in_job = members.iter().any(|m| m.never_owned);
+        if self.console_shared
+            && !never_owned_in_job
+            && members.iter().any(|m| m.pid == self.leader)
+        {
             // The root was created with CREATE_NEW_PROCESS_GROUP; its PID is the group ID.
             // SAFETY: plain call.
             delivered |= unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.leader) } != 0;
@@ -222,8 +231,10 @@ impl Tree {
 
     pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
         if members.iter().any(|m| m.never_owned) {
-            // epmd is in the job: kill everyone else one by one and leave it running.
-            for m in members.iter().filter(|m| !m.never_owned) {
+            // epmd is in the job: kill everyone else one by one and leave it running. A
+            // console host is left too: epmd may be its client, and it exits by itself once
+            // its last client has.
+            for m in members.iter().filter(|m| m.owned()) {
                 // SAFETY: plain calls; a handle that fails to open means the process is gone.
                 unsafe {
                     let h = OpenProcess(PROCESS_TERMINATE, 0, m.pid);
@@ -278,7 +289,7 @@ impl Tree {
         class: RawPriority,
     ) -> io::Result<()> {
         let mut first_err = None;
-        for m in members.iter().filter(|m| !m.never_owned) {
+        for m in members.iter().filter(|m| m.owned()) {
             let r = open_process(PROCESS_SET_INFORMATION, m.pid)
                 // SAFETY: valid handle.
                 .and_then(|h| check(unsafe { SetPriorityClass(h.raw(), class) }));
@@ -375,8 +386,9 @@ fn job_pids(job: &Handle) -> io::Result<Vec<u32>> {
     }
 }
 
-/// Image file name (e.g. `epmd.exe`) of a process, if it can be queried.
-fn image_name(pid: u32) -> Option<String> {
+/// Image file name (e.g. `epmd.exe`) of a process, and whether the image is the system
+/// console host (`%SystemRoot%\System32\conhost.exe`), if it can be queried.
+fn image(pid: u32) -> Option<(String, bool)> {
     let h = open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid).ok()?;
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
@@ -392,11 +404,36 @@ fn image_name(pid: u32) -> Option<String> {
         .iter()
         .rposition(|&c| c == b'\\' as u16 || c == b'/' as u16)
         .map_or(0, |i| i + 1);
-    Some(
-        OsString::from_wide(&path[start..])
-            .to_string_lossy()
-            .into_owned(),
-    )
+    let name = OsString::from_wide(&path[start..])
+        .to_string_lossy()
+        .into_owned();
+    Some((name, is_console_host(path)))
+}
+
+/// True if `path` is the system console host. Compared by full path (ASCII case-insensitive,
+/// as NTFS names are), so a user program that happens to be called `conhost.exe` still
+/// counts as owned.
+fn is_console_host(path: &[u16]) -> bool {
+    static CONHOST: OnceLock<Vec<u16>> = OnceLock::new();
+    let conhost = CONHOST.get_or_init(|| {
+        cmdline::system_file("conhost.exe")
+            .map(|p| p.as_os_str().encode_wide().collect())
+            .unwrap_or_default()
+    });
+    !conhost.is_empty()
+        && conhost.len() == path.len()
+        && conhost
+            .iter()
+            .zip(path)
+            .all(|(&a, &b)| ascii_lower(a) == ascii_lower(b))
+}
+
+fn ascii_lower(c: u16) -> u16 {
+    if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+        c + 32
+    } else {
+        c
+    }
 }
 
 /// Posts WM_CLOSE to every visible top-level window owned by an owned member. Returns true
@@ -421,7 +458,7 @@ fn close_windows(members: &[Member]) -> bool {
     }
     let mut pids: Vec<u32> = members
         .iter()
-        .filter(|m| !m.never_owned)
+        .filter(|m| m.owned())
         .map(|m| m.pid)
         .collect();
     pids.sort_unstable();
