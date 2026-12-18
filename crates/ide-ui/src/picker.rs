@@ -9,7 +9,7 @@
 //! (`ListMatcher`, tested with `assert_allocs!`). Only visible rows are rendered and
 //! highlighted. ADR 0194.
 
-use crate::design::{TypeScale as _, radius, size};
+use crate::design::{TypeScale as _, radius, size, space};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -414,13 +414,7 @@ impl Picker {
                         )
                     })
                     .when(!item.right.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_small()
-                                .text_color(muted)
-                                .child(item.right.clone()),
-                        )
+                        d.child(crate::design::ui::kbd(item.right.clone(), cx))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.selected = ix;
@@ -492,10 +486,18 @@ impl Render for Picker {
                     .shadow_lg()
                     .overflow_hidden()
                     .child(
-                        div().p_2().border_b_1().border_color(border).child(
-                            Input::new(&self.input)
-                                .prefix(Icon::new(IconName::Search).small().text_color(muted)),
-                        ),
+                        // A borderless field, as in IntelliJ's Search Everywhere and
+                        // Xcode's Open Quickly: the popover is the field's frame.
+                        div()
+                            .px(space::S2)
+                            .py(space::S1_5)
+                            .border_b_1()
+                            .border_color(border)
+                            .child(
+                                Input::new(&self.input)
+                                    .appearance(false)
+                                    .prefix(Icon::new(IconName::Search).small().text_color(muted)),
+                            ),
                     )
                     .child(if count == 0 {
                         div()

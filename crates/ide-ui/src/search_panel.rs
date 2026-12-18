@@ -824,23 +824,28 @@ impl Render for SearchPanel {
             };
         let has_replace = !self.replace.read(cx).value().is_empty();
         let can_preview = has_replace && !self.results.is_empty() && self.running.is_none();
-        let actions = if self.plan.is_some() {
-            let n = self.plan.as_ref().map_or(0, |p| p.plan.edit_count());
-            div()
-                .flex()
-                .gap_1()
+        // Preview, then a confirm step whose actions stay visible below the edits, however
+        // many there are (the primary-action rule, ADR 0453).
+        let footer = self.plan.as_ref().map(|p| {
+            let n = p.plan.edit_count();
+            let files = p.files.len();
+            crate::design::ui::footer(cx)
                 .child(
-                    Button::new("search-apply")
-                        .label(format!("Replace {n}"))
-                        .xsmall()
-                        .primary()
-                        .disabled(n == 0 || self.planning)
-                        .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(muted)
+                        .child(format!(
+                            "{n} replacement{} in {files} file{}",
+                            plural(n),
+                            plural(files)
+                        )),
                 )
                 .child(
                     Button::new("search-cancel-plan")
                         .label("Cancel")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan = None;
@@ -849,20 +854,25 @@ impl Render for SearchPanel {
                             cx.notify();
                         })),
                 )
-                .into_any_element()
-        } else {
-            Button::new("search-preview")
-                .label("Preview Replace")
-                .xsmall()
-                .outline()
-                .disabled(!can_preview || self.planning)
-                .on_click(cx.listener(|this, _, _, cx| this.preview(cx)))
-                .into_any_element()
-        };
+                .child(
+                    Button::new("search-apply")
+                        .label(format!("Replace {n}"))
+                        .small()
+                        .primary()
+                        .disabled(n == 0 || self.planning)
+                        .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
+                )
+        });
+        let actions = Button::new("search-preview")
+            .label("Preview Replace")
+            .xsmall()
+            .outline()
+            .disabled(!can_preview || self.planning || self.plan.is_some())
+            .on_click(cx.listener(|this, _, _, cx| this.preview(cx)));
         let busy = self.running.is_some() || self.planning;
         let status = self.status_line();
         let body = if self.rows.is_empty() {
-            div().into_any_element()
+            div().flex_1().into_any_element()
         } else {
             div()
                 .relative()
@@ -944,6 +954,7 @@ impl Render for SearchPanel {
                     ),
             )
             .child(body)
+            .children(footer)
     }
 }
 
