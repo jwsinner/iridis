@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ide_mix::{Toolchain, Trust};
+use ide_mix::Toolchain;
 use ide_proc::{Priority, Supervisor};
 
 use crate::actor::{self, Command, Msg, Reply, ReqKind, RequestCmd};
@@ -69,7 +69,8 @@ impl RestartPolicy {
 pub struct SessionConfig {
     /// Project root (the Mix project; one server per workspace, spec §8.3).
     pub root: PathBuf,
-    /// The project's resolved toolchain (`ide_mix::resolve` with [`Trust::Trusted`]). Its
+    /// The project's resolved toolchain (`ide_mix::resolve` with [`ide_mix::Trust::Trusted`] for
+    /// this root; [`Session::start`] refuses any other). Its
     /// environment (`PATH` first entries, version-manager variables) is Expert's, so Expert
     /// builds its engine with exactly this Elixir and OTP.
     pub toolchain: Toolchain,
@@ -176,9 +177,9 @@ impl Session {
         config: SessionConfig,
     ) -> Result<(Session, Receiver<Event>), StartError> {
         let tc = &config.toolchain;
-        if tc.trust != Trust::Trusted {
+        let Some(trust) = tc.trusted_for(&config.root).cloned() else {
             return Err(StartError::Untrusted);
-        }
+        };
         if !tc.is_usable() || !tc.window.is_inside() {
             let reason = match &tc.window {
                 ide_mix::WindowStatus::Outside { reason } => reason.clone(),
@@ -191,6 +192,7 @@ impl Session {
         }
         let launcher = ExpertLauncher {
             sup: sup.clone(),
+            trust,
             provision: config.expert.clone(),
             binary: None,
             root: config.root.clone(),

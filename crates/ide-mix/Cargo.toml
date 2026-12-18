@@ -9,6 +9,11 @@ publish = false
 
 [dependencies]
 ide-proc = { path = "../ide-proc" }
+# Static `mix.exs` reading for the provisional application model (untrusted projects).
+ide-index = { path = "../ide-index" }
+tree-sitter = "0.27"
+# Trust store file and project-probe JSON schema.
+serde = { version = "1", features = ["derive"] }
 # Static parse of mise.toml (untrusted projects) and of capabilities/matrix.toml in tests.
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
 # `mise env --json` / `mise ls --json` output (trusted projects only).

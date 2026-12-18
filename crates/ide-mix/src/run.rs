@@ -3,9 +3,11 @@
 
 use std::io::Read;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ide_proc::{CommandSpec, ExitInfo, StdioMode, StopOptions, Supervisor};
+
+use crate::trust::TrustedProject;
 
 /// Output is capped per stream; toolchain commands print a few hundred bytes.
 const MAX_OUTPUT: u64 = 1 << 20;
@@ -57,9 +59,12 @@ fn reader<R: Read + Send + 'static>(r: Option<R>) -> mpsc::Receiver<String> {
 }
 
 /// Runs `spec` (stdin null, stdout/stderr piped) and waits at most `timeout` for it to exit;
-/// on timeout the owned tree is stopped at once. Blocking: call off the UI thread.
+/// on timeout the owned tree is stopped at once. With `grant`, the spawn goes through it
+/// (refused after revocation, and recorded for [`crate::trust::Revocation`]). Blocking:
+/// call off the UI thread.
 pub(crate) fn capture(
     sup: &Supervisor,
+    grant: Option<&TrustedProject>,
     spec: CommandSpec,
     timeout: Duration,
 ) -> Result<Captured, RunError> {
@@ -67,10 +72,22 @@ pub(crate) fn capture(
         .stdin(StdioMode::Null)
         .stdout(StdioMode::Piped)
         .stderr(StdioMode::Piped);
-    let mut p = sup.spawn(&spec).map_err(RunError::Spawn)?;
+    let spawned = match grant {
+        Some(g) => g.spawn(sup, &spec),
+        None => sup.spawn(&spec),
+    };
+    let mut p = spawned.map_err(RunError::Spawn)?;
+    let deadline = Instant::now() + timeout;
     let out = reader(p.take_stdout());
     let err = reader(p.take_stderr());
-    let exit = p.wait_timeout(timeout).ok().flatten();
+    // End of stdout normally coincides with the exit: block on it rather than poll the
+    // process (ide-proc's poll backs off to 32 ms, which would add ~16 ms on average to
+    // every short command; ADR 0133). Then collect the exit, at once in the common case.
+    let early = out.recv_timeout(timeout).ok();
+    let exit = p
+        .wait_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+        .flatten();
     // Ends the job record; stops stragglers (grace 0: nothing graceful is owed here).
     let _ = p.stop(StopOptions::with_grace(Duration::ZERO));
     if exit.is_none() {
@@ -78,7 +95,7 @@ pub(crate) fn capture(
     }
     // The tree is gone, so the pipes close; a short bound guards against a leaked writer.
     let left = Duration::from_secs(2);
-    let stdout = out.recv_timeout(left).unwrap_or_default();
+    let stdout = early.unwrap_or_else(|| out.recv_timeout(left).unwrap_or_default());
     let stderr = err.recv_timeout(left).unwrap_or_default();
     Ok(Captured {
         exit,
@@ -102,6 +119,7 @@ mod tests {
         let sup = Supervisor::new();
         let c = capture(
             &sup,
+            None,
             CommandSpec::new("/bin/sh").args(["-c", "echo out; echo err >&2; exit 3"]),
             Duration::from_secs(10),
         )
@@ -111,6 +129,7 @@ mod tests {
         assert_eq!(c.exit, Some(ExitInfo::Code(3)));
         let e = capture(
             &sup,
+            None,
             CommandSpec::new("/bin/sh").args(["-c", "sleep 30"]),
             Duration::from_millis(200),
         )
@@ -120,6 +139,7 @@ mod tests {
         assert!(matches!(
             capture(
                 &sup,
+                None,
                 CommandSpec::new("/nonexistent/x"),
                 Duration::from_secs(1)
             ),

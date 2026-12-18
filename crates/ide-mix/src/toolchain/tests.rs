@@ -81,7 +81,7 @@ fn not_found_reports_each_tool() {
     let empty = t.mkdir("empty");
     let tc = resolve(
         &Supervisor::new(),
-        &req(&t, None, Trust::Trusted, &[&empty]),
+        &req(&t, None, Trust::NoProject, &[&empty]),
     );
     let k = kinds(&tc);
     for kind in [ToolKind::Elixir, ToolKind::Mix, ToolKind::Erl] {
@@ -127,7 +127,7 @@ fn trusted_probe_reports_runtime_facts() {
         Some(&probe_line("1.20.5", "28.5.0.10", "27", &root)),
     );
     let sup = Supervisor::new();
-    let tc = resolve(&sup, &req(&t, None, Trust::Trusted, &[&ex, &otp]));
+    let tc = resolve(&sup, &req(&t, None, Trust::NoProject, &[&ex, &otp]));
     assert_eq!(sup.spawn_attempts(), 1);
     // The probe ran with the resolved PATH and in a neutral directory.
     let audit = sup.audit();
@@ -174,7 +174,7 @@ fn newer_compiled_with_is_an_error_and_broken_elixir_is_reported() {
     );
     let tc = resolve(
         &Supervisor::new(),
-        &req(&t, None, Trust::Trusted, &[&ex, &otp]),
+        &req(&t, None, Trust::NoProject, &[&ex, &otp]),
     );
     let p = &tc.problems[0];
     assert!(matches!(
@@ -189,7 +189,7 @@ fn newer_compiled_with_is_an_error_and_broken_elixir_is_reported() {
     let bad = t.fake_elixir("bad", "1.19.7", Some("not a probe line"));
     let tc = resolve(
         &Supervisor::new(),
-        &req(&t, None, Trust::Trusted, &[&bad, &otp]),
+        &req(&t, None, Trust::NoProject, &[&bad, &otp]),
     );
     assert_eq!(tc.problems[0].kind, ProblemKind::Broken(ToolKind::Elixir));
     assert!(tc.problems[0].detail.contains("not a probe line"));

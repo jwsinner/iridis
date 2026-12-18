@@ -1,0 +1,62 @@
+{
+  "apps": [
+    {
+      "deps": [],
+      "elixirc_paths": [
+        "lib"
+      ],
+      "erlc_paths": [
+        "src"
+      ],
+      "name": "ledger",
+      "path": "apps/ledger",
+      "test_paths": [
+        "test"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "deps": [
+        {
+          "name": "ledger",
+          "options": {
+            "in_umbrella": true
+          },
+          "requirement": null
+        }
+      ],
+      "elixirc_paths": [
+        "lib",
+        "test/support"
+      ],
+      "erlc_paths": [
+        "src"
+      ],
+      "name": "notify",
+      "path": "apps/notify",
+      "test_paths": [
+        "test"
+      ],
+      "version": "0.1.0"
+    }
+  ],
+  "apps_path": "apps",
+  "build_path": "_build/test",
+  "config_path": "config/config.exs",
+  "deps_path": "deps",
+  "elixir": "<elixir>",
+  "environments": [
+    "test"
+  ],
+  "eval_us": 0,
+  "lockfile": "mix.lock",
+  "mix_env": "test",
+  "ok": true,
+  "otp": "<otp>",
+  "preferred_envs": {},
+  "project_module": "Umbrella.MixProject",
+  "root": "<root>",
+  "root_deps": [],
+  "schema": 1,
+  "umbrella": true
+}

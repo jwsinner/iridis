@@ -24,7 +24,7 @@ use ide_lsp::{
     CompletionTrigger, DownloadConsent, Event, Feature, LspError, ProvisionOptions, Session,
     SessionConfig, Severity, StartError, Status, TextChange, TextPos,
 };
-use ide_mix::toolchain::{MethodConfig, Request, Trust};
+use ide_mix::toolchain::{MethodConfig, Request};
 use ide_proc::{CommandSpec, Supervisor};
 use serde_json::json;
 
@@ -151,7 +151,9 @@ impl Events {
 }
 
 fn start(sup: &Supervisor, root: &Path) -> (Session, Events, Instant) {
-    let mut req = Request::new(Some(root), Trust::Trusted);
+    // The test is the user trusting the fixture copy.
+    let token = ide_mix::TrustStore::in_memory().trust(root, None).unwrap();
+    let mut req = Request::trusted(&token);
     req.method = MethodConfig::Inherited;
     let tc = ide_mix::resolve(sup, &req);
     assert!(tc.is_usable(), "{}", tc.diagnostic_text());
@@ -262,7 +264,7 @@ fn group_alive(sup: &Supervisor, pgid: u32) -> bool {
 fn untrusted_project_is_refused() {
     let sup = Supervisor::new();
     let root = std::env::temp_dir();
-    let tc = ide_mix::resolve(&sup, &Request::new(Some(&root), Trust::Untrusted));
+    let tc = ide_mix::resolve(&sup, &Request::untrusted(&root));
     let cfg = SessionConfig::new(&root, tc, ProvisionOptions::default());
     assert!(matches!(
         Session::start(&sup, cfg),

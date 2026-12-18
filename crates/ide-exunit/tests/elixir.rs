@@ -40,7 +40,7 @@ fn repo() -> PathBuf {
 }
 
 fn toolchain(sup: &Supervisor) -> Toolchain {
-    let mut req = Request::new(None, Trust::Trusted);
+    let mut req = Request::new(None, Trust::NoProject);
     req.method = MethodConfig::Inherited;
     req.login_shell = LoginShell::Never;
     let tc = resolve(sup, &req);

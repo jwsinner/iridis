@@ -1,0 +1,63 @@
+{
+  "apps": [
+    {
+      "deps": [
+        {
+          "name": "ex_doc",
+          "options": {
+            "only": "dev",
+            "runtime": false
+          },
+          "requirement": "~> 0.34"
+        },
+        {
+          "name": "dialyxir",
+          "options": {
+            "only": "dev",
+            "runtime": false
+          },
+          "requirement": "~> 1.4"
+        },
+        {
+          "name": "credo",
+          "options": {
+            "only": "dev",
+            "runtime": false
+          },
+          "requirement": "~> 1.7"
+        }
+      ],
+      "elixirc_paths": [
+        "lib"
+      ],
+      "erlc_paths": [
+        "src"
+      ],
+      "name": "sample_bank",
+      "path": ".",
+      "test_paths": [
+        "test"
+      ],
+      "version": "0.1.0"
+    }
+  ],
+  "apps_path": null,
+  "build_path": "_build/dev",
+  "config_path": "config/config.exs",
+  "deps_path": "deps",
+  "elixir": "<elixir>",
+  "environments": [
+    "dev"
+  ],
+  "eval_us": 0,
+  "lockfile": "mix.lock",
+  "mix_env": "dev",
+  "ok": true,
+  "otp": "<otp>",
+  "preferred_envs": {},
+  "project_module": "SampleBank.MixProject",
+  "root": "<root>",
+  "root_deps": [],
+  "schema": 1,
+  "umbrella": false
+}

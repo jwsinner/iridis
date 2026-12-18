@@ -34,13 +34,14 @@ Measurements: [docs/perf/a-12-runtime.md](../../docs/perf/a-12-runtime.md).
 ```rust,no_run
 use std::time::Duration;
 use ide_mix::ToolKind;
-use ide_mix::toolchain::{Request, Trust, resolve};
+use ide_mix::toolchain::{Request, resolve};
 use ide_proc::Supervisor;
 use ide_runtime::helper::{HelperDist, RuntimeListener, default_cache_dir};
 
 let sup = Supervisor::new();
 let project = std::path::Path::new("/path/to/project");
-let toolchain = resolve(&sup, &Request::new(Some(project), Trust::Trusted));
+let trusted = store.get(project).expect("runtime sessions need trust"); // ide_mix::TrustStore
+let toolchain = resolve(&sup, &Request::trusted(&trusted));
 
 // Once per IDE start (a few stat calls after the first time).
 let dist = HelperDist::install(&default_cache_dir().expect("cache dir"))?;

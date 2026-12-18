@@ -29,14 +29,17 @@ editor's row/byte-column point). The session translates to whatever the server n
 ```rust,no_run
 use std::sync::Arc;
 use ide_lsp::{DownloadConsent, Event, ProvisionOptions, Session, SessionConfig, Status};
-use ide_mix::toolchain::{Request, Trust};
+use ide_mix::{TrustStore, toolchain::Request};
 use ide_proc::Supervisor;
 
 let sup = Supervisor::new(); // the IDE's one supervisor (audit log)
 let root = std::path::Path::new("/home/me/sample_bank");
 
-// Trusted projects only (spec §9.2). Resolve on a background thread: it runs the toolchain.
-let toolchain = ide_mix::resolve(&sup, &Request::new(Some(root), Trust::Trusted));
+// Trusted projects only (spec §9.2): the token comes from the IDE's trust store
+// (crates/ide-mix/README.md). Resolve on a background thread: it runs the toolchain.
+let store = TrustStore::open_default()?;
+let Some(project) = store.get(root) else { return Ok(()) }; // untrusted: no Expert
+let toolchain = ide_mix::resolve(&sup, &Request::trusted(&project));
 
 // Is Expert already here? One `stat`, fine on the UI thread.
 let mut expert = ProvisionOptions::default();

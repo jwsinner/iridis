@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
+use ide_mix::TrustedProject;
 use ide_proc::{CommandSpec, OwnedProcess, StdioMode, Supervisor};
 
 use crate::provision::{self, ExpertBinary, ProvisionOptions};
@@ -36,6 +37,9 @@ pub(crate) trait Launch: Send + 'static {
 /// project's toolchain environment.
 pub(crate) struct ExpertLauncher {
     pub sup: Supervisor,
+    /// The project's trust token: every (re)start goes through it, so a revoked project's
+    /// Expert is never restarted and revocation lists the running one (ADR 0131).
+    pub trust: TrustedProject,
     pub provision: ProvisionOptions,
     pub binary: Option<ExpertBinary>,
     pub root: PathBuf,
@@ -90,7 +94,7 @@ impl Launch for ExpertLauncher {
         if cfg!(unix) {
             spec = spec.env_remove("SHELL");
         }
-        let mut p = self.sup.spawn(&spec)?;
+        let mut p = self.trust.spawn(&self.sup, &spec)?;
         let stdin = p
             .take_stdin()
             .ok_or_else(|| io::Error::other("no stdin pipe"))?;
