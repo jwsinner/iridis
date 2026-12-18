@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 use tree_sitter::Language;
 
+mod reserved_end;
+
 /// Node kinds the extractor cares about, mapped from tree-sitter kind ids through a table so
 /// aliased symbols with the same visible name compare equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +39,10 @@ pub(crate) enum K {
 }
 
 pub(crate) struct Grammar {
+    /// tree-sitter-elixir with `end` reserved (ADR 0200).
     pub elixir: Language,
+    /// The patch applied (false only if the grammar's layout changed).
+    pub patched: bool,
     pub heex: Language,
     kinds: Vec<K>,
     pub f_target: u16,
@@ -57,7 +62,11 @@ impl Grammar {
     }
 
     fn build() -> Self {
-        let elixir: Language = tree_sitter_elixir::LANGUAGE.into();
+        let raw: Language = tree_sitter_elixir::LANGUAGE.into();
+        // ADR 0200: `end` is reserved (the unpatched grammar reparses superlinearly).
+        let patched = reserved_end::patch(&raw);
+        let is_patched = patched.is_some();
+        let elixir = patched.unwrap_or(raw);
         let heex: Language = tree_sitter_heex::LANGUAGE.into();
         let n = elixir.node_kind_count();
         let mut kinds = vec![K::Other; n];
@@ -110,6 +119,7 @@ impl Grammar {
             f_key: field("key"),
             f_value: field("value"),
             elixir,
+            patched: is_patched,
             heex,
             kinds,
         }

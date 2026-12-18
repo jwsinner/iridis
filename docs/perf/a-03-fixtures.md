@@ -134,6 +134,8 @@ two frames and one on the 50k file costs 12. Highlighting the visible window sta
 
 ### 1. `index.reparse` fails on realistic code (p95 6.6 ms vs 2 ms on parse-3k)
 
+**Resolved** (ADRs 0200, 0201; docs/perf/index-reparse.md): p95 0.10 ms on parse-3k.
+
 A-10 measured 0.11 ms on `ide_index::testgen`, whose modules have few `case` blocks. The
 generated fixtures (ADR 0182) have the density real code has, and reparse cost grows with
 the number of `do`-blocks that contain **stab clauses** (`case`/`cond`/`receive`/`with …
@@ -166,6 +168,8 @@ For ide-index's owner (not done here; product code was out of scope):
 - the budget fixture `parse-3k` now shows the problem; `perf/budgets.toml` is unchanged.
 
 ### 2. Scanner disagrees with tree-sitter on `not in?(…)`
+
+**Fixed** (docs/perf/index-reparse.md): `scan_diff` now reports 0 differing files.
 
 The differential test (`scan_diff`) over both fixtures (4,525 files, 29.3 MB): one file
 differs, `deps/phoenix_pubsub/lib/phoenix/tracker/state.ex`. Repro:

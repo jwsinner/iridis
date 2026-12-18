@@ -1005,7 +1005,7 @@ fn named(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     (0..n).filter_map(move |i| node.named_child(i))
 }
 
-fn child_of_kind<'t>(node: Node<'t>, g: &Grammar, kind: K) -> Option<Node<'t>> {
+pub(crate) fn child_of_kind<'t>(node: Node<'t>, g: &Grammar, kind: K) -> Option<Node<'t>> {
     let n = node.child_count();
     (0..n)
         .filter_map(|i| node.child(i))

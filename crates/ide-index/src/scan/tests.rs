@@ -50,3 +50,21 @@ fn no_parens_heads() {
 fn byte_order_mark() {
     same("\u{feff}defmodule A do\n  def z, do: 1\nend\n");
 }
+
+/// `not in?(…)` is `not` applied to the call `in?(…)`, not the `not in` operator
+/// (phoenix_pubsub `tracker/state.ex`, docs/perf/a-03-fixtures.md finding 2).
+#[test]
+fn not_followed_by_in_question_call() {
+    for src in [
+        "defmodule A do\n  def f(x), do: not in?(x, 1, 2)\n  def g, do: 1\nend\n",
+        "defmodule A do\n  def f(x), do: not in!(x)\n  def g, do: 1\nend\n",
+        "defmodule A do\n  def f(x), do: x not in [1]\n  def g(x), do: x not in(y)\nend\n",
+        "defmodule A do\n  def f(x), do: x not  in\t[1]\n  def g(x), do: x not in~w(a)\nend\n",
+        "defmodule A do\n  def f(x), do: not inx(x)\n  def g, do: 1\nend\n",
+    ] {
+        same(src);
+    }
+    let mut sc = Scanner::new();
+    let src = "defmodule A do\n  def f(x), do: not in?(x, 1, 2)\nend\n";
+    assert_eq!(sc.scan(src.as_bytes()).error_nodes, 0, "{src}");
+}

@@ -476,6 +476,41 @@ fn is_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// tree-sitter-elixir's `is_token_end` (`scanner.c`): whitespace, an operator start, a
+/// delimiter, a separator or `#`. End of input (read as NUL) is not a token end there.
+#[inline]
+fn is_token_end(b: u8) -> bool {
+    is_ws(b)
+        || matches!(
+            b,
+            b'@' | b'.'
+                | b'+'
+                | b'-'
+                | b'^'
+                | b'*'
+                | b'/'
+                | b'<'
+                | b'>'
+                | b'|'
+                | b'~'
+                | b'='
+                | b'&'
+                | b'\\'
+                | b'%'
+                | b'{'
+                | b'}'
+                | b'['
+                | b']'
+                | b'('
+                | b')'
+                | b'"'
+                | b'\''
+                | b','
+                | b';'
+                | b'#'
+        )
+}
+
 /// The tokenizer: borrows the scanner's reusable buffers.
 pub(crate) struct Lexer<'a> {
     src: &'a [u8],
@@ -634,10 +669,12 @@ impl<'a> Lexer<'a> {
                 while matches!(self.at(q), b' ' | b'\t') {
                     q += 1;
                 }
+                // tree-sitter-elixir's external scanner takes `not in` only when a token
+                // ends after `in` (`not in?(x)` is `not` applied to the call `in?(x)`).
                 if q > p
                     && self.at(q) == b'i'
                     && self.at(q + 1) == b'n'
-                    && !IDENT[self.at(q + 2) as usize]
+                    && is_token_end(self.at(q + 2))
                 {
                     self.pos = q + 2;
                     self.push(T::Op, Op::NotIn as u8, start, q + 2);

@@ -4,6 +4,7 @@ use tree_sitter::{InputEdit, Parser, Tree};
 
 use crate::extract::{Extractor, FileSymbols, NONE, TestKind};
 use crate::grammar::Grammar;
+use crate::reextract::{self, Dirty};
 use crate::span::{LineIndex, Pos, Span};
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -38,6 +39,16 @@ pub struct ParsedFile {
     version: u64,
     id: u64,
     stale: bool,
+    /// The tree `symbols` came from, edited along with every edit since (ADR 0201). `None`
+    /// until the first reparse after an extraction: until then `tree` is that tree (the
+    /// replaced tree is kept here instead of being dropped, so this costs no allocation).
+    ext_tree: Option<Tree>,
+    /// Line count of the text `symbols` came from.
+    ext_lines: u32,
+    /// What changed since `symbols` were extracted; `None` if nothing did.
+    dirty: Option<Dirty>,
+    /// Symbol refreshes done edit-locally / in full (tests and benches).
+    refreshes: (u64, u64),
 }
 
 impl std::fmt::Debug for ParsedFile {
@@ -111,8 +122,13 @@ impl ParsedFile {
         let mut extractor = Extractor::new();
         let mut symbols = FileSymbols::default();
         extractor.extract(&tree, text.as_bytes(), &mut symbols);
+        let lines = LineIndex::new(&text);
         Self {
-            lines: LineIndex::new(&text),
+            ext_lines: lines.line_count() as u32,
+            ext_tree: None,
+            dirty: None,
+            refreshes: (0, 0),
+            lines,
             text,
             parser,
             tree,
@@ -192,12 +208,11 @@ impl ParsedFile {
         self.stale
     }
 
-    /// Re-extracts symbols if stale (no-op otherwise).
+    /// Re-extracts symbols if stale (no-op otherwise). When every edit since the last
+    /// extraction lies inside one function or test body, only spans are shifted (ADR 0201).
     pub fn refresh_symbols(&mut self) {
         if self.stale {
-            self.extractor
-                .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
-            self.stale = false;
+            self.update_symbols();
         }
     }
 
@@ -237,9 +252,53 @@ impl ParsedFile {
             .parser
             .parse(self.text.as_bytes(), None)
             .expect("parse without timeout or cancellation always returns a tree");
+        self.extract_all();
+    }
+
+    #[doc(hidden)]
+    /// Test hook: how many symbol refreshes after edits were edit-local and how many full
+    /// (ADR 0201).
+    pub fn refresh_counts(&self) -> (u64, u64) {
+        self.refreshes
+    }
+
+    /// Full extraction; resets the edit-local state.
+    fn extract_all(&mut self) {
         self.extractor
             .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+        self.ext_tree = None;
+        self.ext_lines = self.lines.line_count() as u32;
+        self.dirty = None;
         self.stale = false;
+    }
+
+    /// Brings `symbols` up to date with `tree`: edit-local if possible, else in full.
+    fn update_symbols(&mut self) {
+        let Some(d) = self.dirty else {
+            // Nothing changed since the extraction.
+            self.stale = false;
+            return;
+        };
+        if let Some(old) = &self.ext_tree
+            && reextract::refresh(
+                old,
+                &self.tree,
+                self.text.as_bytes(),
+                &self.lines,
+                self.ext_lines,
+                d,
+                &mut self.symbols,
+            )
+        {
+            self.ext_tree = None;
+            self.ext_lines = self.lines.line_count() as u32;
+            self.dirty = None;
+            self.stale = false;
+            self.refreshes.0 += 1;
+            return;
+        }
+        self.refreshes.1 += 1;
+        self.extract_all();
     }
 
     fn apply_one(&mut self, start: usize, old_end: usize, new_text: &str) {
@@ -258,14 +317,24 @@ impl ParsedFile {
             .apply_edit(start as u32, old_end as u32, new_text);
         let new_end = start + new_text.len();
         let new_end_pos = self.lines.pos(new_end as u32);
-        self.tree.edit(&InputEdit {
+        let edit = InputEdit {
             start_byte: start,
             old_end_byte: old_end,
             new_end_byte: new_end,
             start_position: start_pos.to_point(),
             old_end_position: old_end_pos.to_point(),
             new_end_position: new_end_pos.to_point(),
-        });
+        };
+        self.tree.edit(&edit);
+        if let Some(t) = &mut self.ext_tree {
+            t.edit(&edit);
+        }
+        self.dirty = Some(Dirty::add(
+            self.dirty,
+            start as u32,
+            old_end as u32,
+            new_text.len() as u32,
+        ));
         self.version += 1;
     }
 
@@ -275,14 +344,16 @@ impl ParsedFile {
             .parser
             .parse(self.text.as_bytes(), Some(&self.tree))
             .expect("parse without timeout or cancellation always returns a tree");
-        self.tree = new_tree;
+        let old = std::mem::replace(&mut self.tree, new_tree);
+        if self.ext_tree.is_none() {
+            // `old` is the tree the symbols came from, edited since.
+            self.ext_tree = Some(old);
+        }
     }
 
     fn reparse(&mut self) {
         self.reparse_tree();
-        self.extractor
-            .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
-        self.stale = false;
+        self.update_symbols();
     }
 
     /// Human-readable dump of all extracted facts (golden-test format; see [`crate::dump`]).
@@ -305,10 +376,9 @@ impl ParsedFile {
     }
 
     #[doc(hidden)]
-    /// Benchmark hook: re-runs extraction on the current tree.
+    /// Benchmark hook: re-runs the full extraction on the current tree.
     pub fn bench_reextract(&mut self) {
-        self.extractor
-            .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+        self.extract_all();
     }
 }
 

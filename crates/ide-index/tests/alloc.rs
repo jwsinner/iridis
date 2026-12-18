@@ -212,8 +212,8 @@ fn steady_state_allocations() {
     // tree-sitter's own allocations are bounded (measured; see docs/perf/a-10-index.md).
     // Ceilings are 2x the measured values so regressions are caught.
     assert!(edit_c <= 800.0, "tree-sitter allocations on edit: {edit_c}");
-    // Measured 1238 at 50k lines vs 369 at 3k lines: sublinear in file size (16x bytes, 3.4x
-    // allocations), from re-reducing the top-level `source` repetition after the edit.
+    // Measured 1011 at 50k lines vs 136 at 3k lines (with ADRs 0200/0201; 1238 vs 369
+    // before): sublinear in file size, from re-reducing the top-level `source` repetition.
     assert!(
         big_c <= 2600.0,
         "tree-sitter allocations on edit (50k lines): {big_c}"

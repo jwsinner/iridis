@@ -20,6 +20,7 @@ mod grammar;
 mod highlight;
 mod intern;
 mod parsed;
+mod reextract;
 mod scan;
 mod span;
 mod table;
@@ -45,6 +46,14 @@ pub use workspace::{
 };
 
 /// The tree-sitter Elixir language, for callers that need raw trees (tests, tools).
+///
+/// This is tree-sitter-elixir with `end` lexed as a reserved word (ADR 0200).
 pub fn elixir_language() -> tree_sitter::Language {
     grammar::Grammar::get().elixir.clone()
+}
+
+/// Whether [`elixir_language`] carries the reserved-`end` lexer patch (ADR 0200); false
+/// only if the bundled grammar's layout changed, which a test catches.
+pub fn elixir_language_is_patched() -> bool {
+    grammar::Grammar::get().patched
 }

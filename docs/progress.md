@@ -223,3 +223,17 @@ Running log of ticket work, decisions and deviations, newest first.
   programs ignore EOF reports Forced instead of a falsely Graceful stop that leaked them.
   macOS is compile-checked only. ADR 0212's CI text (real-BEAM proc tests, plus a
   `proc-macos` job) stays proposed until GitHub Actions billing is back.
+- **index.reparse fixed** (ADRs 0200–0202): p95 on parse-3k went from 6.6 ms to 0.10 ms (budget 2 ms).
+  Root cause: tree-sitter-elixir 0.3.5 has no `word` rule, so in stab clauses a GLR
+  "phantom" version lexes `end` as an identifier and survives to EOF. That makes every node
+  fragile, so incremental reparse reuses nothing. Fix: a load-time reserved-`end` lexer
+  wrapper on a copy of the ABI-14 `TSLanguage`; it is guarded and falls back, `patch_is_applied`
+  fails if it stops applying, and the grammar is now pinned `=0.3.5`. Trees are identical on
+  all 4,525 corpus files. Plus an edit-local symbol refresh that matched a full extraction in
+  all 84,105 corpus cases, with 0 allocations. Per-keystroke `edit`: 10k 32 → 0.25 ms, 50k
+  236 → about 2 ms; Callgrind −97 to −99.8%. Cold parse 10k: 60 → about 48 ms. Scanner
+  `not in?` fixed; scan_diff is 0 differing on 4,525 files. The lead applied ADR 0202: the
+  CI fixtures job gates on scan_diff, reserved_end and incremental again. Left: about 1 µs
+  per sibling at 200k lines (12–40 ms keystroke), `outline_into` takes about 22 ms at 200k, and an
+  upstream report is drafted in docs/upstream/ but not filed. The lane's download of the
+  tree-sitter CLI was refused by the permission classifier, and it did not work around that.
