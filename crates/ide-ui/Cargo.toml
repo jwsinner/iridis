@@ -22,6 +22,8 @@ gpui-kit = { version = "=1.0.0", features = ["tree-sitter-elixir"] }
 tree-sitter-heex = "=0.8.1"
 log = "0.4"
 ide-fs = { path = "../ide-fs" }
+# The editor's LSP provider traits return `anyhow::Result` (already in the tree via gpui).
+anyhow = "1"
 # Wakes the UI thread from ide-fs's workspace thread (already in the tree via gpui).
 async-channel = "2"
 ide-index = { path = "../ide-index" }

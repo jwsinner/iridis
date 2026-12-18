@@ -22,6 +22,7 @@ use std::time::Instant;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_resizable, resizable_panel,
+    v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -43,8 +44,11 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 
 #[path = "workspace_files.rs"]
 mod file_ops;
+#[path = "workspace_lsp.rs"]
+mod lsp_ui;
 #[path = "workspace_trust.rs"]
 mod trust_flow;
+use lsp_ui::LspUi;
 use trust_flow::TrustUi;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,6 +91,8 @@ pub struct Workspace {
     trust: crate::trust::Shared,
     /// The open folder's trust state (banner, status item).
     trust_ui: TrustUi,
+    /// The bottom panel (PROBLEMS, REFERENCES; C-04).
+    lsp_ui: LspUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -128,6 +134,9 @@ impl Workspace {
         let services = cx.new(ProjectServices::new);
         let consent = crate::trust::expert_consent(&crate::trust::lock(&trust));
         services.update(cx, |s, _| s.set_download_consent(consent));
+        let client = services.read(cx).client();
+        editors.update(cx, |e, _| e.set_lsp(client));
+        let lsp_ui = LspUi::new(window, cx);
 
         let subs = vec![
             cx.subscribe_in(
@@ -182,6 +191,10 @@ impl Workspace {
                     EditorsEvent::Saved(path) => {
                         this.services.update(cx, |s, cx| s.file_changed(path, cx))
                     }
+                    EditorsEvent::Problems => this.problems_changed(cx),
+                    EditorsEvent::References(symbol, locs) => {
+                        this.show_references(symbol.clone(), locs, cx)
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -200,6 +213,9 @@ impl Workspace {
                     ev @ ServicesEvent::ExpertConsent { .. } => {
                         this.trust_services_event(ev, window, cx)
                     }
+                    ev @ (ServicesEvent::Expert(_)
+                    | ServicesEvent::Session
+                    | ServicesEvent::Diagnostics(_)) => this.lsp_services_event(ev, window, cx),
                 },
             ),
             cx.subscribe_in(
@@ -207,6 +223,8 @@ impl Workspace {
                 window,
                 |this, _, ev: &StatusEvent, window, cx| match ev {
                     StatusEvent::Trust => this.trust_clicked(window, cx),
+                    StatusEvent::Expert => this.show_expert_details(window, cx),
+                    StatusEvent::Problems => this.toggle_problems(window, cx),
                 },
             ),
             // Another window may have trusted or revoked this folder (ADR 0135).
@@ -244,6 +262,7 @@ impl Workspace {
             services,
             trust,
             trust_ui: TrustUi::default(),
+            lsp_ui,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -1372,7 +1391,18 @@ impl Render for Workspace {
             theme.foreground,
             theme.font_family.clone(),
         );
-        let editors = self.editors.clone();
+        let editors: AnyElement = match self.render_bottom(cx) {
+            Some(bottom) => v_resizable("editor-bottom-split")
+                .child(resizable_panel().child(self.editors.clone()))
+                .child(
+                    resizable_panel()
+                        .size(px(220.))
+                        .size_range(px(96.)..px(640.))
+                        .child(bottom),
+                )
+                .into_any_element(),
+            None => self.editors.clone().into_any_element(),
+        };
         let main: AnyElement = if self.nav_visible {
             let nav = self.render_nav(cx);
             h_resizable("workspace-split")
@@ -1530,6 +1560,46 @@ impl Render for Workspace {
                     this.restore_unsaved(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
+                this.editor_action(
+                    Box::new(gpui_kit::component::input::GoToDefinition),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &ShowHover, window, cx| {
+                this.editor_action(Box::new(gpui_kit::component::input::ShowHover), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TriggerSuggest, window, cx| {
+                this.editor_action(
+                    Box::new(gpui_kit::component::input::ShowCompletions),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &FindReferences, _, cx| {
+                this.editors.update(cx, |e, cx| e.find_references(cx))
+            }))
+            .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+                this.editors.update(cx, |e, cx| e.navigate_back(window, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleProblems, window, cx| {
+                    this.toggle_problems(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &RestartExpert, _, cx| {
+                let ok = this.services.update(cx, |s, cx| s.restart_expert(cx));
+                let msg = if ok {
+                    "Restarting Expert…"
+                } else {
+                    "Expert is not running in this folder"
+                };
+                this.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+            }))
+            .on_action(cx.listener(|this, _: &ExpertDetails, window, cx| {
+                this.show_expert_details(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.confirm_close(true, window, cx) {
                     cx.quit();
@@ -1612,6 +1682,12 @@ fn command_items(trusted: bool) -> Rc<[PickerItem]> {
             disabled: match c.name {
                 "Open IEx" if !trusted => Some("Trust this folder to run project code".into()),
                 "Open IEx" => Some("Comes with the run dock (not in this build)".into()),
+                "Go to Definition" | "Find References" | "Show Hover" | "Trigger Suggest"
+                | "Restart Expert"
+                    if !trusted =>
+                {
+                    Some("Needs Expert: trust this folder to start it".into())
+                }
                 _ => None,
             },
         })
