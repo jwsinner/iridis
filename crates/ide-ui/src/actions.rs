@@ -36,6 +36,7 @@ actions!(
         TrustFolder,
         RevokeTrust,
         ManageTrustedFolders,
+        ToolchainDoctor,
         NewFile,
         NewFolder,
         RenameEntry,
@@ -614,6 +615,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "trust list security settings revoke",
         shortcut: "",
         action: || Box::new(ManageTrustedFolders),
+    },
+    CommandSpec {
+        name: "Elixir Toolchain…",
+        aliases: "toolchain doctor install elixir erlang otp setup path version asdf mise homebrew",
+        shortcut: "",
+        action: || Box::new(ToolchainDoctor),
     },
     CommandSpec {
         name: "Toggle Light/Dark Theme",

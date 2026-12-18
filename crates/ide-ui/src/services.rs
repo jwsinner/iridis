@@ -64,9 +64,18 @@ pub fn job_queue() -> JobQueue {
 pub fn static_toolchain(sup: &Supervisor, root: &Path, env: HostEnv) -> Toolchain {
     let mut req = Request::untrusted(root);
     req.env = env;
-    let tc = ide_mix::resolve(sup, &req);
+    let tc = resolve_toolchain(sup, &req);
     debug_assert_eq!(tc.spawned, 0, "untrusted resolution spawned");
     tc
+}
+
+/// Resolves a project's toolchain (ADR 0051), falling back to a pair in the official
+/// installer's directory (`~/.elixir-install`, where Iridis installs; ADR 0385) when nothing
+/// usable is found otherwise. The fallback reads files only; it costs nothing when the first
+/// resolution is usable. Blocking: call it off the UI thread.
+pub fn resolve_toolchain(sup: &Supervisor, req: &Request) -> Toolchain {
+    let layout = ide_toolchain::Layout::from_env(&req.env);
+    ide_toolchain::resolve::resolve(sup, req, layout.as_ref())
 }
 
 /// Status-bar state for a statically resolved toolchain.
@@ -163,7 +172,7 @@ impl Pipeline {
                 let sup = supervisor();
                 let root = token.root().to_owned();
                 perf::mark(Phase::ToolchainResolveStart);
-                let tc = Arc::new(ide_mix::resolve(&sup, &Request::trusted(&token)));
+                let tc = Arc::new(resolve_toolchain(&sup, &Request::trusted(&token)));
                 perf::mark(Phase::ToolchainResolveEnd);
                 let _ = tc_tx.send(tc.clone());
                 let has_mix = root.join("mix.exs").is_file();
@@ -532,6 +541,26 @@ impl ProjectServices {
         v
     }
 
+    /// The open project's resolved toolchain: the trusted resolution, else the static one
+    /// (untrusted); `None` while resolving. For the toolchain doctor (C-14).
+    pub fn current_toolchain(&self) -> Option<Arc<Toolchain>> {
+        self.toolchain.clone().or_else(|| self.static_tc.clone())
+    }
+
+    /// The open project's root.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// Starts the open project's services again, from a fresh toolchain resolution (after
+    /// the toolchain doctor installed one; C-14).
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        if let Some(root) = self.root.clone() {
+            let token = self.token.clone().filter(TrustedProject::is_valid);
+            self.open(root, token, None, cx);
+        }
+    }
+
     /// Starts the services for `root`, dropping those of the previous project. With a
     /// `token` (trusted) the executing pipeline runs: `prefetched` if `main()` already
     /// started it for this folder (see `prefetch`), else a new one. Without, only the static
@@ -573,8 +602,9 @@ impl ProjectServices {
                     .await;
                 this.update(cx, |this, cx| {
                     log::info!("project toolchain (static, untrusted): {}", tc.summary());
-                    cx.emit(ServicesEvent::Toolchain(static_status(&tc)));
+                    let status = static_status(&tc);
                     this.static_tc = Some(Arc::new(tc));
+                    cx.emit(ServicesEvent::Toolchain(status));
                 })
                 .ok();
             });
@@ -634,10 +664,10 @@ impl ProjectServices {
             tc.spawned,
             tc.elapsed.as_secs_f64() * 1000.0
         );
+        self.toolchain = Some(tc.clone());
         cx.emit(ServicesEvent::Toolchain(status::Toolchain::Done(
             ElixirProbe::from_toolchain(&tc),
         )));
-        self.toolchain = Some(tc.clone());
         self.formatter_ready = Err("Preparing the IDE's ExUnit formatter".into());
         cx.emit(ServicesEvent::Runnable);
         if !tc.is_usable() {
@@ -886,7 +916,7 @@ impl ProjectServices {
                     let provisional = files::detect(&root);
                     let tc = match tc {
                         Some(tc) if !reresolve => tc,
-                        _ => Arc::new(ide_mix::resolve(&sup, &Request::trusted(&token))),
+                        _ => Arc::new(resolve_toolchain(&sup, &Request::trusted(&token))),
                     };
                     let r = if root.join("mix.exs").is_file() {
                         run_probe(&sup, &token, &tc)

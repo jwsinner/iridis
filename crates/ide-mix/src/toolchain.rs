@@ -183,6 +183,10 @@ pub enum Method {
     LoginShell,
     /// A version manager (run, or its install directory located statically).
     Manager(Manager),
+    /// A toolchain in the official installer's directory (`~/.elixir-install`), used
+    /// because nothing else resolved to a usable toolchain (ticket C-14, ADR 0385; set by
+    /// `ide_toolchain::resolve`, never by [`resolve`] itself).
+    Installed,
 }
 
 impl std::fmt::Display for Method {
@@ -192,6 +196,7 @@ impl std::fmt::Display for Method {
             Self::Inherited => f.write_str("inherited PATH"),
             Self::LoginShell => f.write_str("login shell PATH"),
             Self::Manager(m) => m.fmt(f),
+            Self::Installed => f.write_str("~/.elixir-install"),
         }
     }
 }

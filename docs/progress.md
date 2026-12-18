@@ -4,6 +4,32 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **C-14** toolchain doctor and installer, core and GUI (ADRs 0380–0387; founder request):
+  - New crate `ide-toolchain`. Installs prebuilt Erlang/OTP and Elixir per user into the
+    official installer's layout (`~/.elixir-install/installs/…`), never a source build:
+    builds.hex.pm on Linux (Ubuntu build line chosen by glibc, so Debian, Fedora and RHEL
+    work too), erlef/otp_builds on macOS, the erlang/otp zip on Windows, elixir-lang
+    releases for Elixir. Every archive is SHA-256 checked before extraction (27 digests
+    pinned for the window's tested pairs, the publisher's list otherwise; no digest, no
+    install). Staged in `tmp/`, committed by rename, checked by starting `erl` and
+    `elixir`, then Hex and Rebar; any failure or cancel removes everything that run made.
+  - Resolution falls back to an installed pair only when nothing usable is found
+    otherwise (`Method::Installed`), so asdf, mise, Homebrew and `PATH` setups are used as
+    they are, and every process the IDE starts gets the installed toolchain's `PATH`.
+  - GUI: "Set Up Elixir…" banner when Elixir or OTP is missing, a clickable status-bar
+    toolchain item and **Elixir Toolchain…** in the palette open the doctor in the editor
+    area: what was found and from where, the project's request and mismatches, window
+    and Expert support, the plan with every URL before **Download and Install**,
+    progress, Cancel. **Add to my shell profile…** shows the exact lines per shell, then
+    writes a marked block with a backup (Windows: the user `Path`).
+  - Linux clean account (scratch HOME, bare `PATH`): install 5.1–8.3 s (85 MB, Hex
+    included; 19 s once on a slow download), then `mix test` on the library fixture passes (22 tests) through the
+    trusted fallback; also on Debian 13. Detection 0.12–0.39 ms p95, no process, off the
+    UI thread; ADR 0384 proposes a `toolchain.detect` budget (exact TOML).
+  - Fixed on the way: the services now store the toolchain before announcing it; the
+    install lock tolerates a fork briefly holding it.
+  - For the founder: macOS and Windows clean-account checks (lists in
+    `docs/demo/README-macos.md` and `README-windows.md`).
 - **C-07** formatting, core and GUI (ADRs 0360–0364):
   - Route: Expert first, when it is ready and has the buffer's version. Otherwise, or on
     `null`/error, or if Expert hasn't answered after 1 s, Iridis runs its own `mix format`
@@ -638,3 +664,14 @@ Running log of ticket work, decisions and deviations, newest first.
   format in a 10k-line file from ~100 ms to ~5 ms. The lead applied ADR 0364's `format.time`
   budget (p95 ≤ 16 ms on large-file-10k; measured 5.3–5.4 ms). Open: a whole-file reformat
   still costs 65–73 ms on the UI thread, and that step has no budget yet.
+- **C-14 merged** (ADRs 0380–0387, new crate `ide-toolchain`). If Elixir or OTP is missing,
+  a banner opens the toolchain doctor (found/requested versions, sources, mismatches,
+  Expert support). Install is two clicks: prebuilt OTP and Elixir per user into
+  `~/.elixir-install` (the official installer's layout), each archive SHA-256-checked
+  (27 pinned digests, else the publisher's list, else refused), cancellable with full
+  rollback. Everything Iridis starts gets the installed toolchain's PATH; shell profiles
+  change only through a separate opt-in that shows the exact lines. Linux clean-account
+  install 5.1–8.3 s, then `mix test` passes; detection p95 < 0.6 ms off the UI thread, no
+  `ttw.s1` change. The lead applied ADR 0384's `toolchain.detect` budget (p95 ≤ 5 ms).
+  Founder checks on macOS and Windows are listed in both demo READMEs.
+- Two `ide-git` `no_writes` tests failed once at load average ~23 during the C-14 merge checks and passed on the full re-run and 5 repeat runs; ticket Q-01 makes them deterministic.

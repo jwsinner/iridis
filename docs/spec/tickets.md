@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are done (ADRs 0310–0314; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`); their GUI halves are not started (checklists at the end of the ide-mix and ide-hex READMEs). C-07 is done, core and GUI (ADRs 0360–0364; the `format.time` budget is proposed in ADR 0364). Not started: B-07, C-03, C-06, C-10, C-14 (queued).
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 core are done (ADRs 0310–0314; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`); their GUI halves are not started (checklists at the end of the ide-mix and ide-hex READMEs). C-07 is done, core and GUI (ADRs 0360–0364; the `format.time` budget is proposed in ADR 0364). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). Not started: B-07, C-03, C-06, C-10.
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -601,7 +601,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 *Refined by ADRs 0312–0313.* **Core** (`ide-hex::fetch`, done): `DepTransaction` snapshots `mix.exs` and `mix.lock` before the edit, runs `mix deps.get` through the C-05 queue as a user job (stamps taken right before Mix starts), and returns the output, exit status, real lock diff and installed deps, or a `Rollback` that restores a file only while it is exactly what this operation left and lists downloads without removing them. G14/G15 core lines pass against real Mix and Hex with a local Hex repository (`crates/ide-hex/tests/fetch.rs`, gated), including an external `mix.exs` edit during a stalled download and a lock rewritten while the fetch is queued. **GUI** (`ide-ui`): confirm, progress, lock diff, refresh, rollback section (checklist in `crates/ide-hex/README.md`).
 
 ### C-14 — Toolchain doctor and installer
-**Status:** ready (queued 2026-12-18 at the founder's request) · **Depends on:** C-01, A-07 (toolchain resolution, ADR 0051) · **Crates:** `ide-mix` (or a new `ide-toolchain`), `ide-proc`, `ide-ui` · **Spec:** §8.4, F-01 "first-run toolchain doctor" (brought forward) · **Budgets:** none on the open path (detection must not delay `ttw.s1`); new `toolchain.detect` (IDE overhead, measured)
+**Status:** done 2026-12-18, core and GUI (ADRs 0380–0387; Linux clean-account install → `mix test` verified; macOS and Windows to be checked by the founder) · **Depends on:** C-01, A-07 (toolchain resolution, ADR 0051) · **Crates:** `ide-mix` (or a new `ide-toolchain`), `ide-proc`, `ide-ui` · **Spec:** §8.4, F-01 "first-run toolchain doctor" (brought forward) · **Budgets:** none on the open path (detection must not delay `ttw.s1`); new `toolchain.detect` (IDE overhead, measured)
 
 **Why (founder, 2026-12-18):** installing Elixir and Erlang/OTP correctly is a common first hurdle. The IDE should check that they are available and, if not, install them and do the PATH work so Elixir runs properly.
 
@@ -615,6 +615,8 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 - Trust: installing a toolchain is the user's action, not the project's. An untrusted project's `.tool-versions` may pick a version to suggest, but nothing is downloaded or run without an explicit click (G9).
 
 **Acceptance:** on a clean user account per OS (Linux checked here; macOS and Windows on the founder's machines), opening the library fixture with no Elixir installed leads to a working `mix test` through the install flow; an existing asdf/mise/Homebrew install is found and used as is; detection adds nothing to `ttw.s1`; a cancelled or failed install leaves nothing half-installed on PATH; no shell file changes without the opt-in.
+
+*Refined by ADRs 0380–0387.* New crate `ide-toolchain`: prebuilt OTP and Elixir in the official installer's layout (`~/.elixir-install`), SHA-256 verified (27 digests pinned for the window's tested pairs, the publisher's list otherwise; ADR 0381), staged and committed by rename with rollback (ADR 0382); selection from the project's version files as a suggestion (ADR 0383); doctor model (ADR 0384); resolution falls back to an installed pair only when nothing else is usable, so every spawned process gets its `PATH` from it (ADR 0385); shell-profile opt-in with exact lines, backup and remove (ADR 0386); GUI doctor view, banner, status item, Hex/Rebar step (ADR 0387). Measurements: `docs/perf/c-14-toolchain.md`. Not built: uninstall, sigstore verification, musl/source builds.
 
 ### 7.4 Phase D — ExUnit cockpit (W2) ◆
 
@@ -890,6 +892,15 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Scope:** break down the tail (worker decode vs the wait for the UI thread vs apply); keep the apply on the UI thread to a pointer swap; make the apply independent of frame rendering where GPUI allows; same treatment for any other off-thread result applied the same way (git status, the workspace index, test results) if the breakdown shows the same cause.
 
 **Acceptance:** `runtime-otp-lab-10k` p95 within both budgets on the software renderer and on the Intel GPU (10 runs each, interleaved with main); `edit.input` not worse.
+
+### Q-01 — Tests that fail under machine load
+**Status:** ready · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none
+
+**Why:** `ide-git`'s `tests/no_writes.rs` (`git_status_itself_writes_the_index_and_the_snapshot_sees_it`, `nothing_ide_git_does_writes`) failed in a full workspace run at load average ~23 on 2026-12-18 and passed alone and in 5 repeat runs. Both build a "racy" repository whose state depends on how close in time files and the index are written. The P-05 lane saw an `ide-git` `stat_cache` failure the same way. Agents share this machine, so load is normal here.
+
+**Goal:** tests set up timestamp-sensitive state explicitly (set mtimes; don't rely on sleeps) and pass at any load.
+
+**Acceptance:** the two tests and `stat_cache` pass 50 times in a row while `cargo test --workspace` runs alongside; a grep of the workspace tests for timing-based setups (`sleep` before asserting on file state) is reviewed and fixed where it matters.
 
 ---
 

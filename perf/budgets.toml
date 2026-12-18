@@ -191,3 +191,16 @@ fixture = "large-file-10k"
 percentile = 95
 unit = "ms"
 threshold = 16.0
+
+# Toolchain detection for a restricted project (C-14, ADR 0384): ADR 0051 resolution with
+# the ~/.elixir-install fallback (files only, no process) plus the doctor's report, host
+# release build, off the UI thread (never on the ttw.s1 path). Measured by
+# `cargo run --release -p ide-toolchain --example detect -- fixtures/library` with nothing
+# installed, with a PATH toolchain and with an installed pair; the budget applies to each.
+# Measured 2026-12-18: p95 0.26-0.58 ms (resolve + report).
+[[budget]]
+metric = "toolchain.detect"
+fixture = "library"
+percentile = 95
+unit = "ms"
+threshold = 5.0

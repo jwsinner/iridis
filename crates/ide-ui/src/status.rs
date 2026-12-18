@@ -53,6 +53,8 @@ pub enum StatusEvent {
     Tests,
     /// The git item was clicked (CHANGES, refreshed).
     Git,
+    /// The toolchain item was clicked (the toolchain doctor; C-14).
+    Toolchain,
 }
 
 /// The status bar.
@@ -370,13 +372,18 @@ impl Render for StatusBar {
             .when(!tc_text.is_empty(), |d| {
                 d.child(
                     div()
+                        .id("status-toolchain")
                         .px_2()
+                        .h_full()
                         .flex()
                         .items_center()
                         .gap_1()
+                        .cursor_pointer()
                         .text_color(tc_color)
+                        .hover(move |s| s.bg(hover))
                         .child(Icon::new(IconName::SquareTerminal).xsmall())
-                        .child(tc_text),
+                        .child(tc_text)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Toolchain))),
                 )
             })
             .children(expert)

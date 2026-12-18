@@ -115,6 +115,9 @@ pub enum ProblemKind {
     StaticOnly,
     /// Standard-library `JSON` is missing (Elixir < 1.18): the project probe cannot run.
     NoJson,
+    /// Nothing else resolved to a usable toolchain, so one from the official installer's
+    /// directory (`~/.elixir-install`) is used (ticket C-14, ADR 0385).
+    UsingInstalled,
 }
 
 /// One doctor finding.
@@ -133,7 +136,8 @@ pub struct Problem {
 }
 
 impl Problem {
-    pub(crate) fn new(kind: ProblemKind, severity: Severity, message: impl Into<String>) -> Self {
+    /// A problem without fix or detail.
+    pub fn new(kind: ProblemKind, severity: Severity, message: impl Into<String>) -> Self {
         Self {
             kind,
             severity,
@@ -143,12 +147,14 @@ impl Problem {
         }
     }
 
-    pub(crate) fn fix(mut self, fix: impl Into<String>) -> Self {
+    /// With a suggested action.
+    pub fn fix(mut self, fix: impl Into<String>) -> Self {
         self.fix = Some(fix.into());
         self
     }
 
-    pub(crate) fn detail(mut self, detail: impl Into<String>) -> Self {
+    /// With copyable detail text.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self
     }
