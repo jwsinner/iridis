@@ -4,6 +4,7 @@
 //! the UI thread; afterwards the folder is refreshed at once instead of waiting for the
 //! watcher's debounce, and open tabs follow the `Changes` event (moved / deleted).
 
+use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -123,7 +124,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(div().text_color(muted).child(label.clone()))
                         .child(Input::new(&input))
                         .children(
@@ -279,7 +280,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .text_sm()
+                        .text_ui()
                         .child(what.clone())
                         .child(div().text_color(muted).child("This cannot be undone.")),
                 )

@@ -14,6 +14,7 @@
 //! `FilePlan::apply_to_disk` (re-checks the disk, atomic write) on the background executor.
 //! Refusals join the conflict list, and the search runs again.
 
+use crate::design::TypeScale as _;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -658,7 +659,7 @@ impl SearchPanel {
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_sm()
+                .text_ui()
                 .overflow_hidden()
                 .whitespace_nowrap();
             let el = match row {
@@ -666,7 +667,7 @@ impl SearchPanel {
                     let (name, why) = &self.conflicts[i as usize];
                     base.child(Icon::new(IconName::TriangleAlert).xsmall().text_color(warn))
                         .child(div().flex_none().text_color(fg).child(name.clone()))
-                        .child(div().text_xs().text_color(muted).child(why.clone()))
+                        .child(div().text_small().text_color(muted).child(why.clone()))
                         .into_any_element()
                 }
                 Row::File(fi) => {
@@ -686,14 +687,14 @@ impl SearchPanel {
                         .child(
                             div()
                                 .flex_1()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child(f.dir.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child(f.lines.len().to_string()),
                         )
@@ -718,14 +719,14 @@ impl SearchPanel {
                             div()
                                 .flex_none()
                                 .w(px(34.))
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child((line + 1).to_string()),
                         )
                         .child(
                             div()
                                 .font_family(mono.clone())
-                                .text_xs()
+                                .text_small()
                                 .text_color(fg)
                                 .child(StyledText::new(l.text.clone()).with_highlights(hl)),
                         )
@@ -758,7 +759,7 @@ impl SearchPanel {
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child(format!("{on} of {total}")),
                     )
@@ -786,14 +787,14 @@ impl SearchPanel {
                             div()
                                 .flex_none()
                                 .w(px(34.))
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child((v.line + 1).to_string()),
                         )
                         .child(
                             div()
                                 .font_family(mono.clone())
-                                .text_xs()
+                                .text_small()
                                 .text_color(if on { fg } else { muted })
                                 .child(StyledText::new(v.text.clone()).with_highlights(hl)),
                         )
@@ -823,23 +824,28 @@ impl Render for SearchPanel {
             };
         let has_replace = !self.replace.read(cx).value().is_empty();
         let can_preview = has_replace && !self.results.is_empty() && self.running.is_none();
-        let actions = if self.plan.is_some() {
-            let n = self.plan.as_ref().map_or(0, |p| p.plan.edit_count());
-            div()
-                .flex()
-                .gap_1()
+        // Preview, then a confirm step whose actions stay visible below the edits, however
+        // many there are (the primary-action rule, ADR 0453).
+        let footer = self.plan.as_ref().map(|p| {
+            let n = p.plan.edit_count();
+            let files = p.files.len();
+            crate::design::ui::footer(cx)
                 .child(
-                    Button::new("search-apply")
-                        .label(format!("Replace {n}"))
-                        .xsmall()
-                        .primary()
-                        .disabled(n == 0 || self.planning)
-                        .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(muted)
+                        .child(format!(
+                            "{n} replacement{} in {files} file{}",
+                            plural(n),
+                            plural(files)
+                        )),
                 )
                 .child(
                     Button::new("search-cancel-plan")
                         .label("Cancel")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan = None;
@@ -848,20 +854,25 @@ impl Render for SearchPanel {
                             cx.notify();
                         })),
                 )
-                .into_any_element()
-        } else {
-            Button::new("search-preview")
-                .label("Preview Replace")
-                .xsmall()
-                .outline()
-                .disabled(!can_preview || self.planning)
-                .on_click(cx.listener(|this, _, _, cx| this.preview(cx)))
-                .into_any_element()
-        };
+                .child(
+                    Button::new("search-apply")
+                        .label(format!("Replace {n}"))
+                        .small()
+                        .primary()
+                        .disabled(n == 0 || self.planning)
+                        .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
+                )
+        });
+        let actions = Button::new("search-preview")
+            .label("Preview Replace")
+            .xsmall()
+            .outline()
+            .disabled(!can_preview || self.planning || self.plan.is_some())
+            .on_click(cx.listener(|this, _, _, cx| this.preview(cx)));
         let busy = self.running.is_some() || self.planning;
         let status = self.status_line();
         let body = if self.rows.is_empty() {
-            div().into_any_element()
+            div().flex_1().into_any_element()
         } else {
             div()
                 .relative()
@@ -936,13 +947,14 @@ impl Render for SearchPanel {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_xs()
+                            .text_small()
                             .text_color(if self.error.is_some() { danger } else { muted })
                             .when(busy, |d| d.child(Spinner::new().xsmall().color(muted)))
                             .child(status),
                     ),
             )
             .child(body)
+            .children(footer)
     }
 }
 

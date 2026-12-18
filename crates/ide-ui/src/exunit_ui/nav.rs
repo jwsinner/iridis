@@ -12,6 +12,7 @@
 //! known after a run"), tests a run no longer reported, results from an older version of
 //! the file ("outdated"), and results of stale runs. Never-run static tests are dimmed.
 
+use crate::design::{TypeScale as _, radius, size, space};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -30,6 +31,12 @@ use super::shared::{SharedRef, lock};
 
 const ROW_H: f32 = 22.;
 const INDENT: f32 = 14.;
+/// Left padding of a depth-0 row, inside the row's inset pill.
+const ROW_PAD: f32 = 6.;
+/// Columns of the chevron, the status icon and the kind letter.
+const CHEVRON_W: f32 = 14.;
+const STATUS_W: f32 = 16.;
+const KIND_W: f32 = 14.;
 
 /// What the navigator asks the workspace to do.
 pub enum NavEvent {
@@ -410,16 +417,17 @@ impl TestsNav {
                 .flex()
                 .items_center()
                 .gap_1()
-                .pl(px(6. + depth as f32 * INDENT))
+                .pl(px(ROW_PAD + depth as f32 * INDENT))
                 .pr_1()
-                .text_sm()
+                .rounded(radius::SM)
+                .text_ui()
                 .text_color(if dim { muted } else { fg })
                 .when(selected, |d| d.bg(sel_bg))
                 .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
                 .child(
                     div()
                         .id(("test-chev", ix))
-                        .w(px(14.))
+                        .w(px(CHEVRON_W))
                         .flex_none()
                         .children(chevron.map(|open| {
                             Icon::new(if open {
@@ -437,13 +445,13 @@ impl TestsNav {
                             }))
                         }),
                 )
-                .child(div().w(px(16.)).flex_none().children(status))
+                .child(div().w(px(STATUS_W)).flex_none().children(status))
                 .when(!kind_badge.is_empty(), |d| {
                     d.child(
                         div()
-                            .w(px(14.))
+                            .w(px(KIND_W))
                             .flex_none()
-                            .text_xs()
+                            .text_small()
                             .font_weight(FontWeight::BOLD)
                             .text_color(kind_color)
                             .child(kind_badge),
@@ -461,12 +469,18 @@ impl TestsNav {
                     div()
                         .flex_none()
                         .px_1()
-                        .text_xs()
+                        .text_small()
                         .text_color(color)
                         .child(b)
                 }))
                 .when(!detail.is_empty(), |d| {
-                    d.child(div().flex_none().text_xs().text_color(muted).child(detail))
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_small()
+                            .text_color(muted)
+                            .child(detail),
+                    )
                 })
                 .when_some(target.clone(), |d, (t, title)| {
                     let (tip_shared, tip_blocked) = (self.shared.clone(), self.blocked.clone());
@@ -568,12 +582,13 @@ impl TestsNav {
                       tip: SharedString| {
             div()
                 .id(id)
+                .h(size::ICON_BUTTON)
                 .flex()
                 .items_center()
                 .gap_1()
-                .px_1()
-                .rounded_sm()
-                .text_xs()
+                .px(space::S1_5)
+                .rounded(radius::MD)
+                .text_small()
                 .text_color(if off { muted } else { fg })
                 .when(!off, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
                 .child(
@@ -614,14 +629,14 @@ impl TestsNav {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child(summary)
                     .child(
                         div()
                             .ml_auto()
                             .px_1()
-                            .rounded_sm()
+                            .rounded(radius::SM)
                             .border_1()
                             .border_color(accent)
                             .text_color(accent)
@@ -688,8 +703,8 @@ impl TestsNav {
                             .items_center()
                             .gap_1()
                             .px_1()
-                            .rounded_sm()
-                            .text_xs()
+                            .rounded(radius::SM)
+                            .text_small()
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover))
                             .text_color(if stale { fg } else { muted })
@@ -715,7 +730,7 @@ impl TestsNav {
                     ),
             )
             .when(!self.trusted, |d| {
-                d.child(div().px_3().pb_1().text_xs().text_color(muted).child(
+                d.child(div().px_3().pb_1().text_small().text_color(muted).child(
                     "Restricted mode: the tree is read from files. Trust this \
                              folder to run tests.",
                 ))
@@ -781,15 +796,15 @@ impl Render for TestsNav {
             self.recompute(structure);
             super::shared::record_recompute(t0.elapsed());
         }
-        let muted = cx.theme().muted_foreground;
         let header = self.header(cx);
         let body = if self.loaded && self.rows.is_empty() {
-            div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child("No test files (*_test.exs) under the apps' test directories")
-                .into_any_element()
+            crate::design::ui::empty_state(
+                IconName::FlaskConical,
+                "No Tests",
+                "No test files (*_test.exs) under the apps' test directories.",
+                cx,
+            )
+            .into_any_element()
         } else {
             div()
                 .relative()
@@ -802,7 +817,7 @@ impl Render for TestsNav {
                         cx.processor(Self::render_rows),
                     )
                     .size_full()
-                    .py_1()
+                    .p_1()
                     .track_scroll(&self.scroll),
                 )
                 .vertical_scrollbar(&self.scroll)

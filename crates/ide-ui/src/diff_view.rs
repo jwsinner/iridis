@@ -7,6 +7,7 @@
 //! virtualized `Diff` (split or unified), which parses the unified text and highlights
 //! syntax on its own background thread. "Copy as Patch" copies the same unified text.
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -207,10 +208,10 @@ impl DiffView {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(div().text_sm().truncate().child(self.title.clone()))
+                    .child(div().text_ui().truncate().child(self.title.clone()))
                     .child(
                         div()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child(self.subtitle.clone()),
                     ),
@@ -219,7 +220,7 @@ impl DiffView {
                 div()
                     .flex()
                     .gap_1()
-                    .text_xs()
+                    .text_small()
                     .child(div().text_color(success).child(format!("+{a}")))
                     .child(div().text_color(danger).child(format!("−{d}")))
             }))
@@ -293,7 +294,7 @@ impl DiffView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_sm()
+                    .rounded(radius::SM)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
                     .child(Icon::new(IconName::Close).small())
@@ -312,7 +313,7 @@ impl Render for DiffView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(t)
                 .into_any_element()

@@ -11,6 +11,7 @@ pub mod detail;
 pub mod fetch;
 pub mod remove;
 
+use crate::design::{TypeScale as _, size};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -342,12 +343,12 @@ impl PackagesPanel {
         let name = r.name.to_string();
         div()
             .id(("hex-row", ix))
-            .h(px(24.))
+            .h(size::ROW)
             .px_2()
             .flex()
             .items_center()
             .gap_1()
-            .text_sm()
+            .text_ui()
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(
@@ -368,7 +369,7 @@ impl PackagesPanel {
             .child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .text_small()
                     .text_color(if r.installed { success } else { muted })
                     .child(r.status.clone()),
             )
@@ -382,7 +383,7 @@ impl PackagesPanel {
         if self.deps.is_none() {
             return div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child("Reading mix.exs…")
                 .into_any_element();
@@ -390,7 +391,7 @@ impl PackagesPanel {
         if self.installed.is_empty() {
             return div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child("No dependencies declared. Search hex.pm above to add one.")
                 .into_any_element();
@@ -447,12 +448,12 @@ impl PackagesPanel {
             };
             div()
                 .id(("hex-installed", ix))
-                .h(px(24.))
+                .h(size::ROW)
                 .px_2()
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_sm()
+                .text_ui()
                 .hover(move |s| s.bg(hover))
                 .child(
                     div()
@@ -513,10 +514,10 @@ impl PackagesPanel {
                     .px_2()
                     .pt_2()
                     .pb_1()
-                    .text_xs()
+                    .text_small()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
-                    .child("INSTALLED"),
+                    .child("Installed"),
             )
             .children(rows)
             .into_any_element()
@@ -564,7 +565,7 @@ impl Render for PackagesPanel {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .text_sm()
+                .text_ui()
                 .child(div().text_color(danger).child(err))
                 .child(
                     Button::new("hex-retry")
@@ -577,7 +578,7 @@ impl Render for PackagesPanel {
         } else if self.rows.is_empty() {
             div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(if self.loading {
                     "Searching hex.pm…"
@@ -635,7 +636,7 @@ impl Render for PackagesPanel {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child(sort)
                                 .when(self.loading, |d| d.child("searching…")),
@@ -659,7 +660,7 @@ impl Render for PackagesPanel {
                             .py_1()
                             .border_t_1()
                             .border_color(border)
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child(line)
                             .children(warn.map(|w| div().text_color(warning).child(w))),

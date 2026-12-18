@@ -1,6 +1,7 @@
 //! The REFERENCES panel (C-04): Find References' results (Shift+F12), grouped by file, with
 //! each reference's line read from disk off the UI thread.
 
+use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -115,7 +116,7 @@ impl Render for ReferencesPanel {
             return div()
                 .size_full()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(msg)
                 .into_any_element();
@@ -132,7 +133,7 @@ impl Render for ReferencesPanel {
                     .px_2()
                     .flex()
                     .items_center()
-                    .text_sm()
+                    .text_ui()
                     .text_color(muted)
                     .child(format!("{} references to {}", self.count, self.title)),
             )
@@ -163,7 +164,7 @@ fn render_row(ix: usize, row: &Row, cx: &mut Context<ReferencesPanel>) -> AnyEle
             .flex()
             .items_center()
             .gap_2()
-            .text_sm()
+            .text_ui()
             .child(Icon::new(IconName::File).xsmall().text_color(muted))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
             .child(div().text_color(muted).child(format!("{n}")))
@@ -178,14 +179,16 @@ fn render_row(ix: usize, row: &Row, cx: &mut Context<ReferencesPanel>) -> AnyEle
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_sm()
+                .text_ui()
                 .cursor_pointer()
                 .hover(|s| s.bg(hover))
-                .child(div().text_xs().text_color(muted).w(px(64.)).child(format!(
-                    "{}:{}",
-                    at.line + 1,
-                    at.col + 1
-                )))
+                .child(
+                    div()
+                        .text_small()
+                        .text_color(muted)
+                        .w(px(64.))
+                        .child(format!("{}:{}", at.line + 1, at.col + 1)),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(line.clone()))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(ReferencesEvent::Open(path.clone(), at));

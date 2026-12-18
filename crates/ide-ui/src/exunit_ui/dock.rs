@@ -17,6 +17,7 @@
 //! **TEST RESULTS** shows one test's [`FailureView`](ide_exunit::FailureView), built off
 //! the UI thread by [`super::TestsService::failure_view`] ([`super::failure`] draws it).
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -439,7 +440,7 @@ impl RunDock {
                     .h(px(LINE_H))
                     .px_2()
                     .font_family(mono.clone())
-                    .text_xs()
+                    .text_small()
                     .whitespace_nowrap();
                 if extra == 1 && i == 0 {
                     let text: SharedString =
@@ -539,7 +540,7 @@ impl RunDock {
             col = col.child(
                 div()
                     .p_2()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child("No runs yet. Run tests from the TESTS view or the gutter, or Mix tasks from the command palette."),
             );
@@ -562,7 +563,7 @@ impl RunDock {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_xs()
+                            .text_small()
                             .text_color(if it.warm { muted } else { fg })
                             .child(Icon::new(it.icon).xsmall().text_color(it.color))
                             .child(div().flex_1().min_w_0().truncate().child(it.title))
@@ -571,7 +572,7 @@ impl RunDock {
                     .child(
                         div()
                             .pl_4()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .truncate()
                             .child(it.state),
@@ -715,7 +716,7 @@ impl RunDock {
         let command = d.command.clone();
         let warm_row =
             matches!(sel, Sel::Mix(_)) && self.mix.iter().any(|m| m.warm && m.handle.id() == id);
-        let mut head = div().flex().flex_col().px_2().py_1().text_xs();
+        let mut head = div().flex().flex_col().px_2().py_1().text_small();
         head = head.child(
             div()
                 .flex()
@@ -814,7 +815,7 @@ impl RunDock {
         let body = if empty {
             div()
                 .p_2()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child(if d.over {
                     "No output."
@@ -871,7 +872,7 @@ impl Render for RunDock {
                     div()
                         .px_2()
                         .py(px(2.))
-                        .text_xs()
+                        .text_small()
                         .text_color(muted)
                         .child("Expert yields to your build: completions and diagnostics may be slower until it ends."),
                 )
@@ -901,7 +902,7 @@ fn small_button(
         .items_center()
         .gap_1()
         .px_2()
-        .rounded_sm()
+        .rounded(radius::SM)
         .border_1()
         .border_color(border)
         .cursor_pointer()
@@ -1159,7 +1160,7 @@ impl Render for ResultsPanel {
             .gap_2()
             .px_2()
             .h(px(26.))
-            .text_xs()
+            .text_small()
             .text_color(muted)
             .child(format!(
                 "{failing} failing test{}",
@@ -1179,7 +1180,7 @@ impl Render for ResultsPanel {
                         .items_center()
                         .gap_1()
                         .px_2()
-                        .rounded_sm()
+                        .rounded(radius::SM)
                         .when(enabled, |d| d.cursor_pointer())
                         .child(Icon::new(IconName::RotateCcw).xsmall())
                         .child("Rerun All Failed")
@@ -1219,13 +1220,13 @@ impl Render for ResultsPanel {
             }
             (None, Some(e)) => div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(e.clone())
                 .into_any_element(),
             (None, None) => div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(if self.loading {
                     "Loading…"

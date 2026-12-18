@@ -15,6 +15,7 @@
 //! steps). The workspace plans off the UI thread (`workspace_remove.rs`) and runs the
 //! transaction (`workspace_fetch.rs`); this view collects the choice and shows answers.
 
+use crate::design::{TypeScale as _, radius, size};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,6 +28,10 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Si
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_hex::planner::EditPlan;
+
+/// The summary's label column and the preview diff's height.
+const LABEL_COL: Pixels = px(96.);
+const DIFF_H: Pixels = px(200.);
 
 /// A `mix.exs` that declares the dependency.
 #[derive(Clone, Debug)]
@@ -295,7 +300,7 @@ impl RemoveView {
 
     fn section(title: &'static str, muted: Hsla) -> Div {
         div()
-            .text_xs()
+            .text_small()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(muted)
             .child(title)
@@ -323,12 +328,13 @@ impl RemoveView {
             theme.mono_font_family.clone(),
         );
         let row = |label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_sm()
-                .child(div().w(px(96.)).flex_none().text_color(muted).child(label))
+            div().flex().items_center().gap_2().text_ui().child(
+                div()
+                    .w(LABEL_COL)
+                    .flex_none()
+                    .text_color(muted)
+                    .child(label),
+            )
         };
         let mut col = div().flex().flex_col().gap_3();
         // From: the declaring mix.exs.
@@ -371,7 +377,7 @@ impl RemoveView {
                 .into_any_element()
         } else {
             div()
-                .text_sm()
+                .text_ui()
                 .child(
                     self.targets
                         .first()
@@ -381,7 +387,7 @@ impl RemoveView {
         };
         col = col.child(row("From").child(from));
         if let Stage::Failed(m) = &self.stage {
-            col = col.child(div().text_sm().text_color(danger).child(m.clone()));
+            col = col.child(div().text_ui().text_color(danger).child(m.clone()));
         }
         let Some(r) = self.ready() else {
             if matches!(self.stage, Stage::Failed(_)) {
@@ -390,22 +396,22 @@ impl RemoveView {
             return col
                 .child(
                     div()
-                        .text_sm()
+                        .text_ui()
                         .text_color(muted)
                         .child("Reading mix.exs, mix.lock and the workspace index…"),
                 )
                 .into_any_element();
         };
         // The change.
-        col = col.child(Self::section("CHANGE TO MIX.EXS", muted));
+        col = col.child(Self::section("Change to mix.exs", muted));
         col =
             match &r.planned {
                 Planned::Edit { diff, .. } => col.child(
                     div()
-                        .h(px(200.))
+                        .h(DIFF_H)
                         .border_1()
                         .border_color(border)
-                        .rounded_md()
+                        .rounded(radius::MD)
                         .overflow_hidden()
                         .child(Diff::new(diff).change_indicator(DiffChangeIndicator::Bars)),
                 ),
@@ -415,7 +421,7 @@ impl RemoveView {
                     candidates,
                 } => {
                     let mut c = div().flex().flex_col().gap_1().child(
-                        div().text_sm().text_color(warning).child(format!(
+                        div().text_ui().text_color(warning).child(format!(
                             "Iridis will not edit this mix.exs: {reason}. Remove it by hand:"
                         )),
                     );
@@ -435,19 +441,19 @@ impl RemoveView {
                     }
                     col.child(c)
                 }
-                Planned::NotDeclared => col.child(div().text_sm().text_color(muted).child(
+                Planned::NotDeclared => col.child(div().text_ui().text_color(muted).child(
                     "This mix.exs no longer declares it (it changed since PACKAGES read it).",
                 )),
             };
         // Usage.
         let u = &r.usage;
-        col = col.child(Self::section("USE IN PROJECT CODE", muted));
+        col = col.child(Self::section("Use in Project Code", muted));
         let mut usage = div().flex().flex_col().gap_1().child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_sm()
+                .text_ui()
                 .child(
                     Icon::new(if u.warn {
                         IconName::TriangleAlert
@@ -468,7 +474,7 @@ impl RemoveView {
                     .items_center()
                     .gap_2()
                     .pl_6()
-                    .text_sm()
+                    .text_ui()
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .child(div().flex_none().text_color(muted).child(loc.clone()))
@@ -488,22 +494,22 @@ impl RemoveView {
             usage = usage.child(
                 div()
                     .pl_6()
-                    .text_sm()
+                    .text_ui()
                     .text_color(muted)
                     .child(format!("and {} more", u.more)),
             );
         }
         if let Some(n) = &u.note {
-            usage = usage.child(div().pl_6().text_xs().text_color(muted).child(n.clone()));
+            usage = usage.child(div().pl_6().text_small().text_color(muted).child(n.clone()));
         }
         col = col.child(usage);
         // The lock.
-        col = col.child(Self::section("MIX.LOCK", muted));
+        col = col.child(Self::section("mix.lock", muted));
         let mut lock = div().flex().flex_col().gap_1();
         for (t, warn) in &r.lock {
             lock = lock.child(
                 div()
-                    .text_sm()
+                    .text_ui()
                     .when(*warn, |d| d.text_color(warning))
                     .child(t.clone()),
             );
@@ -526,21 +532,11 @@ impl RemoveView {
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, bg) = (theme.muted_foreground, theme.border, theme.background);
-        let mut bar = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(border)
-            .bg(bg);
+        let muted = cx.theme().muted_foreground;
+        let bar = crate::design::ui::footer(cx);
         if let Stage::Applying(msg) = &self.stage {
             return bar
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(Icon::new(IconName::LoaderCircle).small())
                 .child(msg.clone())
@@ -598,13 +594,11 @@ impl RemoveView {
                     }
                 }))
         };
-        bar = bar.child(primary).child(
-            Button::new("remove-cancel")
-                .label("Cancel")
-                .ghost()
-                .small()
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Close))),
-        );
+        let cancel = Button::new("remove-cancel")
+            .label("Cancel")
+            .ghost()
+            .small()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Close)));
         let note: SharedString = match why {
             Some(w) => w.into(),
             None if self.clean => {
@@ -612,15 +606,18 @@ impl RemoveView {
             }
             None => self.command.clone(),
         };
+        // The note leads; Cancel, then the primary action at the trailing edge.
         bar.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(note),
         )
+        .child(cancel)
+        .child(primary)
         .into_any_element()
     }
 }
@@ -630,7 +627,7 @@ impl Render for RemoveView {
         let theme = cx.theme();
         let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
         let header = div()
-            .h(px(40.))
+            .h(size::TAB_STRIP)
             .flex_none()
             .flex()
             .items_center()
@@ -647,7 +644,7 @@ impl Render for RemoveView {
             .when_some(self.version.clone(), |d, v| {
                 d.child(
                     div()
-                        .text_sm()
+                        .text_ui()
                         .text_color(muted)
                         .child(format!("locked {v}")),
                 )

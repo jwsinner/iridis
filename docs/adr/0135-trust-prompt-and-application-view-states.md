@@ -1,6 +1,7 @@
 # 0135 — Trust prompt as a non-modal banner; Application view states provisional → probed → file mode; revoke flow
 
 **Status:** accepted (UI part to be implemented by the lead agent's C-01/C-03 UI work)  
+**Superseded in part:** the banner prompt is replaced by a modal dialog ([ADR 0455](0455-trust-prompt-as-a-modal-dialog.md), founder decision, 2026-12-18); the trust model is unchanged.  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for C-01/C-02, under spec §13.0 (lead agent reviews) · **Tickets:** C-01 (UI part), C-03
 
 ## Context

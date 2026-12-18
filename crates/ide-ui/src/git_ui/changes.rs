@@ -6,6 +6,7 @@
 //! ([`super::change_rows`]); rendering goes through `uniform_list`, so a frame builds only
 //! the visible rows and clones refcounts.
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -163,7 +164,7 @@ impl ChangesPanel {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .text_sm()
+                    .text_ui()
                     .cursor_pointer()
                     .when(selected, |d| d.bg(sel_bg))
                     .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
@@ -172,7 +173,7 @@ impl ChangesPanel {
                             .w(px(22.))
                             .flex_none()
                             .font_family(mono.clone())
-                            .text_xs()
+                            .text_small()
                             .text_color(color)
                             .child(r.xy.clone()),
                     )
@@ -192,7 +193,7 @@ impl ChangesPanel {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child(r.dir.clone()),
                     )
@@ -261,7 +262,7 @@ impl ChangesPanel {
             .flex()
             .flex_wrap()
             .gap_x_1()
-            .text_xs()
+            .text_small()
             .text_color(muted)
             .child(total)
             .children(parts);
@@ -279,7 +280,7 @@ impl ChangesPanel {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_sm()
+                    .text_ui()
                     .child(
                         Icon::new(gpui_kit::assets::IconName::GitBranch)
                             .small()
@@ -290,7 +291,7 @@ impl ChangesPanel {
                         div()
                             .id("changes-refresh")
                             .p_1()
-                            .rounded_sm()
+                            .rounded(radius::SM)
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.list_hover))
                             .child(Icon::new(IconName::RefreshCw).xsmall().text_color(muted))
@@ -304,7 +305,7 @@ impl ChangesPanel {
             .child(summary)
             .child(
                 div()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .child("Stage and commit in the terminal."),
             )
@@ -317,7 +318,7 @@ impl Render for ChangesPanel {
         let message = |text: SharedString| {
             div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(text)
                 .into_any_element()
