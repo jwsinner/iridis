@@ -91,3 +91,14 @@ callers see request timeouts, and a consumer that cannot keep up should use Drop
 Change `ChannelConfig::default()` (policy, bounds) or the batching constants in `host.rs`;
 `tests/memory.rs` and `tests/host.rs` assert the bounded-memory and marker behaviour that must
 survive any change.
+
+## Revisions
+- **Revision 1 (2026-12-18, lead-agent decision, applied in A-12).** A read that fails with
+  `ConnectionReset` or `ConnectionAborted` on an authenticated connection is reported as
+  `CloseReason::PeerClosed`, not `CloseReason::Io`: a child that exits with unread data in
+  its socket (a crashed or killed VM) makes its OS send RST, and that means the peer went
+  away. The raw `io::ErrorKind` is kept for diagnostics in
+  `ConnectionStats::peer_close_error` (a field rather than a variant payload, so existing
+  `PeerClosed` matches stay valid). Other I/O errors stay `Io`. The test is split into an
+  orderly close and a deterministic unread-data close (`tests/host.rs`), which previously
+  failed intermittently on CI.

@@ -1,0 +1,375 @@
+//! Host-side runtime sessions: listen, accept the helper, send typed requests, reconcile
+//! node events, detach (ADR 0101).
+
+use std::io;
+use std::time::{Duration, SystemTime};
+
+use ide_proc::CommandSpec;
+
+use super::launch::{HelperDist, InjectError, instrument};
+use super::nodes::NodeTable;
+use super::protocol::{
+    self, Applications, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_STATE, Children, ChildrenOptions,
+    ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
+    PROTOCOL_VERSION, ProcessList, ProcessOptions, ProcessSelection, RuntimeError, StateOptions,
+    StateSnapshot, Target, method,
+};
+use crate::channel::{
+    ChannelConfig, ChannelError, CloseReason, Connection, Encoding, ErrorCode, Incoming, Listener,
+    Message, Pending, Requester,
+};
+
+/// Extra time the host waits beyond a helper-side timeout before giving up itself.
+const MARGIN: Duration = Duration::from_millis(1500);
+
+/// The channel configuration of a runtime session: protocol 2, ETF only, no reconnect.
+pub fn channel_config() -> ChannelConfig {
+    ChannelConfig {
+        env_prefix: ENV_PREFIX,
+        protocol: PROTOCOL,
+        protocol_versions: (PROTOCOL_VERSION, PROTOCOL_VERSION),
+        encodings: &[Encoding::ETF],
+        capabilities: CAP_NODE_EVENTS | CAP_STATE | CAP_PROCESSES,
+        // A dev VM's helper sends few events; never let them stall responses.
+        overflow: crate::channel::Overflow::DropNewest,
+        allow_reconnect: false,
+        ..ChannelConfig::default()
+    }
+}
+
+/// Listens for one instrumented VM.
+#[derive(Debug)]
+pub struct RuntimeListener {
+    listener: Listener,
+}
+
+/// Why attaching failed. In every case the VM keeps running uninstrumented (spec §8.8.1);
+/// the helper prints its own reason on the VM's stderr.
+#[derive(Debug)]
+pub enum AttachError {
+    /// The helper did not connect in time (not loaded, VM failed to boot, or blocked).
+    NotConnected,
+    /// Channel or handshake failure.
+    Channel(ChannelError),
+    /// The helper connected but its INFO answer failed.
+    Info(RuntimeError),
+}
+
+impl std::fmt::Display for AttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AttachError::NotConnected => f.write_str("the runtime helper did not connect"),
+            AttachError::Channel(e) => write!(f, "runtime helper connection failed: {e}"),
+            AttachError::Info(e) => write!(f, "runtime helper did not identify the VM: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for AttachError {}
+
+impl RuntimeListener {
+    /// Binds `127.0.0.1:<ephemeral>` with a fresh one-time token.
+    pub fn bind() -> io::Result<RuntimeListener> {
+        Ok(RuntimeListener {
+            listener: Listener::bind(channel_config())?,
+        })
+    }
+
+    /// `IRIDIS_RUNTIME_PORT` and `IRIDIS_RUNTIME_TOKEN` for the VM.
+    pub fn env_vars(&self) -> [(String, String); 2] {
+        self.listener.env_vars()
+    }
+
+    /// The underlying channel listener.
+    pub fn listener(&self) -> &Listener {
+        &self.listener
+    }
+
+    /// `spec` with the helper injected (see [`instrument`]).
+    pub fn instrument(
+        &self,
+        spec: CommandSpec,
+        dist: &HelperDist,
+    ) -> Result<CommandSpec, InjectError> {
+        instrument(spec, dist, &self.env_vars())
+    }
+
+    /// Waits up to `timeout` for the helper, then asks it for the VM's identity.
+    pub fn accept(&self, timeout: Duration) -> Result<RuntimeSession, AttachError> {
+        let conn = match self.listener.accept(timeout) {
+            Ok(c) => c,
+            Err(ChannelError::Timeout) => return Err(AttachError::NotConnected),
+            Err(e) => return Err(AttachError::Channel(e)),
+        };
+        let client = RuntimeClient {
+            req: conn.requester(),
+        };
+        let info = client
+            .info()
+            .and_then(PendingReply::wait)
+            .map_err(AttachError::Info)?;
+        Ok(RuntimeSession {
+            conn,
+            client,
+            info,
+            nodes: NodeTable::new(),
+            ended: None,
+            events: Vec::new(),
+        })
+    }
+}
+
+/// A request in flight; decodes its answer when it arrives. Dropping it cancels the request.
+#[derive(Debug)]
+pub struct PendingReply<T> {
+    pending: Pending,
+    decode: fn(&Message) -> Result<T, RuntimeError>,
+}
+
+impl<T> PendingReply<T> {
+    /// Blocks until the answer arrives or the host deadline passes.
+    pub fn wait(self) -> Result<T, RuntimeError> {
+        let msg = self.pending.wait()?;
+        (self.decode)(&msg)
+    }
+
+    /// Non-blocking (for the UI thread): `None` while the answer is outstanding.
+    pub fn poll(&mut self) -> Option<Result<T, RuntimeError>> {
+        Some(match self.pending.poll()? {
+            Ok(msg) => (self.decode)(&msg),
+            Err(e) => Err(e.into()),
+        })
+    }
+
+    /// Cancels the request.
+    pub fn cancel(self) {
+        self.pending.cancel();
+    }
+
+    /// The child's sequence number of the response, if decoding needs ordering against
+    /// events (node list).
+    fn wait_with_seq(self) -> Result<(T, u64), RuntimeError> {
+        let msg = self.pending.wait()?;
+        Ok(((self.decode)(&msg)?, msg.seq))
+    }
+}
+
+/// Cloneable, thread-safe handle for typed requests (all non-blocking; wait or poll the
+/// returned [`PendingReply`]).
+#[derive(Clone, Debug)]
+pub struct RuntimeClient {
+    req: Requester,
+}
+
+macro_rules! decoder {
+    ($f:path) => {
+        |m: &Message| Ok($f(&m.payload)?)
+    };
+}
+
+impl RuntimeClient {
+    fn send<T>(
+        &self,
+        method: u16,
+        payload: &[u8],
+        timeout: Duration,
+        decode: fn(&Message) -> Result<T, RuntimeError>,
+    ) -> Result<PendingReply<T>, RuntimeError> {
+        let pending = self.req.request(method, payload, timeout)?;
+        Ok(PendingReply { pending, decode })
+    }
+
+    /// Identity of the VM (RT-01).
+    pub fn info(&self) -> Result<PendingReply<NodeInfo>, RuntimeError> {
+        let p = protocol::encode_empty();
+        self.send(
+            method::INFO,
+            &p,
+            Duration::from_secs(5) + MARGIN,
+            decoder!(protocol::decode_info),
+        )
+    }
+
+    /// Running applications and their top supervisors.
+    pub fn applications(&self) -> Result<PendingReply<Applications>, RuntimeError> {
+        let p = protocol::encode_empty();
+        self.send(
+            method::APPLICATIONS,
+            &p,
+            Duration::from_secs(5) + MARGIN,
+            decoder!(protocol::decode_applications),
+        )
+    }
+
+    /// One supervisor expansion (bounded, default 500 children).
+    pub fn children(
+        &self,
+        sup: &Target,
+        opts: &ChildrenOptions,
+    ) -> Result<PendingReply<Children>, RuntimeError> {
+        let p = protocol::encode_children(sup, opts);
+        self.send(
+            method::CHILDREN,
+            &p,
+            opts.timeout * 2 + MARGIN,
+            decoder!(protocol::decode_children),
+        )
+    }
+
+    /// Process metadata rows (bounded, default 2,000 per refresh).
+    pub fn processes(
+        &self,
+        sel: &ProcessSelection,
+        opts: &ProcessOptions,
+    ) -> Result<PendingReply<ProcessList>, RuntimeError> {
+        let p = protocol::encode_processes(sel, opts);
+        self.send(
+            method::PROCESSES,
+            &p,
+            PROCESSES_DEFAULT_TIMEOUT + MARGIN,
+            decoder!(protocol::decode_processes),
+        )
+    }
+
+    /// A bounded `sys:get_state` snapshot (explicit request only, RT-03).
+    pub fn state(
+        &self,
+        target: &Target,
+        opts: &StateOptions,
+    ) -> Result<PendingReply<StateSnapshot>, RuntimeError> {
+        let p = protocol::encode_state(target, opts);
+        self.send(
+            method::STATE,
+            &p,
+            opts.timeout + MARGIN,
+            decoder!(protocol::decode_state),
+        )
+    }
+
+    fn nodes(&self) -> Result<PendingReply<NodeSnapshot>, RuntimeError> {
+        let p = protocol::encode_empty();
+        self.send(
+            method::NODES,
+            &p,
+            Duration::from_secs(5),
+            decoder!(protocol::decode_nodes),
+        )
+    }
+
+    /// Whether the connection is still the live one.
+    pub fn is_connected(&self) -> bool {
+        self.req.is_current()
+    }
+}
+
+/// One attached VM.
+///
+/// Owns the connection's receive side: call [`poll_events`](Self::poll_events) (or
+/// [`nodes`](Self::nodes)) periodically to fold node events into the [`NodeTable`] and to
+/// notice that the VM went away. Requests go through [`client`](Self::client) handles,
+/// usable from any thread.
+#[derive(Debug)]
+pub struct RuntimeSession {
+    conn: Connection,
+    client: RuntimeClient,
+    info: NodeInfo,
+    nodes: NodeTable,
+    ended: Option<CloseReason>,
+    /// Node events received but not yet applied, with their sequence numbers.
+    events: Vec<(u64, NodeEvent)>,
+}
+
+impl RuntimeSession {
+    /// The VM's identity, as reported at attach.
+    pub fn info(&self) -> &NodeInfo {
+        &self.info
+    }
+
+    /// A request handle (cheap to clone, `Send`).
+    pub fn client(&self) -> &RuntimeClient {
+        &self.client
+    }
+
+    /// The reconciled node list so far.
+    pub fn node_table(&self) -> &NodeTable {
+        &self.nodes
+    }
+
+    /// Why the connection ended, once it has (crashed VM: [`CloseReason::PeerClosed`]).
+    pub fn ended(&self) -> Option<&CloseReason> {
+        self.ended.as_ref()
+    }
+
+    /// Drains incoming items without blocking: node events go into the node table; the end
+    /// of the connection is recorded. Returns the number of node events applied.
+    pub fn poll_events(&mut self) -> usize {
+        self.drain();
+        self.apply_events(u64::MAX)
+    }
+
+    fn drain(&mut self) {
+        while self.ended.is_none() {
+            match self.conn.try_recv() {
+                Ok(Some(Incoming::Event(m))) => {
+                    if (m.method == method::EV_NODE_UP || m.method == method::EV_NODE_DOWN)
+                        && let Ok(e) = protocol::decode_node_event(&m.payload)
+                    {
+                        self.events.push((m.seq, e));
+                    }
+                    self.conn.recycle(m);
+                }
+                Ok(Some(Incoming::Request(m))) => {
+                    // The helper sends no requests in protocol version 1.
+                    let _ = self.conn.respond_error(
+                        m.id,
+                        ErrorCode::UNKNOWN_METHOD,
+                        "the IDE serves no requests",
+                        &[],
+                    );
+                }
+                Ok(Some(Incoming::Closed(r))) => self.ended = Some(r),
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(ChannelError::Closed(r)) => self.ended = Some(r),
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn apply_events(&mut self, before_seq: u64) -> usize {
+        let now = SystemTime::now();
+        let mut n = 0;
+        self.events.retain(|(seq, e)| {
+            if *seq < before_seq {
+                self.nodes.apply_event(e, now);
+                n += 1;
+                false
+            } else {
+                true
+            }
+        });
+        n
+    }
+
+    /// Takes a node list snapshot and reconciles it with the events received so far, in
+    /// the order the helper sent them (spec §8.8.4).
+    pub fn nodes(&mut self) -> Result<&NodeTable, RuntimeError> {
+        let (snap, seq) = self.client.nodes()?.wait_with_seq()?;
+        // Every event the helper sent before the response is already queued.
+        self.drain();
+        self.apply_events(seq);
+        self.nodes.apply_snapshot(&snap, SystemTime::now());
+        self.apply_events(u64::MAX);
+        Ok(&self.nodes)
+    }
+
+    /// Clean detach: the helper kills its workers, removes its node monitor and closes;
+    /// pending requests fail. Returns how the connection ended. A VM that already crashed
+    /// returns its close reason.
+    pub fn detach(self, timeout: Duration) -> Result<CloseReason, RuntimeError> {
+        if let Some(r) = self.ended {
+            return Ok(r);
+        }
+        Ok(self.conn.detach(0, timeout)?)
+    }
+}

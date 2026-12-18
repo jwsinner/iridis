@@ -102,7 +102,9 @@ pub enum CloseReason {
         /// Reason code from the DETACH payload (0 = normal).
         reason: u16,
     },
-    /// The peer closed the socket without DETACH (e.g. the VM crashed or was killed).
+    /// The peer closed the socket without DETACH (e.g. the VM crashed or was killed),
+    /// including a connection reset or aborted by the peer's OS (the raw error kind is in
+    /// [`ConnectionStats::peer_close_error`](super::ConnectionStats::peer_close_error)).
     PeerClosed,
     /// The child reconnected; this connection's generation is stale.
     Superseded {

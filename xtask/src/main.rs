@@ -4,6 +4,8 @@
 //! - `cargo xtask matrix --check`: fail if the rendered file is out of date.
 //! - `cargo xtask check-hot`: fail if a hot crate's `clippy.toml` differs from
 //!   `perf/hot-clippy.toml` (tickets.md §3.4).
+//! - `cargo xtask helper [--check]`: compile the runtime helper (`helper/src`) with OTP 27
+//!   `erlc` into `helper/ebin`, or fail if the committed beams differ (ticket A-12).
 //! - `cargo xtask bench instr|wall`, `cargo xtask perf-e2e`, `cargo xtask perf
 //!   check-budgets|check-waivers|ratchet`: the performance harness (ticket A-02;
 //!   perf/README.md).
@@ -234,6 +236,7 @@ const USAGE: &str = "usage: cargo xtask <command>
 
   matrix [--check]           render (or check) capabilities/matrix.md
   check-hot                  hot crates carry perf/hot-clippy.toml
+  helper [--check]           rebuild (or check) helper/ebin with OTP 27 erlc ($ERLC or PATH)
   bench instr [opts]         instruction counts, head vs base (fails > 1%)
   bench wall [opts]          wall-clock micro-benchmarks, head vs base (fails > 5%, significant)
       --base <rev>           compare against <rev> (default: merge base with origin/main)
@@ -372,6 +375,88 @@ fn e2e_cmd(mut a: Args) -> Res<()> {
     perf::e2e::run(&opts)
 }
 
+/// Compiles `helper/src/*.erl` deterministically with OTP 27 `erlc`. The beams are committed
+/// and embedded in `ide-runtime`; OTP 27 is the oldest supported release, and its beams load
+/// on every later one (ADR 0106).
+fn helper(mut a: Args) -> Res<()> {
+    let check = a.flag("--check");
+    a.done()?;
+    let root = root();
+    let erlc = std::env::var_os("ERLC").unwrap_or_else(|| "erlc".into());
+    // The `erl` next to that `erlc` (or `erl` on PATH).
+    let erl = PathBuf::from(&erlc).with_file_name(if cfg!(windows) { "erl.exe" } else { "erl" });
+    let release = util::output(std::process::Command::new(&erl).args([
+        "-noshell",
+        "-eval",
+        "io:put_chars(erlang:system_info(otp_release)), halt().",
+    ]))?;
+    if release.trim() != "27" {
+        return Err(format!(
+            "helper beams must be built with OTP 27 (found OTP {}); set ERLC to an OTP 27 erlc",
+            release.trim()
+        ));
+    }
+    let src = root.join("helper/src");
+    let ebin = root.join("helper/ebin");
+    let mut sources: Vec<PathBuf> = fs::read_dir(&src)
+        .map_err(|e| format!("{}: {e}", src.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "erl"))
+        .collect();
+    sources.sort();
+    let out = util::target_dir().join("xtask-helper-ebin");
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    util::run(
+        std::process::Command::new(&erlc)
+            .args(["+deterministic", "+warnings_as_errors", "-o"])
+            .arg(&out)
+            .args(&sources),
+        "erlc",
+    )?;
+    let names = |dir: &PathBuf| -> Res<Vec<String>> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".beam"))
+            .collect();
+        v.sort();
+        Ok(v)
+    };
+    let built = names(&out)?;
+    if check {
+        let committed = names(&ebin).unwrap_or_default();
+        let mut stale: Vec<&str> = Vec::new();
+        for n in &built {
+            if fs::read(out.join(n)).ok() != fs::read(ebin.join(n)).ok() {
+                stale.push(n);
+            }
+        }
+        stale.extend(
+            committed
+                .iter()
+                .filter(|n| !built.contains(n))
+                .map(String::as_str),
+        );
+        if stale.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "helper/ebin is out of date ({}); run `cargo xtask helper`",
+                stale.join(", ")
+            ))
+        }
+    } else {
+        let _ = fs::remove_dir_all(&ebin);
+        fs::create_dir_all(&ebin).map_err(|e| format!("{}: {e}", ebin.display()))?;
+        for n in &built {
+            fs::copy(out.join(n), ebin.join(n)).map_err(|e| format!("{n}: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = if args.is_empty() {
@@ -388,6 +473,7 @@ fn main() -> ExitCode {
     let result = match (cmd.as_str(), sub.as_str()) {
         ("matrix", _) => matrix(a.rest.iter().any(|x| x == "--check")),
         ("check-hot", _) => check_hot(),
+        ("helper", _) => helper(a),
         ("bench", k @ ("instr" | "wall")) => bench_cmd(k, a),
         ("perf", s) => perf_cmd(s, a),
         ("perf-e2e", _) => e2e_cmd(a),
