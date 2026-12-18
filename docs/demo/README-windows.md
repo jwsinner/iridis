@@ -521,9 +521,35 @@ What to check on Windows (please report each):
 | Show / hide terminal, new terminal | Ctrl+` / Ctrl+Shift+` |
 | Terminal copy / paste / select all | Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+A |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
+| Zoom in / out / reset | Ctrl+= / Ctrl+- / Ctrl+0 |
+| Settings file | Ctrl+, |
 | Quit | Ctrl+Q |
 
 In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
+
+## Appearance, fonts and your own shortcuts
+
+Iridis follows Windows' light or dark app mode and uses the system fonts (Segoe UI
+Variable for the interface, Cascadia Mono or Consolas for code; nothing is bundled). The
+toolbar under the title bar has the project and branch on the left, **Search files and
+commands** (Ctrl+P) in the middle, Run, Run All Tests and the panel toggles on the right.
+
+- **Theme:** command palette → *Theme: Light*, *Theme: Dark* or *Theme: Follow System*.
+- **Size:** Ctrl+= / Ctrl+- / Ctrl+0 zoom the interface and the editor together.
+- **Settings file** (Ctrl+, or *Open Settings File*): `%LOCALAPPDATA%\Iridis\settings.txt`.
+  Saving it applies these at once:
+
+  | Line | Meaning |
+  |---|---|
+  | `ui.theme system` | `system`, `light` or `dark` |
+  | `ui.font_family Segoe UI` | interface font (default: Segoe UI Variable) |
+  | `ui.font_size 13` | interface text size in px, 10–22 |
+  | `editor.font_family Consolas` | code font (default: Cascadia Mono) |
+  | `editor.font_size 13` | code size in px, 8–32 |
+
+- **Shortcuts** (*Open Keymap File*): `keymap.txt` next to it, one binding per line,
+  `<keys> <action> [context]`, for example `ctrl-e QuickOpen`, or `ctrl-p none` to free a
+  key. The file lists every action. It applies when Iridis next starts.
 
 ## Known limitations
 

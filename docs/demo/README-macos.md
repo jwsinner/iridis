@@ -204,13 +204,39 @@ links"), with Mac keys:
 | Rename / delete in Files | F2 / ⌘⌫ |
 | Show / hide terminal, new terminal | ⌃` / ⌃⇧` |
 | Terminal copy / paste / select all | ⌘C / ⌘V / ⌘A |
+| Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
+| Settings file | ⌘, |
 | Hide / quit | ⌘H / ⌘Q |
 
-The command palette shows these Mac shortcuts. Hover tooltips on the navigator icons
-still say "Ctrl+…" (known). F-keys on a laptop need **fn** unless you have set them as
+The command palette, the toolbar and the navigator tooltips show these Mac shortcuts
+(and your own, once you rebind them; see below). F-keys on a laptop need **fn** unless you have set them as
 standard function keys. ⌃Space is also macOS's default "previous input source" shortcut:
 if completion doesn't open, turn that off in System Settings → Keyboard → Keyboard
 Shortcuts → Input Sources. In the terminals (TERMINAL tab, Run in IEx), ⌘C copies and ⌘V pastes.
+
+## Appearance, fonts and your own shortcuts
+
+Iridis follows macOS's light or dark appearance and uses the system fonts (San Francisco
+for the interface, SF Mono for code; nothing is bundled). The title bar is the toolbar:
+project and branch on the left, **Search files and commands** (⌘P) in the middle, Run,
+Run All Tests and the panel toggles on the right.
+
+- **Theme:** command palette → *Theme: Light*, *Theme: Dark* or *Theme: Follow System*.
+- **Size:** ⌘= / ⌘- / ⌘0 zoom the interface and the editor together.
+- **Settings file** (⌘, or *Open Settings File*): `~/Library/Application Support/Iridis/settings.txt`.
+  Saving it applies these at once:
+
+  | Line | Meaning |
+  |---|---|
+  | `ui.theme system` | `system`, `light` or `dark` |
+  | `ui.font_family Helvetica Neue` | interface font (default: the system font) |
+  | `ui.font_size 13` | interface text size in px, 10–22 |
+  | `editor.font_family Menlo` | code font (default: SF Mono) |
+  | `editor.font_size 13` | code size in px, 8–32 |
+
+- **Shortcuts** (*Open Keymap File*): `keymap.txt` next to it, one binding per line,
+  `<keys> <action> [context]`, for example `cmd-e QuickOpen`, or `cmd-p none` to free a key.
+  The file lists every action. It applies when Iridis next starts.
 
 ## Performance numbers to look at
 

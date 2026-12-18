@@ -1465,8 +1465,15 @@ impl Workspace {
                     d.hover(move |s| s.bg(hover).text_color(fg))
                 })
                 .child(icon_name.size(icon::MD))
+                // Built on hover only, so the frame allocates nothing for it.
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                    let text: SharedString = match label.split_once('|') {
+                        Some((name, keys)) => {
+                            format!("{name} ({})", crate::actions::shortcut_label(keys)).into()
+                        }
+                        None => label.into(),
+                    };
+                    gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.nav_tab = which;
@@ -1510,7 +1517,7 @@ impl Workspace {
                     .child(tab(
                         "nav-files",
                         Icon::new(X::Files),
-                        "Files (Ctrl+Shift+E)",
+                        "Files|Ctrl+Shift+E",
                         NavTab::Files,
                         active,
                         cx,
@@ -1518,7 +1525,7 @@ impl Workspace {
                     .child(tab(
                         "nav-outline",
                         Icon::new(IconName::Network),
-                        "Application (Ctrl+Shift+A)",
+                        "Application|Ctrl+Shift+A",
                         NavTab::Outline,
                         active,
                         cx,
@@ -1526,7 +1533,7 @@ impl Workspace {
                     .child(tab(
                         "nav-search",
                         Icon::new(IconName::Search),
-                        "Search (Ctrl+Shift+F)",
+                        "Search|Ctrl+Shift+F",
                         NavTab::Search,
                         active,
                         cx,
@@ -1542,7 +1549,7 @@ impl Workspace {
                     .child(tab(
                         "nav-changes",
                         Icon::new(X::GitCompare),
-                        "Changes (Ctrl+Shift+G)",
+                        "Changes|Ctrl+Shift+G",
                         NavTab::Changes,
                         active,
                         cx,
