@@ -41,6 +41,7 @@ mod settings;
 mod status;
 mod theme;
 mod trust;
+mod windex;
 mod workspace;
 
 // Per-thread allocation counting for `assert_allocs!` in tests (no effect on other threads).

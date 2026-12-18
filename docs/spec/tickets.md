@@ -868,7 +868,7 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 
 
 ### P-06 — Caches on the app's open path
-**Status:** ready · **Depends on:** P-01, P-03, P-05, B-03 · **Crates:** `ide-ui`, `ide-index`, `ide-fs` · **Spec:** ST-01, T5 · **Budgets:** `ttw.s1`, `ttw.s2`, `open.warm`, `index.open_cached`
+**Status:** done (ADRs 0350–0354, `docs/perf/p-06-caches.md`; ADR 0353's scenarios applied at merge). Deferred: the application view from the index, periodic tree saves, FSEvents/USN sources · **Depends on:** P-01, P-03, P-05, B-03 · **Crates:** `ide-ui`, `ide-index`, `ide-fs` · **Spec:** ST-01, T5 · **Budgets:** `ttw.s1`, `ttw.s2`, `open.warm`, `index.open_cached`
 
 **Why:** P-01 and P-03 built caches the app never uses. The GUI still walks the whole tree on every open instead of starting from the saved snapshot (`FsWorkspace::open_with(.., Some(Persist::default()))`, ADR 0302). It also builds no workspace index at all, so the dependency cache (`index_workspace_cached`, `DepCache::with_project_cache`, ADRs 0260–0262 and 0303) has nothing to serve. Syntactic go-to-module (C-04 stage 2), workspace symbol search and the application browser (C-03) wait on that index.
 

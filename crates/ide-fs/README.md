@@ -16,7 +16,7 @@ file, [0145](../../docs/adr/0145-ide-fs-hot-crate-and-fs-walk-budget.md) hot cra
 [0300](../../docs/adr/0300-tree-snapshots-share-chunks.md) chunked tree storage (P-04),
 [0301](../../docs/adr/0301-tree-snapshot-validated-on-open.md) saved trees validated on
 open (P-03), [0304](../../docs/adr/0304-open-warm-budget-proposal.md) `open.warm` budget
-proposal. P-03/P-04 numbers: [docs/perf/p-03-p-04.md](../../docs/perf/p-03-p-04.md).
+proposal, [0354](../../docs/adr/0354-warm-open-watches-after-the-first-tree.md) Linux warm open watches after the first tree (P-06). P-03/P-04 numbers: [docs/perf/p-03-p-04.md](../../docs/perf/p-03-p-04.md).
 Performance: [docs/perf/b-03-walk.md](../../docs/perf/b-03-walk.md) — `fs.walk` at
 **≈ 1.5–1.6× floor** on the 10k and 100k fixtures; a 10k-file storm settles into one tree
 update in ≈ 200 ms with bounded memory.
@@ -36,7 +36,7 @@ update in ≈ 200 ms with bounded memory.
 | `docs::decide`, `decide_batch`, `resolve` | What to do with open `ide_doc` documents (table in ADR 0143) |
 | `session::SessionStore` | `load(root)`, `load_last()`, `save(&Session)` (atomic) |
 | `ops::{create_file, create_dir, rename, move_to, request_delete}` | No clobbering; deleting needs `DeleteRequest::confirm()` |
-| `service::FsWorkspace` | All of the above on one background thread, publishing `Arc<ProjectTree>` snapshots; `open_with(…, Some(Persist::default()))` starts from the saved tree (watched before it is validated) and saves on drop |
+| `service::FsWorkspace` | All of the above on one background thread, publishing `Arc<ProjectTree>` snapshots; `open_with(…, Some(Persist::default()))` starts from the saved tree and saves on drop. On Linux the validated tree is published first, then its directories are watched and stated once more (ADR 0354: the watches cost more than the validation). The GUI opens every folder this way since P-06 (ADR 0350; `ide-ui/src/fsws.rs`, trees under `<IRIDIS_DATA_DIR>/cache/tree` when that is set) and saves on quit too |
 | `read_text`, `write_text_checked`, `FileStamp` | The demo's conflict-checked text I/O (ADR 0034); kept until the GUI saves through ide-doc |
 
 What is walked by default (`WalkOptions::default()`): everything except `.git`/`.hg`/

@@ -48,6 +48,8 @@ mod file_ops;
 mod git_flow;
 #[path = "workspace_hex.rs"]
 mod hex_flow;
+#[path = "workspace_index.rs"]
+mod index_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
 #[path = "workspace_runtime.rs"]
@@ -105,6 +107,8 @@ pub struct Workspace {
     hex: hex_flow::HexUi,
     /// Session saving and the startup session (B-06).
     session: session_flow::SessionUi,
+    /// The workspace index: project and `deps/` symbols from the caches (P-06).
+    index: index_flow::IndexUi,
     /// The open folder's walk + watcher (B-03; ADR 0193).
     fs: Option<FsWorkspace>,
     fs_task: Option<Task<()>>,
@@ -121,9 +125,9 @@ pub struct Workspace {
     picker: Option<(Entity<Picker>, Subscription)>,
     nav_visible: bool,
     nav_tab: NavTab,
-    file_items: Rc<[PickerItem]>,
-    file_cands: Rc<ide_search::Candidates>,
-    symbol_items: Option<(Rc<[PickerItem]>, Rc<ide_search::Candidates>)>,
+    file_items: Arc<[PickerItem]>,
+    file_cands: Arc<ide_search::Candidates>,
+    symbol_items: Option<(Arc<[PickerItem]>, Arc<ide_search::Candidates>)>,
     outline_source: Arc<dyn OutlineSource>,
     walk_ms: f64,
     /// Per-file outlines as last built (kept to patch one file on save).
@@ -189,6 +193,9 @@ impl Workspace {
         services.update(cx, |s, _| s.set_download_consent(consent));
         let client = services.read(cx).client();
         editors.update(cx, |e, _| e.set_lsp(client));
+        let index = index_flow::IndexUi::default();
+        let handle = index.handle.clone();
+        editors.update(cx, |e, _| e.set_index(handle));
         let lsp_ui = LspUi::new(window, cx);
         let tests_ui = TestsUi::new(window, cx);
         let git = GitUi::new(window, cx);
@@ -320,6 +327,15 @@ impl Workspace {
                     }
                 },
             ),
+            // Quitting: save the project tree for the next open (P-06: the folder's
+            // workspace saves when dropped, which a quit does not otherwise do) and let the
+            // index finish writing its cache entries.
+            cx.on_app_quit(|this: &mut Self, _| {
+                this.index_quit();
+                let fs = this.fs.take();
+                drop(fs);
+                async {}
+            }),
             // Another window may have trusted or revoked this folder (ADR 0135).
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -342,6 +358,7 @@ impl Workspace {
             git,
             aux: None,
             session: session_flow::SessionUi::default(),
+            index,
             hex,
             file_tree,
             outline,
@@ -351,8 +368,8 @@ impl Workspace {
             picker: None,
             nav_visible: true,
             nav_tab: NavTab::Files,
-            file_items: Rc::from(Vec::new()),
-            file_cands: Rc::new(ide_search::Candidates::new()),
+            file_items: Arc::from(Vec::new()),
+            file_cands: Arc::new(ide_search::Candidates::new()),
             symbol_items: None,
             outline_source: adapter::default_source(),
             walk_ms: 0.0,
@@ -496,9 +513,10 @@ impl Workspace {
             self.restore_saved(root.clone(), window, cx);
         }
         self.git_open(root.clone(), cx);
+        self.index_reset(cx);
         self.symbol_items = None;
-        self.file_items = Rc::from(Vec::new());
-        self.file_cands = Rc::new(ide_search::Candidates::new());
+        self.file_items = Arc::from(Vec::new());
+        self.file_cands = Arc::new(ide_search::Candidates::new());
         let name = self.project_name.clone();
         self.status.update(cx, |s, cx| s.set_project(name, cx));
         self.refresh_trust_badge(cx);
@@ -620,6 +638,10 @@ impl Workspace {
         match ev {
             WorkspaceEvent::Tree(tree) if self.tree.is_none() => {
                 let ms = opened.elapsed().as_secs_f64() * 1000.0;
+                log::info!(
+                    "first tree: {:?} in {ms:.2} ms",
+                    self.fs.as_ref().and_then(FsWorkspace::outcome)
+                );
                 self.walked((Ok(tree), ms), None, window, cx);
             }
             WorkspaceEvent::Tree(tree) => self.tree_updated(tree, cx),
@@ -681,11 +703,14 @@ impl Workspace {
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_executor()
-                .spawn(async move { file_items(&tree) })
+                .spawn(async move {
+                    // Shared without a copy on the UI thread (the picker takes `Arc`s).
+                    let (items, cands) = file_items(&tree);
+                    (Arc::<[PickerItem]>::from(items), Arc::new(cands))
+                })
                 .await;
             this.update(cx, |this, _| {
-                this.file_items = Rc::from(items.0);
-                this.file_cands = Rc::new(items.1);
+                (this.file_items, this.file_cands) = items;
             })
             .ok();
         });
@@ -696,6 +721,7 @@ impl Workspace {
     /// moved / deleted), and the Application view for Elixir files that are not open.
     fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
         self.git_disk_changed(&batch);
+        self.index_disk_changed(&batch);
         for c in &batch.changes {
             for p in c.paths() {
                 self.hex_file_changed(p, cx);
@@ -784,6 +810,7 @@ impl Workspace {
                 self.walk_ms = walk_ms;
                 perf::mark(Phase::ProjectWalked);
                 self.set_tree(tree, outline_rx, window, cx);
+                self.index_after_first_tree(cx);
             }
             Err(e) => {
                 let root = self.root.as_deref().unwrap_or(std::path::Path::new(""));
@@ -811,6 +838,8 @@ impl Workspace {
         }
         self.ttw.s1_marked = true;
         perf::reached(Phase::FileVisible, cx);
+        // After the first screen, never before it (P-06).
+        self.index_start(cx);
         if crate::perf_edit::active() {
             crate::perf_edit::start(self.editors.clone(), self.window, cx);
         }
@@ -1319,13 +1348,17 @@ impl Workspace {
                     actions::COMMANDS.iter().map(|c| c.aliases).collect(),
                 )
             }
-            PickerMode::Symbols => {
-                let (items, cands) = self.symbol_items.get_or_insert_with(|| {
-                    let symbols = self.outline.read(cx).symbols();
-                    symbol_items(symbols)
-                });
-                PickerSource::Quick(items.clone(), cands.clone())
-            }
+            PickerMode::Symbols => match self.index_symbol_items() {
+                // Project and `deps/`, built with the index on its worker (P-06).
+                Some((items, cands)) => PickerSource::Quick(items, cands),
+                None => {
+                    let (items, cands) = self.symbol_items.get_or_insert_with(|| {
+                        let symbols = self.outline.read(cx).symbols();
+                        symbol_items(symbols)
+                    });
+                    PickerSource::Quick(items.clone(), cands.clone())
+                }
+            },
         };
         let picker = cx.new(|cx| Picker::new(mode, source, window, cx));
         let sub = cx.subscribe_in(
@@ -1362,7 +1395,9 @@ impl Workspace {
     fn run_payload(&mut self, payload: Payload, window: &mut Window, cx: &mut Context<Self>) {
         match payload {
             Payload::File(path) => self.open_file(path, None, window, cx),
-            Payload::Symbol(path, line) => self.open_file(path, Some(line), window, cx),
+            Payload::Symbol(path, line) => {
+                self.open_file(path.to_path_buf(), Some(line), window, cx)
+            }
             Payload::Command(i) => {
                 let action = (actions::COMMANDS[i].action)();
                 // Dispatch from the workspace root so the handlers below see it regardless of
@@ -1404,6 +1439,9 @@ impl Workspace {
                 )
                 .into(),
             ));
+        }
+        if let Some(r) = self.index_report() {
+            lines.push(("Workspace index".into(), r.into()));
         }
         let o = self.outline.read(cx);
         if o.is_loaded() {
@@ -2072,7 +2110,7 @@ fn file_items(tree: &ProjectTree) -> (Vec<PickerItem>, ide_search::Candidates) {
 
 /// Palette rows. Commands that run project code are shown disabled, with the reason, in
 /// an untrusted folder (ADR 0135; C-05 step 6).
-fn command_items(trusted: bool) -> Rc<[PickerItem]> {
+fn command_items(trusted: bool) -> Arc<[PickerItem]> {
     actions::COMMANDS
         .iter()
         .enumerate()
@@ -2113,7 +2151,7 @@ fn command_items(trusted: bool) -> Rc<[PickerItem]> {
 
 fn symbol_items(
     symbols: Vec<crate::outline::Symbol>,
-) -> (Rc<[PickerItem]>, Rc<ide_search::Candidates>) {
+) -> (Arc<[PickerItem]>, Arc<ide_search::Candidates>) {
     use adapter::DefKind;
     let mut cands = ide_search::Candidates::with_capacity(symbols.len(), symbols.len() * 24);
     let items: Vec<PickerItem> = symbols
@@ -2132,12 +2170,12 @@ fn symbol_items(
                 label: s.label,
                 detail: s.detail,
                 right: SharedString::new_static(""),
-                payload: Payload::Symbol(s.path, s.line),
+                payload: Payload::Symbol(Arc::from(s.path), s.line),
                 disabled: None,
             }
         })
         .collect();
-    (Rc::from(items), Rc::new(cands))
+    (Arc::from(items), Arc::new(cands))
 }
 
 /// Resident memory of this process in MiB (Linux, macOS; `None` elsewhere for now).
