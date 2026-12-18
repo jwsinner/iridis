@@ -18,6 +18,9 @@
 //!    install locations even when they are not on `PATH` (`manager::Manager::find_executable`);
 //! 3. the login shell's `PATH` (`$SHELL -l -i -c`), trusted projects only, when Elixir or
 //!    `erl` is still missing (ADR 0051 D6).
+//! 4. toolchains in the official installer's directory (`~/.elixir-install`, where Iridis's
+//!    own installer puts them too), used when the layers above give no usable toolchain
+//!    (`ide_toolchain::resolve`, files only; ADR 0385).
 //!
 //! Cost: one read of `/etc/paths`, one listing of `/etc/paths.d`, and one `stat` per
 //! candidate directory (about 15), once per launch.
