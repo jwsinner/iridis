@@ -105,7 +105,7 @@ fn escape_into(text: &str, out: &mut String) {
     }
 }
 
-fn atom_text<'t>(tree: &'t TermTree, node: NodeId) -> Option<&'t str> {
+fn atom_text(tree: &TermTree, node: NodeId) -> Option<&str> {
     tree.as_atom(node)
 }
 
