@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+// Test-only generator: formatting allocations are fine here.
+#[allow(clippy::disallowed_macros)]
 #[path = "../../../fixtures/support/elixir_gen.rs"]
 mod elixir_gen;
 
