@@ -66,6 +66,12 @@ impl Workspace {
     /// A new project model: re-read the declared and locked dependencies off the UI thread.
     pub(super) fn hex_model(&mut self, model: &Arc<ProjectModel>, cx: &mut Context<Self>) {
         self.hex.model = Some(model.clone());
+        // An open package view took the model it was opened with: keep it current, or its
+        // Preview Change stays unavailable after a model that arrived late or changed.
+        if let Some(Aux::Package { view, .. }) = &self.aux {
+            let model = model.clone();
+            view.update(cx, |v, cx| v.set_model(model, cx));
+        }
         self.hex_reload_deps(cx);
     }
 
