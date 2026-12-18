@@ -68,3 +68,11 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0133](0133-project-probe-shipping-schema-and-errors.md) | Project probe: embedded module compiled once per toolchain into the cache, JSON schema 1 with additive versioning, errors as fallback file mode | accepted |
 | [0134](0134-reprobe-triggers-and-debouncing.md) | Re-probe triggers (mix.exs, lock, config, children, toolchain files) and a 250 ms clock-injected debouncer | accepted |
 | [0135](0135-trust-prompt-and-application-view-states.md) | Trust prompt as a non-modal banner; Application view states provisional → probed → file mode; revoke flow (GUI contract) | accepted |
+| [0140](0140-ide-fs-walker-and-ignore-engine.md) | Workspace walker: getdents/openat on Linux, std elsewhere; ignore matching by gix-ignore (parity-tested against git; GPL port rejected) | accepted |
+| [0141](0141-ide-fs-tree-model.md) | Project tree: flat pre-order arena, stable entry IDs, immutable snapshots, flagged stubs for deps/build/ignored folders | accepted |
+| [0142](0142-ide-fs-watcher-backend.md) | File watching: notify 9; per-directory inotify on Linux, one recursive watch on macOS/Windows | accepted |
+| [0143](0143-ide-fs-debounce-storms-and-document-decisions.md) | Debounce 50/300 ms, bounded storm coalescing into subtree rescans; stamp-based decisions for open documents | accepted |
+| [0144](0144-ide-fs-session-file.md) | Session file: JSON per project root, atomic writes, opaque UI state | accepted |
+| [0145](0145-ide-fs-hot-crate-and-fs-walk-budget.md) | ide-fs is a hot crate; `fs.walk` ≤ 3× floor | accepted |
+| [0146](0146-ide-fs-file-operations.md) | File operations: no-clobber create/rename, delete only through a confirmed request, no trash yet | accepted |
+| [0147](0147-ide-index-keeps-its-walker.md) | ide-index keeps its streaming walker for now; adopts ide-fs ignore rules in a follow-up | accepted |

@@ -142,7 +142,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = dir.join(format!(".{name}.iridis-save-{}", std::process::id()));
+    let mut tmp_name = String::from(".");
+    tmp_name.push_str(name);
+    tmp_name.push_str(".iridis-save-");
+    tmp_name.push_str(&std::process::id().to_string());
+    let tmp = dir.join(tmp_name);
     let result = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;

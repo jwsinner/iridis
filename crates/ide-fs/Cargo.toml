@@ -8,6 +8,38 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Open documents' disk stamps for external-change decisions (B-06, ADR 0124).
+ide-doc = { path = "../ide-doc" }
+# OS file watchers: inotify, FSEvents, ReadDirectoryChangesW (ADR 0142). Already in the
+# workspace graph through gpui-component, same version.
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+# .gitignore pattern parsing and matching, git semantics (gitoxide; MIT OR Apache-2.0;
+# ADR 0140). gix-glob comes with it and is used through `gix_ignore::glob`.
+gix-ignore = "0.25.0"
+# Session file (ADR 0144).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# getdents64 into a reused buffer, openat relative to the parent (ADR 0140).
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[dev-dependencies]
+ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
+gungraun = "0.20.1"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+# Comparator only (benchmarks and examples): ripgrep's walker. Already in the graph.
+ignore = "0.4.35"
+
+# Instruction counts: ignore matching, walk (user-space share), refresh, session parse.
+[[bench]]
+name = "instr_fs"
+harness = false
+
+# Wall clock: walk vs floor on the Phoenix and large fixtures, refresh, session load.
+[[bench]]
+name = "wall_fs"
+harness = false
 
 [lints]
 workspace = true

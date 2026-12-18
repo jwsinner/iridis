@@ -31,6 +31,12 @@ unit = "x-floor"
 threshold = 3.0
 
 [[budget]]
+metric = "fs.walk"
+fixture = "phoenix-with-deps"
+unit = "x-floor"
+threshold = 3.0
+
+[[budget]]
 metric = "search.quickopen"
 fixture = "phoenix-with-deps"
 percentile = 95
