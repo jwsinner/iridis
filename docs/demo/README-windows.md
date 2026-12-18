@@ -115,6 +115,10 @@ The same lines are in `%LOCALAPPDATA%\Iridis\logs\iridis.log`. The targets are �
 interactive window (`launch.cold`) and ≤ 150 MiB idle memory (tickets.md §3.2). We'd love your
 numbers from a real Windows machine: the Linux numbers we have come from a software renderer.
 
+For reference, on Linux (debug build, software renderer) the first frame comes at 110 ms
+after start, and the project tree and outline at about 320 ms. See ADR 0030 for the full
+table.
+
 ## Reporting issues
 
 Open an issue on the private repository (`jwsinner/iridis`) with:
