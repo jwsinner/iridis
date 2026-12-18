@@ -356,3 +356,163 @@ fn corpus_body_edits_match_full_extraction() {
     println!("{files} files: edit-local refreshes {local}, full {full}");
     assert!(files > 0);
 }
+
+// ---- Disjoint and detached edits (P-08, ADR 0431) ------------------------------------------
+
+/// Up to `n` random disjoint edits in `text`'s coordinates, sorted.
+fn disjoint_edits(text: &str, rng: &mut Rng, n: usize) -> Vec<(usize, usize, &'static str)> {
+    let mut cuts: Vec<usize> = (0..n * 2)
+        .map(|_| char_boundary(text, rng.below(text.len() + 1)))
+        .collect();
+    cuts.sort_unstable();
+    cuts.chunks(2)
+        .map(|c| {
+            let end = c[1].min(c[0] + 12);
+            (
+                c[0],
+                char_boundary(text, end),
+                SNIPPETS[rng.below(SNIPPETS.len())],
+            )
+        })
+        .collect()
+}
+
+fn as_edits<'a>(v: &'a [(usize, usize, &'static str)]) -> Vec<TextEdit<'a>> {
+    v.iter()
+        .map(|&(start, old_end, new_text)| TextEdit {
+            start,
+            old_end,
+            new_text,
+        })
+        .collect()
+}
+
+fn same_as_fresh(file: &ParsedFile, what: &str, step: usize) {
+    let fresh = ParsedFile::new(file.text().to_owned());
+    assert_eq!(file.dump(), fresh.dump(), "{what} {step}: symbols differ");
+    assert_eq!(
+        file.tree().root_node().to_sexp(),
+        fresh.tree().root_node().to_sexp(),
+        "{what} {step}: trees differ"
+    );
+    assert_eq!(
+        file.lines().line_count(),
+        fresh.lines().line_count(),
+        "{what} {step}"
+    );
+}
+
+#[test]
+fn disjoint_edits_match_a_fresh_parse() {
+    let text = testgen::large_file(600);
+    let mut rng = Rng(7);
+    let mut file = ParsedFile::new(text.clone());
+    for step in 0..20 {
+        let edits = disjoint_edits(file.text(), &mut rng, 1 + step * 3);
+        file.edit_disjoint_deferred(&as_edits(&edits));
+        file.refresh_symbols();
+        same_as_fresh(&file, "step", step);
+    }
+}
+
+#[test]
+fn a_detached_reparse_installs_current_or_replays_edits_since() {
+    let text = testgen::large_file(600);
+    let mut rng = Rng(11);
+    let mut file = ParsedFile::new(text);
+    let mut hl = ide_index::Highlighter::new();
+    let mut spans = Vec::new();
+    for step in 0..40 {
+        let edits = disjoint_edits(file.text(), &mut rng, 40);
+        // Even steps: every edit moved into this thread's tree; odd: only those inside the
+        // middle third ("the visible lines"), the rest as one edit before and one after.
+        let len = file.text().len();
+        let focus = (step % 2 == 1).then(|| len / 3..2 * len / 3);
+        let job = file.edit_disjoint_detached(&as_edits(&edits), focus);
+        assert!(file.is_interpolated());
+        assert!(file.symbols_stale());
+        // Highlighting, folds and context work on the interpolated tree.
+        let len = file.text().len();
+        hl.highlight(&file, 0..len, &mut spans);
+        assert!(
+            spans
+                .iter()
+                .all(|s| (s.end as usize) <= len && s.start < s.end)
+        );
+        let t = file.text();
+        assert!(
+            spans
+                .iter()
+                .all(|s| t.is_char_boundary(s.start as usize) && t.is_char_boundary(s.end as usize)),
+            "step {step}: an interpolated span splits a character"
+        );
+        let mut folds = Vec::new();
+        file.folds_into(0..=u32::MAX, &mut folds);
+        let _ = file.context_at(len / 2);
+        // Typing meanwhile (odd steps): applied to the text, replayed at install.
+        if step % 2 == 1 {
+            for _ in 0..3 {
+                let len = file.text().len();
+                let at = char_boundary(file.text(), rng.below(len + 1));
+                file.edit_deferred(at, at, "x");
+            }
+        }
+        let typed = step % 2 == 1;
+        let done = std::thread::spawn(move || job.run()).join().unwrap();
+        let installed = file.install(done).0;
+        assert_eq!(
+            installed,
+            if typed {
+                ide_index::Installed::Replayed
+            } else {
+                ide_index::Installed::Current
+            },
+            "step {step}"
+        );
+        assert!(!file.is_interpolated());
+        file.refresh_symbols();
+        same_as_fresh(&file, "detached step", step);
+    }
+}
+
+#[test]
+fn only_the_newest_detached_reparse_installs() {
+    let mut file = ParsedFile::new(testgen::large_file(300));
+    let mut rng = Rng(3);
+    let e1 = disjoint_edits(file.text(), &mut rng, 10);
+    let first = file.edit_disjoint_detached(&as_edits(&e1), None).run();
+    let e2 = disjoint_edits(file.text(), &mut rng, 10);
+    let second = file
+        .edit_disjoint_detached(&as_edits(&e2), Some(0..100))
+        .run();
+    assert_eq!(file.install(first).0, ide_index::Installed::Stale);
+    assert!(file.is_interpolated());
+    assert_eq!(file.install(second).0, ide_index::Installed::Current);
+    same_as_fresh(&file, "newest", 0);
+    // A replaced text drops the reparse in flight.
+    let e3 = disjoint_edits(file.text(), &mut rng, 4);
+    let third = file.edit_disjoint_detached(&as_edits(&e3), None).run();
+    file.set_text("defmodule A do\nend\n");
+    assert_eq!(file.install(third).0, ide_index::Installed::Stale);
+    same_as_fresh(&file, "replaced", 0);
+    // Another file's reparse never installs.
+    let mut other = ParsedFile::new("defmodule B do\nend\n");
+    let job = other.edit_disjoint_detached(
+        &[TextEdit {
+            start: 0,
+            old_end: 0,
+            new_text: "# x\n",
+        }],
+        None,
+    );
+    let mut file2 = ParsedFile::new("defmodule B do\nend\n");
+    file2.edit_disjoint_detached(
+        &[TextEdit {
+            start: 0,
+            old_end: 0,
+            new_text: "# x\n",
+        }],
+        None,
+    );
+    assert_eq!(file2.install(job.run()).0, ide_index::Installed::Stale);
+}

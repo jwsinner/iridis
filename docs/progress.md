@@ -4,6 +4,41 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **P-08** large-file work on the UI thread (ADRs 0430–0435, `docs/perf/p-08-large-file.md`):
+  - Measured first, in 14 interleaved rounds per renderer (main + instrumentation vs
+    P-08, lavapipe and Intel, load 0.8–38). The in-app driver now splits `edit.open`
+    into queue, read, copy, first-screen parse, hop, insert, wait for the frame tick, and
+    draw. It also records the tick's period and a two-line-file floor. Bulk edits get a
+    1 ms UI-thread heartbeat, with each stall split into our work and the rest, plus an
+    idle control.
+  - `edit.open`: the open's work p95 is ~10 ms on both renderers (worst round 14.1;
+    main 12.8–14.0). The miss is GPUI's 16 ms X11 frame tick: there is no public draw-now,
+    and a two-line file's open has p95 14.4–17.2 ms. The first-screen parse went from 400
+    to 160 lines (load p50 4.4 → 2.1 ms). Request-to-paint p95 is 20.5 / 20.6 ms (main
+    25.7 / 23.9). **Proposed** for the lead: budget the open's work and report the wait
+    beside it (ADR 0430, exact `perf/budgets.toml` text; threshold unchanged).
+  - Bulk edits (reformat 2,863 hunks, its undo and redo, project replace 387 hunks and
+    its undo, on 10k lines):
+    - The UI-thread handler went from 46–149 ms to 3.3–11.6 ms (ADRs 0431, 0432).
+    - The old tree moves with the edits, exactly near the view and with one small edit
+      per run outside it (0.44–0.68 ms for 2,976 edits).
+    - The reparse, symbols, folds and outline run on a worker, installed by a pointer
+      swap. Retired trees are dropped off-thread.
+    - Undo, redo and replace find their regions in a ring of recent bulk edits and their
+      inverses.
+    - The edit's own work in any stall is ≤ 15.5 ms on Intel. The stalls over 16.7 ms
+      that remain are GPUI's present (sw WSI copy-back, lavapipe raster). The idle
+      control has as many of them (ADR 0434).
+  - gpui-kit has the batched edit we want (`replace_text_in_ranges`: one transaction,
+    `update_batch`, batched undo replay), but it is `pub(crate)`. We keep the shim and
+    recommend making it public upstream, no fork (ADR 0433).
+  - No regression:
+    - `edit.input` work p95 6.0 / 5.6 ms (main 6.3 / 5.3);
+    - `launch.cold`, `ttw.s1.cold`, `ttw.s2.cold` p50s equal within 0.6 ms;
+    - ide-index Ir within ±0.01% except `depcache::open_cached` +1.28%. That one is
+      codegen only (std's `sort_by_key` in unchanged code, per-function Callgrind diff);
+      a waiver is **proposed** (ADR 0435, exact `perf/waivers.toml` text).
+
 - **C-06** run dock, IEx and terminal (ADRs 0410–0416):
   - New crate `ide-term` on `alacritty_terminal` =0.26.0 (Apache-2.0; ide-proc keeps the
     PTY): screen with reflow, bounded scrollback (10,000 lines) with a dropped-lines count,
@@ -840,3 +875,13 @@ Running log of ticket work, decisions and deviations, newest first.
   terminal); pipe-mode spawns still inherit it (ADR 0411). 50 MB `cat` flood: 43–52 MB/s,
   UI timer lateness p99 8.6–23.6 ms. The lead applied ADR 0416: `ide-term` in
   hot-crates.toml and the `terminal.flood.ui_lateness` budget (p99 ≤ 33 ms on library).
+- **P-08 merged** (ADRs 0430–0435, `docs/perf/p-08-large-file.md`). Bulk edits (reformat,
+  undo and redo, project replace) on 10k lines no longer reparse on the UI thread. The text
+  and tree move in one pass on the UI thread, a worker reparses incrementally, and the result
+  is swapped in with interim edits replayed. UI-thread handler: reformat 73 → 5.4 ms
+  (software) and 60 → 6.5 ms (Intel); undo, redo and replace are in the same range. Undo and
+  redo now send regions, and so does project replace. The first-screen parse is 160 lines
+  instead of 400. The lead accepted ADR 0430: `edit.open` is budgeted as the open's work
+  (p95 ~10 ms) and the frame-tick wait is reported as `open_wait_ms`. The lead also accepted
+  ADR 0435, a 30-day waiver for a +1.28% codegen-only shift in `depcache::open_cached`.
+  `edit.input` and startup are unchanged.

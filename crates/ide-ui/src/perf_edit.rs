@@ -20,6 +20,20 @@
 //! 30 fps; under this driver the window opts out of that cap (`main.rs`), as a focused
 //! window being typed in is not capped either.
 //!
+//! P-08 adds: `open_*_ms`, the open's breakdown (queue for the background thread, read,
+//! the editor's text copy, the first-screen parse, the hop back to the UI thread, the wait
+//! for the frame pacer) and `open_work_ms`, the open without that wait (ADR 0430);
+//! `floor_open_*`, the same for a two-line file; `pacer_ms`, the frame pacer's period; and
+//! for the 10k file `bulk`:
+//! a whole-file reformat (the `format_overhead` disturbance: a third of the lines), its undo
+//! and redo, and a project replace of `Generated.` in the file and its undo. Each records
+//! the edit's handler, every UI-thread stall over 2 ms in the next 1.5 s (a 1 ms heartbeat
+//! on the UI thread; a gap is a busy thread: the edit, a frame's draw and present), the
+//! frames' draws, and when the parse is exact again. Each stall is split into the time in
+//! our own handlers and frames' draws (`max_work_in_a_stall_ms`) and the rest (present, X
+//! events, GPUI's own work). An `idle` control records the same with no edit (a redraw).
+//! `IRIDIS_PERF_EDIT_BULK_ONLY=1` runs only the bulk edits.
+//!
 //! `IRIDIS_PERF_EDIT_DIR=<dir>` generates the files in `dir` instead (C-04: a directory
 //! inside a trusted project, so the files are Expert documents and every keystroke goes
 //! through the language client). The language client's own cost is then reported too:
@@ -59,12 +73,14 @@ struct Probe {
     frame_at: Option<Instant>,
     /// An open in flight: the path and when it was requested.
     open: Option<(PathBuf, Instant)>,
-    /// Request → the tab's insertion started (background read + parse, thread hops).
-    open_loaded: Option<Duration>,
-    /// Request → the tab was inserted (editor state built).
-    open_inserted: Option<Duration>,
-    /// Request → end of the first paint showing it, and that frame's draw time.
-    open_done: Option<(Duration, Duration)>,
+    /// Request → the tab's insertion started (background read + parse, thread hops), and
+    /// the load's own phases.
+    open_loaded: Option<(Instant, crate::editor::LoadTiming)>,
+    /// When the tab was inserted (editor state built).
+    open_inserted: Option<Instant>,
+    /// Request → end of the first paint showing it, that frame's draw time, and the wait
+    /// from the tab's insertion to the start of that frame.
+    open_done: Option<(Duration, Duration, Duration)>,
     /// A keystroke in flight: when it was dispatched.
     key: Option<Instant>,
     /// Dispatch → end of the paint showing it, and that frame's draw time.
@@ -112,18 +128,18 @@ pub fn frame_started() {
     PROBE.with(|p| p.borrow_mut().frame_at = Some(Instant::now()));
 }
 
-/// Called when `Editors` starts (`done = false`) and finishes inserting a tab for `path`.
-pub fn tab_inserting(path: &Path, done: bool) {
+/// Called when `Editors` starts inserting a tab for `path` (with its load's timing) and when
+/// it has finished (`None`).
+pub fn tab_inserting(path: &Path, load: Option<&crate::editor::LoadTiming>) {
     PROBE.with(|p| {
         let mut p = p.borrow_mut();
-        if let Some((want, t0)) = &p.open
+        if let Some((want, _)) = &p.open
             && want == path
         {
-            let d = t0.elapsed();
-            if done {
-                p.open_inserted = Some(d);
-            } else {
-                p.open_loaded = Some(d);
+            let now = Instant::now();
+            match load {
+                Some(l) => p.open_loaded = Some((now, *l)),
+                None => p.open_inserted = Some(now),
             }
         }
     });
@@ -135,11 +151,18 @@ pub fn painted(active: Option<&Path>) {
         let mut p = p.borrow_mut();
         let now = Instant::now();
         let draw = p.frame_at.map_or(Duration::ZERO, |f| now - f);
+        if let Some(f) = p.frame_at {
+            record_frame(f, draw);
+        }
         if let Some((path, t0)) = &p.open
             && p.open_done.is_none()
             && active == Some(path.as_path())
         {
-            p.open_done = Some((now - *t0, draw));
+            let wait = match (p.open_inserted, p.frame_at) {
+                (Some(i), Some(f)) if f > i => f - i,
+                _ => Duration::ZERO,
+            };
+            p.open_done = Some((now - *t0, draw, wait));
         }
         if let Some(t0) = p.key
             && p.key_painted.is_none()
@@ -215,7 +238,42 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
     } else {
         std::env::consts::OS
     });
-    json.push_str("\",\n  \"files\": [");
+    let pacer = pacer(cx).await;
+    let _ = write!(json, "\",\n  \"pacer_ms\": {},", stats(&pacer));
+    // The floor of `edit.open` as measured: a two-line file through the same path (read,
+    // tab, pacer wait, first draw), 15 opens.
+    let floor = dir.join("floor.ex");
+    let _ = std::fs::create_dir_all(&dir);
+    if std::fs::write(&floor, "defmodule Floor do\nend\n").is_ok() {
+        let mut total = Vec::new();
+        let mut wait = Vec::new();
+        let mut draw = Vec::new();
+        let mut work = Vec::new();
+        for i in 0..=OPENS {
+            let Some(o) = open_once(editors, &floor, cx).await else {
+                break;
+            };
+            if i > 0 {
+                total.push(o.total);
+                wait.push(o.wait);
+                draw.push(o.draw);
+                work.push(o.total - o.wait);
+            }
+            cx.update(|window, cx| editors.update(cx, |e, cx| e.perf_close(&floor, window, cx)))
+                .ok();
+            sleep(cx, Duration::from_millis(50)).await;
+        }
+        let _ = write!(
+            json,
+            "\n  \"floor_open_ms\": {}, \"floor_open_wait_ms\": {}, \"floor_open_draw_ms\": {}, \
+             \"floor_open_work_ms\": {},",
+            stats(&total),
+            stats(&wait),
+            stats(&draw),
+            stats(&work)
+        );
+    }
+    json.push_str("\n  \"files\": [");
     for (n, &lines) in sizes.iter().enumerate() {
         let path = dir.join(format!("large_{lines}.ex"));
         let gen_path = path.clone();
@@ -234,7 +292,17 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
                 continue;
             }
         };
-        let r = measure(editors, &path, lines, cx).await;
+        // `IRIDIS_PERF_EDIT_BULK_ONLY=1`: only the bulk edits (for profiling them).
+        let r = if std::env::var_os("IRIDIS_PERF_EDIT_BULK_ONLY").is_some() {
+            Run::default()
+        } else {
+            measure(editors, &path, lines, cx).await
+        };
+        let bulk = if lines <= 20_000 {
+            bulk_edits(editors, &dir, lines, cx).await
+        } else {
+            "null".to_owned()
+        };
         if n > 0 {
             json.push(',');
         }
@@ -248,10 +316,12 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
         let _ = write!(
             json,
             "\n    {{\"lines\": {lines}, \"bytes\": {bytes}, \"open_first_ms\": {:.2},\
-             \n     \"open_ms\": {},\
+             \n     \"open_ms\": {}, \"open_work_ms\": {},\
              \n     \"open_load_ms\": {},\
              \n     \"open_insert_ms\": {},\
              \n     \"open_draw_ms\": {},\
+             \n     \"open_queue_ms\": {}, \"open_read_ms\": {}, \"open_copy_ms\": {},\
+             \n     \"open_parse_ms\": {}, \"open_hop_ms\": {}, \"open_wait_ms\": {},\
              \n     \"full_parse_ms\": {:.1},\
              \n     \"input_handled_ms\": {},\
              \n     \"input_draw_ms\": {},\
@@ -260,12 +330,20 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"input_next_frame_ms\": {},\
              \n     \"lsp_keystroke_us\": {},\
              \n     \"lsp_flush_us\": {}, \"lsp_diagnostics\": {},\
-             \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}}}",
+             \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {},\
+             \n     \"bulk\": {}}}",
             r.open_first,
             stats(&r.opens),
+            stats(&r.open_work),
             stats(&r.open_load),
             stats(&r.open_insert),
             stats(&r.open_draw),
+            stats(&r.open_parts[0]),
+            stats(&r.open_parts[1]),
+            stats(&r.open_parts[2]),
+            stats(&r.open_parts[3]),
+            stats(&r.open_parts[4]),
+            stats(&r.open_parts[5]),
             r.full_parse,
             stats(&r.handled),
             stats(&r.draw),
@@ -278,11 +356,34 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             frames(&r.work),
             frames(&r.painted),
             r.lost,
+            bulk,
         );
     }
     json.push_str("\n  ]\n}\n");
     let _ = std::fs::remove_dir_all(&dir);
     json
+}
+
+thread_local!(static TICKS: RefCell<Vec<Instant>> = const { RefCell::new(Vec::new()) });
+
+fn tick_chain(window: &mut Window, left: usize) {
+    TICKS.with(|t| t.borrow_mut().push(Instant::now()));
+    if left > 0 {
+        window.on_next_frame(move |window, _| tick_chain(window, left - 1));
+    }
+}
+
+/// The frame pacer's period: the intervals between 31 consecutive frame requests (GPUI's
+/// X11 client ticks at the RandR mode's rate; Xvfb's mode depends on the screen size).
+async fn pacer(cx: &mut AsyncWindowContext) -> Vec<f64> {
+    TICKS.with(|t| t.borrow_mut().clear());
+    cx.update(|window, _| window.on_next_frame(|window, _| tick_chain(window, 30)))
+        .ok();
+    wait_for(cx, Duration::from_secs(5), |_| {
+        TICKS.with(|t| t.borrow().len() > 30)
+    })
+    .await;
+    TICKS.with(|t| t.borrow().windows(2).map(|w| ms(w[1] - w[0])).collect())
 }
 
 #[derive(Default)]
@@ -292,6 +393,10 @@ struct Run {
     open_load: Vec<f64>,
     open_insert: Vec<f64>,
     open_draw: Vec<f64>,
+    /// The open without the wait for the frame tick (ADR 0430).
+    open_work: Vec<f64>,
+    /// Breakdown of `open_load` and the pacer wait: queue, read, copy, parse, hop, wait.
+    open_parts: [Vec<f64>; 6],
     draw: Vec<f64>,
     work: Vec<f64>,
     full_parse: f64,
@@ -308,13 +413,13 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-/// One timed open: request → first paint of its editor, and its phases (load, insert, the
-/// frame's draw), in ms. `None` on timeout.
+/// One timed open: request → first paint of its editor, and its phases, in ms. `None` on
+/// timeout.
 async fn open_once(
     editors: &Entity<Editors>,
     path: &Path,
     cx: &mut AsyncWindowContext,
-) -> Option<[f64; 4]> {
+) -> Option<OpenPhases> {
     let p = path.to_path_buf();
     cx.update(|window, cx| {
         PROBE.with(|probe| {
@@ -333,12 +438,44 @@ async fn open_once(
     .await;
     PROBE.with(|p| {
         let mut p = p.borrow_mut();
-        p.open = None;
-        let (total, draw) = p.open_done.take().filter(|_| ok)?;
-        let loaded = p.open_loaded.take().map_or(f64::NAN, ms);
-        let inserted = p.open_inserted.take().map_or(f64::NAN, ms);
-        Some([ms(total), loaded, inserted - loaded, ms(draw)])
+        let (_, t0) = p.open.take()?;
+        let (total, draw, wait) = p.open_done.take().filter(|_| ok)?;
+        let (at_loaded, l) = p.open_loaded.take()?;
+        let at_inserted = p.open_inserted.take()?;
+        Some(OpenPhases {
+            total: ms(total),
+            load: ms(at_loaded - t0),
+            queue: ms(l.started.saturating_duration_since(t0)),
+            read: ms(l.read),
+            copy: ms(l.copy),
+            parse: ms(l.parse),
+            hop: ms(at_loaded.saturating_duration_since(l.done)),
+            insert: ms(at_inserted - at_loaded),
+            wait: ms(wait),
+            draw: ms(draw),
+        })
     })
+}
+
+/// The phases of one open (ms).
+struct OpenPhases {
+    /// Request → end of the first paint showing the file.
+    total: f64,
+    /// Request → the tab's insertion started.
+    load: f64,
+    /// Request → the background load started.
+    queue: f64,
+    read: f64,
+    copy: f64,
+    parse: f64,
+    /// The load finished → its result ran on the UI thread.
+    hop: f64,
+    /// Building the editor state and the tab.
+    insert: f64,
+    /// Inserted → the start of the frame that showed it (the frame pacer).
+    wait: f64,
+    /// That frame's draw (workspace render start → editor paint end).
+    draw: f64,
 }
 
 async fn measure(
@@ -350,17 +487,26 @@ async fn measure(
     let mut r = Run::default();
     let opens = if lines > 20_000 { 5 } else { OPENS };
     for i in 0..=opens {
-        let Some([t, load, insert, draw]) = open_once(editors, path, cx).await else {
+        let Some(o) = open_once(editors, path, cx).await else {
             log::error!("perf-edit: open of {} never painted", path.display());
             return r;
         };
+        let t = o.total;
         if i == 0 {
             r.open_first = t;
         } else {
             r.opens.push(t);
-            r.open_load.push(load);
-            r.open_insert.push(insert);
-            r.open_draw.push(draw);
+            r.open_load.push(o.load);
+            r.open_insert.push(o.insert);
+            r.open_draw.push(o.draw);
+            r.open_work.push(t - o.wait);
+            for (v, x) in r
+                .open_parts
+                .iter_mut()
+                .zip([o.queue, o.read, o.copy, o.parse, o.hop, o.wait])
+            {
+                v.push(x);
+            }
         }
         // Let the background whole-file parse land (and measure it), then close.
         let t0 = Instant::now();
@@ -487,5 +633,382 @@ fn stats(v: &[f64]) -> String {
         pct(v, 50.0),
         pct(v, 95.0),
         max
+    )
+}
+
+// ---- Large multi-hunk edits (P-08) ------------------------------------------------------
+
+/// Main-thread heartbeat and frame log while a bulk edit is measured.
+#[derive(Default)]
+struct Recording {
+    on: bool,
+    /// Heartbeat wake-ups (a 1 ms timer on the UI thread): a gap is the thread being busy.
+    beats: Vec<Instant>,
+    /// Frames drawn: start of the draw, and the draw (render start → editor paint end).
+    frames: Vec<(Instant, Duration)>,
+    /// Time in our own handlers, by [`Part`]: total ms and the longest call.
+    parts: [(f64, f64); Part::COUNT],
+    /// When our own handlers ran (the edit's handler and every [`Part`]): start, end.
+    work: Vec<(Instant, Instant)>,
+}
+
+/// Our handlers on the UI thread that a bulk edit runs through.
+#[derive(Clone, Copy)]
+pub enum Part {
+    /// The Elixir highlighter's edit handling (reparse).
+    Highlight,
+    /// `Editors::on_edits` (ide-doc sync, language client, diagnostics, git marks).
+    OnEdits,
+    /// `Editors::on_pause` (symbols, outline, dirty check).
+    Pause,
+    /// Installing a background parse.
+    Install,
+}
+
+impl Part {
+    const COUNT: usize = 4;
+    const NAMES: [&'static str; Part::COUNT] = ["highlight", "on_edits", "pause", "install"];
+}
+
+/// Records time spent in `part` while a bulk edit is measured.
+pub fn part(part: Part, d: Duration) {
+    REC.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.on {
+            let e = &mut r.parts[part as usize];
+            e.0 += ms(d);
+            e.1 = e.1.max(ms(d));
+            let end = Instant::now();
+            r.work.push((end - d, end));
+        }
+    });
+}
+
+thread_local!(static REC: RefCell<Recording> = RefCell::new(Recording::default()));
+
+fn record_frame(at: Instant, draw: Duration) {
+    REC.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.on {
+            r.frames.push((at, draw));
+        }
+    });
+}
+
+/// One bulk edit's cost on the UI thread.
+#[derive(Default)]
+struct Bulk {
+    /// The edit's own handler (apply or the undo keystroke), ms.
+    apply: f64,
+    /// Hunks (reformat) or replacements.
+    hunks: usize,
+    /// UI-thread stalls over 2 ms during the 1.5 s after the edit (heartbeat gaps), ms.
+    stalls: Vec<f64>,
+    /// The longest stall with no frame drawn in it (our handlers, other tasks), and the
+    /// longest with one (that frame's draw, then its present: raster and the WSI's copy),
+    /// with that frame's draw.
+    max_plain: f64,
+    max_frame: (f64, f64),
+    /// Over the stalls: the most time in one stall spent in our own handlers or in a
+    /// frame's draw (layout and paint, ours and GPUI's), and the most spent in anything
+    /// else (the present: raster and the WSI's copy; X events; GPUI's own work), ms.
+    max_work: f64,
+    max_rest: f64,
+    /// Draws of the frames in that window, ms.
+    draws: Vec<f64>,
+    /// Edit → the tab's parse is exact again (background reparse landed), ms.
+    settled: f64,
+    parts: [(f64, f64); Part::COUNT],
+}
+
+impl Bulk {
+    fn json(&self) -> String {
+        let max = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+        let list = |v: &[f64]| {
+            let mut s = String::from("[");
+            for (i, x) in v.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                let _ = write!(s, "{x:.2}");
+            }
+            s.push(']');
+            s
+        };
+        let mut parts = String::from("{");
+        for (i, (name, (total, max))) in Part::NAMES.iter().zip(self.parts).enumerate() {
+            if i > 0 {
+                parts.push_str(", ");
+            }
+            let _ = write!(parts, "\"{name}\": [{total:.2}, {max:.2}]");
+        }
+        parts.push('}');
+        format!(
+            "{{\"hunks\": {}, \"apply_ms\": {:.2}, \"parts_total_max_ms\": {parts}, \
+             \"max_stall_without_frame_ms\": {:.2}, \"max_stall_with_frame_ms\": {:.2}, \
+             \"its_draw_ms\": {:.2}, \"max_work_in_a_stall_ms\": {:.2}, \
+             \"max_rest_of_a_stall_ms\": {:.2}, \"max_stall_ms\": {:.2}, \"stalls_over_2ms\": {}, \
+             \"max_draw_ms\": {:.2}, \"frames\": {}, \"draws_ms\": {}, \"settled_ms\": {:.1}}}",
+            self.hunks,
+            self.apply,
+            self.max_plain,
+            self.max_frame.0,
+            self.max_frame.1,
+            self.max_work,
+            self.max_rest,
+            max(&self.stalls),
+            list(&self.stalls),
+            max(&self.draws),
+            self.draws.len(),
+            list(&self.draws),
+            self.settled,
+        )
+    }
+}
+
+/// Runs `edit` on the UI thread and records the thread's stalls and frames for 1.5 s.
+async fn record_bulk(
+    editors: &Entity<Editors>,
+    path: &Path,
+    cx: &mut AsyncWindowContext,
+    edit: impl FnOnce(&mut Window, &mut App) -> usize,
+) -> Bulk {
+    REC.with(|r| {
+        *r.borrow_mut() = Recording {
+            on: true,
+            ..Recording::default()
+        }
+    });
+    cx.update(|window, cx| {
+        window
+            .spawn(cx, async move |cx| {
+                while REC.with(|r| r.borrow().on) {
+                    REC.with(|r| r.borrow_mut().beats.push(Instant::now()));
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1))
+                        .await;
+                }
+            })
+            .detach();
+    })
+    .ok();
+    sleep(cx, Duration::from_millis(100)).await;
+    let mut b = Bulk::default();
+    let t0 = Instant::now();
+    if let Ok(n) = cx.update(|window, cx| {
+        let t = Instant::now();
+        let n = edit(window, cx);
+        b.apply = ms(t.elapsed());
+        REC.with(|r| r.borrow_mut().work.push((t, Instant::now())));
+        n
+    }) {
+        b.hunks = n;
+    }
+    let settled = wait_for(cx, Duration::from_secs(5), |cx| {
+        cx.update(|_, cx| editors.read(cx).perf_parse_settled(path))
+            .unwrap_or(true)
+    })
+    .await;
+    b.settled = if settled { ms(t0.elapsed()) } else { f64::NAN };
+    let rest = Duration::from_millis(1500).saturating_sub(t0.elapsed());
+    sleep(cx, rest).await;
+    let rec = REC.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    // Our handlers and the frames' draws, as intervals (the handler of the edit contains
+    // parts: overlaps are counted once).
+    let mut busy: Vec<(Instant, Instant)> = rec.work.clone();
+    busy.extend(rec.frames.iter().map(|&(at, d)| (at, at + d)));
+    busy.sort_by_key(|&(a, _)| a);
+    for w in rec.beats.windows(2).filter(|w| w[1] >= t0) {
+        let gap = ms(w[1] - w[0]);
+        if gap <= 2.0 {
+            continue;
+        }
+        b.stalls.push(gap);
+        let work = ms(covered(&busy, w[0], w[1]));
+        b.max_work = b.max_work.max(work);
+        b.max_rest = b.max_rest.max(gap - work);
+        let frame = rec
+            .frames
+            .iter()
+            .find(|(at, _)| *at >= w[0] && *at < w[1])
+            .map(|(_, d)| ms(*d));
+        match frame {
+            Some(d) if gap > b.max_frame.0 => b.max_frame = (gap, d),
+            Some(_) => {}
+            None => b.max_plain = b.max_plain.max(gap),
+        }
+    }
+    b.parts = rec.parts;
+    b.draws = rec
+        .frames
+        .iter()
+        .filter(|(at, _)| *at >= t0)
+        .map(|(_, d)| ms(*d))
+        .collect();
+    b
+}
+
+/// How much of `from..to` the sorted intervals `busy` cover.
+fn covered(busy: &[(Instant, Instant)], from: Instant, to: Instant) -> Duration {
+    let mut total = Duration::ZERO;
+    let mut at = from;
+    for &(a, e) in busy {
+        let (a, e) = (a.max(at), e.min(to));
+        if e > a {
+            total += e - a;
+            at = e;
+        }
+    }
+    total
+}
+
+/// The disturbed text (what a formatter would fix): leading indentation removed on five
+/// lines in fifteen and `", "` doubled on two, as in `ide-lsp`'s `format_overhead` example.
+fn disturbed(formatted: &str) -> String {
+    let mut out = String::with_capacity(formatted.len());
+    for (i, line) in formatted.split_inclusive('\n').enumerate() {
+        match i % 15 {
+            0 | 3 | 6 | 9 | 12 if line.starts_with(' ') => out.push_str(line.trim_start()),
+            5 | 10 if line.contains(", ") => out.push_str(&line.replace(", ", ",  ")),
+            _ => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// Whole-file reformat, its undo and redo, and a project replace in the file and its undo,
+/// on a file of `lines` lines (P-08). Returns the JSON object.
+async fn bulk_edits(
+    editors: &Entity<Editors>,
+    dir: &Path,
+    lines: usize,
+    cx: &mut AsyncWindowContext,
+) -> String {
+    let formatted = ide_index::testgen::large_file(lines);
+    let text = disturbed(&formatted);
+    let path = dir.join(format!("large_{lines}_fmt.ex"));
+    if let Err(e) = std::fs::write(&path, &text) {
+        log::error!("perf-edit: write {}: {e}", path.display());
+        return "null".into();
+    }
+    if open_once(editors, &path, cx).await.is_none() {
+        return "null".into();
+    }
+    wait_for(cx, Duration::from_secs(10), |cx| {
+        cx.update(|_, cx| editors.read(cx).perf_fully_parsed(&path))
+            .unwrap_or(true)
+    })
+    .await;
+    cx.update(|window, cx| {
+        editors.update(cx, |e, cx| {
+            e.goto_line((lines / 2) as u32, window, cx);
+            e.focus_active(window, cx);
+        })
+    })
+    .ok();
+    sleep(cx, Duration::from_millis(300)).await;
+    // Plan off the UI thread, as `workspace_format` does.
+    let Ok(Ok(target)) = cx.update(|_, cx| editors.update(cx, |e, cx| e.format_target(false, cx)))
+    else {
+        return "null".into();
+    };
+    let version = target.version;
+    let rope = target.rope;
+    let plan = cx
+        .background_executor()
+        .spawn(async move {
+            let old = rope.to_string();
+            let plan = ide_doc::Reformat::plan(&old, &formatted, None);
+            (old, plan)
+        })
+        .await;
+    let (old, Some(plan)) = plan else {
+        return "null".into();
+    };
+    let p = path.clone();
+    let reformat = record_bulk(editors, &path, cx, |window, cx| {
+        editors
+            .update(cx, |e, cx| {
+                e.apply_reformat(&p, version, &plan, &old, window, cx)
+            })
+            .map_or(0, |a| a.hunks)
+    })
+    .await;
+    let key = |k: &'static str| {
+        move |window: &mut Window, cx: &mut App| {
+            window.dispatch_keystroke(Keystroke::parse(k).expect("key"), cx);
+            0
+        }
+    };
+    // Control: the same window with no edit, one redraw requested (frames as they come).
+    let idle = record_bulk(editors, &path, cx, |window, _| {
+        window.refresh();
+        0
+    })
+    .await;
+    let undo = record_bulk(editors, &path, cx, key("ctrl-z")).await;
+    let redo = record_bulk(editors, &path, cx, key("ctrl-y")).await;
+    // Project replace in this one file (B-05): every `Generated.` → `Gen.`, planned off the
+    // UI thread against the buffer, applied as one edit.
+    let snap = cx
+        .update(|_, cx| {
+            editors
+                .read(cx)
+                .open_snapshots()
+                .into_iter()
+                .find(|(q, _)| *q == path)
+                .map(|(_, s)| s)
+        })
+        .ok()
+        .flatten();
+    let mut replace = Bulk::default();
+    let mut replace_undo = Bulk::default();
+    if let Some(snap) = snap {
+        let files = vec![path.clone()];
+        let fp = cx
+            .background_executor()
+            .spawn(async move {
+                use ide_search::{Overlay, ReplacePlan, ReplaceTarget, SearchQuery, Source};
+                let q = SearchQuery::literal("Generated.").compile().ok()?;
+                let overlays = [Overlay::from_snapshot(0, &snap)];
+                let targets = [ReplaceTarget {
+                    file: 0,
+                    source: Source::Buffer {
+                        version: snap.version.get(),
+                    },
+                }];
+                ReplacePlan::new(&q, "Gen.", &files, &targets, &overlays)
+                    .files
+                    .pop()
+            })
+            .await;
+        if let Some(fp) = fp {
+            let n = fp.edits().len();
+            let p = path.clone();
+            replace = record_bulk(editors, &path, cx, |window, cx| {
+                match editors.update(cx, |e, cx| e.apply_file_plan(&p, &fp, window, cx)) {
+                    Ok(()) => n,
+                    Err(e) => {
+                        log::error!("perf-edit: replace refused: {e}");
+                        0
+                    }
+                }
+            })
+            .await;
+            replace_undo = record_bulk(editors, &path, cx, key("ctrl-z")).await;
+        }
+    }
+    cx.update(|window, cx| editors.update(cx, |e, cx| e.perf_close(&path, window, cx)))
+        .ok();
+    sleep(cx, Duration::from_millis(100)).await;
+    format!(
+        "{{\"lines\": {lines}, \"reformat\": {},\n     \"idle\": {},\n     \"undo\": {},\n     \"redo\": {},\
+         \n     \"replace\": {},\n     \"replace_undo\": {}}}",
+        reformat.json(),
+        idle.json(),
+        undo.json(),
+        redo.json(),
+        replace.json(),
+        replace_undo.json(),
     )
 }
