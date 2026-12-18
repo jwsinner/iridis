@@ -240,6 +240,18 @@ impl Tok {
             _ => Q::Atom,
         }
     }
+    /// Whether the scanner's walk acts on this token (`Parse::run`): an identifier the
+    /// index cares about, `@`, a `~H` sigil, or an interpolated sigil (skipped whole).
+    #[inline]
+    pub fn walk_stop(&self) -> bool {
+        match self.kind {
+            T::Ident => !matches!(kw_from_u8(self.sub), Kw::None | Kw::Literal | Kw::Unquote),
+            T::Op => self.sub == Op::At as u8,
+            T::Sigil => self.flags & HEEX != 0,
+            T::SigilOpen => true,
+            _ => false,
+        }
+    }
     /// True for the opening token of a group whose `link` is its last token.
     #[inline]
     pub fn is_opener(&self) -> bool {
@@ -357,6 +369,108 @@ static IDENT: [bool; 256] = {
     t
 };
 
+/// Words [`Lexer::ident`] classifies (keep in sync with its `match`).
+const KEYWORDS: &[&[u8]] = &[
+    b"do",
+    b"end",
+    b"fn",
+    b"else",
+    b"after",
+    b"rescue",
+    b"catch",
+    b"when",
+    b"and",
+    b"or",
+    b"in",
+    b"not",
+    b"true",
+    b"false",
+    b"nil",
+    b"def",
+    b"defp",
+    b"defmacro",
+    b"defmacrop",
+    b"defguard",
+    b"defguardp",
+    b"defdelegate",
+    b"defmodule",
+    b"defprotocol",
+    b"defimpl",
+    b"describe",
+    b"test",
+    b"quote",
+    b"use",
+    b"alias",
+    b"import",
+    b"require",
+    b"unquote",
+];
+
+/// Per first byte: bit `n` set if some keyword of length `n` starts with it.
+static KW_LENS: [u16; 256] = {
+    let mut t = [0u16; 256];
+    let mut i = 0;
+    while i < KEYWORDS.len() {
+        let w = KEYWORDS[i];
+        t[w[0] as usize] |= 1 << w.len();
+        i += 1;
+    }
+    t
+};
+
+const ONES: u64 = 0x0101_0101_0101_0101;
+const HIGHS: u64 = 0x8080_8080_8080_8080;
+
+/// Per byte of `x7` (high bits clear): high bit set where the byte is in `lo..=hi`.
+#[inline(always)]
+fn in_range(x7: u64, lo: u8, hi: u8) -> u64 {
+    let ge_lo = x7 + ONES * u64::from(0x80 - lo);
+    let gt_hi = x7 + ONES * u64::from(0x7f - hi);
+    ge_lo & !gt_hi & HIGHS
+}
+
+/// End of the run of `[A-Za-z0-9_]` bytes (and, with `HIGH`, bytes ≥ 0x80) from `p`.
+///
+/// Eight bytes at a time (SWAR): identifiers average ~6 bytes, so the usual case is one
+/// word and one well-predicted branch instead of a byte loop with a mispredicted exit.
+#[inline(always)]
+fn word_end<const HIGH: bool>(src: &[u8], mut p: usize) -> usize {
+    while let Some(chunk) = src.get(p..p + 8) {
+        let x = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+        let x7 = x & !HIGHS;
+        let mut word = in_range(x7 | (ONES * 0x20), b'a', b'z')
+            | in_range(x7, b'0', b'9')
+            | in_range(x7, b'_', b'_');
+        if HIGH {
+            word |= x & HIGHS;
+        } else {
+            // A byte ≥ 0x80 whose low bits look like a word byte is not one.
+            word &= !x;
+        }
+        let stop = !word & HIGHS;
+        if stop != 0 {
+            return p + (stop.trailing_zeros() / 8) as usize;
+        }
+        p += 8;
+    }
+    while p < src.len() && (WORD[src[p] as usize] || (HIGH && src[p] >= 0x80)) {
+        p += 1;
+    }
+    p
+}
+
+/// `[A-Za-z0-9_]`.
+static WORD: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut c = 0;
+    while c < 128 {
+        let b = c as u8;
+        t[c] = b.is_ascii_alphanumeric() || b == b'_';
+        c += 1;
+    }
+    t
+};
+
 #[inline]
 fn is_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')
@@ -425,24 +539,35 @@ impl<'a> Lexer<'a> {
     pub fn run(mut self) -> u32 {
         let src = self.src;
         let n = src.len();
-        while self.pos < n {
-            let b = src[self.pos];
-            match CLASS[b as usize] {
-                C_WS | C_NL => {
-                    // Whitespace runs (indentation) in one tight loop.
-                    let mut p = self.pos;
-                    let mut f = 0;
-                    while p < n {
-                        let w = WS_FLAGS[src[p] as usize];
-                        if w == 0 {
-                            break;
-                        }
-                        f |= w;
-                        p += 1;
-                    }
-                    self.flags |= f;
-                    self.pos = p;
+        loop {
+            // Whitespace before the token, inline: a conditional branch here costs far
+            // less than a trip through the dispatch below (an indirect jump that misses
+            // often).
+            let mut p = self.pos;
+            let mut f = 0;
+            while p < n {
+                let w = WS_FLAGS[src[p] as usize];
+                if w == 0 {
+                    break;
                 }
+                f |= w;
+                p += 1;
+                // Indentation: skip spaces eight at a time (their flag, SP, is already
+                // in `f`).
+                while let Some(chunk) = src.get(p..p + 8) {
+                    let x = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+                    let other = x ^ (ONES * u64::from(b' '));
+                    if other != 0 {
+                        p += (other.trailing_zeros() / 8) as usize;
+                        break;
+                    }
+                    p += 8;
+                }
+            }
+            self.flags |= f;
+            self.pos = p;
+            let Some(&b) = src.get(p) else { break };
+            match CLASS[b as usize] {
                 C_LOWER => self.ident(),
                 C_UPPER => self.alias(),
                 C_DIGIT => self.number(),
@@ -469,10 +594,7 @@ impl<'a> Lexer<'a> {
     fn ident(&mut self) {
         let src = self.src;
         let start = self.pos;
-        let mut p = start + 1;
-        while p < src.len() && IDENT[src[p] as usize] {
-            p += 1;
-        }
+        let mut p = word_end::<true>(src, start + 1);
         if matches!(self.at(p), b'?' | b'!') {
             p += 1;
         }
@@ -485,6 +607,11 @@ impl<'a> Lexer<'a> {
         self.pos = p;
         let word = &src[start..p];
         if self.prev_is_dot() {
+            self.push(T::Ident, Kw::None as u8, start, p);
+            return;
+        }
+        // Most identifiers are not keywords: a first-byte × length filter skips the match.
+        if word.len() >= 16 || KW_LENS[word[0] as usize] & (1 << word.len()) == 0 {
             self.push(T::Ident, Kw::None as u8, start, p);
             return;
         }
@@ -546,12 +673,7 @@ impl<'a> Lexer<'a> {
     fn alias(&mut self) {
         let src = self.src;
         let start = self.pos;
-        let seg = |mut p: usize| {
-            while p < src.len() && (src[p].is_ascii_alphanumeric() || src[p] == b'_') {
-                p += 1;
-            }
-            p
-        };
+        let seg = |p: usize| word_end::<false>(src, p);
         let mut p = seg(start + 1);
         if self.at(p) == b':' && is_ws(self.at(p + 1)) {
             self.pos = p + 1;
@@ -585,12 +707,7 @@ impl<'a> Lexer<'a> {
         let src = self.src;
         let start = self.pos;
         let mut p = start + 1;
-        let run = |mut p: usize| {
-            while p < src.len() && (src[p].is_ascii_alphanumeric() || src[p] == b'_') {
-                p += 1;
-            }
-            p
-        };
+        let run = |p: usize| word_end::<false>(src, p);
         p = run(p);
         if self.at(p) == b'.' && self.at(p + 1).is_ascii_digit() {
             p = run(p + 1);
@@ -1181,4 +1298,60 @@ fn operator(s: &[u8]) -> Option<(Op, usize)> {
         _ => return None,
     };
     Some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_end_matches_bytewise() {
+        let alphabet: &[u8] = b"aZ09_ .:?\x80\xff\x7f@[`{/\n";
+        // Every string of up to 11 bytes over a small alphabet at every alignment would
+        // be large; a deterministic pseudo-random sample covers the lanes instead.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..20_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let len = (seed % 24) as usize;
+            let buf: Vec<u8> = (0..len)
+                .map(|i| alphabet[((seed >> (i * 2 % 60)) as usize + i) % alphabet.len()])
+                .collect();
+            for p in 0..=len {
+                let naive = |high: bool| {
+                    let mut q = p;
+                    while q < len
+                        && (buf[q].is_ascii_alphanumeric()
+                            || buf[q] == b'_'
+                            || (high && buf[q] >= 0x80))
+                    {
+                        q += 1;
+                    }
+                    q
+                };
+                assert_eq!(word_end::<true>(&buf, p), naive(true), "{buf:?} at {p}");
+                assert_eq!(word_end::<false>(&buf, p), naive(false), "{buf:?} at {p}");
+            }
+        }
+        // Every byte value in every lane.
+        for b in 0..=255u8 {
+            for lane in 0..8 {
+                let mut buf = [b'a'; 12];
+                buf[lane] = b;
+                let ok = b.is_ascii_alphanumeric() || b == b'_';
+                let want = |high: bool| if ok || (high && b >= 0x80) { 12 } else { lane };
+                assert_eq!(
+                    word_end::<true>(&buf, 0),
+                    want(true),
+                    "byte {b:#x} lane {lane}"
+                );
+                assert_eq!(
+                    word_end::<false>(&buf, 0),
+                    want(false),
+                    "byte {b:#x} lane {lane}"
+                );
+            }
+        }
+    }
 }

@@ -3,7 +3,7 @@
 //! Each worker of [`crate::index_workspace`] fills its own shard table (own interner, rows
 //! with global file IDs). Instead of merging the shards serially (re-interning ~15k names,
 //! then sorting ~13k strings and ~17k rows: ~5 ms on the stdlib corpus), the workers merge
-//! in parallel, in three phases separated by a [`Barrier`]:
+//! in parallel, in three phases separated by a barrier:
 //!
 //! 1. Each worker sorts its shard: names in string order with a 16-byte big-endian prefix
 //!    key, rows by (module, name, arity, file, line) local rank.
@@ -20,8 +20,8 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Barrier, OnceLock};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use super::{Candidate, FileInfo, SymbolTable};
 use crate::intern::{Interner, NameId, hash};
@@ -89,10 +89,50 @@ impl Shard {
     }
 }
 
+/// A barrier that spins briefly before yielding. The phases between barriers last
+/// ~0.1 ms, so a parked-thread barrier (`std::sync::Barrier`: mutex + condvar) loses more
+/// to waking 16 threads one after another (~0.3 ms measured) than the phase takes.
+struct SpinBarrier {
+    n: usize,
+    arrived: AtomicUsize,
+    generation: AtomicUsize,
+}
+
+impl SpinBarrier {
+    fn new(n: usize) -> Self {
+        Self {
+            n,
+            arrived: AtomicUsize::new(0),
+            generation: AtomicUsize::new(0),
+        }
+    }
+
+    fn wait(&self) {
+        let g = self.generation.load(Ordering::Acquire);
+        if self.arrived.fetch_add(1, Ordering::AcqRel) + 1 == self.n {
+            // Reset before releasing: the next phase's arrivals happen after they observe
+            // the new generation.
+            self.arrived.store(0, Ordering::Relaxed);
+            self.generation.store(g + 1, Ordering::Release);
+            return;
+        }
+        let mut spins = 0u32;
+        while self.generation.load(Ordering::Acquire) == g {
+            if spins < 2048 {
+                spins += 1;
+                std::hint::spin_loop();
+            } else {
+                // Oversubscribed (more workers than free cores): let the others run.
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
 /// Shared state of one parallel merge.
 pub(crate) struct ColdMerge {
     workers: usize,
-    barrier: Barrier,
+    barrier: SpinBarrier,
     shards: Vec<OnceLock<Shard>>,
     /// Per partition: `(shard, local id, hash)` of each unique name, in string order.
     names: Vec<OnceLock<Vec<(u32, u32, u64)>>>,
@@ -107,7 +147,7 @@ impl ColdMerge {
         let workers = workers.max(1);
         Self {
             workers,
-            barrier: Barrier::new(workers),
+            barrier: SpinBarrier::new(workers),
             shards: (0..workers).map(|_| OnceLock::new()).collect(),
             names: (0..workers).map(|_| OnceLock::new()).collect(),
             rows: (0..workers).map(|_| OnceLock::new()).collect(),

@@ -152,7 +152,15 @@ impl Parse<'_> {
     fn run(&mut self) {
         let n = self.toks.len();
         let mut i = 0;
-        while i < n {
+        loop {
+            // Most tokens are nothing to the walk: skip them in a tight loop, and only
+            // then pay for the frame stack and the dispatch.
+            while i < n && !self.toks[i].walk_stop() {
+                i += 1;
+            }
+            if i >= n {
+                break;
+            }
             while let Some(f) = self.frames.last()
                 && (f.end as usize) < i
             {

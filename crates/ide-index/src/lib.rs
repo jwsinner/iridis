@@ -14,6 +14,7 @@
 
 mod dump;
 mod extract;
+mod feed;
 mod grammar;
 mod highlight;
 mod intern;

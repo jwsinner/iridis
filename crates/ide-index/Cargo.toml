@@ -25,3 +25,8 @@ gungraun = "0.20.1"
 [[bench]]
 name = "instr_index"
 harness = false
+
+# Instruction counts for the cold-index scanner (ticket A-10b).
+[[bench]]
+name = "instr_scan"
+harness = false

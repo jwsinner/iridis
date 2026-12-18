@@ -6,12 +6,14 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tree_sitter::Parser;
 
 use crate::extract::{Extractor, FileSymbols};
+use crate::feed::{Batch, Feed};
 use crate::grammar::Grammar;
 use crate::scan::Scanner;
 use crate::table::{ColdMerge, FileId, FileInfo, SymbolTable};
@@ -25,6 +27,10 @@ pub const SKIP_DIRS: &[&str] = &[
     ".expert",
     ".lexical",
 ];
+
+/// [`index_workspace`] starts at most one worker per this many files found, so a small
+/// project does not pay for a full thread pool.
+pub const FILES_PER_WORKER: usize = 8;
 
 /// Which extractor [`index_workspace`] runs on each file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,9 +86,10 @@ pub struct IndexStats {
     pub threads: usize,
     /// Directory walk.
     pub walk: Duration,
-    /// Read + extract + per-worker sort (wall clock, all workers).
+    /// Read + extract into per-worker shards, until the last worker finishes (wall clock).
     pub parse: Duration,
-    /// Merging shards and sorting the table.
+    /// From the last worker finishing its files to the finished table: the parallel shard
+    /// merge (ADR 0072) plus final assembly.
     pub merge: Duration,
     /// Whole call.
     pub total: Duration,
@@ -154,10 +161,15 @@ impl FileIndexer {
 /// directly (components compare bytewise), so no global sort of paths is needed.
 pub fn list_sources(root: &Path, include_deps: bool) -> io::Result<Vec<(PathBuf, bool)>> {
     let mut out = Vec::new();
+    walk(root, include_deps, &mut |p, d| out.push((p, d)))?;
+    Ok(out)
+}
+
+/// [`list_sources`] order, streamed to `out`.
+fn walk(root: &Path, include_deps: bool, out: &mut impl FnMut(PathBuf, bool)) -> io::Result<()> {
     let mut dir = root.to_path_buf();
     let mut scratch = Vec::new();
-    walk_dir(&mut dir, true, false, include_deps, &mut scratch, &mut out)?;
-    Ok(out)
+    walk_dir(&mut dir, true, false, include_deps, &mut scratch, out)
 }
 
 fn walk_dir(
@@ -166,7 +178,7 @@ fn walk_dir(
     is_dep: bool,
     include_deps: bool,
     scratch: &mut Vec<(std::ffi::OsString, bool)>,
-    out: &mut Vec<(PathBuf, bool)>,
+    out: &mut impl FnMut(PathBuf, bool),
 ) -> io::Result<()> {
     let rd = match fs::read_dir(&*dir) {
         Ok(rd) => rd,
@@ -201,7 +213,7 @@ fn walk_dir(
             walk_dir(dir, false, child_dep, include_deps, scratch, out)?;
             dir.pop();
         } else {
-            out.push((dir.join(&name), is_dep));
+            out(dir.join(&name), is_dep);
         }
     }
     scratch.truncate(base);
@@ -230,59 +242,83 @@ impl Engine {
     }
 }
 
-struct Shard {
-    table: SymbolTable,
-    infos: Vec<(u32, u64, u32)>,
+/// `(file id, bytes, error count)` of each file a worker indexed.
+type Infos = Vec<(u32, u64, u32)>;
+
+/// Set in [`Pool::spawned`] once the walk is over: no worker starts after it.
+const CLOSED: usize = 1 << (usize::BITS - 1);
+
+/// Shared state of one [`index_workspace`] call.
+struct Pool {
+    engine: IndexEngine,
+    max_threads: usize,
+    feed: Feed,
+    /// Set when the walk is over (the worker count is known then).
+    merge: OnceLock<ColdMerge>,
+    /// Files published so far.
+    found: AtomicUsize,
+    /// Workers started besides the calling thread, `| CLOSED` after the walk.
+    spawned: AtomicUsize,
+    /// Per worker: its files and when it finished scanning (before merging).
+    results: Vec<OnceLock<(Infos, Instant)>>,
 }
 
-/// Cold-indexes `root`: walks it, extracts every source file on a fixed pool of worker
-/// threads (each with its own extractor, read buffer and shard table, the calling thread
-/// included), then merges the shards.
-pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<WorkspaceIndex> {
-    let t0 = Instant::now();
-    let files = list_sources(root, opts.include_deps)?;
-    let walk = t0.elapsed();
-
-    let threads = if opts.threads == 0 {
-        std::thread::available_parallelism().map_or(1, |n| n.get())
-    } else {
-        opts.threads
-    }
-    .clamp(1, files.len().div_ceil(8).max(1));
-
-    let t1 = Instant::now();
-    // tree-sitter: largest files first, so no worker is left parsing one big file at the
-    // end (a stat per file is noise next to ~8 MB/s parsing). The scanner is fast enough
-    // that the stats would cost more than the tail they avoid: walk order, small chunks.
-    let (order, chunk): (Vec<u32>, usize) = match opts.engine {
-        IndexEngine::TreeSitter => {
-            let mut by_size: Vec<(u64, u32)> = files
-                .iter()
-                .enumerate()
-                .map(|(i, (p, _))| (fs::metadata(p).map_or(0, |m| m.len()), i as u32))
-                .collect();
-            by_size.sort_unstable_by(|a, b| b.cmp(a));
-            (by_size.into_iter().map(|(_, i)| i).collect(), 4)
-        }
-        IndexEngine::Scanner => ((0..files.len() as u32).collect(), 2),
-    };
-    let next = AtomicUsize::new(0);
-    let merge = ColdMerge::new(threads);
-    let scan = || {
-        let mut engine = Engine::new(opts.engine);
-        let mut buf = Vec::with_capacity(256 * 1024);
-        let mut shard = Shard {
-            table: SymbolTable::new(),
-            infos: Vec::new(),
-        };
-        loop {
-            let start = next.fetch_add(chunk, Ordering::Relaxed);
-            if start >= order.len() {
-                break;
+impl Pool {
+    /// Starts up to `n` more workers if there is work for them. Started workers start
+    /// others in turn, so the walking thread pays for few spawns.
+    fn grow<'scope, 'env: 'scope>(
+        &'env self,
+        s: &'scope std::thread::Scope<'scope, 'env>,
+        n: usize,
+    ) {
+        for _ in 0..n {
+            let found = self.found.load(Ordering::Relaxed);
+            let reserved = self
+                .spawned
+                .try_update(Ordering::AcqRel, Ordering::Relaxed, |k| {
+                    let ok = k & CLOSED == 0
+                        && k + 1 < self.max_threads
+                        && found > FILES_PER_WORKER * (k + 1);
+                    ok.then_some(k + 1)
+                });
+            match reserved {
+                Ok(k) => {
+                    s.spawn(move || {
+                        self.grow(s, 2);
+                        self.work(k + 1);
+                    });
+                }
+                Err(_) => return,
             }
-            for &i in &order[start..(start + chunk).min(order.len())] {
-                let i = i as usize;
-                let (path, is_dep) = &files[i];
+        }
+    }
+
+    /// Worker `w`: indexes batches until the feed is drained, then takes part in the
+    /// merge. A panic while scanning is caught so the worker still reaches the merge
+    /// barriers (with an empty shard), then re-raised.
+    fn work(&self, w: usize) {
+        let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.scan()));
+        let (table, infos, panic) = match scanned {
+            Ok((table, infos)) => (table, infos, None),
+            Err(p) => (SymbolTable::new(), Vec::new(), Some(p)),
+        };
+        let _ = self.results[w].set((infos, Instant::now()));
+        self.merge
+            .get()
+            .expect("the merge is set before the feed closes")
+            .run(w, table);
+        if let Some(p) = panic {
+            std::panic::resume_unwind(p);
+        }
+    }
+
+    fn scan(&self) -> (SymbolTable, Infos) {
+        let mut engine = Engine::new(self.engine);
+        let mut buf = Vec::with_capacity(256 * 1024);
+        let mut table = SymbolTable::new();
+        let mut infos = Vec::new();
+        while let Some(batch) = self.feed.claim() {
+            for (i, path, is_dep) in batch {
                 buf.clear();
                 let ok = fs::File::open(path)
                     .and_then(|mut f| f.read_to_end(&mut buf))
@@ -291,59 +327,143 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
                     continue;
                 }
                 let syms = engine.index(&buf);
-                shard.table.add_rows(FileId(i as u32), *is_dep, &buf, syms);
-                shard
-                    .infos
-                    .push((i as u32, buf.len() as u64, syms.error_nodes));
+                table.add_rows(FileId(*i), *is_dep, &buf, syms);
+                infos.push((*i, buf.len() as u64, syms.error_nodes));
             }
         }
-        shard
-    };
-    // Every worker must reach the merge barriers, so a panic while scanning is caught,
-    // the worker contributes an empty shard, and the panic is re-raised after the merge.
-    let work = |w: usize| {
-        let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan));
-        let (table, infos, panic) = match scanned {
-            Ok(sh) => (sh.table, sh.infos, None),
-            Err(p) => (SymbolTable::new(), Vec::new(), Some(p)),
-        };
-        merge.run(w, table);
-        (infos, panic)
-    };
-    let results: Vec<_> = std::thread::scope(|s| {
-        let handles: Vec<_> = (1..threads).map(|w| s.spawn(move || work(w))).collect();
-        let mut results = Vec::with_capacity(threads);
-        results.push(work(0));
-        results.extend(
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("index merge panicked")),
-        );
-        results
-    });
-    let parse = t1.elapsed();
+        (table, infos)
+    }
+}
 
-    let t2 = Instant::now();
+/// Cold-indexes `root`: walks it, extracts every source file on a fixed pool of worker
+/// threads (each with its own extractor, read buffer and shard table, the calling thread
+/// included), then merges the shards in parallel.
+///
+/// With the scanner, extraction starts while the walk is still running: the calling thread
+/// walks and publishes batches of files to workers it starts as work appears (at most one
+/// per [`FILES_PER_WORKER`] files found), then joins them. tree-sitter is slow enough that
+/// a largest-first order matters more than the overlap, so it walks first.
+pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<WorkspaceIndex> {
+    let t0 = Instant::now();
+    let max_threads = if opts.threads == 0 {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    } else {
+        opts.threads
+    }
+    .max(1);
+    let chunk = match opts.engine {
+        IndexEngine::TreeSitter => 4,
+        IndexEngine::Scanner => 2,
+    };
+
+    let pool = Pool {
+        engine: opts.engine,
+        max_threads,
+        feed: Feed::new(),
+        merge: OnceLock::new(),
+        found: AtomicUsize::new(0),
+        spawned: AtomicUsize::new(0),
+        results: (0..max_threads).map(|_| OnceLock::new()).collect(),
+    };
+
+    let mut walk_time = Duration::ZERO;
+    let mut t1 = t0;
+    let mut nfiles = 0usize;
+    let walked = std::thread::scope(|s| {
+        let pool = &pool;
+        let mut pending: Batch = Vec::with_capacity(chunk);
+        let flush = |pending: &mut Batch, files: usize| {
+            pool.feed
+                .publish(std::mem::replace(pending, Vec::with_capacity(chunk)));
+            pool.found.store(files, Ordering::Relaxed);
+            pool.grow(s, 1);
+        };
+        let walked = match opts.engine {
+            IndexEngine::Scanner => {
+                let r = walk(root, opts.include_deps, &mut |p, d| {
+                    pending.push((nfiles as u32, p, d));
+                    nfiles += 1;
+                    if pending.len() == chunk {
+                        flush(&mut pending, nfiles);
+                    }
+                });
+                if !pending.is_empty() {
+                    flush(&mut pending, nfiles);
+                }
+                walk_time = t0.elapsed();
+                r
+            }
+            IndexEngine::TreeSitter => {
+                // Largest files first, so no worker is left parsing one big file at the
+                // end (a stat per file is noise next to ~8 MB/s parsing).
+                let r = list_sources(root, opts.include_deps);
+                walk_time = t0.elapsed();
+                t1 = Instant::now();
+                if let Ok(files) = &r {
+                    let mut by_size: Vec<(u64, u32)> = files
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (p, _))| (fs::metadata(p).map_or(0, |m| m.len()), i as u32))
+                        .collect();
+                    by_size.sort_unstable_by(|a, b| b.cmp(a));
+                    nfiles = files.len();
+                    for (k, &(_, i)) in by_size.iter().enumerate() {
+                        let (p, d) = &files[i as usize];
+                        pending.push((i, p.clone(), *d));
+                        if pending.len() == chunk || k + 1 == by_size.len() {
+                            flush(&mut pending, k + 1);
+                        }
+                    }
+                }
+                r.map(drop)
+            }
+        };
+        // No worker starts after this: the merge knows how many will arrive.
+        let workers = pool.spawned.fetch_or(CLOSED, Ordering::AcqRel) + 1;
+        let _ = pool.merge.set(ColdMerge::new(workers));
+        pool.feed.close();
+        pool.work(0);
+        walked
+    });
+    walked?;
+    let Pool {
+        feed,
+        merge,
+        results,
+        ..
+    } = pool;
+    let results: Vec<_> = results
+        .into_iter()
+        .filter_map(OnceLock::into_inner)
+        .collect();
+    let threads = results.len();
+    let scanned_at = results.iter().map(|r| r.1).max().unwrap_or(t1);
+    let parse = scanned_at.saturating_duration_since(t1);
+
     let mut stats = IndexStats {
         threads,
-        walk,
+        walk: walk_time,
         parse,
         ..IndexStats::default()
     };
-    let mut infos: Vec<FileInfo> = files
-        .into_iter()
-        .map(|(path, is_dependency)| FileInfo {
-            path,
-            is_dependency,
-            bytes: 0,
-            error_nodes: 0,
-            live: false,
-        })
-        .collect();
-    for (infos_w, panic) in results {
-        if let Some(p) = panic {
-            std::panic::resume_unwind(p);
+    let mut slots: Vec<Option<FileInfo>> = (0..nfiles).map(|_| None).collect();
+    for batch in feed.into_batches() {
+        for (i, path, is_dependency) in batch {
+            slots[i as usize] = Some(FileInfo {
+                path,
+                is_dependency,
+                bytes: 0,
+                error_nodes: 0,
+                live: false,
+            });
         }
+    }
+    let mut infos: Vec<FileInfo> = slots
+        .into_iter()
+        .map(|f| f.expect("every walked file was published"))
+        .collect();
+    let merge = merge.into_inner().expect("set before the workers ran");
+    for (infos_w, _) in results {
         for &(i, bytes, errs) in &infos_w {
             let fi = &mut infos[i as usize];
             fi.bytes = bytes;
@@ -363,7 +483,7 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
     }
     let table = merge.finish(infos);
     stats.rows = table.len();
-    stats.merge = t2.elapsed();
+    stats.merge = scanned_at.elapsed();
     stats.total = t0.elapsed();
     Ok(WorkspaceIndex { table, stats })
 }
