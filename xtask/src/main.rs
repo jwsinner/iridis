@@ -6,6 +6,8 @@
 //!   `perf/hot-clippy.toml` (tickets.md §3.4).
 //! - `cargo xtask helper [--check]`: compile the runtime helper (`helper/src`) with OTP 27
 //!   `erlc` into `helper/ebin`, or fail if the committed beams differ (ticket A-12).
+//! - `cargo xtask fixtures list|fetch|verify|path|licences`: the fixtures of
+//!   `fixtures/manifest.toml` (ticket A-03).
 //! - `cargo xtask bench instr|wall`, `cargo xtask perf-e2e`, `cargo xtask perf
 //!   check-budgets|check-waivers|ratchet`: the performance harness (ticket A-02;
 //!   perf/README.md).
@@ -17,6 +19,7 @@ use std::process::ExitCode;
 
 use serde::Deserialize;
 
+mod fixtures;
 mod perf;
 mod util;
 
@@ -251,6 +254,8 @@ const USAGE: &str = "usage: cargo xtask <command>
   perf check-waivers         fail on expired or malformed waivers  [--today YYYY-MM-DD]
   perf ratchet [opts]        propose tightened budgets from recent results
       --write  --pr-body <file>  --results <dir>  --budgets <file>
+  fixtures list|fetch|verify|path|licences [names…] [--force]
+                             fixtures/manifest.toml: fetch pinned projects, generate files
 
 See perf/README.md.";
 
@@ -296,6 +301,14 @@ impl Args {
             Err(format!("unexpected arguments: {:?}\n\n{USAGE}", self.rest))
         }
     }
+}
+
+fn fixtures_cmd(sub: &str, mut a: Args) -> Res<()> {
+    let force = a.flag("--force");
+    if let Some(bad) = a.rest.iter().find(|x| x.starts_with("--")) {
+        return Err(format!("unknown option {bad}\n\n{}", fixtures::USAGE));
+    }
+    fixtures::cmd(sub, std::mem::take(&mut a.rest), force)
 }
 
 fn bench_cmd(kind: &str, mut a: Args) -> Res<()> {
@@ -475,7 +488,7 @@ fn main() -> ExitCode {
     } else {
         args.remove(0)
     };
-    let sub = if matches!(cmd.as_str(), "bench" | "perf") && !args.is_empty() {
+    let sub = if matches!(cmd.as_str(), "bench" | "perf" | "fixtures") && !args.is_empty() {
         args.remove(0)
     } else {
         String::new()
@@ -488,6 +501,7 @@ fn main() -> ExitCode {
         ("bench", k @ ("instr" | "wall")) => bench_cmd(k, a),
         ("perf", s) => perf_cmd(s, a),
         ("perf-e2e", _) => e2e_cmd(a),
+        ("fixtures", s) => fixtures_cmd(s, a),
         _ => Err(USAGE.into()),
     };
     match result {

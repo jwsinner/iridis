@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 ide-proc = { path = "../ide-proc" }
+# Job markers (`job.spawned`, `job.compile_redundant`) for the perf harness; no dependencies.
+ide-perf = { path = "../ide-perf" }
 # Static `mix.exs` reading for the provisional application model (untrusted projects).
 ide-index = { path = "../ide-index" }
 tree-sitter = "0.27"

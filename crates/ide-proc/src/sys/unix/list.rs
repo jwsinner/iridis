@@ -11,11 +11,43 @@ use super::super::{Member, is_never_owned};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn members(leader: u32) -> io::Result<Vec<Member>> {
+    let mut out = Vec::new();
+    scan(|p| {
+        if p.pgrp == leader || p.session == leader {
+            out.push(p.into_member());
+        }
+    })?;
+    Ok(out)
+}
+
+/// One live (non-zombie) process from a process-table scan.
+struct Proc {
+    pid: u32,
+    ppid: u32,
+    pgrp: u32,
+    session: u32,
+    name: String,
+}
+
+impl Proc {
+    fn into_member(self) -> Member {
+        Member {
+            pid: self.pid,
+            group: self.pgrp,
+            never_owned: is_never_owned(&self.name),
+            console_host: false,
+            name: self.name,
+        }
+    }
+}
+
+/// Calls `f` for every live process (`/proc/<pid>/stat`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn scan(mut f: impl FnMut(Proc)) -> io::Result<()> {
     use std::fmt::Write as _;
     use std::io::Read as _;
     use std::os::unix::ffi::OsStrExt as _;
 
-    let mut out = Vec::new();
     let mut path = String::with_capacity(32);
     // `pid (comm) state ppid pgrp session ...`; comm is at most 15 bytes, so the fields we
     // need always fit.
@@ -38,24 +70,69 @@ pub(crate) fn members(leader: u32) -> io::Result<Vec<Member>> {
         if stat.state == b'Z' || stat.state == b'X' {
             continue;
         }
-        if stat.pgrp == leader || stat.session == leader {
-            let comm = String::from_utf8_lossy(stat.comm).into_owned();
-            out.push(Member {
-                pid,
-                group: stat.pgrp,
-                never_owned: is_never_owned(&comm),
-                console_host: false,
-                name: comm,
-            });
+        f(Proc {
+            pid,
+            ppid: stat.ppid,
+            pgrp: stat.pgrp,
+            session: stat.session,
+            name: String::from_utf8_lossy(stat.comm).into_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The tree's members plus every live descendant (by parent PID) that left its process
+/// group and session, never-owned processes (`epmd`) excluded: the processes whose
+/// priority the tree's priority covers.
+///
+/// Why: the BEAM starts every port program through `erl_child_setup`, which calls
+/// `setsid()` for itself and for each program it starts (observed with OTP 29: Expert's
+/// engine node runs in a session of its own under the manager node). Those programs are not
+/// owned (spec §1.3 defines the tree by group/session), but they do the tree's work, and
+/// the forker's own nice value is what later port programs inherit. Best effort: a process
+/// whose parent already exited was re-parented and is not found.
+pub(crate) fn priority_targets(leader: u32) -> io::Result<Vec<Member>> {
+    let mut all = Vec::new();
+    scan(|p| all.push(p))?;
+    Ok(select_targets(leader, all))
+}
+
+fn select_targets(leader: u32, all: Vec<Proc>) -> Vec<Member> {
+    let mut picked = vec![false; all.len()];
+    let mut pids: Vec<u32> = Vec::new();
+    for (i, p) in all.iter().enumerate() {
+        if p.pgrp == leader || p.session == leader {
+            picked[i] = true;
+            pids.push(p.pid);
         }
     }
-    Ok(out)
+    pids.sort_unstable();
+    // Breadth-first by parent PID; each round adds the children of the previous one.
+    loop {
+        let mut added = Vec::new();
+        for (i, p) in all.iter().enumerate() {
+            if !picked[i] && !is_never_owned(&p.name) && pids.binary_search(&p.ppid).is_ok() {
+                picked[i] = true;
+                added.push(p.pid);
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        pids.extend(added);
+        pids.sort_unstable();
+    }
+    all.into_iter()
+        .zip(picked)
+        .filter_map(|(p, keep)| keep.then(|| p.into_member()))
+        .collect()
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 struct Stat<'a> {
     comm: &'a [u8],
     state: u8,
+    ppid: u32,
     pgrp: u32,
     session: u32,
 }
@@ -67,12 +144,13 @@ fn parse_stat(b: &[u8]) -> Option<Stat<'_>> {
     let comm = b.get(open + 1..close)?;
     let mut fields = b.get(close + 2..)?.split(|&c| c == b' ');
     let state = *fields.next()?.first()?;
-    let _ppid = fields.next()?;
+    let ppid = parse_u32(fields.next()?)?;
     let pgrp = parse_u32(fields.next()?)?;
     let session = parse_u32(fields.next()?)?;
     Some(Stat {
         comm,
         state,
+        ppid,
         pgrp,
         session,
     })
@@ -95,6 +173,18 @@ fn parse_u32(b: &[u8]) -> Option<u32> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn members(leader: u32) -> io::Result<Vec<Member>> {
+    let mut out = Vec::new();
+    scan(|p| {
+        if p.pgrp == leader || p.session == leader {
+            out.push(p.into_member());
+        }
+    })?;
+    Ok(out)
+}
+
+/// Calls `f` for every live process (`proc_listallpids` + `proc_pidinfo`).
+#[cfg(target_os = "macos")]
+fn scan(mut f: impl FnMut(Proc)) -> io::Result<()> {
     use std::mem::{MaybeUninit, size_of};
 
     // proc_listallpids returns the number of PIDs; size the buffer with headroom and retry
@@ -115,7 +205,6 @@ pub(crate) fn members(leader: u32) -> io::Result<Vec<Member>> {
         }
         cap *= 2;
     };
-    let mut out = Vec::new();
     for pid in pids {
         if pid <= 0 {
             continue;
@@ -142,21 +231,18 @@ pub(crate) fn members(leader: u32) -> io::Result<Vec<Member>> {
         }
         // SAFETY: plain syscall; macOS allows querying any process's session.
         let sid = unsafe { libc::getsid(pid) };
-        if info.pbi_pgid != leader && sid != leader as libc::pid_t {
-            continue;
-        }
         let name = c_name(&info.pbi_name)
             .or_else(|| c_name(&info.pbi_comm))
             .unwrap_or_default();
-        out.push(Member {
+        f(Proc {
             pid: pid as u32,
-            group: info.pbi_pgid,
-            never_owned: is_never_owned(&name),
-            console_host: false,
+            ppid: info.pbi_ppid,
+            pgrp: info.pbi_pgid,
+            session: if sid < 0 { 0 } else { sid as u32 },
             name,
         });
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -178,6 +264,31 @@ mod tests {
         let s = parse_stat(b"123 (a) b) c) S 1 456 789 0 -1").unwrap();
         assert_eq!(s.comm, b"a) b) c");
         assert_eq!((s.state, s.pgrp, s.session), (b'S', 456, 789));
+    }
+
+    #[test]
+    fn priority_targets_follow_setsid_descendants() {
+        let p = |pid, ppid, pgrp, session, name: &str| Proc {
+            pid,
+            ppid,
+            pgrp,
+            session,
+            name: name.into(),
+        };
+        // 10 is the root; 11 is in its group; 12 (erl_child_setup) and its child 13 left
+        // with setsid; 14 is epmd under 12; 15 is unrelated; 16 is a child of epmd.
+        let all = vec![
+            p(10, 1, 10, 5, "beam.smp"),
+            p(11, 10, 10, 5, "sh"),
+            p(12, 10, 12, 12, "erl_child_setup"),
+            p(13, 12, 13, 13, "beam.smp"),
+            p(14, 12, 14, 14, "epmd"),
+            p(15, 1, 15, 15, "other"),
+            p(16, 14, 14, 14, "x"),
+        ];
+        let mut got: Vec<u32> = select_targets(10, all).iter().map(|m| m.pid).collect();
+        got.sort_unstable();
+        assert_eq!(got, [10, 11, 12, 13]);
     }
 
     #[test]

@@ -5,7 +5,12 @@
 //! ```text
 //! IRIDIS_CORPUS=/path/to/elixir-src cargo run --release -p ide-index --example corpus
 //! cargo run --release -p ide-index --example corpus -- /path/to/elixir-src [--threads N] [--runs N]
+//! cargo run --release -p ide-index --example corpus     # the fetched A-03 fixtures
 //! ```
+//!
+//! With no path and no `IRIDIS_CORPUS`, every fetched project fixture of
+//! `fixtures/manifest.toml` (`cargo xtask fixtures fetch`) is reported, deps included;
+//! missing ones are skipped with a message.
 //!
 //! Reports, for every `.ex`/`.exs` file under the path:
 //!
@@ -23,6 +28,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+
+#[path = "../../../fixtures/support/fixture_paths.rs"]
+mod fixture_paths;
 
 use ide_index::{
     FileIndexer, IndexEngine, IndexOptions, IndexStats, Scanner, index_workspace, list_sources,
@@ -121,7 +129,21 @@ fn main() {
             _ => root = Some(PathBuf::from(a)),
         }
     }
-    let root = root.expect("pass a corpus path or set IRIDIS_CORPUS");
+    let roots: Vec<PathBuf> = match root {
+        Some(r) => vec![r],
+        None => fixture_paths::fetched_names()
+            .into_iter()
+            .filter_map(fixture_paths::project_or_skip)
+            .collect(),
+    };
+    for root in roots {
+        report(&root, threads, runs);
+        println!();
+    }
+}
+
+fn report(root: &Path, threads: usize, runs: usize) {
+    let root = root.to_path_buf();
     let files = list_sources(&root, true).expect("walk corpus");
     let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get());
 

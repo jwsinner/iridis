@@ -1,0 +1,15 @@
+<Layouts.app flash={@flash}>
+  <.header>
+    Products
+    <:actions>
+      <.link navigate={~p"/products/new"}>New product</.link>
+    </:actions>
+  </.header>
+
+  <.table id="products" rows={@products}>
+    <:col :let={product} label="Name">
+      <.link navigate={~p"/products/#{product.id}"}>{product.name}</.link>
+    </:col>
+    <:col :let={product} label="Price">{price(product)}</:col>
+  </.table>
+</Layouts.app>

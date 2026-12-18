@@ -93,6 +93,18 @@ pub enum Priority {
     Idle,
 }
 
+/// Whether [`OwnedProcess::restore_priority`] can succeed in this IDE process, decided
+/// without changing anything.
+///
+/// Always true on macOS (Darwin background state) and Windows (priority classes). On Linux
+/// only with `CAP_SYS_NICE` or an `RLIMIT_NICE` that reaches this process's own nice value;
+/// most desktop distributions grant neither (`RLIMIT_NICE` 0), and then a lowered tree stays
+/// lowered. Callers that need a reversible change (C-05's build coordination) choose their
+/// strategy from this answer instead of finding out from a failed restore (ADR 0171).
+pub fn priority_restorable() -> bool {
+    sys::priority_restorable()
+}
+
 /// Options for [`OwnedProcess::stop`].
 #[derive(Clone, Copy, Debug)]
 pub struct StopOptions {
@@ -407,13 +419,20 @@ impl OwnedProcess {
 
     /// Lowers the priority of every process currently in the tree (descendants started
     /// later inherit it on all three OSes). The original priority is saved for
-    /// [`OwnedProcess::restore_priority`].
+    /// [`OwnedProcess::restore_priority`]. On Linux every thread of each process is set
+    /// (nice is per thread there).
+    ///
+    /// On Unix this also covers descendants that left the tree's process group and session
+    /// with `setsid` (never-owned `epmd` excepted): the BEAM starts every port program that
+    /// way through `erl_child_setup`, so Expert's engine node, a Phoenix app's watchers and
+    /// `mix` subprocesses of a VM would otherwise keep their priority. They are still not
+    /// owned (not stopped, not leaks; spec §1.3).
     pub fn lower_priority(&mut self, to: Priority) -> io::Result<()> {
         if self.saved_priority.is_none() {
             self.saved_priority = Some(self.tree.raw_priority()?);
         }
-        let members = self.tree.members()?;
-        self.tree.set_raw_priority(&members, sys::raw_for(to))
+        let targets = self.tree.priority_targets()?;
+        self.tree.set_raw_priority(&targets, sys::raw_for(to))
     }
 
     /// Restores the priority saved by the first [`OwnedProcess::lower_priority`] call.
@@ -426,8 +445,8 @@ impl OwnedProcess {
         let Some(saved) = self.saved_priority else {
             return Ok(());
         };
-        let members = self.tree.members()?;
-        self.tree.set_raw_priority(&members, saved)?;
+        let targets = self.tree.priority_targets()?;
+        self.tree.set_raw_priority(&targets, saved)?;
         self.saved_priority = None;
         Ok(())
     }

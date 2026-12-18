@@ -3929,6 +3929,7 @@ name = "ide-mix"
 version = "0.0.1"
 dependencies = [
  "ide-index",
+ "ide-perf",
  "ide-proc",
  "serde",
  "serde_json",
@@ -9375,6 +9376,7 @@ version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.22+spec-1.1.0",
 ]

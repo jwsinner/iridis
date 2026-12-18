@@ -42,6 +42,12 @@
 //!
 //! **IDE overhead vs toolchain time** (ADR 0111): a stage's toolchain time is the union of
 //! its `toolchain` intervals clipped to the stage; IDE overhead is the rest.
+//!
+//! **Suite counters** (ADR 0172): events that must not happen anywhere in the suite are
+//! counted over every run's trace, warm-ups included, and reported once as a metric of the
+//! pseudo-scenario `suite` with fixture `e2e-suite` and unit `count`. Today that is
+//! `compile.redundant`: the `job.compile_redundant` events `ide-mix`'s job queue marks for
+//! each compile the user did not request (T5); its budget is 0.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -274,6 +280,26 @@ pub fn read_trace(path: &Path) -> Res<BTreeMap<String, u64>> {
     }
     if v["otherData"]["zero"] != "launch" {
         out.remove("launch");
+    }
+    Ok(out)
+}
+
+/// Suite counters: (metric, fixture, trace event counted). See the module docs.
+pub const SUITE_COUNTERS: &[(&str, &str, &str)] =
+    &[("compile.redundant", "e2e-suite", "job.compile_redundant")];
+
+/// Event name -> number of instant events with that name, from a trace file.
+pub fn count_events(path: &Path) -> Res<BTreeMap<String, u64>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("no trace at {}: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = BTreeMap::new();
+    for e in v["traceEvents"].as_array().into_iter().flatten() {
+        if e["ph"] == "i"
+            && let Some(name) = e["name"].as_str()
+        {
+            *out.entry(name.to_owned()).or_insert(0) += 1;
+        }
     }
     Ok(out)
 }
@@ -602,6 +628,9 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     );
     let mut notes: Vec<String> = Vec::new();
     let mut failures = Vec::new();
+    // Suite counters, summed over every run (warm-ups too), and the runs they cover.
+    let mut suite_counts = vec![0u64; SUITE_COUNTERS.len()];
+    let mut suite_runs = 0u32;
     'scenarios: for s in &scenarios {
         println!("perf-e2e: {} ({})", s.name, s.description);
         let exe = match (&opts.exe, s.package.as_str()) {
@@ -715,6 +744,11 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                     continue 'scenarios;
                 }
             };
+            let counts = count_events(&trace)?;
+            suite_runs += 1;
+            for (n, (_, _, event)) in suite_counts.iter_mut().zip(SUITE_COUNTERS) {
+                *n += counts.get(*event).copied().unwrap_or(0);
+            }
             println!(
                 "perf-e2e: {} {} {}/{} done in {:.1} s",
                 s.name,
@@ -819,6 +853,45 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
         });
     }
     drop(xvfb);
+    if suite_runs > 0 {
+        let mut metrics = Vec::new();
+        for ((metric, fixture, event), n) in SUITE_COUNTERS.iter().zip(&suite_counts) {
+            let mut r = MetricResult::new(metric, fixture, "count", vec![*n as f64]);
+            let mut verdict = "no budget".to_owned();
+            let mut budget_cell = "–".to_owned();
+            if let Some(b) = budgets.lookup(metric, fixture, os) {
+                let value = *n as f64;
+                let pass = value <= b.threshold;
+                verdict = if pass {
+                    "ok".into()
+                } else {
+                    failures.push(format!(
+                        "{metric} [{fixture}] on {os}: {n} `{event}` events in {suite_runs} runs > {}",
+                        b.threshold
+                    ));
+                    "**OVER BUDGET**".into()
+                };
+                budget_cell = format!("{} {}", b.threshold, b.unit.as_str());
+                r.budget = Some(BudgetCheck {
+                    threshold: b.threshold,
+                    value,
+                    pass,
+                    waived: false,
+                });
+            }
+            let _ = writeln!(
+                table,
+                "| suite ({suite_runs} runs) | `{metric}` | {n} | {n} | – | – | – | – | {budget_cell} | {verdict} |"
+            );
+            metrics.push(r);
+        }
+        results.push(ScenarioResult {
+            name: "suite".into(),
+            runs: suite_runs,
+            state: None,
+            metrics,
+        });
+    }
     // A source tarball (or a container without the repository's git directory) has no
     // commit; the result is still useful, labelled `unknown`.
     let commit = match output(git(&root).args(["rev-parse", "HEAD"])) {
@@ -915,6 +988,34 @@ mod tests {
         assert_eq!(ev.get("launch"), Some(&0));
         assert_eq!(ev.get("process.start"), Some(&1_500_000));
         assert!(!ev.contains_key("toolchain.resolve"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn counts_events_for_suite_counters() {
+        let dir = std::env::temp_dir().join(format!("xtask-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.json");
+        std::fs::write(
+            &p,
+            r#"{"otherData":{"format":"iridis-trace","zero":"launch"},"traceEvents":[
+              {"name":"job.compile_redundant","ph":"i","args":{"ts_ns":5}},
+              {"name":"job.spawned","ph":"i","args":{"ts_ns":6}},
+              {"name":"job.compile_redundant","ph":"i","args":{"ts_ns":9}},
+              {"name":"toolchain.resolve","ph":"X","args":{"ts_ns":5,"dur_ns":9}}]}"#,
+        )
+        .unwrap();
+        let c = count_events(&p).unwrap();
+        assert_eq!(c.get("job.compile_redundant"), Some(&2));
+        assert_eq!(c.get("job.spawned"), Some(&1));
+        assert!(!c.contains_key("toolchain.resolve"));
+        // Every counted event is a phase ide-perf can mark.
+        let phase_rs =
+            std::fs::read_to_string(crate::util::root().join("crates/ide-perf/src/phase.rs"))
+                .unwrap();
+        for (_, _, event) in SUITE_COUNTERS {
+            assert!(phase_rs.contains(&format!("=> \"{event}\"")), "{event}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

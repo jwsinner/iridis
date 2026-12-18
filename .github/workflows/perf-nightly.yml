@@ -56,6 +56,12 @@ jobs:
           else
             git worktree add --orphan -b perf-results target/perf/history
           fi
+      - uses: actions/cache@v4
+        with:
+          path: target/fixtures
+          key: fixtures-${{ hashFiles('fixtures/manifest.toml', 'fixtures/support/elixir_gen.rs') }}
+      - name: Fetch the pinned fixtures (ADR 0184)
+        run: cargo xtask fixtures fetch
       - name: Fix CPU frequency
         run: sudo -n /usr/local/sbin/iridis-bench-cpu lock
       - name: End-to-end scenarios

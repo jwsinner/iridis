@@ -172,3 +172,35 @@ Running log of ticket work, decisions and deviations, newest first.
   Infra: cargo fingerprints don't depend on the path, so a target dir shared between
   worktrees mounted at the same `/w` can serve stale artifacts. The lead's GUI check now
   runs `cargo clean -p <workspace crates>` first.
+
+- **A-03 fixture half** (ADRs 0180–0184; comparator half not started). `fixtures/manifest.toml`
+  lists every fixture with source, pin, licence, size and the budgets that use it.
+  `cargo xtask fixtures fetch` pins hexpm (`phoenix-with-deps`, Apache-2.0, 156 deps,
+  138 MB) and elixir-ls (`umbrella-with-deps`, Apache-2.0, 16 deps, 53 MB) by commit,
+  `mix.lock` SHA-256 and a deps digest, with the pinned toolchain and isolated Mix/Hex homes,
+  into `<target>/fixtures`. A seeded generator writes `parse-3k`, `large-file-10k`,
+  `large-file` (50k) and `large-file-200k`; tree-sitter-elixir parses all of them cleanly.
+  New committed fixtures: DB-free Phoenix app, generated path/platform tree, distributed,
+  package shapes, fault inputs. Re-measured (docs/perf/a-03-fixtures.md): `fs.walk` 2.1×,
+  `index.cold` 1.8×, quick-open p95 3.2 ms, project search 0.2–0.75× rg, all met.
+  **`index.reparse` fails on parse-3k: p95 ≈ 6.6 ms against 2 ms.** tree-sitter-elixir
+  reparses are superlinear in stab-clause blocks; real files take 4–20 ms. This is for the
+  ide-index owner. Also found a scanner bug: `not in?(…)` lexes as the `not in` operator.
+  CI fetching is proposed in ADR 0184 (protected workflows).
+- **C-05 job runner** merged (ADRs 0170–0172). `ide-mix::jobs` has one queue per build root
+  with visible Queued/WaitingForMix states (Mix's lock detected from stderr), §8.4 records
+  (env var names only) and coalescing. It requires a `TrustedProject` token, so untrusted
+  projects get 0 spawns. While a user compile or test runs, Expert is lowered through a
+  `Background` trait in ide-mix and `ide_lsp::PriorityHandle`. Acceptance, 7 interleaved
+  trials on 4 CPUs: the test ran at 1.10× its solo time with Low, against 1.20× with no
+  control. Two Linux bugs found and fixed in ide-proc: nice is per thread, so it is now
+  applied to every `/proc/<pid>/task` entry; and BEAM's `erl_child_setup` calls `setsid`,
+  so descendants are now followed by parent PID. Open for A-07: on Unix, stop and leak
+  checks share that setsid blind spot. `compile.redundant` = 0 on perf-e2e; it is only
+  meaningful once the GUI routes its Mix work through the queue (ide-mix README, 9 steps).
+  Fixed the epmd flake: ETXTBSY from a concurrently forked child, 6 in 240 failures before, 0 after.
+- **CI red on 5cd3cca, lead fix:** the B-03 git-parity tests had never run in CI. The runners'
+  newer git now follows gitignore(5) for `a**/b`, so the test pinning the known differences
+  accepts either git verdict but still fails if gix's verdict changes. The parity tests are
+  now Unix-only: their random names are illegal on Windows, and `core.ignorecase=false`
+  doesn't hold on NTFS.
