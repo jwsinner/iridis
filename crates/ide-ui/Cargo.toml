@@ -20,11 +20,9 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-elixir"] }
 tree-sitter-heex = "=0.8.1"
-# Outline adapter stub only (src/outline/adapter.rs); replaced by ide-index (A-10).
-tree-sitter = "0.27"
-tree-sitter-elixir = "0.3.5"
 log = "0.4"
 ide-fs = { path = "../ide-fs" }
+ide-index = { path = "../ide-index" }
 ide-search = { path = "../ide-search" }
 ide-mix = { path = "../ide-mix" }
 

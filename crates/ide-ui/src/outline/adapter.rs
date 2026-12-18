@@ -1,9 +1,10 @@
 //! Outline adapter: the only place the Application view gets its facts from.
 //!
 //! The view depends on [`OutlineSource`] and the plain data types below, never on a parser.
-//! Today the source is [`StubSource`], a minimal tree-sitter-elixir walk kept inside this file.
-//! When A-10 (`ide-index`) lands on main, [`default_source`] switches to an `ide-index`-backed
-//! source and the stub is deleted; the view does not change.
+//! The source is [`IndexSource`], backed by `ide-index` (A-10): a per-thread
+//! `ide_index::FileIndexer` parses each file and its `FileSymbols` (modules, grouped
+//! functions, clauses) are mapped to the view's plain types here. Nothing else in `ide-ui`
+//! knows about the index.
 
 use std::path::Path;
 
@@ -29,21 +30,6 @@ pub enum DefKind {
     Defdelegate,
 }
 
-impl DefKind {
-    fn from_keyword(s: &str) -> Option<Self> {
-        Some(match s {
-            "def" => Self::Def,
-            "defp" => Self::Defp,
-            "defmacro" => Self::Defmacro,
-            "defmacrop" => Self::Defmacrop,
-            "defguard" => Self::Defguard,
-            "defguardp" => Self::Defguardp,
-            "defdelegate" => Self::Defdelegate,
-            _ => return None,
-        })
-    }
-}
-
 /// One clause of a function: where it starts and its head as written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClauseItem {
@@ -58,8 +44,10 @@ pub struct ClauseItem {
 pub struct FunctionItem {
     /// Name.
     pub name: String,
-    /// Arity.
+    /// Highest arity (with default arguments the function spans `arity_min..=arity`).
     pub arity: u32,
+    /// Lowest arity.
+    pub arity_min: u32,
     /// Definition kind (of the first clause).
     pub kind: DefKind,
     /// Clauses in source order.
@@ -94,197 +82,109 @@ pub trait OutlineSource: Send + Sync + 'static {
 
 /// The source the app uses.
 pub fn default_source() -> std::sync::Arc<dyn OutlineSource> {
-    std::sync::Arc::new(StubSource)
+    std::sync::Arc::new(IndexSource)
 }
 
-/// Minimal tree-sitter-elixir walk (stub until `ide-index`).
-pub struct StubSource;
+/// Outline via `ide-index` (structural index, ST-01).
+pub struct IndexSource;
 
 thread_local! {
-    static PARSER: std::cell::RefCell<Option<tree_sitter::Parser>> = const { std::cell::RefCell::new(None) };
+    static INDEXER: std::cell::RefCell<Option<ide_index::FileIndexer>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-impl OutlineSource for StubSource {
+fn map_kind(k: ide_index::DefKind) -> DefKind {
+    use ide_index::DefKind as K;
+    match k {
+        K::Def => DefKind::Def,
+        K::Defp => DefKind::Defp,
+        K::Defmacro => DefKind::Defmacro,
+        K::Defmacrop => DefKind::Defmacrop,
+        K::Defguard => DefKind::Defguard,
+        K::Defguardp => DefKind::Defguardp,
+        K::Defdelegate => DefKind::Defdelegate,
+    }
+}
+
+impl OutlineSource for IndexSource {
     fn name(&self) -> &'static str {
-        "tree-sitter stub (pre-ide-index)"
+        "ide-index (tree-sitter, syntactic)"
     }
 
     fn outline(&self, _path: &Path, text: &str) -> FileOutline {
-        let tree = PARSER.with(|p| {
-            let mut p = p.borrow_mut();
-            let parser = p.get_or_insert_with(|| {
-                let mut parser = tree_sitter::Parser::new();
-                parser
-                    .set_language(&tree_sitter_elixir::LANGUAGE.into())
-                    .expect("tree-sitter-elixir is ABI compatible");
-                parser
-            });
-            parser.parse(text, None)
+        INDEXER.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            let indexer = cell.get_or_insert_with(ide_index::FileIndexer::new);
+            let syms = indexer.index(text.as_bytes());
+            from_symbols(syms, text)
+        })
+    }
+}
+
+fn from_symbols(syms: &ide_index::FileSymbols, text: &str) -> FileOutline {
+    let slice = |sp: ide_index::Span| text.get(sp.bytes()).unwrap_or("");
+    let mut out = FileOutline::default();
+    // Full names: parents precede children, so a parent's full name is already built.
+    let mut full_names: Vec<String> = Vec::with_capacity(syms.modules.len());
+    for m in &syms.modules {
+        let written = slice(m.name);
+        let mut name = match (m.kind, full_names.get(m.parent as usize)) {
+            (ide_index::ModuleKind::Impl, _) => written.to_owned(),
+            (_, Some(parent)) if m.parent != ide_index::NONE => {
+                [parent.as_str(), ".", written].concat()
+            }
+            _ => written.to_owned(),
+        };
+        if m.kind == ide_index::ModuleKind::Impl {
+            // `defimpl Proto, for: Type` defines `Proto.Type`; without `for:` the type is the
+            // enclosing module.
+            let target = m
+                .impl_for
+                .map(slice)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .or_else(|| full_names.get(m.parent as usize).cloned());
+            match target {
+                Some(t) => {
+                    name.push('.');
+                    name.push_str(&t);
+                }
+                None => name.push_str(" (impl)"),
+            }
+        }
+        full_names.push(name.clone());
+        out.modules.push(ModuleItem {
+            name,
+            line: m.span.start.line,
+            functions: Vec::new(),
         });
-        let mut out = FileOutline::default();
-        if let Some(tree) = tree {
-            let mut stack = Vec::new();
-            walk(tree.root_node(), text.as_bytes(), &mut stack, &mut out);
-        }
-        out
     }
-}
-
-fn node_text<'a>(n: tree_sitter::Node<'_>, src: &'a [u8]) -> &'a str {
-    std::str::from_utf8(&src[n.byte_range()]).unwrap_or("")
-}
-
-/// `stack` holds indices into `out.modules` of the enclosing modules.
-fn walk(node: tree_sitter::Node<'_>, src: &[u8], stack: &mut Vec<usize>, out: &mut FileOutline) {
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if child.kind() == "call"
-            && let Some(target) = child.child_by_field_name("target")
-            && target.kind() == "identifier"
-        {
-            let kw = node_text(target, src);
-            match kw {
-                "defmodule" | "defprotocol" | "defimpl" => {
-                    if let Some(name) = first_arg(child).map(|a| node_text(a, src)) {
-                        let parent = stack.last().map(|&p| out.modules[p].name.as_str());
-                        let mut full = match parent {
-                            Some(p) if kw != "defimpl" => [p, ".", name].concat(),
-                            _ => name.to_owned(),
-                        };
-                        if kw == "defimpl" {
-                            // `defimpl Proto, for: Type` defines `Proto.Type`; without `for:`
-                            // the type is the enclosing module.
-                            match impl_for(child, src).or(parent) {
-                                Some(t) => {
-                                    full.push('.');
-                                    full.push_str(t);
-                                }
-                                None => full.push_str(" (impl)"),
-                            }
-                        }
-                        out.modules.push(ModuleItem {
-                            name: full,
-                            line: child.start_position().row as u32,
-                            functions: Vec::new(),
-                        });
-                        stack.push(out.modules.len() - 1);
-                        if let Some(body) = do_block(child) {
-                            walk(body, src, stack, out);
-                        }
-                        stack.pop();
-                    }
-                    continue;
-                }
-                _ => {
-                    if let (Some(kind), Some(&m)) = (DefKind::from_keyword(kw), stack.last()) {
-                        if let Some((name, arity)) =
-                            first_arg(child).and_then(|h| head_name(h, src))
-                        {
-                            add_clause(&mut out.modules[m], kind, name, arity, child, src);
-                        }
-                        continue;
-                    }
-                }
-            }
-        }
-        // Descend into blocks that can contain definitions (quote, if, etc. are skipped
-        // unless they're inside a module body; good enough for a stub).
-        if matches!(child.kind(), "do_block" | "block") {
-            walk(child, src, stack, out);
-        }
-    }
-}
-
-fn first_arg(call: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
-    let mut c = call.walk();
-    let args = call
-        .named_children(&mut c)
-        .find(|n| n.kind() == "arguments")?;
-    let mut c2 = args.walk();
-    args.named_children(&mut c2).next()
-}
-
-/// The `for:` type of a `defimpl`, from its keyword arguments.
-fn impl_for<'a>(call: tree_sitter::Node<'_>, src: &'a [u8]) -> Option<&'a str> {
-    let mut c = call.walk();
-    let args = call
-        .named_children(&mut c)
-        .find(|n| n.kind() == "arguments")?;
-    let mut c2 = args.walk();
-    let kw = args
-        .named_children(&mut c2)
-        .find(|n| n.kind() == "keywords")?;
-    let mut c3 = kw.walk();
-    for pair in kw.named_children(&mut c3) {
-        let key = pair.child_by_field_name("key")?;
-        if node_text(key, src).trim_end().trim_end_matches(':') == "for" {
-            return pair.child_by_field_name("value").map(|v| node_text(v, src));
-        }
-    }
-    None
-}
-
-fn do_block(call: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
-    let mut c = call.walk();
-    call.named_children(&mut c).find(|n| n.kind() == "do_block")
-}
-
-/// Name and arity of a clause head: `name(args)`, `name`, `name(args) when guard`.
-fn head_name<'a>(head: tree_sitter::Node<'_>, src: &'a [u8]) -> Option<(&'a str, u32)> {
-    match head.kind() {
-        "binary_operator" => {
-            let left = head.child_by_field_name("left")?;
-            head_name(left, src)
-        }
-        "identifier" => Some((node_text(head, src), 0)),
-        "call" => {
-            let target = head.child_by_field_name("target")?;
-            if target.kind() != "identifier" {
-                return None;
-            }
-            let mut c = head.walk();
-            let arity = head
-                .named_children(&mut c)
-                .find(|n| n.kind() == "arguments")
-                .map_or(0, |a| a.named_child_count() as u32);
-            Some((node_text(target, src), arity))
-        }
-        _ => None,
-    }
-}
-
-fn add_clause(
-    m: &mut ModuleItem,
-    kind: DefKind,
-    name: &str,
-    arity: u32,
-    node: tree_sitter::Node<'_>,
-    src: &[u8],
-) {
-    let line = node.start_position().row as u32;
-    let head = clause_head(node, src);
-    let clause = ClauseItem { line, head };
-    if let Some(f) = m
-        .functions
-        .iter_mut()
-        .find(|f| f.name == name && f.arity == arity)
-    {
-        f.clauses.push(clause);
-    } else {
+    for f in &syms.functions {
+        let Some(m) = out.modules.get_mut(f.module as usize) else {
+            continue;
+        };
+        let clauses = syms
+            .clauses_of(f)
+            .iter()
+            .map(|c| ClauseItem {
+                line: c.span.start.line,
+                head: clause_head(c.span.start_byte as usize, text),
+            })
+            .collect();
         m.functions.push(FunctionItem {
-            name: name.to_owned(),
-            arity,
-            kind,
-            clauses: vec![clause],
+            name: slice(f.name).to_owned(),
+            arity_min: u32::from(f.arity_min),
+            arity: u32::from(f.arity_max),
+            kind: map_kind(f.kind),
+            clauses,
         });
     }
+    out
 }
 
-fn clause_head(node: tree_sitter::Node<'_>, src: &[u8]) -> String {
-    let start = node.start_byte();
-    let rest = &src[start..];
-    let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
-    let line = std::str::from_utf8(&rest[..end]).unwrap_or("").trim_end();
+fn clause_head(start: usize, text: &str) -> String {
+    let rest = text.get(start..).unwrap_or("");
+    let line = rest.lines().next().unwrap_or("").trim_end();
     let line = line.strip_suffix(" do").unwrap_or(line);
     let mut s: String = line.chars().take(120).collect();
     if line.chars().count() > 120 {
@@ -324,7 +224,7 @@ defimpl Enumerable, for: SampleBank.Ledger do
   def count(_), do: {:ok, 0}
 end
 "#;
-        let o = StubSource.outline(Path::new("a.ex"), src);
+        let o = IndexSource.outline(Path::new("a.ex"), src);
         assert_eq!(o.modules.len(), 4);
         let m = &o.modules[0];
         assert_eq!(m.name, "SampleBank.Account");

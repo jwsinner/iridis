@@ -3695,11 +3695,10 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "ide-fs",
+ "ide-index",
  "ide-mix",
  "ide-search",
  "log",
- "tree-sitter",
- "tree-sitter-elixir",
  "tree-sitter-heex",
 ]
 

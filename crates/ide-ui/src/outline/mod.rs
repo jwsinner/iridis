@@ -161,7 +161,11 @@ impl OutlineView {
                     .functions
                     .into_iter()
                     .map(|f| FnEntry {
-                        label: format!("{}/{}", f.name, f.arity).into(),
+                        label: if f.arity_min < f.arity {
+                            format!("{}/{}..{}", f.name, f.arity_min, f.arity).into()
+                        } else {
+                            format!("{}/{}", f.name, f.arity).into()
+                        },
                         kind: f.kind,
                         clause_label: match f.clauses.len() {
                             1 => SharedString::new_static(""),
