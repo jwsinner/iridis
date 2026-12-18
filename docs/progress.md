@@ -579,3 +579,8 @@ Running log of ticket work, decisions and deviations, newest first.
   phoenix-with-deps 51.2 → 47.2 ms; with 100k extra files 46.8 ms warm against 144.2 cold.
   No `edit.input` regression. The lead applied ADR 0353's `ttw-phoenix-cold`/`-warm`
   scenarios.
+- **`demo-local` republished from 8305518** (cross-built with `cargo xtask demo windows`):
+  zip 17,979,228 bytes, sha256 2fafc9823edd2ebe551f93dc78f0e0be80e3369800e8f9824faab741c34551b3.
+  Same 36 DLL imports, shaders and manifest as the `demo-latest` exe; exe 1.41× its size.
+  Adds P-05 startup, P-06 caches, the ExUnit cockpit, git and Hex GUIs, session restore
+  and the runtime workspace. Still untested on Windows.
