@@ -37,6 +37,16 @@ pub(crate) struct Member {
     /// never counts as a leak or keeps a tree alive, and it is killed only with the whole
     /// job (ADR 0011, Revisions).
     pub(crate) console_host: bool,
+    /// Unix only (always false on Windows): found outside the root's process group and
+    /// session, by parent PID or because it was tracked before (a `setsid` descendant such
+    /// as a BEAM port program; ADR 0210). It is owned all the same, but the graceful request
+    /// reaches it only once the primary members (group and session) are gone, so a BEAM
+    /// shuts its ports down in its own order.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) escaped: bool,
+    /// Unix only: process start time (see `unix::list::Proc::start`). Windows: 0.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) start: u64,
 }
 
 impl Member {

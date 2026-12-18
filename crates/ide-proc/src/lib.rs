@@ -7,7 +7,11 @@
 //!
 //! - **Linux, macOS:** the root gets its own process group (pipe mode) or its own session
 //!   with the PTY as controlling terminal (PTY mode). Members are processes whose process
-//!   group or session ID equals the root's PID.
+//!   group or session ID equals the root's PID, plus their descendants by parent PID that
+//!   left both with `setsid` (every BEAM port program does, through `erl_child_setup`);
+//!   once seen, such a descendant stays owned after its parent exits. A watchdog process
+//!   kills the trees if the IDE dies without stopping them (see
+//!   [`crash_cleanup_active`]; ADRs 0210, 0211).
 //! - **Windows:** the root is placed in a new Job Object before it runs any code
 //!   (`CREATE_SUSPENDED`, assign, resume). The job has `KILL_ON_JOB_CLOSE`, so the tree dies
 //!   with the IDE.
@@ -103,6 +107,17 @@ pub enum Priority {
 /// strategy from this answer instead of finding out from a failed restore (ADR 0171).
 pub fn priority_restorable() -> bool {
     sys::priority_restorable()
+}
+
+/// Whether owned trees are cleaned up if this IDE process dies without stopping them
+/// (crash, SIGKILL, `std::process::exit`).
+///
+/// Windows: always true (`KILL_ON_JOB_CLOSE`). Linux and macOS: true once the first owned
+/// spawn has started the crash reaper, a watchdog process that outlives the IDE just long
+/// enough to stop its trees (ADR 0211), and for as long as it runs. False before the first
+/// spawn, if `IRIDIS_PROC_CRASH_CLEANUP=off`, or if the reaper could not be started.
+pub fn crash_cleanup_active() -> bool {
+    sys::crash_cleanup_active()
 }
 
 /// Options for [`OwnedProcess::stop`].
@@ -380,7 +395,7 @@ impl OwnedProcess {
                 e
             }
         };
-        if !self.finished && self.owned_members()?.is_empty() {
+        if !self.finished && !self.tree.refresh()?.iter().any(sys::Member::owned) {
             self.finish(TerminatedBy::Exited);
         }
         Ok(exit)
@@ -402,8 +417,35 @@ impl OwnedProcess {
 
     /// Leak check: live processes in this owned tree, excluding never-owned ones (`epmd`).
     /// Empty once the tree has fully exited.
+    ///
+    /// On Unix this includes descendants that left the tree's process group and session
+    /// with `setsid` (BEAM port programs) while they still descend from it, and those
+    /// remembered by an earlier [`OwnedProcess::refresh_processes`], `stop` or priority
+    /// change. Use `refresh_processes` for periodic checks: a descendant whose parent
+    /// exits between two checks is otherwise lost to this one.
     pub fn live_processes(&self) -> io::Result<Vec<ProcessInfo>> {
-        Ok(self.owned_members()?.into_iter().map(info).collect())
+        Ok(self
+            .tree
+            .members()?
+            .into_iter()
+            .filter(sys::Member::owned)
+            .map(info)
+            .collect())
+    }
+
+    /// Leak check like [`OwnedProcess::live_processes`] that also remembers every owned
+    /// process it finds, so that a `setsid` descendant (a BEAM port program) stays owned,
+    /// stopped and leak-checked once its parent exits and it is re-parented. Same cost as
+    /// `live_processes` (one process-table scan), plus one pidfd per newly found descendant
+    /// on Linux. Windows: the same as `live_processes`.
+    pub fn refresh_processes(&mut self) -> io::Result<Vec<ProcessInfo>> {
+        Ok(self
+            .tree
+            .refresh()?
+            .into_iter()
+            .filter(sys::Member::owned)
+            .map(info)
+            .collect())
     }
 
     /// Never-owned processes (`epmd`) currently inside this tree's group/session/job.
@@ -425,8 +467,8 @@ impl OwnedProcess {
     /// On Unix this also covers descendants that left the tree's process group and session
     /// with `setsid` (never-owned `epmd` excepted): the BEAM starts every port program that
     /// way through `erl_child_setup`, so Expert's engine node, a Phoenix app's watchers and
-    /// `mix` subprocesses of a VM would otherwise keep their priority. They are still not
-    /// owned (not stopped, not leaks; spec §1.3).
+    /// `mix` subprocesses of a VM would otherwise keep their priority. They are owned like
+    /// the rest of the tree (spec §1.3: port programs of an owned VM are owned; ADR 0210).
     pub fn lower_priority(&mut self, to: Priority) -> io::Result<()> {
         if self.saved_priority.is_none() {
             self.saved_priority = Some(self.tree.raw_priority()?);
@@ -469,7 +511,9 @@ impl OwnedProcess {
     pub fn stop(&mut self, opts: StopOptions) -> io::Result<StopReport> {
         let t0 = Instant::now();
         self.poll_leader()?;
-        let members = self.tree.members()?;
+        // Remembers the setsid descendants now, while they still descend from the tree: a
+        // port program that ignores its stdin closing is re-parented once its BEAM exits.
+        let members = self.tree.refresh()?;
         let owned_left = members.iter().any(sys::Member::owned);
         let mut graceful_delivered = false;
         let terminated_by = if !owned_left && self.exit.is_some() {
@@ -505,7 +549,7 @@ impl OwnedProcess {
                         deadline.saturating_duration_since(Instant::now()),
                     )?;
                     self.poll_leader()?;
-                    remaining = self.tree.members()?;
+                    remaining = self.tree.refresh()?;
                     let done = self.exit.is_some() && forced_done(&remaining);
                     if done || !backoff.sleep_until(deadline) {
                         break;
@@ -514,7 +558,7 @@ impl OwnedProcess {
                 TerminatedBy::Forced
             }
         };
-        let members = self.tree.members()?;
+        let members = self.tree.refresh()?;
         // Console hosts (Windows) are neither: they exit with their last client.
         let (spared, remaining): (Vec<_>, Vec<_>) = members
             .into_iter()
@@ -539,27 +583,23 @@ impl OwnedProcess {
         Ok(self.exit)
     }
 
-    fn owned_members(&self) -> io::Result<Vec<sys::Member>> {
-        let mut m = self.tree.members()?;
-        m.retain(sys::Member::owned);
-        Ok(m)
-    }
-
     /// Waits until no owned process remains or `deadline` passes; returns the last listing.
+    /// Returns early when only escaped members are left and they have not been asked to
+    /// exit yet (Unix), so the caller can ask them at once.
     fn wait_empty(&mut self, deadline: Instant) -> io::Result<Vec<sys::Member>> {
         let mut backoff = Backoff::new();
         loop {
             // While the root is alive the tree cannot be empty: skip the process-table scan.
             if self.poll_leader()?.is_some() {
-                let m = self.tree.members()?;
-                if !m.iter().any(sys::Member::owned) {
+                let m = self.tree.refresh()?;
+                if !m.iter().any(sys::Member::owned) || self.tree.escaped_pending(&m) {
                     return Ok(m);
                 }
                 if !backoff.sleep_until(deadline) {
                     return Ok(m);
                 }
             } else if !backoff.sleep_until(deadline) {
-                return self.tree.members();
+                return self.tree.refresh();
             }
         }
     }
@@ -569,6 +609,7 @@ impl OwnedProcess {
             return;
         }
         self.finished = true;
+        self.tree.finished();
         let exit = self.exit;
         self.audit.update(self.run_id, |r| {
             r.state = JobState::Finished {
@@ -593,7 +634,7 @@ impl OwnedProcess {
             return;
         }
         let _ = self.poll_leader();
-        let members = self.tree.members().unwrap_or_default();
+        let members = self.tree.refresh().unwrap_or_default();
         let spared = members.iter().any(|m| m.never_owned);
         if members.iter().any(sys::Member::owned) || self.exit.is_none() {
             // Wait for the kill (Windows) and reap the root briefly so it does not linger as

@@ -70,10 +70,9 @@ fn stop_exited(mut p: OwnedProcess) -> OwnedProcess {
 fn live() -> OwnedProcess {
     let (sup, _) = warm();
     let p = sup
-        .spawn(&quiet(CommandSpec::new("/bin/sh").args([
-            "-c",
-            "sleep 100 & sleep 100 & wait",
-        ])))
+        .spawn(&quiet(
+            CommandSpec::new("/bin/sh").args(["-c", "sleep 100 & sleep 100 & wait"]),
+        ))
         .unwrap();
     while p.live_processes().unwrap().len() < 3 {
         std::thread::sleep(Duration::from_millis(5));
