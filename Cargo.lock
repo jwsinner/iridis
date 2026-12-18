@@ -4744,6 +4744,7 @@ dependencies = [
  "ide-doc",
  "ide-index",
  "ide-mix",
+ "ide-mixlock",
  "ide-proc",
  "markdown",
  "proptest",
@@ -4760,12 +4761,14 @@ name = "ide-index"
 version = "0.0.1"
 dependencies = [
  "gungraun",
+ "ide-mixlock",
  "memchr",
  "tree-sitter",
  "tree-sitter-elixir",
  "tree-sitter-heex",
  "tree-sitter-highlight",
  "tree-sitter-language",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4797,6 +4800,10 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tree-sitter",
 ]
+
+[[package]]
+name = "ide-mixlock"
+version = "0.0.1"
 
 [[package]]
 name = "ide-perf"
