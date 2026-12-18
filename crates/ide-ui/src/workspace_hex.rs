@@ -247,7 +247,7 @@ impl Workspace {
             match r {
                 Ok(()) => {
                     self.close_aux(window, cx);
-                    self.open_file(path.clone(), None, window, cx);
+                    self.open_file(path.clone(), added_line(&plan), window, cx);
                     self.dependency_added(&path, &plan, true, cx);
                 }
                 Err(None) => self.hex_replan(view, cx),
@@ -269,8 +269,9 @@ impl Workspace {
                 .await;
             this.update_in(cx, |this, window, cx| match r {
                 Ok(_) => {
-                    // The watcher reports the write; open documents are not affected.
+                    // Show the result: the file is read as written, at the new element.
                     this.close_aux(window, cx);
+                    this.open_file(path.clone(), added_line(&plan), window, cx);
                     this.dependency_added(&path, &plan, false, cx);
                 }
                 Err(ide_hex::planner::Conflict::Changed) => this.hex_replan(view, cx),
@@ -327,4 +328,14 @@ impl Workspace {
         self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
         self.hex_reload_deps(cx);
     }
+}
+
+/// The 0-based line of the inserted element in the plan's new text.
+fn added_line(plan: &EditPlan) -> Option<u32> {
+    let at = plan.new_text.find(&plan.tuple)?;
+    let line = plan.new_text.as_bytes()[..at]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count();
+    u32::try_from(line).ok()
 }

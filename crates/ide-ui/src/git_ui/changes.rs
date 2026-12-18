@@ -236,7 +236,7 @@ impl ChangesPanel {
         let c = self.counts;
         let mut parts = Vec::new();
         if c.unstaged > 0 {
-            parts.push(format!("{} changed", c.unstaged));
+            parts.push(format!("{} unstaged", c.unstaged));
         }
         if c.staged > 0 {
             parts.push(format!("{} staged", c.staged));
@@ -247,11 +247,24 @@ impl ChangesPanel {
         if c.conflicted > 0 {
             parts.push(format!("{} conflicted", c.conflicted));
         }
-        let summary = if parts.is_empty() {
-            "No changes".to_owned()
-        } else {
-            parts.join(" · ")
+        // The total is the status bar's number: a path both staged and unstaged counts once.
+        // Each part is its own element so a narrow navigator wraps between parts only.
+        let total = match self.rows.len() {
+            0 => "No changes".to_owned(),
+            n if parts.is_empty() => format!("{n} changed"),
+            n => format!("{n} changed:"),
         };
+        for p in parts.iter_mut().rev().skip(1) {
+            p.push_str(" ·");
+        }
+        let summary = div()
+            .flex()
+            .flex_wrap()
+            .gap_x_1()
+            .text_xs()
+            .text_color(muted)
+            .child(total)
+            .children(parts);
         div()
             .flex_none()
             .flex()
@@ -288,7 +301,7 @@ impl ChangesPanel {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Refresh))),
                     ),
             )
-            .child(div().text_xs().text_color(muted).child(summary))
+            .child(summary)
             .child(
                 div()
                     .text_xs()
