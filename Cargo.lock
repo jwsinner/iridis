@@ -3950,6 +3950,8 @@ dependencies = [
 name = "ide-proc"
 version = "0.0.1"
 dependencies = [
+ "criterion",
+ "gungraun",
  "libc",
  "windows-sys 0.61.2",
 ]
