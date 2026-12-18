@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ide_mix::run_config::{Command, EnvValue, EnvVar, RunConfig, SessionSecrets, command_spec};
+use ide_mix::run_config::{
+    Command, EnvValue, EnvVar, RunConfig, RunConfigs, SessionSecrets, command_spec, file_for,
+};
 use ide_mix::toolchain::{Request, resolve};
 use ide_mix::{ToolKind, TrustStore};
 use ide_proc::{PtySize, StopOptions, Supervisor};
@@ -122,6 +124,19 @@ fn run_config_iex_session_env_links_and_clean_stop() {
     secrets.set(&cfg.name, "G4_TOKEN", "s3cret".into());
     let spec = command_spec(&cfg, &root, &tc, &secrets).unwrap();
     let spec = shell::terminal_env(spec, "test");
+    // The saved configuration has the secret's name, never its value.
+    let data = root.join("_iridis_data");
+    let file = file_for(&data, &root);
+    RunConfigs {
+        configs: vec![cfg.clone()],
+    }
+    .save(&file, &root)
+    .unwrap();
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.contains("G4_TOKEN") && !saved.contains("s3cret"),
+        "{saved}"
+    );
 
     let size = Size::new(30, 120);
     let mut pty = token
