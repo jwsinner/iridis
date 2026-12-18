@@ -1,16 +1,16 @@
 //! One picker overlay for quick-open (Ctrl+P), the command palette (Ctrl+Shift+P) and
 //! go-to-symbol (Ctrl+Shift+O / Ctrl+T).
 //!
-//! Items are built off the UI thread per project snapshot (files) or when first needed
-//! (symbols), with an `ide_search::Candidates` set beside them (candidate index = item
+//! Items are built off the UI thread per project snapshot (files) or per workspace index
+//! build (symbols; from the outline when first needed until the index exists), with an `ide_search::Candidates` set beside them (candidate index = item
 //! index). Each keystroke runs `QuickOpen::update` (B-04: fzf-v2-style ranking, narrowing on
 //! typing, kept levels on backspace) or, for commands, `CommandPalette::update` (titles and
 //! aliases); both reuse their buffers, so a keystroke allocates nothing in the matcher
 //! (`ListMatcher`, tested with `assert_allocs!`). Only visible rows are rendered and
 //! highlighted. ADR 0194.
 
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -29,8 +29,8 @@ pub enum Payload {
     File(PathBuf),
     /// Run `COMMANDS[i]`.
     Command(usize),
-    /// Open a file at a 0-based line.
-    Symbol(PathBuf, u32),
+    /// Open a file at a 0-based line (the path shared by the file's rows).
+    Symbol(Arc<Path>, u32),
 }
 
 /// One row.
@@ -55,9 +55,9 @@ pub struct PickerItem {
 /// What a picker matches over.
 pub enum PickerSource {
     /// Quick-open style: files or symbols, with their candidate set.
-    Quick(Rc<[PickerItem]>, Rc<Candidates>),
+    Quick(Arc<[PickerItem]>, Arc<Candidates>),
     /// Commands: titles and aliases (`aliases` per item: the command's alias words).
-    Palette(Rc<[PickerItem]>, Vec<&'static str>),
+    Palette(Arc<[PickerItem]>, Vec<&'static str>),
 }
 
 /// One result row: the item and, for commands matched through an alias, which one.
@@ -82,13 +82,13 @@ pub struct ListMatcher {
 // nothing; boxing would add a pointer hop on every keystroke.
 #[allow(clippy::large_enum_variant)]
 enum MatcherKind {
-    Quick(Rc<Candidates>, QuickOpen),
+    Quick(Arc<Candidates>, QuickOpen),
     Palette(CommandPalette),
 }
 
 impl ListMatcher {
     /// Over a candidate set.
-    pub fn quick(cands: Rc<Candidates>) -> Self {
+    pub fn quick(cands: Arc<Candidates>) -> Self {
         ListMatcher {
             kind: MatcherKind::Quick(cands, QuickOpen::new(LIMIT)),
             hits: Vec::with_capacity(LIMIT),
@@ -208,7 +208,7 @@ const ROW_H: f32 = 30.;
 /// The picker overlay.
 pub struct Picker {
     mode: PickerMode,
-    items: Rc<[PickerItem]>,
+    items: Arc<[PickerItem]>,
     input: Entity<InputState>,
     matcher: ListMatcher,
     selected: usize,
@@ -542,7 +542,7 @@ impl Render for Picker {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use ide_perf::assert_allocs;
     use ide_search::{CandidateKind, Candidates};
@@ -583,7 +583,7 @@ mod tests {
     /// the visible rows included.
     #[test]
     fn keystrokes_allocate_nothing_after_warmup() {
-        let mut m = ListMatcher::quick(Rc::new(set_50k()));
+        let mut m = ListMatcher::quick(Arc::new(set_50k()));
         let mut pos = Vec::with_capacity(64);
         let typing = [
             "a", "ac", "acc", "acco", "accou", "accoun", "accou", "acc", "led", "ledg",
@@ -639,7 +639,7 @@ mod tests {
     #[test]
     #[ignore = "timing; run in release"]
     fn quick_open_keystroke_time_on_50k() {
-        let mut m = ListMatcher::quick(Rc::new(set_50k()));
+        let mut m = ListMatcher::quick(Arc::new(set_50k()));
         let mut pos = Vec::with_capacity(64);
         let typing = [
             "a",

@@ -327,6 +327,9 @@ fn run(
         }
     }
     let repo = snapshot::discover_rules(&root, &opts);
+    // A warm open on a per-directory watcher: the tree was validated before its watches
+    // existed, so after adding them every directory is stated again (not re-listed).
+    let mut restat_after_watch = false;
     let opened = match persist.as_mut() {
         None => {
             walk_with_rules(&root, &opts, repo).map(|t| (t, Outcome::Cold(ColdReason::Disabled)))
@@ -334,21 +337,15 @@ fn run(
         Some(p) => match p.cache.load(&root, &opts, repo.clone()) {
             Err(r) => walk_with_rules(&root, &opts, repo).map(|t| (t, Outcome::Cold(r))),
             Ok(saved) => {
-                // Watch the saved tree's directories before validating it, so a change
-                // after its stat is an event (the validation covers everything before).
-                if WATCH_MODE == WatchMode::PerDirectory && watcher.is_none() {
-                    match start_watcher() {
-                        Ok(mut w) => {
-                            if let Err(e) = w.sync_dirs(&saved.tree) {
-                                warning = Some(e.to_string());
-                            }
-                            watcher = Some(w);
-                        }
-                        Err(e) => warning = Some(e.to_string()),
-                    }
-                }
+                // Per-directory watches are added after the validated tree is published
+                // (one inotify watch per directory costs more than the validation itself:
+                // 4.4 ms against 0.9 ms on phoenix-with-deps), then every directory is
+                // stated once more; see `restat_after_watch` (P-06, ADR 0354).
                 match snapshot::validate(saved, p.source.as_mut()) {
-                    Ok((Some(t), o)) => Ok((t, o)),
+                    Ok((Some(t), o)) => {
+                        restat_after_watch = WATCH_MODE == WatchMode::PerDirectory;
+                        Ok((t, o))
+                    }
                     Ok((None, o)) => walk_with_rules(&root, &opts, repo).map(|t| (t, o)),
                     Err(_) => walk_with_rules(&root, &opts, repo)
                         .map(|t| (t, Outcome::Cold(ColdReason::Rejected))),
@@ -386,10 +383,26 @@ fn run(
     if let Some(w) = warning {
         st.publish(WorkspaceEvent::Warning(w), wake);
     }
-    // Initial watch sync. Per-directory watches exist only after the walk, so every
-    // directory is re-read once when its watch is added (inside `install`); after a warm
-    // open they already follow the saved tree, and only its changes are synced.
+    // Initial watch sync. Per-directory watches exist only after the first tree. After a
+    // walk every directory is re-read once when its watch is added (inside `install`).
+    // After a warm open a `stat` per directory is enough: a directory whose listing
+    // changed between the validation's `stat` and its watch has a new stamp (or a racy
+    // one, which is never trusted), and is refreshed like any dirty directory.
     match WATCH_MODE {
+        WatchMode::PerDirectory if restat_after_watch && st.watcher.is_some() => {
+            if let Some(w) = st.watcher.as_mut()
+                && let Err(e) = w.sync_dirs(&st.tree)
+            {
+                st.publish(WorkspaceEvent::Warning(e.to_string()), wake);
+            }
+            match Restat.changes(&st.tree, None) {
+                snapshot::Changes::Dirs { dirty, .. } => st.apply(&dirty, wake),
+                snapshot::Changes::Gap => {
+                    let t = (*st.tree).clone();
+                    st.install(t, wake);
+                }
+            }
+        }
         WatchMode::PerDirectory if st.watcher.is_some() => {
             let t = (*st.tree).clone();
             st.install(t, wake);

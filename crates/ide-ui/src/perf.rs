@@ -134,7 +134,7 @@ pub fn check_exit(phase: Phase, cx: &mut gpui_kit::App) {
 }
 
 /// The startup phases shown in the About/Performance dialog, with their labels.
-pub const SHOWN: [(Phase, &str); 12] = [
+pub const SHOWN: [(Phase, &str); 13] = [
     (Phase::AppInit, "UI framework ready"),
     (Phase::WindowOpened, "window opened"),
     (Phase::FirstFrame, "first frame (launch.cold)"),
@@ -143,6 +143,7 @@ pub const SHOWN: [(Phase, &str); 12] = [
     (Phase::WorkspaceRestored, "workspace restored"),
     (Phase::FileVisible, "last file visible (ttw.s1)"),
     (Phase::SyntacticIndexReady, "outline + symbols (ttw.s2)"),
+    (Phase::WorkspaceIndexReady, "workspace index with deps"),
     (Phase::ToolchainResolveEnd, "toolchain resolved"),
     (Phase::ExpertReady, "Expert answers (ttw.s3)"),
     (Phase::FormatterPrepareEnd, "ExUnit formatter ready"),

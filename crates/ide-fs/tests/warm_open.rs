@@ -454,7 +454,9 @@ fn workspace_saves_on_close_and_opens_warm() {
         t1.entry(t1.find_rel("lib").unwrap()).id,
         "IDs survive the restart"
     );
-    // Still watched after a warm open.
+    // Still watched after a warm open. On Linux this write usually lands before the
+    // directory's watch exists (watches follow the published tree): the re-stat after
+    // adding them finds it (ADR 0354).
     fs::write(root.join("lib/after_open.ex"), "x").unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {

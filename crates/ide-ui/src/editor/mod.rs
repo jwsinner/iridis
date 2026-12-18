@@ -19,6 +19,7 @@ pub mod elixir;
 mod git_marks;
 mod lsp_sync;
 mod session_view;
+mod syntactic;
 pub mod syntax;
 
 use std::path::{Path, PathBuf};
@@ -194,6 +195,8 @@ pub struct Editors {
     closed_diags: std::collections::HashMap<PathBuf, Vec<ide_lsp::Diagnostic>>,
     /// The active editor and cursor the session last heard of.
     session_cursor: Option<(EntityId, usize)>,
+    /// The workspace index (P-06): syntactic go to definition.
+    index: crate::windex::Handle,
     /// Files to open read-only (toolchain sources reached from the runtime view, E-04).
     read_only_next: Vec<PathBuf>,
 }
@@ -251,6 +254,7 @@ impl Editors {
             awaiting_diag: Vec::new(),
             closed_diags: std::collections::HashMap::new(),
             session_cursor: None,
+            index: crate::windex::Handle::default(),
             read_only_next: Vec::new(),
         }
     }
