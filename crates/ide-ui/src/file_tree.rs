@@ -103,6 +103,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", crate::actions::RenameEntry, ctx),
         KeyBinding::new("delete", crate::actions::DeleteEntry, ctx),
     ]);
+    // Finder's Move to Trash shortcut; Mac keyboards have no forward-delete key (ADR 0372).
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new(
+            "cmd-backspace",
+            crate::actions::DeleteEntry,
+            ctx,
+        )]);
+    }
 }
 
 impl FileTree {

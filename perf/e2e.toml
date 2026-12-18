@@ -261,3 +261,139 @@ name = "ttw.s2.git"
 from = "launch"
 to = "index.syntactic_ready"
 split = true
+
+
+# ---- Runtime workspace refresh from the GUI (Phase E GUI, ADR 0346) -----------------------
+# fixtures/otp with 10,000 workers under OtpLab.WorkerSup (about 10,100 processes), run with
+# the helper (Run). IRIDIS_PERF_RUNTIME drives the app: once the project's application runs,
+# a full refresh (empty models: the supervision tree expanded to depth 8 under the scale
+# guard, and the 2,000-row process table), then 300 ms later an incremental one (the tree
+# with `if_unchanged`, the process table as a delta). Each span runs from the request on the
+# UI thread to both models applied there (the budget's "request to applied model");
+# `.drawn` adds the frame that shows them (informational: the renderer's cost). The run is
+# stopped before the app quits. Warm: the warm-up run compiles _build and installs the
+# helper.
+[[scenario]]
+name = "runtime-otp-lab-10k"
+description = "runtime workspace: full and incremental refresh of the 10,000-worker lab VM"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}"]
+project = "fixtures/otp"
+state = "warm"
+env = { IRIDIS_TRUST_FOR_PERF = "1", IRIDIS_PERF_RUNTIME = "1", OTP_LAB_WORKERS = "10000" }
+fixture = "otp-lab-10k"
+runs = 10
+warmup = 1
+timeout_s = 300
+exit_after = "runtime.refresh.incremental.drawn"
+
+[[scenario.metric]]
+name = "runtime.refresh.full"
+from = "runtime.refresh.full.start"
+to = "runtime.refresh.full.end"
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "runtime.refresh.incremental"
+from = "runtime.refresh.incremental.start"
+to = "runtime.refresh.incremental.end"
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "runtime.refresh.full.drawn"
+from = "runtime.refresh.full.start"
+to = "runtime.refresh.full.drawn"
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "runtime.refresh.incremental.drawn"
+from = "runtime.refresh.incremental.start"
+to = "runtime.refresh.incremental.drawn"
+requires_toolchain = true
+
+# ---- Warm reopen of a project with dependencies (P-06, ADR 0353) --------------------------
+# phoenix-with-deps is a fetched fixture (`cargo xtask fixtures fetch phoenix-with-deps`);
+# both scenarios are skipped with a note when it is not fetched. The copy keeps `deps/`
+# (hard links where possible). Cold: a fresh data directory, so the tree is walked and the
+# workspace index is built from nothing. Warm: the warm-up runs save the tree (ADR 0350)
+# and fill the index caches (ADR 0351); each measured run reopens from them.
+# workspace.tree.*: launch to the first tree in the UI (walk or validated saved tree);
+# index.workspace.*: launch to the workspace index (project + deps) being published.
+[[scenario]]
+name = "ttw-phoenix-cold"
+description = "time to work, cold: first-ever open of phoenix-with-deps (tree walked, index built)"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}", "{project}/lib/hexpm/accounts/user.ex"]
+fixture_project = "phoenix-with-deps"
+state = "cold"
+fixture = "phoenix-with-deps"
+runs = 5
+warmup = 1
+timeout_s = 120
+exit_after = ["editor.file_visible", "index.syntactic_ready", "index.workspace_ready"]
+
+[[scenario.metric]]
+name = "ttw.s1.cold"
+from = "launch"
+to = "editor.file_visible"
+split = true
+floor = "floor.ttw_s1"
+
+[[scenario.metric]]
+name = "ttw.s2.cold"
+from = "launch"
+to = "index.syntactic_ready"
+split = true
+
+[[scenario.metric]]
+name = "workspace.tree.cold"
+from = "launch"
+to = "workspace.walked"
+
+[[scenario.metric]]
+name = "index.workspace.cold"
+from = "launch"
+to = "index.workspace_ready"
+
+[[scenario]]
+name = "ttw-phoenix-warm"
+description = "time to work, warm: reopen of phoenix-with-deps (saved tree, index from the caches)"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}"]
+prime_args = ["{project}", "{project}/lib/hexpm/accounts/user.ex"]
+fixture_project = "phoenix-with-deps"
+state = "warm"
+fixture = "phoenix-with-deps"
+runs = 5
+warmup = 2
+timeout_s = 120
+exit_after = ["editor.file_visible", "index.syntactic_ready", "index.workspace_ready"]
+
+[[scenario.metric]]
+name = "ttw.s1.warm"
+from = "launch"
+to = "editor.file_visible"
+split = true
+floor = "floor.ttw_s1"
+
+[[scenario.metric]]
+name = "ttw.s2.warm"
+from = "launch"
+to = "index.syntactic_ready"
+split = true
+
+[[scenario.metric]]
+name = "workspace.tree.warm"
+from = "launch"
+to = "workspace.walked"
+
+[[scenario.metric]]
+name = "index.workspace.warm"
+from = "launch"
+to = "index.workspace_ready"

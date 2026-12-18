@@ -39,7 +39,8 @@
 //!   `.formatter.exs`), the fallback when Expert cannot format; trusted only.
 //!
 //! Decisions: ADR 0050 (window, Expert pin, Mix lock and JSON findings), ADR 0051
-//! (resolution order, version managers, shims, login shell), ADRs 0130-0135 (trust store,
+//! (resolution order, version managers, shims, login shell), ADR 0370 ([`launch_env`]: what
+//! a Finder launch lacks), ADRs 0130-0135 (trust store,
 //! enforcement, provisional model, probe, re-probe, GUI integration). The GUI contract is
 //! in `crates/ide-mix/README.md`.
 
@@ -49,6 +50,7 @@ pub mod env;
 pub mod format;
 pub mod inspect;
 pub mod jobs;
+pub mod launch_env;
 pub mod manager;
 pub mod probe;
 pub mod project;

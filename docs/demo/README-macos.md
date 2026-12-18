@@ -1,0 +1,194 @@
+# Iridis demo for macOS (test build)
+
+This is the Iridis demo built on your own Mac. **It is a spike, not the alpha.** It has the
+same features as the Windows demo: the shell, the editor, the Application view, project
+search, git status and diffs, Hex packages, and, in a trusted folder, Expert (diagnostics,
+hover, completion, definition, references), ExUnit runs with a failure panel, Mix tasks,
+Run / Run in IEx and the runtime view. The full tour is in
+[README-windows.md](README-windows.md). Everything there applies here, with the macOS
+shortcuts below. It makes no stability promises. Please break it and tell us how.
+
+This is the first time Iridis runs on macOS. The macOS code was type-checked on Linux, but
+nothing has run on a Mac yet. Your first build and first launch are the test.
+
+## Build it (once per update)
+
+You need an Apple Silicon Mac with macOS 12 Monterey or later, and about 10 GB free.
+
+**1. Xcode** (for GPUI's Metal shaders, and the C compiler and macOS SDK the build needs).
+Install it from the App Store, open it once to accept the licence, then run in Terminal:
+
+```sh
+sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+xcodebuild -downloadComponent MetalToolchain   # Xcode 26 and later; harmless if already there
+```
+
+Don't want Xcode? The Command Line Tools are enough (`xcode-select --install`). Then add
+`--runtime-shaders` to the build command in step 4. The app then compiles its shaders each
+time it starts, so its startup numbers are not the real ones.
+
+**2. Rust** (rustup; the repository pins the exact toolchain and rustup fetches it by
+itself):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+```
+
+**3. Elixir and Erlang/OTP** (to use the language features, tests and Run; the editor works
+without them). Either Homebrew:
+
+```sh
+brew install elixir        # installs erlang too
+```
+
+or your version manager (asdf or mise) as you already use it. Iridis finds Homebrew's
+Elixir even when you start it from Finder. With asdf or mise it follows your project's
+`.tool-versions` or `mise.toml`.
+
+**4. Build** (from a clone of the repository):
+
+The repository is private, so `git` needs your GitHub login. The simplest way is the
+GitHub CLI (`brew install gh`, then `gh auth login` once):
+
+```sh
+gh repo clone jwsinner/iridis && cd iridis
+cargo xtask demo macos --smoke
+```
+
+If you already clone over SSH, `git clone git@github.com:jwsinner/iridis.git` works too.
+
+The first build downloads crates and takes several minutes. Later builds are faster.
+`--smoke` starts the finished app once on the sample project, waits until a file is
+visible, quits, and prints the startup times. A window flashes up; that is expected.
+The command stops early, with the exact fix, if Xcode, the Metal compiler or the Rust
+toolchain is missing.
+
+The result is in `target/demo/`:
+
+- `Iridis-demo-macos-arm64/Iridis.app`, with `README.md`, `THIRD-PARTY-NOTICES.txt` and
+  `sample_project/` next to it;
+- `Iridis-demo-macos-arm64.zip`, the same folder zipped (for another Mac);
+- `Iridis-demo-macos-arm64.build.txt`, with the commit and what was checked.
+
+To update later: `git pull && cargo xtask demo macos --smoke`.
+
+## Run it
+
+```sh
+open target/demo/Iridis-demo-macos-arm64/Iridis.app
+```
+
+Or double-click `Iridis.app` in Finder. Started from Finder, Iridis opens the
+`sample_project` folder next to it, a small OTP app (`sample_bank`). Move the whole folder
+anywhere you like. If `Iridis.app` is on its own (for example in `/Applications`), Iridis
+opens the folder you used last, or asks for one. To open your own project, press **⌘O**, or
+run `open -a target/demo/Iridis-demo-macos-arm64/Iridis.app --args ~/code/my_app`. The
+`--args` matters: dropping a folder on the app's icon is not supported yet.
+
+The app is signed ad hoc (no Apple developer certificate), which is fine on the Mac that
+built it. If you copy the zip to another Mac through a browser or AirDrop, macOS blocks the
+first launch. Go to **System Settings → Privacy & Security** and click **Open Anyway**, or
+run `xattr -dr com.apple.quarantine Iridis.app`.
+
+Nothing is installed outside these places:
+- `~/Library/Application Support/Iridis/`: logs (`logs/iridis.log`), trusted folders
+  (`trust.json`), sessions and unsaved-text snapshots;
+- `~/Library/Caches/Iridis/`: caches, and the Expert download in `expert/` (Iridis asks
+  before downloading it).
+
+## Restricted mode and trust
+
+These work as on Windows. Opening a folder never runs anything in it. A folder you haven't
+trusted opens in **restricted mode**, and **Trust folder** in the banner lets Iridis start
+Elixir, Mix and Expert for it. The bundled `sample_project` opens restricted too: click
+**Trust folder** to see the toolchain checked and Expert start (the first time, Iridis asks
+before downloading Expert for macOS arm64, checked against its SHA-256).
+
+## Keyboard shortcuts on macOS
+
+| Action | Shortcut |
+|---|---|
+| Go to file | ⌘P |
+| Command palette | ⇧⌘P, F1 |
+| Go to symbol | ⇧⌘O, ⌘T |
+| Go to definition / back | F12 (or ⌘-click) / ⌃- |
+| Find references | ⇧F12 |
+| Completion / hover | ⌃Space / ⌘K ⌘I |
+| Problems panel | ⇧⌘M |
+| Open folder | ⌘O |
+| Save | ⌘S |
+| Close tab | ⌘W |
+| Next / previous tab | ⌃Tab / ⌃⇧Tab |
+| Toggle line comment | ⌘/ |
+| Toggle navigator | ⌘B |
+| Show files / Application view | ⇧⌘E / ⇧⌘A |
+| Show changes (git) | ⇧⌘G |
+| Next / previous change | ⌥F5 / ⌥⇧F5 |
+| Find in project / in file | ⇧⌘F / ⌘F |
+| Undo / redo | ⌘Z / ⇧⌘Z |
+| Rename / delete in Files | F2 / ⌘⌫ |
+| Hide / quit | ⌘H / ⌘Q |
+
+The command palette shows these Mac shortcuts. Hover tooltips on the navigator icons
+still say "Ctrl+…" (known). F-keys on a laptop need **fn** unless you have set them as
+standard function keys. ⌃Space is also macOS's default "previous input source" shortcut:
+if completion doesn't open, turn that off in System Settings → Keyboard → Keyboard
+Shortcuts → Input Sources. In the CONSOLE terminal (Run in IEx), ⌘V pastes.
+
+## Performance numbers to look at
+
+Open **About / Performance** from the palette (⇧⌘P, type "perf"). It shows the time from
+process start to the first frame, the project tree, the outline and the first visible file,
+plus resident memory. Resident memory is not the "Memory" column of Activity Monitor (that
+column is the physical footprint). The targets are ≤ 500 ms to an interactive window and
+≤ 150 MiB idle (tickets.md §3.2).
+
+To send us a startup trace, run this in Terminal from the repository folder. The app starts,
+writes the trace when the file is visible, and quits:
+
+```sh
+P=target/demo/Iridis-demo-macos-arm64
+IRIDIS_TRACE=$HOME/Desktop/iridis-trace.json IRIDIS_TRACE_EXIT_AFTER=editor.file_visible \
+  "$P/Iridis.app/Contents/MacOS/iridis" "$P/sample_project" "$P/sample_project/lib/sample_bank.ex"
+```
+
+Send `~/Desktop/iridis-trace.json` (it opens in `chrome://tracing` or ui.perfetto.dev). Run
+it two or three times: the first run after a build is a cold start. Started this way, the app
+inherits Terminal's environment. Started from Finder, it gets the PATH and locale fixes of
+ADR 0370 instead, and the log says so ("launch environment: appended to PATH …").
+
+## Known limitations on macOS
+
+Everything under "Known limitations" in README-windows.md applies. In addition:
+
+- **First macOS run.** Rendering, IME, trackpad scrolling, Retina and multi-monitor
+  scaling, full screen and the menu bar are untested. Reports are especially welcome here.
+- **No app icon** yet (the generic one is shown), no Developer ID signature, no
+  notarization (F-01).
+- **File watching** uses FSEvents (through the `notify` crate). Reopening a project
+  re-checks the saved tree by stat calls, as on Linux. Replaying FSEvents since the last
+  close is not done yet (ADR 0301).
+- **Toolchains only your shell rc sets up** (a custom `PATH` line in `~/.zshrc`, `MIX_HOME`)
+  are found only in a trusted folder, through your login shell, with a warning in the
+  toolchain details. Homebrew, MacPorts, Nix, asdf and mise are found without that.
+- Quitting the last window quits the app (unlike most Mac apps).
+
+## Third-party software
+
+Iridis is built on open-source components. Their licences and notices are in
+`THIRD-PARTY-NOTICES.txt` next to the app and inside it
+(`Iridis.app/Contents/Resources/`).
+
+## Reporting issues
+
+Open an issue on the private repository (`jwsinner/iridis`) with:
+
+- what you did, what you expected and what happened (a screenshot helps: ⇧⌘4);
+- your macOS version and Mac model (Apple menu → About This Mac);
+- `~/Library/Application Support/Iridis/logs/iridis.log` (the palette's **Open Log Folder**
+  opens it; the previous run's log is `iridis.previous.log`);
+- the `.build.txt` next to the zip, and the output of the build command if it failed.
+
+To overrule a design decision, name the ADR in `docs/adr/` (the macOS ones are 0370–0374)
+and say what you'd rather have.

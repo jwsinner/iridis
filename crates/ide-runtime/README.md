@@ -264,6 +264,14 @@ assert!(report.remaining.is_empty());
 
 ## GUI checklist (ide-ui, in order)
 
+**Status (Phase E GUI, ADRs 0340–0346):** steps 1–7 are done in `crates/ide-ui/src/runtime_ui/`
+and `workspace_runtime.rs`. Two differences from the plan below:
+- the helper is installed on the first Run, not at startup;
+- IEx runs in a minimal terminal in the CONSOLE tab (ADR 0341).
+
+Step 8: the scenario and the phases are in place. The scenario's perf/e2e.toml text is
+proposed in ADR 0346, for the lead to apply.
+
 1. **Run actions (E-01).** "Run" / "Run plain" / "Run in IEx" start a `RuntimeRun`
    (`LaunchMode`, `Stdio::Pty` for IEx in a terminal tab) for the trusted project only
    (untrusted: the action is disabled with the trust prompt). Install `HelperDist` once at

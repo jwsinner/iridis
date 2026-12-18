@@ -24,6 +24,8 @@ pub(super) enum Bottom {
     Run,
     /// One test's failure cockpit (W2).
     Results,
+    /// The app's output or its IEx terminal (Phase E; ADR 0342).
+    Console,
 }
 
 /// The bottom panel's entities.
@@ -226,6 +228,12 @@ impl Workspace {
             Bottom::References => self.lsp_ui.references.clone().into_any_element(),
             Bottom::Run => self.tests_ui.dock.clone().into_any_element(),
             Bottom::Results => self.tests_ui.results.clone().into_any_element(),
+            Bottom::Console => self.runtime.console.clone().into_any_element(),
+        };
+        let console_label = if self.runtime.service.read(cx).active() {
+            "CONSOLE  ●".to_owned()
+        } else {
+            "CONSOLE".to_owned()
         };
         let run_label = if self.tests_ui.dock.read(cx).mix_active()
             || self.tests_ui.service.read(cx).active_run().is_some()
@@ -257,6 +265,7 @@ impl Workspace {
                             Bottom::Results,
                             cx,
                         ))
+                        .child(tab("bottom-console", console_label, Bottom::Console, cx))
                         .child(div().flex_1())
                         .child(
                             div()

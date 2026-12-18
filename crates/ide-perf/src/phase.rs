@@ -54,7 +54,8 @@ pub enum Phase {
     WindowOpened = 18,
     /// The previous session's state was read from disk (or found absent).
     SessionRead = 19,
-    /// The project walk finished (file tree data ready, not yet drawn).
+    /// The project's first tree is ready, not yet drawn: the walk, or since P-06 the
+    /// saved tree once re-stat validated it (ADR 0350).
     ProjectWalked = 20,
     /// Floor runs only (`iridis --perf-floor`): one screen of the file read and highlighted.
     FloorHighlighted = 21,
@@ -66,11 +67,31 @@ pub enum Phase {
     /// `cargo xtask perf-e2e` counts these across the whole suite as `compile.redundant`,
     /// whose budget is 0 (ADR 0172).
     CompileRedundant = 24,
+    /// The runtime helper attached to a run of the user's app (E-01; informational).
+    RuntimeAttached = 25,
+    /// The first measured runtime-workspace refresh started (perf-e2e driver; ADR 0346):
+    /// a new tree with every supervisor expanded and a new 2,000-row process table.
+    RuntimeRefreshFullStart = 26,
+    /// That refresh's tree and table are applied on the UI thread (the budget's "request to
+    /// applied model"). Ends `runtime.refresh.full`.
+    RuntimeRefreshFullEnd = 27,
+    /// The second measured refresh started (incremental: stamps and deltas, ADR 0292).
+    RuntimeRefreshIncrementalStart = 28,
+    /// Its models are applied. Ends `runtime.refresh.incremental`.
+    RuntimeRefreshIncrementalEnd = 29,
+    /// The frame showing the full refresh's models was drawn (informational).
+    RuntimeRefreshFullDrawn = 30,
+    /// The frame showing the incremental refresh's models was drawn (informational).
+    RuntimeRefreshIncrementalDrawn = 31,
+    /// The workspace index (project and `deps/`, built from the dependency and project
+    /// caches on a worker after `ttw.s1`; P-06, ADR 0351) is published to the UI: syntactic
+    /// workspace symbol search and go-to-module answer from it.
+    WorkspaceIndexReady = 32,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 25] = [
+    pub const ALL: [Phase; 33] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -96,6 +117,14 @@ impl Phase {
         Phase::JobSpawned,
         Phase::JobExited,
         Phase::CompileRedundant,
+        Phase::RuntimeAttached,
+        Phase::RuntimeRefreshFullStart,
+        Phase::RuntimeRefreshFullEnd,
+        Phase::RuntimeRefreshIncrementalStart,
+        Phase::RuntimeRefreshIncrementalEnd,
+        Phase::RuntimeRefreshFullDrawn,
+        Phase::RuntimeRefreshIncrementalDrawn,
+        Phase::WorkspaceIndexReady,
     ];
 
     /// The stable name written to trace files.
@@ -126,6 +155,14 @@ impl Phase {
             Phase::JobSpawned => "job.spawned",
             Phase::JobExited => "job.exited",
             Phase::CompileRedundant => "job.compile_redundant",
+            Phase::RuntimeAttached => "runtime.attached",
+            Phase::RuntimeRefreshFullStart => "runtime.refresh.full.start",
+            Phase::RuntimeRefreshFullEnd => "runtime.refresh.full.end",
+            Phase::RuntimeRefreshIncrementalStart => "runtime.refresh.incremental.start",
+            Phase::RuntimeRefreshIncrementalEnd => "runtime.refresh.incremental.end",
+            Phase::RuntimeRefreshFullDrawn => "runtime.refresh.full.drawn",
+            Phase::RuntimeRefreshIncrementalDrawn => "runtime.refresh.incremental.drawn",
+            Phase::WorkspaceIndexReady => "index.workspace_ready",
         }
     }
 

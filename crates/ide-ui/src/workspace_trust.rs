@@ -272,6 +272,8 @@ impl Workspace {
             n
         });
         self.trust_ui = TrustUi::for_folder(&root, None);
+        // The app's run ends with the trust (G9).
+        self.runtime_shutdown(cx);
         self.status
             .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
         self.refresh_trust_badge(cx);

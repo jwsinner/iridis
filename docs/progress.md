@@ -4,6 +4,30 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **macOS test build prep** (ADRs 0370–0374; no Mac here, so nothing has run yet):
+  - `cargo xtask check-macos` type-checks and runs clippy `-D warnings` for
+    aarch64- and x86_64-apple-darwin on Linux, with no Apple SDK (stub `cc`/`ar`, empty
+    Metal placeholders). The whole workspace with all targets is clean on both, as is ide-ui
+    with `macos-runtime-shaders`. No macOS compile error existed.
+  - `cargo xtask demo macos [--smoke]` runs on the Mac. It checks the prerequisites (CLT, SDK,
+    Rust target, a Metal compiler probe), release-builds for the host arch (arm64 default;
+    x86_64/universal optional), and assembles `Iridis.app` (min macOS 12.0, notices,
+    sample project beside it). It then signs ad hoc, zips with ditto and optionally runs a
+    trace smoke start. The plist and layout are unit-tested on Linux. Metal shaders are
+    compiled at build time; `--runtime-shaders` is the opt-in without Xcode (ADR 0371).
+  - Fixes from reading the macOS paths:
+    - Finder launches get the missing `path_helper`/Homebrew/MacPorts/Nix/`~/.local/bin`
+      PATH entries and a UTF-8 `LC_CTYPE`, from files at startup (`ide_mix::launch_env`,
+      ADR 0370; C-14 extends it).
+    - macOS application and Edit menus; Quit asks about unsaved files.
+    - ⌘K ⌘I, and ⌘⌫ deletes in Files.
+    - Palette shortcuts shown as Mac glyphs.
+    - Resident memory on macOS.
+    - `sample_project` is found beside `Iridis.app` (ADRs 0372, 0374).
+    - The notices name the Metal shaders for darwin targets.
+  - Docs: docs/demo/README-macos.md (the founder's steps) and build-macos-locally.md (first-build
+    troubleshooting, and what only a Mac can verify).
+
 - **A-10** structural index (`ide-index`): tree-sitter 0.27 + tree-sitter-elixir 0.3.5 +
   tree-sitter-heex 0.8.1 (ADR 0008). `ParsedFile` with incremental edits, syntactic extraction
   (modules, functions with clauses and arity ranges, typespec names, ExUnit blocks, `~H`
@@ -495,3 +519,92 @@ Running log of ticket work, decisions and deviations, newest first.
   (`warm.first_run` p95 ≤ 1500 ms, `warm.yield.handover` p95 ≤ 500 ms on `phoenix`) and the
   manifest entry. Open: the C-08/C-13 GUI halves, the `warm-phoenix` perf-e2e scenario and
   its markers, a starvation detector (ADR 0310 option E), macOS/Windows measurements.
+- **Phase E GUI** on `ticket/e-gui` (ADRs 0340–0346, docs/perf/e-gui.md). This covers the
+  `crates/ide-runtime` README GUI checklist, steps 1–7, and step 8 as a proposal.
+  - Run, Run Plain and Run in IEx work in trusted folders. In untrusted ones they are
+    disabled with the trust prompt.
+  - One run per window. Changing folders or revoking trust stops the run, and so does
+    quitting (300 ms grace).
+  - The helper is installed on the first Run, off the UI thread. The VM's boot compile
+    holds the build root through the job queue (`compile.redundant` stays 0).
+  - IEx runs in a minimal terminal (vt100 0.18, MIT) in the new CONSOLE tab, instead of
+    waiting for C-06 (ADR 0341). Pipe runs write to a 4 MiB line buffer.
+  - The RUNTIME view is an editor-area aux view (ADR 0343):
+    - the RT-01 header and banners, including "uninstrumented, because …", Detach, and
+      what is left after Stop;
+    - the supervision tree: it waits for the project's application, then is virtualized,
+      with markers for refused, "… N more", restarting, not running and exited children,
+      restart badges with the previous PID, and changed rows tinted;
+    - the 2,000-row process table, with search, loaded only on demand;
+    - nodes;
+    - the state inspector on a worker: Loading after 100 ms, Snapshot anyway, masked
+      values with Reveal on click, nothing logged;
+    - source links, with toolchain files opened read-only.
+  - Core additions:
+    - `InspectError::from_runtime` and `TermView::row_module`;
+    - `refine_module_line` now handles OTP's `-moduledoc`;
+    - ide-perf phases 25–31;
+    - `perf-e2e --scenarios-file`.
+  - No regression in `launch.cold`, `ttw.s1`/`ttw.s2` (llvmpipe and Intel) or
+    `edit.input`.
+  - `runtime-otp-lab-10k` from the GUI:
+    - `runtime.refresh.full` p50 13–15 ms (budget 25);
+    - `runtime.refresh.incremental` p50 5–6 ms (budget 10);
+    - p95 within both budgets on Intel; over them on llvmpipe at load average 20+.
+  - Stripped binary +1.26 MB.
+  - Proposed for the lead:
+    - ADR 0346's perf/e2e.toml scenario;
+    - the budgets comment;
+    - the `otp-lab-10k` manifest line.
+- **Phase E GUI merged** (ADRs 0340–0346). Run / Run Plain / Run in IEx (minimal vt100
+  terminal in CONSOLE; the general terminal stays with C-06), the RUNTIME view (RT-01
+  header, supervision tree, process table, nodes, state inspector with masking, source
+  links including read-only toolchain sources). Refresh only on request. No startup or
+  `edit.input` regression; binary +1.26 MB. The lead applied ADR 0346's
+  `runtime-otp-lab-10k` scenario and made it the source of the `runtime.refresh.*` budgets.
+  Intel GPU: full p95 20.7 ms, incremental 8.5 ms (budgets 25 / 10). Software renderer:
+  26.5 / 24.1 ms, both over; new ticket P-07 rather than a looser budget.
+- **C-14 queued** (founder request): a toolchain doctor and installer that detects Elixir/OTP
+  (project version files, asdf, mise, Homebrew, the official installer's directory, the
+  login-shell PATH), installs prebuilt OTP and Elixir per user with consent, and sets PATH
+  for every process the IDE starts without touching shell files unless asked. Starts in
+  the next free agent slot.
+- **P-06** caches on the app's open path (branch `ticket/p-06-caches`, ADRs 0350–0354,
+  `docs/perf/p-06-caches.md`):
+  - Folders open from the saved tree (`open_with(…, Persist)`, re-stat, ADR 0350). The
+    tree is saved on close and on quit. Tree and index caches follow `IRIDIS_DATA_DIR`.
+  - The Linux warm open published only after one inotify watch per directory, which cost
+    4.4 ms against 0.9 ms of validation. Now it publishes the validated tree, then watches
+    and re-stats (ADR 0354). Fresh-process warm open on phoenix-with-deps: 6.5 → 0.7–2.1 ms
+    (a cold walk is 5.3–6.6 ms). With 100 k generated files on the Intel GPU, `ttw.s1` is
+    46.8 ms warm against 144.2 ms cold.
+  - Workspace index in the GUI (ADR 0351): one worker per folder, started after `ttw.s1`,
+    ≤ 4 threads, one app-wide `DepCache` with the project entry. It rebuilds on
+    `mix.lock`, `mix deps.*` jobs and sources, and is published by one pointer swap; new
+    phase `index.workspace_ready`. Warm reopen: 153 locked + 3 stat dependency hits, 1,110
+    project hits, 0 files scanned, 12–14 ms (bench 6–8 ms). Ready 36 ms after `ttw.s1` on
+    Intel.
+  - Ctrl+T searches project + deps symbols, and go to definition falls back to a syntactic
+    match labelled as such when Expert is not ready or finds nothing (ADR 0352).
+  - Intel, 6 interleaved rounds, quiet rounds: `launch.cold` −0.3, `ttw.s1.cold` −1.0,
+    `ttw.s1.warm` −3.4 ms against main. Software: 0 to +3 ms. `edit.input` work p95 is
+    0.38–0.41 frames with or without a continuously rebuilding index.
+  - perf-e2e gains `fixture_project` and a 2.1 s racy wait for warm scenarios.
+    Proposed for the lead: `ttw-phoenix-cold`/`ttw-phoenix-warm` (exact TOML in ADR 0353).
+    No budget change.
+  - `Phase::WorkspaceIndexReady` is discriminant 32. It was renumbered from 25 when
+    merging main, after Phase E's runtime phases.
+- **P-06 merged** (ADRs 0350–0354). Folders open from the saved tree (validated by
+  re-stat; the Linux warm open now publishes before adding inotify watches: phoenix-with-deps
+  6.5 → 0.7–2.1 ms, 101k entries 18.6–39.9 → 6.8–11.6 ms). The GUI builds a workspace
+  index after `ttw.s1` from the dependency and project caches (warm reopen: 156/156 deps and
+  1,110/1,110 project files from cache, 12–14 ms on 4 threads), with Ctrl+T symbol search
+  and syntactic go-to-definition when Expert is not ready. Intel GPU `ttw.s1.warm` on
+  phoenix-with-deps 51.2 → 47.2 ms; with 100k extra files 46.8 ms warm against 144.2 cold.
+  No `edit.input` regression. The lead applied ADR 0353's `ttw-phoenix-cold`/`-warm`
+  scenarios.
+- **`demo-local` republished from 8305518** (cross-built with `cargo xtask demo windows`):
+  zip 17,979,228 bytes, sha256 2fafc9823edd2ebe551f93dc78f0e0be80e3369800e8f9824faab741c34551b3.
+  Same 36 DLL imports, shaders and manifest as the `demo-latest` exe; exe 1.41× its size.
+  Adds P-05 startup, P-06 caches, the ExUnit cockpit, git and Hex GUIs, session restore
+  and the runtime workspace. Still untested on Windows.
