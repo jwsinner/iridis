@@ -805,18 +805,37 @@ Asked for by the founder: stop re-checking everything when only a little changed
 **Acceptance:** first status on the 100k-file synthetic repo at or below `git status` (today 63–67 ms against 51.5 ms; ide-fs walks the tree in about 30 ms); identical results to the gix full status on every fixture and in the randomized tests; still no repository writes (ADR 0223 test).
 
 ### P-03 — Session state persisted across opens
-**Status:** in progress · **Depends on:** P-01, P-02, B-06 · **Crates:** `ide-fs`, `ide-git`, `ide-index` · **Spec:** T5 · **Budgets:** `ttw.s1`, new `open.warm` (proposed by the ticket)
+**Status:** done, Linux re-stat path; FSEvents/USN backends deferred (ADRs 0301–0304) · **Depends on:** P-01, P-02, B-06 · **Crates:** `ide-fs`, `ide-git`, `ide-index` · **Spec:** T5 · **Budgets:** `ttw.s1`, new `open.warm` (proposed by the ticket)
 
 **Goal:** Save the tree snapshot, git stat cache and project index on close. On open, validate instead of rebuilding: replay macOS FSEvents (event IDs) and the Windows NTFS USN journal since the saved point; on Linux, which has no change journal, re-stat (never re-read) the saved entries.
 
 **Acceptance:** results identical to a cold open on every fixture, after scripted changes made while the IDE was closed (comparison test per OS); journal gaps or a wrapped journal fall back to a full scan; warm-open time reported against cold.
 
 ### P-04 — Tree snapshots that share structure
-**Status:** in progress · **Depends on:** B-03 · **Crates:** `ide-fs` · **Spec:** — · **Budgets:** `fs.walk` (unchanged)
+**Status:** done (ADR 0300) · **Depends on:** B-03 · **Crates:** `ide-fs` · **Spec:** — · **Budgets:** `fs.walk` (unchanged)
 
 **Goal:** Publishing a refreshed `ProjectTree` copies the whole entry list (about 3 ms per 10k entries) even when one file changed. Make a refresh cost only what changed (persistent/chunked structure), keeping stable `EntryId`s and the GUI's flat-row access.
 
 **Acceptance:** one-file refresh on a 100k-entry tree is independent of tree size (report it); GUI tree scrolling and lookup not slower (`assert_allocs!` paths unchanged).
+
+
+### P-05 — Startup critical path on a real GPU
+**Status:** in progress · **Depends on:** A-13, B-02 · **Crates:** `ide-index`, `ide-ui`, `xtask` · **Spec:** §3.1, T5 · **Budgets:** `ttw.s1`, `launch.cold`; floor redefined
+
+**Why (founder, 2026-12-18):** about 100 ms to open the app and show a file is about 300 million cycles at 3 GHz, which is far more than the work requires. Lead measurement, same release binary and the `library` fixture, on this laptop (i7-11850H) under Xvfb:
+
+| Renderer | window opened | file visible |
+|---|---:|---:|
+| software Vulkan (lavapipe), the harness so far | ~94 ms | ~102–106 ms |
+| Intel UHD iGPU (ANV, software present, warm driver shader cache) | ~46–52 ms | ~103–113 ms |
+
+On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tree-sitter-elixir's 4 KB, 38-pattern `highlights.scm` takes 82–99 ms (plus ~6 ms for the HEEx and sigil queries). It already runs on a startup thread (ADR 0110), but the window is ready ~50 ms before it finishes. With README.md as the active file, the file shows ~15 ms after the window. The old floor (`--perf-floor`) included the same compile, so `ttw.s1` ≈ 1.2× floor hid it.
+
+**Goal:** the first screen of an Elixir file is highlighted with no query compile on the path, and the harness measures on the GPU.
+
+**Scope:** highlighting without a run-time query compile, with output identical to today's; a GPU mode for perf-e2e (`--device /dev/dri`, ANV, `MESA_VK_WSI_DEBUG=sw`, cold and warm driver shader cache); the floor redefined as exec + GPUI init + window + one frame (no avoidable IDE work); a breakdown of GPUI init (~14 ms) and window creation (~35 ms) on the GPU, cutting what is ours.
+
+**Acceptance:** highlight spans identical to the query engine on every fixture and the `phoenix-with-deps` sources (comparison test); startup highlight cost < 1 ms; per-edit highlight cost not worse (instruction bench); `ttw.s1` on the GPU within ~10 ms of the new floor, before/after reported for both renderers.
 
 ---
 

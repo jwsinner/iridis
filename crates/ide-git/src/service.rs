@@ -50,6 +50,10 @@ pub struct ServiceConfig {
     /// Debounce for events in the git directory (ide-fs's defaults: 50 ms quiet, 300 ms
     /// at most).
     pub watch: WatchConfig,
+    /// Where the index stat data is saved when the service stops and read back when it
+    /// starts ([`crate::statcache`], P-03; `None`: not saved).
+    /// [`crate::statcache::default_dir`] is the user cache directory.
+    pub stat_cache: Option<PathBuf>,
 }
 
 /// What the service publishes.
@@ -370,6 +374,14 @@ fn run(
     mut sink: impl FnMut(GitUpdate),
 ) {
     let mut engine = StatusEngine::new(&repo, config.status.clone());
+    if let Some(dir) = &config.stat_cache {
+        engine.load_stats(dir);
+    }
+    let save = |engine: &StatusEngine| {
+        if let Some(dir) = &config.stat_cache {
+            let _ = engine.save_stats(dir);
+        }
+    };
     let mut watch = match Watch::start(&repo, &config.watch, tx) {
         Ok(w) => Some(w),
         Err(e) => {
@@ -412,12 +424,16 @@ fn run(
         }
         // Block for the next message, then take everything else already queued.
         let Ok(first) = rx.recv() else {
+            save(&engine);
             return;
         };
         let mut next = Some(first);
         while let Some(msg) = next.take().or_else(|| rx.try_recv().ok()) {
             match msg {
-                Msg::Stop => return,
+                Msg::Stop => {
+                    save(&engine);
+                    return;
+                }
                 Msg::Refresh => pending.all = true,
                 Msg::Tree(t) => {
                     tree = Some(t);

@@ -73,9 +73,8 @@ fn main() {
         let opts = WalkOptions::default();
         let tree = walk(&root, &opts).unwrap();
         let dirs = tree
-            .entries()
             .iter()
-            .filter(|e| e.is_dir && !e.flags.contains(EntryFlags::UNLOADED))
+            .filter(|(_, e)| e.is_dir && !e.flags.contains(EntryFlags::UNLOADED))
             .count()
             + 1;
         let (floor_t, floor_n) = time(|| floor::floor(&tree));

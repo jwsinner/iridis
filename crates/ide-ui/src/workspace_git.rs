@@ -185,11 +185,16 @@ impl Workspace {
         let sink = move |u: GitUpdate| {
             let _ = tx.try_send(u);
         };
+        // The index stat data survives restarts (P-03, ADR 0302).
+        let config = ServiceConfig {
+            stat_cache: stat_cache_dir(),
+            ..ServiceConfig::default()
+        };
         let whole = repo.info().project_prefix.is_empty() && repo.info().workdir == tree.root();
         let started = if whole {
-            GitService::start_with_tree(repo, ServiceConfig::default(), tree, sink)
+            GitService::start_with_tree(repo, config, tree, sink)
         } else {
-            GitService::start(repo, ServiceConfig::default(), sink)
+            GitService::start(repo, config, sink)
         };
         match started {
             Ok(s) => self.git.service = Some(s),
@@ -582,5 +587,15 @@ impl Workspace {
             };
             self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
         }
+    }
+}
+
+/// The git stat cache: the user cache directory, or under `IRIDIS_DATA_DIR` when that
+/// isolates a profile (perf runs, screenshots).
+fn stat_cache_dir() -> Option<PathBuf> {
+    if std::env::var_os(crate::paths::ENV_DATA_DIR).is_some_and(|v| !v.is_empty()) {
+        crate::paths::cache_dir().map(|d| d.join("git"))
+    } else {
+        ide_git::statcache::default_dir()
     }
 }

@@ -35,7 +35,7 @@ use crate::editor::{Editors, EditorsEvent};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::outline::adapter::{self, OutlineSource};
 use crate::outline::{OutlineEvent, OutlineView};
-use crate::paths::{Session, Startup};
+use crate::paths::Startup;
 use crate::perf::{self, Phase};
 use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode, PickerSource};
 use crate::prefetch::{self, Outlined, Prefetch, Walked};
@@ -48,6 +48,8 @@ mod file_ops;
 mod git_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
+#[path = "workspace_session.rs"]
+mod session_flow;
 #[path = "workspace_tests.rs"]
 mod tests_flow;
 #[path = "workspace_trust.rs"]
@@ -85,6 +87,8 @@ pub struct Workspace {
     git: GitUi,
     /// A diff view shown in place of the editors.
     aux: Option<Aux>,
+    /// Session saving and the startup session (B-06).
+    session: session_flow::SessionUi,
     /// The open folder's walk + watcher (B-03; ADR 0193).
     fs: Option<FsWorkspace>,
     fs_task: Option<Task<()>>,
@@ -180,6 +184,7 @@ impl Workspace {
                             fs.load_subtree(*id);
                         }
                     }
+                    FileTreeEvent::Expanded => this.save_session(cx),
                     FileTreeEvent::Menu(cmd, path) => {
                         this.file_menu(*cmd, path.clone(), window, cx)
                     }
@@ -309,6 +314,7 @@ impl Workspace {
             tree: None,
             git,
             aux: None,
+            session: session_flow::SessionUi::default(),
             file_tree,
             outline,
             search: None,
@@ -351,6 +357,7 @@ impl Workspace {
         cx.defer_in(window, |this, window, cx| {
             this.offer_trust_store_reset(window, cx)
         });
+        this.session.startup = Some(startup.session);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
@@ -420,6 +427,17 @@ impl Workspace {
             .as_mut()
             .map(|p| (std::mem::take(&mut p.tabs), p.active.take()))
             .unwrap_or_default();
+        // The startup session belongs to the startup folder only (B-06).
+        let saved = self
+            .session
+            .startup
+            .take()
+            .filter(|s| s.folder.as_ref() == Some(&root));
+        let restore_later = pf.is_none() && saved.is_none();
+        let layout = saved.as_ref().map(|s| s.layout.clone()).unwrap_or_default();
+        if let Some(s) = saved {
+            self.editors.update(cx, |e, _| e.set_restore_views(s.views));
+        }
         self.editors
             .update(cx, |e, _| e.set_root(Some(root.clone())));
         if tabs.is_empty() {
@@ -442,6 +460,10 @@ impl Workspace {
         self.root = Some(root.clone());
         self.tree = None;
         self.aux = None;
+        self.apply_layout(&layout, cx);
+        if restore_later {
+            self.restore_saved(root.clone(), window, cx);
+        }
         self.git_open(root.clone(), cx);
         self.symbol_items = None;
         self.file_items = Rc::from(Vec::new());
@@ -735,19 +757,6 @@ impl Workspace {
                 });
             }
         }
-    }
-
-    /// Writes the session (folder, tabs, active tab) off the UI thread.
-    fn save_session(&mut self, cx: &mut Context<Self>) {
-        let (tabs, active) = self.editors.read(cx).session_tabs();
-        let session = Session {
-            folder: self.root.clone(),
-            tabs,
-            active,
-        };
-        cx.background_executor()
-            .spawn(async move { session.save() })
-            .detach();
     }
 
     /// The restored active file is in its tab and focused (`EditorsEvent::RestoredDrawn`
@@ -1105,6 +1114,7 @@ impl Workspace {
     fn show_nav(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.nav_visible = true;
         self.nav_tab = tab;
+        self.save_session(cx);
         cx.notify();
     }
 
@@ -1196,6 +1206,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The session as it is at quit (B-06; synchronous, a few hundred bytes).
+        self.write_session(true, cx);
         let dirty = self.editors.update(cx, |e, _| e.dirty_count());
         if dirty == 0 {
             // Nothing unsaved: drop the (clean) documents' snapshots, if any.
@@ -1477,6 +1489,7 @@ impl Workspace {
                     if which == NavTab::Search {
                         this.ensure_search(window, cx);
                     }
+                    this.save_session(cx);
                     cx.notify();
                 }))
         };

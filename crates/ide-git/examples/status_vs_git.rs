@@ -8,7 +8,8 @@
 //! Prints min / median / max over `runs` for: discovery, a full status (first and
 //! repeated), the first status with untracked files from ide-fs's tree (P-02; the tree
 //! walk itself timed separately, since the file tree pays for it anyway), a refresh after
-//! an index rewrite with unchanged entries, a one-path worktree refresh, and
+//! an index rewrite with unchanged entries, the first status with the last session's
+//! saved stat data (P-03), a one-path worktree refresh, and
 //! `git --no-optional-locks status --porcelain=v2` (the comparator;
 //! `--no-optional-locks` keeps git from rewriting the index).
 
@@ -118,6 +119,27 @@ fn main() {
         stats(tree_first),
         tree_stats
     );
+
+    // P-03: the first status of a session started with the last session's stat data.
+    let cache = std::env::temp_dir().join(format!("iridis-statcache-{}", std::process::id()));
+    {
+        let mut e = StatusEngine::new(&repo, options());
+        e.refresh(&Refresh::all()).unwrap();
+        e.save_stats(&cache).unwrap();
+    }
+    let mut warm = Vec::new();
+    let mut warm_stats = None;
+    for _ in 0..runs {
+        let t = Instant::now();
+        let mut eng = StatusEngine::new(&repo, options());
+        eng.load_stats(&cache);
+        let st = eng.refresh(&Refresh::all()).unwrap();
+        warm.push(t.elapsed());
+        assert_eq!(st.len(), entries, "saved stats give the same entries");
+        warm_stats = Some(eng.last_stats());
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+    println!("status first, saved {}  {:?}", stats(warm), warm_stats);
 
     let mut eng = StatusEngine::new(&repo, options());
     let st = eng.refresh(&Refresh::all()).unwrap();

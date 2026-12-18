@@ -3,8 +3,8 @@
 //! State is keyed by `EntryId` (expansion, selection, pending loads, cached names), so it
 //! survives every new snapshot the folder's workspace publishes. Rows are a `Vec<u32>` of
 //! visible entry indices (plus "Loading…" placeholders), recomputed when a folder is
-//! expanded or collapsed or a snapshot arrives (collapsed subtrees are skipped in O(1) via
-//! `Entry::subtree_end`). Rendering goes through `uniform_list`, so only on-screen rows are
+//! expanded or collapsed or a snapshot arrives (`ProjectTree::visit`: collapsed subtrees are
+//! skipped in O(1)). Rendering goes through `uniform_list`, so only on-screen rows are
 //! built; names are cached per `EntryId` the first time a row shows, so a frame clones
 //! refcounts rather than allocating strings.
 //!
@@ -32,6 +32,8 @@ pub enum FileTreeEvent {
     Open(PathBuf),
     /// An unloaded directory was expanded: load it (`FsWorkspace::load_subtree`).
     Load(EntryId),
+    /// A folder was expanded or collapsed (the session keeps them).
+    Expanded,
     /// A context-menu command on the (now selected) entry at this path.
     Menu(MenuCommand, PathBuf),
 }
@@ -73,6 +75,10 @@ pub struct FileTree {
     /// Git states of the current snapshot (C-09), built off the UI thread; a row looks its
     /// entry up (O(1), or O(depth) under an untracked folder).
     git: Option<Arc<crate::git_ui::Badges>>,
+    /// Folders to expand from the session (project-relative), for the next folder's
+    /// snapshots: those not there yet (under a folder still loading) are retried on later
+    /// snapshots of the same folder.
+    restore_expand: Vec<String>,
 }
 
 const DIMMED: EntryFlags =
@@ -112,7 +118,67 @@ impl FileTree {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             git: None,
+            restore_expand: Vec::new(),
         }
+    }
+
+    /// Expand these folders (project-relative) of the folder `root` instead of `lib` and
+    /// `test` (B-06 session restore): now if its tree is shown, else when it arrives.
+    pub fn restore_expanded(&mut self, root: &Path, rels: Vec<String>, cx: &mut Context<Self>) {
+        if rels.is_empty() {
+            return;
+        }
+        self.restore_expand = rels;
+        if let Some(tree) = self.tree.clone().filter(|t| t.root() == root) {
+            self.expanded.clear();
+            self.apply_restore(&tree, cx);
+            self.rebuild_rows();
+            cx.notify();
+        }
+    }
+
+    /// The expanded folders, project-relative and sorted (for the session). O(expanded).
+    pub fn expanded_rel(&self) -> Vec<String> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = self
+            .expanded
+            .iter()
+            .filter_map(|id| tree.index_of(*id))
+            .map(|ix| tree.rel_path(ix))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Expands what of `restore_expand` this snapshot has; loads unloaded folders.
+    fn apply_restore(&mut self, tree: &ProjectTree, cx: &mut Context<Self>) {
+        let mut rest = Vec::new();
+        for rel in std::mem::take(&mut self.restore_expand) {
+            match tree.find_rel(&rel).map(|ix| (ix, tree.entry(ix))) {
+                Some((_, e)) if e.is_dir => {
+                    self.expanded.insert(e.id);
+                    if e.flags.contains(EntryFlags::UNLOADED) && self.loading.insert(e.id) {
+                        cx.emit(FileTreeEvent::Load(e.id));
+                    }
+                }
+                Some(_) => {}
+                None => rest.push(rel),
+            }
+        }
+        // Retry only those below a folder that is still loading.
+        rest.retain(|rel| {
+            let mut at = rel.as_str();
+            while let Some(i) = at.rfind('/') {
+                at = &at[..i];
+                if let Some(ix) = tree.find_rel(at) {
+                    return tree.entry(ix).flags.contains(EntryFlags::UNLOADED);
+                }
+            }
+            false
+        });
+        self.restore_expand = rest;
     }
 
     /// Git badges (`None`: no repository). Swapped, never copied.
@@ -144,19 +210,24 @@ impl FileTree {
             self.expanded.clear();
             self.loading.clear();
             self.selected = None;
-            for (i, e) in tree.entries().iter().enumerate() {
-                if e.depth == 0 && e.is_dir && matches!(tree.name(i as u32), "lib" | "test") {
-                    self.expanded.insert(e.id);
+            if self.restore_expand.is_empty() {
+                for ix in tree.children(ide_fs::NO_PARENT) {
+                    let e = tree.entry(ix);
+                    if e.is_dir && matches!(tree.name(ix), "lib" | "test") {
+                        self.expanded.insert(e.id);
+                    }
                 }
+            } else {
+                self.apply_restore(&tree, cx);
             }
         } else {
+            if !self.restore_expand.is_empty() {
+                self.apply_restore(&tree, cx);
+            }
             // Loads that finished (or whose directory went away).
             self.loading.retain(|id| {
-                tree.index_of(*id).is_some_and(|ix| {
-                    tree.entries()[ix as usize]
-                        .flags
-                        .contains(EntryFlags::UNLOADED)
-                })
+                tree.index_of(*id)
+                    .is_some_and(|ix| tree.entry(ix).flags.contains(EntryFlags::UNLOADED))
             });
             if self.selected.is_some_and(|id| tree.index_of(id).is_none()) {
                 self.selected = None;
@@ -171,52 +242,47 @@ impl FileTree {
     pub fn selected_path(&self) -> Option<(PathBuf, bool)> {
         let tree = self.tree.as_ref()?;
         let ix = tree.index_of(self.selected?)?;
-        Some((tree.path(ix), tree.entries()[ix as usize].is_dir))
+        Some((tree.path(ix), tree.entry(ix).is_dir))
     }
 
     fn rebuild_rows(&mut self) {
         self.rows.clear();
         let Some(tree) = &self.tree else { return };
-        let entries = tree.entries();
-        let mut ix = 0u32;
-        while (ix as usize) < entries.len() {
-            self.rows.push(ix);
-            let e = &entries[ix as usize];
-            let open = e.is_dir && self.expanded.contains(&e.id);
-            if open && self.loading.contains(&e.id) {
-                self.rows.push(ix | LOADING);
+        let (rows, expanded, loading) = (&mut self.rows, &self.expanded, &self.loading);
+        tree.visit(|ix, e| {
+            rows.push(ix);
+            let open = e.is_dir && expanded.contains(&e.id);
+            if open && loading.contains(&e.id) {
+                rows.push(ix | LOADING);
             }
-            ix = if e.is_dir && !open {
-                e.subtree_end
-            } else {
-                ix + 1
-            };
-        }
+            open
+        });
     }
 
     fn toggle(&mut self, entry: u32, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
-        let e = tree.entries()[entry as usize];
+        let e = tree.entry(entry);
         if !self.expanded.remove(&e.id) {
             self.expanded.insert(e.id);
             if e.flags.contains(EntryFlags::UNLOADED) && self.loading.insert(e.id) {
                 cx.emit(FileTreeEvent::Load(e.id));
             }
         }
+        cx.emit(FileTreeEvent::Expanded);
         self.rebuild_rows();
         cx.notify();
     }
 
     fn is_expanded(&self, entry: u32) -> bool {
         self.tree.as_ref().is_some_and(|t| {
-            let e = &t.entries()[entry as usize];
+            let e = t.entry(entry);
             e.is_dir && self.expanded.contains(&e.id)
         })
     }
 
     fn activate(&mut self, entry: u32, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
-        let e = tree.entries()[entry as usize];
+        let e = tree.entry(entry);
         self.selected = Some(e.id);
         if e.is_dir {
             self.toggle(entry, cx);
@@ -233,13 +299,13 @@ impl FileTree {
             return;
         };
         let Some(entry) = tree.find(path) else { return };
-        let mut p = tree.entries()[entry as usize].parent;
+        let mut p = tree.parent(entry);
         while p != ide_fs::NO_PARENT {
-            self.expanded.insert(tree.entries()[p as usize].id);
-            p = tree.entries()[p as usize].parent;
+            self.expanded.insert(tree.entry(p).id);
+            p = tree.parent(p);
         }
         self.rebuild_rows();
-        self.selected = Some(tree.entries()[entry as usize].id);
+        self.selected = Some(tree.entry(entry).id);
         if let Some(row) = self.selected_row() {
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
@@ -276,7 +342,7 @@ impl FileTree {
             };
         }
         let ix = self.rows[row] & !LOADING;
-        self.selected = Some(tree.entries()[ix as usize].id);
+        self.selected = Some(tree.entry(ix).id);
         self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -293,11 +359,11 @@ impl FileTree {
         let (Some(tree), Some(sel)) = (self.tree.clone(), self.selected_ix()) else {
             return;
         };
-        let e = tree.entries()[sel as usize];
+        let parent = tree.parent(sel);
         if self.is_expanded(sel) {
             self.toggle(sel, cx);
-        } else if e.parent != ide_fs::NO_PARENT {
-            self.selected = Some(tree.entries()[e.parent as usize].id);
+        } else if parent != ide_fs::NO_PARENT {
+            self.selected = Some(tree.entry(parent).id);
             if let Some(r) = self.selected_row() {
                 self.scroll.scroll_to_item(r, ScrollStrategy::Nearest);
             }
@@ -309,7 +375,7 @@ impl FileTree {
         let (Some(tree), Some(sel)) = (self.tree.clone(), self.selected_ix()) else {
             return;
         };
-        let e = tree.entries()[sel as usize];
+        let e = tree.entry(sel);
         if e.is_dir && !self.is_expanded(sel) {
             self.toggle(sel, cx);
         } else if e.is_dir {
@@ -344,14 +410,13 @@ impl FileTree {
         let ring = theme.ring;
         let git = self.git.clone();
         let weak = cx.entity().downgrade();
-        let entries = tree.entries();
         let mut out = Vec::with_capacity(range.len());
         for row in range {
             let Some(&raw) = self.rows.get(row) else {
                 break;
             };
             if raw & LOADING != 0 {
-                let e = entries[(raw & !LOADING) as usize];
+                let e = tree.entry(raw & !LOADING);
                 out.push(
                     div()
                         .id(("ft-loading", row))
@@ -369,7 +434,7 @@ impl FileTree {
                 continue;
             }
             let ix = raw;
-            let e = entries[ix as usize];
+            let e = tree.entry(ix);
             let open = e.is_dir && self.expanded.contains(&e.id);
             let dimmed = e.flags.intersects(DIMMED);
             let badge = if e.flags.contains(EntryFlags::DEPENDENCY) && e.depth == 0 {

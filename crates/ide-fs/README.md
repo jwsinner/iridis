@@ -12,7 +12,11 @@ engine, [0141](../../docs/adr/0141-ide-fs-tree-model.md) tree model,
 storms and document decisions, [0144](../../docs/adr/0144-ide-fs-session-file.md) session
 file, [0145](../../docs/adr/0145-ide-fs-hot-crate-and-fs-walk-budget.md) hot crate and
 `fs.walk` budget, [0146](../../docs/adr/0146-ide-fs-file-operations.md) file operations,
-[0147](../../docs/adr/0147-ide-index-keeps-its-walker.md) ide-index's walker.
+[0147](../../docs/adr/0147-ide-index-keeps-its-walker.md) ide-index's walker,
+[0300](../../docs/adr/0300-tree-snapshots-share-chunks.md) chunked tree storage (P-04),
+[0301](../../docs/adr/0301-tree-snapshot-validated-on-open.md) saved trees validated on
+open (P-03), [0304](../../docs/adr/0304-open-warm-budget-proposal.md) `open.warm` budget
+proposal. P-03/P-04 numbers: [docs/perf/p-03-p-04.md](../../docs/perf/p-03-p-04.md).
 Performance: [docs/perf/b-03-walk.md](../../docs/perf/b-03-walk.md) — `fs.walk` at
 **≈ 1.5–1.6× floor** on the 10k and 100k fixtures; a 10k-file storm settles into one tree
 update in ≈ 200 ms with bounded memory.
@@ -21,16 +25,18 @@ update in ≈ 200 ms with bounded memory.
 
 | Item | What |
 |---|---|
-| `walk(root, &WalkOptions)` → `ProjectTree` | Pre-order `Vec<Entry>` (dirs first, ASCII-case-insensitive), names in one arena, `parent`/`subtree_end` indices, `EntryId` per path, `EntryFlags` |
+| `walk(root, &WalkOptions)` → `ProjectTree` | Pre-order entries (dirs first, ASCII-case-insensitive) in `Arc`-shared chunks behind a flat index (ADR 0300): `entry(ix)` (by value: `subtree_end`, `id`, `depth`, `is_dir`, `flags`), `name(ix)`, `parent(ix)`, `iter()`, `visit(f)`; `EntryId` per path |
 | `EntryFlags` | `IGNORED` (git rules), `DEPENDENCY` (root `deps/`), `BUILD` (root `_build/`), `UNLOADED` (not walked yet), `SYMLINK` |
 | `tree.file_count()/file_rel_path(n)/file_entry(n)` | Ordinary files only (not ignored, deps or build): quick-open and search input |
-| `tree.refresh(&[DirtyDir])`, `load_subtree(id)`, `unload_subtree(id)` | Next immutable tree; unchanged subtrees copied, IDs kept |
+| `tree.refresh(&[DirtyDir])`, `load_subtree(id)`, `unload_subtree(id)` | Next immutable tree sharing every unchanged chunk (cost of the change, not the tree), IDs kept; `delta()` says which walked directories came and went; `same_content`, `shared_chunks` |
+| `WalkOptions::dir_stamps`, `tree.dir_stamp(ix)` | Each listed directory's `DirStamp` (fstat before listing; racy within 2 s) for validation on the next open |
+| `snapshot::TreeCache` (`save`, `load`, `open`), `ChangeSource`, `Restat` | Trees saved in the user cache dir and validated on open (ADR 0301). `Restat` (stat every walked directory) is the Linux backend and the fallback everywhere; **FSEvents (macOS) and USN journal (Windows) backends are not implemented** (follow-up in ADR 0301): neither can be tested here, and the trait and cursor slot are ready for them |
 | `tree.find(path)`, `find_rel`, `index_of(id)`, `children(ix)`, `path(ix)`, `rel_path(ix)` | Lookups (case-insensitive and `\\?\`-tolerant on Windows/macOS) |
 | `watch::FsWatcher` | notify 9 + debounce thread → `FsBatch { changes, rescan }` |
 | `docs::decide`, `decide_batch`, `resolve` | What to do with open `ide_doc` documents (table in ADR 0143) |
 | `session::SessionStore` | `load(root)`, `load_last()`, `save(&Session)` (atomic) |
 | `ops::{create_file, create_dir, rename, move_to, request_delete}` | No clobbering; deleting needs `DeleteRequest::confirm()` |
-| `service::FsWorkspace` | All of the above on one background thread, publishing `Arc<ProjectTree>` snapshots |
+| `service::FsWorkspace` | All of the above on one background thread, publishing `Arc<ProjectTree>` snapshots; `open_with(…, Some(Persist::default()))` starts from the saved tree (watched before it is validated) and saves on drop |
 | `read_text`, `write_text_checked`, `FileStamp` | The demo's conflict-checked text I/O (ADR 0034); kept until the GUI saves through ide-doc |
 
 What is walked by default (`WalkOptions::default()`): everything except `.git`/`.hg`/

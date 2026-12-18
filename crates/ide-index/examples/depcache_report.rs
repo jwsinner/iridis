@@ -12,7 +12,9 @@
 //! - `fresh`: `index_workspace` (no cache);
 //! - `cold`: `index_workspace_cached` with an empty cache (scans everything, encodes the
 //!   entries), until it returns, and until its background writes are on disk;
-//! - `warm`: `index_workspace_cached` with every entry present (scans project files only).
+//! - `warm`: `index_workspace_cached` with every entry present (scans project files only);
+//! - `warm + project`: the same with `DepCache::with_project_cache` and its project entry
+//!   present (P-03: project files `lstat`ed, not read).
 
 // HOT-OK: development tool output, not a hot path.
 #![allow(clippy::disallowed_macros)]
@@ -50,7 +52,14 @@ fn same(a: &SymbolTable, b: &SymbolTable) -> bool {
 }
 
 fn report(root: &Path, runs: usize) {
-    let opts = IndexOptions::default();
+    // DEPCACHE_REPORT_THREADS limits the worker threads (default: all cores).
+    let opts = IndexOptions {
+        threads: std::env::var("DEPCACHE_REPORT_THREADS")
+            .ok()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0),
+        ..IndexOptions::default()
+    };
     // DEPCACHE_REPORT_DIR keeps the cache (warm entries) for inspection afterwards.
     let keep = std::env::var_os("DEPCACHE_REPORT_DIR").map(PathBuf::from);
     let dir = keep.clone().unwrap_or_else(|| {
@@ -64,7 +73,16 @@ fn report(root: &Path, runs: usize) {
     let mut t_cold_write = Vec::new();
     let mut t_warm = Vec::new();
     let mut t_lookup = Vec::new();
+    let mut t_project = Vec::new();
     let mut last = None;
+    let mut last_project = None;
+    let mut pdir = dir.clone().into_os_string();
+    pdir.push("-project");
+    let pdir = PathBuf::from(pdir);
+    let pcache = DepCache::new(Some(pdir.clone())).with_project_cache(true);
+    index_workspace_cached(root, &opts, &pcache)
+        .expect("index")
+        .wait_for_writes();
     for _ in 0..runs {
         let t = Instant::now();
         let w = index_workspace(root, &opts).expect("index");
@@ -85,7 +103,14 @@ fn report(root: &Path, runs: usize) {
         t_lookup.push(c.cache.lookup.as_secs_f64());
         assert!(same(&fresh.table, &c.index.table), "warm differs");
         last = Some(c);
+
+        let t = Instant::now();
+        let p = index_workspace_cached(root, &opts, &pcache).expect("index");
+        t_project.push(t.elapsed().as_secs_f64());
+        assert!(same(&fresh.table, &p.index.table), "warm + project differs");
+        last_project = Some(p);
     }
+    let p = last_project.expect("runs > 0");
     let c = last.expect("runs > 0");
     let bytes: u64 = std::fs::read_dir(&dir)
         .map(|rd| {
@@ -117,10 +142,21 @@ fn report(root: &Path, runs: usize) {
     println!("  cached, cold (written)   {}", stats(t_cold_write));
     println!("  cached, warm             {}", stats(t_warm));
     println!("  warm lookup (walker)     {}", stats(t_lookup));
+    println!(
+        "  warm + project           {}  ({} project files cached, {} scanned)",
+        stats(t_project),
+        p.cache.project_hits,
+        p.cache.project_misses
+    );
+    if std::env::var_os("DEPCACHE_REPORT_STATS").is_some() {
+        println!("  warm stats: {:?}", c.index.stats);
+        println!("  warm + project stats: {:?}", p.index.stats);
+    }
     println!("  results identical to a fresh scan: yes ({runs} cold + {runs} warm)");
     if keep.is_none() {
         let _ = std::fs::remove_dir_all(&dir);
     }
+    let _ = std::fs::remove_dir_all(&pdir);
 }
 
 fn main() {

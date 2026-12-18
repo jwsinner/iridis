@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{Event, EventKind, PathOp, RecursiveMode, WatchPathConfig, Watcher};
 
-use crate::walk::ProjectTree;
+use crate::walk::{ProjectTree, TreeDelta};
 
 /// Debounce and storm limits.
 #[derive(Clone, Debug)]
@@ -182,11 +182,9 @@ impl Filter {
     pub fn for_tree(tree: &ProjectTree, keep: &[PathBuf]) -> Filter {
         use crate::walk::EntryFlags;
         let mut drop_under: Vec<PathBuf> = tree
-            .entries()
             .iter()
-            .enumerate()
             .filter(|(_, e)| e.is_dir && e.flags.contains(EntryFlags::UNLOADED))
-            .map(|(i, _)| tree.path(i as u32))
+            .map(|(i, _)| tree.path(i))
             .chain(tree.options().skip_dirs.iter().map(|s| tree.root().join(s)))
             .collect();
         drop_under.sort();
@@ -200,7 +198,7 @@ impl Filter {
 pub struct FsWatcher {
     watcher: notify::RecommendedWatcher,
     root: PathBuf,
-    watched: Vec<PathBuf>,
+    watched: BTreeSet<PathBuf>,
     tx: SyncSender<Raw>,
     stats: Arc<WatchStats>,
     stop: Arc<AtomicBool>,
@@ -259,7 +257,7 @@ impl FsWatcher {
         let mut w = FsWatcher {
             watcher,
             root: root.to_path_buf(),
-            watched: Vec::new(),
+            watched: BTreeSet::new(),
             tx,
             stats,
             stop,
@@ -270,7 +268,7 @@ impl FsWatcher {
             WatchMode::Recursive => RecursiveMode::Recursive,
         };
         w.watcher.watch(root, mode).map_err(to_io)?;
-        w.watched.push(root.to_path_buf());
+        w.watched.insert(root.to_path_buf());
         Ok(w)
     }
 
@@ -295,50 +293,84 @@ impl FsWatcher {
         }
         let mut want: Vec<PathBuf> = tree.loaded_dirs().collect();
         want.sort();
+        want.dedup();
         let mut ops = Vec::new();
         let mut added = Vec::new();
-        let (mut i, mut j) = (0, 0);
-        while i < want.len() || j < self.watched.len() {
-            match (want.get(i), self.watched.get(j)) {
-                (Some(w), Some(h)) if w == h => {
-                    i += 1;
-                    j += 1;
-                }
-                (Some(w), h) if h.is_none_or(|h| w < h) => {
-                    ops.push(PathOp::Watch(
-                        w.clone(),
-                        WatchPathConfig::new(RecursiveMode::NonRecursive),
-                    ));
-                    added.push(w.clone());
-                    i += 1;
-                }
-                (_, Some(h)) => {
-                    // Gone or unloaded. A deleted directory's watch is already gone.
-                    if h.exists() {
-                        ops.push(PathOp::Unwatch(h.clone()));
+        {
+            let mut have = self.watched.iter().peekable();
+            let mut want_it = want.iter().peekable();
+            loop {
+                match (want_it.peek(), have.peek()) {
+                    (Some(w), Some(h)) if w == h => {
+                        want_it.next();
+                        have.next();
                     }
-                    j += 1;
+                    (Some(w), h) if h.is_none_or(|h| w < h) => {
+                        ops.push(PathOp::Watch(
+                            (*w).clone(),
+                            WatchPathConfig::new(RecursiveMode::NonRecursive),
+                        ));
+                        added.push((*w).clone());
+                        want_it.next();
+                    }
+                    (_, Some(h)) => {
+                        // Gone or unloaded. A deleted directory's watch is already gone.
+                        if h.exists() {
+                            ops.push(PathOp::Unwatch((*h).clone()));
+                        }
+                        have.next();
+                    }
+                    (None, None) => break,
+                    (Some(_), None) => unreachable!(),
                 }
-                (None, None) => break,
-                (Some(_), None) => unreachable!(),
             }
         }
+        self.watched = want.into_iter().collect();
+        self.run_ops(ops, added)
+    }
+
+    /// [`sync_dirs`](Self::sync_dirs) for a tree refreshed from the one last synced, from
+    /// its [`ProjectTree::delta`] alone: cost proportional to the directories that changed,
+    /// not to the tree. Same result and error behaviour.
+    pub fn apply_delta(&mut self, delta: &TreeDelta) -> io::Result<Vec<PathBuf>> {
+        if WATCH_MODE == WatchMode::Recursive {
+            return Ok(Vec::new());
+        }
+        let mut ops = Vec::new();
+        let mut added = Vec::new();
+        for r in &delta.removed_dirs {
+            if self.watched.remove(r) && r.exists() {
+                ops.push(PathOp::Unwatch(r.clone()));
+            }
+        }
+        for a in &delta.added_dirs {
+            if self.watched.insert(a.clone()) {
+                ops.push(PathOp::Watch(
+                    a.clone(),
+                    WatchPathConfig::new(RecursiveMode::NonRecursive),
+                ));
+                added.push(a.clone());
+            }
+        }
+        self.run_ops(ops, added)
+    }
+
+    fn run_ops(&mut self, ops: Vec<PathOp>, added: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
         let result = if ops.is_empty() {
             Ok(())
         } else {
             self.watcher.update_paths(ops)
         };
-        self.watched = want;
         match result {
             Ok(()) => Ok(added),
             Err(e) => {
-                let mut kept = e
-                    .remaining
-                    .iter()
-                    .map(|op| op.as_path().to_path_buf())
-                    .collect::<Vec<_>>();
-                kept.sort();
-                self.watched.retain(|w| kept.binary_search(w).is_err());
+                // Watches not added are not watched (unwatches not done stay watched,
+                // which only costs events that are filtered later).
+                for op in &e.remaining {
+                    if let PathOp::Watch(p, _) = op {
+                        self.watched.remove(p);
+                    }
+                }
                 Err(to_io(e.source))
             }
         }

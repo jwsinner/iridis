@@ -18,6 +18,7 @@ pub mod breadcrumbs;
 pub mod elixir;
 mod git_marks;
 mod lsp_sync;
+mod session_view;
 pub mod syntax;
 
 use std::path::{Path, PathBuf};
@@ -166,6 +167,8 @@ pub struct Editors {
     breadcrumbs: Entity<Breadcrumbs>,
     /// Recovered texts waiting for their tab to open.
     pending_recovery: Vec<Recovered>,
+    /// Session views for tabs being restored (B-06), applied as each tab opens.
+    pending_views: std::collections::HashMap<PathBuf, String>,
     observe_active: Option<Subscription>,
     scratch: String,
     /// Documents with a save in flight, and those a disk change touched meanwhile (checked
@@ -231,6 +234,7 @@ impl Editors {
             restore_draw_pending: false,
             breadcrumbs: cx.new(|_| Breadcrumbs::new()),
             pending_recovery: Vec::new(),
+            pending_views: std::collections::HashMap::new(),
             observe_active: None,
             scratch: String::new(),
             saving: Vec::new(),
@@ -646,6 +650,11 @@ impl Editors {
         }
         if crate::perf_edit::active() {
             crate::perf_edit::tab_inserting(&path, true);
+        }
+        if let Some(view) = self.pending_views.remove(&path)
+            && line.is_none()
+        {
+            session_view::apply_view(&self.tabs[ix].state.clone(), &view, cx);
         }
         cx.emit(EditorsEvent::TabOpened(path.clone()));
         if !activate {

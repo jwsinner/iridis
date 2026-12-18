@@ -27,7 +27,7 @@ fn tree() -> (ProjectTree, DirtyDir) {
     let t = walk(&root, &WalkOptions::default()).unwrap();
     let ctl = t.find(&root.join("lib/app_web/controllers")).unwrap();
     let d = DirtyDir {
-        dir: t.entries()[ctl as usize].id,
+        dir: t.entry(ctl).id,
         mode: Refresh::Shallow,
     };
     (t, d)
@@ -42,6 +42,41 @@ fn walk_phoenix(root: PathBuf) -> ProjectTree {
 #[library_benchmark]
 #[bench::phoenix_10k(setup = tree)]
 fn refresh_one_dir((t, d): (ProjectTree, DirtyDir)) -> (ProjectTree, ProjectTree) {
+    let n = t.refresh(black_box(&[d])).unwrap();
+    (t, n)
+}
+
+/// A tree with one file created in a four-entry leaf directory since it was walked
+/// (ticket P-04: the refresh must cost the same at 10k and 100k entries).
+fn leaf(root: PathBuf, leaf: &str) -> (ProjectTree, DirtyDir) {
+    let t = walk(&root, &WalkOptions::default()).unwrap();
+    let dir = root.join(leaf);
+    let d = DirtyDir {
+        dir: t.entry(t.find(&dir).unwrap()).id,
+        mode: Refresh::Shallow,
+    };
+    let new = dir.join("zz_new.ex");
+    let _ = std::fs::remove_file(&new);
+    let t = t.refresh(&[d]).unwrap();
+    std::fs::write(&new, "x").unwrap();
+    (t, d)
+}
+
+fn leaf_10k() -> (ProjectTree, DirtyDir) {
+    leaf(phoenix(), "lib/app_web/controllers/res_0007_html")
+}
+
+fn leaf_100k() -> (ProjectTree, DirtyDir) {
+    leaf(
+        fixture::umbrella(&fixture::fixture_dir(), 10, 660),
+        "apps/app_05/lib/app_05_web/controllers/res_0007_html",
+    )
+}
+
+#[library_benchmark]
+#[bench::phoenix_10k(setup = leaf_10k)]
+#[bench::umbrella_100k(setup = leaf_100k)]
+fn refresh_one_file((t, d): (ProjectTree, DirtyDir)) -> (ProjectTree, ProjectTree) {
     let n = t.refresh(black_box(&[d])).unwrap();
     (t, n)
 }
@@ -111,6 +146,7 @@ library_benchmark_group!(
     benchmarks = [
         walk_phoenix,
         refresh_one_dir,
+        refresh_one_file,
         ignore_match,
         ignore_match_ignore_crate,
         session_parse

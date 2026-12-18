@@ -74,7 +74,7 @@ impl Badges {
             let state = e.state();
             match lookup(tree, &mut kids, rel) {
                 Some(ix) => {
-                    let id = tree.entries()[ix as usize].id;
+                    let id = tree.entry(ix).id;
                     if e.kind == EntryKind::UntrackedDir {
                         b.untracked_dirs.insert(id);
                     }
@@ -100,10 +100,9 @@ impl Badges {
     /// Records `state` on entry `ix` and every folder above it. Stops at the first folder
     /// that already has a state at least as strong (its ancestors have it too).
     fn merge_up(&mut self, tree: &ProjectTree, ix: u32, state: FileState) {
-        let entries = tree.entries();
         let mut cur = ix;
         while cur != NO_PARENT {
-            let e = &entries[cur as usize];
+            let e = tree.entry(cur);
             match self.states.get_mut(&e.id) {
                 Some(s) if *s >= state => {
                     if cur != ix {
@@ -115,28 +114,29 @@ impl Badges {
                     self.states.insert(e.id, state);
                 }
             }
-            cur = e.parent;
+            cur = tree.parent(cur);
         }
     }
 
     /// The state of entry `ix` (O(1), or O(depth) below an untracked folder). No
     /// allocation: called per visible row.
     pub fn state(&self, tree: &ProjectTree, ix: u32) -> Option<FileState> {
-        let entries = tree.entries();
-        let e = entries.get(ix as usize)?;
+        if ix as usize >= tree.len() {
+            return None;
+        }
+        let e = tree.entry(ix);
         if let Some(s) = self.states.get(&e.id) {
             return Some(*s);
         }
         if self.untracked_dirs.is_empty() {
             return None;
         }
-        let mut p = e.parent;
+        let mut p = tree.parent(ix);
         while p != NO_PARENT {
-            let pe = &entries[p as usize];
-            if self.untracked_dirs.contains(&pe.id) {
+            if self.untracked_dirs.contains(&tree.entry(p).id) {
                 return Some(FileState::Untracked);
             }
-            p = pe.parent;
+            p = tree.parent(p);
         }
         None
     }
@@ -298,6 +298,9 @@ mod tests {
     /// deleted file and a staged one, with folder states aggregated upward.
     #[test]
     fn badges_follow_status() {
+        let spawning = crate::g9::PROCESS_TABLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("iridis-gitui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("lib/a")).unwrap();
@@ -318,6 +321,7 @@ mod tests {
         std::fs::write(dir.join("new/deep/x.ex"), "x\n").unwrap();
         std::fs::write(dir.join("lib/staged.ex"), "s\n").unwrap();
         assert!(git(&dir, &["add", "lib/staged.ex"]));
+        drop(spawning);
 
         let tree = ide_fs::walk(&dir, &ide_fs::WalkOptions::default()).unwrap();
         let repo = match ide_git::Repo::discover(&dir, &ide_git::OpenOptions::default()).unwrap() {
