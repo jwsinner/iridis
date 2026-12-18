@@ -342,6 +342,50 @@ impl Editors {
         Ok(())
     }
 
+    /// Applies a dependency plan (C-12) to the open tab for `path` as one editor edit (one
+    /// undo step), after the plan's own check that the buffer is the text it was made
+    /// from. `Err(None)`: the buffer changed (plan again); `Err(Some(why))`: refused.
+    pub fn apply_dep_plan(
+        &mut self,
+        path: &Path,
+        plan: &ide_hex::EditPlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Option<String>> {
+        let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
+            return Err(None);
+        };
+        if tab.read_only {
+            return Err(Some("mix.exs is open read-only (not UTF-8)".to_owned()));
+        }
+        let state = tab.state.clone();
+        let Some(text) = self.text_of(path) else {
+            return Err(None);
+        };
+        if plan.check(&text).is_err() {
+            return Err(None);
+        }
+        let (Some(first), Some(last)) = (plan.edits.first(), plan.edits.last()) else {
+            return Ok(());
+        };
+        let span = first.range.start..last.range.end;
+        let mut repl = String::new();
+        let mut at = span.start;
+        for e in &plan.edits {
+            repl.push_str(&text[at..e.range.start]);
+            repl.push_str(&e.text);
+            at = e.range.end;
+        }
+        repl.push_str(&text[at..span.end]);
+        let caret = span.start + repl.len();
+        state.update(cx, |s, cx| {
+            s.set_selected_range(span.clone(), cx);
+            s.replace(repl, window, cx);
+            s.set_selected_range(caret..caret, cx);
+        });
+        Ok(())
+    }
+
     /// Number of tabs with unsaved changes (re-checking each against its saved text, so an
     /// edit undone a moment ago does not count).
     pub fn dirty_count(&mut self) -> usize {

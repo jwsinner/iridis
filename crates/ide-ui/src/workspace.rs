@@ -46,6 +46,8 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 mod file_ops;
 #[path = "workspace_git.rs"]
 mod git_flow;
+#[path = "workspace_hex.rs"]
+mod hex_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
 #[path = "workspace_session.rs"]
@@ -66,6 +68,7 @@ enum NavTab {
     Search,
     Tests,
     Changes,
+    Packages,
 }
 
 /// What the editor area shows instead of the editors (ADR 0321): a diff or compare view.
@@ -73,6 +76,10 @@ enum NavTab {
 pub(crate) enum Aux {
     Diff {
         view: Entity<crate::diff_view::DiffView>,
+        _sub: Subscription,
+    },
+    Package {
+        view: Entity<crate::hex_ui::detail::PackageView>,
         _sub: Subscription,
     },
 }
@@ -87,6 +94,8 @@ pub struct Workspace {
     git: GitUi,
     /// A diff view shown in place of the editors.
     aux: Option<Aux>,
+    /// Hex packages: PACKAGES navigator and package view (C-11/C-12).
+    hex: hex_flow::HexUi,
     /// Session saving and the startup session (B-06).
     session: session_flow::SessionUi,
     /// The open folder's walk + watcher (B-03; ADR 0193).
@@ -160,6 +169,7 @@ impl Workspace {
     ) -> Self {
         crate::file_tree::bind_keys(cx);
         crate::diff_view::bind_keys(cx);
+        crate::hex_ui::detail::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|_| OutlineView::new());
         let editors = cx.new(Editors::new);
@@ -172,6 +182,7 @@ impl Workspace {
         let lsp_ui = LspUi::new(window, cx);
         let tests_ui = TestsUi::new(window, cx);
         let git = GitUi::new(window, cx);
+        let hex = hex_flow::HexUi::new(window, cx);
 
         let subs = vec![
             cx.subscribe_in(
@@ -231,6 +242,7 @@ impl Workspace {
                     EditorsEvent::Saved(path) => {
                         this.services.update(cx, |s, cx| s.file_changed(path, cx));
                         this.tests_saved(path, cx);
+                        this.hex_file_changed(path, cx);
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -266,6 +278,7 @@ impl Workspace {
                         this.outline
                             .update(cx, |o, cx| o.set_project(model.clone(), *probing, cx));
                         this.tests_model(model, cx);
+                        this.hex_model(model, cx);
                     }
                     ServicesEvent::Runnable => this.tests_services_changed(cx),
                     ev @ ServicesEvent::ExpertConsent { .. } => {
@@ -315,6 +328,7 @@ impl Workspace {
             git,
             aux: None,
             session: session_flow::SessionUi::default(),
+            hex,
             file_tree,
             outline,
             search: None,
@@ -665,6 +679,11 @@ impl Workspace {
     /// moved / deleted), and the Application view for Elixir files that are not open.
     fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
         self.git_disk_changed(&batch);
+        for c in &batch.changes {
+            for p in c.paths() {
+                self.hex_file_changed(p, cx);
+            }
+        }
         self.tests_disk_changed(&batch, cx);
         let services = self.services.clone();
         services.update(cx, |s, cx| {
@@ -1503,6 +1522,7 @@ impl Workspace {
             },
             NavTab::Tests => self.tests_ui.nav.clone().into(),
             NavTab::Changes => self.git.changes.clone().into(),
+            NavTab::Packages => self.hex.panel.clone().into(),
         };
         let title = match active {
             NavTab::Files => "FILES",
@@ -1510,6 +1530,7 @@ impl Workspace {
             NavTab::Search => "SEARCH",
             NavTab::Tests => "TESTS",
             NavTab::Changes => "CHANGES",
+            NavTab::Packages => "PACKAGES",
         };
         use gpui_kit::assets::IconName as X;
         div()
@@ -1569,6 +1590,14 @@ impl Workspace {
                         active,
                         cx,
                     ))
+                    .child(tab(
+                        "nav-packages",
+                        Icon::new(X::Package),
+                        "Packages (hex.pm)",
+                        NavTab::Packages,
+                        active,
+                        cx,
+                    ))
                     .child(
                         div()
                             .pl_2()
@@ -1614,6 +1643,7 @@ impl Render for Workspace {
         );
         let center: AnyElement = match &self.aux {
             Some(Aux::Diff { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Package { view, .. }) => view.clone().into_any_element(),
             None => self.editors.clone().into_any_element(),
         };
         let editors: AnyElement = match self.render_bottom(cx) {
@@ -1735,6 +1765,17 @@ impl Render for Workspace {
                 this.git_goto_change(false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &RefreshGit, _, cx| this.git_refresh(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowPackages, window, cx| this.show_packages(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SearchHexPackages, window, cx| {
+                    this.show_packages(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &AddDependency, window, cx| this.show_packages(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &RefreshProject, window, cx| {
                 if let Some(root) = this.root.clone() {
                     this.open_folder(root, window, cx);

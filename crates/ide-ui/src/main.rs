@@ -19,6 +19,7 @@ mod fsws;
 #[cfg(test)]
 mod g9;
 mod git_ui;
+mod hex_ui;
 mod languages;
 mod logging;
 mod lsp;

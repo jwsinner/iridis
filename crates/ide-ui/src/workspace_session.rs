@@ -79,6 +79,7 @@ impl Workspace {
             NavTab::Search => "search",
             NavTab::Tests => "tests",
             NavTab::Changes => "changes",
+            NavTab::Packages => "packages",
         };
         out.push_str("nav ");
         out.push_str(tab);
@@ -121,6 +122,7 @@ impl Workspace {
                         "search" => NavTab::Search,
                         "tests" => NavTab::Tests,
                         "changes" => NavTab::Changes,
+                        "packages" => NavTab::Packages,
                         _ => NavTab::Files,
                     }
                 }
