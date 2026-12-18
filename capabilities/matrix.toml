@@ -1,8 +1,78 @@
 # Capability matrix (spec §4.1). One row per provider-dependent capability.
-# Cells are filled from CI results once the toolchain window is fixed (A-08).
 # Cell values: "supported", "unavailable: <user-facing reason>", "untested".
+# A row's optional `note` is rendered under the table.
 
-cells = []   # e.g. "linux-x86_64/elixir-1.19/otp-28"; fixed in A-08
+# Toolchain window (spec §2.4), fixed in A-08 by ADR 0050: Elixir N (1.20) and N-1 (1.19),
+# each with the two newest OTP majors Elixir's compatibility table lists for it.
+# Any patch release of the minor and any release of the OTP major is in the window.
+# crates/ide-mix/src/window.rs mirrors this list (a unit test enforces it).
+cells = ["elixir-1.20/otp-29", "elixir-1.20/otp-28", "elixir-1.19/otp-28", "elixir-1.19/otp-27"]
+
+# Platforms every cell is supported on (spec D1); one pinned Expert binary each.
+platforms = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "macos-x86_64", "windows-x86_64"]
+
+[window]
+decided = "2026-12-18"
+adr = "docs/adr/0050-toolchain-window-and-expert-pin.md"
+# Hex version `mix local.hex` installs for every cell (builds.hex.pm/installs/hex-1.x.csv:
+# 2.8.0 for Elixir >= 1.16).
+hex = "2.8.0"
+
+# Exact versions CI installs per cell (newest patches on the decision date). The ide-mix
+# `cells` integration test asserts the doctor reports exactly these.
+[window.tested."elixir-1.20/otp-29"]
+elixir = "1.20.5"
+otp = "29.2"
+
+[window.tested."elixir-1.20/otp-28"]
+elixir = "1.20.5"
+otp = "28.5.0.10"
+
+[window.tested."elixir-1.19/otp-28"]
+elixir = "1.19.7"
+otp = "28.5.0.10"
+
+[window.tested."elixir-1.19/otp-27"]
+elixir = "1.19.7"
+otp = "27.3.4.21"
+
+# Out-of-window toolchain CI installs to prove it is reported with a reason.
+[window.outside]
+elixir = "1.18.4"
+otp = "27.3.4.21"
+
+# Pinned Expert release (spec §8.3; ADR 0050). Downloaded at runtime (A-09), never bundled.
+# Changed only through this file; crates/ide-mix/src/window.rs mirrors it.
+[expert]
+version = "0.2.6"
+released = "2026-12-08"
+release = "https://github.com/expert-lsp/expert/releases/tag/v0.2.6"
+download_base = "https://github.com/expert-lsp/expert/releases/download/v0.2.6/"
+checksums = "https://github.com/expert-lsp/expert/releases/download/v0.2.6/expert_checksums.txt"
+# Expert's own claim (pages/installation.md at v0.2.6): Elixir >= 1.15.3, OTP >= 25. Its CI
+# (.github/matrix.json) runs 1.20/OTP 29 and 1.19/OTP 28; the other two cells are inside the
+# claimed range and are verified by A-09's per-cell integration tests.
+supports = "Elixir >= 1.15.3, OTP >= 25"
+
+[expert.assets.linux-x86_64]
+file = "expert_linux_amd64"
+sha256 = "e06c0c4b482582150475413cc2bd0a1bb3f2f1ec7b9a19cdda560d7b35f5e559"
+
+[expert.assets.linux-aarch64]
+file = "expert_linux_arm64"
+sha256 = "862a89d360bbb158d0e4454f1c46ca95496ce586a54b53eeae313826bb2a5f6f"
+
+[expert.assets.macos-aarch64]
+file = "expert_darwin_arm64"
+sha256 = "df24bea6db68faee57b049bf881300a9481470b5f00134c28382a2cef4707edd"
+
+[expert.assets.macos-x86_64]
+file = "expert_darwin_amd64"
+sha256 = "9286116b7a5832f0610c1c13f9dfbc8d9768e209a4c28238c09c8ebbe4275ac0"
+
+[expert.assets.windows-x86_64]
+file = "expert_windows_amd64.exe"
+sha256 = "f5f47a4df091d94eb4e45dfa72b8574de624a1a00882651731252c174f799c87"
 
 [[row]]
 capability = "Document sync, definition, completion, hover, diagnostics, formatting"
@@ -48,6 +118,15 @@ alpha = "required"
 capability = "Mix locks concurrent compilation"
 provider = "Mix"
 alpha = "informational"
+note = "Mix.Project.with_build_lock (Mix >= 1.18) serializes compiles of one build path across OS processes; the waiting process prints \"Waiting for lock on the build directory (held by process N)\" to stderr, so MX-05 shows contention with a CLI run as \"waiting for Mix\". Verified by running two `mix compile` at once (ide-mix `cells` test; ADR 0050). MIX_OS_CONCURRENCY_LOCK=0 disables it."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
+
+[[row]]
+capability = "Standard-library JSON encoding (project probe)"
+provider = "Elixir"
+alpha = "required"
+note = "The JSON module was added in Elixir 1.18; every cell has it. Checked by the toolchain probe (Code.ensure_loaded?(JSON)) and JSON.encode!/1 per cell (ADR 0050)."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
 
 [[row]]
 capability = "Node.list(:hidden); net_kernel monitoring with node type info"

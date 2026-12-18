@@ -51,3 +51,13 @@ Running log of ticket work, decisions and deviations, newest first.
   About/Performance with launch markers. Verified on Linux under Xvfb (screenshots in
   `docs/demo/img/`). Linux debug, software rendering: first frame 110 ms, project visible
   318 ms, RSS 196 MiB (above the 150 MiB budget; release on real GPUs to be measured).
+- **Windows demo published:** prerelease `demo-latest` on jwsinner/iridis,
+  `Iridis-demo-windows-x86_64.zip` (11.6 MB: `iridis.exe`, README, `sample_project`), built by
+  the hosted windows-2025 runner from a05ff26.
+- **A-08** merged (ADRs 0050, 0051): toolchain resolution in `ide-mix` (explicit, PATH with
+  PATHEXT/`.bat`, mise, asdf; static `.tool-versions`/`mise.toml` parsing when untrusted),
+  doctor problems with copyable diagnostics. Window: Elixir 1.20 on OTP 29/28, Elixir 1.19 on
+  OTP 28/27; Hex 2.8.0; Expert pinned v0.2.6. Mix locks concurrent compiles in every cell
+  (since 1.18) → MX-05 shows "waiting for Mix". `JSON` available in every cell. CI: one job per
+  cell + out-of-window + one Windows cell. Open: no resolution cache; asdf only tested with
+  fakes; GUI status bar still uses the compatibility `probe_elixir`.

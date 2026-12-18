@@ -29,3 +29,5 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0040](0040-benchmark-frameworks.md) | Benchmarks: gungraun (instruction counts) and criterion (wall clock); gate statistics | accepted |
 | [0041](0041-phase-markers-and-counting-allocator.md) | ide-perf phase markers, ring buffer, Chrome trace format, counting allocator; ide-perf is hot | accepted |
 | [0042](0042-perf-gates-in-ci.md) | Where perf gates run; base vs head via worktree; nightly history and ratchet PRs | accepted |
+| [0050](0050-toolchain-window-and-expert-pin.md) | Toolchain window 1.20 × OTP 29/28, 1.19 × OTP 28/27; Expert 0.2.6 pin; Mix locks and JSON in every cell | accepted |
+| [0051](0051-toolchain-resolution.md) | Toolchain resolution: files first, one trusted probe; auto order; mise/asdf invocation; shims; login-shell PATH | accepted |

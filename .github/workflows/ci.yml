@@ -6,6 +6,12 @@
 #  - bench-wall: Tier 1 wall-clock gate; self-hosted runner only (skipped until
 #    IRIDIS_PERF_RUNNER is 'true': hosted runners are too noisy).
 #  - cross-os: Tier 2, build and test only, on main and weekly.
+#  - toolchain, toolchain-windows: ticket A-08 (ADR 0050). One job per supported cell of
+#    capabilities/matrix.toml plus one out-of-window toolchain, each running the ide-mix
+#    `cells` test (the doctor must report exactly the pinned versions; Mix's build lock is
+#    exercised). Linux only for the full matrix; one Windows cell proves `.bat` resolution.
+#    On pull requests they run only when toolchain-related paths change.
+#  - workflow_dispatch with `jobs: toolchain` runs only linux + the toolchain jobs.
 name: ci
 
 on:
@@ -15,6 +21,11 @@ on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: "all, or toolchain (linux + toolchain matrix only)"
+        required: false
+        default: all
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -51,7 +62,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   bench-instr:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && (inputs.jobs || 'all') == 'all'
     runs-on: ${{ vars.IRIDIS_PERF_RUNNER == 'true' && fromJSON('["self-hosted", "linux", "iridis-perf"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -102,7 +113,7 @@ jobs:
         run: sudo -n /usr/local/sbin/iridis-bench-cpu unlock
 
   cross-os:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (inputs.jobs || 'all') == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -116,3 +127,87 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
       - run: cargo test --workspace
+
+  # Whether a pull request touches what the toolchain matrix tests.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      toolchain: ${{ steps.diff.outputs.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "toolchain=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+              | grep -qE '^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'; then
+            echo "toolchain=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "toolchain=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Cells must match capabilities/matrix.toml `cells` and `[window.tested]` (the test reads
+  # the expected versions from there, so a drift fails the job).
+  toolchain:
+    needs: changes
+    if: needs.changes.outputs.toolchain == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cell: "elixir-1.20/otp-29", elixir: "1.20.5", otp: "29.2" }
+          - { cell: "elixir-1.20/otp-28", elixir: "1.20.5", otp: "28.5.0.10" }
+          - { cell: "elixir-1.19/otp-28", elixir: "1.19.7", otp: "28.5.0.10" }
+          - { cell: "elixir-1.19/otp-27", elixir: "1.19.7", otp: "27.3.4.21" }
+          - { cell: "outside", elixir: "1.18.4", otp: "27.3.4.21" }
+    name: toolchain (${{ matrix.cell }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-mix-cells
+          save-if: ${{ matrix.cell == 'elixir-1.20/otp-29' }}
+      - name: Doctor reports the cell; Mix build lock
+        env:
+          IRIDIS_CELL: ${{ matrix.cell }}
+        run: cargo test -p ide-mix --test cells -- --ignored --nocapture --test-threads=1
+
+  toolchain-windows:
+    needs: changes
+    if: needs.changes.outputs.toolchain == 'true'
+    name: toolchain (windows, elixir-1.20/otp-29)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29.2"
+          elixir-version: "1.20.5"
+          version-type: strict
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide-mix-cells-windows
+      - name: ide-mix unit tests (Windows PATHEXT rules)
+        run: cargo test -p ide-mix --lib
+      - name: Doctor reports the cell via elixir.bat; Mix build lock
+        env:
+          IRIDIS_CELL: elixir-1.20/otp-29
+        run: cargo test -p ide-mix --test cells -- --ignored --nocapture --test-threads=1
