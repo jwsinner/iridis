@@ -1,30 +1,52 @@
 //! `cargo xtask perf-e2e` (Tier 3): runs the scenarios in `perf/e2e.toml`, reads the traces
-//! the app writes (`ide-perf` phase markers), checks budgets and writes
-//! `perf/results/<os>/<date>-<commit>.json`.
+//! the app writes (`ide-perf` phase markers), splits each stage into IDE overhead and
+//! toolchain time, compares with the floor and budgets, and writes
+//! `perf/results/<os>/<date>-<commit>.json`. Driver design: ADR 0112.
 //!
 //! ```toml
 //! [[scenario]]
-//! name = "trace-demo"
-//! package = "ide-perf"
-//! example = "trace_demo"          # or: bin = "iridis"
-//! features = ["trace"]            # cargo features of `package`
-//! args = []                       # passed to the app
-//! fixture = "none"                # fixture name used for budget lookups
-//! runs = 10                       # measured runs
-//! warmup = 1                      # unmeasured runs first (page cache, dyld, Defender)
-//! timeout_s = 60
-//! exit_after = "run.first_runnable"   # IRIDIS_TRACE_EXIT_AFTER: the app quits there
+//! name = "ttw-library-cold"
+//! package = "ide-ui"
+//! bin = "iridis"                  # or: example = "trace_demo"
+//! features = []                   # cargo features of `package`
+//! args = ["{project}", "{project}/lib/x.ex"]   # {project}: the scenario's project copy
+//! prime_args = ["{project}"]      # args of the unmeasured warm-up runs (default: args)
+//! project = "fixtures/library"    # copied to <target>/perf/e2e/<name>/project
+//! empty_project = false           # true: an empty folder as the project
+//! state = "cold"                  # none | cold | warm (see below)
+//! env = { IRIDIS_TRUST_FOR_PERF = "1" }
+//! gui = true                      # Linux without a display: run under a private Xvfb
+//! fixture = "library"             # fixture name used for budget lookups
+//! runs = 5                        # measured runs
+//! warmup = 1                      # unmeasured runs first
+//! timeout_s = 300
+//! exit_after = ["editor.file_visible", "lsp.expert_ready"]  # the app quits once all are reached
 //!
 //! [[scenario.metric]]
-//! name = "harness.trace_demo.ttw_s1"
+//! name = "ttw.s3.cold"
 //! from = "launch"                 # "launch" (spawn time) or a phase name
-//! to = "editor.file_visible"
+//! to = "lsp.expert_ready"         # a phase, or a list: the latest of them
+//! split = true                    # also report <name>.ide and <name>.toolchain
+//! toolchain = [["toolchain.resolve.start", "toolchain.resolve.end"],
+//!              ["lsp.expert_spawned", "lsp.expert_ready"]]
+//! requires_toolchain = true       # skipped (with a note) when no `elixir` is on PATH
+//! floor = "floor.ttw_s1"          # a metric of an earlier scenario: report ×floor
 //! ```
+//!
+//! **State.** `cold`: every run (warm-ups included) gets a fresh, empty app-data directory
+//! (`IRIDIS_DATA_DIR`: session, logs, ExUnit formatter cache) and the project's build output
+//! (`_build`, `.expert`) is deleted; fetched `deps/` stay (fixtures are measured "with
+//! dependencies fetched", tickets.md A-03). `warm`: one data directory and project for all
+//! runs; the warm-up runs (with `prime_args`) create the session the measured runs restore.
+//! `none`: no data directory is set (the harness self-test).
+//!
+//! **IDE overhead vs toolchain time** (ADR 0111): a stage's toolchain time is the union of
+//! its `toolchain` intervals clipped to the stage; IDE overhead is the rest.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
@@ -39,6 +61,49 @@ use crate::util::{self, Date, Os, Res, cargo, git, output, probe};
 #[serde(deny_unknown_fields)]
 struct E2eFile {
     scenario: Vec<Scenario>,
+}
+
+/// One phase name or several.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum OneOrMany {
+    /// One.
+    One(String),
+    /// Several.
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    /// The names.
+    pub fn names(&self) -> Vec<String> {
+        match self {
+            OneOrMany::One(s) => vec![s.clone()],
+            OneOrMany::Many(v) => v.clone(),
+        }
+    }
+}
+
+/// How app state is prepared between runs (module docs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// No app-data directory handling.
+    #[default]
+    None,
+    /// Fresh app-data directory and no project build output for every run.
+    Cold,
+    /// One app-data directory and project for all runs, primed by the warm-up runs.
+    Warm,
+}
+
+impl State {
+    fn as_str(self) -> &'static str {
+        match self {
+            State::None => "none",
+            State::Cold => "cold",
+            State::Warm => "warm",
+        }
+    }
 }
 
 /// One scenario.
@@ -61,9 +126,27 @@ pub struct Scenario {
     /// Features of `package` to enable.
     #[serde(default)]
     pub features: Vec<String>,
-    /// Arguments for the app.
+    /// Arguments for the app (`{project}` is replaced).
     #[serde(default)]
     pub args: Vec<String>,
+    /// Arguments for the warm-up runs (default: `args`).
+    #[serde(default)]
+    pub prime_args: Option<Vec<String>>,
+    /// Repository-relative directory copied as the scenario's project.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Use an empty folder as the project.
+    #[serde(default)]
+    pub empty_project: bool,
+    /// State handling between runs.
+    #[serde(default)]
+    pub state: State,
+    /// Extra environment for the app.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Needs a display (Linux: a private Xvfb when there is none).
+    #[serde(default)]
+    pub gui: bool,
     /// Fixture for budget lookups.
     pub fixture: String,
     /// Measured runs.
@@ -73,8 +156,8 @@ pub struct Scenario {
     pub warmup: u32,
     /// Per-run timeout.
     pub timeout_s: u64,
-    /// Phase after which the app writes its trace and exits.
-    pub exit_after: String,
+    /// Phases after which the app writes its trace and exits (all of them).
+    pub exit_after: OneOrMany,
     /// Metrics computed from each trace.
     pub metric: Vec<MetricSpec>,
 }
@@ -87,8 +170,20 @@ pub struct MetricSpec {
     pub name: String,
     /// Start event: `launch` or a phase name.
     pub from: String,
-    /// End event: a phase name.
-    pub to: String,
+    /// End event: a phase name, or several (the latest counts).
+    pub to: OneOrMany,
+    /// Report `<name>.ide` and `<name>.toolchain` too.
+    #[serde(default)]
+    pub split: bool,
+    /// Toolchain intervals `[start, end]` (phase names) subtracted for the IDE overhead.
+    #[serde(default)]
+    pub toolchain: Vec<[String; 2]>,
+    /// Skipped when no Elixir is on `PATH`.
+    #[serde(default)]
+    pub requires_toolchain: bool,
+    /// Floor metric (from an earlier scenario of the same invocation).
+    #[serde(default)]
+    pub floor: Option<String>,
 }
 
 /// Loads `perf/e2e.toml`.
@@ -106,6 +201,18 @@ pub fn load(root: &Path) -> Res<Vec<Scenario>> {
         }
         if s.runs == 0 {
             return Err(format!("scenario {}: runs must be > 0", s.name));
+        }
+        if s.state == State::Warm && s.warmup == 0 {
+            return Err(format!(
+                "scenario {}: a warm scenario needs warmup >= 1 to create its state",
+                s.name
+            ));
+        }
+        if s.project.is_some() && s.empty_project {
+            return Err(format!(
+                "scenario {}: set `project` or `empty_project`, not both",
+                s.name
+            ));
         }
     }
     Ok(f.scenario)
@@ -171,6 +278,75 @@ pub fn read_trace(path: &Path) -> Res<BTreeMap<String, u64>> {
     Ok(out)
 }
 
+/// Total length of the union of `intervals`, each clipped to `[lo, hi]`.
+pub fn union_within(intervals: &mut [(u64, u64)], lo: u64, hi: u64) -> u64 {
+    intervals.sort_unstable();
+    let mut total = 0;
+    let mut cur: Option<(u64, u64)> = None;
+    for &(a, b) in intervals.iter() {
+        let (a, b) = (a.max(lo), b.min(hi));
+        if a >= b {
+            continue;
+        }
+        cur = match cur {
+            Some((ca, cb)) if a <= cb => Some((ca, cb.max(b))),
+            Some((ca, cb)) => {
+                total += cb - ca;
+                Some((a, b))
+            }
+            None => Some((a, b)),
+        };
+    }
+    if let Some((ca, cb)) = cur {
+        total += cb - ca;
+    }
+    total
+}
+
+/// One run's values for a metric: total, IDE overhead, toolchain time (ns).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Split {
+    /// From `from` to `to`.
+    pub total: u64,
+    /// `total - toolchain`.
+    pub ide: u64,
+    /// Union of the toolchain intervals within the stage.
+    pub toolchain: u64,
+}
+
+/// Evaluates `m` on one trace's events.
+pub fn evaluate(m: &MetricSpec, ev: &BTreeMap<String, u64>) -> Result<Split, String> {
+    let t = |name: &str| {
+        ev.get(name)
+            .copied()
+            .ok_or_else(|| format!("trace has no `{name}` event (needed by {})", m.name))
+    };
+    let from = t(&m.from)?;
+    let mut to = None;
+    for n in m.to.names() {
+        let v = t(&n)?;
+        to = Some(to.map_or(v, |x: u64| x.max(v)));
+    }
+    let to = to.ok_or_else(|| format!("metric {}: empty `to`", m.name))?;
+    let mut iv: Vec<(u64, u64)> = m
+        .toolchain
+        .iter()
+        .filter_map(|[a, b]| {
+            let a = *ev.get(a)?;
+            // An interval still open at the end of the stage ends with it.
+            let b = ev.get(b).copied().unwrap_or(to);
+            Some((a, b))
+        })
+        .collect();
+    let total = to.saturating_sub(from);
+    let toolchain = union_within(&mut iv, from, to);
+    Ok(Split {
+        total,
+        ide: total - toolchain,
+        toolchain,
+    })
+}
+
 fn unix_ns() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -178,14 +354,45 @@ fn unix_ns() -> u64 {
         .unwrap_or(0)
 }
 
-fn run_once(exe: &Path, s: &Scenario, trace: &Path) -> Res<BTreeMap<String, u64>> {
+/// What one run needs besides the scenario.
+struct RunSetup<'a> {
+    args: &'a [String],
+    project: Option<&'a Path>,
+    data_dir: Option<&'a Path>,
+    exit_after: &'a str,
+    display: Option<&'a str>,
+}
+
+fn expand(arg: &str, project: Option<&Path>) -> String {
+    match project {
+        Some(p) => arg.replace("{project}", &p.to_string_lossy()),
+        None => arg.to_owned(),
+    }
+}
+
+fn run_once(
+    exe: &Path,
+    s: &Scenario,
+    setup: &RunSetup<'_>,
+    trace: &Path,
+) -> Res<BTreeMap<String, u64>> {
     let _ = std::fs::remove_file(trace);
     let mut c = Command::new(exe);
-    c.args(&s.args)
+    c.args(setup.args.iter().map(|a| expand(a, setup.project)))
+        .envs(&s.env)
         .env("IRIDIS_TRACE", trace)
-        .env("IRIDIS_TRACE_EXIT_AFTER", &s.exit_after)
+        .env("IRIDIS_TRACE_EXIT_AFTER", setup.exit_after)
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    if let Some(d) = setup.data_dir {
+        c.env("IRIDIS_DATA_DIR", d);
+    }
+    if let Some(d) = setup.display {
+        c.env("DISPLAY", d);
+    }
+    if let Some(p) = setup.project {
+        c.current_dir(p);
+    }
     // As close to the spawn as possible: this is the trace's zero ("launch").
     c.env("IRIDIS_TRACE_LAUNCH_UNIX_NS", unix_ns().to_string());
     let mut child = c
@@ -201,7 +408,7 @@ fn run_once(exe: &Path, s: &Scenario, trace: &Path) -> Res<BTreeMap<String, u64>
             let _ = child.wait();
             return Err(format!(
                 "scenario {}: timed out after {} s (did the app reach {}?)",
-                s.name, s.timeout_s, s.exit_after
+                s.name, s.timeout_s, setup.exit_after
             ));
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -237,18 +444,138 @@ fn machine() -> Machine {
     }
 }
 
+/// Whether an `elixir` executable is on `PATH` (Windows: `.bat`/`.cmd`/`.exe` too).
+fn elixir_on_path() -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let names: &[&str] = if cfg!(windows) {
+        &["elixir.bat", "elixir.cmd", "elixir.exe"]
+    } else {
+        &["elixir"]
+    };
+    std::env::split_paths(&path).any(|d| names.iter().any(|n| d.join(n).is_file()))
+}
+
+/// A private X server for GUI scenarios on a Linux host without a display.
+struct Xvfb {
+    child: Child,
+    display: String,
+}
+
+impl Xvfb {
+    fn start() -> Res<Xvfb> {
+        for n in 90..120u32 {
+            let sock = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
+            let lock = PathBuf::from(format!("/tmp/.X{n}-lock"));
+            if sock.exists() || lock.exists() {
+                continue;
+            }
+            let child = Command::new("Xvfb")
+                .arg(format!(":{n}"))
+                .args(["-screen", "0", "1440x900x24", "-nolisten", "tcp"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| {
+                    format!(
+                        "no display and Xvfb could not start ({e}); install xvfb, set \
+                         DISPLAY, or pass --no-xvfb"
+                    )
+                })?;
+            let mut x = Xvfb {
+                child,
+                display: format!(":{n}"),
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !sock.exists() {
+                if Instant::now() > deadline || x.child.try_wait().ok().flatten().is_some() {
+                    return Err(format!("Xvfb on :{n} did not come up"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!("perf-e2e: no display; started Xvfb on {}", x.display);
+            return Ok(x);
+        }
+        Err("no free X display number for Xvfb".into())
+    }
+}
+
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn needs_xvfb() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty())
+        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty())
+}
+
+/// Copies `from` into `to` (overwriting files; keeping what only `to` has, such as fetched
+/// `deps/`), skipping build output.
+fn sync_dir(from: &Path, to: &Path) -> Res<()> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let rd = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    for e in rd {
+        let e = e.map_err(|e| e.to_string())?;
+        let name = e.file_name();
+        if matches!(
+            name.to_str(),
+            Some("_build" | "deps" | ".expert" | ".elixir_ls")
+        ) {
+            continue;
+        }
+        let dst = to.join(&name);
+        let ft = e.file_type().map_err(|e| e.to_string())?;
+        if ft.is_dir() {
+            sync_dir(&e.path(), &dst)?;
+        } else {
+            std::fs::copy(e.path(), &dst).map_err(|err| format!("{}: {err}", dst.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes `dir` if it exists.
+fn remove_dir(dir: &Path) -> Res<()> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot remove {}: {e}", dir.display())),
+    }
+}
+
 /// Options for `perf-e2e`.
 pub struct E2eOpts {
-    /// Only this scenario.
-    pub scenario: Option<String>,
+    /// Only these scenarios (all when empty).
+    pub scenarios: Vec<String>,
     /// Override measured runs.
     pub runs: Option<u32>,
     /// Where results go (default `perf/results`); `None` with `no_write`.
     pub out_dir: PathBuf,
     /// Don't write a result file.
     pub no_write: bool,
+    /// Use this prebuilt binary for `ide-ui` scenarios instead of building.
+    pub exe: Option<PathBuf>,
+    /// Never start Xvfb.
+    pub no_xvfb: bool,
     /// Today, for waivers.
     pub today: Date,
+}
+
+/// Per-metric samples of a scenario (ms).
+struct Samples {
+    total: Vec<f64>,
+    ide: Vec<f64>,
+    toolchain: Vec<f64>,
+}
+
+fn ms(ns: u64) -> f64 {
+    ns as f64 / 1e6
 }
 
 /// `cargo xtask perf-e2e`.
@@ -259,45 +586,168 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     let waivers = Waivers::load(&root)?;
     let scenarios: Vec<Scenario> = load(&root)?
         .into_iter()
-        .filter(|s| opts.scenario.as_ref().is_none_or(|n| n == &s.name))
+        .filter(|s| opts.scenarios.is_empty() || opts.scenarios.contains(&s.name))
         .collect();
     if scenarios.is_empty() {
         return Err("perf-e2e: no matching scenario in perf/e2e.toml".into());
     }
+    let have_elixir = elixir_on_path();
     let work = util::target_dir().join("perf/e2e");
+    let mut xvfb: Option<Xvfb> = None;
+    let mut floors: BTreeMap<String, f64> = BTreeMap::new();
     let mut results = Vec::new();
     let mut table = String::from(
-        "| Scenario | Metric | Fixture | p50 (ms) | p95 (ms) | Budget | |\n|---|---|---|---:|---:|---:|---|\n",
+        "| Scenario | Metric | p50 (ms) | p95 (ms) | IDE p50 | toolchain p50 | floor | ×floor | \
+         Budget | |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n",
     );
+    let mut notes: Vec<String> = Vec::new();
     let mut failures = Vec::new();
-    for s in &scenarios {
-        println!("perf-e2e: {} ({}) — building", s.name, s.description);
-        let exe = build(&root, s)?;
+    'scenarios: for s in &scenarios {
+        println!("perf-e2e: {} ({})", s.name, s.description);
+        let exe = match (&opts.exe, s.package.as_str()) {
+            (Some(e), "ide-ui") => e.clone(),
+            _ => {
+                println!("perf-e2e: {} — building", s.name);
+                build(&root, s)?
+            }
+        };
+        let display = if s.gui && !opts.no_xvfb && needs_xvfb() {
+            if xvfb.is_none() {
+                xvfb = Some(Xvfb::start()?);
+            }
+            xvfb.as_ref().map(|x| x.display.clone())
+        } else {
+            None
+        };
+
+        // Metrics this machine can measure.
+        let metrics: Vec<&MetricSpec> = s
+            .metric
+            .iter()
+            .filter(|m| {
+                if m.requires_toolchain && !have_elixir {
+                    notes.push(format!(
+                        "{} [{}]: skipped (no `elixir` on PATH)",
+                        m.name, s.name
+                    ));
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        let needed: Vec<String> = metrics.iter().flat_map(|m| m.to.names()).collect();
+        let exit: Vec<String> = s
+            .exit_after
+            .names()
+            .into_iter()
+            .filter(|p| needed.contains(p) || !s.metric.iter().any(|m| m.to.names().contains(p)))
+            .collect();
+        if exit.is_empty() || metrics.is_empty() {
+            notes.push(format!("{}: nothing to measure here", s.name));
+            continue;
+        }
+        let exit_after = exit.join(",");
+
+        // Project and state.
+        let dir = work.join(&s.name);
+        let project = if let Some(src) = &s.project {
+            let p = dir.join("project");
+            sync_dir(&root.join(src), &p)?;
+            Some(p)
+        } else if s.empty_project {
+            let p = dir.join("project");
+            remove_dir(&p)?;
+            std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+            Some(p)
+        } else {
+            None
+        };
+        let warm_data = dir.join("data");
+        if s.state == State::Warm {
+            remove_dir(&warm_data)?;
+        }
+
         let runs = opts.runs.unwrap_or(s.runs);
-        let mut samples: Vec<Vec<f64>> = vec![Vec::new(); s.metric.len()];
+        let mut samples: Vec<Samples> = metrics
+            .iter()
+            .map(|_| Samples {
+                total: Vec::new(),
+                ide: Vec::new(),
+                toolchain: Vec::new(),
+            })
+            .collect();
         for i in 0..(s.warmup + runs) {
-            let trace = work.join(&s.name).join(format!("run-{i}.json"));
-            let ev = run_once(&exe, s, &trace)?;
-            if i < s.warmup {
+            let warmup = i < s.warmup;
+            let data = match s.state {
+                State::None => None,
+                State::Warm => Some(warm_data.clone()),
+                State::Cold => {
+                    let d = dir.join(format!("data-{i}"));
+                    remove_dir(&d)?;
+                    if let Some(p) = &project {
+                        remove_dir(&p.join("_build"))?;
+                        remove_dir(&p.join(".expert"))?;
+                    }
+                    Some(d)
+                }
+            };
+            let args = match (&s.prime_args, warmup) {
+                (Some(a), true) => a.as_slice(),
+                _ => s.args.as_slice(),
+            };
+            let setup = RunSetup {
+                args,
+                project: project.as_deref(),
+                data_dir: data.as_deref(),
+                exit_after: &exit_after,
+                display: display.as_deref(),
+            };
+            let trace = dir.join(format!("run-{i}.json"));
+            let t0 = Instant::now();
+            let ev = match run_once(&exe, s, &setup, &trace) {
+                Ok(ev) => ev,
+                Err(e) => {
+                    // One broken scenario (no display, toolchain trouble) must not hide the
+                    // others' results; the command still fails at the end.
+                    println!("perf-e2e: {e}");
+                    failures.push(e);
+                    continue 'scenarios;
+                }
+            };
+            println!(
+                "perf-e2e: {} {} {}/{} done in {:.1} s",
+                s.name,
+                if warmup { "warm-up" } else { "run" },
+                if warmup { i + 1 } else { i - s.warmup + 1 },
+                if warmup { s.warmup } else { runs },
+                t0.elapsed().as_secs_f64()
+            );
+            if warmup {
                 continue;
             }
-            for (m, out) in s.metric.iter().zip(samples.iter_mut()) {
-                let t = |name: &str| {
-                    ev.get(name).copied().ok_or_else(|| {
-                        format!(
-                            "scenario {}: run {i}: trace has no `{name}` event (needed by {})",
-                            s.name, m.name
-                        )
-                    })
-                };
-                let (from, to) = (t(&m.from)?, t(&m.to)?);
-                out.push(to.saturating_sub(from) as f64 / 1e6);
+            for (m, out) in metrics.iter().zip(samples.iter_mut()) {
+                let v =
+                    evaluate(m, &ev).map_err(|e| format!("scenario {}: run {i}: {e}", s.name))?;
+                out.total.push(ms(v.total));
+                out.ide.push(ms(v.ide));
+                out.toolchain.push(ms(v.toolchain));
+            }
+            if let Some(d) = &data
+                && s.state == State::Cold
+            {
+                let _ = std::fs::remove_dir_all(d);
             }
         }
         println!("perf-e2e: {} — {runs} runs", s.name);
-        let mut metrics = Vec::new();
-        for (m, xs) in s.metric.iter().zip(samples) {
-            let mut r = MetricResult::new(&m.name, &s.fixture, "ms", xs);
+        let mut out_metrics = Vec::new();
+        for (m, xs) in metrics.iter().zip(samples) {
+            let mut r = MetricResult::new(&m.name, &s.fixture, "ms", xs.total);
+            if let Some(f) = m.floor.as_ref().and_then(|f| floors.get(f)) {
+                r.floor = Some(*f);
+                r.x_floor = Some(r.p50 / f);
+            }
+            floors.insert(m.name.clone(), r.p50);
             let mut verdict = "no budget".to_owned();
             let mut budget_cell = "–".to_owned();
             if let Some(b) = budgets.lookup(&m.name, &s.fixture, os) {
@@ -330,22 +780,54 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                     waived,
                 });
             }
+            let split = m.split || !m.toolchain.is_empty();
+            let (ide, tc) = if split {
+                let ide = MetricResult::new(&format!("{}.ide", m.name), &s.fixture, "ms", xs.ide);
+                let tc = MetricResult::new(
+                    &format!("{}.toolchain", m.name),
+                    &s.fixture,
+                    "ms",
+                    xs.toolchain,
+                );
+                (Some(ide), Some(tc))
+            } else {
+                (None, None)
+            };
+            let cell =
+                |x: Option<f64>, d: usize| x.map_or("–".to_owned(), |v| format!("{v:.d$}"));
             let _ = writeln!(
                 table,
-                "| {} | `{}` | {} | {:.3} | {:.3} | {budget_cell} | {verdict} |",
-                s.name, r.metric, r.fixture, r.p50, r.p95
+                "| {} | `{}` | {:.1} | {:.1} | {} | {} | {} | {} | {budget_cell} | {verdict} |",
+                s.name,
+                r.metric,
+                r.p50,
+                r.p95,
+                cell(ide.as_ref().map(|x| x.p50), 1),
+                cell(tc.as_ref().map(|x| x.p50), 1),
+                cell(r.floor, 1),
+                cell(r.x_floor, 2),
             );
-            metrics.push(r);
+            out_metrics.push(r);
+            out_metrics.extend(ide);
+            out_metrics.extend(tc);
         }
         results.push(ScenarioResult {
             name: s.name.clone(),
             runs,
-            metrics,
+            state: (s.state != State::None).then(|| s.state.as_str().to_owned()),
+            metrics: out_metrics,
         });
     }
-    let commit = output(git(&root).args(["rev-parse", "HEAD"]))?
-        .trim()
-        .to_owned();
+    drop(xvfb);
+    // A source tarball (or a container without the repository's git directory) has no
+    // commit; the result is still useful, labelled `unknown`.
+    let commit = match output(git(&root).args(["rev-parse", "HEAD"])) {
+        Ok(c) => c.trim().to_owned(),
+        Err(e) => {
+            println!("note: no git commit ({e}); recording commit = unknown");
+            "unknown".to_owned()
+        }
+    };
     let file = ResultFile {
         schema: SCHEMA,
         os,
@@ -355,6 +837,9 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
         machine: machine(),
         scenarios: results,
     };
+    for n in &notes {
+        let _ = writeln!(table, "\n- {n}");
+    }
     print!("\n{table}\n");
     if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;
@@ -362,7 +847,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             let _ = writeln!(f, "### End-to-end ({os})\n\n{table}");
         }
     }
-    if !opts.no_write {
+    if !opts.no_write && !file.scenarios.is_empty() {
         let dir = opts.out_dir.join(os.as_str());
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(file.file_name());
@@ -376,16 +861,39 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(format!("over budget:\n  {}", failures.join("\n  ")))
+        Err(format!(
+            "failed (over budget or run errors):\n  {}",
+            failures.join("\n  ")
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn the_repository_scenarios_load() {
-        let s = super::load(&crate::util::root()).unwrap();
+        let s = load(&crate::util::root()).unwrap();
         assert!(!s.is_empty());
+        // Every phase a scenario names exists (names are ide-perf's Phase::name()).
+        let phase_rs =
+            std::fs::read_to_string(crate::util::root().join("crates/ide-perf/src/phase.rs"))
+                .unwrap();
+        let known = |p: &str| p == "launch" || phase_rs.contains(&format!("=> \"{p}\""));
+        for sc in &s {
+            for p in sc.exit_after.names() {
+                assert!(known(&p), "{}: unknown phase {p}", sc.name);
+            }
+            for m in &sc.metric {
+                let mut names = vec![m.from.clone()];
+                names.extend(m.to.names());
+                names.extend(m.toolchain.iter().flatten().cloned());
+                for p in names {
+                    assert!(known(&p), "{} / {}: unknown phase {p}", sc.name, m.name);
+                }
+            }
+        }
     }
 
     #[test]
@@ -399,12 +907,85 @@ mod tests {
               {"name":"process_name","ph":"M","args":{"name":"x"}},
               {"name":"launch","ph":"i","args":{"ts_ns":0}},
               {"name":"process.start","ph":"i","args":{"ts_ns":1500000}},
-              {"name":"process.start","ph":"i","args":{"ts_ns":9}}]}"#,
+              {"name":"process.start","ph":"i","args":{"ts_ns":9}},
+              {"name":"toolchain.resolve","ph":"X","args":{"ts_ns":5,"dur_ns":9}}]}"#,
         )
         .unwrap();
-        let ev = super::read_trace(&p).unwrap();
+        let ev = read_trace(&p).unwrap();
         assert_eq!(ev.get("launch"), Some(&0));
         assert_eq!(ev.get("process.start"), Some(&1_500_000));
+        assert!(!ev.contains_key("toolchain.resolve"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn union_merges_and_clips() {
+        assert_eq!(union_within(&mut [], 0, 10), 0);
+        assert_eq!(union_within(&mut [(2, 4), (3, 6), (8, 20)], 0, 10), 4 + 2);
+        assert_eq!(union_within(&mut [(0, 5)], 2, 4), 2);
+        assert_eq!(union_within(&mut [(5, 9), (1, 2)], 3, 100), 4);
+    }
+
+    #[test]
+    fn splits_a_stage_into_ide_and_toolchain_time() {
+        let ev: BTreeMap<String, u64> = [
+            ("launch", 0),
+            ("toolchain.resolve.start", 10),
+            ("toolchain.resolve.end", 160),
+            ("lsp.expert_spawned", 170),
+            ("lsp.expert_ready", 2170),
+            ("editor.file_visible", 100),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+        let m = MetricSpec {
+            name: "ttw.s3.cold".into(),
+            from: "launch".into(),
+            to: OneOrMany::One("lsp.expert_ready".into()),
+            split: true,
+            toolchain: vec![
+                [
+                    "toolchain.resolve.start".into(),
+                    "toolchain.resolve.end".into(),
+                ],
+                ["lsp.expert_spawned".into(), "lsp.expert_ready".into()],
+            ],
+            requires_toolchain: true,
+            floor: None,
+        };
+        let v = evaluate(&m, &ev).unwrap();
+        assert_eq!(
+            v,
+            Split {
+                total: 2170,
+                ide: 20,
+                toolchain: 2150
+            }
+        );
+        // `to` as a list: the latest; no spans: all IDE.
+        let m = MetricSpec {
+            name: "floor".into(),
+            from: "launch".into(),
+            to: OneOrMany::Many(vec![
+                "editor.file_visible".into(),
+                "toolchain.resolve.end".into(),
+            ]),
+            split: true,
+            toolchain: vec![],
+            requires_toolchain: false,
+            floor: None,
+        };
+        assert_eq!(
+            evaluate(&m, &ev).unwrap(),
+            Split {
+                total: 160,
+                ide: 160,
+                toolchain: 0
+            }
+        );
+        let mut bad = m.clone();
+        bad.to = OneOrMany::One("nope".into());
+        assert!(evaluate(&bad, &ev).unwrap_err().contains("nope"));
     }
 }

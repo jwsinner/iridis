@@ -53,3 +53,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0104](0104-runtime-methods-and-schema-versioning.md) | Runtime helper methods, typed decoding, scale guards with confirm, additive versioning | accepted |
 | [0105](0105-runtime-helper-loading-erl-aflags.md) | Runtime helper loaded via ERL_AFLAGS `-pa`/`-s` with boot preload (spec §8.8.1 deviation) | accepted |
 | [0106](0106-runtime-helper-shipping-committed-beams.md) | Runtime helper beams: OTP 27, committed, embedded, content-addressed cache install | accepted |
+| [0110](0110-ttw-stages-and-markers.md) | Time-to-work stages and marker placement; `ide-perf` markers always recorded in the GUI; startup prefetch; perf-only trust switch | accepted |
+| [0111](0111-ide-overhead-vs-toolchain-time.md) | Each TTW stage split into IDE overhead and toolchain time from toolchain spans in the trace | accepted |
+| [0112](0112-perf-e2e-gui-driver.md) | `perf-e2e` GUI driver: cold/warm via `IRIDIS_DATA_DIR`, one private Xvfb, floor scenario, CI steps | accepted |
