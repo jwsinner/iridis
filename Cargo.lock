@@ -327,6 +327,11 @@ version = "0.0.1"
 [[package]]
 name = "ide-mix"
 version = "0.0.1"
+dependencies = [
+ "ide-proc",
+ "serde_json",
+ "toml",
+]
 
 [[package]]
 name = "ide-perf"

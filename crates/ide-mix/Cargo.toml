@@ -8,6 +8,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
+ide-proc = { path = "../ide-proc" }
+# Static parse of mise.toml (untrusted projects) and of capabilities/matrix.toml in tests.
+toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
+# `mise env --json` / `mise ls --json` output (trusted projects only).
+serde_json = "1"
 
 [lints]
 workspace = true

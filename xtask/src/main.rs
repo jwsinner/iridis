@@ -24,7 +24,44 @@ use util::{Date, Res, root};
 struct Matrix {
     cells: Vec<String>,
     #[serde(default)]
+    platforms: Vec<String>,
+    window: Option<Window>,
+    expert: Option<Expert>,
+    #[serde(default)]
     row: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+struct Window {
+    decided: String,
+    adr: String,
+    hex: String,
+    #[serde(default)]
+    tested: std::collections::BTreeMap<String, Pinned>,
+    outside: Option<Pinned>,
+}
+
+#[derive(Deserialize)]
+struct Pinned {
+    elixir: String,
+    otp: String,
+}
+
+#[derive(Deserialize)]
+struct Expert {
+    version: String,
+    released: String,
+    release: String,
+    checksums: String,
+    supports: String,
+    #[serde(default)]
+    assets: std::collections::BTreeMap<String, ExpertAsset>,
+}
+
+#[derive(Deserialize)]
+struct ExpertAsset {
+    file: String,
+    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -32,8 +69,53 @@ struct Row {
     capability: String,
     provider: String,
     alpha: String,
+    note: Option<String>,
     #[serde(default)]
     results: toml::Table,
+}
+
+fn render_window(out: &mut String, m: &Matrix) {
+    let Some(w) = &m.window else { return };
+    let _ = writeln!(
+        out,
+        "## Toolchain window\n\nFixed {} ([ADR]({})). Any patch of the Elixir minor and any \
+         release of the OTP major is in the window. Hex {} for every cell.\n",
+        w.decided,
+        w.adr.replace("docs/adr/", "../docs/adr/"),
+        w.hex
+    );
+    out.push_str("| Cell | Elixir tested | OTP tested |\n|---|---|---|\n");
+    for c in &m.cells {
+        let (e, o) = w
+            .tested
+            .get(c)
+            .map_or(("?", "?"), |p| (p.elixir.as_str(), p.otp.as_str()));
+        let _ = writeln!(out, "| {c} | {e} | {o} |");
+    }
+    if let Some(p) = &w.outside {
+        let _ = writeln!(
+            out,
+            "\nOut-of-window check: Elixir {} on OTP {} must be reported as outside the window.",
+            p.elixir, p.otp
+        );
+    }
+    if !m.platforms.is_empty() {
+        let _ = writeln!(out, "\nPlatforms: {}.", m.platforms.join(", "));
+    }
+    out.push('\n');
+    if let Some(x) = &m.expert {
+        let _ = writeln!(
+            out,
+            "## Expert pin\n\n[Expert {}]({}) (released {}; supports {}). \
+             [Checksums]({}).\n",
+            x.version, x.release, x.released, x.supports, x.checksums
+        );
+        out.push_str("| Platform | Asset | SHA-256 |\n|---|---|---|\n");
+        for (plat, a) in &x.assets {
+            let _ = writeln!(out, "| {plat} | `{}` | `{}` |", a.file, a.sha256);
+        }
+        out.push('\n');
+    }
 }
 
 fn render_matrix(m: &Matrix) -> String {
@@ -44,6 +126,10 @@ fn render_matrix(m: &Matrix) -> String {
         out.push_str(
             "Supported cells are not fixed yet (ticket A-08). All results are `untested`.\n\n",
         );
+    }
+    render_window(&mut out, m);
+    if m.window.is_some() {
+        out.push_str("## Capabilities\n\n");
     }
     out.push_str("| Capability | Provider | Alpha status |");
     for c in &m.cells {
@@ -72,6 +158,17 @@ fn render_matrix(m: &Matrix) -> String {
             let _ = write!(out, " {v} |");
         }
         out.push('\n');
+    }
+    let notes: Vec<_> = m
+        .row
+        .iter()
+        .filter_map(|r| Some((&r.capability, r.note.as_ref()?)))
+        .collect();
+    if !notes.is_empty() {
+        out.push_str("\nNotes:\n\n");
+        for (cap, n) in notes {
+            let _ = writeln!(out, "- **{cap}:** {n}");
+        }
     }
     out
 }
