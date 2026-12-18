@@ -25,6 +25,7 @@ pub mod docs;
 pub mod fetch;
 pub mod lock;
 pub mod planner;
+pub mod usage;
 pub mod version;
 
 pub use api::{Fetched, HexClient, Provenance};
