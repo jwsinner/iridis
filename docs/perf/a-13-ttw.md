@@ -5,6 +5,11 @@ numbers until the comparator protocol (A-03) sets targets · Crates: `ide-perf`,
 `ide-lsp` (two marks), `xtask` · Decisions: ADRs 0110 (stages, markers), 0111 (IDE vs
 toolchain split), 0112 (`perf-e2e` GUI driver)
 
+> **Superseded in part by P-05 (docs/perf/p-05-startup.md):** highlighting no longer
+> compiles a query (ADR 0330), the floor is the platform alone (ADR 0332), perf-e2e can
+> render on the Intel GPU (`--gpu intel`, ADR 0331), and its Xvfb no longer resets between
+> runs, which put 7–8 ms into every GUI run here after the first (ADR 0333).
+>
 > **All numbers below are agent measurements in Docker under Xvfb with Mesa llvmpipe
 > (software rendering), informational per tickets §3.5.** They are not reference numbers:
 > rendering, window creation and first-frame times on a machine with a GPU will differ
@@ -58,11 +63,12 @@ Minimal work:       exec + dynamic loading; UI framework init; one window + GPU 
 Hardware bounds:    NVMe/page-cache reads of a few KiB: µs. Parse of 2.6 KiB with
                     tree-sitter: ~0.5 ms. The window/GPU path is the large term and
                     cannot be computed from first principles here: it is measured.
-Floor:              measured by `iridis --perf-floor FILE` (scenario ttw-floor): exec,
-                    GPUI init and one window with one line of text and its first frame on
-                    the UI thread; in parallel, session read + file read + parse +
-                    highlight of the first screen with ide-index on a second thread.
-                    floor = launch → max(first frame, highlighted).
+Floor:              since P-05 (ADR 0332): `iridis --perf-floor` (scenario ttw-floor) is
+                    exec + GPUI init + one window with one line of text + its first frame,
+                    with no IDE work. floor = launch → first frame. (Before P-05 it also
+                    read the session and file and highlighted the first screen on a second
+                    thread, floor = launch → max(first frame, highlighted); the numbers
+                    below are from that definition.)
 Target:             ttw.s1 ≤ 1.5 × floor (no budget yet; A-03 sets ttw.s1 targets).
 Known overheads:    the real workspace builds more UI (tree, tabs, editor, outline, status
                     bar), and gpui-component's editor highlights with its own

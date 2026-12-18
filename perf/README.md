@@ -185,7 +185,7 @@ current OS and written to `perf/results/<os>/<UTC date>-<commit>.json` (schema i
 | Scenario | What | Metrics |
 |---|---|---|
 | `trace-demo` | `ide-perf`'s stand-in app; no display needed (harness self-test) | `harness.trace_demo.*` |
-| `ttw-floor` | `iridis --perf-floor FILE`: minimal window + session read + one-screen highlight, the `ttw.s1` floor | `floor.ttw_s1`, `floor.exec`, `floor.ui`, `floor.highlight` |
+| `ttw-floor` | `iridis --perf-floor`: exec + GPUI init + one window with one line of text + its first frame, no IDE work (ADR 0332); the `ttw.s1` floor | `floor.ttw_s1`, `floor.exec`, `floor.ui` (`floor.highlight` until ADR 0332's TOML is applied: 0 since P-05) |
 | `launch-empty` | the IDE on an empty folder, fresh app data | `launch.cold` (budget 500 ms) |
 | `ttw-library-cold` | first-ever open of `fixtures/library` with `lib/sample_bank/account.ex` | `ttw.s1`–`s4.cold`, `launch.first_frame.cold` |
 | `ttw-library-warm` | reopen (session restore) of the same project | `ttw.s1`–`s4.warm`, `launch.first_frame.warm` |
@@ -207,9 +207,17 @@ current OS and written to `perf/results/<os>/<UTC date>-<commit>.json` (schema i
 - Fixture copies, per-run app data, traces (`run-N.json`) and the app's logs are under
   `target/perf/e2e/<scenario>/`.
 
-**Linux:** needs a display. With no `DISPLAY`, the harness starts its own `Xvfb` (`:90`–`:119`)
-once per invocation; `--no-xvfb` turns that off. Without a GPU, Mesa's llvmpipe renders in
-software: label such results (`IRIDIS_PERF_MACHINE=…-xvfb-llvmpipe`). Agents without the GPUI
+**Linux:** needs a display. With no `DISPLAY`, the harness starts its own `Xvfb -noreset`
+(`:90`–`:119`) once per invocation; `--no-xvfb` turns that off. (`-noreset` because a
+resetting server makes a run that starts right after the previous one wait 7–8 ms, ADR 0333.)
+**Renderer** (ADR 0331): `--gpu software` (default) renders with Mesa's lavapipe, which is
+comparable across hosts and is the only renderer budgets are proposed from. `--gpu intel` uses
+the Intel iGPU through ANV (in Docker: `--device /dev/dri --group-add <render gid> --group-add
+<video gid>`; under the private Xvfb the harness sets `MESA_VK_WSI_DEBUG=sw`). `--gpu system`
+leaves the choice to the Vulkan loader. `--shader-cache warm|cold` keeps Mesa's shader cache
+across runs (the warm-up fills it), or empties it before every run. The adapter the app drew
+with is recorded per scenario (`renderer`) and checked against the request. Label results by
+renderer (`IRIDIS_PERF_MACHINE=…-xvfb-llvmpipe` / `…-xvfb-anv`). Agents without the GPUI
 libraries build and run in Docker (`iridis-linux-build:spike` / `iridis-linux-run:spike`,
 see `docs/research/frontend-gpui-windows.md`), e.g.
 `cargo xtask perf-e2e --exe /target/release/iridis` inside the run image.

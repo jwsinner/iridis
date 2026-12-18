@@ -435,3 +435,33 @@ Running log of ticket work, decisions and deviations, newest first.
   has none) and marked 0328 accepted. Open: native rendering of installed docs (C-11), a
   `hex.search` perf span, the C-13 GUI at the `dependency_added` hook. Watch the binary:
   +6.97 MB stripped from gix and the new UI. Phase E GUI lane started (ADRs 0340–0349).
+- **P-05** startup critical path on a real GPU (branch `ticket/p-05-startup`, ADRs 0330–0333,
+  `docs/perf/p-05-startup.md`):
+  - Highlighting compiles no query (ADR 0330). `highlights.scm` is written as Rust rules over
+    the tree, and the query engine is a test-only oracle. Spans are identical on 115 fixtures
+    and 2,868 phoenix-with-deps files. Preparation went from 82–180 ms to ~25 µs. The
+    first-screen instruction count went from 1,139 M to 0.65 M; per window it is −76%.
+  - perf-e2e `--gpu software|intel|system` and `--shader-cache warm|cold`. The app records
+    its adapter and the harness checks it. GPU runs are kept out of budget proposals (ADR 0331).
+  - `--perf-floor` is the platform only: exec, GPUI init, one window, one frame (ADR 0332).
+    The proposed `perf/e2e.toml` is in the ADR, for the lead to apply.
+  - GPU floor breakdown (ADR 0333), ~43 ms in all:
+    - `vkCreateDevice` 13 ms;
+    - naga translating GPUI's WGSL twice, 7 ms;
+    - pipelines 7 ms;
+    - Vulkan instance 5 ms;
+    - GPUI init ~6 ms.
+
+    The harness's Xvfb now runs `-noreset`: a resetting server cost every back-to-back GUI
+    run 7–8 ms. Upstream recommendations for GPUI are in the ADR.
+  - Intel warm, interleaved, n=60: `ttw.s1.cold` went from 115.7 to 57.1 ms p50; the floor
+    is 46.7 ms (ttw.s1 − floor ≈ 10 ms). Software: 105.9 → 93.5 ms, floor 84.2 ms.
+- **P-05 merged** (ADRs 0330–0333). Highlighting no longer compiles tree-sitter queries:
+  the 48 Elixir/HEEx patterns are Rust rules, identical to the query engine on 22,617
+  comparisons (fixtures and phoenix-with-deps); startup preparation 82–180 ms → 22–26 µs.
+  Intel GPU, warm shader cache, n=60 interleaved: `ttw.s1` p50 115.7 → 57.1 ms (floor
+  46.7, so 10.4 ms of our own work remains); software renderer 105.9 → 93.5 ms. perf-e2e
+  gains `--gpu` and `--shader-cache`, and its Xvfb runs `-noreset` (a 7–8 ms harness
+  artifact). The lead applied ADR 0332's floor redefinition to perf/e2e.toml. GPUI's own
+  startup costs and upstream recommendations are in ADR 0333 (not filed yet). New ticket
+  P-06: put the P-01/P-03 caches on the app's open path.

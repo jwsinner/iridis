@@ -45,6 +45,17 @@
 //! **IDE overhead vs toolchain time** (ADR 0111): a stage's toolchain time is the union of
 //! its `toolchain` intervals clipped to the stage; IDE overhead is the rest.
 //!
+//! **Renderer** (ADR 0331, Linux): GUI scenarios render with Mesa's software Vulkan driver
+//! (lavapipe) by default, so numbers compare across hosts and containers; `--gpu intel` uses
+//! the Intel iGPU (Mesa ANV; in Docker pass `--device /dev/dri` and the `render`/`video`
+//! groups), `--gpu system` leaves the choice to the Vulkan loader. Mesa's shader cache is a
+//! directory per renderer under the scenario work dir: `--shader-cache warm` (default) keeps it
+//! across runs (the warm-up runs fill it), `cold` empties it before every run. Under the
+//! harness's private Xvfb, which has no DRI3, a hardware driver presents through
+//! `MESA_VK_WSI_DEBUG=sw`. The app reports the adapter it drew with in its trace
+//! (`otherData.renderer`); the harness checks it matches the request and records it per
+//! scenario, and the request in `machine.renderer`.
+//!
 //! **Suite counters** (ADR 0172): events that must not happen anywhere in the suite are
 //! counted over every run's trace, warm-ups included, and reported once as a metric of the
 //! pseudo-scenario `suite` with fixture `e2e-suite` and unit `count`. Today that is
@@ -299,6 +310,147 @@ pub fn read_trace(path: &Path) -> Res<BTreeMap<String, u64>> {
     Ok(out)
 }
 
+/// The renderer the app reported in a trace (`otherData.renderer`), if any.
+pub fn read_renderer(path: &Path) -> Res<Option<String>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("no trace at {}: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(v["otherData"]["renderer"].as_str().map(str::to_owned))
+}
+
+/// The Vulkan driver GUI scenarios render with (Linux; ADR 0331).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gpu {
+    /// Mesa lavapipe, CPU rendering (the default: comparable across hosts and containers).
+    #[default]
+    Software,
+    /// Mesa's Intel driver (ANV), on the host's `/dev/dri` render node.
+    Intel,
+    /// No override: whatever the Vulkan loader picks.
+    System,
+}
+
+/// Mesa's shader cache between runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShaderCache {
+    /// Kept across runs (warm-up runs fill it).
+    #[default]
+    Warm,
+    /// Emptied before every run.
+    Cold,
+}
+
+impl Gpu {
+    /// `software`, `intel` or `system`.
+    pub fn parse(s: &str) -> Res<Gpu> {
+        match s {
+            "software" | "lavapipe" => Ok(Gpu::Software),
+            "intel" | "anv" => Ok(Gpu::Intel),
+            "system" => Ok(Gpu::System),
+            _ => Err(format!("--gpu: {s:?} is not software, intel or system")),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Gpu::Software => "software",
+            Gpu::Intel => "intel",
+            Gpu::System => "system",
+        }
+    }
+
+    /// The Vulkan ICD manifest forced for this renderer (Linux).
+    fn icd(self) -> Option<&'static str> {
+        match self {
+            Gpu::Software => Some("/usr/share/vulkan/icd.d/lvp_icd.json"),
+            Gpu::Intel => Some("/usr/share/vulkan/icd.d/intel_icd.json"),
+            Gpu::System => None,
+        }
+    }
+
+    /// Whether `reported` (the app's `otherData.renderer`) is the renderer asked for.
+    fn matches(self, reported: &str) -> bool {
+        let software = reported.contains("(software)") || reported.contains("llvmpipe");
+        match self {
+            Gpu::Software => software,
+            Gpu::Intel => !software && reported.contains("Intel"),
+            Gpu::System => true,
+        }
+    }
+}
+
+impl ShaderCache {
+    /// `warm` or `cold`.
+    pub fn parse(s: &str) -> Res<ShaderCache> {
+        match s {
+            "warm" => Ok(ShaderCache::Warm),
+            "cold" => Ok(ShaderCache::Cold),
+            _ => Err(format!("--shader-cache: {s:?} is not warm or cold")),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            ShaderCache::Warm => "warm",
+            ShaderCache::Cold => "cold",
+        }
+    }
+}
+
+/// What `machine.renderer` records for a run with these options.
+pub fn renderer_label(gpu: Gpu, cache: ShaderCache) -> String {
+    if !cfg!(target_os = "linux") {
+        return "system".to_owned();
+    }
+    match gpu {
+        Gpu::Software => format!("software (Mesa lavapipe), shader cache {}", cache.as_str()),
+        Gpu::Intel => format!("intel (Mesa ANV), shader cache {}", cache.as_str()),
+        Gpu::System => format!(
+            "system (Vulkan loader's choice), shader cache {}",
+            cache.as_str()
+        ),
+    }
+}
+
+/// The environment GUI runs get for `gpu` (Linux), and the shader cache directory.
+fn gpu_env(gpu: Gpu, work: &Path, private_xvfb: bool) -> Res<(Vec<(String, String)>, PathBuf)> {
+    let cache = work.join("mesa-shader-cache").join(gpu.as_str());
+    let mut env = vec![(
+        "MESA_SHADER_CACHE_DIR".to_owned(),
+        cache.to_string_lossy().into_owned(),
+    )];
+    if !cfg!(target_os = "linux") {
+        return Ok((Vec::new(), cache));
+    }
+    if let Some(icd) = gpu.icd() {
+        if !Path::new(icd).is_file() {
+            return Err(format!(
+                "--gpu {}: no Vulkan driver manifest at {icd} (install mesa-vulkan-drivers)",
+                gpu.as_str()
+            ));
+        }
+        env.push(("VK_ICD_FILENAMES".to_owned(), icd.to_owned()));
+    }
+    if gpu == Gpu::Intel {
+        let has_node = std::fs::read_dir("/dev/dri").is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+        });
+        if !has_node {
+            return Err(
+                "--gpu intel: no /dev/dri render node (in Docker: --device /dev/dri \
+                 --group-add <render gid> --group-add <video gid>)"
+                    .into(),
+            );
+        }
+        if private_xvfb {
+            // Xvfb has no DRI3: ANV refuses to present to it unless it copies through the CPU.
+            env.push(("MESA_VK_WSI_DEBUG".to_owned(), "sw".to_owned()));
+        }
+    }
+    Ok((env, cache))
+}
+
 /// Suite counters: (metric, fixture, trace event counted). See the module docs.
 pub const SUITE_COUNTERS: &[(&str, &str, &str)] =
     &[("compile.redundant", "e2e-suite", "job.compile_redundant")];
@@ -402,6 +554,8 @@ struct RunSetup<'a> {
     data_dir: Option<&'a Path>,
     exit_after: &'a str,
     display: Option<&'a str>,
+    /// Renderer environment (ADR 0331).
+    gpu_env: &'a [(String, String)],
 }
 
 fn expand(arg: &str, project: Option<&Path>) -> String {
@@ -421,6 +575,7 @@ fn run_once(
     let mut c = Command::new(exe);
     c.args(setup.args.iter().map(|a| expand(a, setup.project)))
         .envs(&s.env)
+        .envs(setup.gpu_env.iter().map(|(k, v)| (k, v)))
         .env("IRIDIS_TRACE", trace)
         .env("IRIDIS_TRACE_EXIT_AFTER", setup.exit_after)
         .stdin(Stdio::null())
@@ -482,6 +637,7 @@ fn machine() -> Machine {
         logical_cpus: std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(0),
+        renderer: None,
     }
 }
 
@@ -512,9 +668,14 @@ impl Xvfb {
             if sock.exists() || lock.exists() {
                 continue;
             }
+            // `-noreset`: by default an X server regenerates itself when its last client
+            // disconnects, and a client that connects in the next ~10 ms waits for it. Runs
+            // start back to back, so every run but the first paid 7-8 ms in `ui.app_init`
+            // that a desktop session, whose server always has clients, never sees (ADR 0333).
             let child = Command::new("Xvfb")
                 .arg(format!(":{n}"))
-                .args(["-screen", "0", "1440x900x24", "-nolisten", "tcp"])
+                .args(["-noreset", "-nolisten", "tcp"])
+                .args(["-screen", "0", "1440x900x24"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -653,6 +814,10 @@ pub struct E2eOpts {
     pub exe: Option<PathBuf>,
     /// Never start Xvfb.
     pub no_xvfb: bool,
+    /// Renderer for GUI scenarios (Linux).
+    pub gpu: Gpu,
+    /// Mesa shader cache between runs.
+    pub shader_cache: ShaderCache,
     /// Today, for waivers.
     pub today: Date,
 }
@@ -756,6 +921,12 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
         } else {
             None
         };
+        let (gpu_vars, shader_cache) = if s.gui {
+            gpu_env(opts.gpu, &work, display.is_some())?
+        } else {
+            (Vec::new(), PathBuf::new())
+        };
+        let mut renderer: Option<String> = None;
 
         // Metrics this machine can measure.
         let metrics: Vec<&MetricSpec> = s
@@ -836,12 +1007,17 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                 (Some(a), true) => a.as_slice(),
                 _ => s.args.as_slice(),
             };
+            if s.gui && (opts.shader_cache == ShaderCache::Cold || i == 0) {
+                // Cold: every run; warm: a fresh cache filled by the first (warm-up) run.
+                remove_dir(&shader_cache)?;
+            }
             let setup = RunSetup {
                 args,
                 project: project.as_deref(),
                 data_dir: data.as_deref(),
                 exit_after: &exit_after,
                 display: display.as_deref(),
+                gpu_env: &gpu_vars,
             };
             let trace = dir.join(format!("run-{i}.json"));
             let t0 = Instant::now();
@@ -855,6 +1031,22 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                     continue 'scenarios;
                 }
             };
+            if s.gui
+                && cfg!(target_os = "linux")
+                && let Some(r) = read_renderer(&trace)?
+            {
+                if !opts.gpu.matches(&r) {
+                    let e = format!(
+                        "scenario {}: asked for --gpu {} but the app rendered with {r}",
+                        s.name,
+                        opts.gpu.as_str()
+                    );
+                    println!("perf-e2e: {e}");
+                    failures.push(e);
+                    continue 'scenarios;
+                }
+                renderer.get_or_insert(r);
+            }
             let counts = count_events(&trace)?;
             suite_runs += 1;
             for (n, (_, _, event)) in suite_counts.iter_mut().zip(SUITE_COUNTERS) {
@@ -941,10 +1133,14 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             out_metrics.extend(ide);
             out_metrics.extend(tc);
         }
+        if let Some(r) = &renderer {
+            notes.push(format!("{}: rendered with {r}", s.name));
+        }
         results.push(ScenarioResult {
             name: s.name.clone(),
             runs,
             state: (s.state != State::None).then(|| s.state.as_str().to_owned()),
+            renderer,
             metrics: out_metrics,
         });
     }
@@ -985,6 +1181,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             name: "suite".into(),
             runs: suite_runs,
             state: None,
+            renderer: None,
             metrics,
         });
     }
@@ -1003,7 +1200,10 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
         date: util::utc_stamp(util::unix_now_secs()),
         commit,
         dirty: util::is_dirty(&root),
-        machine: machine(),
+        machine: Machine {
+            renderer: Some(renderer_label(opts.gpu, opts.shader_cache)),
+            ..machine()
+        },
         scenarios: results,
     };
     for n in &notes {
@@ -1112,6 +1312,40 @@ mod tests {
         assert_eq!(ev.get("process.start"), Some(&1_500_000));
         assert!(!ev.contains_key("toolchain.resolve"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_the_renderer_and_checks_it_against_the_request() {
+        let dir = std::env::temp_dir().join(format!("xtask-renderer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.json");
+        let gpu = "Intel(R) UHD Graphics (TGL GT1); Intel open-source Mesa driver; Mesa 25.2.8";
+        std::fs::write(
+            &p,
+            format!(
+                r#"{{"otherData":{{"format":"iridis-trace","renderer":"{gpu}"}},"traceEvents":[]}}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(read_renderer(&p).unwrap().as_deref(), Some(gpu));
+        std::fs::write(
+            &p,
+            r#"{"otherData":{"format":"iridis-trace"},"traceEvents":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(read_renderer(&p).unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let soft = "llvmpipe (LLVM 20.1.2, 256 bits); llvmpipe; Mesa 25.2.8 (software)";
+        assert!(Gpu::Intel.matches(gpu) && !Gpu::Intel.matches(soft));
+        assert!(Gpu::Software.matches(soft) && !Gpu::Software.matches(gpu));
+        assert!(Gpu::System.matches(gpu) && Gpu::System.matches(soft));
+        assert_eq!(Gpu::parse("intel").unwrap(), Gpu::Intel);
+        assert!(Gpu::parse("nvidia").is_err());
+        assert_eq!(ShaderCache::parse("cold").unwrap(), ShaderCache::Cold);
+        if cfg!(target_os = "linux") {
+            assert!(renderer_label(Gpu::Software, ShaderCache::Warm).starts_with("software"));
+        }
     }
 
     #[test]

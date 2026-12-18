@@ -1,15 +1,16 @@
-//! Syntax highlighting for a visible byte range, from tree-sitter-elixir's bundled
-//! `highlights.scm` (ADR 0009).
+//! Syntax highlighting for a visible byte range, as tree-sitter-elixir's bundled
+//! `highlights.scm` classifies it (ADR 0009), without compiling that query (ADR 0330).
 //!
-//! The highlighter runs the query only over the requested range, resolves overlapping
-//! captures the way `tree-sitter-highlight` does (the innermost node wins; for the same node
-//! the later pattern wins), and returns flat, sorted, non-overlapping spans. Buffers are reused
-//! across calls, so steady-state highlighting allocates nothing on the Rust side.
+//! The highlighter walks only the nodes intersecting the requested range, applies the
+//! query's patterns written as Rust rules ([`rules`]), resolves overlapping captures the way
+//! `tree-sitter-highlight` does (the innermost node wins; for the same node the later pattern
+//! wins), and returns flat, sorted, non-overlapping spans. Buffers and the tree cursor are
+//! reused across calls, so steady-state highlighting allocates nothing.
 
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{Node, Parser, Tree, TreeCursor};
 
 use crate::grammar::Grammar;
 use crate::parsed::ParsedFile;
@@ -123,6 +124,7 @@ impl HighlightKind {
     }
 
     /// Maps a `highlights.scm` capture name; `None` for helper captures (`@__name__`).
+    #[cfg(test)]
     fn from_capture(name: &str) -> Option<Self> {
         if name.starts_with('_') || name.contains(".__") {
             return None;
@@ -172,44 +174,26 @@ pub struct HighlightSpan {
     pub kind: HighlightKind,
 }
 
-struct HighlightQuery {
-    query: Query,
-    kinds: Vec<Option<HighlightKind>>,
+mod rules;
+
+#[cfg(test)]
+mod oracle;
+#[cfg(test)]
+mod oracle_tests;
+
+fn tables() -> &'static rules::Tables {
+    static T: OnceLock<rules::Tables> = OnceLock::new();
+    T.get_or_init(|| {
+        let g = Grammar::get();
+        rules::Tables::build(&g.elixir, &g.heex)
+    })
 }
 
-fn compile(language: &tree_sitter::Language, source: &str) -> HighlightQuery {
-    let query = Query::new(language, source).expect("bundled highlights.scm compiles");
-    let kinds = query
-        .capture_names()
-        .iter()
-        .map(|n| HighlightKind::from_capture(n))
-        .collect();
-    HighlightQuery { query, kinds }
-}
-
-fn highlight_query() -> &'static HighlightQuery {
-    static Q: OnceLock<HighlightQuery> = OnceLock::new();
-    Q.get_or_init(|| compile(&Grammar::get().elixir, tree_sitter_elixir::HIGHLIGHTS_QUERY))
-}
-
-fn sigil_query() -> &'static Query {
-    static Q: OnceLock<Query> = OnceLock::new();
-    Q.get_or_init(|| Query::new(&Grammar::get().elixir, "(sigil) @sigil").expect("valid query"))
-}
-
-fn heex_query() -> &'static HighlightQuery {
-    static Q: OnceLock<HighlightQuery> = OnceLock::new();
-    Q.get_or_init(|| compile(&Grammar::get().heex, tree_sitter_heex::HIGHLIGHTS_QUERY))
-}
-
-/// Compiles the highlight queries (Elixir, HEEx, sigil lookup) if no highlighter has yet.
-/// Idempotent and thread-safe; ~80 ms the first time. Call it on a background thread at
-/// startup so the first [`Highlighter::new`] on the UI thread finds them compiled (a call
-/// racing an in-progress compile waits for it instead of compiling again).
+/// Builds the grammar handles and the highlighter's node-kind tables if no highlighter has
+/// yet: a few µs (ADR 0330; until P-05 this compiled tree-sitter queries, ~95 ms). Idempotent
+/// and thread-safe; [`Highlighter::new`] does it too.
 pub fn prepare_highlighting() {
-    highlight_query();
-    heex_query();
-    sigil_query();
+    tables();
 }
 
 #[derive(Clone, Copy)]
@@ -229,14 +213,42 @@ struct HeexTree {
     tree: Tree,
 }
 
-/// Reusable highlighter. One per thread (or per editor view); cheap to create after the first
-/// (the compiled queries are shared process-wide).
+/// A tree cursor kept across calls, so walking a tree allocates nothing in steady state
+/// (tree-sitter allocates a cursor's node stack when the cursor is created; `reset` keeps it).
+#[derive(Default)]
+struct CursorSlot(Option<TreeCursor<'static>>);
+
+impl CursorSlot {
+    /// The cursor, reset to `root`.
+    fn at<'a, 't>(&'a mut self, root: Node<'t>) -> &'a mut TreeCursor<'t> {
+        let c = self.0.get_or_insert_with(|| {
+            // SAFETY: the lifetime is only a marker (a `TreeCursor` is tree-sitter's
+            // `TSTreeCursor`: a tree pointer and a node stack). The stored cursor is never used
+            // before `reset` below points it at the current tree, and dropping it only frees
+            // its stack (`ts_tree_cursor_delete` does not read the tree).
+            unsafe { std::mem::transmute::<TreeCursor<'t>, TreeCursor<'static>>(root.walk()) }
+        });
+        // SAFETY: `reset` (`ts_tree_cursor_init`) overwrites the tree pointer and clears the
+        // stack without reading the previous tree, so from here on the cursor refers only to
+        // `root`'s tree. The returned borrow is bounded by `'t` (`TreeCursor<'t>: 'a`), so it
+        // cannot be used after that tree is gone.
+        let c =
+            unsafe { std::mem::transmute::<&mut TreeCursor<'static>, &'a mut TreeCursor<'t>>(c) };
+        c.reset(root);
+        c
+    }
+}
+
+/// Reusable highlighter. One per thread (or per editor view); cheap to create (the
+/// node-kind tables are built once per process, in microseconds).
 ///
+/// Highlighting needs no tree-sitter query (ADR 0330): `highlights.scm` of tree-sitter-elixir
+/// and tree-sitter-heex are reproduced as rules over the tree, with identical output.
 /// `~H` regions are highlighted with tree-sitter-heex (tags, attributes, components) on top
 /// of the Elixir layer. Their trees are cached per file version, so steady-state frames do
 /// not reparse templates; Elixir expressions inside `{...}` are left unstyled for now.
 pub struct Highlighter {
-    cursor: QueryCursor,
+    cursor: CursorSlot,
     caps: Vec<Cap>,
     paint: Vec<u8>,
     heex_parser: Parser,
@@ -244,6 +256,9 @@ pub struct Highlighter {
     heex_trees: Vec<HeexTree>,
     regions: Vec<crate::extract::HeexRegion>,
     has_heex: ((u64, u64), bool),
+    /// Test-only: produce captures with the real tree-sitter queries instead of the rules.
+    #[cfg(test)]
+    oracle: Option<oracle::QueryEngine>,
 }
 
 impl std::fmt::Debug for Highlighter {
@@ -259,17 +274,15 @@ impl Default for Highlighter {
 }
 
 impl Highlighter {
-    /// Creates a highlighter. The first call in a process compiles the queries (~ms).
+    /// Creates a highlighter (a HEEx parser and empty buffers; no query compile).
     pub fn new() -> Self {
-        highlight_query();
-        heex_query();
-        sigil_query();
+        tables();
         let mut heex_parser = Parser::new();
         heex_parser
             .set_language(&Grammar::get().heex)
             .expect("bundled tree-sitter-heex grammar is ABI-compatible");
         Self {
-            cursor: QueryCursor::new(),
+            cursor: CursorSlot::default(),
             caps: Vec::new(),
             paint: Vec::new(),
             heex_parser,
@@ -277,7 +290,19 @@ impl Highlighter {
             heex_trees: Vec::new(),
             regions: Vec::new(),
             has_heex: ((u64::MAX, u64::MAX), false),
+            #[cfg(test)]
+            oracle: None,
         }
+    }
+
+    /// Test-only: a highlighter that runs tree-sitter-elixir's and tree-sitter-heex's
+    /// `highlights.scm` through `tree_sitter::Query` (the engine the rules replace, ~95 ms to
+    /// compile once per process). The comparison tests use it as the oracle.
+    #[cfg(test)]
+    fn query_oracle() -> Self {
+        let mut h = Self::new();
+        h.oracle = Some(oracle::QueryEngine::new());
+        h
     }
 
     /// Highlights `range` of `file` into `out` (cleared first), including `~H` templates.
@@ -290,11 +315,17 @@ impl Highlighter {
         out: &mut Vec<HighlightSpan>,
     ) {
         let src = file.text().as_bytes();
-        let Some((r0, r1)) = self.paint_elixir(file.tree(), src, range) else {
+        let (r0, r1) = (range.start.min(src.len()), range.end.min(src.len()));
+        if r0 >= r1 {
             out.clear();
             return;
-        };
-        self.find_heex(file, r0, r1);
+        }
+        // Whole-file byte scan once per document version, not per frame.
+        let key = (file.id(), file.version());
+        if self.has_heex.0 != key {
+            self.has_heex = (key, memchr::memmem::find(src, b"~H").is_some());
+        }
+        self.paint_elixir(file.tree(), src, r0, r1, self.has_heex.1);
         if !self.regions.is_empty() {
             self.paint_heex(file, r0, r1);
         }
@@ -310,109 +341,55 @@ impl Highlighter {
         range: Range<usize>,
         out: &mut Vec<HighlightSpan>,
     ) {
-        match self.paint_elixir(tree, src, range) {
-            Some((r0, _)) => self.emit(r0, out),
-            None => out.clear(),
+        let (r0, r1) = (range.start.min(src.len()), range.end.min(src.len()));
+        if r0 >= r1 {
+            out.clear();
+            return;
         }
+        self.paint_elixir(tree, src, r0, r1, false);
+        self.emit(r0, out);
     }
 
-    /// Collects captures of `hq` over `tree` in `r0..r1` into `caps`, sorted for painting.
-    fn collect(
-        cursor: &mut QueryCursor,
-        caps: &mut Vec<Cap>,
-        hq: &HighlightQuery,
-        tree: &Tree,
-        src: &[u8],
-        r0: usize,
-        r1: usize,
-    ) {
-        caps.clear();
-        cursor.set_byte_range(r0..r1);
-        let mut it = cursor.captures(&hq.query, tree.root_node(), src);
-        while let Some((m, i)) = it.next() {
-            let c = m.captures()[*i];
-            let Some(kind) = hq.kinds[c.index as usize] else {
-                continue;
-            };
-            let ns = c.node.start_byte();
-            let ne = c.node.end_byte();
-            let s = ns.max(r0);
-            let e = ne.min(r1);
-            if s >= e {
-                continue;
-            }
-            caps.push(Cap {
-                node_start: ns as u32,
-                node_end: ne as u32,
-                pattern: m.pattern_index as u32,
-                start: s as u32,
-                end: e as u32,
-                kind: kind as u8,
-            });
-        }
+    /// Sorts `caps` for painting and paints them over `paint` (which starts at `r0`).
+    fn paint_caps(caps: &mut [Cap], paint: &mut [u8], r0: usize) {
         // Outer nodes first, then inner; same node: earlier pattern first. Painting in this
         // order makes inner nodes and later patterns win (tree-sitter-highlight semantics).
         caps.sort_unstable_by_key(|c| (c.node_start, std::cmp::Reverse(c.node_end), c.pattern));
-    }
-
-    fn paint_caps(&mut self, r0: usize) {
-        for c in &self.caps {
-            self.paint[c.start as usize - r0..c.end as usize - r0].fill(c.kind);
+        for c in caps.iter() {
+            paint[c.start as usize - r0..c.end as usize - r0].fill(c.kind);
         }
     }
 
-    fn paint_elixir(
-        &mut self,
-        tree: &Tree,
-        src: &[u8],
-        range: Range<usize>,
-    ) -> Option<(usize, usize)> {
-        let r0 = range.start.min(src.len());
-        let r1 = range.end.min(src.len());
-        if r0 >= r1 {
-            return None;
-        }
-        Self::collect(
-            &mut self.cursor,
-            &mut self.caps,
-            highlight_query(),
-            tree,
-            src,
-            r0,
-            r1,
-        );
-        self.paint.clear();
-        self.paint.resize(r1 - r0, 0);
-        self.paint_caps(r0);
-        Some((r0, r1))
-    }
-
-    /// `~H` regions overlapping the window, from the tree (not from `symbols()`, which may be
-    /// deferred), into `self.regions`.
-    fn find_heex(&mut self, file: &ParsedFile, r0: usize, r1: usize) {
+    /// Paints the Elixir layer of `r0..r1` and, with `heex`, collects the `~H` regions
+    /// overlapping it into `self.regions`.
+    fn paint_elixir(&mut self, tree: &Tree, src: &[u8], r0: usize, r1: usize, heex: bool) {
+        self.caps.clear();
         self.regions.clear();
-        let src = file.text().as_bytes();
-        // Whole-file byte scan once per document version, not per frame.
-        let key = (file.id(), file.version());
-        if self.has_heex.0 != key {
-            self.has_heex = (key, memchr::memmem::find(src, b"~H").is_some());
-        }
-        if !self.has_heex.1 {
-            return;
-        }
-        let q = sigil_query();
-        self.cursor.set_byte_range(r0..r1);
-        let mut it = self.cursor.captures(q, file.tree().root_node(), src);
-        while let Some((m, i)) = it.next() {
-            let node = m.captures()[*i].node;
+        let regions = &mut self.regions;
+        let mut on_sigil = |node: Node<'_>| {
             if let Some(h) = crate::extract::heex_region(node, src)
                 && (h.content.start_byte as usize) < r1
                 && (h.content.end_byte as usize) > r0
                 && h.content.start_byte < h.content.end_byte
             {
-                self.regions.push(h);
+                regions.push(h);
             }
+        };
+        let sigils: Option<&mut dyn FnMut(Node<'_>)> =
+            if heex { Some(&mut on_sigil) } else { None };
+        #[cfg(test)]
+        if let Some(o) = self.oracle.as_mut() {
+            o.collect_elixir(tree, src, r0, r1, &mut self.caps, sigils);
+            self.paint.clear();
+            self.paint.resize(r1 - r0, 0);
+            Self::paint_caps(&mut self.caps, &mut self.paint, r0);
+            return;
         }
+        let c = self.cursor.at(tree.root_node());
+        rules::collect_elixir(tables(), c, src, r0, r1, &mut self.caps, sigils);
+        self.paint.clear();
+        self.paint.resize(r1 - r0, 0);
+        Self::paint_caps(&mut self.caps, &mut self.paint, r0);
     }
 
     fn paint_heex(&mut self, file: &ParsedFile, r0: usize, r1: usize) {
@@ -455,16 +432,17 @@ impl Highlighter {
             // Template text replaces the sigil colouring; tags and attributes paint on top.
             self.paint[w0 - r0..w1 - r0].fill(HighlightKind::Plain as u8);
             debug_assert!(self.heex_trees[idx].end as usize == ce);
-            Self::collect(
-                &mut self.cursor,
-                &mut self.caps,
-                heex_query(),
-                &self.heex_trees[idx].tree,
-                src,
-                w0,
-                w1,
-            );
-            self.paint_caps(r0);
+            self.caps.clear();
+            let tree = &self.heex_trees[idx].tree;
+            #[cfg(test)]
+            if let Some(o) = self.oracle.as_mut() {
+                o.collect_heex(tree, src, w0, w1, &mut self.caps);
+                Self::paint_caps(&mut self.caps, &mut self.paint, r0);
+                continue;
+            }
+            let c = self.cursor.at(tree.root_node());
+            rules::collect_heex(tables(), c, w0, w1, &mut self.caps);
+            Self::paint_caps(&mut self.caps, &mut self.paint, r0);
         }
     }
 

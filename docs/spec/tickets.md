@@ -822,7 +822,7 @@ Asked for by the founder: stop re-checking everything when only a little changed
 
 
 ### P-05 — Startup critical path on a real GPU
-**Status:** in progress · **Depends on:** A-13, B-02 · **Crates:** `ide-index`, `ide-ui`, `xtask` · **Spec:** §3.1, T5 · **Budgets:** `ttw.s1`, `launch.cold`; floor redefined
+**Status:** done (ADRs 0330–0333, `docs/perf/p-05-startup.md`; ADR 0332's `perf/e2e.toml` change applied at merge). Intel GPU, warm shader cache: `ttw.s1` p50 115.7 → 57.1 ms, 10.4 ms above the new floor. GPUI upstream recommendations in ADR 0333 not yet filed · **Depends on:** A-13, B-02 · **Crates:** `ide-index`, `ide-ui`, `xtask` · **Spec:** §3.1, T5 · **Budgets:** `ttw.s1`, `launch.cold`; floor redefined
 
 **Why (founder, 2026-12-18):** about 100 ms to open the app and show a file is about 300 million cycles at 3 GHz, which is far more than the work requires. Lead measurement, same release binary and the `library` fixture, on this laptop (i7-11850H) under Xvfb:
 
@@ -838,6 +838,18 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 **Scope:** highlighting without a run-time query compile, with output identical to today's; a GPU mode for perf-e2e (`--device /dev/dri`, ANV, `MESA_VK_WSI_DEBUG=sw`, cold and warm driver shader cache); the floor redefined as exec + GPUI init + window + one frame (no avoidable IDE work); a breakdown of GPUI init (~14 ms) and window creation (~35 ms) on the GPU, cutting what is ours.
 
 **Acceptance:** highlight spans identical to the query engine on every fixture and the `phoenix-with-deps` sources (comparison test); startup highlight cost < 1 ms; per-edit highlight cost not worse (instruction bench); `ttw.s1` on the GPU within ~10 ms of the new floor, before/after reported for both renderers.
+
+
+### P-06 — Caches on the app's open path
+**Status:** ready · **Depends on:** P-01, P-03, P-05, B-03 · **Crates:** `ide-ui`, `ide-index`, `ide-fs` · **Spec:** ST-01, T5 · **Budgets:** `ttw.s1`, `ttw.s2`, `open.warm`, `index.open_cached`
+
+**Why:** P-01 and P-03 built caches the app never uses. The GUI still walks the whole tree on every open instead of starting from the saved snapshot (`FsWorkspace::open_with(.., Some(Persist::default()))`, ADR 0302). It also builds no workspace index at all, so the dependency cache (`index_workspace_cached`, `DepCache::with_project_cache`, ADRs 0260–0262 and 0303) has nothing to serve. Syntactic go-to-module (C-04 stage 2), workspace symbol search and the application browser (C-03) wait on that index.
+
+**Goal:** a reopened project starts from saved state, and the workspace index is built in the background from the caches, never on the UI thread or the `ttw.s1` path.
+
+**Scope:** open folders through `open_with` with `Persist`; build the workspace index after the first tree on a worker through `index_workspace_cached` with one app-wide `DepCache` (project cache on), rebuilt on `mix.lock` change and after `deps.get`; publish it to the UI as one pointer swap; mark a phase when it is ready (`index.workspace_ready`); syntactic workspace symbol search and go-to-module from it, labelled syntactic, merged with Expert where C-04 already does so.
+
+**Acceptance:** warm reopen of `phoenix-with-deps` with a saved snapshot: `ttw.s1` and `ttw.s2` not worse than cold-walk opens, and the tree is shown before the walk would have finished (report both). The workspace index on a warm reopen comes from the cache (hits reported) within the `index.open_cached` budget plus IDE overhead. No `edit.input` regression while the index builds. A perf-e2e scenario for warm reopen, proposed for the lead.
 
 ---
 
