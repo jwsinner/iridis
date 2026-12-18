@@ -93,6 +93,32 @@ p50s move between runs; p95 work and painted frames agree. The branch does on th
 thread what main's outline patch did on each pause (compare the outline, store it), then
 builds the model off the thread.
 
+**`ttw.s3`** (library, trusted, Expert from a shared cache, 12 pairs, software, load
+average ~20): main p50 3,894 ms, branch 4,045 ms, paired median −83 ms, branch slower in
+3 / 12; both have a tail to 10 s and more under load. Before `ttw.s3` the branch only adds
+the `minQueryLength` setting notification and takes the probe's module names from the
+index.
+
+## perf-e2e trial (ADR 0424)
+
+`--scenarios-file` with ADR 0424's text, `--runs 5`, llvmpipe, one invocation per
+binary (load average 16–23), p50 / p95 ms:
+
+| Scenario | Metric | main | branch |
+|---|---|---:|---:|
+| ttw-library-cold | `ttw.s1.cold` | 88.0 / 108.8 | 93.1 / 103.0 |
+| ttw-library-cold | `ttw.s2.cold` | 80.6 / 100.7 | 120.3 / 136.1 |
+| ttw-library-cold | `app.browser.cold` | – | 120.3 / 136.1 |
+| ttw-phoenix-cold | `ttw.s1.cold` | 89.0 / 92.1 | 86.7 / 91.9 |
+| ttw-phoenix-cold | `ttw.s2.cold` | 959.7 / 1003.3 | 146.4 / 151.7 |
+| ttw-phoenix-cold | `app.browser.cold` | – | 146.4 / 151.7 |
+| ttw-phoenix-warm | `ttw.s2.warm` | 966.8 / 984.5 | 120.0 / 122.2 |
+| ttw-phoenix-warm | `app.browser.warm` | – | 120.0 / 122.2 |
+
+The main binary was built in the same target directory after the branch, so it links
+the branch's `ide-perf` (one more `Phase` variant, unused by main); its `ide-ui` is
+main's.
+
 ## Reproduce
 ```sh
 # Scripts used (not committed): a loop in iridis-linux-run:spike running
