@@ -12,3 +12,4 @@ decision and the Gate A record. Other decisions start at 0005.
 |---|---|---|
 | [0005](0005-interim-ci-and-repository.md) | Interim CI tiers and private GitHub repository | accepted |
 | [0006](0006-hot-crate-lint-mechanism.md) | Hot-crate code rules via per-crate clippy.toml | accepted |
+| [0011](0011-process-supervision.md) | Owned-process supervision: own PTY layer, process groups/Job Objects, stop escalation timings, priority | accepted |
