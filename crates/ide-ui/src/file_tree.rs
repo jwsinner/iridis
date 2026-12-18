@@ -89,13 +89,24 @@ impl EventEmitter<FileTreeEvent> for FileTree {}
 
 const ROW_H: f32 = 24.;
 const INDENT: f32 = 14.;
+/// Left inset of a depth-0 row inside its selection shape.
+const INSET: f32 = 4.;
+/// The disclosure chevron's column.
+const CHEVRON_W: f32 = 14.;
+/// The git status letter's column.
+const GIT_W: f32 = 12.;
 
 actions!(file_tree, [Up, Down, Left, Right, Open]);
 
 /// Key bindings for the tree (context `FileTree`).
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(bindings());
+}
+
+/// The tree's default bindings.
+pub fn bindings() -> Vec<KeyBinding> {
     let ctx = Some("FileTree");
-    cx.bind_keys([
+    let mut out = vec![
         KeyBinding::new("up", Up, ctx),
         KeyBinding::new("down", Down, ctx),
         KeyBinding::new("left", Left, ctx),
@@ -103,15 +114,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Open, ctx),
         KeyBinding::new("f2", crate::actions::RenameEntry, ctx),
         KeyBinding::new("delete", crate::actions::DeleteEntry, ctx),
-    ]);
+    ];
     // Finder's Move to Trash shortcut; Mac keyboards have no forward-delete key (ADR 0372).
     if cfg!(target_os = "macos") {
-        cx.bind_keys([KeyBinding::new(
+        out.push(KeyBinding::new(
             "cmd-backspace",
             crate::actions::DeleteEntry,
             ctx,
-        )]);
+        ));
     }
+    out
 }
 
 impl FileTree {
@@ -415,8 +427,9 @@ impl FileTree {
             theme.list_hover,
             theme.blue,
         );
+        let sel_inactive = crate::design::colors(cx).selected_inactive;
+        // Visible focus (B-07): the selection is accent-tinted only while the tree has focus.
         let focused = self.focus.contains_focused(window, cx);
-        let ring = theme.ring;
         let git = self.git.clone();
         let weak = cx.entity().downgrade();
         let mut out = Vec::with_capacity(range.len());
@@ -433,7 +446,7 @@ impl FileTree {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .pl(px(6. + (e.depth + 1) as f32 * INDENT + 14.))
+                        .pl(px(INSET + 4. + (e.depth + 1) as f32 * INDENT + CHEVRON_W))
                         .text_ui()
                         .text_color(muted)
                         .child(Spinner::new().xsmall().color(muted))
@@ -485,60 +498,63 @@ impl FileTree {
                     .id(("ft", ix as usize))
                     .h(px(ROW_H))
                     .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .pl(px(6. + e.depth as f32 * INDENT))
-                    .pr_2()
-                    .text_ui()
-                    .text_color(match git_badge {
-                        Some((_, c)) if !dimmed => c,
-                        _ if dimmed => muted,
-                        _ => fg,
-                    })
-                    .when(selected, |d| d.bg(sel_bg))
-                    .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
-                    .when(selected && focused, |d| d.border_l_2().border_color(ring))
+                    .px(crate::design::space::S1)
                     .child(
                         div()
-                            .w(px(14.))
-                            .flex_none()
-                            .children(chevron.map(|c| Icon::new(c).xsmall().text_color(muted))),
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .pl(px(INSET + e.depth as f32 * INDENT))
+                            .pr(crate::design::space::S1_5)
+                            .text_ui()
+                            .text_color(match git_badge {
+                                Some((_, c)) if !dimmed => c,
+                                _ if dimmed => muted,
+                                _ => fg,
+                            })
+                            .rounded(radius::SM)
+                            .when(selected, |d| {
+                                d.bg(if focused { sel_bg } else { sel_inactive })
+                            })
+                            .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
+                            .child(
+                                div()
+                                    .w(px(CHEVRON_W))
+                                    .flex_none()
+                                    .children(chevron.map(|c| {
+                                        Icon::new(c).size(crate::design::icon::XS).text_color(muted)
+                                    })),
+                            )
+                            .child(Icon::new(icon).size(crate::design::icon::SM).text_color(
+                                if e.is_dir && !dimmed {
+                                    folder_color
+                                } else {
+                                    muted
+                                },
+                            ))
+                            .child(div().truncate().child(name))
+                            .when(link, |d| {
+                                d.child(
+                                    Icon::new(IconName::ExternalLink).xsmall().text_color(muted),
+                                )
+                            })
+                            .when(!badge.is_empty(), |d| {
+                                d.child(crate::design::ui::badge(badge, None, cx).ml_auto())
+                            })
+                            .when_some(git_badge, |d, (letter, color)| {
+                                d.child(
+                                    div()
+                                        .when(badge.is_empty(), |d| d.ml_auto())
+                                        .flex_none()
+                                        .w(px(GIT_W))
+                                        .text_small()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(color)
+                                        .child(if e.is_dir { "•" } else { letter }),
+                                )
+                            }),
                     )
-                    .child(Icon::new(icon).small().text_color(if e.is_dir && !dimmed {
-                        folder_color
-                    } else {
-                        muted
-                    }))
-                    .child(div().truncate().child(name))
-                    .when(link, |d| {
-                        d.child(Icon::new(IconName::ExternalLink).xsmall().text_color(muted))
-                    })
-                    .when(!badge.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .ml_auto()
-                                .px_1()
-                                .rounded(radius::SM)
-                                .border_1()
-                                .border_color(muted)
-                                .text_small()
-                                .text_color(muted)
-                                .child(badge),
-                        )
-                    })
-                    .when_some(git_badge, |d, (letter, color)| {
-                        d.child(
-                            div()
-                                .when(badge.is_empty(), |d| d.ml_auto())
-                                .flex_none()
-                                .w(px(12.))
-                                .text_small()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color)
-                                .child(if e.is_dir { "•" } else { letter }),
-                        )
-                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.focus.clone(), cx);
                         this.activate(ix, cx);

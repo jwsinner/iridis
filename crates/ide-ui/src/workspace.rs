@@ -14,7 +14,7 @@
 //! the restored active file, focused; `index.syntactic_ready` (`ttw.s2`) the moment the
 //! outline and symbol search are built. `ttw.s3`/`ttw.s4` come from [`ProjectServices`].
 
-use crate::design::{TypeScale as _, radius};
+use crate::design::{TypeScale as _, size};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,8 +22,7 @@ use std::time::Instant;
 
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_resizable, resizable_panel,
-    v_resizable,
+    ActiveTheme as _, Icon, IconName, WindowExt as _, h_resizable, resizable_panel, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -223,6 +222,8 @@ impl Workspace {
         crate::runtime_ui::view::bind_keys(cx);
         crate::toolchain_ui::bind_keys(cx);
         crate::outline::bind_keys(cx);
+        // Last, so its lines win over every default above (ADR 0454).
+        crate::keymap::apply(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|cx| OutlineView::new(window, cx));
         let editors = cx.new(Editors::new);
@@ -300,6 +301,7 @@ impl Workspace {
                         this.app_buffer_outline(path.clone(), outline.clone(), cx)
                     }
                     EditorsEvent::Saved(path) => {
+                        this.user_file_saved(path, cx);
                         this.format_saved(path);
                         this.services.update(cx, |s, cx| s.file_changed(path, cx));
                         this.tests_saved(path, cx);
@@ -373,10 +375,6 @@ impl Workspace {
                         this.lsp_ui.bottom = Some(lsp_ui::Bottom::Run);
                         cx.notify();
                     }
-                    StatusEvent::Git => {
-                        this.show_nav(NavTab::Changes, cx);
-                        this.git_refresh(cx);
-                    }
                     StatusEvent::Toolchain => this.open_toolchain(window, cx),
                     StatusEvent::Warm => this.warm_status_clicked(cx),
                 },
@@ -396,6 +394,10 @@ impl Workspace {
                     this.reload_trust(cx);
                     this.git_window_activated();
                 }
+            }),
+            // Light/dark follows the OS when the theme setting is System (B-07, ADR 0452).
+            cx.observe_window_appearance(window, |_, window, cx| {
+                crate::design::system_appearance_changed(window, cx)
             }),
         ];
 
@@ -1034,7 +1036,7 @@ impl Workspace {
                 } else {
                     format!("Restore unsaved changes to {count} files?")
                 })
-                .w(px(560.))
+                .w(size::DIALOG_SM)
                 .close_button(false)
                 .child(
                     div()
@@ -1264,7 +1266,7 @@ impl Workspace {
             PickerMode::Commands => {
                 let trusted = self.trust_ui.trusted;
                 PickerSource::Palette(
-                    command_items(trusted),
+                    command_items(trusted, cx),
                     actions::COMMANDS.iter().map(|c| c.aliases).collect(),
                 )
             }
@@ -1430,7 +1432,7 @@ impl Workspace {
             });
             dialog
                 .title("About Iridis / Performance")
-                .w(px(640.))
+                .w(size::DIALOG)
                 .child(div().flex().flex_col().gap_1().children(rows))
         });
     }
@@ -1610,8 +1612,8 @@ impl Render for Workspace {
                 .child(resizable_panel().child(center))
                 .child(
                     resizable_panel()
-                        .size(px(220.))
-                        .size_range(px(96.)..px(640.))
+                        .size(size::DOCK)
+                        .size_range(size::DOCK_RANGE)
                         .child(bottom),
                 )
                 .into_any_element(),
@@ -1622,8 +1624,8 @@ impl Render for Workspace {
             h_resizable("workspace-split")
                 .child(
                     resizable_panel()
-                        .size(px(300.))
-                        .size_range(px(180.)..px(640.))
+                        .size(size::SIDEBAR)
+                        .size_range(size::SIDEBAR_RANGE)
                         .child(nav),
                 )
                 .child(resizable_panel().child(editors))
@@ -1642,6 +1644,8 @@ impl Render for Workspace {
             .bg(bg)
             .text_color(fg)
             .font_family(font)
+            // The type scale's default for everything below (ADR 0451).
+            .text_ui()
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_open_folder(window, cx)),
             )
@@ -1687,6 +1691,24 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|_, _: &ToggleTheme, window, cx| crate::theme::toggle(window, cx)),
             )
+            .on_action(cx.listener(|_, _: &ThemeLight, _, cx| {
+                crate::design::set_pref(crate::settings::ThemePref::Light, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ThemeDark, _, cx| {
+                crate::design::set_pref(crate::settings::ThemePref::Dark, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ThemeSystem, _, cx| {
+                crate::design::set_pref(crate::settings::ThemePref::System, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ZoomIn, _, cx| crate::design::zoom(1., cx)))
+            .on_action(cx.listener(|_, _: &ZoomOut, _, cx| crate::design::zoom(-1., cx)))
+            .on_action(cx.listener(|_, _: &ZoomReset, _, cx| crate::design::zoom(0., cx)))
+            .on_action(cx.listener(|this, _: &OpenSettingsFile, window, cx| {
+                this.open_user_file(crate::settings::FILE, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenKeymapFile, window, cx| {
+                this.open_user_file(crate::keymap::FILE, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleNavigator, _, cx| {
                 this.nav_visible = !this.nav_visible;
                 cx.notify();
@@ -2093,7 +2115,7 @@ fn file_items(tree: &ProjectTree) -> (Vec<PickerItem>, ide_search::Candidates) {
 
 /// Palette rows. Commands that run project code are shown disabled, with the reason, in
 /// an untrusted folder (ADR 0135; C-05 step 6).
-fn command_items(trusted: bool) -> Arc<[PickerItem]> {
+fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
     actions::COMMANDS
         .iter()
         .enumerate()
@@ -2101,7 +2123,7 @@ fn command_items(trusted: bool) -> Arc<[PickerItem]> {
             label_start: 0,
             label: SharedString::new_static(c.name),
             detail: SharedString::new_static(""),
-            right: crate::actions::shortcut_label(c.shortcut),
+            right: crate::keymap::label((c.action)().as_ref(), c.shortcut, cx),
             badge: "",
             payload: Payload::Command(i),
             disabled: match c.name {

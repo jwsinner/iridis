@@ -121,12 +121,15 @@ pub fn button(
     border: Hsla,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    // A compact outline button (ADR 0453): the control height of a header, tokens only.
     let d = div()
         .id(id)
         .flex_none()
-        .px_2()
-        .py(px(1.))
-        .rounded(radius::SM)
+        .h(crate::design::size::ICON_BUTTON)
+        .flex()
+        .items_center()
+        .px(crate::design::space::S2)
+        .rounded(radius::MD)
         .border_1()
         .border_color(border)
         .text_small()
@@ -136,7 +139,7 @@ pub fn button(
             .hover(move |s| s.bg(hover))
             .on_click(on_click)
     } else {
-        d.opacity(0.45)
+        d.opacity(crate::design::opacity::DISABLED)
     }
 }
 
@@ -308,32 +311,26 @@ impl RuntimeView {
         );
         let (ok, warn, bad) = (theme.success, theme.warning, theme.danger);
         let svc = self.service.read(cx);
-        let close = div()
-            .id("runtime-close")
-            .px_1()
-            .rounded(radius::SM)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .child(Icon::new(IconName::Close).small())
-            .tooltip(|w, cx| Tooltip::new("Close (Escape)").build(w, cx))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(RuntimeViewEvent::Close)));
-        let mut bar = div()
-            .h(px(34.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .border_b_1()
-            .border_color(border)
-            .text_small();
+        let close =
+            crate::design::ui::icon_button("runtime-close", IconName::Close, "Close (Escape)", cx)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(RuntimeViewEvent::Close)));
+        let mut bar = crate::design::ui::panel_header(cx)
+            .gap(crate::design::space::S2)
+            .text_small()
+            .font_weight(FontWeight::NORMAL)
+            .child(
+                Icon::new(gpui_kit::assets::IconName::Activity)
+                    .size(crate::design::icon::SM)
+                    .text_color(fg),
+            )
+            .child(div().text_title().text_color(fg).child("Runtime"));
         let Some(slot) = svc.slot.as_ref() else {
-            let text = match svc.starting {
-                Some(k) => format!("RUNTIME · starting ({})…", k.label()),
-                None => "RUNTIME · nothing running".to_owned(),
+            let text: SharedString = match svc.starting {
+                Some(k) => format!("Starting ({})…", k.label()).into(),
+                None => "Nothing running".into(),
             };
             return bar
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(text))
+                .child(div().text_color(muted).child(text))
                 .child(div().flex_1())
                 .child(close)
                 .into_any_element();
@@ -392,7 +389,13 @@ impl RuntimeView {
             st.identity.session, st.identity.run_id, st.identity.root_pid
         );
         bar = bar
-            .child(div().size(px(8.)).rounded_full().bg(dot).flex_none())
+            .child(
+                div()
+                    .size(crate::design::size::DOT)
+                    .rounded_full()
+                    .bg(dot)
+                    .flex_none(),
+            )
             .child(
                 div()
                     .font_family(theme.mono_font_family.clone())
@@ -522,25 +525,43 @@ impl RuntimeView {
         } else {
             self.blocked.clone()
         };
+        use crate::design::{TypeScale as _, icon, space};
+        let _ = muted;
+        let p = *crate::design::colors(cx);
         div()
-            .p_4()
+            .p(space::S8)
             .flex()
             .flex_col()
-            .gap_2()
+            .items_center()
+            .gap(space::S2)
             .text_ui()
-            .child("Run the app to see its applications, supervision tree, processes and nodes.")
+            .text_center()
+            .child(
+                Icon::new(gpui_kit::assets::IconName::Activity)
+                    .size(icon::LG)
+                    .text_color(p.text_subtle),
+            )
+            .child(div().text_title().child("Nothing running"))
             .child(
                 div()
+                    .max_w(rems(30.))
+                    .text_color(p.text_muted)
+                    .child("Run the app to see its applications, supervision tree, processes and nodes."),
+            )
+            .child(
+                div()
+                    .pt(space::S2)
                     .flex()
-                    .gap_2()
+                    .gap(space::S2)
                     .child(run("runtime-run", RunKind::Run, cx))
                     .child(run("runtime-run-iex", RunKind::Iex, cx))
                     .child(run("runtime-run-plain", RunKind::Plain, cx)),
             )
             .child(
                 div()
+                    .max_w(rems(30.))
                     .text_small()
-                    .text_color(muted)
+                    .text_color(p.text_muted)
                     .child("Run and Run in IEx load the runtime helper into the VM (read-only); Run Plain starts the same command without it."),
             )
             .when_some(why, |d, why| {
@@ -548,7 +569,7 @@ impl RuntimeView {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(space::S2)
                         .text_small()
                         .child(div().text_color(warning).child(why))
                         .when(!self.trusted, |d| {

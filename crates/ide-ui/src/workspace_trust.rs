@@ -8,7 +8,7 @@
 //! the executing pipeline; revoking kills every token for the root at once (nothing new can
 //! start), stops the processes the services hold and reopens the services untrusted.
 
-use crate::design::{TypeScale as _, radius};
+use crate::design::{TypeScale as _, radius, size};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -395,7 +395,7 @@ impl Workspace {
             };
             dialog
                 .title("The project probe failed")
-                .w(px(640.))
+                .w(size::DIALOG)
                 .child(
                     div()
                         .flex()
@@ -464,7 +464,7 @@ impl Workspace {
             };
             dialog
                 .title("This folder is trusted")
-                .w(px(560.))
+                .w(size::DIALOG_SM)
                 .child(
                     div()
                         .flex()
@@ -546,7 +546,7 @@ impl Workspace {
                             }),
                     )
             });
-            dialog.title("Trusted Folders").w(px(620.)).child(
+            dialog.title("Trusted Folders").w(size::DIALOG).child(
                 div()
                     .flex()
                     .flex_col()
@@ -648,16 +648,12 @@ impl Workspace {
         if self.root.is_none() || self.trust_ui.trusted || self.trust_ui.banner_hidden {
             return None;
         }
-        let theme = cx.theme();
-        let (fg, muted, warn, border, code_bg) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.warning,
-            theme.border,
-            theme.muted,
-        );
+        use crate::design::{self, icon, space, ui};
+        let p = *design::colors(cx);
+        let (fg, muted, warn, border, danger) =
+            (p.text, p.text_muted, p.warning, p.border, p.danger);
         let code_style = HighlightStyle {
-            background_color: Some(code_bg),
+            background_color: Some(p.chip),
             color: Some(fg),
             ..HighlightStyle::default()
         };
@@ -665,44 +661,50 @@ impl Workspace {
             .with_highlights(self.trust_ui.code.iter().map(|r| (r.clone(), code_style)));
         let busy = self.trust_ui.busy;
         let explain = self.trust_ui.explain;
+        // Column widths of the capability table.
+        const RESTRICTED_COL: Pixels = px(96.);
+        const TRUSTED_COL: Pixels = px(220.);
         let table = explain.then(|| {
-            let cell = |t: &'static str, w: f32| div().w(px(w)).flex_none().child(t);
+            let cell = |t: &'static str, w: Pixels| div().w(w).flex_none().child(t);
             div()
                 .flex()
                 .flex_col()
-                .mt_1()
+                .mt(space::S1)
+                .max_w(rems(48.))
                 .text_small()
+                .bg(p.editor)
                 .border_1()
                 .border_color(border)
                 .rounded(radius::MD)
                 .child(
                     div()
                         .flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
+                        .gap(space::S2)
+                        .px(space::S3)
+                        .py(space::S1_5)
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted)
                         .border_b_1()
                         .border_color(border)
                         .child(div().flex_1().child("Capability"))
-                        .child(cell("Restricted", 80.))
-                        .child(cell("Trusted", 200.)),
+                        .child(cell("Restricted", RESTRICTED_COL))
+                        .child(cell("Trusted", TRUSTED_COL)),
                 )
                 .children(trust::CAPABILITIES.iter().map(|(what, r, t)| {
                     div()
                         .flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
+                        .gap(space::S2)
+                        .px(space::S3)
+                        .py(space::S1)
                         .child(div().flex_1().min_w_0().child(*what))
                         .child(
                             div()
-                                .w(px(80.))
+                                .w(RESTRICTED_COL)
                                 .flex_none()
                                 .text_color(if *r == "No" { warn } else { fg })
                                 .child(*r),
                         )
-                        .child(cell(t, 200.))
+                        .child(cell(t, TRUSTED_COL).text_color(muted))
                 }))
         });
         Some(
@@ -710,78 +712,84 @@ impl Workspace {
                 .id("trust-banner")
                 .flex_none()
                 .flex()
-                .flex_col()
-                .gap_2()
-                .px_4()
-                .py_3()
-                .bg(warn.opacity(0.08))
+                .gap(space::S3)
+                .px(space::S4)
+                .py(space::S3)
+                .bg(design::Palette::over(p.warning_tint, p.panel))
                 .border_b_1()
-                .border_color(warn.opacity(0.5))
+                .border_color(border)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_color(fg)
-                        .child(Icon::new(IconName::TriangleAlert).text_color(warn))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(trust::PROMPT_TITLE),
-                        ),
-                )
-                .child(div().text_ui().text_color(fg).child(body))
-                .children(
-                    self.trust_ui
-                        .error
-                        .clone()
-                        .map(|e| div().text_ui().text_color(theme.danger).child(e)),
+                    Icon::new(IconName::TriangleAlert)
+                        .size(icon::LG)
+                        .flex_none()
+                        .text_color(warn),
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Button::new("trust-folder")
-                                .label(if busy { "Trusting…" } else { "Trust folder" })
-                                .primary()
-                                .small()
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.trust_folder(window, cx);
-                                    this.refocus(window, cx);
-                                })),
+                        .flex_col()
+                        .gap(space::S2)
+                        .child(div().text_title().text_color(fg).child(trust::PROMPT_TITLE))
+                        .child(div().max_w(rems(56.)).text_color(muted).child(body))
+                        .children(
+                            self.trust_ui
+                                .error
+                                .clone()
+                                .map(|e| div().text_color(danger).child(e)),
                         )
-                        .child(
-                            Button::new("trust-keep-restricted")
-                                .label("Keep restricted")
-                                .outline()
-                                .small()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.keep_restricted(cx);
-                                    this.refocus(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("trust-explain")
-                                .label("What is restricted mode?")
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.trust_ui.explain = !this.trust_ui.explain;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().flex_1())
                         .child(
                             div()
-                                .text_small()
-                                .text_color(muted)
-                                .child("You can edit and search while you decide."),
-                        ),
+                                .flex()
+                                .items_center()
+                                .gap(space::S2)
+                                .pt(space::S1)
+                                .child(
+                                    Button::new("trust-folder")
+                                        .label(if busy { "Trusting…" } else { "Trust folder" })
+                                        .primary()
+                                        .small()
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.trust_folder(window, cx);
+                                            this.refocus(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("trust-keep-restricted")
+                                        .label("Keep restricted")
+                                        .outline()
+                                        .small()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.keep_restricted(cx);
+                                            this.refocus(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("trust-explain")
+                                        .label(if explain {
+                                            "Hide details"
+                                        } else {
+                                            "What is restricted mode?"
+                                        })
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.trust_ui.explain = !this.trust_ui.explain;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(ui::spacer())
+                                .child(
+                                    div()
+                                        .text_small()
+                                        .text_color(muted)
+                                        .child("You can edit and search while you decide."),
+                                ),
+                        )
+                        .children(table),
                 )
-                .children(table)
                 .into_any_element(),
         )
     }

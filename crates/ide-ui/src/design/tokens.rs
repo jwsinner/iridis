@@ -51,14 +51,19 @@ pub mod size {
     pub const ICON_BUTTON: Rems = rems(1.625);
     /// A small icon button inside a row (close a tab, run a test).
     pub const ICON_BUTTON_SM: Rems = rems(1.125);
-    /// A text control (button, input) at the default size.
-    pub const CONTROL: Rems = rems(1.75);
-    /// The command palette and quick open.
-    pub const PALETTE_WIDTH: Rems = rems(40.);
-    /// The default sidebar width (resizable).
-    pub const SIDEBAR: Pixels = px(280.);
-    /// The default bottom dock height (resizable).
-    pub const DOCK: Pixels = px(240.);
+    /// The command palette and quick open, and their distance from the window top.
+    pub const PALETTE_WIDTH: Rems = rems(42.5);
+    pub const PALETTE_TOP: Rems = rems(4.5);
+    /// Dialog widths: a confirmation and an information dialog (gpui-kit's dialog takes
+    /// pixels).
+    pub const DIALOG_SM: Pixels = px(560.);
+    pub const DIALOG: Pixels = px(640.);
+    /// The default sidebar width and its drag range.
+    pub const SIDEBAR: Pixels = px(300.);
+    pub const SIDEBAR_RANGE: std::ops::Range<Pixels> = px(180.)..px(640.);
+    /// The default bottom dock height and its drag range.
+    pub const DOCK: Pixels = px(220.);
+    pub const DOCK_RANGE: std::ops::Range<Pixels> = px(96.)..px(640.);
     /// The active tab's and active icon tab's indicator.
     pub const INDICATOR: Pixels = px(2.);
     /// A status dot (unsaved tab, running process).
@@ -96,36 +101,13 @@ pub mod radius {
     pub const FULL: Pixels = px(999.);
 }
 
-/// Border widths.
-pub mod border {
-    use super::*;
-    /// Every divider and outline.
-    pub const HAIRLINE: Pixels = px(1.);
-    /// The focus ring.
-    pub const FOCUS: Pixels = px(2.);
-}
+// Elevation: panels are flat and separated by hairlines; only things that float over the
+// window (menus, the palette, dialogs) are raised, by the `raised` surface, a border and
+// GPUI's `shadow_lg` (one analytic quad shadow, no blur filter; its llvmpipe frame cost is
+// in docs/perf/u-01-design.md).
 
-/// Elevation: panels are flat and separated by hairlines; only things that float over the
-/// window (popovers, the palette, dialogs) are raised, by a raised surface colour, a border
-/// and one small shadow. No blur filters; the shadow is GPUI's analytic quad shadow, measured
-/// on llvmpipe in docs/perf/u-01-design.md.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Elevation {
-    /// Panels, bars, the editor.
-    Flat,
-    /// Menus, tooltips, the palette.
-    Popover,
-    /// Dialogs.
-    Dialog,
-}
-
-impl Elevation {
-    /// Blur radius and vertical offset of this elevation's shadow (`None` when flat).
-    pub const fn shadow(self) -> Option<(Pixels, Pixels)> {
-        match self {
-            Elevation::Flat => None,
-            Elevation::Popover => Some((px(12.), px(4.))),
-            Elevation::Dialog => Some((px(24.), px(8.))),
-        }
-    }
+/// Opacity of a whole element (not of a colour: colours come from the palette).
+pub mod opacity {
+    /// A disabled control drawn without its own disabled colours.
+    pub const DISABLED: f32 = 0.45;
 }

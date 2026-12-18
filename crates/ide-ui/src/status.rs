@@ -52,8 +52,6 @@ pub enum StatusEvent {
     Problems,
     /// The tests item was clicked (opens the run dock).
     Tests,
-    /// The git item was clicked (CHANGES, refreshed).
-    Git,
     /// The toolchain item was clicked (the toolchain doctor; C-14).
     Toolchain,
     /// The warm-up item was clicked (opens the run dock at the warm-up's job).

@@ -7,7 +7,8 @@
 //! from [`TypeScale`]; a test fails on literal colours and sizes in views
 //! ([`lint`]).
 
-pub mod contrast;
+#[cfg(test)]
+mod contrast;
 pub mod fonts;
 #[cfg(test)]
 mod lint;
@@ -17,7 +18,7 @@ pub mod typography;
 pub mod ui;
 
 pub use palette::Palette;
-pub use tokens::{icon, radius, size, space};
+pub use tokens::{icon, opacity, radius, size, space};
 pub use typography::TypeScale;
 
 use gpui_kit::component::{Theme, ThemeMode};

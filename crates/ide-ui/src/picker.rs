@@ -9,7 +9,7 @@
 //! (`ListMatcher`, tested with `assert_allocs!`). Only visible rows are rendered and
 //! highlighted. ADR 0194.
 
-use crate::design::{TypeScale as _, radius};
+use crate::design::{TypeScale as _, radius, size};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -479,8 +479,8 @@ impl Render for Picker {
                         cx.listener(|_, _: &pa::Dismiss, _, cx| cx.emit(PickerEvent::Dismiss)),
                     )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .mt(px(72.))
-                    .w(px(680.))
+                    .mt(size::PALETTE_TOP)
+                    .w(size::PALETTE_WIDTH)
                     .max_w_full()
                     .h_auto()
                     .flex()

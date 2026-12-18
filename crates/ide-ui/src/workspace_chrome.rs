@@ -19,10 +19,7 @@ use crate::actions::{self, *};
 use crate::design::{self, TypeScale as _, icon, radius, size, space, ui};
 
 /// Where macOS draws the traffic lights in the bar: vertically centred in its 40 px.
-pub(crate) const TRAFFIC_LIGHTS: Point<Pixels> = Point {
-    x: px(14.),
-    y: px(13.),
-};
+pub(crate) const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(13.));
 
 /// A tooltip text built once (shortcut labels follow the OS, not the frame).
 fn once(
@@ -239,5 +236,84 @@ impl Workspace {
                 .child(content)
                 .into_any_element()
         }
+    }
+}
+
+/// Appearance keys a new settings file explains (it keeps comment lines as they are).
+const SETTINGS_HELP: &str = "\
+# Appearance (applied when this file is saved; ADR 0452):
+# ui.theme system|light|dark
+# ui.font_family <family>       ui.font_size <px, 10 to 22>
+# editor.font_family <family>   editor.font_size <px, 8 to 32>
+";
+
+impl Workspace {
+    /// Opens `settings.txt` or `keymap.txt` from the app-data directory in an editor tab,
+    /// writing a commented starting file first if there is none (one small write, on a
+    /// command).
+    pub(crate) fn open_user_file(
+        &mut self,
+        name: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dir) = crate::paths::data_dir() else {
+            return;
+        };
+        let path = dir.join(name);
+        if !path.exists() {
+            let text = if name == crate::keymap::FILE {
+                crate::keymap::template()
+            } else {
+                let mut t = crate::settings::Settings::load().to_text();
+                t.push_str(SETTINGS_HELP);
+                t
+            };
+            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text))
+            {
+                let msg = format!("Could not create {}: {e}", path.display());
+                self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                return;
+            }
+        }
+        self.open_file(path, None, window, cx);
+    }
+
+    /// A saved editor file: the settings file applies its appearance at once; the keymap
+    /// at the next launch (ADR 0454).
+    pub(crate) fn user_file_saved(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let name = path.file_name().and_then(|n| n.to_str());
+        if !matches!(name, Some(crate::settings::FILE | crate::keymap::FILE)) {
+            return;
+        }
+        let Some(dir) = crate::paths::data_dir() else {
+            return;
+        };
+        let parent = path.parent();
+        let ours = parent == Some(dir.as_path())
+            || parent.and_then(|p| p.canonicalize().ok()) == dir.canonicalize().ok();
+        if !ours {
+            return;
+        }
+        let msg = match name {
+            Some(crate::settings::FILE) => {
+                crate::design::reload(crate::settings::Settings::load().appearance, cx);
+                "Settings applied"
+            }
+            Some(crate::keymap::FILE) => {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                match crate::keymap::parse(&text).1.first() {
+                    Some((line, why)) => {
+                        let msg = format!("keymap.txt line {line}: {why}");
+                        self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                        return;
+                    }
+                    None => "Keymap saved: it applies when Iridis next starts",
+                }
+            }
+            _ => return,
+        };
+        self.status
+            .update(cx, |s, cx| s.notice(SharedString::new_static(msg), cx));
     }
 }

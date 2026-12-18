@@ -15,6 +15,15 @@ actions!(
         CommandPalette,
         GoToSymbol,
         ToggleTheme,
+        // Appearance and keys (B-07; ADRs 0452, 0454).
+        ThemeLight,
+        ThemeDark,
+        ThemeSystem,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        OpenSettingsFile,
+        OpenKeymapFile,
         ToggleNavigator,
         ShowFiles,
         ShowOutline,
@@ -124,9 +133,14 @@ macro_rules! sk {
 
 /// Bind keys and global actions.
 pub fn init(cx: &mut App) {
+    cx.bind_keys(default_bindings());
+}
+
+/// The workspace's and the picker's default bindings (the user keymap goes over them).
+pub fn default_bindings() -> Vec<KeyBinding> {
     let ws = Some(WORKSPACE);
     let pk = Some(PICKER);
-    cx.bind_keys([
+    vec![
         KeyBinding::new(sk!("o"), OpenFolder, ws),
         KeyBinding::new(sk!("s"), Save, ws),
         KeyBinding::new(sk!("w"), CloseTab, ws),
@@ -194,7 +208,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pagedown", picker::PageDown, pk),
         KeyBinding::new("enter", picker::Confirm, pk),
         KeyBinding::new("escape", picker::Dismiss, pk),
-    ]);
+        // Zoom (B-07): every editor's and browser's keys; `=` is the unshifted `+`.
+        KeyBinding::new(sk!("="), ZoomIn, ws),
+        KeyBinding::new(sk!("+"), ZoomIn, ws),
+        KeyBinding::new(sk!("-"), ZoomOut, ws),
+        KeyBinding::new(sk!("0"), ZoomReset, ws),
+        // Settings: macOS's Cmd+, (Ctrl+, elsewhere, as in VS Code).
+        KeyBinding::new(sk!(","), OpenSettingsFile, ws),
+    ]
 }
 
 /// `s`, a shortcut in Windows/Linux notation (`Ctrl+Shift+P`), as this OS shows it. On
@@ -668,6 +689,54 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(ToolchainDoctor),
     },
     CommandSpec {
+        name: "Theme: Light",
+        aliases: "appearance colour color scheme bright",
+        shortcut: "",
+        action: || Box::new(ThemeLight),
+    },
+    CommandSpec {
+        name: "Theme: Dark",
+        aliases: "appearance colour color scheme night",
+        shortcut: "",
+        action: || Box::new(ThemeDark),
+    },
+    CommandSpec {
+        name: "Theme: Follow System",
+        aliases: "appearance colour color scheme auto os",
+        shortcut: "",
+        action: || Box::new(ThemeSystem),
+    },
+    CommandSpec {
+        name: "Zoom In",
+        aliases: "font size bigger larger text scale",
+        shortcut: "Ctrl+=",
+        action: || Box::new(ZoomIn),
+    },
+    CommandSpec {
+        name: "Zoom Out",
+        aliases: "font size smaller text scale",
+        shortcut: "Ctrl+-",
+        action: || Box::new(ZoomOut),
+    },
+    CommandSpec {
+        name: "Reset Zoom",
+        aliases: "font size default actual text scale",
+        shortcut: "Ctrl+0",
+        action: || Box::new(ZoomReset),
+    },
+    CommandSpec {
+        name: "Open Settings File",
+        aliases: "preferences configuration options font theme",
+        shortcut: "Ctrl+,",
+        action: || Box::new(OpenSettingsFile),
+    },
+    CommandSpec {
+        name: "Open Keymap File",
+        aliases: "keyboard shortcuts key bindings rebind keys",
+        shortcut: "",
+        action: || Box::new(OpenKeymapFile),
+    },
+    CommandSpec {
         name: "Toggle Light/Dark Theme",
         aliases: "theme color scheme appearance dark mode light mode",
         shortcut: "",
@@ -743,7 +812,70 @@ pub const COMMANDS: &[CommandSpec] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{COMMANDS, mac_label};
+    use super::{COMMANDS, default_bindings, mac_label};
+    use gpui_kit::{KeyBinding, generate_list_of_all_registered_actions};
+
+    /// macOS application-menu actions: bound to Cmd+H etc. by `macos::init` and reached
+    /// from the menu bar; there is nothing to hide on other systems.
+    const MENU_ONLY: &[&str] = &[
+        "iridis::HideApp",
+        "iridis::HideOtherApps",
+        "iridis::ShowAllApps",
+    ];
+
+    /// Every Iridis action is reachable from the keyboard: it has a default binding or a
+    /// palette entry (Ctrl/Cmd+Shift+P), which is itself bound (B-07, ADR 0454).
+    #[test]
+    fn every_action_is_reachable_by_keyboard() {
+        let palette: Vec<&str> = COMMANDS.iter().map(|c| (c.action)().name()).collect();
+        let mut bindings = default_bindings();
+        bindings.extend(crate::file_tree::bindings());
+        let bound: Vec<&str> = bindings.iter().map(|b| b.action().name()).collect();
+        assert!(bound.contains(&"iridis::CommandPalette"));
+        let missing: Vec<&str> = generate_list_of_all_registered_actions()
+            .map(|a| a.name)
+            .filter(|n| n.starts_with("iridis::"))
+            .filter(|n| !palette.contains(n) && !bound.contains(n) && !MENU_ONLY.contains(n))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "no key binding or palette entry: {missing:?}"
+        );
+    }
+
+    /// The shortcut the palette shows for a command is a default binding of its keys, to
+    /// that command's action (or to the editor's own action it forwards to).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn palette_shortcuts_are_the_default_bindings() {
+        let mut bindings = default_bindings();
+        bindings.extend(crate::file_tree::bindings());
+        let chords = |b: &KeyBinding| -> Vec<String> {
+            b.keystrokes()
+                .iter()
+                .map(|k| crate::keymap::format_keys(std::slice::from_ref(k), false))
+                .collect()
+        };
+        // "Shift+Alt+F" and "Alt+Shift+F" are the same chord.
+        let norm = |c: &str| -> String {
+            let mut parts: Vec<&str> = c.split('+').collect();
+            let key = parts.pop().unwrap_or("");
+            parts.sort_unstable();
+            parts.push(key);
+            parts.join("+").to_uppercase()
+        };
+        for c in COMMANDS.iter().filter(|c| !c.shortcut.is_empty()) {
+            let keys = c.shortcut.split(" (").next().unwrap_or("");
+            let want: Vec<String> = keys.split(' ').map(norm).collect();
+            let name = (c.action)().name();
+            let hit = bindings.iter().any(|b| {
+                let got: Vec<String> = chords(b).iter().map(|c| norm(c)).collect();
+                got == want
+                    && (b.action().name() == name || !b.action().name().starts_with("iridis::"))
+            });
+            assert!(hit, "{}: no default binding for {}", c.name, c.shortcut);
+        }
+    }
 
     #[test]
     fn mac_labels_follow_the_macos_bindings() {

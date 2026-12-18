@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-const FILE: &str = "settings.txt";
+pub const FILE: &str = "settings.txt";
 const HEADER: &str = "iridis-settings 1";
 const KEY_STALE: &str = "tests.stale_on_save";
 const KEY_FORMAT: &str = "format.on_save";

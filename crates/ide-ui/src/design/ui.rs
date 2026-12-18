@@ -5,7 +5,6 @@ use gpui_kit::component::Icon;
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _,
 };
 
 use super::{Palette, TypeScale as _, colors, icon, radius, size, space};
@@ -13,8 +12,6 @@ use super::{Palette, TypeScale as _, colors, icon, radius, size, space};
 /// The tone of a banner, badge or status text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
-    /// Neutral information.
-    Info,
     /// Done, passed, found.
     Success,
     /// Needs attention.
@@ -28,7 +25,6 @@ impl Tone {
     pub fn fg(self, cx: &App) -> Hsla {
         let p = colors(cx);
         match self {
-            Tone::Info => p.info,
             Tone::Success => p.success,
             Tone::Warning => p.warning,
             Tone::Danger => p.danger,
@@ -39,7 +35,6 @@ impl Tone {
     pub fn tint(self, cx: &App) -> Hsla {
         let p = colors(cx);
         match self {
-            Tone::Info => p.info_tint,
             Tone::Success => p.success_tint,
             Tone::Warning => p.warning_tint,
             Tone::Danger => p.danger_tint,
@@ -204,46 +199,10 @@ pub fn empty_state(
         )
 }
 
-/// Row styling for trees and lists: the row height, the insets, hover, and the selection
-/// in the focused (accent-tinted) or unfocused (neutral) colour, rounded like IntelliJ's
-/// and Xcode's selections.
-pub fn row(id: impl Into<ElementId>, selected: bool, focused: bool, cx: &App) -> Stateful<Div> {
-    let p = colors(cx);
-    let hover = p.hover;
-    let sel = if focused {
-        p.selected
-    } else {
-        p.selected_inactive
-    };
-    div()
-        .id(id)
-        .h(size::ROW)
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(space::S1)
-        .px(space::S2)
-        .mx(space::S1)
-        .rounded(radius::SM)
-        .text_ui()
-        .when(selected, move |d| d.bg(sel))
-        .when(!selected, move |d| d.hover(move |s| s.bg(hover)))
-}
-
 /// A section label inside a panel or page ("Found", "Installed").
 pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_label()
         .text_color(colors(cx).text_muted)
         .child(text.into())
-}
-
-/// Makes `el` show the keyboard focus ring when `focused` (for custom focusable elements;
-/// gpui-kit's controls draw their own).
-pub fn focus_ring<E: gpui_kit::Styled>(el: E, focused: bool, cx: &App) -> E {
-    if focused {
-        el.border_2().border_color(colors(cx).focus)
-    } else {
-        el
-    }
 }

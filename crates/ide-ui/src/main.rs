@@ -22,6 +22,7 @@ mod fsws;
 mod g9;
 mod git_ui;
 mod hex_ui;
+mod keymap;
 mod languages;
 mod logging;
 mod lsp;
