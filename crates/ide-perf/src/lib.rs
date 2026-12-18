@@ -37,7 +37,7 @@ pub mod trace;
 #[cfg(feature = "counting-alloc")]
 pub mod alloc;
 
-pub use phase::Phase;
+pub use phase::{Phase, PhaseSet};
 
 /// Starts tracing if the environment asks for it, and records [`Phase::ProcessStart`].
 ///
@@ -63,11 +63,12 @@ pub fn mark(phase: Phase) {
     let _ = phase;
 }
 
-/// Writes the trace and returns `true` if this run was asked to stop at `phase`
-/// (`IRIDIS_TRACE_EXIT_AFTER`); the caller then exits. Otherwise returns `false`.
+/// Writes the trace and returns `true` if `phase` is one of the run's exit phases
+/// (`IRIDIS_TRACE_EXIT_AFTER`, a comma list) and **all** of them have now been reached; the
+/// caller then exits. Otherwise returns `false`. The trace is written at most once.
 ///
 /// This lets `cargo xtask perf-e2e` drive a GUI: the app marks phases as usual and quits
-/// once the scenario's last phase is reached. Always `false` without the `trace` feature.
+/// once the scenario's last wanted phase is reached, in whatever order they arrive. Always `false` without the `trace` feature.
 #[inline(always)]
 pub fn finish_if(phase: Phase) -> bool {
     #[cfg(feature = "trace")]

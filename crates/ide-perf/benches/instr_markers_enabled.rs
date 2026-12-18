@@ -14,9 +14,9 @@ use ide_perf::trace::{self, TraceConfig};
 
 fn tracing_on() {
     trace::start(TraceConfig {
-        output: std::env::temp_dir().join("ide-perf-bench-trace.json"),
+        output: Some(std::env::temp_dir().join("ide-perf-bench-trace.json")),
         launch_unix_ns: None,
-        exit_after: None,
+        exit_after: ide_perf::PhaseSet::EMPTY,
         process_name: "bench".into(),
     });
 }
