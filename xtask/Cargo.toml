@@ -3,6 +3,7 @@ name = "xtask"
 description = "Repository automation: capability matrix rendering and guardrail checks"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
