@@ -416,7 +416,7 @@ pub(crate) fn scan(mut f: impl FnMut(Proc)) -> io::Result<()> {
         // SAFETY: plain syscall; macOS allows querying any process's session.
         let sid = unsafe { libc::getsid(pid) };
         let name = c_name(&info.pbi_name);
-        let name = if name.is_empty() {
+        let name = if name.as_bytes().is_empty() {
             c_name(&info.pbi_comm)
         } else {
             name

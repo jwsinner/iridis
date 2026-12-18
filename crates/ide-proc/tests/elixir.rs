@@ -242,22 +242,20 @@ fn read_pid(path: &std::path::Path) -> u32 {
     pid.unwrap()
 }
 
+/// Exists and is not a zombie (the zombie check is Linux-only).
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks existence.
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
-        return false;
-    }
+    let exists = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
     #[cfg(target_os = "linux")]
-    {
+    if exists {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
         let state = stat
             .rsplit_once(')')
             .and_then(|(_, r)| r.trim_start().chars().next());
         return !matches!(state, Some('Z') | Some('X') | None);
     }
-    #[allow(unreachable_code)]
-    true
+    exists
 }
 
 /// Parent PID of `pid` (Linux `/proc`, macOS `ps`).

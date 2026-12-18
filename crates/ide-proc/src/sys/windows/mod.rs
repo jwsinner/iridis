@@ -356,6 +356,12 @@ impl Tree {
     }
 }
 
+/// Owned trees die with the IDE on Windows without any helper: every job has
+/// `KILL_ON_JOB_CLOSE`, and the kernel closes the IDE's job handles when it exits or crashes.
+pub(crate) fn crash_cleanup_active() -> bool {
+    true
+}
+
 /// Whether this process may undo a priority lowering: always on Windows, where any
 /// process with `PROCESS_SET_INFORMATION` access may set NORMAL, BELOW_NORMAL or IDLE.
 pub(crate) fn priority_restorable() -> bool {
