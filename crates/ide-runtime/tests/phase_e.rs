@@ -569,6 +569,24 @@ fn e02_tree_detects_restarts_exits_and_new_children() {
     );
     eprintln!("e02 unchanged refresh: {:?} in {:?}", r.stats, r.elapsed);
 
+    // Our own reads are no change (P-07, ADR 0395): the process table reads every
+    // supervisor's row, which costs each one reduction, as the GUI does while the tree
+    // refreshes. The next tree refresh still finds every supervisor unchanged; the restart
+    // below shows a real change is still seen after such reads.
+    let mut table = ProcessTable::new(0);
+    for _ in 0..2 {
+        refresh_processes(
+            &client,
+            &mut table,
+            &ProcessSelection::All,
+            &ProcessOptions::default(),
+        )
+        .unwrap();
+        let r = refresh_tree(&client, &mut tree, &ChildrenOptions::default(), all).unwrap();
+        assert_eq!(r.stats.unchanged, r.stats.answers, "{:?}", r.stats);
+        assert_eq!(r.stats.rows, 0, "{:?}", r.stats);
+    }
+
     // A supervised restart: same child id, new PID, restart counted.
     let old = tree.get(config).unwrap().pid.unwrap();
     vm.cmd("kill Elixir.OtpLab.Config");

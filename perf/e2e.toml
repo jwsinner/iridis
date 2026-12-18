@@ -302,6 +302,30 @@ to = "runtime.refresh.incremental.end"
 requires_toolchain = true
 
 [[scenario.metric]]
+name = "runtime.refresh.full.worker"
+from = "runtime.refresh.full.start"
+to = "runtime.refresh.full.workers"
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "runtime.refresh.full.handoff"
+from = "runtime.refresh.full.workers"
+to = "runtime.refresh.full.end"
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "runtime.refresh.incremental.worker"
+from = "runtime.refresh.incremental.start"
+to = "runtime.refresh.incremental.workers"
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "runtime.refresh.incremental.handoff"
+from = "runtime.refresh.incremental.workers"
+to = "runtime.refresh.incremental.end"
+requires_toolchain = true
+
+[[scenario.metric]]
 name = "runtime.refresh.full.drawn"
 from = "runtime.refresh.full.start"
 to = "runtime.refresh.full.drawn"
