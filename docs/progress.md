@@ -777,4 +777,6 @@ Running log of ticket work, decisions and deviations, newest first.
   project model. The view also kept the model it was opened with, so a model that arrived
   late or changed never reached it. Fixed: one target is plain text, Preview Change says
   why it is unavailable, and new project models are pushed into an open package view.
-  Not reproduced on the Mac yet; the founder to confirm.
+  Correction (founder): the button was not disabled, it was not seen: Add Dependency only
+  appears after Preview Change, below the diff. The fixes above stay (the stale model was
+  a real latent bug); making the action visible is part of U-01.

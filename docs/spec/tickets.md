@@ -935,6 +935,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
   - editor tabs, the gutter, the status bar and bottom panels;
   - the palette and quick open, dialogs and banners;
   - the toolchain doctor and install flow (named by the founder);
+  - the package view: the founder did not see Add Dependency, which appears only after Preview Change, below the diff. Primary actions must be visible without scrolling, for example in a sticky footer. Apply the same rule to every view with a confirm step (fetch panel, toolchain install, search and replace);
   - the test tree, runtime view, Hex views and the fetch panel.
 - Before and after screenshots of every surface on macOS (from the founder) and Linux.
 
