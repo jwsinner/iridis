@@ -9,7 +9,7 @@ on:
     paths: ["crates/**", "fixtures/**", "Cargo.toml", "Cargo.lock", ".github/workflows/demo.yml"]
 
 concurrency:
-  group: demo
+  group: demo-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
