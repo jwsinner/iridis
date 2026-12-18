@@ -770,3 +770,11 @@ Running log of ticket work, decisions and deviations, newest first.
   requested; Linux Intel GPU is ~57 ms). UI feedback: "a bit utilitarian and Linux looking
   rather than something more polished like IntelliJ or Xcode", including the install flow.
   New ticket U-01, a visual design pass, to run together with B-07.
+- **Founder report: Add Dependency "button was disabled"** (macOS, sample_project). In the
+  package view only two controls can be disabled: the **Add to** target picker, disabled by
+  design when there is one `mix.exs` (so a single-app project showed a greyed-out button),
+  and **Preview Change**, which needs a release, a valid requirement, a target and the
+  project model. The view also kept the model it was opened with, so a model that arrived
+  late or changed never reached it. Fixed: one target is plain text, Preview Change says
+  why it is unavailable, and new project models are pushed into an open package view.
+  Not reproduced on the Mac yet; the founder to confirm.
