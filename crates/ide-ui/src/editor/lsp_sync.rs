@@ -734,14 +734,17 @@ impl Editors {
         };
         let mut rows = gutter.rows.borrow_mut();
         rows.clear();
+        // `diags` is sorted by start, so lines come in order: merge with the last row.
         for d in &tab.diags {
             let line = doc.pos(d.range.start).line as usize;
-            match rows.iter_mut().find(|(r, _)| *r == line) {
-                Some((_, s)) => *s = (*s).min(d.severity),
-                None => rows.push((line, d.severity)),
+            match rows.last_mut() {
+                Some((r, s)) if *r == line => *s = (*s).min(d.severity),
+                _ => rows.push((line, d.severity)),
             }
         }
-        rows.sort_unstable_by_key(|(r, _)| *r);
+        if crate::perf_edit::active() {
+            crate::perf_edit::lsp_diagnostics(tab.diags.len());
+        }
     }
 
     /// The editor's own edits: diagnostics follow the text; those an edit touched go

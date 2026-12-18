@@ -73,6 +73,16 @@ struct Probe {
     /// Language client work inside keystrokes, and per flush (µs).
     lsp_key: Vec<f64>,
     lsp_flush: Vec<f64>,
+    /// Most diagnostics the typed-in file had while typing.
+    lsp_diags: usize,
+}
+
+/// Records how many diagnostics the edited file has (the per-keystroke cost grows with it).
+pub fn lsp_diagnostics(n: usize) {
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        p.lsp_diags = p.lsp_diags.max(n);
+    });
 }
 
 /// What a language client sample measured.
@@ -249,7 +259,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"input_painted_ms\": {},\
              \n     \"input_next_frame_ms\": {},\
              \n     \"lsp_keystroke_us\": {},\
-             \n     \"lsp_flush_us\": {},\
+             \n     \"lsp_flush_us\": {}, \"lsp_diagnostics\": {},\
              \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}}}",
             r.open_first,
             stats(&r.opens),
@@ -264,6 +274,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             stats(&r.frame),
             stats(&r.lsp_key),
             stats(&r.lsp_flush),
+            r.lsp_diags,
             frames(&r.work),
             frames(&r.painted),
             r.lost,
@@ -289,6 +300,7 @@ struct Run {
     frame: Vec<f64>,
     lsp_key: Vec<f64>,
     lsp_flush: Vec<f64>,
+    lsp_diags: usize,
     lost: usize,
 }
 
@@ -378,6 +390,7 @@ async fn measure(
         let mut p = p.borrow_mut();
         p.lsp_key.clear();
         p.lsp_flush.clear();
+        p.lsp_diags = 0;
     });
     let keys: Vec<Keystroke> = TYPED
         .chars()
@@ -445,6 +458,7 @@ async fn measure(
         let mut p = p.borrow_mut();
         r.lsp_key = std::mem::take(&mut p.lsp_key);
         r.lsp_flush = std::mem::take(&mut p.lsp_flush);
+        r.lsp_diags = std::mem::take(&mut p.lsp_diags);
     });
     cx.update(|window, cx| editors.update(cx, |e, cx| e.perf_close(path, window, cx)))
         .ok();
