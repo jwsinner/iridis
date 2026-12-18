@@ -141,3 +141,14 @@ fixture = "otp-lab"
 percentile = 95
 unit = "ms"
 threshold = 10.0
+
+# Warm open of the project tree (P-03, ADR 0301/0304): the saved tree read, checked and
+# validated by re-stat of every walked directory, nothing re-listed. Measured by
+# `cargo run --release -p ide-fs --example warm_open` ("warm open ms" on
+# phoenix-with-deps; the example prints medians, the perf driver should record p95).
+[[budget]]
+metric = "open.warm"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 1.0

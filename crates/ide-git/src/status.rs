@@ -525,6 +525,9 @@ pub struct RefreshStats {
     pub untracked_from_tree: bool,
     /// Directories the tree could not classify, walked by gix instead (pathspec-limited).
     pub scoped_dirs: usize,
+    /// The index's stat data and timestamp came from the last session's save (P-03,
+    /// ADR 0302): files that session already checked are not hashed again.
+    pub stats_restored: bool,
 }
 
 fn micros(t: std::time::Instant) -> u32 {
@@ -547,6 +550,7 @@ pub struct StatusEngine {
     unstaged: Vec<Unstaged>,
     generation: u64,
     last: RefreshStats,
+    saved_stats: Option<crate::statcache::SavedStats>,
 }
 
 impl StatusEngine {
@@ -566,6 +570,28 @@ impl StatusEngine {
             unstaged: Vec::new(),
             generation: 0,
             last: RefreshStats::default(),
+            saved_stats: None,
+        }
+    }
+
+    /// Reads the stat data a previous session saved in `dir` ([`save_stats`]
+    /// (Self::save_stats)); the first refresh uses it if `.git/index` is unchanged since.
+    /// Returns whether a file was found. Call before the first refresh.
+    pub fn load_stats(&mut self, dir: &Path) -> bool {
+        self.saved_stats = crate::statcache::load(dir, self.repo.info());
+        self.saved_stats.is_some()
+    }
+
+    /// Saves the index stat data this engine holds (see [`crate::statcache`]) in `dir`.
+    /// Returns false, writing nothing, before the first refresh or for an index without a
+    /// checksum.
+    pub fn save_stats(&self, dir: &Path) -> std::io::Result<bool> {
+        let Some(index) = &self.index else {
+            return Ok(false);
+        };
+        match crate::statcache::encode(self.repo.info(), index, self.index_fp) {
+            Some(bytes) => crate::statcache::store(dir, self.repo.info(), &bytes).map(|()| true),
+            None => Ok(false),
         }
     }
 
@@ -623,13 +649,16 @@ impl StatusEngine {
         let mut extra_paths: Vec<BString> = Vec::new();
         if all || what.index {
             stats.index_read = true;
-            let index = self.local.open_index().or_else(|_| {
+            let mut index = self.local.open_index().or_else(|_| {
                 Ok::<_, GitError>(gix::index::File::from_state(
                     gix::index::State::new(self.local.object_hash()),
                     self.local.index_path(),
                 ))
             })?;
             let fp = fingerprint(&index);
+            if let Some(saved) = self.saved_stats.take() {
+                stats.stats_restored = saved.apply(&mut index, fp);
+            }
             index_changed = all || fp != self.index_fp;
             stats.index_unchanged = !index_changed;
             self.index_fp = fp;
@@ -640,8 +669,15 @@ impl StatusEngine {
                 // the stat data we already hold in memory, so it adds nothing.
                 restat_paths(old, &index, &mut extra_paths);
             }
-            // git's own refreshed stat data is at least as good as ours.
-            self.index = Some(index);
+            // The same file as the one held (same checksum): keep the held copy, which
+            // adds what this session checked. Otherwise git's own refreshed stat data is
+            // at least as good as ours.
+            let same_file = self.index.as_ref().is_some_and(|held| {
+                held.checksum().is_some() && held.checksum() == index.checksum()
+            });
+            if !same_file {
+                self.index = Some(index);
+            }
         }
         bases_changed |= index_changed || tree_changed;
         stats.read_us = micros(t_read);
@@ -778,6 +814,8 @@ impl StatusEngine {
         let head_tree = self.head_tree;
         let renames = self.options.staged_renames;
         let sync = self.repo.clone();
+        // Racy-git: what a whole pass finds clean was clean at its start (below).
+        let pass_start = std::time::SystemTime::now();
         // A whole-worktree pass with a usable project tree: tracked files by gix (stat
         // check only), untracked files from the tree (P-02).
         let icase = || {
@@ -845,6 +883,13 @@ impl StatusEngine {
                             None => e.stat.size = 0,
                         }
                     }
+                }
+                // Every entry was checked against the worktree after `pass_start`, with
+                // its stat data updated where the content was unchanged: entries whose
+                // files were last modified before then are clean while their stat data
+                // matches (git sets the timestamp the same way when it writes the index).
+                if paths.is_none() && std::time::SystemTime::from(index.timestamp()) < pass_start {
+                    index.set_timestamp(pass_start.into());
                 }
             }
             match paths {

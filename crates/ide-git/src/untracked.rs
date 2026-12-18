@@ -216,7 +216,7 @@ impl<'i> Walker<'_, 'i> {
             if self.fallback {
                 return;
             }
-            let e = self.tree.entries()[ix as usize];
+            let e = self.tree.entry(ix);
             if e.flags.contains(EntryFlags::IGNORED) {
                 continue;
             }
@@ -279,19 +279,18 @@ impl<'i> Walker<'_, 'i> {
         }
         match self.mode {
             Untracked::Collapsed => {
-                let entries = self.tree.entries();
-                let mut i = dir as usize + 1;
-                let end = entries[dir as usize].subtree_end as usize;
+                let mut i = dir + 1;
+                let end = self.tree.entry(dir).subtree_end;
                 let base = self.rel.len();
                 let mut found = false;
                 while i < end {
-                    let e = entries[i];
+                    let e = self.tree.entry(i);
                     if e.flags.contains(EntryFlags::IGNORED) {
-                        i = e.subtree_end as usize;
+                        i = e.subtree_end;
                         continue;
                     }
                     if !e.is_dir || e.flags.contains(EntryFlags::SYMLINK) {
-                        if self.dot_ignore && self.tree.name(i as u32) == ".ignore" {
+                        if self.dot_ignore && self.tree.name(i) == ".ignore" {
                             self.fallback = true;
                             return;
                         }
@@ -304,7 +303,7 @@ impl<'i> Walker<'_, 'i> {
                     // A subdirectory: anything the tree skipped in it counts as content
                     // only gix can classify.
                     self.rel.truncate(base);
-                    self.push_rel_path(i as u32, dir);
+                    self.push_rel_path(i, dir);
                     let skipped = self.has_skipped_name();
                     self.rel.truncate(base);
                     if skipped {
@@ -330,7 +329,7 @@ impl<'i> Walker<'_, 'i> {
                     if self.fallback {
                         return;
                     }
-                    let e = self.tree.entries()[ix as usize];
+                    let e = self.tree.entry(ix);
                     if e.flags.contains(EntryFlags::IGNORED) {
                         continue;
                     }
@@ -367,7 +366,7 @@ impl<'i> Walker<'_, 'i> {
         let mut at = ix;
         while at != top && at != NO_PARENT {
             chain.push(at);
-            at = self.tree.entries()[at as usize].parent;
+            at = self.tree.parent(at);
         }
         for &a in chain.iter().rev() {
             let name = self.tree.name(a);
@@ -380,11 +379,9 @@ impl<'i> Walker<'_, 'i> {
 /// Top-level entries of the tree, in tree order.
 fn top_level(tree: &ProjectTree) -> Vec<u32> {
     let mut out = Vec::new();
-    let entries = tree.entries();
-    let mut i = 0usize;
-    while i < entries.len() {
-        out.push(i as u32);
-        i = entries[i].subtree_end as usize;
-    }
+    tree.visit(|ix, _| {
+        out.push(ix);
+        false
+    });
     out
 }

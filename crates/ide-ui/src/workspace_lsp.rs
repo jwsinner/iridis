@@ -20,6 +20,10 @@ use crate::services::ServicesEvent;
 pub(super) enum Bottom {
     Problems,
     References,
+    /// Test runs and Mix jobs (C-05 step 5).
+    Run,
+    /// One test's failure cockpit (W2).
+    Results,
 }
 
 /// The bottom panel's entities.
@@ -220,6 +224,15 @@ impl Workspace {
         let content: AnyElement = match shown {
             Bottom::Problems => self.lsp_ui.problems.clone().into_any_element(),
             Bottom::References => self.lsp_ui.references.clone().into_any_element(),
+            Bottom::Run => self.tests_ui.dock.clone().into_any_element(),
+            Bottom::Results => self.tests_ui.results.clone().into_any_element(),
+        };
+        let run_label = if self.tests_ui.dock.read(cx).mix_active()
+            || self.tests_ui.service.read(cx).active_run().is_some()
+        {
+            "RUN  ●".to_owned()
+        } else {
+            "RUN".to_owned()
         };
         Some(
             div()
@@ -237,6 +250,13 @@ impl Workspace {
                         .items_center()
                         .child(tab("bottom-problems", problems_label, Bottom::Problems, cx))
                         .child(tab("bottom-references", refs_label, Bottom::References, cx))
+                        .child(tab("bottom-run", run_label, Bottom::Run, cx))
+                        .child(tab(
+                            "bottom-results",
+                            "TEST RESULTS".to_owned(),
+                            Bottom::Results,
+                            cx,
+                        ))
                         .child(div().flex_1())
                         .child(
                             div()

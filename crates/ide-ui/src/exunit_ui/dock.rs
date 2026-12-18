@@ -1,0 +1,1119 @@
+//! The run dock (MX-03/MX-04, C-05 step 5, TE-02; ADR 0272) and the TEST RESULTS panel
+//! (W2; ADR 0273).
+//!
+//! **RUN** lists the session's test runs and Mix jobs, newest first, and shows the selected
+//! one: the exact command (monospace, Copy), the directory it runs in and its build root,
+//! its state ("Queued (2 ahead)", "Running", "Waiting for Mix (the build directory held by
+//! process N)" until Resumed or Finished), elapsed time, live counts, Cancel or Stop, the
+//! finished record (exit, duration, queue wait, Mix lock wait, toolchain, the names of the
+//! environment variables set) and the retained output with its truncation line. While a
+//! user job runs, "Expert yields to your build" says why completions may be slower.
+//!
+//! Output is bounded at the source (the queue's ring, [`super::shared::OUTPUT_CAP`] for
+//! test runs) and drawn with a `uniform_list` over its lines: only the visible lines are
+//! laid out, and the line index is rebuilt only when the output changed (once per frame at
+//! most while it streams). The dock follows the end unless the user scrolled up.
+//!
+//! **TEST RESULTS** shows one test's [`FailureView`](ide_exunit::FailureView), built off
+//! the UI thread by [`super::TestsService::failure_view`] ([`super::failure`] draws it).
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_exunit::{NodeId, RunReason};
+use ide_mix::jobs::{JobHandle, JobId, JobKind, JobState, Outcome as JobOutcome, Record};
+
+use super::failure::{self, PanelAction};
+use super::shared::{OutputTail, RunPhase, SharedRef, View, lock};
+use super::{TestsService, fmt_duration};
+use crate::services::job_queue;
+
+const LINE_H: f32 = 18.;
+
+/// What the dock asks the workspace for.
+pub enum DockEvent {
+    /// A transient message for the status bar.
+    Notice(SharedString),
+}
+
+/// A Mix job the user started from the palette (C-05 step 3).
+struct MixEntry {
+    handle: JobHandle,
+    title: SharedString,
+    command: SharedString,
+    cwd: PathBuf,
+    requested: Instant,
+    started: Option<Instant>,
+    ended: Option<Instant>,
+    state: JobState,
+    output: OutputTail,
+    /// The queue's next offset to read.
+    next: u64,
+    /// Bytes the queue's ring dropped before what we read (its Truncation).
+    ring_dropped: u64,
+    record: Option<Record>,
+}
+
+/// Which entry is selected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sel {
+    Test(JobId),
+    Mix(JobId),
+}
+
+/// The selected entry's output, split into lines (ANSI escapes removed).
+struct Lines {
+    key: (Sel, u64),
+    text: String,
+    starts: Vec<u32>,
+    dropped: u64,
+}
+
+/// The RUN tab. See the module docs.
+pub struct RunDock {
+    tests: Entity<TestsService>,
+    shared: SharedRef,
+    mix: Vec<MixEntry>,
+    selected: Option<Sel>,
+    lines: Option<Rc<Lines>>,
+    scroll: UniformListScrollHandle,
+    follow: bool,
+    ticker: Option<Task<()>>,
+    _sub: Subscription,
+}
+
+impl EventEmitter<DockEvent> for RunDock {}
+
+impl RunDock {
+    /// The dock over `tests`' runs.
+    pub fn new(tests: Entity<TestsService>, cx: &mut Context<Self>) -> Self {
+        let shared = tests.read(cx).shared();
+        let sub = cx.subscribe(&tests, |this, _, ev: &super::TestsEvent, cx| match ev {
+            super::TestsEvent::Changed { .. } => {
+                this.ensure_ticker(cx);
+                cx.notify();
+            }
+            super::TestsEvent::RunRequested => {
+                // Show the newest run.
+                this.selected = None;
+                this.follow = true;
+                this.ensure_ticker(cx);
+                cx.notify();
+            }
+        });
+        Self {
+            tests,
+            shared,
+            mix: Vec::new(),
+            selected: None,
+            lines: None,
+            scroll: UniformListScrollHandle::new(),
+            follow: true,
+            ticker: None,
+            _sub: sub,
+        }
+    }
+
+    /// The folder changed: drop the Mix jobs' rows (their jobs were cancelled with the
+    /// project's runs).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        for m in &self.mix {
+            if !matches!(m.state, JobState::Finished(_)) {
+                m.handle.cancel();
+            }
+        }
+        self.mix.clear();
+        self.selected = None;
+        self.lines = None;
+        cx.notify();
+    }
+
+    /// Lists a Mix job the queue accepted (`command` exactly as run, in `cwd`).
+    pub fn add_mix(
+        &mut self,
+        handle: JobHandle,
+        title: SharedString,
+        command: SharedString,
+        cwd: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let id = handle.id();
+        let state = handle.state().unwrap_or(JobState::Running {
+            run_id: None,
+            pid: None,
+        });
+        self.mix.push(MixEntry {
+            handle,
+            title,
+            command,
+            cwd,
+            requested: Instant::now(),
+            started: None,
+            ended: None,
+            state,
+            output: OutputTail::default(),
+            next: 0,
+            ring_dropped: 0,
+            record: None,
+        });
+        if self.mix.len() > super::shared::KEEP_RUNS
+            && let Some(i) = self
+                .mix
+                .iter()
+                .position(|m| matches!(m.state, JobState::Finished(_)))
+        {
+            self.mix.remove(i);
+        }
+        self.selected = Some(Sel::Mix(id));
+        self.follow = true;
+        self.ensure_ticker(cx);
+        cx.notify();
+    }
+
+    /// Cancels the selected entry (or the newest active one).
+    pub fn stop_selected(&mut self, cx: &mut Context<Self>) {
+        match self.current() {
+            Some(Sel::Test(id)) => self.tests.update(cx, |t, _| t.cancel(id)),
+            Some(Sel::Mix(id)) => {
+                if let Some(m) = self.mix.iter().find(|m| m.handle.id() == id) {
+                    m.handle.cancel();
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Whether a Mix job the user started is queued or running.
+    pub fn mix_active(&self) -> bool {
+        self.mix
+            .iter()
+            .any(|m| !matches!(m.state, JobState::Finished(_)))
+    }
+
+    /// Polls the Mix jobs (output, state) and redraws elapsed times while anything is
+    /// active; stops when everything is over.
+    fn ensure_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let go = this
+                    .update(cx, |this, cx| {
+                        let active = this.poll_mix();
+                        let tests_active =
+                            lock(&this.shared).runs.iter().any(|r| !r.phase.is_over());
+                        cx.notify();
+                        active || tests_active
+                    })
+                    .unwrap_or(false);
+                if !go {
+                    break;
+                }
+            }
+            this.update(cx, |this, _| this.ticker = None).ok();
+        }));
+    }
+
+    /// Reads new output and states of the Mix jobs. Returns whether one is still active.
+    fn poll_mix(&mut self) -> bool {
+        let mut active = false;
+        let now = Instant::now();
+        for m in &mut self.mix {
+            if m.record.is_some() {
+                continue;
+            }
+            if let Some(out) = m.handle.output(m.next) {
+                if let Some(t) = out.truncated {
+                    m.ring_dropped += t.dropped_bytes;
+                }
+                if !out.bytes.is_empty() {
+                    m.output.push(&out.bytes);
+                }
+                m.next = out.next;
+            }
+            if let Some(st) = m.handle.state() {
+                if matches!(
+                    st,
+                    JobState::Running { .. } | JobState::WaitingForMix { .. }
+                ) && m.started.is_none()
+                {
+                    m.started = Some(now);
+                }
+                if matches!(st, JobState::Finished(_)) {
+                    m.ended.get_or_insert(now);
+                    m.record = m.handle.wait(Duration::ZERO);
+                }
+                m.state = st;
+            }
+            active |= m.record.is_none();
+        }
+        active
+    }
+
+    /// The entry shown: the selection, else the newest.
+    fn current(&self) -> Option<Sel> {
+        if self.selected.is_some() {
+            return self.selected;
+        }
+        let s = lock(&self.shared);
+        let test = s.runs.last().map(|r| (r.requested, Sel::Test(r.id)));
+        let mix = self
+            .mix
+            .last()
+            .map(|m| (m.requested, Sel::Mix(m.handle.id())));
+        match (test, mix) {
+            (Some(a), Some(b)) => Some(if a.0 >= b.0 { a.1 } else { b.1 }),
+            (a, b) => a.or(b).map(|x| x.1),
+        }
+    }
+
+    /// The selected entry's line index, rebuilt only when its output changed.
+    fn lines_of(&mut self, sel: Sel) -> Rc<Lines> {
+        let (version, bytes, dropped) = match sel {
+            Sel::Test(id) => {
+                let s = lock(&self.shared);
+                match s.run(id) {
+                    Some(r) => {
+                        let v = r.output.version();
+                        if self.lines.as_ref().is_some_and(|l| l.key == (sel, v)) {
+                            return self.lines.clone().unwrap();
+                        }
+                        (v, r.output.bytes().to_vec(), r.output.dropped())
+                    }
+                    None => (0, Vec::new(), 0),
+                }
+            }
+            Sel::Mix(id) => match self.mix.iter().find(|m| m.handle.id() == id) {
+                Some(m) => {
+                    let v = m.output.version();
+                    if self.lines.as_ref().is_some_and(|l| l.key == (sel, v)) {
+                        return self.lines.clone().unwrap();
+                    }
+                    (
+                        v,
+                        m.output.bytes().to_vec(),
+                        m.output.dropped() + m.ring_dropped,
+                    )
+                }
+                None => (0, Vec::new(), 0),
+            },
+        };
+        let text = failure::strip_ansi(&String::from_utf8_lossy(&bytes)).replace('\r', "");
+        let mut starts = vec![0u32];
+        starts.extend(
+            text.bytes()
+                .enumerate()
+                .filter(|(_, b)| *b == b'\n')
+                .map(|(i, _)| i as u32 + 1),
+        );
+        if starts.len() > 1 && *starts.last().unwrap() as usize == text.len() {
+            starts.pop();
+        }
+        let l = Rc::new(Lines {
+            key: (sel, version),
+            text,
+            starts,
+            dropped,
+        });
+        self.lines = Some(l.clone());
+        l
+    }
+
+    fn render_lines(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(l) = self.lines.clone() else {
+            return Vec::new();
+        };
+        let theme = cx.theme();
+        let (fg, warn) = (theme.foreground, theme.warning);
+        let mono = theme.mono_font_family.clone();
+        let extra = usize::from(l.dropped > 0);
+        range
+            .map(|i| {
+                let text: SharedString = if extra == 1 && i == 0 {
+                    format!("[... {} bytes of earlier output truncated ...]", l.dropped).into()
+                } else {
+                    let j = i - extra;
+                    let a = l.starts[j] as usize;
+                    let b = l
+                        .starts
+                        .get(j + 1)
+                        .map_or(l.text.len(), |&e| e as usize - 1);
+                    l.text[a..b.max(a)].to_owned().into()
+                };
+                div()
+                    .h(px(LINE_H))
+                    .px_2()
+                    .font_family(mono.clone())
+                    .text_xs()
+                    .whitespace_nowrap()
+                    .text_color(if extra == 1 && i == 0 { warn } else { fg })
+                    .child(text)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn list(&self, current: Option<Sel>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, fg, hover, sel_bg, danger, success, warn) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.list_hover,
+            theme.list_active,
+            theme.danger,
+            theme.success,
+            theme.warning,
+        );
+        let now = Instant::now();
+        struct Item {
+            sel: Sel,
+            when: Instant,
+            title: SharedString,
+            state: SharedString,
+            icon: IconName,
+            color: Hsla,
+            elapsed: String,
+        }
+        let mut items: Vec<Item> = Vec::new();
+        {
+            let s = lock(&self.shared);
+            for r in &s.runs {
+                let (icon, color) = phase_icon(&r.phase, danger, success, warn, muted);
+                let state = match &r.phase {
+                    RunPhase::Running if r.counts.announced > 0 => format!(
+                        "Running · {}/{} ({} failed)",
+                        r.counts.done(),
+                        r.counts.announced,
+                        r.counts.failed
+                    )
+                    .into(),
+                    p => p.label(),
+                };
+                items.push(Item {
+                    sel: Sel::Test(r.id),
+                    when: r.requested,
+                    title: r.title.clone(),
+                    state,
+                    icon,
+                    color,
+                    elapsed: fmt_duration(r.elapsed(now)),
+                });
+            }
+        }
+        for m in &self.mix {
+            let (icon, color, state) = job_state(&m.state, danger, success, warn, muted);
+            let from = m.started.unwrap_or(m.requested);
+            items.push(Item {
+                sel: Sel::Mix(m.handle.id()),
+                when: m.requested,
+                title: m.title.clone(),
+                state,
+                icon,
+                color,
+                elapsed: fmt_duration(m.ended.unwrap_or(now).saturating_duration_since(from)),
+            });
+        }
+        items.sort_by_key(|it| std::cmp::Reverse(it.when));
+        let mut col = div().flex().flex_col();
+        if items.is_empty() {
+            col = col.child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("No runs yet. Run tests from the TESTS view or the gutter, or Mix tasks from the command palette."),
+            );
+        }
+        for (i, it) in items.into_iter().enumerate() {
+            let on = current == Some(it.sel);
+            let sel = it.sel;
+            col = col.child(
+                div()
+                    .id(("run-row", i))
+                    .flex()
+                    .flex_col()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(sel_bg))
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(fg)
+                            .child(Icon::new(it.icon).xsmall().text_color(it.color))
+                            .child(div().flex_1().min_w_0().truncate().child(it.title))
+                            .child(div().text_color(muted).child(it.elapsed)),
+                    )
+                    .child(
+                        div()
+                            .pl_4()
+                            .text_xs()
+                            .text_color(muted)
+                            .truncate()
+                            .child(it.state),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(sel);
+                        this.follow = true;
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .id("run-list")
+            .w(px(300.))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(col)
+            .into_any_element()
+    }
+
+    fn detail(&mut self, sel: Sel, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, fg, border, hover, mono, danger, warn) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.border,
+            theme.list_hover,
+            theme.mono_font_family.clone(),
+            theme.danger,
+            theme.warning,
+        );
+        let now = Instant::now();
+        // What to show, read under the lock (test runs) or from the entry (Mix).
+        struct D {
+            command: SharedString,
+            cwd: PathBuf,
+            state: SharedString,
+            over: bool,
+            queued: bool,
+            elapsed: String,
+            note: Option<SharedString>,
+            extra: Vec<String>,
+            waiting: bool,
+        }
+        let id = match sel {
+            Sel::Test(id) | Sel::Mix(id) => id,
+        };
+        let d = match sel {
+            Sel::Test(id) => {
+                let s = lock(&self.shared);
+                let Some(r) = s.run(id) else {
+                    return div().into_any_element();
+                };
+                let mut extra = Vec::new();
+                if r.counts.announced > 0 || r.counts.done() > 0 {
+                    extra.push(format!(
+                        "{} passed · {} failed · {} skipped{}{}",
+                        r.counts.passed,
+                        r.counts.failed,
+                        r.counts.skipped,
+                        if r.counts.excluded > 0 {
+                            format!(" · {} excluded", r.counts.excluded)
+                        } else {
+                            String::new()
+                        },
+                        if r.counts.announced > 0 {
+                            format!(" · {} announced", r.counts.announced)
+                        } else {
+                            String::new()
+                        }
+                    ));
+                }
+                if let Some(seed) = r.seed {
+                    extra.push(format!("Seed {seed} (MIX_ENV=test)"));
+                }
+                if r.reason == RunReason::Stale {
+                    extra.push("Started by a save (stale tests on save)".to_owned());
+                }
+                if r.lost > 0 {
+                    extra.push(format!(
+                        "{} event(s) were lost: some results may be missing",
+                        r.lost
+                    ));
+                }
+                D {
+                    command: r.command.clone(),
+                    cwd: r.cwd.clone(),
+                    state: r.phase.label(),
+                    over: r.phase.is_over(),
+                    queued: matches!(r.phase, RunPhase::Queued { .. }),
+                    elapsed: fmt_duration(r.elapsed(now)),
+                    note: r.note.clone(),
+                    extra,
+                    waiting: matches!(r.phase, RunPhase::WaitingForMix { .. }),
+                }
+            }
+            Sel::Mix(id) => {
+                let Some(m) = self.mix.iter().find(|m| m.handle.id() == id) else {
+                    return div().into_any_element();
+                };
+                let (_, _, state) = job_state(&m.state, danger, fg, warn, muted);
+                let from = m.started.unwrap_or(m.requested);
+                D {
+                    command: m.command.clone(),
+                    cwd: m.cwd.clone(),
+                    state,
+                    over: matches!(m.state, JobState::Finished(_)),
+                    queued: matches!(m.state, JobState::Queued { .. }),
+                    elapsed: fmt_duration(m.ended.unwrap_or(now).saturating_duration_since(from)),
+                    note: None,
+                    extra: Vec::new(),
+                    waiting: matches!(m.state, JobState::WaitingForMix { .. }),
+                }
+            }
+        };
+        // The queue's view (build root) and record (finished).
+        let build_root = job_queue()
+            .jobs()
+            .into_iter()
+            .find(|j| j.id == id)
+            .map(|j| j.build_root.dir);
+        let record = match sel {
+            Sel::Mix(_) => self
+                .mix
+                .iter()
+                .find(|m| m.handle.id() == id)
+                .and_then(|m| m.record.clone()),
+            Sel::Test(_) if d.over => job_queue().records().into_iter().find(|r| r.id == id),
+            Sel::Test(_) => None,
+        };
+        let build_root = build_root.or_else(|| record.as_ref().map(|r| r.build_root.dir.clone()));
+        let command = d.command.clone();
+        let mut head = div().flex().flex_col().px_2().py_1().text_xs();
+        head = head.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(mono.clone())
+                        .text_color(fg)
+                        .child(format!("$ {}", d.command)),
+                )
+                .child(small_button(
+                    "run-copy",
+                    IconName::Copy,
+                    "Copy",
+                    hover,
+                    border,
+                    cx.listener(move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
+                        cx.emit(DockEvent::Notice("Command copied".into()));
+                    }),
+                ))
+                .when(!d.over, |row| {
+                    row.child(small_button(
+                        "run-stop",
+                        if d.queued {
+                            IconName::CircleX
+                        } else {
+                            IconName::Square
+                        },
+                        if d.queued { "Cancel" } else { "Stop" },
+                        hover,
+                        border,
+                        cx.listener(move |this, _, _, cx| {
+                            this.selected = Some(sel);
+                            this.stop_selected(cx);
+                        }),
+                    ))
+                }),
+        );
+        let mut place = format!("in {}", d.cwd.display());
+        if let Some(b) = build_root {
+            place.push_str(&format!(" · build root {}", b.display()));
+        }
+        head = head.child(div().text_color(muted).truncate().child(place));
+        let mut facts = vec![d.elapsed];
+        facts.extend(d.extra);
+        head = head.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(if d.waiting { warn } else { fg })
+                        .child(d.state.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(muted)
+                        .child(facts.join(" · ")),
+                ),
+        );
+        if let Some(n) = &d.note {
+            head = head.child(div().text_color(warn).child(n.clone()));
+        }
+        if let Some(r) = record {
+            let names: Vec<String> = r
+                .env_names
+                .iter()
+                .map(|n| n.to_string_lossy().into_owned())
+                .collect();
+            let mut line = record_line(&r);
+            if !names.is_empty() {
+                line.push_str(&format!(" · env set: {}", names.join(", ")));
+            }
+            head = head.child(div().text_color(muted).truncate().child(line));
+        }
+        // Output.
+        let lines = self.lines_of(sel);
+        let count = lines.starts.len() + usize::from(lines.dropped > 0);
+        let empty = lines.text.is_empty();
+        if self.follow && count > 0 {
+            self.scroll.scroll_to_bottom();
+        }
+        let body = if empty {
+            div()
+                .p_2()
+                .text_xs()
+                .text_color(muted)
+                .child(if d.over {
+                    "No output."
+                } else {
+                    "No output yet."
+                })
+                .into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    uniform_list("run-output", count, cx.processor(Self::render_lines))
+                        .size_full()
+                        .track_scroll(&self.scroll),
+                )
+                .vertical_scrollbar(&self.scroll)
+                .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                    // Follow again once the user is back at the end.
+                    this.follow = this.scroll.is_scrolled_to_end().unwrap_or(true);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(head.border_b_1().border_color(border))
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for RunDock {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.current();
+        let list = self.list(current, cx);
+        let detail = match current {
+            Some(sel) => self.detail(sel, cx),
+            None => div().flex_1().into_any_element(),
+        };
+        let muted = cx.theme().muted_foreground;
+        let yields = job_queue().user_work_running() > 0;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(yields, |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .py(px(2.))
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Expert yields to your build: completions and diagnostics may be slower until it ends."),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(list)
+                    .child(detail),
+            )
+    }
+}
+
+fn small_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    hover: Hsla,
+    border: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(border)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(Icon::new(icon).xsmall())
+        .child(label)
+        .on_click(on_click)
+}
+
+fn phase_icon(
+    p: &RunPhase,
+    danger: Hsla,
+    success: Hsla,
+    warn: Hsla,
+    muted: Hsla,
+) -> (IconName, Hsla) {
+    use ide_exunit::Outcome;
+    match p {
+        RunPhase::Queued { .. } => (IconName::CircleDashed, muted),
+        RunPhase::Running => (IconName::LoaderCircle, muted),
+        RunPhase::WaitingForMix { .. } => (IconName::Hourglass, warn),
+        RunPhase::StartFailed(_) => (IconName::CircleX, danger),
+        RunPhase::Finished(Outcome::Passed) => (IconName::CircleCheck, success),
+        RunPhase::Finished(Outcome::Cancelled) => (IconName::CircleMinus, muted),
+        RunPhase::Finished(_) => (IconName::CircleX, danger),
+    }
+}
+
+fn job_state(
+    s: &JobState,
+    danger: Hsla,
+    success: Hsla,
+    warn: Hsla,
+    muted: Hsla,
+) -> (IconName, Hsla, SharedString) {
+    match s {
+        JobState::Queued { position: 1, .. } => {
+            (IconName::CircleDashed, muted, "Queued (next)".into())
+        }
+        JobState::Queued { position, .. } => (
+            IconName::CircleDashed,
+            muted,
+            format!("Queued ({position} ahead)").into(),
+        ),
+        JobState::Running { .. } => (IconName::LoaderCircle, muted, "Running".into()),
+        JobState::WaitingForMix { lock, held_by, .. } => (
+            IconName::Hourglass,
+            warn,
+            RunPhase::WaitingForMix {
+                lock: *lock,
+                held_by: *held_by,
+            }
+            .label(),
+        ),
+        JobState::Finished(o) => match o {
+            JobOutcome::Completed { exit } if o.success() => {
+                let _ = exit;
+                (IconName::CircleCheck, success, "Finished (exit 0)".into())
+            }
+            JobOutcome::Completed { exit } => (
+                IconName::CircleX,
+                danger,
+                format!("Finished ({})", exit_text(exit.as_ref())).into(),
+            ),
+            JobOutcome::Cancelled { .. } => (IconName::CircleMinus, muted, "Cancelled".into()),
+            JobOutcome::Revoked { .. } => (
+                IconName::CircleMinus,
+                muted,
+                "Stopped: trust revoked".into(),
+            ),
+            JobOutcome::FailedToSpawn { message, .. } => (
+                IconName::CircleX,
+                danger,
+                format!("Could not start: {message}").into(),
+            ),
+        },
+    }
+}
+
+fn exit_text(e: Option<&ide_proc::ExitInfo>) -> String {
+    match e {
+        Some(ide_proc::ExitInfo::Code(c)) => format!("exit {c}"),
+        Some(ide_proc::ExitInfo::Signal(s)) => format!("signal {s}"),
+        None => "exit unknown".to_owned(),
+    }
+}
+
+/// One line of a finished job's record.
+fn record_line(r: &Record) -> String {
+    let ran = r
+        .started
+        .and_then(|s| r.stopped.duration_since(s).ok())
+        .unwrap_or_default();
+    let exit = match &r.outcome {
+        JobOutcome::Completed { exit } => exit_text(exit.as_ref()),
+        JobOutcome::Cancelled { exit, .. } => format!("cancelled, {}", exit_text(exit.as_ref())),
+        JobOutcome::Revoked { .. } => "trust revoked".to_owned(),
+        JobOutcome::FailedToSpawn { message, .. } => format!("not started: {message}"),
+    };
+    let tc = match (&r.toolchain.elixir_version, &r.toolchain.otp_version) {
+        (Some(e), Some(o)) => format!("Elixir {e} / OTP {o}"),
+        (Some(e), None) => format!("Elixir {e}"),
+        _ => "toolchain unknown".to_owned(),
+    };
+    format!(
+        "{exit} · ran {} · queued {} · waited for Mix {} · {tc} · MIX_ENV={}",
+        fmt_duration(ran),
+        fmt_duration(r.queue_wait),
+        fmt_duration(r.mix_lock_wait),
+        r.mix_env
+    )
+}
+
+/// `mix <task> <args>` for a Mix job, as typed.
+pub fn mix_command(kind: &JobKind, args: &[String]) -> String {
+    let mut s = format!("mix {}", kind.task());
+    for a in args {
+        s.push(' ');
+        if a.is_empty() || a.contains([' ', '"', '\'', '$', '`', '\\']) {
+            s.push('"');
+            s.push_str(a);
+            s.push('"');
+        } else {
+            s.push_str(a);
+        }
+    }
+    s
+}
+
+/// What the TEST RESULTS panel asks the workspace for.
+pub enum ResultsEvent {
+    /// Open a file at a one-based line.
+    Open(PathBuf, u32),
+    /// Run a rerun command (same seed).
+    Rerun(ide_exunit::RerunCommand, SharedString),
+    /// Rerun every failing test.
+    RerunFailed,
+    /// A transient message.
+    Notice(SharedString),
+}
+
+/// The TEST RESULTS tab: one test's failure cockpit.
+pub struct ResultsPanel {
+    tests: Entity<TestsService>,
+    node: Option<NodeId>,
+    view: Option<View>,
+    error: Option<SharedString>,
+    loading: bool,
+    /// The results version the view was built at (rebuild when the node's result changes).
+    built_at: u64,
+    _sub: Subscription,
+}
+
+impl EventEmitter<ResultsEvent> for ResultsPanel {}
+
+impl ResultsPanel {
+    /// The panel over `tests`.
+    pub fn new(tests: Entity<TestsService>, cx: &mut Context<Self>) -> Self {
+        let sub = cx.subscribe(&tests, |this, _, ev: &super::TestsEvent, cx| {
+            if let super::TestsEvent::Changed { .. } = ev {
+                this.maybe_rebuild(cx);
+            }
+        });
+        Self {
+            tests,
+            node: None,
+            view: None,
+            error: None,
+            loading: false,
+            built_at: 0,
+            _sub: sub,
+        }
+    }
+
+    /// Shows `node`'s latest result.
+    pub fn show(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        self.node = Some(node);
+        self.build(cx);
+    }
+
+    /// Nothing shown (folder changed).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.node = None;
+        self.view = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn result_key(&self, cx: &App) -> u64 {
+        let Some(node) = self.node else { return 0 };
+        let shared = self.tests.read(cx).shared();
+        let s = lock(&shared);
+        if node.0 as usize >= s.catalog.nodes().len() {
+            return 0;
+        }
+        s.catalog
+            .node(node)
+            .result
+            .as_ref()
+            .map_or(0, |r| (r.run.0 as u64) << 32 | u64::from(r.record))
+    }
+
+    fn maybe_rebuild(&mut self, cx: &mut Context<Self>) {
+        if self.node.is_some() && !self.loading && self.result_key(cx) != self.built_at {
+            self.build(cx);
+        }
+    }
+
+    fn build(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.node else { return };
+        self.loading = true;
+        self.built_at = self.result_key(cx);
+        let weak = cx.entity().downgrade();
+        self.tests.update(cx, |t, cx| {
+            t.failure_view(node, cx, move |_, r, cx| {
+                weak.update(cx, |this, cx| {
+                    this.loading = false;
+                    match r {
+                        Ok(v) => {
+                            this.view = Some(v);
+                            this.error = None;
+                        }
+                        Err(e) => {
+                            this.view = None;
+                            this.error = Some(e);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        cx.notify();
+    }
+}
+
+impl Render for ResultsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let (failing, blocked) = {
+            let t = self.tests.read(cx);
+            let s = lock(&t.shared);
+            (s.catalog.failures().count(), t.blocked())
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(26.))
+            .text_xs()
+            .text_color(muted)
+            .child(format!(
+                "{failing} failing test{}",
+                if failing == 1 { "" } else { "s" }
+            ))
+            .child(div().flex_1())
+            .when(failing > 0, |d| {
+                let tip: SharedString = match &blocked {
+                    Some(why) => format!("Disabled: {why}").into(),
+                    None => "mix test --failed (in each application with failures)".into(),
+                };
+                let enabled = blocked.is_none();
+                d.child(
+                    div()
+                        .id("results-rerun-failed")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .rounded_sm()
+                        .when(enabled, |d| d.cursor_pointer())
+                        .child(Icon::new(IconName::RotateCcw).xsmall())
+                        .child("Rerun All Failed")
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .when(enabled, |d| {
+                            d.on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ResultsEvent::RerunFailed)),
+                            )
+                        }),
+                )
+            });
+        let body: AnyElement = match (&self.view, &self.error) {
+            (Some(v), _) => {
+                let weak = cx.entity().downgrade();
+                let act = move |a: PanelAction| -> failure::Handler {
+                    let weak = weak.clone();
+                    Box::new(move |_, _, cx: &mut App| {
+                        let a = a.clone();
+                        weak.update(cx, |_, cx| match a {
+                            PanelAction::Open(p, l) => cx.emit(ResultsEvent::Open(p, l)),
+                            PanelAction::Rerun(c, t) => cx.emit(ResultsEvent::Rerun(c, t)),
+                            PanelAction::Copy(text, what) => {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                                cx.emit(ResultsEvent::Notice(what.into()));
+                            }
+                        })
+                        .ok();
+                    })
+                };
+                div()
+                    .id("results-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(failure::render(v, &act, blocked.as_ref(), cx))
+                    .into_any_element()
+            }
+            (None, Some(e)) => div()
+                .p_3()
+                .text_sm()
+                .text_color(muted)
+                .child(e.clone())
+                .into_any_element(),
+            (None, None) => div()
+                .p_3()
+                .text_sm()
+                .text_color(muted)
+                .child(if self.loading {
+                    "Loading…"
+                } else {
+                    "Select a test in the TESTS view to see its latest result."
+                })
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+    }
+}

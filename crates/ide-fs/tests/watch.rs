@@ -248,3 +248,46 @@ fn external_change_of_open_documents() {
     // No data loss: the dirty buffer still holds the user's text.
     assert_eq!(store.get(id).unwrap().text_string(), "unsaved b\n");
 }
+
+/// The workspace thread follows each refreshed tree's delta for its watches (P-04): a
+/// directory created after the walk is watched (a file created in it later shows up), a
+/// removed one stops being watched, and one created again under the same name is watched
+/// again.
+#[test]
+fn workspace_watches_follow_tree_deltas() {
+    let d = TempDir::new();
+    let root = d.path().to_path_buf();
+    fs::create_dir_all(root.join("lib")).unwrap();
+    fs::write(root.join("lib/a.ex"), "x").unwrap();
+    let ws = FsWorkspace::open(&root, opts(), WatchConfig::default(), || {});
+    let mut tree: Option<Arc<ProjectTree>> = None;
+    let mut wait_for = |what: &str, f: &dyn Fn(&ProjectTree) -> bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !tree.as_deref().is_some_and(f) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            if let Some(WorkspaceEvent::Tree(t)) = ws.recv_timeout(Duration::from_millis(50)) {
+                tree = Some(t);
+            }
+        }
+    };
+    let has = |p: &'static str| move |t: &ProjectTree| t.find_rel(p).is_some();
+    wait_for("the walk", &has("lib/a.ex"));
+    fs::create_dir_all(root.join("lib/new/deeper")).unwrap();
+    wait_for("the new directories", &has("lib/new/deeper"));
+    fs::write(root.join("lib/new/deeper/x.ex"), "x").unwrap();
+    wait_for(
+        "a file in a directory created after the walk",
+        &has("lib/new/deeper/x.ex"),
+    );
+    fs::remove_dir_all(root.join("lib/new")).unwrap();
+    wait_for("the removal", &|t: &ProjectTree| {
+        t.find_rel("lib/new").is_none()
+    });
+    fs::create_dir_all(root.join("lib/new/deeper")).unwrap();
+    wait_for("the directories again", &has("lib/new/deeper"));
+    fs::write(root.join("lib/new/deeper/y.ex"), "x").unwrap();
+    wait_for(
+        "a file in the re-created directory",
+        &has("lib/new/deeper/y.ex"),
+    );
+}

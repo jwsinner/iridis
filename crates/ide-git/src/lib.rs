@@ -9,6 +9,7 @@ pub mod markers;
 mod myers;
 mod repo;
 pub mod service;
+pub mod statcache;
 pub mod status;
 mod untracked;
 

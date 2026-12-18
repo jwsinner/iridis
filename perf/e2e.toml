@@ -199,3 +199,33 @@ from = "launch"
 to = "run.first_runnable"
 toolchain = [["toolchain.resolve.start", "toolchain.resolve.end"], ["exunit.formatter.start", "exunit.formatter.end"]]
 requires_toolchain = true
+
+# ---- Save to feedback, tests (Phase D, ADR 0275) ------------------------------------------
+# IRIDIS_PERF_S2F=1: once the editor is visible, the test runner is ready and Expert has
+# settled, the app turns on stale runs for this session (not persisted), inserts a newline at
+# the top of the given file, saves it, and quits when the stale run's result is drawn.
+# s2f.test.ide is the IDE overhead (debounce, queue grant, spawn, result streaming, render);
+# the `mix test` process (compile included) is toolchain time (ADR 0111). Warm: the warm-up
+# run builds _build/test.
+[[scenario]]
+name = "s2f-library"
+description = "save to test result: stale run after an edit to lib/sample_bank/account.ex"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}", "{project}/lib/sample_bank/account.ex"]
+project = "fixtures/library"
+state = "warm"
+env = { IRIDIS_TRUST_FOR_PERF = "1", IRIDIS_PERF_S2F = "1" }
+fixture = "library"
+runs = 10
+warmup = 1
+timeout_s = 300
+exit_after = "save.test_result_shown"
+
+[[scenario.metric]]
+name = "s2f.test"
+from = "save.issued"
+to = "save.test_result_shown"
+toolchain = [["job.spawned", "job.exited"]]
+requires_toolchain = true

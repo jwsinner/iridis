@@ -21,11 +21,15 @@ use gix_ignore::glob::pattern::Case;
 use gix_ignore::glob::search::Pattern as _;
 use gix_ignore::glob::search::pattern::List;
 use gix_ignore::search::Ignore;
+use xxhash_rust::xxh3::{Xxh3Default, xxh3_64};
 
 /// The patterns of one ignore file, with the directory they apply to.
 #[derive(Debug, Default)]
 pub struct IgnoreFile {
     list: List<Ignore>,
+    digest: u64,
+    /// Read from a directory's `.ignore` (not its `.gitignore`), for saved trees.
+    pub(crate) dot_ignore: bool,
 }
 
 impl IgnoreFile {
@@ -44,7 +48,16 @@ impl IgnoreFile {
                 source: None,
                 base: (!base.is_empty()).then(|| base.as_bytes().to_vec().into()),
             },
+            digest: xxh3_64(content),
+            dot_ignore: false,
         }
+    }
+
+    /// xxh3-64 of the content it was parsed from: a saved tree re-reads its ignore files
+    /// and compares digests, since editing a file in place leaves its directory's stamp
+    /// unchanged (ADR 0301).
+    pub fn digest(&self) -> u64 {
+        self.digest
     }
 
     /// Reads and parses an ignore file; a missing or unreadable file gives `None`.
@@ -116,6 +129,31 @@ pub struct RepoRules {
 }
 
 impl RepoRules {
+    /// A fingerprint of everything that decides matching: the prefix, case folding and the
+    /// digest and base of each file, by position. Equal fingerprints match identically.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = Xxh3Default::new();
+        h.update(&(self.prefix.len() as u64).to_le_bytes());
+        h.update(self.prefix.as_bytes());
+        h.update(&[u8::from(self.icase)]);
+        let mut file = |f: Option<&Arc<IgnoreFile>>| match f {
+            Some(f) => {
+                let base = f.list.base.as_ref().map_or(&[][..], |b| &b[..]);
+                h.update(&[1]);
+                h.update(&f.digest.to_le_bytes());
+                h.update(&(base.len() as u64).to_le_bytes());
+                h.update(base);
+            }
+            None => h.update(&[0]),
+        };
+        file(self.info_exclude.as_ref());
+        file(self.global.as_ref());
+        for f in &self.above {
+            file(Some(f));
+        }
+        h.digest()
+    }
+
     /// No repository rules (only the walk's own per-directory files apply).
     pub fn empty(icase: bool) -> RepoRules {
         RepoRules {

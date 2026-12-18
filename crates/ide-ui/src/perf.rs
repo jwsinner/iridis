@@ -27,7 +27,54 @@ pub fn start() {
 /// then written); the caller quits (see [`reached`]).
 pub fn mark(phase: Phase) -> bool {
     ide_perf::mark(phase);
+    before_finish(phase);
     ide_perf::finish_if(phase)
+}
+
+/// The phases a perf run stops after (`IRIDIS_TRACE_EXIT_AFTER`, only with `IRIDIS_TRACE`).
+fn exit_phases() -> ide_perf::PhaseSet {
+    static SET: OnceLock<ide_perf::PhaseSet> = OnceLock::new();
+    *SET.get_or_init(|| {
+        if std::env::var_os("IRIDIS_TRACE").is_none_or(|v| v.is_empty()) {
+            return ide_perf::PhaseSet::EMPTY;
+        }
+        std::env::var("IRIDIS_TRACE_EXIT_AFTER")
+            .ok()
+            .and_then(|v| ide_perf::PhaseSet::parse(&v).ok())
+            .unwrap_or(ide_perf::PhaseSet::EMPTY)
+    })
+}
+
+/// C-05 step 9: before a perf run's trace may be written (an exit phase), the job queue
+/// classifies the finished processes, so compiles that bypassed it are in the trace
+/// (`compile.redundant`, ADR 0172). A scan of the bounded audit log; exit phases only.
+fn before_finish(phase: Phase) {
+    if exit_phases().contains(phase) {
+        let found = crate::services::job_queue().scan_audit();
+        if !found.is_empty() {
+            log::warn!(
+                "perf: {} compile(s) outside the job queue: {found:?}",
+                found.len()
+            );
+        }
+    }
+}
+
+/// `IRIDIS_PERF_S2F=1`: the `s2f.test` driver (ADR 0275). Stale runs are on for this run
+/// only (not saved); once the restored file is visible, tests can run and Expert has
+/// settled (ready, failed or off; a minute at most), the app inserts a line break at the
+/// top of the active file and saves it. The scenario exits after [`Phase::TestResultShown`].
+pub fn s2f_driver() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_S2F").is_some_and(|v| !v.is_empty()))
+}
+
+/// `IRIDIS_PERF_S2F=run-all`: the same driver, but it runs the whole suite (as "Run All
+/// Tests" does) instead of editing; the scenario measures streaming a large run's results
+/// (ADR 0270) and exits once the result is drawn.
+pub fn s2f_run_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_S2F").is_some_and(|v| v == "run-all"))
 }
 
 /// Marks `phase` and quits the app if a perf run asked to stop once it was reached.
@@ -44,6 +91,7 @@ pub fn reached(phase: Phase, cx: &mut gpui_kit::App) {
 /// Quits the app if a perf run is waiting for `phase` and it was already marked (by another
 /// crate, e.g. `ide-lsp` marks [`Phase::ExpertReady`] on its own thread).
 pub fn check_exit(phase: Phase, cx: &mut gpui_kit::App) {
+    before_finish(phase);
     if ide_perf::finish_if(phase) {
         log::info!(
             "perf: {} reached; quitting (IRIDIS_TRACE_EXIT_AFTER)",
