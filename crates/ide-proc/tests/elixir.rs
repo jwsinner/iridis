@@ -196,3 +196,216 @@ fn phoenix_server_with_watchers_leaves_no_owned_processes() {
     assert!(r.remaining.is_empty(), "owned processes leaked: {r:?}");
     assert!(epmd_running(), "epmd must survive the stop");
 }
+
+/// A port program that ignores SIGTERM, SIGHUP and its stdin closing, as a shell script for
+/// `/bin/sh` (read by the shell, never executed itself, so no ETXTBSY race; see
+/// `tests/unix.rs`). Its first argument is the file that receives its PID.
+#[cfg(unix)]
+fn stubborn_port(dir: &std::path::Path) -> std::path::PathBuf {
+    let script = dir.join("port.sh");
+    std::fs::write(
+        &script,
+        "trap '' TERM HUP\necho $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\nexec sleep 100\n",
+    )
+    .unwrap();
+    script
+}
+
+/// `erl` that opens `port` as a port program (through `erl_child_setup`, which calls
+/// `setsid` for it) and then idles.
+#[cfg(unix)]
+fn erl_with_port(port: &std::path::Path, pidfile: &std::path::Path, extra: &[&str]) -> CommandSpec {
+    let eval = format!(
+        "open_port({{spawn_executable, \"/bin/sh\"}}, [{{args, [\"{}\", \"{}\"]}}]), \
+         receive after infinity -> ok end.",
+        port.display(),
+        pidfile.display()
+    );
+    CommandSpec::new("erl")
+        .args(extra.iter().copied())
+        .args(["-noshell", "-eval", &eval])
+}
+
+#[cfg(unix)]
+fn read_pid(path: &std::path::Path) -> u32 {
+    let mut pid = None;
+    assert!(
+        eventually(BOOT, || {
+            pid = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|s| s.trim().parse().ok());
+            pid.is_some()
+        }),
+        "no PID in {}",
+        path.display()
+    );
+    pid.unwrap()
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks existence.
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let state = stat
+            .rsplit_once(')')
+            .and_then(|(_, r)| r.trim_start().chars().next());
+        return !matches!(state, Some('Z') | Some('X') | None);
+    }
+    #[allow(unreachable_code)]
+    true
+}
+
+/// Parent PID of `pid` (Linux `/proc`, macOS `ps`).
+#[cfg(unix)]
+fn ppid(pid: u32) -> Option<u32> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(unix)]
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("ide-proc-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// SIGKILL on drop to processes this test started, so a failing assertion leaks nothing.
+#[cfg(unix)]
+struct KillOnDrop(Vec<u32>);
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for &pid in &self.0 {
+            if alive(pid) {
+                // SAFETY: plain syscall on a PID this test started.
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+/// ADR 0210, with a real BEAM: `erl_child_setup` calls `setsid` for every port program, so
+/// a port that ignores SIGTERM and its stdin closing leaves the node's process group and,
+/// once the node exits, its ancestry too. Stopping the node must still kill it.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs Erlang on PATH and IRIDIS_ELIXIR_TESTS=1"]
+fn port_program_ignoring_eof_is_stopped_with_its_node() {
+    if !enabled() {
+        return;
+    }
+    let dir = scratch("beam-port");
+    let pidfile = dir.join("port.pid");
+    let sup = Supervisor::new();
+    let mut p = sup
+        .spawn(&erl_with_port(&stubborn_port(&dir), &pidfile, &[]))
+        .unwrap();
+    let port = read_pid(&pidfile);
+    let setup = ppid(port).unwrap();
+    let _cleanup = KillOnDrop(vec![port, setup]);
+    let live = p.live_processes().unwrap();
+    eprintln!("owned before stop: {live:?}");
+    assert!(
+        live.iter().any(|i| i.pid == port) && live.iter().any(|i| i.pid == setup),
+        "erl_child_setup ({setup}) and the port ({port}) are owned: {live:?}"
+    );
+    let r = p
+        .stop(StopOptions::with_grace(Duration::from_secs(3)))
+        .unwrap();
+    eprintln!("stop report: {r:?}");
+    assert!(r.remaining.is_empty(), "owned processes leaked: {r:?}");
+    assert!(!alive(port), "the port program outlived its node");
+    assert!(!alive(setup), "erl_child_setup outlived its node");
+}
+
+/// Child half of `ide_crash_with_a_beam_leaves_no_owned_process`: plays the IDE with a
+/// named node (so `epmd -daemon` runs) that has a stubborn port program, then waits to be
+/// killed. Does nothing unless started by that test.
+#[cfg(unix)]
+#[test]
+#[ignore = "helper process for ide_crash_with_a_beam_leaves_no_owned_process"]
+fn beam_crash_helper() {
+    let Some(dir) = std::env::var_os("IRIDIS_PROC_BEAM_CRASH_HELPER") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let node = format!("iridis_crash_{}", std::process::id());
+    let sup = Supervisor::new();
+    let mut p = sup
+        .spawn(&erl_with_port(
+            &stubborn_port(&dir),
+            &dir.join("port.pid"),
+            &["-sname", &node],
+        ))
+        .unwrap();
+    read_pid(&dir.join("port.pid"));
+    assert!(eventually(BOOT, || epmd_names().contains(&node)));
+    p.refresh_processes().unwrap();
+    std::fs::write(dir.join("beam.pid"), p.pid().to_string()).unwrap();
+    std::fs::write(
+        dir.join("ready"),
+        ide_proc::crash_cleanup_active().to_string(),
+    )
+    .unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Gate A gap (ADR 0004, ADR 0211) with a real BEAM: kill -9 of the IDE takes down the node,
+/// its `erl_child_setup` and a port program that ignores SIGTERM and EOF; `epmd` survives.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs Erlang on PATH and IRIDIS_ELIXIR_TESTS=1"]
+fn ide_crash_with_a_beam_leaves_no_owned_process() {
+    if !enabled() {
+        return;
+    }
+    let dir = scratch("beam-crash");
+    let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "beam_crash_helper", "--ignored", "--nocapture"])
+        .env("IRIDIS_PROC_BEAM_CRASH_HELPER", &dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut cleanup = KillOnDrop(vec![helper.id()]);
+    let ready = dir.join("ready");
+    if !eventually(BOOT, || std::fs::read_to_string(&ready).is_ok_and(|s| !s.is_empty())) {
+        let _ = helper.kill();
+        let _ = helper.wait();
+        panic!("BEAM crash helper never got ready");
+    }
+    assert_eq!(std::fs::read_to_string(&ready).unwrap(), "true");
+    let (beam, port) = (read_pid(&dir.join("beam.pid")), read_pid(&dir.join("port.pid")));
+    let setup = ppid(port).unwrap();
+    cleanup.0.extend([beam, port, setup]);
+    assert!(alive(beam) && alive(port) && alive(setup));
+    assert!(epmd_running());
+
+    let t0 = std::time::Instant::now();
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    let gone = eventually(Duration::from_secs(10), || {
+        !alive(beam) && !alive(port) && !alive(setup)
+    });
+    let elapsed = t0.elapsed();
+    assert!(
+        gone,
+        "survived the IDE crash: beam {} erl_child_setup {} port {}",
+        alive(beam),
+        alive(setup),
+        alive(port)
+    );
+    eprintln!("note: BEAM tree gone {elapsed:?} after kill -9 of the supervisor");
+    assert!(epmd_running(), "epmd must survive the IDE crash");
+}
