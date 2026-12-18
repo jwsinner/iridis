@@ -79,3 +79,8 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0160](0160-quick-open-matcher-and-candidate-layout.md) | Quick-open: own fzf-v2-style DP scorer (vs fzf-v1, nucleo, frizbee) over struct-of-arrays candidates; narrowing levels; packed-key top-k; palette aliases | accepted |
 | [0161](0161-project-search-engine.md) | Project search: own worker loop on regex-automata (vs grep-searcher), caller's file list, line-oriented matching, ide-doc overlays, deps/_build/.git opt-in; no deny.toml change for `Unlicense OR MIT` | accepted |
 | [0162](0162-replace-preview-and-conflicts.md) | Replace: plan from the searched text, full preview, per-file edits applied by the caller (editor undo group or atomic disk write), refusal on any change since the search | accepted |
+| [0180](0180-real-world-fixture-projects.md) | Real-world fixtures: hexpm (Apache-2.0) as `phoenix-with-deps`, elixir-ls (Apache-2.0) as `umbrella-with-deps`, pinned with deps | accepted |
+| [0181](0181-fixture-cache-and-pinning.md) | `cargo xtask fixtures`: cache in `<target>/fixtures` (`IRIDIS_FIXTURES_DIR`), pinned by commit + `mix.lock` SHA-256 + deps digest, isolated Mix/Hex homes | accepted |
+| [0182](0182-large-file-generator.md) | Large-file fixtures from a seeded std-only generator shared by xtask, tests and benches; outputs pinned by SHA-256 | accepted |
+| [0183](0183-small-spec-fixtures.md) | Missing §11.1 fixtures: DB-free Phoenix app, per-OS generated path/platform tree, distributed (random cookie), package shapes, fault inputs | accepted |
+| [0184](0184-ci-fixtures-proposal.md) | CI fetches and verifies the pinned fixtures; nightly measures on them (text for protected workflows) | proposed |

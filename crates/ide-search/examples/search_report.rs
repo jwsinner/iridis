@@ -2,9 +2,14 @@
 //! informational on a shared machine; the gates are `cargo xtask bench instr|wall`).
 //!
 //! ```text
-//! cargo run --release -p ide-search --example search_report -- quickopen [DIR...]
-//! cargo run --release -p ide-search --example search_report -- project [--rg PATH] DIR...
+//! cargo run --release -p ide-search --example search_report -- quickopen [--no-pad] [DIR...]
+//! cargo run --release -p ide-search --example search_report -- project [--rg PATH] [--all] DIR...
 //! ```
+//!
+//! With no DIR, the budget fixture `phoenix-with-deps` (`cargo xtask fixtures fetch`) is
+//! used, or the run is skipped with a message. `--no-pad`: only the real candidates.
+//! `--all`: search every file including `deps/` and other git-ignored files (`.git`
+//! excluded), for both ide-search and ripgrep (`rg --no-ignore --hidden -g '!.git'`).
 //!
 //! `quickopen`: 50k candidates (paths and `ide_index` symbol labels of DIRs, padded with the
 //! synthetic set), per-keystroke p50/p95/max over typing sessions. `project`: the file list
@@ -13,6 +18,8 @@
 
 #![allow(clippy::disallowed_macros)] // HOT-OK: measurement tool, not a hot path
 
+#[path = "../../../fixtures/support/fixture_paths.rs"]
+mod fixture_paths;
 #[path = "../tests/common/synth.rs"]
 mod synth;
 
@@ -52,7 +59,20 @@ fn walk(d: &Path, out: &mut Vec<String>, root: &Path) {
     }
 }
 
-fn quickopen(dirs: &[PathBuf]) {
+/// Peak resident set (Linux `VmHWM`), MiB.
+fn peak_rss_mib() -> Option<f64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: f64 = s
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some(kb / 1024.0)
+}
+
+fn quickopen(dirs: &[PathBuf], pad: bool) {
     let mut c = Candidates::new();
     let mut label = String::new();
     let (mut paths, mut syms) = (0, 0);
@@ -71,12 +91,14 @@ fn quickopen(dirs: &[PathBuf]) {
         }
     }
     let real = c.len();
-    let pad = 50_000usize.saturating_sub(real);
-    for s in synth::paths(pad * 2 / 5, 11) {
-        c.push(CandidateKind::Path, &s);
-    }
-    for s in synth::symbols(50_000 - c.len(), 12) {
-        c.push(CandidateKind::Symbol, &s);
+    if pad {
+        let pad = 50_000usize.saturating_sub(real);
+        for s in synth::paths(pad * 2 / 5, 11) {
+            c.push(CandidateKind::Path, &s);
+        }
+        for s in synth::symbols(50_000usize.saturating_sub(c.len()), 12) {
+            c.push(CandidateKind::Symbol, &s);
+        }
     }
     println!(
         "candidates: {} ({paths} real paths, {syms} real symbols, {} synthetic)",
@@ -140,12 +162,19 @@ fn quickopen(dirs: &[PathBuf]) {
         let (p50, p95, max) = pct(v);
         println!("  {name:<20} p50 {p50:.3} ms  p95 {p95:.3} ms  max {max:.3} ms");
     }
+    if let Some(m) = peak_rss_mib() {
+        println!("  peak RSS (index + candidates + harness): {m:.1} MiB");
+    }
 }
 
-fn rg_files(rg: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
+/// ripgrep flags that make it list (and search) every file but `.git`.
+const RG_ALL: [&str; 4] = ["--no-ignore", "--hidden", "-g", "!.git"];
+
+fn rg_files(rg: &str, dirs: &[PathBuf], all: bool) -> Vec<PathBuf> {
     let out = Command::new(rg)
         .arg("--files")
         .arg("--no-config")
+        .args(if all { &RG_ALL[..] } else { &[] })
         .args(dirs)
         .output()
         .unwrap();
@@ -176,8 +205,8 @@ fn time_cmd(mut cmd: Command, runs: usize) -> (f64, usize) {
     (pct(v).0, lines)
 }
 
-fn project(rg: &str, dirs: &[PathBuf]) {
-    let files = rg_files(rg, dirs);
+fn project(rg: &str, dirs: &[PathBuf], all: bool) {
+    let files = rg_files(rg, dirs, all);
     let bytes: u64 = files
         .iter()
         .filter_map(|f| std::fs::metadata(f).ok())
@@ -245,13 +274,18 @@ fn project(rg: &str, dirs: &[PathBuf]) {
         }
         let ours = pct(times).0;
         let mut walk = Command::new(rg);
-        walk.arg("--no-config").arg("-n").args(&rg_args).args(dirs);
+        walk.arg("--no-config")
+            .arg("-n")
+            .args(if all { &RG_ALL[..] } else { &[] })
+            .args(&rg_args)
+            .args(dirs);
         let (rg_walk, rg_lines) = time_cmd(walk, runs);
         // The file-list variant only fits the OS argument limit for small projects.
         let rg_list = if files.len() <= 5_000 {
             let mut list = Command::new(rg);
             list.arg("--no-config")
                 .arg("-n")
+                .args(if all { &RG_ALL[..] } else { &[] })
                 .args(&rg_args)
                 .args(&files);
             time_cmd(list, runs).0
@@ -271,17 +305,25 @@ fn main() {
     let mode = args.first().map(String::as_str).unwrap_or("quickopen");
     let mut rg = "rg".to_string();
     let mut dirs = Vec::new();
+    let (mut pad, mut all) = (true, false);
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
-        if a == "--rg" {
-            rg = it.next().unwrap().clone();
-        } else {
-            dirs.push(PathBuf::from(a));
+        match a.as_str() {
+            "--rg" => rg = it.next().unwrap().clone(),
+            "--no-pad" => pad = false,
+            "--all" => all = true,
+            _ => dirs.push(PathBuf::from(a)),
+        }
+    }
+    if dirs.is_empty() {
+        match fixture_paths::project_or_skip("phoenix-with-deps") {
+            Some(d) => dirs.push(d),
+            None => return,
         }
     }
     match mode {
-        "quickopen" => quickopen(&dirs),
-        "project" => project(&rg, &dirs),
+        "quickopen" => quickopen(&dirs, pad),
+        "project" => project(&rg, &dirs, all),
         m => eprintln!("unknown mode {m}"),
     }
 }

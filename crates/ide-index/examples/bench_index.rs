@@ -2,8 +2,13 @@
 //! ADR 0012). Run in release:
 //!
 //! ```text
-//! cargo run --release -p ide-index --example bench_index
+//! cargo run --release -p ide-index --example bench_index              # testgen 3k, 50k
+//! cargo run --release -p ide-index --example bench_index -- 400 --fixtures
 //! ```
+//!
+//! `--fixtures` uses the A-03 fixtures instead (`fixtures/support/elixir_gen.rs`:
+//! `parse-3k`, `large-file-10k`, `large-file`, `large-file-200k`; generated in memory,
+//! byte-identical to `cargo xtask fixtures fetch`).
 //!
 //! Reports p50/p95/p99 per operation on generated 3k- and 50k-line files:
 //! single-character edit + incremental reparse (budget `index.reparse` p95 ≤ 2 ms on the
@@ -14,6 +19,9 @@
 #![allow(clippy::disallowed_macros)]
 
 use std::time::{Duration, Instant};
+
+#[path = "../../../fixtures/support/elixir_gen.rs"]
+mod elixir_gen;
 
 use ide_index::{HighlightSpan, Highlighter, ParsedFile, testgen};
 
@@ -53,23 +61,46 @@ fn time<F: FnMut()>(iters: usize, mut f: F) -> Vec<Duration> {
 /// function body, not a string), so the edit is a typical keystroke.
 fn edit_site(text: &str, frac: f64) -> usize {
     let target = (text.len() as f64 * frac) as usize;
-    let from = text[..target]
-        .rfind("    |> map(")
-        .expect("generated text has pipelines");
-    from + "    |> ma".len()
+    // testgen: inside `map`; elixir_gen: two bytes into the function after a pipe.
+    match text[..target].rfind("    |> map(") {
+        Some(from) => from + "    |> ma".len(),
+        None => {
+            text[..target]
+                .rfind("    |> ")
+                .expect("generated text has pipelines")
+                + "    |> ".len()
+                + 2
+        }
+    }
 }
 
 fn main() {
-    let iters = std::env::args()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(400usize);
-    for lines in [3_000usize, 50_000] {
-        let text = testgen::large_file(lines);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let iters = args.iter().find_map(|s| s.parse().ok()).unwrap_or(400usize);
+    let files: Vec<(String, String)> = if args.iter().any(|a| a == "--fixtures") {
+        elixir_gen::ALL
+            .iter()
+            .map(|s| (s.name.to_string(), elixir_gen::generate(s)))
+            .collect()
+    } else {
+        [3_000usize, 50_000]
+            .iter()
+            .map(|&n| (format!("testgen {n}"), testgen::large_file(n)))
+            .collect()
+    };
+    for (name, text) in files {
         let nlines = text.lines().count();
-        println!("\n== generated file: {nlines} lines, {} bytes", text.len());
+        let lines = if nlines < 3_500 { 3_000 } else { nlines };
+        // Keystroke reparses on the 50k/200k fixtures take 0.1–1 s each (docs/perf/
+        // a-03-fixtures.md): fewer iterations there.
+        let iters = match nlines {
+            0..20_000 => iters,
+            20_000..100_000 => iters.min(40),
+            _ => iters.min(10),
+        };
+        println!("\n== {name}: {nlines} lines, {} bytes", text.len());
 
-        let samples = time(iters.min(50), || {
+        let samples = time(iters.min(if nlines > 100_000 { 10 } else { 50 }), || {
             std::hint::black_box(ParsedFile::new(text.clone()));
         });
         stats("cold parse + extract (ParsedFile::new)", samples, None);
