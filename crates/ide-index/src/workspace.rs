@@ -183,8 +183,15 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
     .clamp(1, files.len().div_ceil(8).max(1));
 
     let t1 = Instant::now();
+    // Largest files first, so no worker is left parsing one big file at the end.
+    let mut order: Vec<(u64, u32)> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _))| (fs::metadata(p).map_or(0, |m| m.len()), i as u32))
+        .collect();
+    order.sort_unstable_by(|a, b| b.cmp(a));
     let next = AtomicUsize::new(0);
-    const CHUNK: usize = 8;
+    const CHUNK: usize = 4;
     let shards: Vec<Shard> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
@@ -197,11 +204,12 @@ pub fn index_workspace(root: &Path, opts: &IndexOptions) -> io::Result<Workspace
                     };
                     loop {
                         let start = next.fetch_add(CHUNK, Ordering::Relaxed);
-                        if start >= files.len() {
+                        if start >= order.len() {
                             break;
                         }
-                        for (i, (path, is_dep)) in files.iter().enumerate().skip(start).take(CHUNK)
-                        {
+                        for &(_, i) in &order[start..(start + CHUNK).min(order.len())] {
+                            let i = i as usize;
+                            let (path, is_dep) = &files[i];
                             buf.clear();
                             let ok = fs::File::open(path)
                                 .and_then(|mut f| f.read_to_end(&mut buf))

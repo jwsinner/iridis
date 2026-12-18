@@ -192,6 +192,11 @@ fn highlight_query() -> &'static HighlightQuery {
     Q.get_or_init(|| compile(&Grammar::get().elixir, tree_sitter_elixir::HIGHLIGHTS_QUERY))
 }
 
+fn sigil_query() -> &'static Query {
+    static Q: OnceLock<Query> = OnceLock::new();
+    Q.get_or_init(|| Query::new(&Grammar::get().elixir, "(sigil) @sigil").expect("valid query"))
+}
+
 fn heex_query() -> &'static HighlightQuery {
     static Q: OnceLock<HighlightQuery> = OnceLock::new();
     Q.get_or_init(|| compile(&Grammar::get().heex, tree_sitter_heex::HIGHLIGHTS_QUERY))
@@ -227,6 +232,8 @@ pub struct Highlighter {
     heex_parser: Parser,
     heex_key: (u64, u64),
     heex_trees: Vec<HeexTree>,
+    regions: Vec<crate::extract::HeexRegion>,
+    has_heex: ((u64, u64), bool),
 }
 
 impl std::fmt::Debug for Highlighter {
@@ -246,6 +253,7 @@ impl Highlighter {
     pub fn new() -> Self {
         highlight_query();
         heex_query();
+        sigil_query();
         let mut heex_parser = Parser::new();
         heex_parser
             .set_language(&Grammar::get().heex)
@@ -257,6 +265,8 @@ impl Highlighter {
             heex_parser,
             heex_key: (u64::MAX, u64::MAX),
             heex_trees: Vec::new(),
+            regions: Vec::new(),
+            has_heex: ((u64::MAX, u64::MAX), false),
         }
     }
 
@@ -274,11 +284,8 @@ impl Highlighter {
             out.clear();
             return;
         };
-        let regions = &file.symbols().heex;
-        if regions
-            .iter()
-            .any(|h| (h.content.start_byte as usize) < r1 && (h.content.end_byte as usize) > r0)
-        {
+        self.find_heex(file, r0, r1);
+        if !self.regions.is_empty() {
             self.paint_heex(file, r0, r1);
         }
         self.emit(r0, out);
@@ -370,6 +377,34 @@ impl Highlighter {
         Some((r0, r1))
     }
 
+    /// `~H` regions overlapping the window, from the tree (not from `symbols()`, which may be
+    /// deferred), into `self.regions`.
+    fn find_heex(&mut self, file: &ParsedFile, r0: usize, r1: usize) {
+        self.regions.clear();
+        let src = file.text().as_bytes();
+        // Whole-file byte scan once per document version, not per frame.
+        let key = (file.id(), file.version());
+        if self.has_heex.0 != key {
+            self.has_heex = (key, memchr::memmem::find(src, b"~H").is_some());
+        }
+        if !self.has_heex.1 {
+            return;
+        }
+        let q = sigil_query();
+        self.cursor.set_byte_range(r0..r1);
+        let mut it = self.cursor.captures(q, file.tree().root_node(), src);
+        while let Some((m, i)) = it.next() {
+            let node = m.captures()[*i].node;
+            if let Some(h) = crate::extract::heex_region(node, src)
+                && (h.content.start_byte as usize) < r1
+                && (h.content.end_byte as usize) > r0
+                && h.content.start_byte < h.content.end_byte
+            {
+                self.regions.push(h);
+            }
+        }
+    }
+
     fn paint_heex(&mut self, file: &ParsedFile, r0: usize, r1: usize) {
         let src = file.text().as_bytes();
         let key = (file.id(), file.version());
@@ -377,7 +412,8 @@ impl Highlighter {
             self.heex_trees.clear();
             self.heex_key = key;
         }
-        for h in &file.symbols().heex {
+        for ri in 0..self.regions.len() {
+            let h = self.regions[ri];
             let (cs, ce) = (h.content.start_byte as usize, h.content.end_byte as usize);
             if cs >= r1 || ce <= r0 || cs >= ce {
                 continue;

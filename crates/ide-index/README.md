@@ -1,0 +1,121 @@
+# ide-index
+
+Structural index (ST-01): tree-sitter parsing of Elixir for open documents and the
+workspace, symbol extraction, a workspace symbol table, and syntax highlighting. UI-independent:
+no GUI types cross this API; everything is plain data with byte offsets and 0-based
+line/column positions (columns are UTF-8 bytes). Every fact is *syntactic*.
+
+Decisions: [ADR 0008](../../docs/adr/0008-structural-index-parser-stack.md) (parser stack),
+[0009](../../docs/adr/0009-highlighting-query-cursor.md) (highlighting),
+[0010](../../docs/adr/0010-index-data-layout-and-cold-scan.md) (data layout, cold index),
+[0011](../../docs/adr/0011-interim-benchmark-harness.md) (benchmark harness).
+Performance: [docs/perf/a-10-index.md](../../docs/perf/a-10-index.md).
+
+## Open documents
+
+```rust
+use ide_index::{Highlighter, HighlightSpan, ParsedFile, OutlineItem};
+
+let mut doc = ParsedFile::new(std::fs::read_to_string(path)?); // parse + extract
+doc.edit(start_byte, old_end_byte, "new text");                  // incremental, ~0.6 ms @ 3k lines
+doc.edit_many(&edits);                                           // several edits, one reparse
+doc.set_text(&reloaded);                                         // full reload
+
+doc.text();            // &str, always the parsed text
+doc.version();         // bumps on every edit
+doc.has_errors();      // the tree is still usable when true
+doc.pos(byte);         // Pos { line, col } (0-based, byte column)
+doc.lines().line_start(line); // Option<u32> byte offset
+```
+
+`ParsedFile` is `Send`: keep it on the UI thread for small files or move it to a worker. Each
+call leaves text, tree, line index and symbols consistent.
+
+Large files: extraction costs ~0.3 µs per line (0.5 ms at 3k lines, ~15 ms at 50k), the
+reparse itself 0.1–0.5 ms. For big files call `doc.edit_deferred(start, old_end, text)` per
+keystroke (tree and highlighting stay current), and `doc.refresh_symbols()` when typing
+pauses or the outline is visible; `doc.symbols_stale()` tells you which state you are in.
+
+### Outline and symbols
+
+```rust
+let mut rows: Vec<OutlineItem> = Vec::new();
+doc.outline_into(&mut rows);             // reuse the Vec between calls; or doc.outline()
+for r in &rows {
+    let name = doc.slice(r.name);        // name as written
+    // r.kind: Module | Protocol | Impl | Function | PrivateFunction | Macro | Type
+    //         | Callback | Describe | Test
+    // r.depth for indentation; r.arity_min..=r.arity_max for "name/2" or "name/1..3";
+    // r.span for folding/reveal, r.name.start for the cursor jump.
+}
+
+let s = doc.symbols();                   // &FileSymbols: the raw facts
+s.modules;                               // name as written, parent index, span
+s.functions;                             // grouped consecutive clauses, arity range, kind
+s.clauses_of(&s.functions[0]);           // each clause: span, name span, guard, body?
+s.attributes;                            // @spec/@callback/@macrocallback/@type/@typep/@opaque
+s.tests;                                 // describe/test, nested via `parent`
+s.heex;                                  // ~H regions (content excludes delimiters)
+s.deps_decl; s.deps;                     // mix.exs deps: Literal { list } + elements, or NotLiteral
+s.function_at(byte); s.module_at(byte);  // breadcrumbs / clause context
+```
+
+`doc.dump()` renders all facts as text (the golden-test format; handy when debugging):
+`cargo run -p ide-index --example outline -- path/to/file.ex`.
+
+### Highlighting the visible range
+
+```rust
+let mut hl = Highlighter::new();          // one per editor view or thread; reuse it
+let mut spans: Vec<HighlightSpan> = Vec::new();
+let start = doc.lines().line_start(first_visible).unwrap() as usize;
+let end = doc.lines().line_start(last_visible + 1).map_or(doc.text().len(), |b| b as usize);
+hl.highlight(&doc, start..end, &mut spans);
+for s in &spans {
+    // s.start..s.end byte range, sorted and non-overlapping; s.kind is a HighlightKind
+    // (Keyword, Function, Module, Atom, String, StringEscape, Sigil, Regex, Comment,
+    // DocComment, Number, Constant, Operator, Variable, UnusedVariable, Attribute,
+    // Property, Punctuation, Interpolation, Tag). Unstyled text has no span.
+    // s.kind.name() gives a stable string for theme files.
+}
+```
+
+~0.2 ms for a 60-line window, independent of file size; no allocations once the `Vec` has
+grown. `~H` templates get HEEx tags, attributes and components (cached per document
+version).
+
+## Workspace
+
+```rust
+use ide_index::{index_workspace, IndexOptions, SymbolTable};
+
+let w = index_workspace(root, &IndexOptions::default())?; // skips _build, .git, node_modules
+let t: &SymbolTable = &w.table;                            // deps/ indexed and flagged
+w.stats;                                                   // files, bytes, timings, errors
+
+t.lookup("MyApp.Accounts", "get_user", 1);   // &[Candidate]: Module.function/arity
+t.members("MyApp.Accounts", "get_user");     // every arity
+t.module("MyApp.Accounts");                  // module rows + all members
+t.with_module_prefix("MyApp.Acc");           // jump-to-module, quick-open pre-filter
+for c in t.candidates() {                    // compact rows for quick-open (24 bytes each)
+    t.name(c.module); t.name(c.name);        // interned strings
+    t.file(c.file).path; c.line; c.col;      // where to jump (0-based)
+    let mut label = String::new();
+    t.label_into(c, &mut label);             // "MyApp.Accounts.get_user/1"
+}
+```
+
+To refresh one file: `t.remove_file(id)`,
+`t.add_file(path, is_dep, doc.text().as_bytes(), doc.symbols())`,
+`t.finish()`.
+
+## Tests, tools, benchmarks
+
+- `cargo test -p ide-index`: unit, golden (`tests/golden/`; regenerate with
+  `UPDATE_GOLDEN=1` and review), incremental-vs-fresh differential, allocation counts.
+- Conformance corpus (not committed):
+  `IRIDIS_CORPUS=/path/to/elixir-src cargo test -p ide-index --release --test corpus -- --ignored --nocapture`
+- `cargo run --release -p ide-index --example bench_index` — reparse, extraction,
+  highlighting timings with p50/p95/p99 and budget checks.
+- `cargo run --release -p ide-index --example corpus -- /path` — cold index vs floor.
+- `cargo run -p ide-index --example dump_tree -- file.ex` — raw tree-sitter tree.

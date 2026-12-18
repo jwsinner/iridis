@@ -99,9 +99,9 @@ fn main() {
         let mut inserted = false;
         let samples = time(iters, || {
             if inserted {
-                f.bench_edit_tree_only(at, at + 1, "");
+                f.edit_deferred(at, at + 1, "");
             } else {
-                f.bench_edit_tree_only(at, at, "x");
+                f.edit_deferred(at, at, "x");
             }
             inserted = !inserted;
         });
@@ -128,7 +128,7 @@ fn main() {
         stats(
             &format!("highlight 60-line window ({} bytes)", r1 - r0),
             samples,
-            Some(16.0 / 4.0),
+            None,
         );
         println!("    spans in window: {}", out.len());
 

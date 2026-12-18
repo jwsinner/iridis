@@ -125,3 +125,28 @@ fn typing_a_function_char_by_char() {
     assert_eq!(s.functions[0].arity_max, 1);
     assert!(!f.has_errors());
 }
+
+#[test]
+fn deferred_edits_then_refresh() {
+    let src = "defmodule A do\n  def a, do: ~H\"<p>x</p>\"\nend\n";
+    let mut f = ParsedFile::new(src);
+    let at = src.find("def a").unwrap();
+    f.edit_deferred(at, at, "def b(x), do: x\n  ");
+    assert!(f.symbols_stale());
+    assert_eq!(f.symbols().functions.len(), 1, "stale until refresh");
+    // Highlighting works on the current tree even while symbols are stale.
+    let mut h = ide_index::Highlighter::new();
+    let mut spans = Vec::new();
+    h.highlight(&f, 0..f.text().len(), &mut spans);
+    let p = f.text().find("<p>").unwrap() as u32 + 1;
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.start == p && s.kind == ide_index::HighlightKind::Tag),
+        "{spans:?}"
+    );
+    f.refresh_symbols();
+    assert!(!f.symbols_stale());
+    assert_eq!(f.dump(), ParsedFile::new(f.text().to_owned()).dump());
+    assert_eq!(f.symbols().functions.len(), 2);
+}

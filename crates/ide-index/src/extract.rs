@@ -962,34 +962,41 @@ impl Walk<'_> {
     }
 
     fn sigil(&mut self, node: Node<'_>) {
-        let g = self.g;
-        let is_h = child_of_kind(node, g, K::SigilName).is_some_and(|n| self.text(n) == b"H");
-        if !is_h {
-            return;
+        if let Some(h) = heex_region(node, self.src) {
+            self.out.heex.push(h);
         }
-        let span = Span::of(node);
-        let content = match (
-            node.child_by_field_id(g.f_quoted_start),
-            node.child_by_field_id(g.f_quoted_end),
-        ) {
-            (Some(s), Some(e)) => {
-                let s = Span::of(s);
-                let e = Span::of(e);
-                Span {
-                    start_byte: s.end_byte,
-                    start: s.end,
-                    end_byte: e.start_byte.max(s.end_byte),
-                    end: if e.start_byte >= s.end_byte {
-                        e.start
-                    } else {
-                        s.end
-                    },
-                }
-            }
-            _ => span,
-        };
-        self.out.heex.push(HeexRegion { span, content });
     }
+}
+
+/// The `~H` region of a `sigil` node, if it is one.
+pub(crate) fn heex_region(node: Node<'_>, src: &[u8]) -> Option<HeexRegion> {
+    let g = Grammar::get();
+    let name = child_of_kind(node, g, K::SigilName)?;
+    if &src[name.start_byte()..name.end_byte()] != b"H" {
+        return None;
+    }
+    let span = Span::of(node);
+    let content = match (
+        node.child_by_field_id(g.f_quoted_start),
+        node.child_by_field_id(g.f_quoted_end),
+    ) {
+        (Some(s), Some(e)) => {
+            let s = Span::of(s);
+            let e = Span::of(e);
+            Span {
+                start_byte: s.end_byte,
+                start: s.end,
+                end_byte: e.start_byte.max(s.end_byte),
+                end: if e.start_byte >= s.end_byte {
+                    e.start
+                } else {
+                    s.end
+                },
+            }
+        }
+        _ => span,
+    };
+    Some(HeexRegion { span, content })
 }
 
 /// Named children by index (no cursor allocation; children lists here are short).

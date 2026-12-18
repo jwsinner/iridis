@@ -37,6 +37,7 @@ pub struct ParsedFile {
     extractor: Extractor,
     version: u64,
     id: u64,
+    stale: bool,
 }
 
 impl std::fmt::Debug for ParsedFile {
@@ -118,6 +119,7 @@ impl ParsedFile {
             symbols,
             extractor,
             version: 0,
+            stale: false,
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
@@ -137,7 +139,8 @@ impl ParsedFile {
         &self.tree
     }
 
-    /// Extracted symbols for the current text.
+    /// Extracted symbols. Current unless a `*_deferred` edit left them stale (see
+    /// [`ParsedFile::symbols_stale`]); positions in stale symbols refer to the older text.
     pub fn symbols(&self) -> &FileSymbols {
         &self.symbols
     }
@@ -174,6 +177,30 @@ impl ParsedFile {
         self.reparse();
     }
 
+    /// Like [`ParsedFile::edit`] but only reparses: the tree (and so highlighting) is
+    /// current, symbols are left stale until [`ParsedFile::refresh_symbols`]. For large files
+    /// (extraction is ~0.3 µs per line: 15 ms at 50k lines, 0.5 ms at 3k): reparse on every
+    /// keystroke, refresh symbols when typing pauses or the outline is shown.
+    pub fn edit_deferred(&mut self, start: usize, old_end: usize, new_text: &str) {
+        self.apply_one(start, old_end, new_text);
+        self.reparse_tree();
+        self.stale = true;
+    }
+
+    /// True after a `*_deferred` edit until [`ParsedFile::refresh_symbols`].
+    pub fn symbols_stale(&self) -> bool {
+        self.stale
+    }
+
+    /// Re-extracts symbols if stale (no-op otherwise).
+    pub fn refresh_symbols(&mut self) {
+        if self.stale {
+            self.extractor
+                .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+            self.stale = false;
+        }
+    }
+
     /// Applies several edits in order (each against the text left by the previous one), then
     /// reparses once. Cheaper than calling [`ParsedFile::edit`] per edit for multi-cursor or
     /// formatter changes.
@@ -199,6 +226,7 @@ impl ParsedFile {
             .expect("parse without timeout or cancellation always returns a tree");
         self.extractor
             .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+        self.stale = false;
     }
 
     fn apply_one(&mut self, start: usize, old_end: usize, new_text: &str) {
@@ -241,6 +269,7 @@ impl ParsedFile {
         self.reparse_tree();
         self.extractor
             .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+        self.stale = false;
     }
 
     /// Human-readable dump of all extracted facts (golden-test format; see [`crate::dump`]).
@@ -260,14 +289,6 @@ impl ParsedFile {
         let mut v = Vec::new();
         self.outline_into(&mut v);
         v
-    }
-
-    #[doc(hidden)]
-    /// Benchmark hook: reparse after an edit without re-extracting symbols. Leaves
-    /// `symbols` stale until the next edit; not for application use.
-    pub fn bench_edit_tree_only(&mut self, start: usize, old_end: usize, new_text: &str) {
-        self.apply_one(start, old_end, new_text);
-        self.reparse_tree();
     }
 
     #[doc(hidden)]
