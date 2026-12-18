@@ -1,0 +1,132 @@
+# Iridis demo for Windows (spike build)
+
+This is the first runnable Iridis: the A-04 GUI spike (GPUI + gpui-component) grown into a
+small demo. **It is a spike, not the alpha.** It shows the shell, the editor and the first
+Elixir-aware view. It isn't wired to Mix, Expert or the BEAM yet, and it makes no stability
+promises. Please break it and tell us how.
+
+## Run it
+
+1. Unzip `Iridis-demo-windows-x86_64.zip` anywhere (for example `Downloads\Iridis`).
+2. Double-click `iridis.exe`. It opens the bundled `sample_project` (a small OTP app,
+   `sample_bank`) because that folder sits next to the exe.
+3. To open your own project, press **Ctrl+O** and pick its folder, or run
+   `iridis.exe C:\path\to\your_app` from a terminal. Iridis remembers the last folder you
+   opened, and uses it at the next start when no `sample_project` is beside the exe.
+
+Windows SmartScreen may warn that the app is unrecognized, because the exe is unsigned. Choose
+**More info → Run anyway**. Nothing is installed. Delete the folder to remove the app;
+logs live in `%LOCALAPPDATA%\Iridis\logs`.
+
+Requirements: Windows 10 or 11 on x86_64, with a GPU that supports Direct3D 11 (any machine
+from the last decade). Elixir is optional: if `elixir` is on your `PATH`, the status bar shows
+its version.
+
+## What works
+
+- **Window and theme.** The window is titled Iridis and starts in a dark theme. Light/dark is in
+  the command palette.
+- **Files navigator.** A virtualized tree of the project. `_build`, `deps`, `.git`,
+  `node_modules` and `.elixir_ls` are hidden. Click a folder to expand or collapse it, and a
+  file to open it. In the tree, arrow keys move the selection, ← and → collapse and expand,
+  and Enter opens.
+- **Editor.** Tabs show a dirty dot for unsaved changes; middle-click a tab to close it.
+  Highlighting uses tree-sitter in three modes:
+  - Elixir for `.ex` and `.exs`.
+  - HEEx for `.heex`, and inside `~H` sigils.
+  - Plain text for everything else.
+
+  The editor has line numbers, indent guides, folding, undo/redo, multi-cursor
+  (Ctrl+Alt+↑/↓) and search (Ctrl+F).
+- **Saving is safe.** Ctrl+S saves. If the file changed on disk since you opened it, Iridis
+  asks whether to **Overwrite**, **Reload from Disk** or **Cancel**. It never overwrites a
+  file silently. Closing a tab or the window with unsaved changes asks first.
+- **Quick open** (Ctrl+P) does fuzzy file search. Matches in the file name rank above matches
+  spread over the path.
+- **Command palette** (Ctrl+Shift+P or F1) lists every command with its shortcut, and matches
+  aliases: try `theme`, `outline` or `perf`.
+- **Application view.** The second navigator tab, APPLICATION, implements spec §3.2 (NV-01).
+  - Its tree is Modules / Tests → modules → `function/arity` with clause counts → clauses.
+  - Every entry is labeled **syntactic**: it comes from parsing, not compilation.
+  - Nested modules, `defprotocol`, and `defimpl` (shown as `Proto.Type`) are listed as parsed.
+  - Click any entry to jump to its line.
+- **Go to symbol** (Ctrl+Shift+O or Ctrl+T) does fuzzy search over modules and functions.
+  `sbad` finds `SampleBank.Account.deposit/2`.
+- **Status bar.** It shows:
+  - project, file path and line:column
+  - language
+  - Elixir toolchain: version and OTP release, or "Elixir not found". It is probed in the
+    background and never blocks the UI.
+- **About / Performance** (palette) shows startup timings, project-walk and outline timings,
+  and where the log file is.
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Go to file | Ctrl+P |
+| Command palette | Ctrl+Shift+P, F1 |
+| Go to symbol | Ctrl+Shift+O, Ctrl+T |
+| Open folder | Ctrl+O |
+| Save | Ctrl+S |
+| Close tab | Ctrl+W |
+| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab (also Ctrl+PgDn / Ctrl+PgUp) |
+| Toggle navigator | Ctrl+B |
+| Show files / Application view | Ctrl+Shift+E / Ctrl+Shift+A |
+| Find in file | Ctrl+F |
+| Undo / redo | Ctrl+Z / Ctrl+Y |
+| Quit | Ctrl+Q |
+
+In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
+
+## Known limitations
+
+- **No Mix, Expert, tests, IEx or terminal yet.** No diagnostics, completion, hover or
+  go-to-definition. Those are later tickets.
+- **The Application view is syntactic.** It comes from the structural index (`ide-index`):
+  modules, protocols and implementations, then functions with arity and clause counts. It is
+  built when the project opens, rebuilt for a file when you save it, and rebuilt in full by
+  **Refresh Project**. It doesn't update as you type. Macro-generated functions don't appear,
+  by design: they're syntactic facts only.
+- **No file watching.** Files added or removed outside Iridis show up after Refresh Project.
+  Changed files are caught at save time (see above).
+- **Dirty state isn't undo-aware.** Undoing back to the saved text still shows the file as
+  modified.
+- **One window, one editor group.** No splits, session restore, project-wide search, settings
+  or keybinding customization.
+- **Large files are unmeasured.** Files over about 50k lines haven't been measured on Windows.
+- **Not measured on Windows yet:** IME composition (CJK, dead keys), screen readers and
+  fractional scaling. Reports are especially welcome here.
+- Files that aren't valid UTF-8 open read-only.
+- **Native dialogs are unstyled.** The confirmation dialogs (save, conflict) are the plain
+  Windows task dialogs.
+
+## Performance numbers to look at
+
+Open **About / Performance** from the palette after startup. It shows the time from process
+start (`main()`) to:
+
+- the first frame
+- the project tree being visible
+- the outline being ready
+- the first file being visible
+
+The same lines are in `%LOCALAPPDATA%\Iridis\logs\iridis.log`. The targets are ≤ 500 ms to an
+interactive window (`launch.cold`) and ≤ 150 MiB idle memory (tickets.md §3.2). We'd love your
+numbers from a real Windows machine: the Linux numbers we have come from a software renderer.
+
+For reference, on Linux (debug build, software renderer) the first frame comes at 110 ms
+after start, and the project tree and outline at about 320 ms. See ADR 0030 for the full
+table.
+
+## Reporting issues
+
+Open an issue on the private repository (`jwsinner/iridis`) with:
+
+- what you did, what you expected, and what happened (a screenshot helps);
+- your Windows version, and your GPU if it's a rendering problem;
+- `%LOCALAPPDATA%\Iridis\logs\iridis.log`. The palette command **Open Log Folder** opens it.
+  The previous run's log is next to it as `iridis.previous.log`.
+
+Overruling a design decision works the same way. Name the ADR in `docs/adr/` (this demo's
+decisions are 0030–0034), and say what you'd rather have.

@@ -1,0 +1,199 @@
+//! App actions, key bindings, and the command list shown in the command palette.
+//!
+//! `secondary-` in a binding below is Ctrl on Windows/Linux and Cmd on macOS (see `sk!`).
+
+use gpui_kit::*;
+
+actions!(
+    iridis,
+    [
+        OpenFolder,
+        Save,
+        CloseTab,
+        QuickOpen,
+        CommandPalette,
+        GoToSymbol,
+        ToggleTheme,
+        ToggleNavigator,
+        ShowFiles,
+        ShowOutline,
+        NextTab,
+        PreviousTab,
+        RevealActiveFile,
+        RefreshProject,
+        AboutPerformance,
+        OpenLogFolder,
+        Quit,
+    ]
+);
+
+/// Picker navigation (bound in the `Picker` context, handled in the capture phase so the
+/// query field's own up/down handling doesn't win).
+pub mod picker {
+    use gpui_kit::*;
+    actions!(
+        picker,
+        [SelectPrev, SelectNext, Confirm, Dismiss, PageUp, PageDown]
+    );
+}
+
+/// Key context of the workspace root element.
+pub const WORKSPACE: &str = "Workspace";
+/// Key context of the picker overlay.
+pub const PICKER: &str = "Picker";
+
+/// Platform modifier: `cmd-` on macOS, `ctrl-` elsewhere (`KeyBinding::new` can't resolve
+/// gpui's `secondary-` without an OS argument).
+macro_rules! sk {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+/// Bind keys and global actions.
+pub fn init(cx: &mut App) {
+    let ws = Some(WORKSPACE);
+    let pk = Some(PICKER);
+    cx.bind_keys([
+        KeyBinding::new(sk!("o"), OpenFolder, ws),
+        KeyBinding::new(sk!("s"), Save, ws),
+        KeyBinding::new(sk!("w"), CloseTab, ws),
+        KeyBinding::new(sk!("p"), QuickOpen, ws),
+        KeyBinding::new(sk!("shift-p"), CommandPalette, ws),
+        KeyBinding::new("f1", CommandPalette, ws),
+        KeyBinding::new(sk!("shift-o"), GoToSymbol, ws),
+        KeyBinding::new(sk!("t"), GoToSymbol, ws),
+        KeyBinding::new(sk!("b"), ToggleNavigator, ws),
+        KeyBinding::new(sk!("shift-e"), ShowFiles, ws),
+        KeyBinding::new(sk!("shift-a"), ShowOutline, ws),
+        KeyBinding::new("ctrl-tab", NextTab, ws),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, ws),
+        KeyBinding::new("ctrl-pagedown", NextTab, ws),
+        KeyBinding::new("ctrl-pageup", PreviousTab, ws),
+        KeyBinding::new(sk!("q"), Quit, ws),
+        KeyBinding::new("up", picker::SelectPrev, pk),
+        KeyBinding::new("down", picker::SelectNext, pk),
+        KeyBinding::new("ctrl-p", picker::SelectPrev, pk),
+        KeyBinding::new("ctrl-n", picker::SelectNext, pk),
+        KeyBinding::new("pageup", picker::PageUp, pk),
+        KeyBinding::new("pagedown", picker::PageDown, pk),
+        KeyBinding::new("enter", picker::Confirm, pk),
+        KeyBinding::new("escape", picker::Dismiss, pk),
+    ]);
+}
+
+/// A command shown in the command palette.
+pub struct CommandSpec {
+    /// Display name.
+    pub name: &'static str,
+    /// Extra words the palette matches on.
+    pub aliases: &'static str,
+    /// Shortcut shown next to the name (Windows/Linux notation).
+    pub shortcut: &'static str,
+    /// Builds the action to dispatch.
+    pub action: fn() -> Box<dyn Action>,
+}
+
+/// Every command in the palette, in display order for an empty query.
+pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "Go to File…",
+        aliases: "quick open find file goto",
+        shortcut: "Ctrl+P",
+        action: || Box::new(QuickOpen),
+    },
+    CommandSpec {
+        name: "Go to Symbol…",
+        aliases: "module function outline jump goto definition",
+        shortcut: "Ctrl+Shift+O",
+        action: || Box::new(GoToSymbol),
+    },
+    CommandSpec {
+        name: "Open Folder…",
+        aliases: "open project directory workspace",
+        shortcut: "Ctrl+O",
+        action: || Box::new(OpenFolder),
+    },
+    CommandSpec {
+        name: "Save",
+        aliases: "write file",
+        shortcut: "Ctrl+S",
+        action: || Box::new(Save),
+    },
+    CommandSpec {
+        name: "Close Tab",
+        aliases: "close editor file",
+        shortcut: "Ctrl+W",
+        action: || Box::new(CloseTab),
+    },
+    CommandSpec {
+        name: "Toggle Light/Dark Theme",
+        aliases: "theme color scheme appearance dark mode light mode",
+        shortcut: "",
+        action: || Box::new(ToggleTheme),
+    },
+    CommandSpec {
+        name: "Toggle Navigator",
+        aliases: "sidebar file tree hide show panel",
+        shortcut: "Ctrl+B",
+        action: || Box::new(ToggleNavigator),
+    },
+    CommandSpec {
+        name: "Show Files",
+        aliases: "explorer file tree navigator",
+        shortcut: "Ctrl+Shift+E",
+        action: || Box::new(ShowFiles),
+    },
+    CommandSpec {
+        name: "Show Application Outline",
+        aliases: "application browser modules functions structure outline nv-01",
+        shortcut: "Ctrl+Shift+A",
+        action: || Box::new(ShowOutline),
+    },
+    CommandSpec {
+        name: "Reveal Active File in Tree",
+        aliases: "locate select show in explorer",
+        shortcut: "",
+        action: || Box::new(RevealActiveFile),
+    },
+    CommandSpec {
+        name: "Next Tab",
+        aliases: "switch editor",
+        shortcut: "Ctrl+Tab",
+        action: || Box::new(NextTab),
+    },
+    CommandSpec {
+        name: "Previous Tab",
+        aliases: "switch editor",
+        shortcut: "Ctrl+Shift+Tab",
+        action: || Box::new(PreviousTab),
+    },
+    CommandSpec {
+        name: "Refresh Project",
+        aliases: "reload rescan files tree outline",
+        shortcut: "",
+        action: || Box::new(RefreshProject),
+    },
+    CommandSpec {
+        name: "About / Performance",
+        aliases: "startup timing perf version info memory",
+        shortcut: "",
+        action: || Box::new(AboutPerformance),
+    },
+    CommandSpec {
+        name: "Open Log Folder",
+        aliases: "logs diagnostics debug report issue",
+        shortcut: "",
+        action: || Box::new(OpenLogFolder),
+    },
+    CommandSpec {
+        name: "Quit",
+        aliases: "exit close app",
+        shortcut: "Ctrl+Q",
+        action: || Box::new(Quit),
+    },
+];

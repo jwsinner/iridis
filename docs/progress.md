@@ -42,3 +42,12 @@ Running log of ticket work, decisions and deviations, newest first.
   exited PIDs still listed in a Job Object; a wrong test baseline for inherited priority class;
   `cmd /c` quoting in a test; macOS `getpriority(PRIO_DARWIN_PROCESS)` reading the caller's
   state (now `proc_pidinfo`). ADR 0011 revised.
+- **A-04** merged (spike shell grown into the demo, ADRs 0030–0034): `crates/ide-ui` (binary
+  `iridis`) on GPUI + gpui-kit. Opens a folder (CLI arg → `sample_project` next to the exe →
+  last folder → dialog); virtualized file tree; tabbed editor with Elixir/HEEx/`~H`
+  highlighting, save, dirty markers, close prompt and save-conflict prompt; Ctrl+P quick-open;
+  Ctrl+Shift+P palette with aliases; Application view (modules → functions/arity → clauses,
+  syntactic) from `ide-index`; Go to Symbol; status bar with Elixir toolchain probe;
+  About/Performance with launch markers. Verified on Linux under Xvfb (screenshots in
+  `docs/demo/img/`). Linux debug, software rendering: first frame 110 ms, project visible
+  318 ms, RSS 196 MiB (above the 150 MiB budget; release on real GPUs to be measured).

@@ -1,0 +1,383 @@
+//! One picker overlay for quick-open (Ctrl+P), the command palette (Ctrl+Shift+P) and
+//! go-to-symbol (Ctrl+Shift+O / Ctrl+T).
+//!
+//! Items are built once per project (files, symbols) or once per app (commands) and shared as
+//! `Rc<[PickerItem]>`. Each keystroke runs `ide_search::FuzzyMatcher` over the items' search
+//! strings into a reused match buffer (top 200 kept); only visible rows are rendered.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_search::{FuzzyMatcher, Match};
+
+use crate::actions::{PICKER, picker as pa};
+
+/// What a picker row does when chosen.
+#[derive(Clone, Debug)]
+pub enum Payload {
+    /// Open a file.
+    File(PathBuf),
+    /// Run `COMMANDS[i]`.
+    Command(usize),
+    /// Open a file at a 0-based line.
+    Symbol(PathBuf, u32),
+}
+
+/// One row.
+pub struct PickerItem {
+    /// Text matched against the query.
+    pub search: SharedString,
+    /// Byte offset of `label` inside `search` (for highlighting).
+    pub label_start: u32,
+    /// Main text.
+    pub label: SharedString,
+    /// Secondary text (path, location), dimmed.
+    pub detail: SharedString,
+    /// Right-aligned text (shortcut).
+    pub right: SharedString,
+    /// Small colored badge before the label (`M`, `f`, …).
+    pub badge: &'static str,
+    /// Action.
+    pub payload: Payload,
+}
+
+/// Which list the picker shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerMode {
+    /// Project files.
+    Files,
+    /// App commands.
+    Commands,
+    /// Modules and functions.
+    Symbols,
+}
+
+/// Emitted to the workspace.
+pub enum PickerEvent {
+    /// A row was chosen.
+    Confirm(Payload),
+    /// Closed without choosing.
+    Dismiss,
+}
+
+const LIMIT: usize = 200;
+const ROW_H: f32 = 30.;
+
+/// The picker overlay.
+pub struct Picker {
+    mode: PickerMode,
+    items: Rc<[PickerItem]>,
+    input: Entity<InputState>,
+    matcher: FuzzyMatcher,
+    matches: Vec<Match>,
+    selected: usize,
+    scroll: UniformListScrollHandle,
+    positions: Vec<u32>,
+    _sub: Subscription,
+}
+
+impl EventEmitter<PickerEvent> for Picker {}
+
+impl Picker {
+    /// A picker over `items`, focused.
+    pub fn new(
+        mode: PickerMode,
+        items: Rc<[PickerItem]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = match mode {
+            PickerMode::Files => "Go to file…",
+            PickerMode::Commands => "Type a command…",
+            PickerMode::Symbols => "Go to module or function…  (e.g. acc dep)",
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let q = input.read(cx).value();
+                    this.set_query(&q, cx);
+                }
+                InputEvent::PressEnter { .. } => this.confirm(window, cx),
+                _ => {}
+            },
+        );
+        input.update(cx, |s, cx| s.focus(window, cx));
+        let mut this = Self {
+            mode,
+            items,
+            input,
+            matcher: FuzzyMatcher::default(),
+            matches: Vec::with_capacity(LIMIT),
+            selected: 0,
+            scroll: UniformListScrollHandle::new(),
+            positions: Vec::new(),
+            _sub: sub,
+        };
+        this.set_query("", cx);
+        this
+    }
+
+    /// Current mode.
+    pub fn mode(&self) -> PickerMode {
+        self.mode
+    }
+
+    fn set_query(&mut self, q: &str, cx: &mut Context<Self>) {
+        self.matcher.set_query(q);
+        self.matcher.filter(
+            self.items.iter().map(|i| i.search.as_ref()),
+            LIMIT,
+            &mut self.matches,
+        );
+        self.selected = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.matches.len();
+        if n == 0 {
+            return;
+        }
+        self.selected = (self.selected as isize + delta).clamp(0, n as isize - 1) as usize;
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(m) = self.matches.get(self.selected) {
+            let payload = self.items[m.index as usize].payload.clone();
+            cx.emit(PickerEvent::Confirm(payload));
+        }
+    }
+
+    fn render_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let (fg, muted, sel_bg, hl) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.list_active,
+            theme.primary,
+        );
+        let (c_mod, c_fn, c_priv, c_macro) = (
+            theme.cyan,
+            theme.blue,
+            theme.muted_foreground,
+            theme.magenta,
+        );
+        let items = self.items.clone();
+        let mut out = Vec::with_capacity(range.len());
+        for ix in range {
+            let Some(m) = self.matches.get(ix) else { break };
+            let item = &items[m.index as usize];
+            let selected = ix == self.selected;
+            // Highlight matched characters that fall inside the label.
+            self.matcher
+                .match_positions(&item.search, &mut self.positions);
+            let start = item.label_start as usize;
+            let label_len = item.label.len();
+            let label: &str = &item.label;
+            let highlights: Vec<_> = self
+                .positions
+                .iter()
+                .filter_map(|&p| {
+                    let p = (p as usize).checked_sub(start)?;
+                    if p >= label_len || !label.is_char_boundary(p) {
+                        return None;
+                    }
+                    let end = (p + 1..=label_len).find(|&e| label.is_char_boundary(e))?;
+                    Some((
+                        p..end,
+                        HighlightStyle {
+                            color: Some(hl),
+                            font_weight: Some(FontWeight::BOLD),
+                            ..Default::default()
+                        },
+                    ))
+                })
+                .collect();
+            let badge_color = match item.badge {
+                "M" => c_mod,
+                "p" => c_priv,
+                "m" | "g" => c_macro,
+                _ => c_fn,
+            };
+            out.push(
+                div()
+                    .id(("pk", ix))
+                    .h(px(ROW_H))
+                    .w_full()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(fg)
+                    .rounded_md()
+                    .when(selected, |d| d.bg(sel_bg))
+                    .when(!item.badge.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w(px(14.))
+                                .flex_none()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(badge_color)
+                                .child(item.badge),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(item.detail.clone()),
+                    )
+                    .when(!item.right.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(item.right.clone()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected = ix;
+                        this.confirm(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (popover, border, muted) = (theme.popover, theme.border, theme.muted_foreground);
+        let count = self.matches.len();
+        let list_h = (count.min(14) as f32 * ROW_H + 8.).max(40.);
+        let total = self.items.len();
+        div()
+            .id("picker-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismiss)),
+            )
+            .child(
+                div()
+                    .id("picker")
+                    .key_context(PICKER)
+                    .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                        cx.stop_propagation();
+                        this.move_by(-1, cx);
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                        cx.stop_propagation();
+                        this.move_by(1, cx);
+                    }))
+                    .capture_action(cx.listener(|_, _: &Escape, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(PickerEvent::Dismiss);
+                    }))
+                    .on_action(cx.listener(|this, _: &pa::SelectPrev, _, cx| this.move_by(-1, cx)))
+                    .on_action(cx.listener(|this, _: &pa::SelectNext, _, cx| this.move_by(1, cx)))
+                    .on_action(cx.listener(|this, _: &pa::PageUp, _, cx| this.move_by(-10, cx)))
+                    .on_action(cx.listener(|this, _: &pa::PageDown, _, cx| this.move_by(10, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &pa::Confirm, window, cx| this.confirm(window, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|_, _: &pa::Dismiss, _, cx| cx.emit(PickerEvent::Dismiss)),
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .mt(px(72.))
+                    .w(px(680.))
+                    .max_w_full()
+                    .h_auto()
+                    .flex()
+                    .flex_col()
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .rounded_lg()
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .child(
+                        div().p_2().border_b_1().border_color(border).child(
+                            Input::new(&self.input)
+                                .prefix(Icon::new(IconName::Search).small().text_color(muted)),
+                        ),
+                    )
+                    .child(if count == 0 {
+                        div()
+                            .p_3()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("No matches")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .relative()
+                            .h(px(list_h))
+                            .child(
+                                uniform_list("picker-rows", count, cx.processor(Self::render_rows))
+                                    .size_full()
+                                    .p_1()
+                                    .track_scroll(&self.scroll),
+                            )
+                            .vertical_scrollbar(&self.scroll)
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(border)
+                            .text_xs()
+                            .text_color(muted)
+                            .flex()
+                            .child(match self.mode {
+                                PickerMode::Files => "files",
+                                PickerMode::Commands => "commands",
+                                PickerMode::Symbols => "symbols · syntactic",
+                            })
+                            .child(div().ml_auto().child(if count >= LIMIT {
+                                format!("top {LIMIT} of {total}")
+                            } else {
+                                format!("{count} of {total}")
+                            })),
+                    ),
+            )
+    }
+}
