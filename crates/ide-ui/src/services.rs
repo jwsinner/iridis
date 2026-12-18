@@ -26,6 +26,7 @@ use ide_lsp::{
     DownloadConsent, Event, Failure, Location, LspError, Pending, ProvisionError, ProvisionOptions,
     Session, SessionConfig, Status, TextPos,
 };
+use ide_mix::jobs::{BackgroundId, JobQueue};
 use ide_mix::project::probe::{self, ProbeOptions};
 use ide_mix::project::reprobe::{self, Debouncer, Trigger};
 use ide_mix::project::{FileModeReason, Origin, ProbeError, ProjectModel, files};
@@ -43,6 +44,14 @@ pub const ENV_EXPERT_CACHE: &str = "IRIDIS_EXPERT_CACHE";
 pub fn supervisor() -> Supervisor {
     static SUP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
     SUP.get_or_init(Supervisor::new).clone()
+}
+
+/// The IDE's one Mix job queue (C-05, ADR 0170), on the one supervisor. GUI Mix commands
+/// and test runs will submit or reserve through it (follow-up); today it holds Expert as
+/// the background work that yields to user builds, and revocation ends its jobs first.
+pub fn job_queue() -> JobQueue {
+    static QUEUE: std::sync::OnceLock<JobQueue> = std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| JobQueue::new(supervisor())).clone()
 }
 
 /// The toolchain of an **untrusted** project, from files only: `PATH` lookup and static
@@ -252,6 +261,8 @@ pub struct ProjectServices {
     root: Option<PathBuf>,
     toolchain: Option<Arc<Toolchain>>,
     session: Option<Session>,
+    /// Expert's registration with the job queue (it yields while user builds run).
+    session_bg: Option<BackgroundId>,
     events: Option<Receiver<Event>>,
     probe_doc: Option<ProbeDoc>,
     probe: Option<Pending<Vec<Location>>>,
@@ -296,6 +307,7 @@ impl ProjectServices {
             root: None,
             toolchain: None,
             session: None,
+            session_bg: None,
             events: None,
             probe_doc: None,
             probe: None,
@@ -334,13 +346,17 @@ impl ProjectServices {
     /// and falls back to the untrusted state. Returns how many running processes the
     /// revocation covers (`Revocation::to_stop` over the audit log).
     pub fn revoke(&mut self, rev: &Revocation, cx: &mut Context<Self>) -> usize {
+        // The queue first (C-05 step 7): it stops its running jobs and drops queued ones.
+        let by_queue = job_queue().revoke(rev);
         let to_stop = rev.to_stop(&supervisor().audit());
         log::info!(
-            "trust for {} revoked: stopping {} owned process(es) {:?}",
+            "trust for {} revoked: stopping {} owned process(es) {:?} ({} by the job queue)",
             rev.root.display(),
             to_stop.len(),
-            to_stop
+            to_stop,
+            by_queue.len()
         );
+        self.drop_session_bg();
         self.tasks.clear();
         self.poll = None;
         self.events = None;
@@ -427,6 +443,7 @@ impl ProjectServices {
         self.token = token.filter(|t| t.covers(&root));
         self.static_tc = None;
         self.toolchain = None;
+        self.drop_session_bg();
         self.session = None;
         self.events = None;
         self.probe = None;
@@ -549,6 +566,9 @@ impl ProjectServices {
                 if let Some(doc) = &self.probe_doc {
                     session.open(&doc.path, 1, doc.text.clone());
                 }
+                self.drop_session_bg();
+                self.session_bg =
+                    Some(job_queue().add_background(Arc::new(session.priority_handle())));
                 self.session = Some(session);
                 self.events = Some(events);
                 self.expert_status = "starting".into();
@@ -558,6 +578,12 @@ impl ProjectServices {
                 log::warn!("Expert not started: {e}");
                 self.expert_status = format!("not started: {e}").into();
             }
+        }
+    }
+
+    fn drop_session_bg(&mut self) {
+        if let Some(id) = self.session_bg.take() {
+            job_queue().remove_background(id);
         }
     }
 
