@@ -516,7 +516,9 @@ exit 0
         for r in [
             JobRequest::new(JobKind::Compile, &fx.project),
             JobRequest::new(JobKind::DepsGet, &fx.project).origin(ide),
-            JobRequest::new(JobKind::Format, &fx.project).origin(ide),
+            JobRequest::new(JobKind::Format, &fx.project)
+                .args(["--no-compile"])
+                .origin(ide),
         ] {
             q.submit(&fx.token, &fx.tc, r).unwrap().wait(T).unwrap();
         }
@@ -533,6 +535,16 @@ exit 0
             .unwrap();
         assert_eq!(r.origin, ide);
         assert_eq!(q.counters().compile_redundant, 1);
+        // `mix format` may compile (formatter plugins), so an IDE-started one counts.
+        q.submit(
+            &fx.token,
+            &fx.tc,
+            JobRequest::new(JobKind::Format, &fx.project).origin(ide),
+        )
+        .unwrap()
+        .wait(T)
+        .unwrap();
+        assert_eq!(q.counters().compile_redundant, 2);
         // The queue's own runs are known to the audit scan.
         assert!(q.scan_audit().is_empty());
         // A reservation's run is requested work.
@@ -564,7 +576,7 @@ exit 0
         p.wait().unwrap();
         assert_eq!(q.scan_audit(), [p.run_id()]);
         assert!(q.scan_audit().is_empty());
-        assert_eq!(q.counters().compile_redundant, 2);
+        assert_eq!(q.counters().compile_redundant, 3);
         // Toolchain probes and other non-Mix runs never count.
         assert!(
             fx.sup

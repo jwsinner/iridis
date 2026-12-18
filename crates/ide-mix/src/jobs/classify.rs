@@ -5,7 +5,13 @@
 //! Almost every Mix task that touches project code runs `compile` first (`run`, `test`,
 //! `app.start`, `phx.server`, `release`, `xref`, `dialyzer`, `credo` via `app.config`...),
 //! while the tasks that do not are a short, stable list (dependency fetching, Hex, archives,
-//! generators, help). A new or custom task therefore counts as a compile until listed here.
+//! generators). A new or custom task therefore counts as a compile until listed here.
+//!
+//! Two tasks depend on their arguments (checked in Elixir 1.20.5's `mix/tasks/format.ex` and
+//! `help.ex`): `mix format` compiles the project when a formatter plugin is not loaded yet
+//! (Phoenix projects list `Phoenix.LiveView.HTMLFormatter`) unless given `--no-compile`, and
+//! `mix help app:<name>` compiles to find the application. [`compile_task`] looks at the
+//! arguments; [`task_compiles`] alone treats both as compiling.
 
 use std::ffi::OsStr;
 
@@ -21,8 +27,6 @@ const NON_COMPILING: &[&str] = &[
     "deps.tree",
     "deps.unlock",
     "deps.update",
-    "format",
-    "help",
     "new",
     "phx.new",
     "phx.new.ecto",
@@ -65,7 +69,21 @@ pub fn mix_task<S: AsRef<OsStr>>(argv: &[S]) -> Option<String> {
 
 /// For an audit record's argument vector: the task if it is a project compile.
 pub fn compile_task<S: AsRef<OsStr>>(argv: &[S]) -> Option<String> {
-    mix_task(argv).filter(|t| !t.starts_with('-') && task_compiles(t))
+    let task = mix_task(argv)?;
+    (!task.starts_with('-') && compiles_with(&task, &argv[1..])).then_some(task)
+}
+
+/// True if Mix task `task` run with arguments `args` compiles the project: [`task_compiles`]
+/// unless the arguments rule it out (`format --no-compile`, `help` without `app:`).
+pub fn compiles_with<S: AsRef<OsStr>>(task: &str, args: &[S]) -> bool {
+    let has =
+        |pred: &dyn Fn(&str) -> bool| args.iter().any(|a| pred(&a.as_ref().to_string_lossy()));
+    let avoided = match task {
+        "format" => has(&|a| a == "--no-compile"),
+        "help" => !has(&|a| a.starts_with("app:")),
+        _ => false,
+    };
+    task_compiles(task) && !avoided
 }
 
 fn program_stem(program: &OsStr) -> String {
@@ -128,17 +146,12 @@ mod tests {
             "deps.compile",
             "xref",
             "my.task",
+            "format",
+            "help",
         ] {
             assert!(task_compiles(t), "{t}");
         }
-        for t in [
-            "deps.get",
-            "format",
-            "hex.outdated",
-            "local.hex",
-            "help",
-            "clean",
-        ] {
+        for t in ["deps.get", "hex.outdated", "local.hex", "clean"] {
             assert!(!task_compiles(t), "{t}");
         }
     }
@@ -167,6 +180,17 @@ mod tests {
         assert_eq!(compile_task(&["mix", "--version"]), None);
         assert_eq!(compile_task(&["mix", "deps.get"]), None);
         assert_eq!(compile_task(&["iex", "-S", "mix"]).as_deref(), Some("run"));
+        // Argument-dependent tasks.
+        assert_eq!(compile_task(&["mix", "format"]).as_deref(), Some("format"));
+        assert_eq!(
+            compile_task(&["mix", "format", "--no-compile", "a.ex"]),
+            None
+        );
+        assert_eq!(compile_task(&["mix", "help", "compile"]), None);
+        assert_eq!(
+            compile_task(&["mix", "help", "app:phoenix"]).as_deref(),
+            Some("help")
+        );
     }
 
     #[test]

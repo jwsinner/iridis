@@ -76,3 +76,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0145](0145-ide-fs-hot-crate-and-fs-walk-budget.md) | ide-fs is a hot crate; `fs.walk` ≤ 3× floor | accepted |
 | [0146](0146-ide-fs-file-operations.md) | File operations: no-clobber create/rename, delete only through a confirmed request, no trash yet | accepted |
 | [0147](0147-ide-index-keeps-its-walker.md) | ide-index keeps its streaming walker for now; adopts ide-fs ignore rules in a follow-up | accepted |
+| [0170](0170-job-queue-and-build-coordination.md) | Job queue: one writer per build root (visible queueing), reservations for runners that spawn, Mix-lock waits shown, §8.4 job records | accepted |
+| [0171](0171-expert-priority-while-user-work-runs.md) | Expert yields to user compiles/tests: dynamic lower/restore where restorable, else lowered once (Linux unprivileged); every thread and `setsid` descendant; `Background` trait in ide-mix | accepted |
+| [0172](0172-compile-redundant-counter.md) | `compile.redundant`: IDE-origin compiles plus unqueued compiles in the spawn audit; reported by perf-e2e as a suite counter (budget 0) | accepted |

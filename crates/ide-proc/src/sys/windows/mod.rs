@@ -302,6 +302,12 @@ impl Tree {
         }
     }
 
+    /// Processes a priority change applies to: every process in the job (job membership
+    /// follows every descendant, including detached ones).
+    pub(crate) fn priority_targets(&self) -> io::Result<Vec<Member>> {
+        self.members()
+    }
+
     pub(crate) fn raw_priority(&self) -> io::Result<RawPriority> {
         let h = open_process(PROCESS_QUERY_LIMITED_INFORMATION, self.leader)?;
         // SAFETY: valid handle.

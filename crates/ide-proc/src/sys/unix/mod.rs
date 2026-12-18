@@ -102,6 +102,12 @@ impl Tree {
         get_raw_priority(self.leader)
     }
 
+    /// Processes a priority change applies to: the members plus descendants that left the
+    /// group and session (`list::priority_targets`).
+    pub(crate) fn priority_targets(&self) -> io::Result<Vec<Member>> {
+        list::priority_targets(self.leader)
+    }
+
     pub(crate) fn set_raw_priority(&self, members: &[Member], p: RawPriority) -> io::Result<()> {
         let mut first_err = None;
         for m in members.iter().filter(|m| !m.never_owned) {
@@ -193,7 +199,48 @@ pub(crate) fn classify(raw: RawPriority) -> Priority {
 #[cfg(not(target_os = "macos"))]
 const WHICH: libc::c_int = libc::PRIO_PROCESS as libc::c_int;
 
+/// Sets every thread of process `pid`. Linux nice is a per-thread attribute (NPTL; see
+/// setpriority(2), "BUGS"): `setpriority(PRIO_PROCESS, pid)` changes only the thread whose
+/// TID is `pid`, and threads inherit nice from the thread that creates them. A BEAM's
+/// scheduler threads already exist when Expert is lowered, so each thread is set through
+/// `/proc/<pid>/task` (ADR 0171). A thread created during the walk by a thread not yet set
+/// keeps the old value.
+#[cfg(target_os = "linux")]
 fn set_raw_priority(pid: u32, value: RawPriority) -> io::Result<()> {
+    use std::fmt::Write as _;
+    set_thread_priority(pid, value)?;
+    let mut path = String::with_capacity(24);
+    let _ = write!(path, "/proc/{pid}/task");
+    let Ok(dir) = std::fs::read_dir(&path) else {
+        return Ok(());
+    };
+    for entry in dir.flatten() {
+        let Some(tid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if tid == pid {
+            continue;
+        }
+        match set_thread_priority(tid, value) {
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {}
+            r => r?,
+        }
+    }
+    Ok(())
+}
+
+/// Elsewhere one call: on macOS the Darwin background state applies to the whole process.
+#[cfg(not(target_os = "linux"))]
+fn set_raw_priority(pid: u32, value: RawPriority) -> io::Result<()> {
+    set_thread_priority(pid, value)
+}
+
+/// One `setpriority` call: on Linux it sets the thread `id`, on macOS the process `id`.
+fn set_thread_priority(pid: u32, value: RawPriority) -> io::Result<()> {
     // SAFETY: plain syscall.
     if unsafe { libc::setpriority(WHICH as _, pid as libc::id_t, value) } == -1 {
         let e = io::Error::last_os_error();

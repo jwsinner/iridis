@@ -133,8 +133,13 @@ the column.
 | `Log { level, text }` | `window/logMessage`: for an Expert log pane |
 | `SemanticReady { since_spawn }` | first non-empty definition of this server process (TTW stage 3; also marks `ide_perf::Phase::ExpertReady`) |
 
-Other controls: `set_priority(Priority::Low)` while a user build runs (C-05), `restart()`,
-`stop()` (shutdown → exit → kill the tree if needed; also on drop), `server_pid()`.
+Other controls: `restart()`, `stop()` (shutdown → exit → kill the tree if needed; also on
+drop), `server_pid()`, and priority. Don't call `set_priority` by hand: register
+`session.priority_handle()` with the IDE's `ide_mix::jobs::JobQueue`
+(`queue.add_background(Arc::new(handle))`, `remove_background` when the session ends), which
+lowers Expert while the user's compiles and tests run and restores it after, or keeps it
+lowered for good on Linux without `CAP_SYS_NICE` (ADR 0171). The priority also covers
+Expert's engine node (a `setsid` descendant) and servers started by later restarts.
 
 ## Expert provisioning
 

@@ -39,7 +39,9 @@ pub use pos::{LineIndex, PositionEncoding, TextPos, TextRange};
 pub use provision::{
     BinarySource, DownloadConsent, ExpertBinary, ProvisionError, ProvisionOptions,
 };
-pub use session::{Pending, RestartPolicy, Session, SessionConfig, StartError, Waker};
+pub use session::{
+    Pending, PriorityHandle, RestartPolicy, Session, SessionConfig, StartError, Waker,
+};
 pub use types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionTrigger, Diagnostic, Event,
     Failure, FileDiagnostics, Hover, Location, LspError, MessageLevel, Progress, Severity, Status,

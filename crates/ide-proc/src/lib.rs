@@ -419,13 +419,20 @@ impl OwnedProcess {
 
     /// Lowers the priority of every process currently in the tree (descendants started
     /// later inherit it on all three OSes). The original priority is saved for
-    /// [`OwnedProcess::restore_priority`].
+    /// [`OwnedProcess::restore_priority`]. On Linux every thread of each process is set
+    /// (nice is per thread there).
+    ///
+    /// On Unix this also covers descendants that left the tree's process group and session
+    /// with `setsid` (never-owned `epmd` excepted): the BEAM starts every port program that
+    /// way through `erl_child_setup`, so Expert's engine node, a Phoenix app's watchers and
+    /// `mix` subprocesses of a VM would otherwise keep their priority. They are still not
+    /// owned (not stopped, not leaks; spec §1.3).
     pub fn lower_priority(&mut self, to: Priority) -> io::Result<()> {
         if self.saved_priority.is_none() {
             self.saved_priority = Some(self.tree.raw_priority()?);
         }
-        let members = self.tree.members()?;
-        self.tree.set_raw_priority(&members, sys::raw_for(to))
+        let targets = self.tree.priority_targets()?;
+        self.tree.set_raw_priority(&targets, sys::raw_for(to))
     }
 
     /// Restores the priority saved by the first [`OwnedProcess::lower_priority`] call.
@@ -438,8 +445,8 @@ impl OwnedProcess {
         let Some(saved) = self.saved_priority else {
             return Ok(());
         };
-        let members = self.tree.members()?;
-        self.tree.set_raw_priority(&members, saved)?;
+        let targets = self.tree.priority_targets()?;
+        self.tree.set_raw_priority(&targets, saved)?;
         self.saved_priority = None;
         Ok(())
     }

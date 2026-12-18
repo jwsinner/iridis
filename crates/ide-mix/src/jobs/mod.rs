@@ -115,7 +115,8 @@ impl JobKind {
         }
     }
 
-    /// True if the job compiles the project ([`task_compiles`]).
+    /// True if the job compiles the project or may ([`task_compiles`]; `Format` counts: it
+    /// compiles when a formatter plugin is not loaded yet).
     pub fn compiles(&self) -> bool {
         task_compiles(self.task())
     }
@@ -1441,7 +1442,9 @@ fn spec_env(spec: &CommandSpec) -> Vec<(OsString, Option<OsString>)> {
 /// Counts a compile the user did not request (T5).
 fn note_compile(s: &mut State, idx: usize) {
     let a = &s.active[idx];
-    if matches!(a.job.origin, Origin::Ide { .. }) && a.job.kind.compiles() {
+    if matches!(a.job.origin, Origin::Ide { .. })
+        && classify::compiles_with(a.job.kind.task(), &a.job.argv)
+    {
         s.counters.compile_redundant += 1;
         ide_perf::mark(Phase::CompileRedundant);
     }
