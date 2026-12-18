@@ -51,6 +51,7 @@ use trust_flow::TrustUi;
 enum NavTab {
     Files,
     Outline,
+    Search,
 }
 
 /// The main window's root view.
@@ -67,6 +68,8 @@ pub struct Workspace {
     name_op: Option<file_ops::PendingName>,
     file_tree: Entity<FileTree>,
     outline: Entity<OutlineView>,
+    /// The SEARCH tab, created when first shown (nothing of it on the startup path).
+    search: Option<(Entity<crate::search_panel::SearchPanel>, Subscription)>,
     editors: Entity<Editors>,
     status: Entity<StatusBar>,
     picker: Option<(Entity<Picker>, Subscription)>,
@@ -226,6 +229,7 @@ impl Workspace {
             tree: None,
             file_tree,
             outline,
+            search: None,
             editors,
             status,
             picker: None,
@@ -495,7 +499,42 @@ impl Workspace {
         self.rebuild_file_items(tree, cx);
     }
 
+    /// The SEARCH tab's panel, created on first use with the current tree.
+    fn ensure_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::search_panel::SearchPanel> {
+        use crate::search_panel::{SearchEvent, SearchPanel};
+        if let Some((s, _)) = &self.search {
+            return s.clone();
+        }
+        let editors = self.editors.clone();
+        let panel = cx.new(|cx| SearchPanel::new(editors, window, cx));
+        if let (Some(tree), Some(root)) = (self.tree.clone(), self.root.clone()) {
+            panel.update(cx, |p, _| p.set_tree(tree, root));
+        }
+        let sub = cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, ev: &SearchEvent, window, cx| match ev {
+                SearchEvent::Open(path, line) => {
+                    this.open_file(path.clone(), Some(*line), window, cx)
+                }
+                SearchEvent::Notice(msg) => {
+                    this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                }
+            },
+        );
+        self.search = Some((panel.clone(), sub));
+        panel
+    }
+
     fn rebuild_file_items(&mut self, tree: Arc<ProjectTree>, cx: &mut Context<Self>) {
+        if let (Some(root), Some((search, _))) = (self.root.clone(), &self.search) {
+            let t = tree.clone();
+            search.update(cx, |p, _| p.set_tree(t, root));
+        }
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_executor()
@@ -1256,8 +1295,11 @@ impl Workspace {
                 .text_color(if is_active { fg } else { muted })
                 .when(is_active, |d| d.border_b_2().border_color(fg))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.nav_tab = which;
+                    if which == NavTab::Search {
+                        this.ensure_search(window, cx);
+                    }
                     cx.notify();
                 }))
         };
@@ -1265,6 +1307,10 @@ impl Workspace {
         let content: AnyView = match active {
             NavTab::Files => self.file_tree.clone().into(),
             NavTab::Outline => self.outline.clone().into(),
+            NavTab::Search => match &self.search {
+                Some((s, _)) => s.clone().into(),
+                None => self.file_tree.clone().into(),
+            },
         };
         div()
             .size_full()
@@ -1290,7 +1336,8 @@ impl Workspace {
                         NavTab::Outline,
                         active,
                         cx,
-                    )),
+                    ))
+                    .child(tab("nav-search", "SEARCH", NavTab::Search, active, cx)),
             )
             .child(div().flex_1().min_h_0().child(content))
     }
@@ -1381,6 +1428,13 @@ impl Render for Workspace {
                 this.nav_tab = NavTab::Files;
                 let f = this.file_tree.read(cx).focus_handle().clone();
                 window.focus(&f, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FindInProject, window, cx| {
+                this.nav_visible = true;
+                this.nav_tab = NavTab::Search;
+                let search = this.ensure_search(window, cx);
+                crate::search_panel::SearchPanel::focus(&search, window, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowOutline, _, cx| {

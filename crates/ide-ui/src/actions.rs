@@ -17,6 +17,7 @@ actions!(
         ToggleNavigator,
         ShowFiles,
         ShowOutline,
+        FindInProject,
         NextTab,
         PreviousTab,
         RevealActiveFile,
@@ -76,6 +77,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(sk!("w"), CloseTab, ws),
         KeyBinding::new(sk!("p"), QuickOpen, ws),
         KeyBinding::new(sk!("shift-p"), CommandPalette, ws),
+        KeyBinding::new(sk!("shift-f"), FindInProject, ws),
         KeyBinding::new("f1", CommandPalette, ws),
         KeyBinding::new(sk!("shift-o"), GoToSymbol, ws),
         KeyBinding::new(sk!("t"), GoToSymbol, ws),
@@ -226,6 +228,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "sidebar file tree hide show panel",
         shortcut: "Ctrl+B",
         action: || Box::new(ToggleNavigator),
+    },
+    CommandSpec {
+        name: "Find in Project",
+        aliases: "search grep replace find in files project search",
+        shortcut: "Ctrl+Shift+F",
+        action: || Box::new(FindInProject),
     },
     CommandSpec {
         name: "Show Files",

@@ -199,6 +199,86 @@ impl Editors {
         self.active.and_then(|i| self.tabs.get(i))
     }
 
+    /// Snapshots of every open document (O(1) each: rope clones), for project search
+    /// overlays: what is searched is the text in the editor, saved or not.
+    pub fn open_snapshots(&self) -> Vec<(PathBuf, ide_doc::Snapshot)> {
+        self.tabs
+            .iter()
+            .filter_map(|t| Some((t.path.clone(), self.store.get(t.doc)?.snapshot())))
+            .collect()
+    }
+
+    /// Whether `path` is open in a tab.
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.tabs.iter().any(|t| t.path == path)
+    }
+
+    /// Applies a project-replace plan's enabled edits to the open tab for `path` as one
+    /// editor edit (one undo step), after checking the buffer is still what was planned.
+    pub fn apply_file_plan(
+        &mut self,
+        path: &Path,
+        plan: &ide_search::FilePlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
+            return Err("closed since the preview".to_owned());
+        };
+        if tab.read_only {
+            return Err("opened read-only (not UTF-8)".to_owned());
+        }
+        let Some(doc) = self.store.get(tab.doc) else {
+            return Err("closed since the preview".to_owned());
+        };
+        let version = doc.version().get();
+        let checked = match plan.source {
+            // The version identifies the text: no copy needed.
+            ide_search::Source::Buffer { .. } => plan.check_buffer(version, &[]),
+            ide_search::Source::Disk { .. } => {
+                let rope = doc.snapshot().rope;
+                let mut text = String::with_capacity(rope.len());
+                for c in rope.chunks() {
+                    text.push_str(c);
+                }
+                plan.check_buffer(version, text.as_bytes())
+            }
+        };
+        if checked.is_err() {
+            return Err("edited since the preview".to_owned());
+        }
+        let Ok(original) = std::str::from_utf8(plan.original()) else {
+            return Err("not UTF-8".to_owned());
+        };
+        let enabled: Vec<_> = plan.edits().iter().filter(|e| e.enabled).collect();
+        let (Some(first), Some(last)) = (enabled.first(), enabled.last()) else {
+            return Ok(());
+        };
+        let span = first.range.start as usize..last.range.end as usize;
+        let mut text = String::with_capacity(span.len());
+        let mut at = span.start;
+        for e in &enabled {
+            let Some(r) = plan.replacement_str(e) else {
+                return Err("the replacement is not UTF-8".to_owned());
+            };
+            text.push_str(&original[at..e.range.start as usize]);
+            text.push_str(r);
+            at = e.range.end as usize;
+        }
+        text.push_str(&original[at..span.end]);
+        let state = tab.state.clone();
+        state.update(cx, |s, cx| {
+            let keep = s.selected_range();
+            s.set_selected_range(span.clone(), cx);
+            s.replace(text, window, cx);
+            // Leave the cursor where it was when it was before the edited span.
+            if keep.end <= span.start {
+                s.set_selected_range(keep, cx);
+            }
+        });
+        Ok(())
+    }
+
     /// Number of tabs with unsaved changes (re-checking each against its saved text, so an
     /// edit undone a moment ago does not count).
     pub fn dirty_count(&mut self) -> usize {

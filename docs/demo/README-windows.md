@@ -134,6 +134,29 @@ toolchain verified and Expert start.
   - Click any entry to jump to its line.
 - **Go to symbol** (Ctrl+Shift+O or Ctrl+T) does fuzzy search over modules and functions.
   `sbad` finds `SampleBank.Account.deposit/2`.
+- **Find in Project** (Ctrl+Shift+F, or the navigator's third tab, SEARCH) searches every
+  file of the folder, including unsaved text in open tabs.
+  - Results stream in as they're found, grouped by file. Click a line to jump to it.
+  - The buttons in the search field turn on **Aa** (match case; when it is off, an
+    all-lowercase query ignores case and a query with a capital letter matches case exactly), **W** (whole word) and **.\*** (regular
+    expression).
+  - **Files to include** takes globs such as `lib/**, *.ex`.
+  - `deps/` is skipped unless you tick **Include deps/**. `_build/` and `.git` are always
+    skipped.
+
+  ![Project search](img/project-search.png)
+- **Replace in Project.** Type a replacement, then **Preview Replace**. Each change shows
+  the old text struck through in red and the new text in green. Every change has its own
+  checkbox, and each file has a checkbox for all of its changes. **Replace N** applies the
+  ticked changes.
+  - Open files change in the editor, unsaved. One Ctrl+Z undoes all of a file's
+    replacements.
+  - Closed files are written to disk.
+  - A file that changed after the search is not touched. It is listed at the top with the
+    reason, for example "changed on disk since the search". Search again to include it.
+  - With `.*` on, `$1` and `${name}` in the replacement insert capture groups.
+
+  ![Replace preview](img/project-replace-preview.png)
 - **Status bar.** It shows:
   - project, file path and line:column
   - language
@@ -158,6 +181,7 @@ toolchain verified and Expert start.
 | Toggle line comment | Ctrl+/ |
 | Toggle navigator | Ctrl+B |
 | Show files / Application view | Ctrl+Shift+E / Ctrl+Shift+A |
+| Find in project | Ctrl+Shift+F |
 | Find in file | Ctrl+F |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Quit | Ctrl+Q |
@@ -178,8 +202,11 @@ In pickers, use ↑/↓ (or Ctrl+N and Ctrl+P), PgUp/PgDn, Enter and Esc.
 - **Editing gaps:** typing `end` doesn't dedent the line; Enter after `do` doesn't insert
   `end` (planned); in CRLF files new lines are LF (existing line endings are kept). HEEx files
   get no auto-pair context, and the first `.heex` file you open costs a short pause.
-- **One window, one editor group.** No splits, session restore, project-wide search, settings
-  or keybinding customization.
+- **One window, one editor group.** No splits, session restore, settings or keybinding
+  customization.
+- **Project search** shows at most 20,000 matches and skips binary files and files over
+  32 MB. There is no "replace" for a single result from the results list yet; use the
+  preview's checkboxes.
 - **Large files on Windows are unmeasured.** The numbers above are from Linux with a software
   renderer; files beyond 50k lines haven't been tried.
 - **Not measured on Windows yet:** IME composition (CJK, dead keys), screen readers and

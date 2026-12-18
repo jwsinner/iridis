@@ -24,6 +24,7 @@ mod perf_edit;
 mod picker;
 mod prefetch;
 mod recovery;
+mod search_panel;
 mod services;
 mod status;
 mod theme;
