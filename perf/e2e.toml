@@ -112,7 +112,7 @@ project = "fixtures/library"
 state = "cold"
 env = { IRIDIS_TRUST_FOR_PERF = "1" }
 fixture = "library"
-runs = 3
+runs = 5
 warmup = 1
 timeout_s = 300
 exit_after = ["editor.file_visible", "index.syntactic_ready", "lsp.expert_ready", "run.first_runnable"]

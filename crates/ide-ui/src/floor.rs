@@ -53,17 +53,29 @@ fn read_and_highlight(file: &std::path::Path) -> usize {
     spans.len()
 }
 
-/// Runs the floor app (never returns normally: the app quits at its exit phases).
+/// Runs the floor app until it reaches its exit phases (or the window is closed).
 pub fn run(file: PathBuf) {
+    let (done, highlighted) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let n = read_and_highlight(&file);
+        ide_perf::mark(Phase::FloorHighlighted);
         log::info!("floor: {n} highlight spans");
-        if perf::mark(Phase::FloorHighlighted) {
-            std::process::exit(0);
-        }
+        done.send(()).ok();
     });
-    gpui_kit::application().run(|cx| {
+    gpui_kit::application().run(move |cx| {
         perf::mark(Phase::AppInit);
+        // Quit from the UI thread: exiting the process from the worker while the main thread
+        // renders races the GPU driver's teardown (seen as SIGSEGV under llvmpipe).
+        cx.spawn(async move |cx| {
+            let ok = cx
+                .background_executor()
+                .spawn(async move { highlighted.recv().is_ok() })
+                .await;
+            if ok {
+                cx.update(|cx| perf::check_exit(Phase::FloorHighlighted, cx));
+            }
+        })
+        .detach();
         let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
