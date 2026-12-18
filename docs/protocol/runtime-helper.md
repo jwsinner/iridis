@@ -1,0 +1,117 @@
+# Runtime helper protocol (protocol 2, version 1)
+
+The IDE and the Erlang runtime helper (`helper/`, spec §8.8) talk over the framed channel
+(`docs/protocol/framed-channel.md`). This document fixes what goes inside the frames.
+Decisions: ADRs 0100–0106. Host implementation: `crates/ide-runtime/src/helper/`. Helper:
+`helper/src/iridis_helper*.erl`.
+
+## Session
+
+| Item | Value |
+|---|---|
+| Environment | `IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN` (unset by the helper after reading), `IRIDIS_RUNTIME_ERL_AFLAGS` (restore value, ADR 0105) |
+| HELLO protocol / version | 2 / 1 |
+| HELLO encoding | ETF (ADR 0100); the host accepts no other |
+| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7) |
+| HELLO agent | `iridis_helper/<vsn> OTP-<release>` |
+| Reconnect | not allowed (a new attach is a new listener and token) |
+| Overflow policy (host → GUI) | drop newest with DROPPED markers; responses are never dropped |
+
+The helper sends no requests in version 1; the host answers any with `UNKNOWN_METHOD`.
+
+## Payloads
+
+Every REQUEST payload is an ETF map with atom keys. The helper decodes it with
+`binary_to_term(_, [safe])`: a request that would create an atom (e.g. a PID of an unknown
+node) is `BAD_REQUEST`. Unknown keys are ignored; integer parameters are clamped to the
+ranges below. Every RESPONSE payload is an ETF term; the frame's TRUNCATED flag is set when
+anything in it was bounded. Arbitrary user terms (state, child ids) are bounded by
+`iridis_helper_term` and may contain markers (see *Markers*).
+
+Targets: a local PID, or `{name, <<"Registered.Name">>}` (matched by text against
+`registered()`, never converted to an atom). A PID of another node is `NOT_LOCAL`; the
+helper never contacts other nodes.
+
+### Methods
+
+| ID | Name | Params (default, range) | Response |
+|---|---|---|---|
+| `0x0101` | INFO | — | `#{schema => 1, helper_vsn, node, alive, dist => #{started, name_type, name_domain}, otp_release, erts_vsn, elixir_vsn (binary or undefined), uptime_ms, system_time_ms, os_pid, process_count, process_limit, limits => #{…}}` |
+| `0x0102` | APPLICATIONS | `timeout` (5000 ms), `limit` (500, 1–5000) | `#{apps => [{App, Desc, Vsn, TopSupervisorPid \| undefined}], omitted}` |
+| `0x0103` | CHILDREN | `target`, `limit` (500), `max_children` (10,000), `confirm` (false), `timeout` (5000 ms) | `#{children => [{Id, Child, Type, Modules, RegisteredName \| undefined, IsSupervisor}], total, omitted}`; `Child` is a PID, `undefined`, `restarting` |
+| `0x0104` | PROCESSES | `pids` (`all` or a list), `limit` (2,000), `refs_limit` (8 links/monitors kept per row), `budget` (1 MiB) | `#{rows => [Row], total, omitted}` |
+| `0x0105` | STATE | `target`, `timeout` (2000 ms), `depth` (8), `elems` (100), `bin` (4096), `budget` (1 MiB), `max_memory` (64 MiB), `confirm`, `unmask` | `#{pid, behaviour, module, state, truncated, masked, memory, elapsed_us}` |
+| `0x0106` | NODES | `limit` (1000) | `#{node, alive, visible => [Node], hidden => [Node], omitted}` |
+
+A process row is `{Pid, RegisteredName, CurrentFunction, InitialCall, Status,
+MessageQueueLen, Memory, Reductions, NLinks, Links, NMonitors, Monitors, Parent,
+Behaviour}`; `InitialCall` prefers `'$initial_call'` from the dictionary; `Parent` is the
+first `'$ancestors'` entry; `Behaviour` is `gen_server | gen_statem | gen_event | supervisor
+| undefined`. A process that died before it was sampled is `{Pid, dead}`; a remote PID in
+`pids` is `{Pid, not_local}`. Rows stop when the budget is used (`omitted` counts the rest).
+
+Guards (spec §8.8.2 "refuse targets beyond the fixture-tested scale unless the user
+explicitly confirms"): CHILDREN sends `count_children` first and answers `TOO_LARGE` with
+detail `#{count, limit}` above `max_children`; STATE answers `TOO_LARGE` with
+`#{memory, limit}` for processes above `max_memory`. Both accept `confirm => true`.
+CHILDREN and STATE only call processes whose behaviour is known without contacting them
+(ADR 0101), else `NOT_SUPPORTED`.
+
+### Events
+
+| ID | Name | Payload |
+|---|---|---|
+| `0x0201` | NODE_UP | `{node_up, Node, visible \| hidden}` |
+| `0x0202` | NODE_DOWN | `{node_down, Node, visible \| hidden, Reason}` (`Reason` bounded; `nodedown` means connectivity was lost, not that the peer crashed) |
+
+NODES is answered by the connection process itself, so its RESPONSE's sequence number
+orders it with the events: the host applies events with a smaller sequence number before
+the snapshot and the rest after it (`RuntimeSession::nodes`).
+
+### Errors
+
+Channel codes (framed-channel.md) plus application codes:
+
+| Code | Name | Meaning |
+|---|---|---|
+| 6 | CANCELLED | The host cancelled; the worker was killed |
+| 7 | TIMEOUT | The target or the application controller did not answer in time; the worker was killed (late replies die with it) |
+| 9 | FAILED | The operation crashed; the reason is not sent (it may contain state) |
+| 10 | RESPONSE_TOO_LARGE | The encoded response exceeds the host's `max_payload` |
+| `0x8001` | NOT_FOUND | Dead PID, unregistered name, process exited during the call |
+| `0x8002` | NOT_SUPPORTED | Not a supervisor (CHILDREN) / not an idle OTP behaviour process (STATE) |
+| `0x8003` | TOO_LARGE | Beyond the scale guard; repeat with `confirm` |
+| `0x8004` | NOT_LOCAL | PID of another node |
+| `0x8005` | BAD_REQUEST | Malformed parameters |
+
+ERROR detail, where present, is an ETF map.
+
+## Markers
+
+Bounded terms are ordinary terms in which a cut part is replaced by a tuple whose first
+element is `'$iridis'` (ADR 0102):
+
+| Marker | Meaning |
+|---|---|
+| `{'$iridis', more, Kind, Partial, Omitted}` | tuple/list/map cut to its first elements |
+| `{'$iridis', depth, Kind, Size}` | subterm below the depth limit |
+| `{'$iridis', budget, Kind, Size}` | subterm dropped, byte budget used up |
+| `{'$iridis', binary, Prefix, Size}` | binary above the byte limit |
+| `{'$iridis', bitstring, Prefix, Bits}` | bitstring above the byte limit |
+| `{'$iridis', bigint, Bytes}` | integer too large to send |
+| `{'$iridis', 'fun', M, F, A}` | fun (environment never copied) |
+| `{'$iridis', masked, Kind}` | value of a secret-named field (ADR 0103) |
+| `{'$iridis', masked_url, Redacted}` | URL with its password replaced by `*****` |
+| `{'$iridis', escaped, Tuple}` | user tuple that itself starts with `'$iridis'` |
+
+`Kind` is one of `atom integer float binary bitstring list tuple map pid port reference
+fun`. The host decodes markers into `Term` variants; an unrecognised marker shape stays a
+plain tuple.
+
+## Versioning
+
+Additive changes (new optional params, new response keys, new methods, new events, new
+marker kinds) keep version 1: decoders ignore unknown keys, and the IDE checks the
+capability bit or `helper_vsn` before using a newer method. Removing or retyping a field
+is a new protocol version, negotiated in HELLO. The golden payload
+`crates/ide-runtime/tests/data/golden.etf` pins the marker encoding.

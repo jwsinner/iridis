@@ -105,7 +105,7 @@ start_1() ->
             end;
         _ ->
             %% Not launched by the IDE (e.g. a VM the user's code started with an
-            %% inherited ELIXIR_ERL_OPTIONS): stay silent and do nothing.
+            %% inherited ERL_AFLAGS): stay silent and do nothing.
             ok
     end.
 

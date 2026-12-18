@@ -43,3 +43,10 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0092](0092-exunit-formatter-build-and-loading.md) | ExUnit formatter compiled per toolchain on first use; loaded via ERL_AFLAGS and a boot hook (spec §8.7 deviation) | accepted |
 | [0093](0093-exunit-project-formatters.md) | Project ExUnit formatters read statically and passed with `--formatter` | accepted |
 | [0094](0094-exunit-rerun-commands.md) | Exact rerun commands for TE-04 and rerun all failed (explicit locations) | accepted |
+| [0100](0100-runtime-payload-encoding-etf.md) | Runtime helper payloads in ETF (benchmarked against tagged JSON; agrees with 0090) | accepted |
+| [0101](0101-runtime-helper-process-architecture.md) | Runtime helper: connection process + worker per request; host `RuntimeSession`/`RuntimeClient` | accepted |
+| [0102](0102-runtime-term-bounds-and-markers.md) | Bounded terms before encoding: `'$iridis'` markers, fair-share byte budget | accepted |
+| [0103](0103-runtime-secret-masking.md) | Secret masking in state snapshots: by field name, in the helper, best-effort | accepted |
+| [0104](0104-runtime-methods-and-schema-versioning.md) | Runtime helper methods, typed decoding, scale guards with confirm, additive versioning | accepted |
+| [0105](0105-runtime-helper-loading-erl-aflags.md) | Runtime helper loaded via ERL_AFLAGS `-pa`/`-s` with boot preload (spec §8.8.1 deviation) | accepted |
+| [0106](0106-runtime-helper-shipping-committed-beams.md) | Runtime helper beams: OTP 27, committed, embedded, content-addressed cache install | accepted |

@@ -587,7 +587,7 @@ pub(crate) fn decode_applications(payload: &[u8]) -> Result<Applications, Decode
     let r = t.root();
     let mut apps = Vec::new();
     for &row in t.list(field(&t, r, "apps")?) {
-        let [name, desc, vsn, top] = t.tuple(row) else {
+        let [name, desc, vsn, top, ..] = t.tuple(row) else {
             return Err(SHAPE("app row"));
         };
         apps.push(Application {
@@ -687,7 +687,8 @@ pub(crate) fn decode_children(payload: &[u8]) -> Result<Children, DecodeError> {
     let list = t.list(field(t, r, "children")?);
     let mut rows = Vec::with_capacity(list.len());
     for &row in list {
-        let [id, child, ty, modules, name, sup] = t.tuple(row) else {
+        // Rows may grow at the end in later helpers (ADR 0104).
+        let [id, child, ty, modules, name, sup, ..] = t.tuple(row) else {
             return Err(SHAPE("child row"));
         };
         let process = match (t.as_pid(*child), t.as_atom(*child)) {
@@ -905,6 +906,7 @@ pub(crate) fn decode_processes(payload: &[u8]) -> Result<ProcessList, DecodeErro
                 mons,
                 parent,
                 beh,
+                ..,
             ] => {
                 out.status = ProcessStatus::from_atom(t.as_atom(*status).unwrap_or(""));
                 out.name = opt_atom(t, *name);
@@ -1072,8 +1074,8 @@ pub(crate) fn decode_node_event(payload: &[u8]) -> Result<NodeEvent, DecodeError
     let t = TermTree::decode(payload)?;
     let e = t.tuple(t.root());
     let (up, peer, kind, reason) = match e {
-        [tag, peer, kind] if t.as_atom(*tag) == Some("node_up") => (true, peer, kind, None),
-        [tag, peer, kind, reason] if t.as_atom(*tag) == Some("node_down") => {
+        [tag, peer, kind, ..] if t.as_atom(*tag) == Some("node_up") => (true, peer, kind, None),
+        [tag, peer, kind, reason, ..] if t.as_atom(*tag) == Some("node_down") => {
             (false, peer, kind, Some(*reason))
         }
         _ => return Err(SHAPE("node event")),

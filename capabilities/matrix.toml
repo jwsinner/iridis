@@ -140,11 +140,15 @@ results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supporte
 capability = "Node.list(:hidden); net_kernel monitoring with node type info"
 provider = "OTP"
 alpha = "dagger"
+note = "The runtime helper (helper/, ADRs 0101 and 0104) reads node(), erlang:nodes(visible) and erlang:nodes(hidden) and subscribes with net_kernel:monitor_nodes(true, [{node_type, all}, nodedown_reason]); it never starts distribution, connects, issues RPC or reads cookies. Verified on Linux by the ide-runtime `helper_elixir` tests: an unnamed VM reports distribution disabled and stays unnamed; a --sname VM lists exactly the hidden and visible peers the test starts, with node type and nodeup/nodedown events reconciled with snapshots, and the helper imports no distribution or cookie functions (checked in its beams). Node tests not yet run on Windows or macOS."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
 
 [[row]]
 capability = "sys:get_state for gen_server, gen_statem, supervisor"
 provider = "OTP"
 alpha = "required"
+note = "Runtime helper STATE request (ADRs 0101-0104): sys:get_state/2 with a 2 s timeout in a killable worker, only for processes whose behaviour is known without contacting them ('$initial_call' / current_function); the state is bounded (depth 8, 100 elements, 4 KiB binaries, 1 MiB) and secret-named fields masked before encoding. Verified on Linux by the ide-runtime `helper_elixir` tests on fixtures/otp: snapshots of a GenServer, a gen_statem ({state, data}) and a DynamicSupervisor match :sys.get_state in the same VM; a slow server times out cleanly; a dead PID is not-found. The children and state test also passes on Windows (windows-2025, elixir-1.20/otp-29, CI runtime-windows); macOS not yet run."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
 
 [[row]]
 capability = "Screen reader reads editor content and diagnostics"
