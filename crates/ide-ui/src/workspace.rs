@@ -1619,7 +1619,7 @@ impl Render for Workspace {
         }
         if self.first_render {
             self.first_render = false;
-            window.on_next_frame(|_, cx| perf::reached(Phase::FirstFrame, cx));
+            window.on_next_frame(perf::first_frame);
         }
         // After the frame drawing the project tree (registered while rendering, so the
         // callback runs once this frame is drawn).

@@ -256,6 +256,8 @@ const USAGE: &str = "usage: cargo xtask <command>
   perf-e2e [opts]            end-to-end scenarios (perf/e2e.toml) -> perf/results/<os>/
       --scenario <name>[,<name>…] (repeatable)  --runs <n>  --out <dir>  --no-write
       --exe <iridis binary> (skip building ide-ui)  --no-xvfb (Linux: never start Xvfb)
+      --gpu software|intel|system (Linux GUI renderer; default software = Mesa lavapipe)
+      --shader-cache warm|cold    (Mesa shader cache across runs; default warm)
   perf check-budgets         validate perf/budgets.toml
   perf check-waivers         fail on expired or malformed waivers  [--today YYYY-MM-DD]
   perf ratchet [opts]        propose tightened budgets from recent results
@@ -432,6 +434,14 @@ fn e2e_cmd(mut a: Args) -> Res<()> {
         no_write: a.flag("--no-write"),
         exe: a.value("--exe")?.map(PathBuf::from),
         no_xvfb: a.flag("--no-xvfb"),
+        gpu: match a.value("--gpu")? {
+            Some(g) => perf::e2e::Gpu::parse(&g)?,
+            None => perf::e2e::Gpu::default(),
+        },
+        shader_cache: match a.value("--shader-cache")? {
+            Some(c) => perf::e2e::ShaderCache::parse(&c)?,
+            None => perf::e2e::ShaderCache::default(),
+        },
         today: a.today()?,
     };
     a.done()?;

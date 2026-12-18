@@ -98,6 +98,28 @@ pub fn reached(phase: Phase, cx: &mut gpui_kit::App) {
     }
 }
 
+/// The first frame: records the GPU the window renders with in a perf run's trace
+/// (`otherData.renderer`, reported by `cargo xtask perf-e2e`, ADR 0331), then marks
+/// [`Phase::FirstFrame`].
+pub fn first_frame(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    if trace::writes_file()
+        && let Some(g) = window.gpu_specs()
+    {
+        trace::set_renderer(format!(
+            "{}; {}; {}{}",
+            g.device_name,
+            g.driver_name,
+            g.driver_info,
+            if g.is_software_emulated {
+                " (software)"
+            } else {
+                ""
+            }
+        ));
+    }
+    reached(Phase::FirstFrame, cx);
+}
+
 /// Quits the app if a perf run is waiting for `phase` and it was already marked (by another
 /// crate, e.g. `ide-lsp` marks [`Phase::ExpertReady`] on its own thread).
 pub fn check_exit(phase: Phase, cx: &mut gpui_kit::App) {

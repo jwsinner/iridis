@@ -41,27 +41,27 @@ to = "run.first_runnable"
 # (Expert download, the fixture's dev deps); IRIDIS_TRUST_FOR_PERF=1 lets the app run the
 # toolchain and Expert in the scenario's own copy of the fixture.
 
-# Speed-of-light floor for ttw.s1: exec + UI init + one window's first frame, in parallel
-# with session read + parse and highlight of the file's first screen (`iridis --perf-floor`).
+# The floor (ADR 0332): exec + GPUI init + one window with one line of text + its first
+# frame. No IDE work: no session, file, parse or highlight. `fixture` keeps the label the
+# floor's history is filed under.
 [[scenario]]
 name = "ttw-floor"
-description = "ttw.s1 floor: minimal window + session read + one-screen highlight"
+description = "floor: exec + GPUI init + one window with one line of text + first frame"
 package = "ide-ui"
 bin = "iridis"
 gui = true
-args = ["--perf-floor", "{project}/lib/sample_bank/account.ex"]
-project = "fixtures/library"
+args = ["--perf-floor"]
 state = "cold"
 fixture = "library"
 runs = 10
 warmup = 2
 timeout_s = 60
-exit_after = ["ui.first_frame", "floor.highlighted"]
+exit_after = "ui.first_frame"
 
 [[scenario.metric]]
 name = "floor.ttw_s1"
 from = "launch"
-to = ["ui.first_frame", "floor.highlighted"]
+to = "ui.first_frame"
 
 [[scenario.metric]]
 name = "floor.exec"
@@ -72,11 +72,6 @@ to = "process.start"
 name = "floor.ui"
 from = "process.start"
 to = "ui.first_frame"
-
-[[scenario.metric]]
-name = "floor.highlight"
-from = "process.start"
-to = "floor.highlighted"
 
 # launch.cold as budgeted (fixture "empty"): an empty folder, first-ever launch.
 [[scenario]]
@@ -98,6 +93,7 @@ exit_after = "ui.first_frame"
 name = "launch.cold"
 from = "launch"
 to = "ui.first_frame"
+floor = "floor.ttw_s1"
 
 # First-ever open of the library fixture: fresh app data (no session, no formatter cache),
 # no _build/.expert in the project (deps stay fetched). The file is given on the command line.

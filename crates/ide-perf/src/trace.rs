@@ -30,7 +30,8 @@
 //! ```json
 //! {"displayTimeUnit":"ns",
 //!  "otherData":{"format":"iridis-trace","version":"1","zero":"launch",
-//!               "zero_unix_ns":"1766040000000000000","dropped":"0","capacity":"4096"},
+//!               "zero_unix_ns":"1766040000000000000","dropped":"0","capacity":"4096",
+//!               "renderer":"Intel(R) UHD Graphics (TGL GT1); Intel open-source Mesa driver"},
 //!  "traceEvents":[
 //!   {"name":"process_name","ph":"M","pid":4242,"tid":0,"args":{"name":"trace_demo"}},
 //!   {"name":"launch","cat":"phase","ph":"i","s":"p","ts":0.000,"pid":4242,"tid":0,
@@ -39,6 +40,7 @@
 //!    "pid":4242,"tid":1,"args":{"ts_ns":1234567,"seq":3,"metric":"ttw.s1"}}]}
 //! ```
 //!
+//! `otherData.renderer` is present when the app called [`set_renderer`] (a GUI's GPU).
 //! `ts` is microseconds from the zero (Chrome's unit); `args.ts_ns` is the same instant in
 //! integer nanoseconds, which is what tools should read. Events are in recording order
 //! (`args.seq`). Phase names are [`Phase::name`]. `tid` 1 is the thread that started
@@ -285,6 +287,7 @@ static STATE: OnceLock<State> = OnceLock::new();
 static NEXT_TID: AtomicU32 = AtomicU32::new(1);
 /// Set by the first [`finish_if`] that ends the run, so the trace is written once.
 static FINISHED: AtomicBool = AtomicBool::new(false);
+static RENDERER: OnceLock<String> = OnceLock::new();
 
 thread_local! {
     static TID: Cell<u32> = const { Cell::new(0) };
@@ -399,6 +402,13 @@ pub fn record(phase: Phase) {
     RING.push(ts, phase, thread_number());
 }
 
+/// Records what the app renders with (for a GUI: the GPU adapter and driver), once per
+/// process; later calls are ignored. Written as `otherData.renderer`, so a perf run reports
+/// which renderer its numbers come from (ticket P-05).
+pub fn set_renderer(description: String) {
+    let _ = RENDERER.set(description);
+}
+
 /// The recorded events so far.
 pub fn snapshot() -> Snapshot {
     RING.snapshot()
@@ -479,15 +489,20 @@ fn write_json_str(w: &mut impl Write, s: &str) -> io::Result<()> {
 
 fn write_chrome_json(w: &mut impl Write, state: &State, snap: &Snapshot) -> io::Result<()> {
     let pid = std::process::id();
-    writeln!(
+    write!(
         w,
         "{{\"displayTimeUnit\":\"ns\",\"otherData\":{{\"format\":\"iridis-trace\",\
          \"version\":\"{FORMAT_VERSION}\",\"zero\":\"{}\",\"zero_unix_ns\":\"{}\",\
-         \"dropped\":\"{}\",\"capacity\":\"{CAPACITY}\"}},\"traceEvents\":[",
+         \"dropped\":\"{}\",\"capacity\":\"{CAPACITY}\"",
         if state.launch_zero { "launch" } else { "start" },
         state.zero_unix_ns,
         snap.dropped,
     )?;
+    if let Some(r) = RENDERER.get() {
+        w.write_all(b",\"renderer\":")?;
+        write_json_str(w, r)?;
+    }
+    writeln!(w, "}},\"traceEvents\":[")?;
     write!(
         w,
         "{{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":{pid},\"tid\":0,\"args\":{{\"name\":"

@@ -7,7 +7,7 @@ no GUI types cross this API; everything is plain data with byte offsets and 0-ba
 line/column positions (columns are UTF-8 bytes). Every fact is *syntactic*.
 
 Decisions: [ADR 0008](../../docs/adr/0008-structural-index-parser-stack.md) (parser stack),
-[0009](../../docs/adr/0009-highlighting-query-cursor.md) (highlighting),
+[0009](../../docs/adr/0009-highlighting-query-cursor.md) and [0330](../../docs/adr/0330-highlighting-without-query-compile.md) (highlighting),
 [0010](../../docs/adr/0010-index-data-layout-and-cold-scan.md) (data layout, cold index),
 [0012](../../docs/adr/0012-interim-benchmark-harness.md) (benchmark harness),
 [0070](../../docs/adr/0070-cold-scanner-tokenizer.md)–[0072](../../docs/adr/0072-cold-index-pipeline-parallelism.md)
@@ -101,14 +101,17 @@ for s in &spans {
 }
 ```
 
-~0.2 ms for a 60-line window, independent of file size; no allocations once the `Vec` has
-grown. `~H` templates get HEEx tags, attributes and components (cached per document
-version).
+~55 µs (0.7 M instructions) for a 60-line window, independent of file size; no
+allocations once the `Vec` has grown. `~H` templates get HEEx tags, attributes and components
+(cached per document version). No query is compiled (ADR 0330): `highlights.scm` is written
+as Rust rules over the tree, and tree-sitter's query engine is a test-only oracle that the
+rules must match span for span on every fixture and on phoenix-with-deps. The first highlight
+in a process costs ~25 µs of table setup.
 
 ### Editing helpers (B-02, ADR 0150/0151)
 
 ```rust
-ide_index::prepare_highlighting();       // compile the queries now (startup thread), not on first use
+ide_index::prepare_highlighting();       // build the kind tables now (~25 µs); optional
 doc.edit_many_deferred(&edits);          // several edits, tree only (multi-cursor)
 doc.folds_into(0..=u32::MAX, &mut folds);// Fold { start_line, end_line }: do-blocks, fn, multi-line literals
 doc.matching_pair(cursor);               // Some((open, close)) for ( [ { << and do/fn…end at the cursor
