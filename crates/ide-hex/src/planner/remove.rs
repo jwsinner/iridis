@@ -59,7 +59,7 @@ pub enum RemoveOutcome {
     /// text, `placement` is [`Placement::Removed`]).
     Edit {
         /// The edit.
-        plan: EditPlan,
+        plan: Box<EditPlan>,
         /// The element removed.
         entry: DepEntry,
     },
@@ -156,7 +156,10 @@ pub fn plan_remove(text: &str, name: &str) -> Result<RemoveOutcome, RequestError
         new_text,
         preview,
     };
-    Ok(RemoveOutcome::Edit { plan, entry })
+    Ok(RemoveOutcome::Edit {
+        plan: Box::new(plan),
+        entry,
+    })
 }
 
 // ----- text helpers -----

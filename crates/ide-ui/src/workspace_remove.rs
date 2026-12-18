@@ -273,7 +273,7 @@ fn analyse(
             let files = crate::diff_view::Computed::from_diff(&d, "a/mix.exs", "b/mix.exs").files;
             (
                 PlannedData::Edit {
-                    plan: Arc::new(plan),
+                    plan: Arc::new(*plan),
                     files,
                 },
                 entry.name.unwrap_or_else(|| name.to_owned()),
@@ -332,8 +332,9 @@ fn analyse(
     if !effect.required_by.is_empty() {
         lock.push((
             format!(
-                "Still required by {}: {app} stays in mix.lock as their dependency.",
-                effect.required_by.join(", ")
+                "{} still {} on {app}, so it stays in mix.lock and deps/.",
+                names(&effect.required_by, 3),
+                if effect.required_by.len() == 1 { "depends" } else { "depend" }
             )
             .into(),
             true,
@@ -375,9 +376,18 @@ fn analyse(
             )
             .into()
         } else {
+            let then = if effect.required_by.is_empty() {
+                "that code stops compiling without it".to_owned()
+            } else {
+                // It still arrives through another dependency: the code compiles, but only
+                // as long as that dependency keeps needing it.
+                format!(
+                    "that code would rely on {app} arriving through {}",
+                    names(&effect.required_by, 3)
+                )
+            };
             format!(
-                "{} reference{} to {app}'s modules in {} file{}: that code stops compiling \
-                 without it.",
+                "{} reference{} to {app}'s modules in {} file{}: {then}.",
                 report.count,
                 if report.count == 1 { "" } else { "s" },
                 report.files,
@@ -436,6 +446,31 @@ fn analyse(
         planned,
         usage,
         lock,
-        deps_dir: dep_dir.is_dir().then_some(dep_dir),
+        // `deps.clean` is offered only when nothing else still needs the directory.
+        deps_dir: (dep_dir.is_dir() && !effect.stays_locked()).then_some(dep_dir),
     })
+}
+
+/// `a`, `a and b`, `a, b and c`, `a, b, c and 8 others` (at most `max` names).
+fn names(list: &[String], max: usize) -> String {
+    match list.len() {
+        0 => String::new(),
+        1 => list[0].clone(),
+        n if n <= max => format!("{} and {}", list[..n - 1].join(", "), list[n - 1]),
+        n => format!("{} and {} others", list[..max].join(", "), n - max),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names;
+
+    #[test]
+    fn name_lists_read_as_text() {
+        let l: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).into();
+        assert_eq!(names(&l[..1], 3), "a");
+        assert_eq!(names(&l[..2], 3), "a and b");
+        assert_eq!(names(&l[..3], 3), "a, b and c");
+        assert_eq!(names(&l, 3), "a, b, c and 2 others");
+    }
 }
