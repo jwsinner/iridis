@@ -1,93 +1,88 @@
-//! Startup phase markers (A-04 item 1, A-13 groundwork).
+//! Time-to-work markers (ticket A-13; ADRs 0041, 0110): a thin layer over `ide-perf`.
 //!
-//! Times are measured from `main()` entry (the earliest point Rust code runs; OS loader time
-//! before it is not included). Each phase is recorded once, lock-free, and logged. `ide-perf`
-//! (A-02) will own the general marker API and trace export; this is the demo's minimal subset.
+//! The app always records its phase markers in `ide-perf`'s ring (feature `trace` is always
+//! on; a marker costs a clock read and a few atomic operations, and startup marks about
+//! twenty). With `IRIDIS_TRACE=<file>` the trace is also written to a file, and with
+//! `IRIDIS_TRACE_EXIT_AFTER=<phase>[,<phase>…]` the app quits once all those phases were
+//! reached: that is how `cargo xtask perf-e2e` drives it. The About/Performance dialog reads
+//! the same markers ([`ide_perf::trace::first_marks`]).
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+
+pub use ide_perf::Phase;
+use ide_perf::trace;
 
 static START: OnceLock<Instant> = OnceLock::new();
 
-/// A startup phase.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    /// The platform window exists and its root view is being built.
-    WindowOpened,
-    /// The first frame was drawn.
-    FirstFrame,
-    /// The project's file tree was drawn (walk finished and rendered).
-    ProjectVisible,
-    /// The outline (Application view) for the project was built.
-    OutlineReady,
-    /// The first file opened in an editor was drawn.
-    FirstFileVisible,
-}
-
-const PHASES: [Phase; 5] = [
-    Phase::WindowOpened,
-    Phase::FirstFrame,
-    Phase::ProjectVisible,
-    Phase::OutlineReady,
-    Phase::FirstFileVisible,
-];
-
-impl Phase {
-    fn index(self) -> usize {
-        self as usize
-    }
-
-    /// Human-readable label.
-    pub fn label(self) -> &'static str {
-        match self {
-            Phase::WindowOpened => "window opened",
-            Phase::FirstFrame => "first frame",
-            Phase::ProjectVisible => "project visible",
-            Phase::OutlineReady => "outline ready",
-            Phase::FirstFileVisible => "first file visible",
-        }
-    }
-}
-
-/// Microseconds since start, +1 so that 0 means "not reached".
-static MARKS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
-
-/// Record the process start. Call first thing in `main`.
+/// Starts recording (to a file if the environment asks for it, else in memory) and marks
+/// [`Phase::ProcessStart`]. Call first thing in `main`.
 pub fn start() {
     START.get_or_init(Instant::now);
+    ide_perf::init();
+    trace::ensure_recording();
 }
 
-/// Record `phase` if it hasn't been recorded yet, and log it.
-pub fn mark(phase: Phase) {
-    let Some(start) = START.get() else { return };
-    let us = start.elapsed().as_micros() as u64 + 1;
-    if MARKS[phase.index()]
-        .compare_exchange(0, us, Ordering::Relaxed, Ordering::Relaxed)
-        .is_ok()
-    {
+/// Marks `phase` now. Returns `true` if a perf run asked the app to stop here (the trace is
+/// then written); the caller quits (see [`reached`]).
+pub fn mark(phase: Phase) -> bool {
+    ide_perf::mark(phase);
+    ide_perf::finish_if(phase)
+}
+
+/// Marks `phase` and quits the app if a perf run asked to stop once it was reached.
+pub fn reached(phase: Phase, cx: &mut gpui_kit::App) {
+    if mark(phase) {
         log::info!(
-            "perf: {} at {:.1} ms after main()",
-            phase.label(),
-            (us - 1) as f64 / 1000.0
+            "perf: {} reached; quitting (IRIDIS_TRACE_EXIT_AFTER)",
+            phase.name()
         );
+        cx.quit();
     }
 }
 
-/// Milliseconds after start at which `phase` was reached, if it was.
-pub fn get(phase: Phase) -> Option<f64> {
-    match MARKS[phase.index()].load(Ordering::Relaxed) {
-        0 => None,
-        us => Some((us - 1) as f64 / 1000.0),
+/// Quits the app if a perf run is waiting for `phase` and it was already marked (by another
+/// crate, e.g. `ide-lsp` marks [`Phase::ExpertReady`] on its own thread).
+pub fn check_exit(phase: Phase, cx: &mut gpui_kit::App) {
+    if ide_perf::finish_if(phase) {
+        log::info!(
+            "perf: {} reached; quitting (IRIDIS_TRACE_EXIT_AFTER)",
+            phase.name()
+        );
+        cx.quit();
     }
 }
 
-/// All phases with their times.
-pub fn all() -> impl Iterator<Item = (Phase, Option<f64>)> {
-    PHASES.iter().map(|&p| (p, get(p)))
+/// The startup phases shown in the About/Performance dialog, with their labels.
+pub const SHOWN: [(Phase, &str); 12] = [
+    (Phase::AppInit, "UI framework ready"),
+    (Phase::WindowOpened, "window opened"),
+    (Phase::FirstFrame, "first frame (launch.cold)"),
+    (Phase::SessionRead, "session read"),
+    (Phase::ProjectWalked, "project walked"),
+    (Phase::WorkspaceRestored, "workspace restored"),
+    (Phase::FileVisible, "last file visible (ttw.s1)"),
+    (Phase::SyntacticIndexReady, "outline + symbols (ttw.s2)"),
+    (Phase::ToolchainResolveEnd, "toolchain resolved"),
+    (Phase::ExpertReady, "Expert answers (ttw.s3)"),
+    (Phase::FormatterPrepareEnd, "ExUnit formatter ready"),
+    (Phase::FirstRunnable, "first test runnable (ttw.s4)"),
+];
+
+/// Milliseconds after `main()` at which each phase of [`SHOWN`] was first reached.
+pub fn shown_marks() -> impl Iterator<Item = (&'static str, Option<f64>)> {
+    let marks = trace::first_marks();
+    SHOWN
+        .iter()
+        .map(move |&(p, label)| (label, marks[p.id() as usize].map(|ns| ns as f64 / 1e6)))
 }
 
-/// Milliseconds since [`start`] (0 before it).
+/// Milliseconds from the harness's launch to `main()`, when a perf run passed its launch time.
+pub fn launch_to_main_ms() -> Option<f64> {
+    trace::launch_to_start_ns().map(|ns| ns as f64 / 1e6)
+}
+
+/// Milliseconds since [`start`] (0 before it), for log lines.
 pub fn get_elapsed_ms() -> f64 {
     START
         .get()

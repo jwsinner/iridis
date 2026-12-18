@@ -6,6 +6,7 @@
 //! canonical store in B-01/B-02.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -48,6 +49,12 @@ pub enum EditorsEvent {
     Notice(SharedString),
     /// A file was written (with the text that was saved).
     Saved(PathBuf, SharedString),
+    /// The active file of a [`Editors::restore`] is open, active and focused (asynchronous
+    /// restores only). Carries its path and text.
+    RestoredActive(PathBuf, SharedString),
+    /// The frame showing the restored active file has been drawn: `ttw.s1`'s "last file
+    /// visible and editable".
+    RestoredDrawn,
 }
 
 /// The tabbed editor area.
@@ -55,7 +62,8 @@ pub struct Editors {
     tabs: Vec<Tab>,
     active: Option<usize>,
     root: Option<PathBuf>,
-    first_file_marked: bool,
+    /// The restored active tab was inserted and its frame not yet drawn (see `render`).
+    restore_draw_pending: bool,
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -67,7 +75,7 @@ impl Editors {
             tabs: Vec::new(),
             active: None,
             root: None,
-            first_file_marked: false,
+            restore_draw_pending: false,
         }
     }
 
@@ -122,7 +130,9 @@ impl Editors {
                 .spawn(async move { ide_fs::read_text(&read_path) })
                 .await;
             this.update_in(cx, |this, window, cx| match result {
-                Ok(read) => this.insert_tab(path, read, line, window, cx),
+                Ok(read) => {
+                    this.insert_tab(path, read, line, true, window, cx);
+                }
                 Err(e) => {
                     log::warn!("open {path:?}: {e}");
                     cx.emit(EditorsEvent::Notice(
@@ -135,17 +145,140 @@ impl Editors {
         .detach();
     }
 
+    /// Restore tabs from the session (or the command line): `active` (one of `paths`) is
+    /// opened and focused first, so `ttw.s1` doesn't wait for the others; then the rest are
+    /// read in one background task and inserted around it in `paths` order, without changing
+    /// the active tab. Unreadable files are skipped (logged).
+    ///
+    /// `prefetched` is the active file's read started in `main()`. If it has already finished
+    /// the tab is inserted now and its path and text are returned (the caller is the
+    /// workspace, mid-construction, so no event is sent); otherwise
+    /// [`EditorsEvent::RestoredActive`] follows once it is open.
+    pub fn restore(
+        &mut self,
+        paths: Vec<PathBuf>,
+        active: Option<PathBuf>,
+        prefetched: Option<Receiver<std::io::Result<ide_fs::ReadText>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, SharedString)> {
+        let active = active.or_else(|| paths.last().cloned())?;
+        let mut pending = prefetched;
+        let mut done = None;
+        if let Some(rx) = &pending {
+            match rx.try_recv() {
+                Ok(Ok(read)) => {
+                    let text = SharedString::from(read.text.clone());
+                    self.insert_tab(active.clone(), read, None, true, window, cx);
+                    self.restore_draw_pending = true;
+                    done = Some((active.clone(), text));
+                    pending = None;
+                }
+                Ok(Err(e)) => {
+                    log::warn!("restore {active:?}: {e}");
+                    self.restore_draw_pending = true;
+                    done = Some((active.clone(), SharedString::new_static("")));
+                    pending = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => pending = None,
+            }
+        }
+        let first_done = done.is_some();
+        let order = paths.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if !first_done {
+                let first = active.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move {
+                        match pending.and_then(|rx| rx.recv().ok()) {
+                            Some(r) => r,
+                            None => ide_fs::read_text(&first),
+                        }
+                    })
+                    .await;
+                this.update_in(cx, |this, window, cx| match read {
+                    Ok(read) => {
+                        let text = SharedString::from(read.text.clone());
+                        this.insert_tab(active.clone(), read, None, true, window, cx);
+                        this.restore_draw_pending = true;
+                        cx.emit(EditorsEvent::RestoredActive(active.clone(), text));
+                    }
+                    Err(e) => {
+                        log::warn!("restore {active:?}: {e}");
+                        this.restore_draw_pending = true;
+                        cx.notify();
+                        cx.emit(EditorsEvent::RestoredActive(
+                            active.clone(),
+                            SharedString::new_static(""),
+                        ));
+                    }
+                })
+                .ok();
+            }
+            let rest: Vec<PathBuf> = paths.into_iter().filter(|p| *p != active).collect();
+            if rest.is_empty() {
+                return;
+            }
+            let reads = cx
+                .background_executor()
+                .spawn(async move {
+                    rest.into_iter()
+                        .map(|p| {
+                            let r = ide_fs::read_text(&p);
+                            (p, r)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                for (p, r) in reads {
+                    match r {
+                        Ok(read) => this.insert_tab(p, read, None, false, window, cx),
+                        Err(e) => log::warn!("restore {p:?}: {e}"),
+                    }
+                }
+                this.reorder(&order);
+                cx.emit(EditorsEvent::ActiveChanged);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        done
+    }
+
+    /// Sort tabs into `order` (tabs not in it go last), keeping the active tab active.
+    fn reorder(&mut self, order: &[PathBuf]) {
+        let active = self.active.map(|a| self.tabs[a].path.clone());
+        let rank = |p: &Path| order.iter().position(|o| o == p).unwrap_or(usize::MAX);
+        self.tabs.sort_by_key(|t| rank(&t.path));
+        self.active = active.and_then(|a| self.tabs.iter().position(|t| t.path == a));
+    }
+
+    /// Paths of the open tabs, in order, and the active one (for the session).
+    pub fn session_tabs(&self) -> (Vec<PathBuf>, Option<PathBuf>) {
+        (
+            self.tabs.iter().map(|t| t.path.clone()).collect(),
+            self.active().map(|t| t.path.clone()),
+        )
+    }
+
     fn insert_tab(
         &mut self,
         path: PathBuf,
         read: ide_fs::ReadText,
         line: Option<u32>,
+        activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A second open may have raced the first.
         if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
-            self.activate(ix, window, cx);
+            if activate {
+                self.activate(ix, window, cx);
+            }
             return;
         }
         let lang = languages::for_path(&path);
@@ -192,13 +325,13 @@ impl Editors {
         };
         let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
         self.tabs.insert(ix, tab);
+        if !activate {
+            // Inserted after the active tab: the active index is unchanged.
+            return;
+        }
         self.activate(ix, window, cx);
         if let Some(line) = line {
             self.goto_line(line, window, cx);
-        }
-        if !self.first_file_marked {
-            self.first_file_marked = true;
-            window.on_next_frame(|_, _| crate::perf::mark(crate::perf::Phase::FirstFileVisible));
         }
     }
 
@@ -542,7 +675,17 @@ impl Editors {
 }
 
 impl Render for Editors {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A next-frame callback registered while rendering runs once this frame was drawn
+        // (one registered from an update would run before the change is drawn).
+        if self.restore_draw_pending {
+            self.restore_draw_pending = false;
+            let weak = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                weak.update(cx, |_, cx| cx.emit(EditorsEvent::RestoredDrawn))
+                    .ok();
+            });
+        }
         let theme = cx.theme();
         let (bg, border, muted, tab_bar) = (
             theme.background,

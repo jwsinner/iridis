@@ -5,6 +5,11 @@
 //! into each other; they emit events and the workspace routes them. Background work (walk,
 //! outline, toolchain probe, file I/O) runs on GPUI's background executor and is applied back on
 //! the UI thread; the UI thread never blocks on disk or child processes.
+//!
+//! Time-to-work markers (ADR 0110): `workspace.restored` is the first frame showing the
+//! project tree; `editor.file_visible` (`ttw.s1`) the first frame showing both the tree and
+//! the restored active file, focused; `index.syntactic_ready` (`ttw.s2`) the moment the
+//! outline and symbol search are built. `ttw.s3`/`ttw.s4` come from [`ProjectServices`].
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -24,8 +29,11 @@ use crate::editor::{Editors, EditorsEvent};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::outline::adapter::{self, OutlineSource};
 use crate::outline::{OutlineEvent, OutlineView};
+use crate::paths::{Session, Startup};
 use crate::perf::{self, Phase};
 use crate::picker::{Payload, Picker, PickerEvent, PickerItem, PickerMode};
+use crate::prefetch::{self, Outlined, Prefetch, Walked};
+use crate::services::{ProjectServices, ServicesEvent};
 use crate::status::{StatusBar, Toolchain};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,20 +61,43 @@ pub struct Workspace {
     walk_ms: f64,
     /// Per-file outlines as last built (kept to patch one file on save).
     outline_files: Vec<(String, PathBuf, adapter::FileOutline)>,
+    services: Entity<ProjectServices>,
+    /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
+    prefetch: Option<Prefetch>,
+    /// `ttw.s1` bookkeeping for the current folder (see the module docs).
+    ttw: TtwState,
+    /// The restored active file and its text, until the outline can name project modules
+    /// for the `ttw.s3` probe.
+    probe_doc: Option<(PathBuf, SharedString)>,
     tasks: Vec<Task<()>>,
     first_render: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
+/// Which parts of `ttw.s1` were drawn.
+#[derive(Clone, Copy, Default)]
+struct TtwState {
+    tree_pending: bool,
+    tree_drawn: bool,
+    file_drawn: bool,
+    s1_marked: bool,
+}
+
 impl Workspace {
-    /// Build the workspace and start opening `initial` (or ask for a folder).
-    pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Build the workspace and start opening `startup`'s folder (or ask for one).
+    pub fn new(
+        startup: Startup,
+        prefetch: Option<Prefetch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         crate::file_tree::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|_| OutlineView::new());
         let editors = cx.new(|_| Editors::new());
         let status = cx.new(|_| StatusBar::new());
+        let services = cx.new(ProjectServices::new);
 
         let subs = vec![
             cx.subscribe_in(
@@ -89,7 +120,17 @@ impl Workspace {
                 &editors,
                 window,
                 |this, _, ev: &EditorsEvent, window, cx| match ev {
-                    EditorsEvent::ActiveChanged => this.sync_active(window, cx),
+                    EditorsEvent::ActiveChanged => {
+                        this.sync_active(window, cx);
+                        this.save_session(cx);
+                    }
+                    EditorsEvent::RestoredActive(path, text) => {
+                        this.restored_active(path.clone(), text.clone(), cx)
+                    }
+                    EditorsEvent::RestoredDrawn => {
+                        this.ttw.file_drawn = true;
+                        this.maybe_ttw_s1(cx);
+                    }
                     EditorsEvent::DirtyChanged => this.update_title(window, cx),
                     EditorsEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
@@ -99,6 +140,14 @@ impl Workspace {
                     }
                 },
             ),
+            cx.subscribe(&services, |this, _, ev: &ServicesEvent, cx| match ev {
+                ServicesEvent::Toolchain(probe) => this.status.update(cx, |s, cx| {
+                    s.set_toolchain(Toolchain::Done(probe.clone()), cx)
+                }),
+                ServicesEvent::Notice(msg) => {
+                    this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
+                }
+            }),
         ];
 
         let weak = cx.entity().downgrade();
@@ -124,15 +173,19 @@ impl Workspace {
             outline_source: adapter::default_source(),
             walk_ms: 0.0,
             outline_files: Vec::new(),
+            services,
+            prefetch,
+            ttw: TtwState::default(),
+            probe_doc: None,
             tasks: Vec::new(),
             first_render: true,
             focus: cx.focus_handle(),
             _subs: subs,
         };
-        this.probe_toolchain(cx);
-        match initial {
+        match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
+                this.probe_toolchain(cx);
                 // Let the window appear first, then ask.
                 cx.defer_in(window, |this, window, cx| {
                     this.prompt_open_folder(window, cx)
@@ -142,7 +195,12 @@ impl Workspace {
         this
     }
 
+    /// The demo's status-bar probe (untrusted projects): the user's own `elixir`, no project.
+    /// Trusted projects get the project's toolchain from [`ProjectServices`] instead.
     fn probe_toolchain(&mut self, cx: &mut Context<Self>) {
+        if self.services.read(cx).trusted() {
+            return;
+        }
         let status = self.status.clone();
         let task = cx.spawn(async move |_, cx| {
             let t0 = Instant::now();
@@ -184,7 +242,32 @@ impl Workspace {
     /// Open `root` as the project: walk it off-thread, then build the outline.
     pub fn open_folder(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         log::info!("opening folder {}", root.display());
-        crate::paths::remember_folder(&root);
+        self.ttw = TtwState::default();
+        self.probe_doc = None;
+        let mut pf = self.prefetch.take().filter(|p| p.root == root);
+        // First: `open` resets the services, and restoring below hands them the probe file.
+        let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
+        let services_root = root.clone();
+        self.services
+            .update(cx, |s, cx| s.open(services_root, toolchain, cx));
+        let (tabs, active) = pf
+            .as_mut()
+            .map(|p| (std::mem::take(&mut p.tabs), p.active.take()))
+            .unwrap_or_default();
+        self.editors
+            .update(cx, |e, _| e.set_root(Some(root.clone())));
+        if tabs.is_empty() {
+            self.ttw.file_drawn = true;
+        } else {
+            log::info!("restoring {} tab(s)", tabs.len());
+            let file = pf.as_mut().and_then(|p| p.file.take());
+            let shown = self
+                .editors
+                .update(cx, |e, cx| e.restore(tabs, active, file, window, cx));
+            if let Some((path, text)) = shown {
+                self.restored_active(path, text, cx);
+            }
+        }
         self.project_name = SharedString::from(
             root.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -202,95 +285,177 @@ impl Workspace {
         self.update_title(window, cx);
         cx.notify();
 
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let walk_root = root.clone();
-            let t0 = Instant::now();
-            let result = cx
-                .background_executor()
-                .spawn(async move { ide_fs::walk(&walk_root, &WalkOptions::default()) })
-                .await;
-            let walk_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(tree) => {
-                    log::info!(
-                        "walked {} entries ({} files) in {walk_ms:.1} ms{}",
-                        tree.len(),
-                        tree.file_count(),
-                        if tree.truncated() { " (truncated)" } else { "" }
-                    );
-                    this.walk_ms = walk_ms;
-                    this.set_tree(Arc::new(tree), window, cx);
-                }
-                Err(e) => {
-                    log::warn!("could not read {}: {e}", root.display());
-                    this.status.update(cx, |s, cx| {
-                        s.notice(format!("Could not open folder: {e}").into(), cx)
-                    });
-                }
-            })
-            .ok();
-        });
+        let walk_rx = pf.as_mut().and_then(|p| p.walk.take());
+        let outline_rx = pf.as_mut().and_then(|p| p.outline.take());
         self.tasks.retain(|_| false);
-        self.tasks.push(task);
+        // Usually the prefetched walk is done by now: the tree goes into the first frame.
+        if let Some(rx) = &walk_rx
+            && let Ok(walked) = rx.try_recv()
+        {
+            self.walked(walked, outline_rx, window, cx);
+        } else {
+            let task = cx.spawn_in(window, async move |this, cx| {
+                let walk_root = root.clone();
+                let walked: Walked = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if let Some(w) = walk_rx.and_then(|rx| rx.recv().ok()) {
+                            return w;
+                        }
+                        let t0 = Instant::now();
+                        let tree = ide_fs::walk(&walk_root, &WalkOptions::default())
+                            .map(Arc::new)
+                            .map_err(|e| e.to_string());
+                        (tree, t0.elapsed().as_secs_f64() * 1000.0)
+                    })
+                    .await;
+                this.update_in(cx, |this, window, cx| {
+                    this.walked(walked, outline_rx, window, cx)
+                })
+                .ok();
+            });
+            self.tasks.push(task);
+        }
         self.probe_toolchain(cx);
+        self.save_session(cx);
     }
 
-    fn set_tree(&mut self, tree: Arc<ProjectTree>, window: &mut Window, cx: &mut Context<Self>) {
+    fn walked(
+        &mut self,
+        (result, walk_ms): Walked,
+        outline_rx: Option<std::sync::mpsc::Receiver<Outlined>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(tree) => {
+                log::info!(
+                    "walked {} entries ({} files) in {walk_ms:.1} ms{}",
+                    tree.len(),
+                    tree.file_count(),
+                    if tree.truncated() { " (truncated)" } else { "" }
+                );
+                self.walk_ms = walk_ms;
+                perf::mark(Phase::ProjectWalked);
+                self.set_tree(tree, outline_rx, window, cx);
+            }
+            Err(e) => {
+                let root = self.root.as_deref().unwrap_or(std::path::Path::new(""));
+                log::warn!("could not read {}: {e}", root.display());
+                self.status.update(cx, |s, cx| {
+                    s.notice(format!("Could not open folder: {e}").into(), cx)
+                });
+            }
+        }
+    }
+
+    /// Writes the session (folder, tabs, active tab) off the UI thread.
+    fn save_session(&mut self, cx: &mut Context<Self>) {
+        let (tabs, active) = self.editors.read(cx).session_tabs();
+        let session = Session {
+            folder: self.root.clone(),
+            tabs,
+            active,
+        };
+        cx.background_executor()
+            .spawn(async move { session.save() })
+            .detach();
+    }
+
+    /// The restored active file is in its tab and focused (`EditorsEvent::RestoredDrawn`
+    /// follows once it is drawn).
+    fn restored_active(&mut self, path: PathBuf, text: SharedString, cx: &mut Context<Self>) {
+        if !text.is_empty() {
+            self.probe_doc = Some((path, text));
+            self.offer_probe_doc(cx);
+        }
+    }
+
+    /// `ttw.s1`: the first frame with both the tree and the restored file.
+    fn maybe_ttw_s1(&mut self, cx: &mut Context<Self>) {
+        if self.ttw.s1_marked || !self.ttw.tree_drawn || !self.ttw.file_drawn {
+            return;
+        }
+        self.ttw.s1_marked = true;
+        perf::reached(Phase::FileVisible, cx);
+    }
+
+    /// Hands the restored active file to the services once the outline names the project's
+    /// modules (the `ttw.s3` probe asks for a call to one of them).
+    fn offer_probe_doc(&mut self, cx: &mut Context<Self>) {
+        if !self.outline.read(cx).is_loaded() {
+            return;
+        }
+        let Some((path, text)) = self.probe_doc.take() else {
+            return;
+        };
+        let modules: Vec<String> = self
+            .outline_files
+            .iter()
+            .flat_map(|f| f.2.modules.iter().map(|m| m.name.clone()))
+            .collect();
+        self.services
+            .update(cx, |s, _| s.set_probe_document(&path, &text, &modules));
+    }
+
+    fn set_tree(
+        &mut self,
+        tree: Arc<ProjectTree>,
+        outline_rx: Option<std::sync::mpsc::Receiver<Outlined>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.file_tree
             .update(cx, |t, cx| t.set_tree(tree.clone(), cx));
         self.file_items = file_items(&tree);
         self.tree = Some(tree.clone());
-        window.on_next_frame(|_, _| perf::mark(Phase::ProjectVisible));
+        // `render` marks `workspace.restored` after the frame showing the tree.
         cx.notify();
-        self.build_outline(tree, window, cx);
+        self.build_outline(tree, outline_rx, window, cx);
     }
 
     fn build_outline(
         &mut self,
         tree: Arc<ProjectTree>,
+        prefetched: Option<std::sync::mpsc::Receiver<Outlined>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(rx) = &prefetched
+            && let Ok(outlined) = rx.try_recv()
+        {
+            self.set_outline(outlined, cx);
+            return;
+        }
         let source = self.outline_source.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let t0 = Instant::now();
-            let files = cx
+            let outlined = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut out = Vec::new();
-                    for n in 0..tree.file_count() {
-                        let rel = tree.file_rel_path(n);
-                        if !crate::languages::is_elixir_source(rel) {
-                            continue;
-                        }
-                        let path = tree.path(tree.file_entry(n));
-                        let Ok(read) = ide_fs::read_text(&path) else {
-                            continue;
-                        };
-                        let outline = source.outline(&path, &read.text);
-                        if !outline.modules.is_empty() {
-                            out.push((rel.to_owned(), path, outline));
-                        }
+                    match prefetched.and_then(|rx| rx.recv().ok()) {
+                        Some(o) => o,
+                        None => prefetch::outline_tree(&tree, source.as_ref()),
                     }
-                    (out, source.name())
                 })
                 .await;
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            this.update_in(cx, |this, _window, cx| {
-                let (files, name) = files;
-                log::info!(
-                    "outline: {} files with modules in {ms:.1} ms ({name})",
-                    files.len()
-                );
-                this.outline_files = files.clone();
-                this.outline
-                    .update(cx, |o, cx| o.set_outline(files, name, ms, cx));
-                this.symbol_items = None;
-                perf::mark(Phase::OutlineReady);
-            })
-            .ok();
+            this.update(cx, |this, cx| this.set_outline(outlined, cx))
+                .ok();
         });
         self.tasks.push(task);
+    }
+
+    /// Applies a built outline: `ttw.s2`.
+    fn set_outline(&mut self, (files, name, ms): Outlined, cx: &mut Context<Self>) {
+        log::info!(
+            "outline: {} files with modules in {ms:.1} ms ({name})",
+            files.len()
+        );
+        self.outline_files = files.clone();
+        self.outline
+            .update(cx, |o, cx| o.set_outline(files, name, ms, cx));
+        self.symbol_items = None;
+        perf::reached(Phase::SyntacticIndexReady, cx);
+        self.offer_probe_doc(cx);
     }
 
     /// Re-outline one saved file (off-thread) and patch the Application view.
@@ -522,9 +687,9 @@ impl Workspace {
             )
             .into(),
         ));
-        for (phase, ms) in perf::all() {
-            let v = ms.map_or("—".to_owned(), |ms| format!("{ms:.0} ms after start"));
-            lines.push((phase.label().to_owned().into(), v.into()));
+        for (label, ms) in perf::shown_marks() {
+            let v = ms.map_or("—".to_owned(), |ms| format!("{ms:.0} ms"));
+            lines.push((label.into(), v.into()));
         }
         if let Some(tree) = &self.tree {
             lines.push((
@@ -568,13 +733,17 @@ impl Workspace {
             }
         };
         lines.push(("Elixir".into(), tc.into()));
+        lines.extend(self.services.read(cx).about());
         if let Some(p) = crate::logging::log_path() {
             lines.push(("Log file".into(), p.display().to_string().into()));
         }
-        lines.push((
-            "Times".into(),
-            "measured from main() entry; OS loader time not included".into(),
-        ));
+        let since = match perf::launch_to_main_ms() {
+            Some(ms) => format!(
+                "measured from main() entry; the launcher started the process {ms:.0} ms before"
+            ),
+            None => "measured from main() entry; OS loader time not included".to_owned(),
+        };
+        lines.push(("Times".into(), since.into()));
         let lines = Rc::new(lines);
         window.open_dialog(cx, move |dialog: Dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
@@ -667,7 +836,21 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.first_render {
             self.first_render = false;
-            window.on_next_frame(|_, _| perf::mark(Phase::FirstFrame));
+            window.on_next_frame(|_, cx| perf::reached(Phase::FirstFrame, cx));
+        }
+        // After the frame drawing the project tree (registered while rendering, so the
+        // callback runs once this frame is drawn).
+        if self.tree.is_some() && !self.ttw.tree_drawn && !self.ttw.tree_pending {
+            self.ttw.tree_pending = true;
+            let weak = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                perf::reached(Phase::WorkspaceRestored, cx);
+                weak.update(cx, |this, cx| {
+                    this.ttw.tree_drawn = true;
+                    this.maybe_ttw_s1(cx);
+                })
+                .ok();
+            });
         }
         let theme = cx.theme();
         let (bg, fg, font) = (
