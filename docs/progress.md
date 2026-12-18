@@ -339,3 +339,10 @@ Running log of ticket work, decisions and deviations, newest first.
     case (ADR 0263 lists it); it can be reported upstream.
   - Windows clippy passes for ide-fs, ide-index, ide-git and ide-mixlock (cargo xwin).
 - **P-03/P-04 lane started** (ADRs 0300–0309): tree snapshots that share structure, then session state persisted across opens. Running lanes: D GUI, Phase E runtime core, P-03/P-04.
+- **F-02 notices, the generated half** (ADR 0281). `cargo xtask notices` builds
+  `THIRD-PARTY-NOTICES.txt` from ide-ui's normal-dependency graph on the target: 485 crates,
+  276 distinct texts, 860 KB. The 19 crates whose package has no licence file get the
+  vendored MIT or Apache-2.0 text under their Cargo.toml authors. `demo windows` puts the
+  file in the zip. Still the founder's: the licence for Iridis itself and the trademark
+  check. Before a public release, check the 19 fallback crates against their repositories.
+  - `demo-local` republished from 3a83ce5 with the notices and the P-01/P-02 work (zip sha256 203654f3…). It passes the same checks as before against the CI exe and is still untested on Windows.
