@@ -604,6 +604,50 @@ fn ms(ns: u64) -> f64 {
     ns as f64 / 1e6
 }
 
+/// Judges `r` against its budget, if it has one: records the check in `r`, adds a failure
+/// unless it passes or a waiver covers it, and returns the table's budget cell and verdict.
+fn judge(
+    r: &mut MetricResult,
+    budgets: &Budgets,
+    waivers: &Waivers,
+    os: Os,
+    today: Date,
+    failures: &mut Vec<String>,
+) -> (String, String) {
+    let Some(b) = budgets.lookup(&r.metric, &r.fixture, os) else {
+        return ("–".to_owned(), "no budget".to_owned());
+    };
+    let value = b.value_of(&r.samples).unwrap_or(f64::NAN);
+    let pass = value <= b.threshold;
+    let overrun = (value / b.threshold - 1.0) * 100.0;
+    let waived = !pass
+        && waivers
+            .for_budget(&r.metric, &r.fixture, os, overrun, today)
+            .is_some();
+    let verdict = match (pass, waived) {
+        (true, _) => "ok".into(),
+        (false, true) => "over (waived)".into(),
+        (false, false) => {
+            failures.push(format!(
+                "{} [{}] on {os}: {value:.3} > {} {}",
+                r.metric,
+                r.fixture,
+                b.threshold,
+                b.unit.as_str()
+            ));
+            "**OVER BUDGET**".into()
+        }
+    };
+    let cell = format!("{} {}", b.threshold, b.unit.as_str());
+    r.budget = Some(BudgetCheck {
+        threshold: b.threshold,
+        value,
+        pass,
+        waived,
+    });
+    (cell, verdict)
+}
+
 /// `cargo xtask perf-e2e`.
 pub fn run(opts: &E2eOpts) -> Res<()> {
     let root = util::root();
@@ -782,40 +826,10 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                 r.x_floor = Some(r.p50 / f);
             }
             floors.insert(m.name.clone(), r.p50);
-            let mut verdict = "no budget".to_owned();
-            let mut budget_cell = "–".to_owned();
-            if let Some(b) = budgets.lookup(&m.name, &s.fixture, os) {
-                let value = b.value_of(&r.samples).unwrap_or(f64::NAN);
-                let pass = value <= b.threshold;
-                let overrun = (value / b.threshold - 1.0) * 100.0;
-                let waived = !pass
-                    && waivers
-                        .for_budget(&m.name, &s.fixture, os, overrun, opts.today)
-                        .is_some();
-                verdict = match (pass, waived) {
-                    (true, _) => "ok".into(),
-                    (false, true) => "over (waived)".into(),
-                    (false, false) => {
-                        failures.push(format!(
-                            "{} [{}] on {os}: {value:.3} > {} {}",
-                            m.name,
-                            s.fixture,
-                            b.threshold,
-                            b.unit.as_str()
-                        ));
-                        "**OVER BUDGET**".into()
-                    }
-                };
-                budget_cell = format!("{} {}", b.threshold, b.unit.as_str());
-                r.budget = Some(BudgetCheck {
-                    threshold: b.threshold,
-                    value,
-                    pass,
-                    waived,
-                });
-            }
+            let (budget_cell, verdict) =
+                judge(&mut r, &budgets, &waivers, os, opts.today, &mut failures);
             let split = m.split || !m.toolchain.is_empty();
-            let (ide, tc) = if split {
+            let (mut ide, mut tc) = if split {
                 let ide = MetricResult::new(&format!("{}.ide", m.name), &s.fixture, "ms", xs.ide);
                 let tc = MetricResult::new(
                     &format!("{}.toolchain", m.name),
@@ -827,6 +841,20 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             } else {
                 (None, None)
             };
+            // A budget on a split part (`s2f.test.ide`, ADR 0256) is judged like any other
+            // and gets its own row (ADR 0275).
+            let mut part_rows = String::new();
+            for x in ide.iter_mut().chain(tc.iter_mut()) {
+                if budgets.lookup(&x.metric, &x.fixture, os).is_none() {
+                    continue;
+                }
+                let (cell, verdict) = judge(x, &budgets, &waivers, os, opts.today, &mut failures);
+                let _ = writeln!(
+                    part_rows,
+                    "| {} | `{}` | {:.1} | {:.1} | – | – | – | – | {cell} | {verdict} |",
+                    s.name, x.metric, x.p50, x.p95,
+                );
+            }
             let cell =
                 |x: Option<f64>, d: usize| x.map_or("–".to_owned(), |v| format!("{v:.d$}"));
             let _ = writeln!(
@@ -841,6 +869,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                 cell(r.floor, 1),
                 cell(r.x_floor, 2),
             );
+            table.push_str(&part_rows);
             out_metrics.push(r);
             out_metrics.extend(ide);
             out_metrics.extend(tc);
@@ -967,6 +996,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn split_parts_are_judged_against_their_budgets() {
+        let b = Budgets::parse(
+            "[[budget]]\nmetric = \"s2f.test.ide\"\nfixture = \"library\"\npercentile = 95\n\
+             unit = \"ms\"\nthreshold = 200.0\n",
+        )
+        .unwrap();
+        let w = Waivers::parse("").unwrap();
+        let today = Date::parse("2026-12-18").unwrap();
+        let os = Os::current().unwrap();
+        let mut failures = Vec::new();
+        let mut ok = MetricResult::new("s2f.test.ide", "library", "ms", vec![150.0, 180.0]);
+        let (cell, verdict) = judge(&mut ok, &b, &w, os, today, &mut failures);
+        assert_eq!((cell.as_str(), verdict.as_str()), ("200 ms", "ok"));
+        assert!(ok.budget.as_ref().is_some_and(|c| c.pass));
+        let mut over = MetricResult::new("s2f.test.ide", "library", "ms", vec![150.0, 250.0]);
+        let (_, verdict) = judge(&mut over, &b, &w, os, today, &mut failures);
+        assert_eq!(verdict, "**OVER BUDGET**");
+        assert_eq!(failures.len(), 1);
+        let mut none = MetricResult::new("s2f.test.toolchain", "library", "ms", vec![900.0]);
+        assert_eq!(
+            judge(&mut none, &b, &w, os, today, &mut failures).1,
+            "no budget"
+        );
+        assert!(none.budget.is_none());
     }
 
     #[test]

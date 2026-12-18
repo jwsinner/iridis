@@ -600,6 +600,8 @@ a **core** part (`ide-exunit`, plus small additive APIs elsewhere) and a **GUI**
 *core* pass; the ticket is done when the *GUI* lines pass too. The GUI order is in
 `crates/ide-exunit/README.md`.
 
+**Status (2026-12-18):** D-01 to D-04 are done, core and GUI (ADRs 0250–0256, 0270–0275). Small gaps: no gutter tooltip (the editor's gutter API has none), no keybindings for test commands, and a generated-placeholder row that stays visible after a run has named its tests.
+
 ### D-01 — Test model and discovery
 **Depends on:** A-10, A-11, C-02 · **Crates:** `ide-exunit` (core), `ide-index` (additive read-only helper), `ide-ui` (GUI) · **Spec:** TE-01, ST-01, §8.6 TestCase, §8.7 · **Budgets:** `ttw.s2` (test tree part); measured: discovery time per test tree, reconciliation cost per event
 

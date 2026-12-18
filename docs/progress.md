@@ -356,3 +356,22 @@ Running log of ticket work, decisions and deviations, newest first.
   - Budget proposal for the lead: ADR 0297 (exact TOML). Left: all E GUI work (8-step checklist in the ide-runtime README).
   - Lead applied the ADR 0297 budgets (`runtime.refresh.incremental` p95 ≤ 10 ms and `runtime.refresh.full` p95 ≤ 25 ms on `otp-lab-10k`; `runtime.state` p95 ≤ 10 ms on `otp-lab`), adding both as harness fixtures in the manifest. 17 budgets. Lead re-ran the 21 gated ide-runtime tests, `helper --check` with OTP 27, the GUI check and Windows clippy.
 - **C-08/C-13 core lane started** (ADRs 0310–0319): warm on open, and fetch with rollback for dependency edits. GUI parts wait for the D GUI lane to finish in ide-ui. Running lanes: D GUI, P-03/P-04, C-08/C-13. Disk is the constraint (~13 GB free); lanes build with `CARGO_INCREMENTAL=0` and line-tables-only debug info.
+- **Phase D GUI** on `ticket/d-gui` (ADRs 0270–0275, docs/perf/d-gui.md), with C-05 GUI steps 3, 5 and 9.
+  - TESTS navigator (from source before trust and before any run, then live), gutter markers that run their line, palette and context-menu run actions, disabled with the reason when untrusted.
+  - RUN dock for test runs and Mix jobs: exact command, Queued / Waiting for Mix (held by process N), Stop/Cancel, records, bounded output. Palette Mix: Compile / Get Dependencies / Run Task… through the queue.
+  - TEST RESULTS (W2): left/right with diff highlights, clickable frames, reruns with seed, Copy reproduction, Rerun All Failed. Stale on save: off by default, persisted in `settings.txt`.
+  - 5,018-test run: event → frame p95 7.8–11.4 ms. `s2f.test.ide` p50 161.5 / p95 179.4 ms in the proposed perf-e2e scenario (TOML in ADR 0275); perf-e2e now judges budgets on `.ide` parts. No startup or edit.input regression.
+  - Left: C-05 step 8 (needs C-08); the gutter has no tooltip; no keybindings for test commands.
+- **Phase D GUI and C-05 GUI steps** merged (ADRs 0270–0275); D-01 to D-04 are done.
+  - The TESTS navigator, gutter run markers, the RUN dock (queue states, "Waiting for Mix",
+    the exact command), the W2 failure panel, stale-on-save, and the Mix commands through the
+    job queue.
+  - perf-e2e now checks budgets on split parts. Before this, the `s2f.test.ide` budget was
+    never actually checked.
+  - Lead applied the ADR 0275 scenario `s2f-library` to perf/e2e.toml. It measured
+    `s2f.test.ide` at p95 179 ms against a 200 ms budget.
+  - Streaming 5,018 tests: event to drawn frame p95 ≤ 11.4 ms.
+  - No startup regression, though `ttw.s1` p95 on hexpm went from 97 to 106 ms; watch it.
+  - Lead re-ran: GUI check (40 passed), the 15 gated ExUnit tests, and Windows clippy for
+    ide-ui, ide-mix and ide-exunit.
+  - Left for C-08: C-05 step 8 (jobs with `Origin::WarmOnOpen` appear in the dock as is).

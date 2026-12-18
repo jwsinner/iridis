@@ -9,7 +9,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod assets;
 mod editor;
+mod exunit_ui;
 mod file_tree;
 mod floor;
 mod fsws;
@@ -29,6 +31,7 @@ mod recovery;
 mod references;
 mod search_panel;
 mod services;
+mod settings;
 mod status;
 mod theme;
 mod trust;
@@ -78,7 +81,7 @@ fn main() {
     let trust: trust::Shared = std::sync::Arc::new(std::sync::Mutex::new(trust));
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             perf::mark(perf::Phase::AppInit);
             gpui_kit::init(cx);
@@ -105,8 +108,9 @@ fn main() {
                 app_id: Some("dev.iridis.Iridis".into()),
                 ..Default::default()
             };
-            if perf_edit::active() {
-                // Xvfb without a window manager never activates the window (ADR 0153).
+            if perf_edit::active() || perf::s2f_driver() {
+                // Xvfb without a window manager never activates the window (ADR 0153); the
+                // user saving a file is looking at an active, uncapped window (ADR 0275).
                 options.inactive_frame_interval = None;
             }
             gpui_kit::open_window(options, cx, move |window, cx| {

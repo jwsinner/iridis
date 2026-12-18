@@ -170,6 +170,10 @@ let view = FailureView::build(job.model().unwrap(), record,
 
 ## GUI checklist (ide-ui, in order)
 
+All nine are done in `crates/ide-ui/src/exunit_ui/` (ADRs 0270–0275; measurements in
+`docs/perf/d-gui.md`). The gutter has no tooltip (the editor's gutter API has none): its
+command shows in the RUN dock when the run starts.
+
 1. **Catalog on open.** Build `Catalog::from_project` from the project model (provisional
    model first, re-create on the probed one), `discover_all` off the UI thread; call
    `discover_file` from the document store on save and on buffer edits of test files

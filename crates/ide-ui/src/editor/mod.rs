@@ -137,6 +137,10 @@ pub enum EditorsEvent {
     Problems,
     /// Find-references results: the symbol and its locations.
     References(SharedString, Rc<Vec<ide_lsp::Location>>),
+    /// Typing paused in an open test file (`*_test.exs`): re-discover its tests (D-01).
+    TestFileEdited(PathBuf),
+    /// A click on a test marker in the gutter: the file and the zero-based row (D-02).
+    GutterRun(PathBuf, usize),
 }
 
 /// The tabbed editor area.
@@ -730,10 +734,90 @@ impl Editors {
                 cx.emit(EditorsEvent::Outline(tab.path.clone(), outline));
             }
         }
+        if crate::exunit_ui::is_test_file(&self.tabs[ix].path) {
+            cx.emit(EditorsEvent::TestFileEdited(self.tabs[ix].path.clone()));
+        }
         self.diags_pause(ix, cx);
         if self.active == Some(ix) {
             self.update_cursor_facts(cx);
         }
+    }
+
+    /// The current text of the open file at `path` (unsaved edits included).
+    pub fn text_of(&self, path: &Path) -> Option<String> {
+        let tab = self.tabs.iter().find(|t| t.path == path)?;
+        self.store.get(tab.doc).map(|d| d.text_string())
+    }
+
+    /// The open test files (`*_test.exs`), for their gutter markers.
+    pub fn test_tabs(&self) -> Vec<PathBuf> {
+        self.tabs
+            .iter()
+            .filter(|t| crate::exunit_ui::is_test_file(&t.path))
+            .map(|t| t.path.clone())
+            .collect()
+    }
+
+    /// Sets the test markers of the open file at `path` (zero-based rows, sorted). The
+    /// editor repaints only when they changed.
+    pub fn set_test_marks(
+        &mut self,
+        path: &Path,
+        marks: &[(usize, crate::exunit_ui::gutter::Mark)],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) else {
+            return;
+        };
+        if tab.gutter.is_none() && marks.is_empty() {
+            return;
+        }
+        let g = Self::ensure_gutter(tab, cx);
+        let mut cur = g.tests.borrow_mut();
+        if cur.as_slice() == marks {
+            return;
+        }
+        cur.clear();
+        cur.extend_from_slice(marks);
+        drop(cur);
+        tab.state.update(cx, |_, cx| cx.notify());
+    }
+
+    /// The active tab's path and cursor line (one-based), for "run test at cursor".
+    pub fn cursor_line(&self, cx: &App) -> Option<(PathBuf, u32)> {
+        let tab = self.active()?;
+        let line = tab.state.read(cx).cursor_position().line;
+        Some((tab.path.clone(), line + 1))
+    }
+
+    /// A press in the active editor: on a test marker of the gutter, run it (and keep the
+    /// editor from handling the press).
+    fn gutter_press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        use gpui_kit::component::input::{GutterColumn, InputHitArea};
+        let Some(tab) = self.active() else {
+            return false;
+        };
+        let Some(hit) = tab.state.read(cx).hit_test(ev.position) else {
+            return false;
+        };
+        let (
+            InputHitArea::Gutter {
+                column: Some(GutterColumn::Icons),
+                ..
+            },
+            Some(row),
+        ) = (hit.area, hit.row)
+        else {
+            return false;
+        };
+        let marked = tab
+            .gutter
+            .as_ref()
+            .is_some_and(|(_, g)| g.tests.borrow().binary_search_by_key(&row, |m| m.0).is_ok());
+        if marked {
+            cx.emit(EditorsEvent::GutterRun(tab.path.clone(), row));
+        }
+        marked
     }
 
     /// Parses a partially parsed tab's whole text in the background, then installs it.
@@ -1435,6 +1519,40 @@ impl Editors {
         failed
     }
 
+    /// "Save All" before a Mix job or test run (C-05 step 3): saves every dirty tab now
+    /// (the run must see the saved files), tells Expert, and emits `Saved` for each so
+    /// stale tests and re-discovery follow. Returns the files that failed.
+    pub fn save_all_now(&mut self, cx: &mut Context<Self>) -> Vec<String> {
+        let mut failed = Vec::new();
+        let issued = Instant::now();
+        for ix in 0..self.tabs.len() {
+            if !self.tabs[ix].dirty {
+                continue;
+            }
+            self.lsp_flush_tab(ix);
+            let tab = &mut self.tabs[ix];
+            let Some(doc) = self.store.get_mut(tab.doc) else {
+                continue;
+            };
+            crate::perf::mark(crate::perf::Phase::SaveIssued);
+            match doc.save() {
+                Ok(_) => {
+                    tab.dirty = doc.is_dirty();
+                    let path = tab.path.clone();
+                    self.lsp_saved(ix, issued);
+                    cx.emit(EditorsEvent::Saved(path));
+                }
+                Err(e) => {
+                    log::warn!("save {:?}: {e}", tab.path);
+                    failed.push(format!("{} ({e})", tab.title));
+                }
+            }
+        }
+        cx.emit(EditorsEvent::DirtyChanged);
+        cx.notify();
+        failed
+    }
+
     /// Before the app exits with nothing left to keep (everything saved, or the user chose
     /// Don't Save): closes every document, which deletes its recovery snapshot, and waits
     /// for the snapshot writer to finish. Unsaved text that should survive is never passed
@@ -1667,7 +1785,17 @@ impl Render for Editors {
             )
             .child(self.breadcrumbs.clone())
             .children(conflict.map(|title| self.render_conflict(title, cx)))
-            .child(div().flex_1().min_h_0().child(editor))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        if ev.button == MouseButton::Left && this.gutter_press(ev, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(editor),
+            )
             .when(crate::perf_edit::active(), |d| {
                 // Painted after the editor: the end of the frame's editor paint (ADR 0153).
                 let path = active_path.clone();
