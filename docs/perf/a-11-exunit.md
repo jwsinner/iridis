@@ -69,7 +69,7 @@ Other measurements (same machine):
 | First-use formatter compile (`elixirc`, 4 files) | ~0.4 s (1.20/OTP 29); cache hit ~0.25 ms |
 | ETF encode in the VM, passed / failed `test_finished` | 1.6 / 2.9 µs (JSON alternative: 23.5 / 70.4 µs; ADR 0090) |
 | Host decode ETF → `Event`, passed / failed | 0.72 / 2.1 µs |
-| Cancel (`Run::cancel` → `Finished(Cancelled)`), 1 module of 40 × 100 ms tests | 60 ms (OTP 29); ~1.05 s (OTP 27 and 28: the VM's own SIGTERM shutdown; plain `mix test` measured 1,017 ms vs 18 ms on OTP 29) |
+| Cancel (`Run::cancel` → `Finished(Cancelled)`), 1 module of 40 × 100 ms tests | 60 ms (OTP 29); ~1.05 s (OTP 27 and 28: the VM's own SIGTERM shutdown; plain `mix test` measured 1,017 ms vs 18 ms on OTP 29). CI (hosted runners): 47 ms Linux OTP 29, 1.05 s Linux OTP 27, 14 ms Windows OTP 29 |
 
 ## Findings
 

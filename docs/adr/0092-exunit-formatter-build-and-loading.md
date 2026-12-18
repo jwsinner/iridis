@@ -84,8 +84,10 @@ spec's literal mechanism cannot work with Mix ≥ 1.15 (pruning), so the deviati
 
 ## Consequences
 - Verified on Linux with all four cells (1.20/OTP 29, 1.20/OTP 28, 1.19/OTP 28,
-  1.19/OTP 27). Windows and macOS are exercised by CI only where the `exunit` jobs run;
-  until a Windows run is green, Windows remains *untested* in the capability matrix.
+  1.19/OTP 27), and on Windows (windows-2025, 1.20/OTP 29, through `elixir.bat`) by the
+  CI `exunit-windows` job: the same seven integration tests pass, including cancel (14 ms)
+  and host vanishing. macOS is not run yet (no macOS `exunit` job; the mechanism is the
+  Unix one already verified on Linux).
 - **Proposed spec edit (§8.7, first paragraph):** "It is put on the code path via
   `ERL_AFLAGS` (`-pa` plus a `-s` boot hook that loads it before Mix prunes code paths) and
   added with `mix test --formatter` …". Ticket A-11's scope line changes the same way.
