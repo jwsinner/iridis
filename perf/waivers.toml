@@ -1,0 +1,15 @@
+# Accepted, temporary regressions (tickets.md §3.5). Protected path.
+# Schema: xtask/src/perf/waivers.rs; checked by `cargo xtask perf check-waivers` in CI.
+# Every waiver names the ticket that removes the regression and expires at most 30 days
+# after it is created; an expired waiver fails CI.
+#
+# [[waiver]]
+# benchmark = "ide-index::instr_reparse::reparse::small"   # a benchmark id, or a budget:
+# # metric = "edit.open"
+# # fixture = "large-file-10k"   # optional
+# # os = "windows"               # optional
+# allow_pct = 4.0                # tolerated regression (benchmarks) or overrun (budgets), %
+# ticket = "B-02"
+# reason = "rope rebalancing lands in B-02; costs 3% until then"
+# created = 2026-12-18
+# expires = 2027-01-17
