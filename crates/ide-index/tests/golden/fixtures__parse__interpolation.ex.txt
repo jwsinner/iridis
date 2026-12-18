@@ -1,0 +1,14 @@
+Module Parse.Interpolation @ 1:1-17:4
+  def nested/1 (Public) @ 2:3-4:6
+    clause/1 name@2:7-2:13 @ 2:3-4:6
+  def braces_inside/1 (Public) @ 6:3-8:6
+    clause/1 name@6:7-6:20 @ 6:3-8:6
+  def charlists/1 (Public) @ 10:3-10:55
+    clause/1 name@10:7-10:16 @ 10:3-10:55
+  def atoms/1 (Public) @ 12:3-12:65
+    clause/1 name@12:7-12:12 @ 12:3-12:65
+  def keyword_interp/1 (Public) @ 14:3-14:41
+    clause/1 name@14:7-14:21 @ 14:3-14:41
+  def after_all/0 (Public) @ 16:3-16:25
+    clause/0 name@16:7-16:16 @ 16:3-16:25
+errors=0 missing=0

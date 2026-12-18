@@ -1,0 +1,5 @@
+Module SampleBank.AccountTest @ 1:1-21:4
+tests:
+  test "registers the process under the holder name" in SampleBank.AccountTest @ 12:3-15:6
+  test "applies interest in basis points" in SampleBank.AccountTest @ 17:3-20:6
+errors=0 missing=0

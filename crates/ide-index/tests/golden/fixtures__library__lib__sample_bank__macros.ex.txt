@@ -1,0 +1,13 @@
+Module SampleBank.Macros @ 1:1-40:4
+  @spec const_label/1 @ 38:3-38:42
+  defguard is_amount/1 (Public) @ 5:3-5:66
+    clause/1 name@5:12-5:21 guard @ 5:3-5:66
+  defmacro defconst/2 (Public) @ 12:3-16:6
+    clause/2 name@12:12-12:20 @ 12:3-16:6
+  defmacro __using__/1 (Public) @ 19:3-29:6
+    clause/1 name@19:12-19:21 @ 19:3-29:6
+  defmacrop label/1 (Private) @ 31:3-35:6
+    clause/1 name@31:13-31:18 @ 31:3-35:6
+  def const_label/1 (Public) @ 39:3-39:60
+    clause/1 name@39:7-39:18 guard @ 39:3-39:60
+errors=0 missing=0

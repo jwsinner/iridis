@@ -20,6 +20,8 @@ mod intern;
 mod parsed;
 mod span;
 mod table;
+#[doc(hidden)]
+pub mod testgen;
 mod workspace;
 
 pub use dump::dump;

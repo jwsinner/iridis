@@ -1,0 +1,6 @@
+Module SampleBank.StatementTest @ 1:1-17:4
+tests:
+  test "renders entries under a title" in SampleBank.StatementTest @ 6:3-9:6
+  describe "Notifier.deliver/3" in SampleBank.StatementTest @ 11:3-16:6
+    test "prefixes the channel" in SampleBank.StatementTest @ 12:5-15:8
+errors=0 missing=0

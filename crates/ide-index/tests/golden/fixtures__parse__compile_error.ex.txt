@@ -1,0 +1,8 @@
+Module Parse.CompileError @ 1:1-9:4
+  def calls_missing/1 (Public) @ 4:3-4:48
+    clause/1 name@4:7-4:20 @ 4:3-4:48
+  def wrong_arity/0 (Public) @ 6:3-6:43
+    clause/0 name@6:7-6:18 @ 6:3-6:43
+  def unbound/0 (Public) @ 8:3-8:42
+    clause/0 name@8:7-8:14 @ 8:3-8:42
+errors=0 missing=0

@@ -1,0 +1,20 @@
+Module SampleBank.InterestScheduler @ 1:1-68:4
+  @spec pay_now/1 @ 31:3-31:57
+  def start_link/1 (Public) @ 26:3-28:6
+    clause/1 name@26:7-26:17 @ 26:3-28:6
+  def pay_now/0..1 (Public) @ 32:3-32:74
+    clause/1 name@32:7-32:14 defaults=1 @ 32:3-32:74
+  def init/1 (Public) @ 35:3-43:6
+    clause/1 name@35:7-35:11 @ 35:3-43:6
+  def handle_call/3 (Public) @ 46:3-48:6
+    clause/3 name@46:7-46:18 @ 46:3-48:6
+  def handle_info/2 (Public) @ 51:3-57:56
+    clause/2 name@51:7-51:18 @ 51:3-55:6
+    clause/2 name@57:7-57:18 @ 57:3-57:56
+  defp schedule/1 (Private) @ 59:3-61:6
+    clause/1 name@59:8-59:16 @ 59:3-61:6
+  defp pay/1 (Private) @ 63:3-67:6
+    clause/1 name@63:8-63:11 @ 63:3-67:6
+  Module State @ 13:3-24:6
+    @type t/0 @ 18:5-23:12
+errors=0 missing=0

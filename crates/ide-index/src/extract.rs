@@ -383,6 +383,15 @@ enum Frame {
 pub struct Extractor {
     stack: Vec<(usize, Frame)>,
     uses_mix: Vec<bool>,
+    errs: Vec<ErrorCtx>,
+}
+
+/// An `ERROR` node being walked: its cursor depth, id and span.
+#[derive(Clone, Copy, Debug)]
+struct ErrorCtx {
+    depth: u32,
+    id: usize,
+    span: Span,
 }
 
 impl Extractor {
@@ -396,6 +405,7 @@ impl Extractor {
         out.clear();
         self.stack.clear();
         self.uses_mix.clear();
+        self.errs.clear();
         let g = Grammar::get();
         let mut w = Walk {
             g,
@@ -403,6 +413,7 @@ impl Extractor {
             out,
             stack: &mut self.stack,
             uses_mix: &mut self.uses_mix,
+            errs: &mut self.errs,
         };
         let mut cursor = tree.walk();
         w.run(&mut cursor);
@@ -415,22 +426,41 @@ struct Walk<'a> {
     out: &'a mut FileSymbols,
     stack: &'a mut Vec<(usize, Frame)>,
     uses_mix: &'a mut Vec<bool>,
+    errs: &'a mut Vec<ErrorCtx>,
 }
 
 impl Walk<'_> {
     fn run(&mut self, cursor: &mut TreeCursor<'_>) {
         loop {
             let node = cursor.node();
-            let descend = self.enter(node);
+            let depth = cursor.depth();
+            let in_error = self.errs.last().is_some_and(|e| e.depth + 1 == depth);
+            let descend = if in_error && self.g.kind(node) == K::Identifier {
+                self.recover(node);
+                false
+            } else {
+                self.enter(node)
+            };
+            if descend && self.g.kind(node) == K::Error {
+                self.errs.push(ErrorCtx {
+                    depth,
+                    id: node.id(),
+                    span: Span::of(node),
+                });
+            }
             if descend && cursor.goto_first_child() {
                 continue;
             }
             loop {
                 let done = cursor.node();
-                if let Some(&(id, _)) = self.stack.last()
-                    && id == done.id()
+                let id = done.id();
+                while let Some(&(fid, _)) = self.stack.last()
+                    && fid == id
                 {
                     self.stack.pop();
+                }
+                if self.errs.last().is_some_and(|e| e.id == id) {
+                    self.errs.pop();
                 }
                 if cursor.goto_next_sibling() {
                     break;
@@ -596,6 +626,64 @@ impl Walk<'_> {
         node.has_error()
     }
 
+    /// Error recovery for a keyword identifier that is a direct child of an `ERROR` node.
+    ///
+    /// An unfinished `defmodule X do` (missing `end`) makes tree-sitter wrap the module in an
+    /// `ERROR` whose children include the bare `defmodule` keyword followed by its
+    /// `arguments`. Such a pair becomes a module spanning to the end of the `ERROR`, so the
+    /// definitions after it stay attributed to it; a bare `def` keyword followed by
+    /// `arguments` becomes a bodyless clause. Runs only on error paths.
+    fn recover(&mut self, ident: Node<'_>) {
+        let Some(err) = self.errs.last().copied() else {
+            return;
+        };
+        if matches!(self.top(), Some(Frame::DefBody | Frame::Quote)) {
+            return;
+        }
+        let g = self.g;
+        let module_kind = match self.text(ident) {
+            b"defmodule" => Some(ModuleKind::Module),
+            b"defprotocol" => Some(ModuleKind::Protocol),
+            b"defimpl" => Some(ModuleKind::Impl),
+            _ => None,
+        };
+        let def_kind = match self.text(ident) {
+            b"def" => Some(DefKind::Def),
+            b"defp" => Some(DefKind::Defp),
+            b"defmacro" => Some(DefKind::Defmacro),
+            b"defmacrop" => Some(DefKind::Defmacrop),
+            b"defguard" => Some(DefKind::Defguard),
+            b"defguardp" => Some(DefKind::Defguardp),
+            b"defdelegate" => Some(DefKind::Defdelegate),
+            _ => None,
+        };
+        if module_kind.is_none() && def_kind.is_none() {
+            return;
+        }
+        let Some(args) = ident.next_sibling().filter(|a| g.kind(*a) == K::Arguments) else {
+            return;
+        };
+        if let Some(kind) = module_kind {
+            if let Some(name) =
+                first_named(args, g).filter(|n| matches!(g.kind(*n), K::Alias | K::Atom))
+            {
+                let idx = self.out.modules.len() as u32;
+                self.out.modules.push(ModuleDef {
+                    kind,
+                    name: Span::of(name),
+                    impl_for: None,
+                    parent: self.current_module(),
+                    span: Span::join(Span::of(ident), err.span),
+                });
+                self.uses_mix.push(false);
+                self.stack.push((err.id, Frame::Module(idx)));
+            }
+        } else if let (Some(kind), Some(Frame::Module(m))) = (def_kind, self.top()) {
+            let span = Span::join(Span::of(ident), Span::of(args));
+            self.def_head(span, args, kind, m, false);
+        }
+    }
+
     fn module(&mut self, node: Node<'_>, kind: ModuleKind) -> Option<u32> {
         let g = self.g;
         let args = child_of_kind(node, g, K::Arguments)?;
@@ -650,8 +738,28 @@ impl Walk<'_> {
         let Some(args) = child_of_kind(node, g, K::Arguments) else {
             return;
         };
+        let has_block = has_child(node, g, K::DoBlock);
+        if self.def_head(Span::of(node), args, kind, m, has_block)
+            && self.uses_mix[m as usize]
+            && matches!(self.out.deps_decl, DepsDecl::Absent)
+        {
+            self.deps(node, args);
+        }
+    }
+
+    /// Records one clause from a def's `arguments`; returns true if it is a `deps/0`
+    /// (def or defp) clause.
+    fn def_head(
+        &mut self,
+        span: Span,
+        args: Node<'_>,
+        kind: DefKind,
+        m: u32,
+        has_block: bool,
+    ) -> bool {
+        let g = self.g;
         let Some(mut head) = first_named(args, g) else {
-            return;
+            return false;
         };
         let mut has_guard = false;
         if g.kind(head) == K::BinaryOperator
@@ -662,38 +770,37 @@ impl Walk<'_> {
             has_guard = true;
             match head.child_by_field_id(g.f_left) {
                 Some(l) => head = l,
-                None => return,
+                None => return false,
             }
         }
         let (name, arity, defaults) = match g.kind(head) {
             K::Identifier => (head, 0, 0),
             K::Call => {
                 let Some(t) = head.child_by_field_id(g.f_target) else {
-                    return;
+                    return false;
                 };
                 if g.kind(t) != K::Identifier || self.text(t) == b"unquote" {
-                    return;
+                    return false;
                 }
                 let (a, d) = call_arity(head, g);
                 (t, a, d)
             }
             K::BinaryOperator => match head.child_by_field_id(g.f_operator) {
                 Some(op) => (op, 2, 0),
-                None => return,
+                None => return false,
             },
             K::UnaryOperator => match head.child_by_field_id(g.f_operator) {
                 Some(op) => (op, 1, 0),
-                None => return,
+                None => return false,
             },
-            _ => return,
+            _ => return false,
         };
         let has_body = match kind {
             // A guard's body is its `when` expression; a delegate is a complete definition.
             DefKind::Defguard | DefKind::Defguardp => has_guard,
             DefKind::Defdelegate => true,
-            _ => has_child(node, g, K::DoBlock) || has_do_keyword(args, g, self.src),
+            _ => has_block || has_do_keyword(args, g, self.src),
         };
-        let span = Span::of(node);
         let name_span = Span::of(name);
         let clause = Clause {
             span,
@@ -733,15 +840,7 @@ impl Walk<'_> {
             });
         }
         self.out.clauses.push(clause);
-
-        if arity == 0
-            && name_text == b"deps"
-            && matches!(kind, DefKind::Def | DefKind::Defp)
-            && self.uses_mix[m as usize]
-            && matches!(self.out.deps_decl, DepsDecl::Absent)
-        {
-            self.deps(node, args);
-        }
+        arity == 0 && name_text == b"deps" && matches!(kind, DefKind::Def | DefKind::Defp)
     }
 
     fn deps(&mut self, node: Node<'_>, args: Node<'_>) {
