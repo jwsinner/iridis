@@ -204,3 +204,10 @@ Running log of ticket work, decisions and deviations, newest first.
   accepts either git verdict but still fails if gix's verdict changes. The parity tests are
   now Unix-only: their random names are illegal on Windows, and `core.ignorecase=false`
   doesn't hold on NTFS.
+- **GitHub Actions blocked (2026-12-18, from the d90efca run on):** jobs don't start
+  ("recent account payments have failed or your spending limit needs to be increased").
+  **The founder needs to act on the billing.** `demo-latest` is still the 5cd3cca build,
+  which includes B-02. Until Actions is back, merges are verified locally: workspace checks,
+  the GUI in Docker, and xwin compile checks. Windows and macOS tests and new demo builds
+  wait. Once it's back, re-run CI on main's head and check the cost of the macOS jobs (macOS
+  minutes are billed at about 10×).
