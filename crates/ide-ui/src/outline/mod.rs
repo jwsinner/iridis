@@ -538,7 +538,11 @@ impl OutlineView {
                             "M",
                             c_mod,
                             md.name.clone(),
-                            m.files[md.file as usize].name.clone(),
+                            if md.file_hint {
+                                m.files[md.file as usize].name.clone()
+                            } else {
+                                SharedString::new_static("")
+                            },
                             false,
                         )
                     }
@@ -604,9 +608,11 @@ impl OutlineView {
                                     .child(badge),
                             )
                         })
+                        // The name keeps its width; the detail (file name, clause count)
+                        // takes what is left and is cut first.
                         .child(
                             div()
-                                .flex_1()
+                                .flex_shrink(1.)
                                 .min_w_0()
                                 .truncate()
                                 .when(mono_label, |d| {
@@ -648,11 +654,12 @@ impl OutlineView {
                         .when(!detail.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .flex_shrink_0()
-                                    .max_w(px(120.))
+                                    .flex_1()
+                                    .min_w_0()
                                     .pl_2()
                                     .text_xs()
                                     .text_color(muted)
+                                    .text_right()
                                     .truncate()
                                     .child(detail),
                             )
@@ -682,14 +689,24 @@ impl Render for OutlineView {
             .text_color(muted)
             .border_b_1()
             .border_color(border)
-            .child(if self.loaded {
-                self.model.summary.clone()
-            } else {
-                SharedString::new_static("Indexing…")
+            .child({
+                let summary = if self.loaded {
+                    self.model.summary.clone()
+                } else {
+                    SharedString::new_static("Indexing…")
+                };
+                // Cut before the badge in a narrow navigator; the tooltip has it all.
+                div()
+                    .id("app-summary")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(summary.clone())
+                    .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
             })
             .child(
                 div()
-                    .ml_auto()
+                    .flex_none()
                     .px_1()
                     .rounded_sm()
                     .border_1()

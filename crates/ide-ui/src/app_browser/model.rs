@@ -108,10 +108,41 @@ pub struct Module {
     pub origin: Origin,
     /// Clauses are known (the file has a detail, or the module came from Expert).
     pub detailed: bool,
+    /// Show the file name: it is not the one the name implies (`Foo.BarBaz` in
+    /// `bar_baz.ex`, or `bar_baz_test.exs` for a test).
+    pub file_hint: bool,
     /// Lower-case name: `hay[hay_start..hay_end]`.
     pub hay_start: u32,
     /// End of the lower-case name.
     pub hay_end: u32,
+}
+
+/// Whether `file` is the file name Elixir's convention gives module `name`: its last
+/// segment in snake case with `.ex` or `.exs` (`Foo.HTTPClient` → `http_client.ex`,
+/// `Foo.BarTest` → `bar_test.exs`).
+fn conventional_file(name: &str, file: &str) -> bool {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let stem = file
+        .strip_suffix(".exs")
+        .or_else(|| file.strip_suffix(".ex"))
+        .unwrap_or(file);
+    let mut want = String::with_capacity(last.len() + 4);
+    let chars: Vec<char> = last.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_ascii_uppercase() {
+            let prev_lower =
+                i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            let prev_upper = i > 0 && chars[i - 1].is_ascii_uppercase();
+            if prev_lower || (prev_upper && next_lower) {
+                want.push('_');
+            }
+            want.push(c.to_ascii_lowercase());
+        } else {
+            want.push(c);
+        }
+    }
+    stem == want
 }
 
 /// A function, macro, guard or delegate (all arities of one name with defaults).
@@ -543,7 +574,15 @@ pub fn build(inp: &Inputs) -> BrowserModel {
     for (pos, &old) in order.iter().enumerate() {
         new_pos[old as usize] = pos as u32;
     }
-    fns.sort_by_key(|f| (new_pos[f.module as usize], f.line));
+    // Source order; several made at one line (a macro call) by name.
+    fns.sort_by(|a, b| {
+        (new_pos[a.module as usize], a.line, &a.name, a.arity_min).cmp(&(
+            new_pos[b.module as usize],
+            b.line,
+            &b.name,
+            b.arity_min,
+        ))
+    });
     let mut hay = String::new();
     let push_hay = |hay: &mut String, s: &str| {
         let start = hay.len() as u32;
@@ -595,6 +634,7 @@ pub fn build(inp: &Inputs) -> BrowserModel {
             fn_end: out_fns.len() as u32,
             origin: m.origin,
             detailed: m.detailed,
+            file_hint: !conventional_file(&m.name, &files.list[m.file as usize].name),
             hay_start: hs,
             hay_end: he,
         });
@@ -1078,6 +1118,23 @@ mod tests {
             ["slot two", "Modules", "mod Two", "Tests"]
         );
         assert_eq!(labels(&m, &rows)[5], "mod TwoTest");
+    }
+
+    #[test]
+    fn file_names_shown_only_when_not_implied() {
+        assert!(conventional_file("SampleBank.Account", "account.ex"));
+        assert!(conventional_file(
+            "SampleBank.AccountSupervisor",
+            "account_supervisor.ex"
+        ));
+        assert!(conventional_file("App.AccountTest", "account_test.exs"));
+        assert!(conventional_file("Foo.HTTPClient", "http_client.ex"));
+        assert!(conventional_file("Foo.V2Api", "v2_api.ex"));
+        assert!(!conventional_file(
+            "SampleBank.Formattable.Atom",
+            "formattable.ex"
+        ));
+        assert!(!conventional_file("SampleBank.MixProject", "mix.exs"));
     }
 
     /// Every committed fixture (C-03 acceptance): the index gives modules and functions,
