@@ -10,20 +10,24 @@ mod pty;
 use std::ffi::OsString;
 use std::io;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
+    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleWindow,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
@@ -180,20 +184,32 @@ impl Tree {
     pub(crate) fn members(&self) -> io::Result<Vec<Member>> {
         let pids = job_pids(&self.job)?;
         let mut out = Vec::with_capacity(pids.len());
+        let mut unnamed = false;
         for pid in pids {
-            let name = image_name(pid).unwrap_or_default();
+            let (name, console_host) = match probe(pid) {
+                Probe::Gone => continue,
+                Probe::Live(Some(image)) => image,
+                Probe::Live(None) => {
+                    unnamed = true;
+                    (String::new(), false)
+                }
+            };
             out.push(Member {
                 pid,
                 group: 0,
                 never_owned: is_never_owned(&name),
+                console_host,
                 name,
             });
+        }
+        if unnamed {
+            name_from_snapshot(&mut out);
         }
         Ok(out)
     }
 
     pub(crate) fn graceful(&mut self, members: &[Member]) -> bool {
-        if members.iter().all(|m| m.never_owned) {
+        if !members.iter().any(Member::owned) {
             return true;
         }
         if let Some(con) = self.pty.take() {
@@ -206,8 +222,15 @@ impl Tree {
         let mut delivered = false;
         // Only while the root lives is its PID certainly a live process-group ID: Windows
         // treats an ID that names no group like 0 and signals the whole console, which
-        // would include the IDE itself.
-        if self.console_shared && members.iter().any(|m| m.pid == self.leader) {
+        // would include the IDE itself. Not at all while epmd is in the job: a console
+        // event reaches the whole group, and an epmd that shares the console (one not
+        // started DETACHED_PROCESS like erl.exe's) would die of it. Same rule as Unix,
+        // which then signals process by process instead of the group.
+        let never_owned_in_job = members.iter().any(|m| m.never_owned);
+        if self.console_shared
+            && !never_owned_in_job
+            && members.iter().any(|m| m.pid == self.leader)
+        {
             // The root was created with CREATE_NEW_PROCESS_GROUP; its PID is the group ID.
             // SAFETY: plain call.
             delivered |= unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.leader) } != 0;
@@ -220,25 +243,42 @@ impl Tree {
     /// break menu), and a pseudoconsole closes once.
     pub(crate) fn resend_graceful(&mut self, _members: &[Member]) {}
 
-    pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
-        if members.iter().any(|m| m.never_owned) {
-            // epmd is in the job: kill everyone else one by one and leave it running.
-            for m in members.iter().filter(|m| !m.never_owned) {
-                // SAFETY: plain calls; a handle that fails to open means the process is gone.
-                unsafe {
-                    let h = OpenProcess(PROCESS_TERMINATE, 0, m.pid);
-                    if !h.is_null() {
-                        TerminateProcess(h, KILLED_EXIT_CODE);
-                        CloseHandle(h);
-                    }
-                }
+    /// Forced termination, then a wait of at most `settle` for the killed processes to be
+    /// gone. `TerminateJobObject` and `TerminateProcess` only start termination
+    /// ("asynchronous; it initiates termination and returns immediately", Microsoft's
+    /// `TerminateProcess` docs), and a dying process leaves the job's PID list before its
+    /// handle is signaled (observed on windows-2025: the list was empty while a killed `ping`
+    /// still ran). Handles are opened before killing so a caller that then finds the tree
+    /// empty does not find a survivor.
+    pub(crate) fn force(&mut self, members: &[Member], settle: Duration) -> io::Result<()> {
+        let epmd = members.iter().any(|m| m.never_owned);
+        // With epmd in the job, everyone else is killed one by one and epmd keeps running.
+        // A console host is left too: epmd may be its client, and it exits by itself once
+        // its last client has. Otherwise the whole job is killed, console hosts included.
+        let targets: Vec<Handle> = members
+            .iter()
+            .filter(|m| if epmd { m.owned() } else { !m.never_owned })
+            .filter_map(|m| open_process(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, m.pid).ok())
+            .collect();
+        if epmd {
+            for h in &targets {
+                // SAFETY: valid handle with PROCESS_TERMINATE access; failure means it is
+                // already exiting.
+                unsafe { TerminateProcess(h.raw(), KILLED_EXIT_CODE) };
             }
-            Ok(())
         } else {
             // Atomic with respect to new children: the whole job dies at once.
             // SAFETY: valid job handle.
-            check(unsafe { TerminateJobObject(self.job.raw(), KILLED_EXIT_CODE) })
+            check(unsafe { TerminateJobObject(self.job.raw(), KILLED_EXIT_CODE) })?;
         }
+        let deadline = Instant::now() + settle;
+        for h in &targets {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+            // SAFETY: valid handle with SYNCHRONIZE access.
+            unsafe { WaitForSingleObject(h.raw(), ms) };
+        }
+        Ok(())
     }
 
     /// CTRL_BREAK_EVENT to the root's process group (pipe mode).
@@ -278,7 +318,7 @@ impl Tree {
         class: RawPriority,
     ) -> io::Result<()> {
         let mut first_err = None;
-        for m in members.iter().filter(|m| !m.never_owned) {
+        for m in members.iter().filter(|m| m.owned()) {
             let r = open_process(PROCESS_SET_INFORMATION, m.pid)
                 // SAFETY: valid handle.
                 .and_then(|h| check(unsafe { SetPriorityClass(h.raw(), class) }));
@@ -375,9 +415,34 @@ fn job_pids(job: &Handle) -> io::Result<Vec<u32>> {
     }
 }
 
-/// Image file name (e.g. `epmd.exe`) of a process, if it can be queried.
-fn image_name(pid: u32) -> Option<String> {
-    let h = open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid).ok()?;
+/// What a PID from the job's list turned out to be.
+enum Probe {
+    /// Exited (or already gone). A terminated process can stay in the job's PID list while
+    /// a handle to it is open (std's `Child` keeps the root's), so the list alone is not
+    /// proof of life.
+    Gone,
+    /// Running; image name and console-host flag if the image could be queried.
+    Live(Option<(String, bool)>),
+}
+
+fn probe(pid: u32) -> Probe {
+    let h = match open_process(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, pid) {
+        Ok(h) => h,
+        // No such process any more.
+        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Probe::Gone,
+        // Alive but not ours to open (e.g. access denied): keep it, name it from a snapshot.
+        Err(_) => return Probe::Live(None),
+    };
+    // SAFETY: valid handle with SYNCHRONIZE access.
+    if unsafe { WaitForSingleObject(h.raw(), 0) } == WAIT_OBJECT_0 {
+        return Probe::Gone;
+    }
+    Probe::Live(image(&h))
+}
+
+/// Image file name (e.g. `epmd.exe`) of a process, and whether the image is the system
+/// console host (`%SystemRoot%\System32\conhost.exe`), if it can be queried.
+fn image(h: &Handle) -> Option<(String, bool)> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: valid handle; buffer and length describe `buf`.
@@ -392,11 +457,68 @@ fn image_name(pid: u32) -> Option<String> {
         .iter()
         .rposition(|&c| c == b'\\' as u16 || c == b'/' as u16)
         .map_or(0, |i| i + 1);
-    Some(
-        OsString::from_wide(&path[start..])
-            .to_string_lossy()
-            .into_owned(),
-    )
+    let name = OsString::from_wide(&path[start..])
+        .to_string_lossy()
+        .into_owned();
+    Some((name, is_console_host(path)))
+}
+
+/// Fallback for members whose image could not be queried: the executable name from a
+/// Toolhelp process snapshot (no handle to the process needed). Without a full path the
+/// console host is recognized by file name alone.
+fn name_from_snapshot(members: &mut [Member]) {
+    // SAFETY: plain call.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return;
+    }
+    let snap = Handle(snap);
+    // SAFETY: zeroed is valid for PROCESSENTRY32W; dwSize set as required.
+    let mut pe: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: valid snapshot handle and entry pointer.
+    let mut more = unsafe { Process32FirstW(snap.raw(), &mut pe) } != 0;
+    while more {
+        if let Some(m) = members
+            .iter_mut()
+            .find(|m| m.pid == pe.th32ProcessID && m.name.is_empty())
+        {
+            let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(260);
+            m.name = OsString::from_wide(&pe.szExeFile[..len])
+                .to_string_lossy()
+                .into_owned();
+            m.never_owned = is_never_owned(&m.name);
+            m.console_host = m.name.eq_ignore_ascii_case("conhost.exe");
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.raw(), &mut pe) } != 0;
+    }
+}
+
+/// True if `path` is the system console host. Compared by full path (ASCII case-insensitive,
+/// as NTFS names are), so a user program that happens to be called `conhost.exe` still
+/// counts as owned.
+fn is_console_host(path: &[u16]) -> bool {
+    static CONHOST: OnceLock<Vec<u16>> = OnceLock::new();
+    let conhost = CONHOST.get_or_init(|| {
+        cmdline::system_file("conhost.exe")
+            .map(|p| p.as_os_str().encode_wide().collect())
+            .unwrap_or_default()
+    });
+    !conhost.is_empty()
+        && conhost.len() == path.len()
+        && conhost
+            .iter()
+            .zip(path)
+            .all(|(&a, &b)| ascii_lower(a) == ascii_lower(b))
+}
+
+fn ascii_lower(c: u16) -> u16 {
+    if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+        c + 32
+    } else {
+        c
+    }
 }
 
 /// Posts WM_CLOSE to every visible top-level window owned by an owned member. Returns true
@@ -421,7 +543,7 @@ fn close_windows(members: &[Member]) -> bool {
     }
     let mut pids: Vec<u32> = members
         .iter()
-        .filter(|m| !m.never_owned)
+        .filter(|m| m.owned())
         .map(|m| m.pid)
         .collect();
     pids.sort_unstable();

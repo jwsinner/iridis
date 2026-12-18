@@ -123,7 +123,20 @@ assert_eq!(sup.spawn_attempts(), 1);     // C-01: proves an untrusted project sp
   false). Stop BEAM nodes through the runtime helper first where possible.
 - **Windows, epmd:** `erl.exe` starts `epmd.exe` inside the node's job. It is recognized by
   name, spared by `stop`, and the job is released without killing it.
+- **Windows, leak checks** check each PID in the job for liveness (an exited process can
+  stay listed while a handle is open), and a forced stop waits for the killed processes to
+  be gone, since Windows termination is asynchronous.
+- **Windows, console host:** a system `conhost.exe` found in a job (possible when the IDE has
+  no console to share) is not owned: it never appears in `live_processes`, never keeps a
+  tree from reporting `Exited`, and dies with the job.
+- **Windows, `cmd /c` scripts:** std quotes an argument that contains `"` as `\"`, which
+  `cmd.exe` does not understand. Keep quotes out of a script passed to `cmd /c` (put paths
+  on `PATH` or in `cwd`), or run the program directly with an argument array.
+- **Windows priority:** children inherit `BELOW_NORMAL`/`IDLE` from the IDE; `restore_priority`
+  returns to the class the tree had before `lower_priority`, not necessarily `Normal`.
 - **Linux priority:** restoring needs `CAP_SYS_NICE` or `RLIMIT_NICE`; see ADR 0011.
+- **macOS priority** is the Darwin background state set from the IDE, read back through
+  `proc_pidinfo` (`getpriority(PRIO_DARWIN_PROCESS, pid)` reports the caller's own state).
 - **Shells in a PTY** ignore SIGTERM; the session-wide SIGHUP handles them.
 
 ## Tests

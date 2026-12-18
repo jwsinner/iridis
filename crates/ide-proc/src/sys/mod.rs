@@ -31,6 +31,20 @@ pub(crate) struct Member {
     pub(crate) name: String,
     /// True for processes that are never owned (spec §1.3): never signalled, never leaks.
     pub(crate) never_owned: bool,
+    /// Windows only (always false on Unix): the system console host (`conhost.exe`), which
+    /// may sit in the job when a console child gets a console of its own. It is an OS
+    /// helper, not the user's process: it exits by itself once its last client has, so it
+    /// never counts as a leak or keeps a tree alive, and it is killed only with the whole
+    /// job (ADR 0011, Revisions).
+    pub(crate) console_host: bool,
+}
+
+impl Member {
+    /// True for processes the tree owns: everything except never-owned processes (`epmd`)
+    /// and console hosts.
+    pub(crate) fn owned(&self) -> bool {
+        !self.never_owned && !self.console_host
+    }
 }
 
 /// Names of processes that detach by design and are shared across sessions (spec §1.3).

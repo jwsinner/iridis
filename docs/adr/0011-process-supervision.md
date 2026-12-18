@@ -146,3 +146,66 @@ Tier 2 runner, and that Linux cannot raise priority back without privilege.
   `crates/ide-proc/src/lib.rs`; callers can already pass their own `StopOptions`.
 - Priority via cgroups: add a Linux backend for `lower_priority`/`restore_priority`; the public
   API does not change.
+
+## Revisions
+
+### R1 (2026-12-18): first Tier 2 runs, fixes on `ticket/a-07-fixes`
+
+Found by CI run 50199601508 (windows-2025, macos-15) and diagnosed with runs 50202656808 and
+50203424049, whose assertion messages print the job's PIDs, names (Toolhelp), parents and
+liveness.
+
+**Windows: a job's PID list is not proof of life, in either direction.**
+(a) After `wait()` on `cmd /c exit 3` returned, `JobObjectBasicProcessIdList` still listed
+one PID whose image could not be queried, so `stop` saw an owned process and reported
+`Forced`. It was a process that had already exited (most likely the root, whose handle std's
+`Child` keeps open): it vanished once each listed PID was also checked for liveness.
+(b) Right after `TerminateJobObject` the list was empty while a killed `ping` still ran, so
+`stop` returned and the test found a survivor. Microsoft's `TerminateProcess` docs: "asynchronous;
+it initiates termination and returns immediately".
+
+| Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
+|---|---|---|---|---|
+| **A. Listing: open each PID (`QUERY_LIMITED_INFORMATION \| SYNCHRONIZE`), drop it if signaled. Forced stop: open `TERMINATE \| SYNCHRONIZE` handles before killing, then wait on them, bounded by the remaining `kill_wait` (100 ms on drop)** | One extra zero-timeout wait per member per poll; the forced path waits only as long as the kernel takes (ms) | `Exited`/`remaining` are exact; no survivor after `stop` | — | A process forked between listing and killing has no pre-opened handle; the existing re-list loop catches it |
+| B. Keep a handle to every member ever seen inside `Tree` and report until signaled | Fewer re-opens | Exact in the graceful path too | — | Needs interior mutability in `members(&self)` (no locks allowed in this hot crate) |
+| C. Fixed sleep after killing | Slower, still racy | — | — | Timing-dependent |
+
+Decision: A. Accepted gap: in the graceful path a process that has just left the list may
+take a few more milliseconds to be signaled.
+
+**Windows console host (defensive, not observed).** If the IDE has no console to share
+(a GUI IDE), each console child gets a new console whose `conhost.exe` may sit in the job and
+outlive the child briefly. Such a process (matched by full path
+`%SystemRoot%\System32\conhost.exe`, or by file name when only a Toolhelp name is available)
+is an OS helper: not owned, never a leak, never keeps a tree from `Exited`, not
+re-prioritized; it dies with the job, and a forced stop waits for it. With epmd in the job it
+is not killed (epmd may be its client). The CI runs listed no conhost in any job, so this
+path is unproven; alternatives were waiting up to ~250 ms after the root exits (latency on
+every stop) or matching by name only (a user program named `conhost.exe` would be hidden).
+
+**Windows, epmd and CTRL_BREAK.** While a never-owned process is in the job, `stop` no longer
+sends CTRL_BREAK to the root's group: a console event reaches every process of the group, and
+an `epmd` sharing that console (any epmd not started `DETACHED_PROCESS` the way `erl.exe`
+does) would die of it. Parity with Unix, which signals process by process when epmd shares
+the group. Cost: such a tree gets only WM_CLOSE before the forced stop; a BEAM node has no
+console-event graceful stop anyway (Consequences above).
+
+**macOS priority read-back.** `getpriority(PRIO_DARWIN_PROCESS, pid)` cannot read another
+process: XNU's `get_background_proc` (`bsd/kern/kern_resource.c`, same in xnu-7195 and
+xnu-11215 / macOS 15) returns `proc_get_task_policy(current_task(), ...)`, the *caller's*
+state, while `setpriority` changes the target's. Lowering worked; reading it back always said
+`Normal`. The state is now read from `proc_pidinfo(PROC_PIDTBSDINFO)`: `pbi_flags` carries
+`PROC_FLAG_EXT_DARWINBG` (0x10000, `sys/proc_info_private.h`), filled from the target task
+by `proc_get_darwinbgstate`. Only the external flag is read and restored, since that is the
+one another process sets; a process that backgrounds itself (internal flag) reports `Normal`.
+Rejected: inferring the state from thread priorities (`PROC_PIDTHREADINFO`), which is
+indirect and moves with QoS.
+
+**Test expectations corrected, not behaviour.** (1) Windows priority: the child of the CI
+test process started `BELOW_NORMAL` before anything lowered it. A child inherits
+`BELOW_NORMAL`/`IDLE` from its creator (`CreateProcessW` docs, priority flags), and
+`restore_priority` correctly returned to that saved class; the test now takes the inherited
+class as its baseline and lowers strictly below it. (2) Windows epmd stand-in: std quotes an
+argument containing `"` as `\"`, which `cmd.exe /c` does not understand, so
+`start /b "" "...\epmd.exe"` never started the stand-in; the script now finds it through
+`PATH` without quotes.

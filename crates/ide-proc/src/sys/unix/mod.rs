@@ -6,6 +6,7 @@ mod pty;
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::time::Duration;
 
 use super::Member;
 use crate::record::ExitInfo;
@@ -79,7 +80,9 @@ impl Tree {
         signal_members(members, libc::SIGTERM);
     }
 
-    pub(crate) fn force(&mut self, members: &[Member]) -> io::Result<()> {
+    /// SIGKILL to the tree. `_settle` is unused: a killed process is a zombie (filtered
+    /// from listings) as soon as the signal is delivered.
+    pub(crate) fn force(&mut self, members: &[Member], _settle: Duration) -> io::Result<()> {
         signal_members(members, libc::SIGKILL);
         Ok(())
     }
@@ -206,6 +209,49 @@ fn set_raw_priority(pid: u32, value: RawPriority) -> io::Result<()> {
     Ok(())
 }
 
+/// Darwin background state of `pid` as set by another process (`setpriority` from the IDE
+/// sets the *external* flag), read from `proc_pidinfo(PROC_PIDTBSDINFO)`.
+///
+/// Not `getpriority(PRIO_DARWIN_PROCESS, pid)`: XNU's `get_background_proc`
+/// (bsd/kern/kern_resource.c, unchanged from xnu-7195 to xnu-11215 / macOS 15) reads the
+/// policy of `current_task()`, the caller, instead of the target, so for any other process
+/// it reports the IDE's own state. `proc_pidinfo` fills `pbi_flags` from the target task
+/// (`proc_get_darwinbgstate`).
+#[cfg(target_os = "macos")]
+fn get_raw_priority(pid: u32) -> io::Result<RawPriority> {
+    use std::mem::{MaybeUninit, size_of};
+    /// `PROC_FLAG_EXT_DARWINBG` from XNU's `sys/proc_info_private.h` (not in libc).
+    const PROC_FLAG_EXT_DARWINBG: u32 = 0x10000;
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is a properly sized, writable proc_bsdinfo.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if got != size {
+        let e = io::Error::last_os_error();
+        return Err(if e.raw_os_error().is_some_and(|c| c != 0) {
+            e
+        } else {
+            io::Error::from_raw_os_error(libc::ESRCH)
+        });
+    }
+    // SAFETY: fully written by proc_pidinfo (checked size above).
+    let flags = unsafe { info.assume_init() }.pbi_flags;
+    Ok(if flags & PROC_FLAG_EXT_DARWINBG != 0 {
+        libc::PRIO_DARWIN_BG
+    } else {
+        0
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 fn get_raw_priority(pid: u32) -> io::Result<RawPriority> {
     // SAFETY: errno cleared first because -1 is a valid return value.
     unsafe {
@@ -219,6 +265,7 @@ fn get_raw_priority(pid: u32) -> io::Result<RawPriority> {
 }
 
 /// The calling thread's `errno`.
+#[cfg(not(target_os = "macos"))]
 unsafe fn errno() -> *mut libc::c_int {
     // SAFETY: these functions only return the thread-local errno address.
     unsafe {
@@ -226,8 +273,6 @@ unsafe fn errno() -> *mut libc::c_int {
         return libc::__errno_location();
         #[cfg(target_os = "android")]
         return libc::__errno();
-        #[cfg(target_os = "macos")]
-        return libc::__error();
     }
 }
 

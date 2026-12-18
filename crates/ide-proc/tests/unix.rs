@@ -364,7 +364,18 @@ fn priority_lowered_and_restored() {
     assert_eq!(p.priority().unwrap(), Priority::Normal);
 
     p.lower_priority(Priority::Low).unwrap();
-    assert_eq!(p.priority().unwrap(), Priority::Low);
+    assert_eq!(
+        p.priority().unwrap(),
+        Priority::Low,
+        "root {} reads {}; members {:?}",
+        p.pid(),
+        os_priority(p.pid()),
+        p.live_processes()
+            .unwrap()
+            .iter()
+            .map(|i| (i.pid, i.name.clone(), os_priority(i.pid)))
+            .collect::<Vec<_>>()
+    );
     for i in p.live_processes().unwrap() {
         assert_ne!(os_priority(i.pid), 0, "{i:?} not lowered");
     }
@@ -412,14 +423,34 @@ fn restore_refused(_: &ide_proc::OwnedProcess, e: &std::io::Error) {
     panic!("priority restore must work on this OS: {e}");
 }
 
-/// Priority as the OS reports it: nice on Linux, Darwin background flag on macOS.
+/// Priority as the OS reports it: nice on Linux.
+#[cfg(not(target_os = "macos"))]
 fn os_priority(pid: u32) -> i32 {
-    #[cfg(target_os = "macos")]
-    let which = libc::PRIO_DARWIN_PROCESS;
-    #[cfg(not(target_os = "macos"))]
-    let which = libc::PRIO_PROCESS;
     // SAFETY: plain syscall.
-    unsafe { libc::getpriority(which as _, pid as libc::id_t) }
+    unsafe { libc::getpriority(libc::PRIO_PROCESS as _, pid as libc::id_t) }
+}
+
+/// Priority as the OS reports it on macOS: the externally set Darwin background flag
+/// (`PROC_FLAG_EXT_DARWINBG`) from `proc_pidinfo`, or 0. Not
+/// `getpriority(PRIO_DARWIN_PROCESS, pid)`: XNU answers that with the caller's own state.
+#[cfg(target_os = "macos")]
+fn os_priority(pid: u32) -> i32 {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is a properly sized, writable proc_bsdinfo.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    assert_eq!(got, size, "proc_pidinfo({pid}) failed");
+    // SAFETY: fully written (checked size above).
+    let flags = unsafe { info.assume_init() }.pbi_flags;
+    (flags & 0x10000) as i32
 }
 
 fn which(prog: &str) -> std::path::PathBuf {
