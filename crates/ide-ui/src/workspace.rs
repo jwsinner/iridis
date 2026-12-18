@@ -1295,8 +1295,14 @@ impl Workspace {
             |this, _, ev: &PickerEvent, window, cx| match ev {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
                 PickerEvent::Disabled(why) => {
-                    let why = why.clone();
-                    this.status.update(cx, |s, cx| s.notice(why, cx));
+                    // In a restricted folder the reason is trust: ask (ADR 0455).
+                    if !this.trust_ui.trusted && this.root.is_some() {
+                        this.close_picker(window, cx);
+                        this.needs_trust(cx);
+                    } else {
+                        let why = why.clone();
+                        this.status.update(cx, |s, cx| s.notice(why, cx));
+                    }
                 }
                 PickerEvent::Confirm(payload) => {
                     let payload = payload.clone();
@@ -1590,6 +1596,7 @@ impl Render for Workspace {
             crate::perf_edit::frame_started();
         }
         perf::diag_line(format_args!("render"));
+        self.schedule_trust_dialog(window, cx);
         if self.first_render {
             self.first_render = false;
             window.on_next_frame(perf::first_frame);
@@ -1814,7 +1821,6 @@ impl Render for Workspace {
                         s.notice("This folder is already trusted".into(), cx)
                     });
                 } else {
-                    this.trust_ui.banner_hidden = false;
                     this.trust_folder(window, cx);
                 }
             }))
@@ -1932,6 +1938,9 @@ impl Render for Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &RestartExpert, _, cx| {
+                if this.needs_trust(cx) {
+                    return;
+                }
                 let ok = this.services.update(cx, |s, cx| s.restart_expert(cx));
                 let msg = if ok {
                     "Restarting Expert…"
@@ -1966,6 +1975,9 @@ impl Render for Workspace {
                 )
             }))
             .on_action(cx.listener(|this, _: &RerunLastTests, window, cx| {
+                if this.needs_trust(cx) {
+                    return;
+                }
                 let last = this.tests_ui.service.update(cx, |t, cx| t.rerun_last(cx));
                 if let Err(why) = last {
                     this.status.update(cx, |s, cx| s.notice(why, cx));
@@ -2025,7 +2037,6 @@ impl Render for Workspace {
                 }
             }))
             .child(self.render_toolbar(window, cx))
-            .children(self.render_trust_banner(cx))
             .children(self.render_toolchain_banner(cx))
             .child(div().flex_1().min_h_0().child(if no_project {
                 welcome(cx).into_any_element()

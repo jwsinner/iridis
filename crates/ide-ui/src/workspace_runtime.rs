@@ -78,10 +78,8 @@ impl Workspace {
         let (token, toolchain) = match ctx {
             Ok(c) => c,
             Err(why) => {
-                if !self.trust_ui.trusted {
-                    // The trust prompt (G9: nothing runs before the user trusts the folder).
-                    self.trust_ui.banner_hidden = false;
-                }
+                // The trust dialog (G9: nothing runs before the user trusts the folder).
+                self.needs_trust(cx);
                 self.status.update(cx, |s, cx| s.notice(why, cx));
                 cx.notify();
                 return;
@@ -119,7 +117,6 @@ impl Workspace {
                 RuntimeViewEvent::Close => this.close_aux(window, cx),
                 RuntimeViewEvent::Run(kind) => this.run_app(*kind, window, cx),
                 RuntimeViewEvent::Trust => {
-                    this.trust_ui.banner_hidden = false;
                     this.trust_folder(window, cx);
                 }
                 RuntimeViewEvent::Source { module, function } => {

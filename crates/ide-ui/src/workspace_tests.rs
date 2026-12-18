@@ -450,6 +450,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.needs_trust(cx) {
+            return;
+        }
         if let Some(why) = self.tests_ui.service.read(cx).blocked() {
             self.status.update(cx, |s, cx| s.notice(why, cx));
             return;
@@ -487,6 +490,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.needs_trust(cx) {
+            return;
+        }
         let Some((path, line)) = self.editors.read(cx).cursor_line(cx) else {
             self.status
                 .update(cx, |s, cx| s.notice("Open a test file first".into(), cx));
@@ -576,6 +582,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.needs_trust(cx) {
+            return;
+        }
         let ctx = self.services.read(cx).mix_context();
         let (token, toolchain) = match ctx {
             Ok(c) => c,

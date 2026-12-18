@@ -72,7 +72,6 @@ impl Workspace {
                     this.open_file(p, Some(l), window, cx);
                 }
                 RemoveEvent::Trust => {
-                    this.trust_ui.banner_hidden = false;
                     this.trust_folder(window, cx);
                 }
             },
