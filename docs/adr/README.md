@@ -24,3 +24,7 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0040](0040-benchmark-frameworks.md) | Benchmarks: gungraun (instruction counts) and criterion (wall clock); gate statistics | accepted |
 | [0041](0041-phase-markers-and-counting-allocator.md) | ide-perf phase markers, ring buffer, Chrome trace format, counting allocator; ide-perf is hot | accepted |
 | [0042](0042-perf-gates-in-ci.md) | Where perf gates run; base vs head via worktree; nightly history and ratchet PRs | accepted |
+| [0060](0060-channel-concurrency-model.md) | Framed channel threads: acceptor + reader + writer on std, no async runtime | accepted |
+| [0061](0061-channel-frame-layout-handshake-tokens.md) | Framed channel wire format: `{packet,4}` length, 16-byte header, 2 MiB default payload, binary handshake, CSPRNG single-use tokens | accepted |
+| [0062](0062-channel-backpressure-and-reconnect.md) | Framed channel backpressure (block by default, drop-newest with markers), batched delivery, generation-based stale handles | accepted |
+| [0063](0063-ide-runtime-is-hot.md) | ide-runtime is a hot crate | accepted |

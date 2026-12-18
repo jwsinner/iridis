@@ -93,7 +93,8 @@ pub struct ChannelConfig {
     /// Outgoing queue bound, in frames (default 256). A full queue fails sends with
     /// [`ChannelError::Busy`].
     pub outgoing_frames: usize,
-    /// Host → child requests that may be outstanding (default 64).
+    /// Host → child requests that may be outstanding (default 16). Bounds the memory held
+    /// by unconsumed responses to `max_in_flight × max_payload` (ADR 0062).
     pub max_in_flight: u32,
     /// Child → host requests that may be outstanding, advertised in WELCOME (default 16).
     pub max_peer_in_flight: u32,
@@ -116,7 +117,7 @@ impl Default for ChannelConfig {
             queue_bytes: 4 * 1024 * 1024,
             overflow: Overflow::Block,
             outgoing_frames: 256,
-            max_in_flight: 64,
+            max_in_flight: 16,
             max_peer_in_flight: 16,
             allow_reconnect: true,
         }
@@ -294,7 +295,9 @@ impl Listener {
     }
 
     /// Waits up to `timeout` for the next authenticated connection (the first one, or a
-    /// reconnect, which supersedes the previous connection).
+    /// reconnect, which supersedes the previous connection). After a connection reports
+    /// [`CloseReason::Superseded`], call `accept` again to get its successor; until then the
+    /// acceptor holds the successor and accepts nothing else.
     pub fn accept(&self, timeout: Duration) -> Result<Connection, ChannelError> {
         match self.accepted.recv_timeout(timeout) {
             Ok(c) => Ok(c),
@@ -821,7 +824,8 @@ impl Pending {
     }
 
     /// Non-blocking: the answer if it has arrived, `Some(Err(Timeout))` (after sending
-    /// CANCEL) once the deadline has passed, otherwise `None`. For UI polling.
+    /// CANCEL) once the deadline has passed, otherwise `None`. For UI polling. Once it has
+    /// returned `Some`, the request is finished and later calls return `Some(Err(Timeout))`.
     pub fn poll(&mut self) -> Option<Result<Message, ChannelError>> {
         if self.done {
             return Some(Err(ChannelError::Timeout));
