@@ -275,7 +275,9 @@ fn insertions_keep_formatted_files_formatted() {
         "umbrella/apps/web",
         "umbrella/apps/core",
     ] {
-        let text = std::fs::read_to_string(fixtures.join(name).join("mix.exs")).unwrap();
+        let text = std::fs::read_to_string(fixtures.join(name).join("mix.exs"))
+            .unwrap()
+            .replace("\r\n", "\n");
         for (pkg, only, runtime) in [
             ("mint", vec![], true),
             ("zzz", vec!["dev", "test"], false),

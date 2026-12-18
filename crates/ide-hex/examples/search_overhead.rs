@@ -78,4 +78,18 @@ fn main() {
     report("network answer (ide part)", network);
     report("memory cache hit", mem);
     report("disk cache hit", disk);
+
+    // The planner on the largest package fixture, for reference (ADR 0232).
+    let mix = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/packages/declared/mix.exs"),
+    )
+    .expect("fixture");
+    let req = ide_hex::AddRequest::new("mint", "~> 1.7");
+    let mut plan = Vec::new();
+    for _ in 0..RUNS {
+        let t = std::time::Instant::now();
+        let _ = ide_hex::plan_add(&mix, &req).unwrap();
+        plan.push(t.elapsed());
+    }
+    report("plan_add (declared fixture)", plan);
 }

@@ -18,8 +18,12 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// A fixture `mix.exs` with LF line endings (a Windows checkout may have converted them;
+/// CRLF files are covered by `synthetic_layouts`).
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(fixture_path(name).join("mix.exs")).unwrap()
+    std::fs::read_to_string(fixture_path(name).join("mix.exs"))
+        .unwrap()
+        .replace("\r\n", "\n")
 }
 
 fn req(pkg: &str, r: &str) -> AddRequest {
@@ -221,7 +225,7 @@ fn non_literal_deps_are_never_edited() {
     ));
     // fixtures/parse/mix_not_literal.exs
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/parse/mix_not_literal.exs");
-    let t = std::fs::read_to_string(p).unwrap();
+    let t = std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
     assert!(matches!(
         plan_add(&t, &req("mint", "~> 1.7")).unwrap(),
         PlanOutcome::CopyOnly { .. }

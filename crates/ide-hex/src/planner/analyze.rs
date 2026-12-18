@@ -685,7 +685,7 @@ mod tests {
             "{}/../../fixtures/packages/{name}/mix.exs",
             env!("CARGO_MANIFEST_DIR")
         );
-        std::fs::read_to_string(p).unwrap()
+        std::fs::read_to_string(p).unwrap().replace("\r\n", "\n")
     }
 
     fn names(a: &DepsAnalysis) -> Vec<&str> {
