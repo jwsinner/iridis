@@ -245,8 +245,12 @@ impl Editors {
 
     /// Sends every tab's pending edits.
     pub(super) fn lsp_flush_all(&mut self) {
+        let t0 = crate::perf_edit::active().then(Instant::now);
         for ix in 0..self.tabs.len() {
             self.lsp_flush_tab(ix);
+        }
+        if let Some(t0) = t0 {
+            crate::perf_edit::lsp_sample(crate::perf_edit::LspSample::Flush, t0.elapsed());
         }
     }
 

@@ -676,11 +676,19 @@ impl Editors {
             .as_ref()
             .is_some_and(|p| !p.snippets.borrow().is_empty());
         let state = state.clone();
+        // The language client's share of the keystroke (C-04; ADR 0241): a timer at most
+        // once per FLUSH, and moving diagnostics when the file has any.
+        let t0 = crate::perf_edit::active().then(Instant::now);
         self.lsp_note_edit(ix, cx);
         self.diags_follow_edits(ix, ev.edits(), cx);
         if snippet && let [(e, after)] = ev.edits() {
             let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
             self.select_snippet_placeholder(ix, e.start_byte, &inserted, cx);
+        }
+        if let Some(t0) = t0
+            && self.tabs[ix].lsp.is_some()
+        {
+            crate::perf_edit::lsp_sample(crate::perf_edit::LspSample::Keystroke, t0.elapsed());
         }
         let tab = &mut self.tabs[ix];
         tab.pause = Some(cx.spawn(async move |this, cx| {
