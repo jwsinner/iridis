@@ -8,6 +8,34 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# The rope type and version gpui-base's editor uses, with the metrics it enables, so the
+# editor's text is adopted without copying (ADR 0120, 0121). Keep in lockstep with gpui-base.
+ropey = { version = "=2.0.0-beta.1", features = ["metric_chars", "metric_lines_lf", "metric_utf16"] }
+# Stable, fast content hash for disk stamps and recovery snapshots (ADR 0123).
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+memchr = "2"
+
+[dev-dependencies]
+ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
+proptest = "1.12"
+gungraun = "0.20.1"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+crop = "0.4.3"
+
+# Instruction counts: insert, delete, view sync, position conversion, snapshot, paste, open.
+[[bench]]
+name = "instr_doc"
+harness = false
+
+# Rope candidates compared for ADR 0120 (ropey 2 vs crop). Kept so the numbers can be redone.
+[[bench]]
+name = "instr_rope_compare"
+harness = false
+
+# Wall clock on the 50k-line fixture: open (edit.open core share), save, recovery snapshot.
+[[bench]]
+name = "wall_doc"
+harness = false
 
 [lints]
 workspace = true

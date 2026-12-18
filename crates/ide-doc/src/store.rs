@@ -1,0 +1,386 @@
+//! The set of open documents, and the recovery-snapshot schedule.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ropey::Rope;
+
+use crate::document::{Document, SyncError};
+use crate::id::{DocId, Version};
+use crate::io::{LoadedFile, SaveError};
+use crate::recovery::{self, Job, Recovered, RecoveryWriter, SnapshotJob};
+
+/// When recovery snapshots are taken, in [`DocStore::tick`]s (the GUI ticks on a timer,
+/// e.g. once a second).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryPolicy {
+    /// A dirty document unchanged for this many ticks is snapshotted (typing paused).
+    pub idle_ticks: u32,
+    /// A document dirty and changing for this many ticks is snapshotted anyway (long
+    /// typing runs), bounding what a crash can lose.
+    pub max_ticks: u32,
+}
+
+impl Default for RecoveryPolicy {
+    fn default() -> Self {
+        RecoveryPolicy {
+            idle_ticks: 1,
+            max_ticks: 10,
+        }
+    }
+}
+
+struct Slot {
+    generation: u32,
+    doc: Option<Document>,
+    /// Ticks since the document became dirty without a snapshot.
+    dirty_ticks: u32,
+    idle_ticks: u32,
+}
+
+/// A document opened with a view, and the decoded text the store no longer needs (hand it
+/// to a consumer that wants an owned `String`, such as ide-index's `ParsedFile::new`).
+#[derive(Debug)]
+pub struct Opened {
+    /// The new document.
+    pub id: DocId,
+    /// The file's text, moved out of the `LoadedFile`.
+    pub text: String,
+}
+
+/// All open documents of the process (owned by one thread, the UI thread in the GUI; no
+/// locks — background work gets [`Snapshot`](crate::Snapshot)s).
+///
+/// Invariants: at most one document per path (paths are compared as given: pass canonical
+/// paths); ids are never reused (see [`DocId`]); with recovery enabled, a dirty document's
+/// unsaved text reaches its snapshot file within `max_ticks` ticks, and a clean or closed
+/// document's snapshot file is deleted.
+pub struct DocStore {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    recovery: Option<RecoveryWriter>,
+    policy: RecoveryPolicy,
+}
+
+impl Default for DocStore {
+    fn default() -> Self {
+        DocStore::new()
+    }
+}
+
+impl DocStore {
+    /// A store without recovery snapshots.
+    pub fn new() -> DocStore {
+        DocStore {
+            slots: Vec::new(),
+            free: Vec::new(),
+            recovery: None,
+            policy: RecoveryPolicy::default(),
+        }
+    }
+
+    /// A store writing recovery snapshots to `dir` (created if needed; in the GUI
+    /// `<app-data>/recovery`) on a background thread. Read leftovers from a crash first
+    /// with [`recovery::scan`](crate::recovery::scan).
+    pub fn with_recovery(dir: impl Into<PathBuf>) -> io::Result<DocStore> {
+        let mut s = DocStore::new();
+        s.recovery = Some(RecoveryWriter::spawn(dir.into())?);
+        Ok(s)
+    }
+
+    /// Changes the snapshot schedule.
+    pub fn set_recovery_policy(&mut self, policy: RecoveryPolicy) {
+        self.policy = policy;
+    }
+
+    /// The recovery directory, if snapshots are enabled.
+    pub fn recovery_dir(&self) -> Option<&Path> {
+        self.recovery.as_ref().map(|r| r.dir())
+    }
+
+    fn alloc(&mut self) -> DocId {
+        if let Some(index) = self.free.pop() {
+            let s = &mut self.slots[index as usize];
+            s.generation += 1;
+            DocId {
+                index,
+                generation: s.generation,
+            }
+        } else {
+            let index = u32::try_from(self.slots.len()).expect("fewer than 2^32 documents");
+            self.slots.push(Slot {
+                generation: 0,
+                doc: None,
+                dirty_ticks: 0,
+                idle_ticks: 0,
+            });
+            DocId {
+                index,
+                generation: 0,
+            }
+        }
+    }
+
+    fn install(&mut self, mut doc: Document) -> DocId {
+        let id = doc.id();
+        doc.recovery.key = match doc.path() {
+            Some(p) => recovery::key_for_path(p),
+            None => recovery::key_for_untitled(id),
+        };
+        let s = &mut self.slots[id.index as usize];
+        s.doc = Some(doc);
+        s.dirty_ticks = 0;
+        s.idle_ticks = 0;
+        id
+    }
+
+    /// Opens `path` headless (the store builds the rope), or returns the document already
+    /// open for it.
+    pub fn open(&mut self, path: impl Into<PathBuf>) -> io::Result<DocId> {
+        let path = path.into();
+        if let Some(id) = self.find(&path) {
+            return Ok(id);
+        }
+        let file = LoadedFile::read(path)?;
+        Ok(self.open_file(file))
+    }
+
+    /// Opens a loaded file headless (builds the rope from its text).
+    pub fn open_file(&mut self, file: LoadedFile) -> DocId {
+        let id = self.alloc();
+        let rope = Rope::from_str(&file.text);
+        self.install(Document::from_parts(id, file, rope, false))
+    }
+
+    /// Opens a loaded file whose text an editor view already holds (`EditorState::
+    /// set_value(file.text())` first), adopting the view's rope instead of building one
+    /// (ADR 0121). Fails with [`SyncError::ViewDiffers`] if the view's text is not the
+    /// file's text byte for byte (one compare, ~40 µs per MB): the editor must not
+    /// normalize anything, or saving would change the file.
+    pub fn open_viewed(
+        &mut self,
+        mut file: LoadedFile,
+        view_text: &Rope,
+    ) -> Result<Opened, SyncError> {
+        if *view_text != file.text.as_str() {
+            return Err(SyncError::ViewDiffers);
+        }
+        let text = std::mem::take(&mut file.text);
+        let id = self.alloc();
+        let id = self.install(Document::from_parts(id, file, view_text.clone(), true));
+        Ok(Opened { id, text })
+    }
+
+    /// A new untitled document with `text` (dirty unless empty).
+    pub fn create(&mut self, text: &str) -> DocId {
+        let id = self.alloc();
+        let file = LoadedFile::untitled(text);
+        let rope = Rope::from_str(text);
+        self.install(Document::from_parts(id, file, rope, false))
+    }
+
+    /// The document open for `path` (linear scan: open documents are few; not a hot path).
+    pub fn find(&self, path: &Path) -> Option<DocId> {
+        self.iter().find(|d| d.path() == Some(path)).map(|d| d.id())
+    }
+
+    /// The document, if `id` is still open.
+    pub fn get(&self, id: DocId) -> Option<&Document> {
+        let s = self.slots.get(id.index as usize)?;
+        if s.generation != id.generation {
+            return None;
+        }
+        s.doc.as_ref()
+    }
+
+    /// The document, mutably, if `id` is still open.
+    pub fn get_mut(&mut self, id: DocId) -> Option<&mut Document> {
+        let s = self.slots.get_mut(id.index as usize)?;
+        if s.generation != id.generation {
+            return None;
+        }
+        s.doc.as_mut()
+    }
+
+    /// Open documents, in slot order.
+    pub fn iter(&self) -> impl Iterator<Item = &Document> {
+        self.slots.iter().filter_map(|s| s.doc.as_ref())
+    }
+
+    /// Number of open documents.
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.doc.is_some()).count()
+    }
+
+    /// No document is open.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Closes a document (after the UI asked about unsaved changes) and deletes its
+    /// recovery snapshot.
+    pub fn close(&mut self, id: DocId) -> Option<Document> {
+        let s = self.slots.get_mut(id.index as usize)?;
+        if s.generation != id.generation {
+            return None;
+        }
+        let doc = s.doc.take()?;
+        self.free.push(id.index);
+        if doc.recovery.on_disk
+            && let Some(w) = &self.recovery
+        {
+            w.send(Job::Delete {
+                key: doc.recovery.key,
+            });
+        }
+        Some(doc)
+    }
+
+    /// Saves a document on the calling thread (see [`Document::save`]); its recovery
+    /// snapshot is deleted at the next tick.
+    pub fn save(&mut self, id: DocId) -> Result<Version, SaveError> {
+        let doc = self.get_mut(id).ok_or(SaveError::NoPath)?;
+        doc.save()
+    }
+
+    /// Restores a recovered snapshot headless: opens its file (or an empty document with
+    /// its path if the file is gone) and replaces the text with the snapshot's, leaving
+    /// the document dirty. Deletes the snapshot file once its text is in the document (a
+    /// new snapshot follows at the next ticks). The GUI instead opens the file with a view
+    /// and applies `recovered.text` through the editor (README, "Recovery").
+    pub fn restore(&mut self, rec: &Recovered) -> io::Result<DocId> {
+        let id = match &rec.path {
+            Some(p) if p.exists() => self.open(p.clone())?,
+            Some(p) => {
+                let mut f = LoadedFile::untitled("");
+                f.path = Some(p.clone());
+                f.encoding = rec.encoding;
+                self.open_file(f)
+            }
+            None => self.create(""),
+        };
+        let doc = self.get_mut(id).expect("just opened");
+        let len = doc.len();
+        doc.replace(0..len, &rec.text)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        rec.discard()?;
+        Ok(id)
+    }
+
+    /// Drives recovery snapshots; call on a timer from the owning thread (e.g. every
+    /// second). Bounded work: at most one snapshot in flight per document, a bounded
+    /// queue (a full queue defers to the next tick), O(1) per document on this thread.
+    pub fn tick(&mut self) {
+        let Some(w) = &self.recovery else {
+            return;
+        };
+        while let Some(ack) = w.try_ack() {
+            Self::on_ack(&mut self.slots, ack);
+        }
+        for s in &mut self.slots {
+            let Some(doc) = &mut s.doc else { continue };
+            let (dirty, v) = (doc.is_dirty(), doc.version());
+            let r = &mut doc.recovery;
+            if r.in_flight {
+                continue;
+            }
+            if !dirty {
+                if r.on_disk && w.try_send(Job::Delete { key: r.key }) {
+                    r.on_disk = false;
+                    r.queued = None;
+                }
+                s.dirty_ticks = 0;
+                s.idle_ticks = 0;
+                continue;
+            }
+            if r.queued == Some(v) {
+                continue;
+            }
+            if r.seen_at_tick == Some(v) {
+                s.idle_ticks += 1;
+            } else {
+                s.idle_ticks = 0;
+            }
+            s.dirty_ticks += 1;
+            r.seen_at_tick = Some(v);
+            if s.idle_ticks < self.policy.idle_ticks && s.dirty_ticks < self.policy.max_ticks {
+                continue;
+            }
+            let snap = doc.snapshot();
+            let job = Job::Write(SnapshotJob {
+                key: doc.recovery.key,
+                doc: snap.doc,
+                version: snap.version,
+                rope: snap.rope,
+                encoding: snap.encoding,
+                path: snap.path,
+                disk: snap.disk,
+            });
+            if w.try_send(job) {
+                let r = &mut doc.recovery;
+                r.in_flight = true;
+                r.queued = Some(v);
+                r.on_disk = true;
+                s.dirty_ticks = 0;
+                s.idle_ticks = 0;
+            }
+        }
+    }
+
+    fn on_ack(slots: &mut [Slot], ack: recovery::Ack) {
+        let Some(s) = slots.get_mut(ack.doc.index as usize) else {
+            return;
+        };
+        if s.generation != ack.doc.generation {
+            return;
+        }
+        if let Some(doc) = &mut s.doc {
+            doc.recovery.in_flight = false;
+            if !ack.ok && doc.recovery.queued == Some(ack.version) {
+                // Retry at a later tick.
+                doc.recovery.queued = None;
+            }
+        }
+    }
+
+    /// Waits until every queued snapshot is written (tests, and before a deliberate exit
+    /// that keeps unsaved documents). Returns `false` on timeout.
+    pub fn flush_recovery(&mut self, timeout: Duration) -> bool {
+        let Some(w) = &self.recovery else {
+            return true;
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !self
+                .slots
+                .iter()
+                .any(|s| s.doc.as_ref().is_some_and(|d| d.recovery.in_flight))
+            {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            match w.ack_timeout(deadline - now) {
+                Some(ack) => Self::on_ack(&mut self.slots, ack),
+                None => return false,
+            }
+        }
+    }
+
+    /// Snapshot of every dirty document right now, bypassing the idle schedule (e.g. when
+    /// the OS announces shutdown), then waits up to `timeout` for the writes.
+    pub fn snapshot_all(&mut self, timeout: Duration) -> bool {
+        let policy = self.policy;
+        self.policy = RecoveryPolicy {
+            idle_ticks: 0,
+            max_ticks: 0,
+        };
+        self.flush_recovery(timeout);
+        self.tick();
+        self.policy = policy;
+        self.flush_recovery(timeout)
+    }
+}
