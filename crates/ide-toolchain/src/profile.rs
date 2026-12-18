@@ -431,7 +431,7 @@ mod win {
         out
     }
 
-    fn same(a: &str, b: &PathBuf) -> bool {
+    fn same(a: &str, b: &std::path::Path) -> bool {
         a.trim_end_matches('\\')
             .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
     }

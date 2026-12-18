@@ -96,9 +96,10 @@ pub(crate) enum Aux {
         _sub: Subscription,
     },
     /// The toolchain doctor and installer (C-14; ADR 0387).
+    /// Shown only: the workspace owns it (`toolchain_flow::ToolchainUi`), so an install
+    /// keeps running when another view replaces it.
     Toolchain {
         view: Entity<crate::toolchain_ui::ToolchainView>,
-        _sub: Subscription,
     },
 }
 
@@ -478,7 +479,7 @@ impl Workspace {
             None => crate::trust::lock(&self.trust).get(&root),
         };
         self.trust_ui = TrustUi::for_folder(&root, token.as_ref());
-        self.toolchain_project_changed();
+        self.toolchain_project_changed(cx);
         log::info!(
             "folder is {}",
             if token.is_some() {

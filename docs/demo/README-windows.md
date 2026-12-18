@@ -53,6 +53,37 @@ version manager (`.tool-versions`, `mise.toml`) for that folder. The status bar 
 The bundled `sample_project` opens restricted too. Click **Trust folder** to see the
 toolchain verified and Expert start.
 
+## Setting up Elixir from Iridis
+
+If neither Elixir nor Erlang/OTP is found, a banner says so: **Set Up Elixir…** opens the
+toolchain doctor (also from the palette, **Elixir Toolchain…**, or by clicking the
+toolchain item at the right of the status bar,
+`docs/demo/img/toolchain-doctor-missing.png`). It shows what was found and from where,
+what the project's `.tool-versions` or `mise.toml` asks for, and whether Expert supports it.
+
+**Install Elixir … on Erlang/OTP …** shows the plan first
+(`docs/demo/img/toolchain-install-confirm.png`): Erlang's `otp_win64_<version>.zip` from
+`github.com/erlang/otp`, Elixir's zip from `github.com/elixir-lang/elixir`, both into
+`%USERPROFILE%\.elixir-install\installs\…` (the official installer's layout), each checked
+by SHA-256. **Download and Install** shows progress (`toolchain-installing.png`); **Cancel**
+leaves nothing behind. No administrator rights are needed, with one exception: Erlang needs
+the Microsoft Visual C++ runtime (`vcruntime140.dll`), which most PCs already have. If yours
+does not, the result says to run `vc_redist.exe` from the new Erlang folder once (Windows
+asks for administrator rights), then reopen the project. Iridis then uses the new
+toolchain for everything it starts, and installs Hex and Rebar if they are missing.
+
+Nothing in your environment changes unless you click **Add to my shell profile…**, which
+shows the two folders it would put first in your user `Path`, and does it only when you
+click **Add These Lines**. New terminals then find `elixir` and `mix`. **Remove** takes them
+out again.
+
+What to check on Windows (please report each):
+1. In a new Windows user account with no Elixir, open `sample_project`: the banner appears;
+   install from the doctor; trust the folder; **Run All Tests** passes.
+2. With Elixir already installed (the official installer, Chocolatey or Scoop), the doctor
+   shows it as found and Iridis uses it.
+3. **Add to my shell profile…**, then a new PowerShell window: `elixir --version` works.
+
 ## What works
 
 - **Window and theme.** The window is titled Iridis and starts in a dark theme. Light/dark is in

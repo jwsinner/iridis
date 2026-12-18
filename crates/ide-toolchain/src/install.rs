@@ -424,10 +424,19 @@ impl Installer<'_> {
             .write(true)
             .open(&lock_path)
             .map_err(io_err(&lock_path))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Err(InstallError::Busy),
-            Err(fs::TryLockError::Error(e)) => return Err(io_err(&lock_path)(e)),
+        // A lock released a moment ago can still be held by a process the IDE was spawning
+        // at that moment (a fork shares the lock until its exec closes the descriptor), so
+        // try for a little while before calling it busy.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(fs::TryLockError::WouldBlock) => return Err(InstallError::Busy),
+                Err(fs::TryLockError::Error(e)) => return Err(io_err(&lock_path)(e)),
+            }
         }
         clean_leftovers(&Layout::new(&plan.root), &tmp);
 
@@ -595,8 +604,19 @@ impl Installer<'_> {
         }
         out.timings.push(("commit".to_owned(), t0.elapsed()));
 
-        // Check.
-        if self.check {
+        // Check. On Windows without the Visual C++ runtime `erl` cannot start until the user
+        // runs the runtime's installer (administrator rights), so the check and Hex wait for
+        // that instead of rolling back a good install; the note says what to run.
+        let vc_missing = matches!(self.platform, Platform::Windows) && !vcruntime_present();
+        if vc_missing {
+            out.notes.push(format!(
+                "The Microsoft Visual C++ runtime (vcruntime140.dll) is missing, and Erlang \
+                 needs it. Run {} once (it asks for administrator rights), then reopen the \
+                 project; then run `mix local.hex --force` if Mix asks for Hex.",
+                out.otp_dir.join("vc_redist.exe").display()
+            ));
+        }
+        if self.check && !vc_missing {
             let t0 = Instant::now();
             progress(Progress {
                 tool: None,
@@ -607,7 +627,7 @@ impl Installer<'_> {
             self.check_toolchain(&out.otp_dir, &out.elixir_dir)?;
             out.timings.push(("check".to_owned(), t0.elapsed()));
         }
-        if self.hex && !hex_installed(&self.env) {
+        if self.hex && !vc_missing && !hex_installed(&self.env) {
             let t0 = Instant::now();
             progress(Progress {
                 tool: Some(Tool::Elixir),
@@ -634,13 +654,6 @@ impl Installer<'_> {
                 ..marker.clone()
             };
             layout::write_marker(dest, &m).map_err(io_err(dest))?;
-        }
-        if matches!(self.platform, Platform::Windows) && !vcruntime_present() {
-            out.notes.push(format!(
-                "The Microsoft Visual C++ runtime (vcruntime140.dll) is missing; Erlang needs \
-                 it. Run {} once (it asks for administrator rights).",
-                out.otp_dir.join("vc_redist.exe").display()
-            ));
         }
         created.files.clear();
         created.dirs.clear();

@@ -17,45 +17,60 @@ pub(crate) struct ToolchainUi {
     pub banner_hidden: bool,
     /// The demo (`IRIDIS_TOOLCHAIN_DEMO`) already opened the doctor.
     demo_opened: bool,
+    /// The doctor, owned here so that closing it, or opening another view over it, never
+    /// stops an install that is running (the editor area only shows it).
+    doctor: Option<(Entity<ToolchainView>, Subscription)>,
 }
 
 impl Workspace {
-    /// Opens the toolchain doctor in the editor area.
+    /// Opens the toolchain doctor in the editor area (the running one, if any).
     pub(super) fn open_toolchain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Aux::Toolchain { view, .. }) = &self.aux {
-            let f = view.read(cx).focus_handle(cx);
-            window.focus(&f, cx);
-            return;
-        }
-        let (root, tc) = {
-            let s = self.services.read(cx);
-            (s.root().map(ToOwned::to_owned), s.current_toolchain())
+        let view = match &self.toolchain_ui.doctor {
+            Some((view, _)) => view.clone(),
+            None => {
+                let (root, tc) = {
+                    let s = self.services.read(cx);
+                    (s.root().map(ToOwned::to_owned), s.current_toolchain())
+                };
+                let view = cx.new(|cx| ToolchainView::new(root, tc, cx));
+                let sub = cx.subscribe_in(&view, window, Self::doctor_event);
+                self.toolchain_ui.doctor = Some((view.clone(), sub));
+                view
+            }
         };
-        let view = cx.new(|cx| ToolchainView::new(root, tc, cx));
-        let sub = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, ev: &DoctorEvent, window, cx| match ev {
-                DoctorEvent::Close => this.close_aux(window, cx),
-                DoctorEvent::Installed => {
-                    this.toolchain_ui.banner_hidden = true;
-                    // Resolve again: the fallback layer now finds the install (ADR 0385),
-                    // and Expert, tests, Mix and the runtime start with it.
-                    this.services.update(cx, |s, cx| s.reopen(cx));
-                    this.status
-                        .update(cx, |s, cx| s.notice("Elixir installed".into(), cx));
-                }
-                DoctorEvent::Copy(text) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    this.status
-                        .update(cx, |s, cx| s.notice("Copied".into(), cx));
-                }
-            },
-        );
         let f = view.read(cx).focus_handle(cx);
-        self.aux = Some(Aux::Toolchain { view, _sub: sub });
+        self.aux = Some(Aux::Toolchain { view });
         window.focus(&f, cx);
         cx.notify();
+    }
+
+    fn doctor_event(
+        &mut self,
+        _: &Entity<ToolchainView>,
+        ev: &DoctorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            DoctorEvent::Close => {
+                if matches!(self.aux, Some(Aux::Toolchain { .. })) {
+                    self.close_aux(window, cx);
+                }
+            }
+            DoctorEvent::Installed => {
+                self.toolchain_ui.banner_hidden = true;
+                // Resolve again: the fallback layer now finds the install (ADR 0385), and
+                // Expert, tests, Mix and the runtime start with it.
+                self.services.update(cx, |s, cx| s.reopen(cx));
+                self.status
+                    .update(cx, |s, cx| s.notice("Elixir installed".into(), cx));
+            }
+            DoctorEvent::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                self.status
+                    .update(cx, |s, cx| s.notice("Copied".into(), cx));
+            }
+        }
     }
 
     /// The project's toolchain was (re)resolved: the doctor follows; the demo opens it.
@@ -65,7 +80,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tc = self.services.read(cx).current_toolchain();
-        if let Some(Aux::Toolchain { view, .. }) = &self.aux {
+        if let Some((view, _)) = &self.toolchain_ui.doctor {
             view.update(cx, |v, cx| v.set_toolchain(tc, cx));
         } else if tc.is_some()
             && !self.toolchain_ui.demo_opened
@@ -77,9 +92,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A new project: show the banner again if it needs it.
-    pub(super) fn toolchain_project_changed(&mut self) {
+    /// A new project: show the banner again if it needs it, and start a fresh doctor next
+    /// time (unless an install is running: it is per user, and finishing it reopens the
+    /// services of whatever project is open then).
+    pub(super) fn toolchain_project_changed(&mut self, cx: &mut Context<Self>) {
         self.toolchain_ui.banner_hidden = false;
+        let busy = self
+            .toolchain_ui
+            .doctor
+            .as_ref()
+            .is_some_and(|(v, _)| v.read(cx).is_installing());
+        if !busy {
+            self.toolchain_ui.doctor = None;
+            if matches!(self.aux, Some(Aux::Toolchain { .. })) {
+                self.aux = None;
+            }
+        }
     }
 
     /// "Elixir and Erlang/OTP were not found": a banner above the editors with the way to

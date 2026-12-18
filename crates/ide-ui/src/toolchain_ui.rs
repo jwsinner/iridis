@@ -90,7 +90,12 @@ pub struct ToolchainView {
     phase: Phase,
     profile: Option<Vec<ProfileRow>>,
     demo: Option<String>,
-    _task: Option<Task<()>>,
+    /// Rebuilding the report.
+    report_task: Option<Task<()>>,
+    /// Planning, looking up, or editing a shell profile.
+    action_task: Option<Task<()>>,
+    /// The install's progress loop (never replaced while an install runs).
+    install_task: Option<Task<()>>,
 }
 
 impl EventEmitter<DoctorEvent> for ToolchainView {}
@@ -126,10 +131,17 @@ impl ToolchainView {
             phase: Phase::Loading,
             profile: None,
             demo: demo(),
-            _task: None,
+            report_task: None,
+            action_task: None,
+            install_task: None,
         };
         v.set_toolchain(tc, cx);
         v
+    }
+
+    /// Whether an install is running.
+    pub fn is_installing(&self) -> bool {
+        matches!(self.phase, Phase::Installing { .. })
     }
 
     /// A new resolution of the project's toolchain: rebuild the report (off the UI thread).
@@ -143,7 +155,7 @@ impl ToolchainView {
             return;
         };
         let (root, layout) = (self.root.clone(), self.layout.clone());
-        self._task = Some(cx.spawn(async move |this, cx| {
+        self.report_task = Some(cx.spawn(async move |this, cx| {
             let (report, requested, platform) = cx
                 .background_executor()
                 .spawn(async move {
@@ -218,7 +230,7 @@ impl ToolchainView {
             return;
         };
         let platform = self.platform.clone();
-        self._task = Some(cx.spawn(async move |this, cx| {
+        self.action_task = Some(cx.spawn(async move |this, cx| {
             let plan = cx
                 .background_executor()
                 .spawn(async move {
@@ -244,7 +256,7 @@ impl ToolchainView {
     fn look_up(&mut self, cx: &mut Context<Self>) {
         let (platform, requested) = (self.platform.clone(), self.requested.clone());
         self.phase = Phase::LookingUp;
-        self._task = Some(cx.spawn(async move |this, cx| {
+        self.action_task = Some(cx.spawn(async move |this, cx| {
             let sel = cx
                 .background_executor()
                 .spawn(async move {
@@ -340,7 +352,7 @@ impl ToolchainView {
             plan,
             started: Instant::now(),
         };
-        self._task = Some(cx.spawn(async move |this, cx| {
+        self.install_task = Some(cx.spawn(async move |this, cx| {
             while let Ok(msg) = rx.recv().await {
                 let done = matches!(msg, Msg::Done(_));
                 let alive = this
@@ -414,7 +426,7 @@ impl ToolchainView {
             return;
         };
         let edit = row.edit.clone();
-        self._task = Some(cx.spawn(async move |this, cx| {
+        self.action_task = Some(cx.spawn(async move |this, cx| {
             let r = cx
                 .background_executor()
                 .spawn(async move {

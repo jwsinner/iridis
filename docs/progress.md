@@ -4,6 +4,32 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **C-14** toolchain doctor and installer, core and GUI (ADRs 0380–0387; founder request):
+  - New crate `ide-toolchain`. Installs prebuilt Erlang/OTP and Elixir per user into the
+    official installer's layout (`~/.elixir-install/installs/…`), never a source build:
+    builds.hex.pm on Linux (Ubuntu build line chosen by glibc, so Debian, Fedora and RHEL
+    work too), erlef/otp_builds on macOS, the erlang/otp zip on Windows, elixir-lang
+    releases for Elixir. Every archive is SHA-256 checked before extraction (27 digests
+    pinned for the window's tested pairs, the publisher's list otherwise; no digest, no
+    install). Staged in `tmp/`, committed by rename, checked by starting `erl` and
+    `elixir`, then Hex and Rebar; any failure or cancel removes everything that run made.
+  - Resolution falls back to an installed pair only when nothing usable is found
+    otherwise (`Method::Installed`), so asdf, mise, Homebrew and `PATH` setups are used as
+    they are, and every process the IDE starts gets the installed toolchain's `PATH`.
+  - GUI: "Set Up Elixir…" banner when Elixir or OTP is missing, a clickable status-bar
+    toolchain item and **Elixir Toolchain…** in the palette open the doctor in the editor
+    area: what was found and from where, the project's request and mismatches, window
+    and Expert support, the plan with every URL before **Download and Install**,
+    progress, Cancel. **Add to my shell profile…** shows the exact lines per shell, then
+    writes a marked block with a backup (Windows: the user `Path`).
+  - Linux clean account (scratch HOME, bare `PATH`): install 5.1–8.3 s (85 MB, Hex
+    included; 19 s once on a slow download), then `mix test` on the library fixture passes (22 tests) through the
+    trusted fallback; also on Debian 13. Detection 0.12–0.39 ms p95, no process, off the
+    UI thread; ADR 0384 proposes a `toolchain.detect` budget (exact TOML).
+  - Fixed on the way: the services now store the toolchain before announcing it; the
+    install lock tolerates a fork briefly holding it.
+  - For the founder: macOS and Windows clean-account checks (lists in
+    `docs/demo/README-macos.md` and `README-windows.md`).
 - **C-07** formatting, core and GUI (ADRs 0360–0364):
   - Route: Expert first, when it is ready and has the buffer's version. Otherwise, or on
     `null`/error, or if Expert hasn't answered after 1 s, Iridis runs its own `mix format`
