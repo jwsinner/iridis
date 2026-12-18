@@ -46,3 +46,8 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0092](0092-exunit-formatter-build-and-loading.md) | ExUnit formatter compiled per toolchain on first use; loaded via ERL_AFLAGS and a boot hook (spec §8.7 deviation) | accepted |
 | [0093](0093-exunit-project-formatters.md) | Project ExUnit formatters read statically and passed with `--formatter` | accepted |
 | [0094](0094-exunit-rerun-commands.md) | Exact rerun commands for TE-04 and rerun all failed (explicit locations) | accepted |
+| [0120](0120-ide-doc-rope.md) | ide-doc rope: ropey 2.0.0-beta.1, the same type and features as gpui-kit's editor | accepted |
+| [0121](0121-ide-doc-and-the-editor-buffer.md) | ide-doc canonical; the editor is a synchronized view whose rope the store adopts; editor owns undo; what B-02 must do | accepted |
+| [0122](0122-ide-doc-versions-history-and-change-log.md) | ide-doc versions, undo groups (arena), change log with pull cursors for consumers | accepted |
+| [0123](0123-ide-doc-recovery-snapshots.md) | Recovery snapshots: background writer, tick schedule, plain files with xxh3, fsync + rename | accepted |
+| [0124](0124-ide-doc-encoding-line-endings-and-saving.md) | Verbatim text, BOM flag, detected line endings, xxh3 disk stamps, conflict-checked atomic saves | accepted |

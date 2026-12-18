@@ -1,6 +1,6 @@
 # 0031 — Demo editor buffer: gpui-kit's EditorState owns the text until ide-doc exists
 
-**Status:** accepted (interim)  
+**Status:** accepted (interim; the open question is resolved by [ADR 0121](0121-ide-doc-and-the-editor-buffer.md), applied in B-02)  
 **Date:** 2026-12-18 · **Decided by:** lead agent (Claude) under spec §13.0 · **Tickets:** A-04, B-01, B-02
 
 ## Context
