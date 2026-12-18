@@ -159,7 +159,9 @@ pub enum Outcome {
     },
     /// `recompile` answered `:noop`: nothing had changed.
     UpToDate(Instant),
-    /// The compile failed (`file` if the output named it); the VM keeps its old code.
+    /// The compile failed (`file` if the output named it). The VM keeps running; what it
+    /// runs for that file depends on the reloader (IEx purges the stale module, Phoenix's
+    /// code reloader keeps a backup of the endpoint only).
     Failed {
         /// When.
         at: Instant,
@@ -422,7 +424,7 @@ impl Iteration {
                     detail.push_str(" in ");
                     detail.push_str(f);
                 }
-                detail.push_str(": the app keeps running its previous code (see its output).");
+                detail.push_str(": the change is not loaded (see the app's output).");
                 s(Level::Error, "compile error", detail)
             }
             Some(Outcome::CompiledElsewhere(_)) => s(
