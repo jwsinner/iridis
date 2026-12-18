@@ -935,3 +935,4 @@ Running log of ticket work, decisions and deviations, newest first.
   (p95 ~10 ms) and the frame-tick wait is reported as `open_wait_ms`. The lead also accepted
   ADR 0435, a 30-day waiver for a +1.28% codegen-only shift in `depcache::open_cached`.
   `edit.input` and startup are unchanged.
+- **C-16 and C-17 queued** (founder idea): a New Project wizard modelled on Spring Initializr (mix/phx/igniter templates, Hex packages, preview, toolchain and trust), and generator preview as a diff before writing. Further ideas recorded for later: evaluate in the running app, call tracing, routes and migrations panels, dependency health, coverage gutter.
