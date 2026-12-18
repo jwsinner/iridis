@@ -45,6 +45,7 @@ actions!(
         RenameEntry,
         DeleteEntry,
         OpenIex,
+        Recompile,
         GoToDefinition,
         FindReferences,
         NavigateBack,
@@ -564,6 +565,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "iex -S mix repl console shell interactive elixir open iex terminal",
         shortcut: "",
         action: || Box::new(OpenIex),
+    },
+    CommandSpec {
+        name: "Recompile in IEx",
+        aliases: "recompile reload iex hot code reload load saved changes c-10",
+        shortcut: "",
+        action: || Box::new(Recompile),
     },
     CommandSpec {
         name: "Run Plain (without the runtime helper)",

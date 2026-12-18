@@ -22,6 +22,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_mix::jobs::{JobRequest, Reservation};
+use ide_mix::reload::{Reloader, Status};
 use ide_mix::run_config::{self, BootWatch, RunConfig, SessionSecrets};
 use ide_mix::{Toolchain, TrustedProject};
 use ide_proc::{ExitInfo, PtyProcess, PtySize, StopOptions};
@@ -31,6 +32,7 @@ use ide_term::session::{Session, Tap};
 use ide_term::shell;
 
 use super::{TerminalEvent, TerminalView, wake_pair};
+use crate::iterate::{OutputTap, SessionKey, Sink};
 use crate::runtime_ui::view::button;
 use crate::services::{job_queue, supervisor};
 
@@ -65,6 +67,17 @@ pub enum PanelEvent {
     Restart(String),
     /// A tab was added and made active (the workspace focuses it).
     TabAdded,
+    /// A run configuration's process started in tab `tab` (C-10: its reload state is
+    /// tracked from now on).
+    RunStarted {
+        tab: u64,
+        reloader: Reloader,
+        mix_env: Option<String>,
+    },
+    /// Tab `tab`'s run ended or the tab closed.
+    RunEnded(u64),
+    /// The Recompile button of IEx tab `tab`.
+    Recompile(u64),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -87,6 +100,10 @@ struct Tab {
     exited: Option<SharedString>,
     started: Instant,
     untrusted: bool,
+    /// How a run configuration's session loads saved code (C-10).
+    reloader: Option<Reloader>,
+    /// Its reload state, as the workspace last set it.
+    reload: Option<Status>,
     _sub: Subscription,
 }
 
@@ -106,6 +123,8 @@ pub struct TerminalPanel {
     pending: Vec<Pending>,
     /// Secret values entered this session (never written; ADR 0414).
     pub secrets: SessionSecrets,
+    /// Where run configurations' output taps send reload-relevant lines (C-10).
+    pub reload_tx: Option<Sink>,
     focus: FocusHandle,
 }
 
@@ -155,6 +174,7 @@ impl TerminalPanel {
             },
             pending: Vec::new(),
             secrets: SessionSecrets::default(),
+            reload_tx: None,
             focus: cx.focus_handle(),
         }
     }
@@ -195,6 +215,47 @@ impl TerminalPanel {
             .get(self.active)
             .map(|t| t.view.read(cx).focus_handle().clone())
             .unwrap_or_else(|| self.focus.clone())
+    }
+
+    /// The terminal session of tab `id` (C-10: Recompile types into it).
+    pub fn session_of(&self, id: u64, cx: &App) -> Option<Arc<Session>> {
+        self.tabs
+            .iter()
+            .find(|t| t.id == id && t.exited.is_none())
+            .map(|t| t.view.read(cx).session().clone())
+    }
+
+    /// The active tab, if it runs a configuration whose session recompiles (IEx).
+    pub fn active_iex_tab(&self) -> Option<u64> {
+        self.tabs
+            .get(self.active)
+            .filter(|t| t.exited.is_none() && t.reloader.is_some_and(Reloader::recompiles))
+            .map(|t| t.id)
+    }
+
+    /// Whether tab `id`'s process tree includes OS process `pid` (C-10: the VM that sent a
+    /// Mix compile notification).
+    pub fn owns_pid(&self, id: u64, pid: u32) -> bool {
+        let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
+            return false;
+        };
+        let g = lock(&t.pty);
+        let Some(p) = g.as_ref() else { return false };
+        p.process().pid() == pid
+            || p
+                .process()
+                .live_processes()
+                .is_ok_and(|ps| ps.iter().any(|x| x.pid == pid))
+    }
+
+    /// Tab `id`'s reload state (drawn after its title).
+    pub fn set_reload(&mut self, id: u64, status: Option<Status>, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
+            && t.reload != status
+        {
+            t.reload = status;
+            cx.notify();
+        }
     }
 
     /// The active tab's view (perf driver, tests).
@@ -254,7 +315,7 @@ impl TerminalPanel {
                         "terminal: started {} (untrusted: {untrusted})",
                         sh.program.display()
                     );
-                    this.add_tab(TabKind::Shell, title, pty, None, untrusted, cx);
+                    this.add_tab(TabKind::Shell, title, pty, None, untrusted, None, cx);
                     if let (Some(b), Some(tab)) = (banner, this.tabs.last()) {
                         tab.view.update(cx, |v, cx| v.print(b, cx));
                     }
@@ -276,6 +337,7 @@ impl TerminalPanel {
         mut pty: PtyProcess,
         tap: Option<(Tap, ResSlot)>,
         untrusted: bool,
+        reloader: Option<Reloader>,
         cx: &mut Context<Self>,
     ) {
         let size = TermSize::new(self.size.rows, self.size.cols);
@@ -333,6 +395,8 @@ impl TerminalPanel {
             exited: None,
             started: Instant::now(),
             untrusted,
+            reloader,
+            reload: None,
             _sub: sub,
         });
         self.active = self.tabs.len() - 1;
@@ -360,6 +424,9 @@ impl TerminalPanel {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
             return;
         };
+        if tab.reloader.is_some() {
+            cx.emit(PanelEvent::RunEnded(id));
+        }
         let (pty, res) = (tab.pty.clone(), tab.reservation.clone());
         let task = cx.background_spawn(async move {
             let exit = match lock(&pty).as_mut() {
@@ -404,6 +471,9 @@ impl TerminalPanel {
             return;
         }
         let tab = self.tabs.remove(i);
+        if tab.reloader.is_some() {
+            cx.emit(PanelEvent::RunEnded(tab.id));
+        }
         stop_in_background(tab.pty, tab.reservation, cx);
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len().saturating_sub(1);
@@ -461,6 +531,8 @@ impl TerminalPanel {
             self.close(i, cx);
         }
         let cwd = run_config::cwd_of(&cfg, &ctx.root).unwrap_or_else(|_| ctx.root.clone());
+        let reloader = Reloader::for_config(&cfg);
+        let mix_env = run_config::mix_env_of(&cfg).map(str::to_owned);
         let job = run_config::job_for(&cfg).map(|(kind, args, until_exit)| {
             let mut req = JobRequest::new(kind, &ctx.root).args(args).cwd(&cwd);
             if let Some(e) = run_config::mix_env_of(&cfg) {
@@ -514,13 +586,22 @@ impl TerminalPanel {
                         let until_exit = res.as_ref().is_some_and(|(_, u)| *u);
                         let slot: ResSlot = Arc::new(Mutex::new(res.map(|(r, _)| r)));
                         // IEx and servers give the build root back once booted; Mix
-                        // tasks hold it until they exit.
+                        // tasks hold it until they exit. Long-running sessions (IEx,
+                        // servers) are the app's VMs: their output feeds the reload state.
+                        let id = this.next_id;
+                        let mut out_tap = (!until_exit)
+                            .then(|| this.reload_tx.clone())
+                            .flatten()
+                            .map(|tx| OutputTap::new(SessionKey::Terminal(id), tx));
                         let tap: Tap = if until_exit {
                             Box::new(|_: &[u8]| {})
                         } else {
                             let s = slot.clone();
                             let mut watch = BootWatch::default();
                             Box::new(move |chunk: &[u8]| {
+                                if let Some(t) = out_tap.as_mut() {
+                                    t.feed(chunk);
+                                }
                                 if watch.feed(chunk)
                                     && let Some(r) = lock(&s).take()
                                 {
@@ -529,14 +610,24 @@ impl TerminalPanel {
                             })
                         };
                         log::info!("terminal: run configuration `{name}` started");
+                        let session = (!until_exit).then_some(reloader);
                         this.add_tab(
                             TabKind::Config(name.clone()),
                             name.clone().into(),
                             pty,
                             Some((tap, slot)),
                             false,
+                            session,
                             cx,
                         );
+                        if session.is_some() && this.tabs.last().is_some_and(|t| t.id == id) {
+                            crate::perf::mark(crate::perf::Phase::RunVmStarted);
+                            cx.emit(PanelEvent::RunStarted {
+                                tab: id,
+                                reloader,
+                                mix_env: mix_env.clone(),
+                            });
+                        }
                     }
                     (Ok((pty, res)), None) => {
                         // Cancelled while queued: stop what started.
@@ -605,6 +696,9 @@ impl TerminalPanel {
                         d.child(div().text_color(warn).child("untrusted"))
                     })
                     .child(label)
+                    .when_some(t.reload.as_ref(), |d, st| {
+                        d.child(crate::iterate::badge(("term-reload", id), st, cx))
+                    })
                     .when(t.exited.is_some(), |d| {
                         d.child(div().text_color(muted).child("(ended)"))
                     })
@@ -644,6 +738,16 @@ impl TerminalPanel {
             TabKind::Shell => None,
         });
         strip = strip.child(div().flex_1());
+        if let Some(id) = self.active_iex_tab() {
+            strip = strip.child(button(
+                "term-recompile",
+                "Recompile",
+                trusted,
+                hover,
+                border,
+                cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Recompile(id))),
+            ));
+        }
         if let Some((name, running)) = active_cfg {
             strip = strip
                 .child(button(

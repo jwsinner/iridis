@@ -277,6 +277,7 @@ impl Workspace {
         self.runtime_shutdown(cx);
         // So do the terminals started with it (ADR 0415).
         self.terminal_trust_revoked(cx);
+        self.iterate_folder_closed(cx);
         self.status
             .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
         self.refresh_trust_badge(cx);

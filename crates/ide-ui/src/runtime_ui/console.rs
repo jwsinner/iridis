@@ -35,6 +35,8 @@ pub enum ConsoleEvent {
     Link(String, Link),
     /// A message for the status bar.
     Notice(SharedString),
+    /// The Recompile button (an IEx run; C-10).
+    Recompile,
 }
 
 /// See the module docs.
@@ -49,6 +51,8 @@ pub struct ConsoleView {
     /// Focus the terminal once it exists (Run in IEx focuses before the VM starts).
     focus_term: bool,
     wake: Option<Task<()>>,
+    /// The run's reload state and whether it takes Recompile (C-10; set by the workspace).
+    reload: Option<(ide_mix::reload::Status, bool)>,
     _subs: Vec<Subscription>,
 }
 
@@ -83,6 +87,7 @@ impl ConsoleView {
             roots: None,
             focus_term: false,
             wake: None,
+            reload: None,
             _subs: subs,
         }
     }
@@ -98,6 +103,18 @@ impl ConsoleView {
                 self.focus_term = true;
                 window.focus(&self.focus.clone(), cx);
             }
+        }
+    }
+
+    /// The run's reload state (`recompiles`: show Recompile).
+    pub fn set_reload(
+        &mut self,
+        reload: Option<(ide_mix::reload::Status, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reload != reload {
+            self.reload = reload;
+            cx.notify();
         }
     }
 
@@ -268,7 +285,23 @@ impl ConsoleView {
                     .child(SharedString::from(format!("$ {}", slot.command))),
             )
             .child(div().text_color(muted).child(state))
+            .when_some(self.reload.as_ref(), |d, (st, _)| {
+                d.child(crate::iterate::badge("console-reload", st, cx))
+            })
             .child(div().flex_1())
+            .when(
+                alive && self.reload.as_ref().is_some_and(|(_, r)| *r),
+                |d| {
+                    d.child(super::view::button(
+                        "console-recompile",
+                        "Recompile",
+                        true,
+                        hover,
+                        border,
+                        cx.listener(|_, _, _, cx| cx.emit(ConsoleEvent::Recompile)),
+                    ))
+                },
+            )
             .child(super::view::button(
                 "console-runtime",
                 "Runtime",
