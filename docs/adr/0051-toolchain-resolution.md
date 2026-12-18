@@ -23,7 +23,8 @@ check, and which declaration files count.
   release Elixir was compiled with is not on disk in a stable form.
 - **Boot cost:** `elixir -e 'IO.puts(1)'` 154 ms wall (690 ms CPU) on this machine. The
   untrusted (files-only) resolution measured 0.15–0.3 ms; the trusted one 200–230 ms
-  (dominated by the probe).
+  (dominated by the probe). On the hosted Windows runner: 6 ms untrusted, 409 ms trusted, with
+  `elixir.bat` found through `PATHEXT` and the probe passing through `cmd.exe` intact.
 - **`elixir` finds `erl` on `PATH`** (`ERL_EXEC="erl"` in `bin/elixir`; `"%ERTS_BIN%erl.exe"`
   in `elixir.bat`), and `mix` is `#!/usr/bin/env elixir`. So the child `PATH` decides which
   OTP and Elixir actually run: resolution must hand callers a `PATH` with the resolved bin

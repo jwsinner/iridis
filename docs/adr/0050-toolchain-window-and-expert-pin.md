@@ -52,6 +52,12 @@ All checked on 2026-12-18.
   message and compiles nothing. Elixir 1.18.4/OTP 27 (outside the window): the lock works but
   the first run crashed in protocol consolidation (`File.Error` writing
   `consolidated/Elixir.JSON.Encoder.beam`), so 1.18's lock did not cover everything.
+- **CI confirmation** (run 50208263769, `ci.yml` dispatched with `jobs=toolchain`): the five
+  Linux `toolchain` jobs (four cells installed by erlef/setup-beam with exact versions, plus
+  1.18.4/27.3.4.21) and the Windows job (1.20.5/OTP 29.2) passed. The doctor reported exactly
+  the pinned versions, the untrusted (files-only) answer matched the runtime one, the
+  out-of-window toolchain was reported with "Elixir 1.18 is older than the supported window",
+  and the second concurrent `mix compile` printed the lock message on Linux and on Windows.
 - **JSON.** `JSON` was added in Elixir 1.18. `elixir -e 'JSON.encode!(%{a: [1, "x", nil, 1.5]})'`
   printed `{"a":[1,"x",null,1.5]}` on all four cells (and on 1.18.4). The toolchain probe
   also reports `Code.ensure_loaded?(JSON)` per resolved toolchain.
