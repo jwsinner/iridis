@@ -32,7 +32,7 @@ copy and data directory (saved tree, index caches, session restore).
 | umbrella-with-deps | cold | software | 5 | 107.0 / 111.0 | 28.3 | 2.7 / 2.9 |
 
 "After the index" is `app.browser_ready` − `index.workspace_ready`: the model build on the
-background executor plus the swap. On phoenix-with-deps (PHX_COUNTS) the build takes ~3 ms.
+background executor plus the swap. On phoenix-with-deps (1,262 modules, 6,818 functions) the build takes ~3 ms (release; 17–22 ms in a debug build).
 The browser is populated within `ttw.s2` cold on every fixture: by construction, since
 `ttw.s2` waits for it.
 

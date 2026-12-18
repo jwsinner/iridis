@@ -67,9 +67,13 @@ functions made by `unquote` in a `for` (`alpha/0`, `beta/0`). The fixture alread
 ## Consequences
 - Untrusted folders never show *macro* entries (no Expert); the view stays syntactic.
 - On large projects the empty query returns the whole store. Expert answers it in one
-  response; the session thread reads it and our parse runs off the UI thread. Not measured
-  on phoenix-with-deps (Expert's first build there takes minutes): a follow-up for the
-  next GUI perf pass if the answer is large.
+  response; the session thread reads it and our parse runs off the UI thread. In the GUI
+  on the library copy (fresh data directory, so Expert built its engine first) Expert
+  answered 63.5 s after its spawn. The query 500 ms later found its store still empty;
+  the next one, when its indexing progress ended (1.7 s after the first answer), returned
+  30 modules and 112 functions, 32 of them new to the view (applied 0.7 ms later). Not
+  measured on phoenix-with-deps (Expert compiles 1,110 project files and the deps
+  first): a follow-up for the next GUI perf pass if the answer is large.
 - `__struct__/0,1`, `__schema__/1,2` and the like show as *macro* entries: they are
   generated, and hiding dunder names would also hide user-defined ones.
 - Names Expert expands differently from the index (an `alias __MODULE__.X` in a

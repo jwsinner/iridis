@@ -6,7 +6,7 @@
 ## Context
 C-03 asks for virtualized rows, filtering and keyboard navigation in the Application
 view. The view already rendered with `uniform_list` (only visible rows are built). A
-phoenix-with-deps project has ~1,100 modules and ~6,000 functions in the view. Ctrl+T
+phoenix-with-deps project has 1,262 modules and 6,818 functions in the view. Ctrl+T
 already offers fuzzy symbol search over project and `deps/` (ADR 0352); the view's filter
 is for narrowing the tree in place.
 
@@ -15,7 +15,7 @@ is for narrowing the tree in place.
   is apps, then groups, then names; a subsequence match on thousands of short names would
   show most modules for a three-letter query. Rejected for the tree; Ctrl+T keeps it.
 - **Filter off the UI thread.** A substring test over every module and function name is
-  ~7,000 short `str::contains` calls, well under a millisecond, on lower-case copies built
+  ~8,000 short `str::contains` calls, well under a millisecond, on lower-case copies built
   with the model. Not worth a task and a stale-result path. Rejected.
 - **Case-insensitive substring over names, with `Module.fun` splitting (chosen).**
 

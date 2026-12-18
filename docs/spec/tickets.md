@@ -509,7 +509,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 
 ### 7.2 Phase C — Real Elixir workflow ◆
 
-**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). Not started: B-07, C-03, C-06, C-10, C-15 (queued).
+**Status (2026-12-18):** B-01 to B-06 are done, core and GUI (session restore through `SessionStore`, compare view and Files context menu landed with ADRs 0323–0325). C-01, C-02, C-04, C-05 and C-09 are done, core and GUI (C-09 GUI: ADRs 0320–0322). C-11 and C-12 are done, core and GUI (ADRs 0326–0327), except native rendering of installed-dependency docs (C-11 asks for it; HexDocs at the locked version opens in the browser instead). C-08 and C-13 are done, core and GUI (ADRs 0310–0314, 0400–0403; budgets `warm.first_run` and `warm.yield.handover` on `phoenix`; the `warm-phoenix` perf-e2e scenario is proposed in ADR 0403). C-07 is done, core and GUI (ADRs 0360–0364; `format.time` budget applied). C-14 is done, core and GUI (ADRs 0380–0387), Linux verified on a clean account; macOS and Windows await the founder's checks (`docs/demo/README-macos.md`, `README-windows.md`). C-03 is done (ADRs 0420–0424). Not started: B-07, C-06, C-10, C-15 (queued).
 
 ### C-01 — Trust store and flow
 **Depends on:** A-08 · **Crates:** `ide-mix`, `ide-ui` · **Spec:** §9.2, G9 · **Budgets:** none
@@ -526,9 +526,11 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Acceptance:** umbrella and single-app fixtures produce correct app lists, source paths and deps; probe output unaffected by noisy Mix output; nonstandard project falls back to file mode.
 
 ### C-03 — Application browser
-**Depends on:** C-02, A-10, B-02 · **Crates:** `ide-ui` · **Spec:** NV-01, §3.2 · **Budgets:** `ttw.s2`
+**Status:** done (2026-12-18; ADRs 0420–0424, `docs/perf/c-03-app-browser.md`; the perf-e2e metrics of ADR 0424 are proposed) · **Depends on:** C-02, A-10, B-02 · **Crates:** `ide-ui` · **Spec:** NV-01, §3.2 · **Budgets:** `ttw.s2`
 
 **Acceptance:** app → module → function/arity → clause tree for all fixtures, populated within `ttw.s2` cold; selecting opens the source; macro-generated entries labeled once Expert reports them.
+
+**Done (2026-12-18).** The Application view is built from the workspace index (P-06) and the application model (provisional, then probed): an immutable model built on the background executor and swapped in by pointer, rows virtualized, a substring filter and keyboard navigation (ADRs 0420, 0422). Clauses come from parsing a file when one of its modules is first opened, or from the editor's parse of an open buffer (ADR 0421). Expert 0.2.6 reports macro-made definitions only through `workspace/symbol` (an empty query with `minQueryLength: 0`); those the index lacks are shown in italics with a *macro* tag (ADR 0423). New phase `app.browser_ready`; `ttw.s2` now waits for it, so stage 2 includes `deps/`: library cold 82.7 → 118.4 ms, phoenix-with-deps cold 903 → 139 ms, umbrella-with-deps 471 → 107 ms (software, paired). No change in `launch.cold`, `ttw.s1` or `edit.input`. A unit test builds the full tree for every committed fixture. Deferred: clause counts before a module is opened (ADR 0421 option A); compiler-reported definitions when Expert is not running; Expert's answer size on phoenix-with-deps (not measured).
 
 ### C-04 — Language features
 **Depends on:** A-09, B-02 · **Crates:** `ide-lsp`, `ide-ui` · **Spec:** LS-01–LS-04 · **Budgets:** `s2f.diag` (IDE overhead)

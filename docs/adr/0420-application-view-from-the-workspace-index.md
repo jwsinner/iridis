@@ -47,7 +47,10 @@ Option C.
   `Copy` indices (`Slot`, `Group`, `Module`, `Function`, `Clause`) that is refilled (not
   reallocated) when the model, the expansion or the filter changes. Row elements are only
   built for the visible range; their text is the model's `SharedString`s (no `format!`
-  per frame).
+  per frame). A module row shows its file name only when it is not the one the name
+  implies (`SampleBank.AccountSupervisor` in `account_supervisor.ex` shows none;
+  `SampleBank.Formattable.Atom` in `formattable.ex` does); names keep their width and the
+  file name or clause count is cut first.
 - **Phase `app.browser_ready`** (`ide-perf` `Phase::AppBrowserReady`, discriminant 37,
   appended after 35–36 from main) is marked when the folder's first model is applied.
 - **`ttw.s2`** (`index.syntactic_ready`) is now marked when the Application view shows

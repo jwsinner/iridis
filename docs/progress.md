@@ -789,3 +789,14 @@ Running log of ticket work, decisions and deviations, newest first.
   8–23: 200 of 200 runs pass (the old tests failed 3 of the 150 runs at load 16–23). Also found:
   PTY children inherit an ignored SIGINT from the IDE process, so Ctrl+C does nothing in a
   PTY then (handed to C-06).
+- **C-03 done** (ADRs 0420–0424, `docs/perf/c-03-app-browser.md`). The Application view
+  now comes from the workspace index and the application model: apps (umbrella `apps/*`)
+  → Modules / Tests → modules → `function/arity` with clause counts → clause heads, a
+  filter (`acc.dep` finds `SampleBank.Account.deposit/2`) and keyboard navigation. The
+  model is built off the UI thread (~3 ms on phoenix-with-deps, 1,262 modules and 6,818
+  functions) and swapped in by pointer. In a trusted folder, macro-made entries appear
+  with a *macro* tag once Expert has built (one empty `workspace/symbol` query). The
+  prefetch outline is gone; `ttw.s2` now means the view shows the index (with `deps/`):
+  phoenix-with-deps cold 903 → 139 ms, library cold 83 → 118 ms (the index starts after
+  `ttw.s1`). `launch.cold`, `ttw.s1` and `edit.input` unchanged (paired runs, both
+  renderers). Screenshots `docs/demo/img/c03-*.png`.

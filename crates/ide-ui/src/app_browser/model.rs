@@ -634,7 +634,9 @@ pub fn build(inp: &Inputs) -> BrowserModel {
             fn_end: out_fns.len() as u32,
             origin: m.origin,
             detailed: m.detailed,
-            file_hint: !conventional_file(&m.name, &files.list[m.file as usize].name),
+            // A macro-made module's file is the macro call's: the tag says enough.
+            file_hint: m.origin == Origin::Syntactic
+                && !conventional_file(&m.name, &files.list[m.file as usize].name),
             hay_start: hs,
             hay_end: he,
         });

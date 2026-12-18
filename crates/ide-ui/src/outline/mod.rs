@@ -609,7 +609,7 @@ impl OutlineView {
                             )
                         })
                         // The name keeps its width; the detail (file name, clause count)
-                        // takes what is left and is cut first.
+                        // takes what is left, at least a few letters, and is cut first.
                         .child(
                             div()
                                 .flex_shrink(1.)
@@ -655,7 +655,8 @@ impl OutlineView {
                             d.child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    // Enough for a few letters, never a lone "…".
+                                    .min_w(px(56.))
                                     .pl_2()
                                     .text_xs()
                                     .text_color(muted)
