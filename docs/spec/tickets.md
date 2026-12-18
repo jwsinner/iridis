@@ -893,6 +893,32 @@ On the GPU the long pole becomes our own work. `tree_sitter::Query::new` for tre
 
 **Acceptance:** `runtime-otp-lab-10k` p95 within both budgets on the software renderer and on the Intel GPU (10 runs each, interleaved with main); `edit.input` not worse.
 
+### P-08 — Large-file work on the UI thread: open and whole-file edits
+**Status:** ready · **Depends on:** B-02, C-07 · **Crates:** `ide-ui`, `ide-doc`, `ide-index` · **Spec:** §3.1, ED-01 · **Budgets:** `edit.open` (currently missed), `edit.input`
+
+**Why:** two measurements show the UI thread doing whole-file work.
+- **`edit.open`:** p95 is over its 16 ms budget on `large-file-10k` on main. The D GUI lane measured 25–31 ms and the C GUI lane 20–28 ms, with both binaries missing it, so no single lane caused it.
+- **Whole-file reformat:** formatting a whole file (C-07, 1,093 hunks in 10k lines) costs 65–73 ms on the UI thread. That is several dropped frames, even with the split reparse hint (ADR 0361).
+
+Agents measured both on a loaded machine, so first establish how much of each is real.
+
+**Goal:** opening a 10k-line file shows its first screen within the budget. A large multi-hunk edit (reformat, project-wide replace in one file, an undo of either) never blocks a frame.
+
+**Scope:**
+- Break down `edit.open` on both renderers: read, rope build, parse, highlight of the first screen, layout and shaping, and the first frame.
+- Move everything not needed for the first screen off the UI thread, or after the first frame.
+- For large multi-hunk edits:
+  - apply the edit as one batched operation;
+  - reparse incrementally off the UI thread, with highlights for the visible range first;
+  - keep markers, cursors and undo in step.
+- Check gpui-kit's editor for a batched edit API (the C-07 lane noted a public one would remove the `Split` hint). Use it, or record an upstream recommendation.
+- The same path for project search and replace, which applies one undo per file (B-05).
+
+**Acceptance:**
+- `edit.open` p95 within budget on `large-file-10k` on both renderers, interleaved with main.
+- A whole-file reformat of `large-file-10k`, and its undo, drop no frame: no frame over 16.7 ms on the UI thread on the Intel GPU, reported for both renderers.
+- `edit.input` not worse.
+
 ### Q-01 — Tests that fail under machine load
 **Status:** ready · **Depends on:** — · **Crates:** `ide-git` (tests), any other found · **Spec:** — · **Budgets:** none
 
