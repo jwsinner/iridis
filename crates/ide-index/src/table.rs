@@ -6,6 +6,9 @@ use crate::extract::{AttrKind, DefKind, FileSymbols, ModuleKind, NONE, TestKind}
 use crate::intern::{Interner, NameId};
 use crate::span::Span;
 
+mod cold;
+pub(crate) use cold::ColdMerge;
+
 /// Index of a file in a [`SymbolTable`].
 ///
 /// Invariant: dense, assigned in insertion order; stable for the table's lifetime (removed
@@ -334,15 +337,6 @@ impl SymbolTable {
         let mut other = other;
         self.files.append(&mut other.files);
         self.merge_impl(other, file_base);
-    }
-
-    /// Merges rows only, keeping file IDs (cold-index shards share global IDs).
-    pub(crate) fn merge_rows(&mut self, other: SymbolTable) {
-        self.merge_impl(other, 0);
-    }
-
-    pub(crate) fn set_files(&mut self, files: Vec<FileInfo>) {
-        self.files = files;
     }
 
     fn merge_impl(&mut self, other: SymbolTable, file_base: u32) {

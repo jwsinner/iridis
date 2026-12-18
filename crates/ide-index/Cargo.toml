@@ -1,6 +1,6 @@
 [package]
 name = "ide-index"
-description = "Structural index (ST-01): tree-sitter parsing and symbol tables"
+description = "Structural index (ST-01): tree-sitter parsing, cold scanner and symbol tables"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,4 +24,9 @@ gungraun = "0.20.1"
 # Instruction counts for the steady-state index operations (perf/README.md, ADR 0012).
 [[bench]]
 name = "instr_index"
+harness = false
+
+# Instruction counts for the cold-index scanner (ticket A-10b).
+[[bench]]
+name = "instr_scan"
 harness = false

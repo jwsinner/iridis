@@ -16,7 +16,7 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0007](0007-overnight-work-order-and-windows-demo.md) | Demo-first work order for the first session; Windows demo via hosted CI | accepted |
 | [0008](0008-structural-index-parser-stack.md) | Structural index on tree-sitter 0.27 with crates.io Elixir/HEEx grammars | accepted |
 | [0009](0009-highlighting-query-cursor.md) | Highlighting via range-limited QueryCursor, not tree-sitter-highlight | accepted |
-| [0010](0010-index-data-layout-and-cold-scan.md) | Index data layout (interner, sorted rows) and cold-scan threads | accepted |
+| [0010](0010-index-data-layout-and-cold-scan.md) | Index data layout (interner, sorted rows) and cold-scan threads | accepted; concurrency superseded by 0072 |
 | [0011](0011-process-supervision.md) | Owned-process supervision: own PTY layer, process groups/Job Objects, stop escalation timings, priority | accepted |
 | [0012](0012-interim-benchmark-harness.md) | Interim percentile benchmark harness for A-10 | accepted (interim) |
 | [0020](0020-rust-toolchain-1-100.md) | Rust toolchain pin 1.100.1 (needed by gpui 0.3) | accepted |
@@ -35,6 +35,9 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0061](0061-channel-frame-layout-handshake-tokens.md) | Framed channel wire format: `{packet,4}` length, 16-byte header, 2 MiB default payload, binary handshake, CSPRNG single-use tokens | accepted |
 | [0062](0062-channel-backpressure-and-reconnect.md) | Framed channel backpressure (block by default, drop-newest with markers), batched delivery, generation-based stale handles | accepted |
 | [0063](0063-ide-runtime-is-hot.md) | ide-runtime is a hot crate | accepted |
+| [0070](0070-cold-scanner-tokenizer.md) | Cold scanner: hand-written byte tokenizer plus a token walk | accepted |
+| [0071](0071-cold-scanner-scope-and-coexistence.md) | Cold scanner extracts the full FileSymbols; default for the cold index, tree-sitter for open buffers | accepted |
+| [0072](0072-cold-index-pipeline-parallelism.md) | Cold index pipeline: walk overlapped with scanning, parallel shard merge | accepted |
 | [0080](0080-lsp-client-core.md) | LSP client core: lsp-types, one session thread, envelope-first JSON, caller-supplied versions, UTF-8 byte positions in the API | accepted |
 | [0081](0081-expert-provisioning.md) | Expert provisioning: ureq on each OS's TLS stack, consent, SHA-256-verified per-version cache | accepted |
 | [0082](0082-expert-process-and-restart.md) | Running Expert: toolchain via PATH without login shell; restart with exponential backoff | accepted |

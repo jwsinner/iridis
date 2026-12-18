@@ -36,7 +36,7 @@ impl Default for Interner {
 }
 
 #[inline]
-fn hash(bytes: &[u8]) -> u64 {
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
     // FxHash-style word mixing: fast for short identifiers, good enough for a private table.
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut h: u64 = bytes.len() as u64;
@@ -60,6 +60,24 @@ impl Interner {
             ends: Vec::new(),
             slots: vec![0; 64],
         }
+    }
+
+    /// Assembles an interner from parts built elsewhere (the parallel cold merge): name
+    /// `i` is `arena[ends[i-1]..ends[i]]`, and `slots` already holds every ID as the
+    /// open-addressing table would (power-of-two length, load ≤ 1/2, `id + 1` at the
+    /// first free slot from [`hash`]).
+    pub(crate) fn from_parts(arena: String, ends: Vec<u32>, slots: Vec<u32>) -> Self {
+        debug_assert!(slots.len().is_power_of_two() && ends.len() * 2 <= slots.len());
+        let s = Self { arena, ends, slots };
+        #[cfg(debug_assertions)]
+        for id in 0..s.ends.len() as u32 {
+            debug_assert_eq!(
+                s.get(s.resolve(NameId(id))),
+                Some(NameId(id)),
+                "slot of {id}"
+            );
+        }
+        s
     }
 
     /// Number of distinct names.

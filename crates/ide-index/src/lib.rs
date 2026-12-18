@@ -14,10 +14,12 @@
 
 mod dump;
 mod extract;
+mod feed;
 mod grammar;
 mod highlight;
 mod intern;
 mod parsed;
+mod scan;
 mod span;
 mod table;
 #[doc(hidden)]
@@ -32,10 +34,12 @@ pub use extract::{
 pub use highlight::{HighlightKind, HighlightSpan, Highlighter};
 pub use intern::{Interner, NameId};
 pub use parsed::{OutlineItem, OutlineKind, ParsedFile, TextEdit, outline_into};
+pub use scan::Scanner;
 pub use span::{LineIndex, Pos, Span};
 pub use table::{Candidate, CandidateKind, FileId, FileInfo, SymbolTable};
 pub use workspace::{
-    FileIndexer, IndexOptions, IndexStats, SKIP_DIRS, WorkspaceIndex, index_workspace, list_sources,
+    FILES_PER_WORKER, FileIndexer, IndexEngine, IndexOptions, IndexStats, SKIP_DIRS,
+    WorkspaceIndex, index_workspace, list_sources,
 };
 
 /// The tree-sitter Elixir language, for callers that need raw trees (tests, tools).

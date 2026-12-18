@@ -83,3 +83,8 @@ Running log of ticket work, decisions and deviations, newest first.
   `fixtures/umbrella` added. Lead: merged its CI jobs with A-09's into one `changes` filter.
   Known flake routed to A-12: `ide-runtime` crash test sees ConnectionReset (decision: reset
   = peer closed).
+- **A-10b** merged (ADRs 0070–0072): single-pass `Scanner` for the cold workspace index
+  (tree-sitter stays for open buffers). Phoenix + LiveView + Ecto: 3.09 ms vs tree-sitter
+  92.8 ms, **2.8× floor** (budget `index.cold` ≤ 3× met); full corpus 2.7×; stdlib alone 3.6×
+  (not a budgeted fixture; SIMD string/comment skipping is the next step). Differential test:
+  0 differences on 1,102 corpus files and 5,000 generated programs; 0 allocations per file warm.

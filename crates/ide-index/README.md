@@ -1,15 +1,19 @@
 # ide-index
 
-Structural index (ST-01): tree-sitter parsing of Elixir for open documents and the
-workspace, symbol extraction, a workspace symbol table, and syntax highlighting. UI-independent:
+Structural index (ST-01): tree-sitter parsing of Elixir for open documents, a purpose-built
+scanner for the cold workspace index, symbol extraction, a workspace symbol table, and syntax
+highlighting. UI-independent:
 no GUI types cross this API; everything is plain data with byte offsets and 0-based
 line/column positions (columns are UTF-8 bytes). Every fact is *syntactic*.
 
 Decisions: [ADR 0008](../../docs/adr/0008-structural-index-parser-stack.md) (parser stack),
 [0009](../../docs/adr/0009-highlighting-query-cursor.md) (highlighting),
 [0010](../../docs/adr/0010-index-data-layout-and-cold-scan.md) (data layout, cold index),
-[0012](../../docs/adr/0012-interim-benchmark-harness.md) (benchmark harness).
-Performance: [docs/perf/a-10-index.md](../../docs/perf/a-10-index.md).
+[0012](../../docs/adr/0012-interim-benchmark-harness.md) (benchmark harness),
+[0070](../../docs/adr/0070-cold-scanner-tokenizer.md)–[0072](../../docs/adr/0072-cold-index-pipeline-parallelism.md)
+(cold scanner, its scope, the parallel pipeline).
+Performance: [docs/perf/a-10-index.md](../../docs/perf/a-10-index.md),
+[docs/perf/a-10b-scanner.md](../../docs/perf/a-10b-scanner.md).
 
 ## Open documents
 
@@ -87,11 +91,15 @@ version).
 ## Workspace
 
 ```rust
-use ide_index::{index_workspace, IndexOptions, SymbolTable};
+use ide_index::{index_workspace, IndexEngine, IndexOptions, SymbolTable};
 
 let w = index_workspace(root, &IndexOptions::default())?; // skips _build, .git, node_modules
 let t: &SymbolTable = &w.table;                            // deps/ indexed and flagged
 w.stats;                                                   // files, bytes, timings, errors
+
+// The cold index runs the scanner by default (~3.7 ms for the 8.7 MB Elixir stdlib on
+// 16 threads, ~48x faster than tree-sitter); tree-sitter stays selectable:
+let opts = IndexOptions { engine: IndexEngine::TreeSitter, ..IndexOptions::default() };
 
 t.lookup("MyApp.Accounts", "get_user", 1);   // &[Candidate]: Module.function/arity
 t.members("MyApp.Accounts", "get_user");     // every arity
@@ -109,6 +117,21 @@ To refresh one file: `t.remove_file(id)`,
 `t.add_file(path, is_dep, doc.text().as_bytes(), doc.symbols())`,
 `t.finish()`.
 
+### Cold scanner
+
+```rust
+use ide_index::Scanner;
+
+let mut sc = Scanner::new();           // one per thread; buffers grow to the largest file
+let syms = sc.scan(&bytes);            // &FileSymbols, same facts as the tree-sitter path
+sc.scan_into(&bytes, &mut my_symbols); // or into your own FileSymbols
+```
+
+No syntax tree and no allocation per file once warm. On valid code its `FileSymbols` equal
+the tree-sitter extraction exactly (differential-tested on 1,102 corpus files and 5,000
+generated programs); on invalid code `error_nodes` counts unclosed/stray delimiters and
+unterminated literals, and recovery differs (ADR 0071). Use `ParsedFile` for open buffers.
+
 ## Tests, tools, benchmarks
 
 - `cargo test -p ide-index`: unit, golden (`tests/golden/`; regenerate with
@@ -117,5 +140,11 @@ To refresh one file: `t.remove_file(id)`,
   `IRIDIS_CORPUS=/path/to/elixir-src cargo test -p ide-index --release --test corpus -- --ignored --nocapture`
 - `cargo run --release -p ide-index --example bench_index` — reparse, extraction,
   highlighting timings with p50/p95/p99 and budget checks.
-- `cargo run --release -p ide-index --example corpus -- /path` — cold index vs floor.
+- Scanner vs tree-sitter: `tests/scan_diff.rs` (fixtures always; corpus with
+  `IRIDIS_CORPUS=a:b … -- --ignored`), `tests/scan_props.rs` (edge cases, generated programs,
+  invalid input; `SCAN_PROPS_CASES=n` for more), `tests/workspace_merge.rs` (parallel table
+  equals serial, any thread count).
+- `cargo xtask bench instr --package ide-index` — instruction counts (`benches/instr_*.rs`).
+- `cargo run --release -p ide-index --example corpus -- /path` — floors, both engines, cold
+  index vs floor.
 - `cargo run -p ide-index --example dump_tree -- file.ex` — raw tree-sitter tree.

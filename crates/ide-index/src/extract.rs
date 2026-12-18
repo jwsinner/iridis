@@ -296,7 +296,7 @@ pub struct DepElement {
 /// Invariants: every vector is in source order of its items' start; all spans refer to the
 /// text the tree was parsed from. Indices between vectors are `u32` (see each type). The
 /// vectors are reused across re-extractions (cleared, not reallocated).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileSymbols {
     /// Modules, protocols and impls, parents before children.
     pub modules: Vec<ModuleDef>,
