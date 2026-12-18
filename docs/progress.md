@@ -119,3 +119,11 @@ Running log of ticket work, decisions and deviations, newest first.
   §9 answered: comparators unchanged; `launch.cold` ≤ 500 ms stays hard; T6 adopted as TE-05;
   licensing and contributor policy stay deferred. Phase B tickets are `ready`. Carried gaps:
   A-03 comparators, real-GPU memory/latency, IME/screen readers, macOS GUI and Elixir runs.
+- **C-01/C-02 core** merged (ADRs 0130–0135): `TrustStore` is the only issuer of
+  `TrustedProject` tokens; executing APIs need one (G9 by construction: an untrusted hostile
+  umbrella → 0 spawns, empty audit, no tripwires). Probe schema v1 via a shipped `.ex`
+  (`probe.time` ~300 ms warm, 1.07× a bare `in_project`); file-model fallback; re-probe
+  triggers and debouncer. All four cells pass; Windows CI too. Lead fixed the GUI's perf-only
+  trust switch to mint a token from a throwaway store. **Open P0:** the GUI status bar still
+  runs `elixir --version` on open for untrusted projects (violates §9.2/G9); fixing it is the
+  first item of the C-01 GUI lane. ide-exunit/ide-runtime should also require the token.

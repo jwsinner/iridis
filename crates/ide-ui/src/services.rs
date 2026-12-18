@@ -45,6 +45,22 @@ pub fn trusted_for_perf() -> bool {
     std::env::var(ENV_TRUST_FOR_PERF).is_ok_and(|v| v.trim() == "1")
 }
 
+/// The trust token for a perf run (ADR 0131: only a `TrustStore` issues tokens).
+///
+/// Uses a throwaway store in the temp directory, never the user's real store, so the
+/// perf-harness switch can't leave a project trusted behind it. Falls back to untrusted (and
+/// the pipeline then runs nothing) if the store can't be written.
+fn perf_trust(root: &Path) -> Trust {
+    let file = std::env::temp_dir().join(format!("iridis-perf-trust-{}.json", std::process::id()));
+    match ide_mix::trust::TrustStore::open(file).and_then(|mut s| s.trust(root, None)) {
+        Ok(token) => Trust::Trusted(token),
+        Err(e) => {
+            log::warn!("perf trust store unavailable, project stays untrusted: {e}");
+            Trust::Untrusted
+        }
+    }
+}
+
 /// How often the session's events are drained before and after Expert answers.
 const POLL_STARTING: Duration = Duration::from_millis(20);
 const POLL_READY: Duration = Duration::from_millis(250);
@@ -76,10 +92,8 @@ impl Pipeline {
             .spawn(move || {
                 let sup = supervisor();
                 perf::mark(Phase::ToolchainResolveStart);
-                let tc = Arc::new(ide_mix::resolve(
-                    &sup,
-                    &Request::new(Some(&root), Trust::Trusted),
-                ));
+                let trust = perf_trust(&root);
+                let tc = Arc::new(ide_mix::resolve(&sup, &Request::new(Some(&root), trust)));
                 perf::mark(Phase::ToolchainResolveEnd);
                 let _ = tc_tx.send(tc.clone());
                 if !tc.is_usable() {
