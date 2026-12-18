@@ -170,6 +170,7 @@ IRIDIS_TRACE=target/trace.json cargo run -p ide-perf --example trace_demo --feat
 just perf-e2e                                          # all scenarios in perf/e2e.toml
 cargo xtask perf-e2e --scenario ttw-library-cold,ttw-library-warm --runs 5 --no-write
 cargo xtask perf-e2e --exe path/to/iridis --scenario ttw-floor   # measure a prebuilt binary
+cargo xtask perf-e2e --config my-trial.toml --no-write # a proposed scenario, before the lead applies it
 ```
 
 Each scenario is built in release (or taken from `--exe`), run `warmup + runs` times with
@@ -192,8 +193,17 @@ current OS and written to `perf/results/<os>/<UTC date>-<commit>.json` (schema i
 
 - **Cold** = a fresh app-data directory per run (`IRIDIS_DATA_DIR`) and the project copy's
   `_build/` and `.expert/` deleted (`deps/` stay: fixtures are "with dependencies fetched").
-  **Warm** = one data directory; the warm-up run opens the file and writes the session.
-  The page cache is not dropped.
+  **Warm** = one data directory; the warm-up run opens the file and writes the session,
+  the saved project tree and the index caches (ADRs 0350, 0351). The first run of a warm
+  scenario starts 2.1 s after its project copy, so the tree's directory stamps are not racy
+  (ADR 0353). The page cache is not dropped. The app's caches follow `IRIDIS_DATA_DIR`
+  (`<data>/cache/{tree,index,git}`), so a cold run never sees another run's.
+- **Projects**: `project = "fixtures/…"` copies a repository directory (without `deps/`);
+  `fixture_project = "phoenix-with-deps"` uses a fetched fixture (`cargo xtask fixtures
+  fetch`, `IRIDIS_FIXTURES_DIR`) with its `deps/`, hard-linked where the file system allows,
+  else copied with the files' modification times; the scenario is skipped with a note when
+  the fixture is not fetched. Hard links share the fixture cache's files, so editing
+  scenarios (`IRIDIS_PERF_S2F`) are refused with it (ADR 0353).
 - **Split** (ADR 0111): `ttw.*` metrics are also written as `<metric>.ide` and
   `<metric>.toolchain` (time inside `toolchain.*` spans of the trace); `ttw.s1` gets `floor`
   and `x_floor` from `ttw-floor` when both run.

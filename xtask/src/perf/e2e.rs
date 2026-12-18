@@ -12,6 +12,8 @@
 //! args = ["{project}", "{project}/lib/x.ex"]   # {project}: the scenario's project copy
 //! prime_args = ["{project}"]      # args of the unmeasured warm-up runs (default: args)
 //! project = "fixtures/library"    # copied to <target>/perf/e2e/<name>/project
+//! fixture_project = "phoenix-with-deps"  # or: a fetched fixture, `deps/` included (hard links);
+//!                                 #   the scenario is skipped (note) when it is not fetched
 //! empty_project = false           # true: an empty folder as the project
 //! git = false                     # true: the copy becomes a git repository (one commit)
 //! git_modify = ["lib/x.ex"]       # with `git`: files changed after the commit (a line added)
@@ -40,7 +42,10 @@
 //! (`_build`, `.expert`) is deleted; fetched `deps/` stay (fixtures are measured "with
 //! dependencies fetched", tickets.md A-03). `warm`: one data directory and project for all
 //! runs; the warm-up runs (with `prime_args`) create the session the measured runs restore.
-//! `none`: no data directory is set (the harness self-test).
+//! `none`: no data directory is set (the harness self-test). A warm scenario's first run
+//! starts at least 2 s after its project copy was made, so the directory stamps the app
+//! saves are not racy (ADR 0301) and the measured runs validate a saved tree, not re-list it
+//! (ADR 0353).
 //!
 //! **IDE overhead vs toolchain time** (ADR 0111): a stage's toolchain time is the union of
 //! its `toolchain` intervals clipped to the stage; IDE overhead is the rest.
@@ -154,6 +159,11 @@ pub struct Scenario {
     /// Repository-relative directory copied as the scenario's project.
     #[serde(default)]
     pub project: Option<String>,
+    /// A fetched fixture (`cargo xtask fixtures fetch <name>`) as the scenario's project,
+    /// `deps/` included: hard-linked from the fixture cache where the file system allows,
+    /// else copied with the files' modification times (ADR 0353).
+    #[serde(default)]
+    pub fixture_project: Option<String>,
     /// Use an empty folder as the project.
     #[serde(default)]
     pub empty_project: bool,
@@ -214,10 +224,14 @@ pub struct MetricSpec {
 
 /// Loads `perf/e2e.toml`.
 pub fn load(root: &Path) -> Res<Vec<Scenario>> {
-    let p = root.join("perf/e2e.toml");
+    load_file(&root.join("perf/e2e.toml"))
+}
+
+/// Loads a scenario file (`perf/e2e.toml`, or a trial copy passed with `--config`).
+pub fn load_file(p: &Path) -> Res<Vec<Scenario>> {
     let text =
-        std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-    let f: E2eFile = toml::from_str(&text).map_err(|e| format!("perf/e2e.toml: {e}"))?;
+        std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    let f: E2eFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
     for s in &f.scenario {
         if s.example.is_some() == s.bin.is_some() {
             return Err(format!(
@@ -234,9 +248,20 @@ pub fn load(root: &Path) -> Res<Vec<Scenario>> {
                 s.name
             ));
         }
-        if s.project.is_some() && s.empty_project {
+        let sources = usize::from(s.project.is_some())
+            + usize::from(s.fixture_project.is_some())
+            + usize::from(s.empty_project);
+        if sources > 1 {
             return Err(format!(
-                "scenario {}: set `project` or `empty_project`, not both",
+                "scenario {}: set one of `project`, `fixture_project` or `empty_project`",
+                s.name
+            ));
+        }
+        if s.fixture_project.is_some() && s.env.contains_key("IRIDIS_PERF_S2F") {
+            // Its files are hard links into the fixture cache: a scenario that edits must
+            // copy (`project`).
+            return Err(format!(
+                "scenario {}: `fixture_project` is read-only; an editing scenario needs `project`",
                 s.name
             ));
         }
@@ -742,6 +767,52 @@ fn sync_dir(from: &Path, to: &Path) -> Res<()> {
     Ok(())
 }
 
+/// How long a warm scenario waits after making its project copy (above ide-fs's and
+/// ide-index's 2 s racy window).
+const RACY_WAIT: Duration = Duration::from_millis(2100);
+
+/// Mirrors `from` into the new directory `to`, `deps/` included and the build output
+/// (`_build`, `.expert`, `.elixir_ls`) left out: files are hard links where the file system
+/// allows (fast, no space, modification times kept), else copies whose modification time
+/// is set to the source's; symlinks are recreated.
+fn link_dir(from: &Path, to: &Path) -> Res<()> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let rd = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    for e in rd {
+        let e = e.map_err(|e| e.to_string())?;
+        let name = e.file_name();
+        if matches!(name.to_str(), Some("_build" | ".expert" | ".elixir_ls")) {
+            continue;
+        }
+        let (src, dst) = (e.path(), to.join(&name));
+        let ft = e.file_type().map_err(|e| e.to_string())?;
+        let err = |err: std::io::Error| format!("{}: {err}", dst.display());
+        if ft.is_dir() {
+            link_dir(&src, &dst)?;
+        } else if ft.is_symlink() {
+            let target = std::fs::read_link(&src).map_err(err)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &dst).map_err(err)?;
+            #[cfg(not(unix))]
+            {
+                let _ = target;
+                std::fs::copy(&src, &dst).map_err(err)?;
+            }
+        } else if std::fs::hard_link(&src, &dst).is_err() {
+            std::fs::copy(&src, &dst).map_err(err)?;
+            let mtime = e.metadata().and_then(|m| m.modified()).map_err(err)?;
+            // The owner may set the times through a read-only handle on Unix (read-only
+            // files such as git objects); Windows needs write-attributes access.
+            #[cfg(unix)]
+            let f = std::fs::File::open(&dst);
+            #[cfg(not(unix))]
+            let f = std::fs::File::options().write(true).open(&dst);
+            f.and_then(|f| f.set_modified(mtime)).map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
 /// Makes `dir` a fresh git repository with everything committed once, then appends a line
 /// to each of `modify`. The user's and system git configuration are ignored, the identity
 /// and dates are fixed, so every machine builds the same repository.
@@ -804,6 +875,8 @@ fn remove_dir(dir: &Path) -> Res<()> {
 pub struct E2eOpts {
     /// Only these scenarios (all when empty).
     pub scenarios: Vec<String>,
+    /// A scenario file instead of `perf/e2e.toml` (trying a proposed scenario).
+    pub config: Option<PathBuf>,
     /// Override measured runs.
     pub runs: Option<u32>,
     /// Where results go (default `perf/results`); `None` with `no_write`.
@@ -883,10 +956,13 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     let os = Os::current()?;
     let budgets = Budgets::load(&root.join("perf/budgets.toml"))?;
     let waivers = Waivers::load(&root)?;
-    let scenarios: Vec<Scenario> = load(&root)?
-        .into_iter()
-        .filter(|s| opts.scenarios.is_empty() || opts.scenarios.contains(&s.name))
-        .collect();
+    let scenarios: Vec<Scenario> = match &opts.config {
+        Some(p) => load_file(p)?,
+        None => load(&root)?,
+    }
+    .into_iter()
+    .filter(|s| opts.scenarios.is_empty() || opts.scenarios.contains(&s.name))
+    .collect();
     if scenarios.is_empty() {
         return Err("perf-e2e: no matching scenario in perf/e2e.toml".into());
     }
@@ -906,6 +982,18 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
     let mut suite_runs = 0u32;
     'scenarios: for s in &scenarios {
         println!("perf-e2e: {} ({})", s.name, s.description);
+        // A fetched fixture that is not here skips its scenario (with a note), like a
+        // metric that needs a toolchain: `cargo xtask fixtures fetch` is opt-in.
+        let fixture_src = match &s.fixture_project {
+            Some(name) => match crate::fixtures::fixture_paths::project(name) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    notes.push(format!("{}: skipped ({e})", s.name));
+                    continue 'scenarios;
+                }
+            },
+            None => None,
+        };
         let exe = match (&opts.exe, s.package.as_str()) {
             (Some(e), "ide-ui") => e.clone(),
             _ => {
@@ -966,6 +1054,11 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                 git_init(&p, &s.git_modify)?;
             }
             Some(p)
+        } else if let Some(src) = &fixture_src {
+            let p = dir.join("project");
+            remove_dir(&p)?;
+            link_dir(src, &p)?;
+            Some(p)
         } else if s.empty_project {
             let p = dir.join("project");
             remove_dir(&p)?;
@@ -974,6 +1067,11 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
         } else {
             None
         };
+        if s.state == State::Warm && project.is_some() {
+            // Directory stamps within 2 s of a change are racy and never trusted: let the
+            // copy age so the warm-up runs save trusted ones (ADR 0353).
+            std::thread::sleep(RACY_WAIT);
+        }
         let warm_data = dir.join("data");
         if s.state == State::Warm {
             remove_dir(&warm_data)?;
@@ -1263,6 +1361,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fixture_projects_are_mirrored_with_deps_and_times() {
+        let t = std::env::temp_dir().join(format!("xtask-link-dir-{}", std::process::id()));
+        let (src, dst) = (t.join("src"), t.join("dst"));
+        let _ = std::fs::remove_dir_all(&t);
+        for d in ["deps/jason/lib", "lib", "_build/dev", ".expert"] {
+            std::fs::create_dir_all(src.join(d)).unwrap();
+        }
+        for f in [
+            "deps/jason/lib/jason.ex",
+            "lib/a.ex",
+            "_build/dev/x",
+            "mix.lock",
+        ] {
+            std::fs::write(src.join(f), f).unwrap();
+        }
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(src.join("lib/a.ex"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        link_dir(&src, &dst).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dst.join("deps/jason/lib/jason.ex")).unwrap(),
+            "deps/jason/lib/jason.ex"
+        );
+        assert!(dst.join("mix.lock").is_file());
+        assert!(!dst.join("_build").exists() && !dst.join(".expert").exists());
+        let m = std::fs::metadata(dst.join("lib/a.ex")).unwrap();
+        assert_eq!(m.modified().unwrap(), old);
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]
