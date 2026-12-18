@@ -91,3 +91,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0182](0182-large-file-generator.md) | Large-file fixtures from a seeded std-only generator shared by xtask, tests and benches; outputs pinned by SHA-256 | accepted |
 | [0183](0183-small-spec-fixtures.md) | Missing §11.1 fixtures: DB-free Phoenix app, per-OS generated path/platform tree, distributed (random cookie), package shapes, fault inputs | accepted |
 | [0184](0184-ci-fixtures-proposal.md) | CI fetches and verifies the pinned fixtures; nightly measures on them (applied by the lead) | accepted |
+| [0200](0200-reserved-end-lexer-patch.md) | tree-sitter-elixir lexes `end` as a reserved word via a load-time `lex_fn` wrapper (vs grammar fork, scanner per keystroke, chunked parsing): the phantom stab-clause GLR version dies at `end`, so reparses reuse subtrees again | accepted |
+| [0201](0201-edit-local-symbol-refresh.md) | Edit-local symbol refresh: edits inside one factless `do … end` body shift the old facts' spans instead of re-walking the tree (vs worker-thread extraction, scanner, splicing) | accepted |
+| [0202](0202-ci-index-fixture-checks-proposal.md) | CI: fixture `scan_diff` gates again (no `continue-on-error`), plus reserved-`end` and edit-local corpus checks, triggered by ide-index scanner/grammar/refresh changes | proposed (protected workflow) |

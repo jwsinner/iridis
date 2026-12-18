@@ -12,7 +12,7 @@ fn main() {
     let text = std::fs::read_to_string(&path).expect("read file");
     let mut parser = tree_sitter::Parser::new();
     parser
-        .set_language(&tree_sitter_elixir::LANGUAGE.into())
+        .set_language(&ide_index::elixir_language())
         .expect("load grammar");
     let tree = parser.parse(&text, None).expect("parse");
     let mut out = String::new();
