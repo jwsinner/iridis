@@ -1079,4 +1079,92 @@ mod tests {
         );
         assert_eq!(labels(&m, &rows)[5], "mod TwoTest");
     }
+
+    /// Every committed fixture (C-03 acceptance): the index gives modules and functions,
+    /// and once each file is parsed (as a first expand does) every function has clauses.
+    #[test]
+    fn every_committed_fixture_gives_the_full_tree() {
+        let fx = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let names = [
+            "library",
+            "phoenix",
+            "otp",
+            "umbrella",
+            "distributed",
+            "packages",
+            "parse",
+        ];
+        for name in names {
+            let root = fx.join(name);
+            let ix = ide_index::index_workspace(&root, &ide_index::IndexOptions::default())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut inp = Inputs {
+                root: root.clone(),
+                index: Some(Arc::new(crate::windex::Published::for_tests(
+                    root.clone(),
+                    ix.table,
+                ))),
+                project: Some(Arc::new(ide_mix::project::files::detect(&root))),
+                details: Arc::default(),
+                macros: None,
+            };
+            let m = build(&inp);
+            assert!(!m.modules.is_empty(), "{name}: no modules");
+            assert!(!m.functions.is_empty(), "{name}: no functions");
+            let mut details = Details::default();
+            for f in &m.files {
+                let text = std::fs::read_to_string(&f.path).unwrap();
+                let outline = crate::outline::adapter::IndexSource.outline(&f.path, &text);
+                details.insert(
+                    f.path.clone(),
+                    Detail {
+                        outline: Arc::new(outline),
+                        source: DetailSource::Buffer,
+                    },
+                );
+            }
+            inp.details = Arc::new(details);
+            let full = build(&inp);
+            assert!(
+                full.modules.len() >= m.modules.len(),
+                "{name}: modules lost"
+            );
+            for f in &full.functions {
+                assert!(
+                    f.clause_end > f.clause_start,
+                    "{name}: {} has no clause",
+                    f.label
+                );
+            }
+            // Everything expanded: slot → module → function → clause rows all present.
+            let mut ex = Expansion::default();
+            for md in &full.modules {
+                ex.modules.insert(md.name.clone());
+                for f in &full.functions[md.fn_start as usize..md.fn_end as usize] {
+                    ex.functions.insert((md.name.clone(), f.label.clone()));
+                }
+            }
+            for sl in &full.slots {
+                ex.slots.insert(sl.dir.clone(), (true, [true, true]));
+            }
+            let mut rows = Vec::new();
+            flatten(&full, &ex, &Filter::default(), &mut rows);
+            let has = |p: fn(&Row) -> bool| rows.iter().any(p);
+            assert!(
+                has(|r| matches!(r, Row::Module(_))),
+                "{name}: no module rows"
+            );
+            assert!(
+                has(|r| matches!(r, Row::Function(_))),
+                "{name}: no function rows"
+            );
+            // A one-clause function has no clause rows (its row is the clause).
+            let multi = full.functions.iter().any(|f| f.clause_count() > 1);
+            assert_eq!(
+                has(|r| matches!(r, Row::Clause(..))),
+                multi,
+                "{name}: clause rows"
+            );
+        }
+    }
 }

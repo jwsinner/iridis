@@ -216,35 +216,6 @@ impl OutlineView {
         old
     }
 
-    /// Sets the filter as if typed (the screenshot hook, `IRIDIS_APP_DEMO`).
-    pub fn type_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter_input
-            .update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
-        self.set_filter(text, cx);
-    }
-
-    /// Opens `module` (and its function `function`, a `name/arity` label), as clicks would
-    /// (the screenshot hook, `IRIDIS_APP_DEMO`).
-    pub fn open_entry(&mut self, module: &str, function: Option<&str>, cx: &mut Context<Self>) {
-        let m = self.model.clone();
-        let Some(md) = m.modules.iter().find(|x| x.name.as_ref() == module) else {
-            return;
-        };
-        if self.expansion.modules.insert(md.name.clone())
-            && !md.detailed
-            && md.origin == From::Syntactic
-        {
-            cx.emit(OutlineEvent::NeedDetail(m.files[md.file as usize].path.clone()));
-        }
-        if let Some(f) = function {
-            self.expansion
-                .functions
-                .insert((md.name.clone(), SharedString::from(f.to_owned())));
-        }
-        self.rebuild_rows();
-        cx.notify();
-    }
-
     fn set_filter(&mut self, text: &str, cx: &mut Context<Self>) {
         let f = Filter::new(text);
         if f.all == self.filter.all {
