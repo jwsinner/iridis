@@ -91,3 +91,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0182](0182-large-file-generator.md) | Large-file fixtures from a seeded std-only generator shared by xtask, tests and benches; outputs pinned by SHA-256 | accepted |
 | [0183](0183-small-spec-fixtures.md) | Missing §11.1 fixtures: DB-free Phoenix app, per-OS generated path/platform tree, distributed (random cookie), package shapes, fault inputs | accepted |
 | [0184](0184-ci-fixtures-proposal.md) | CI fetches and verifies the pinned fixtures; nightly measures on them (applied by the lead) | accepted |
+| [0210](0210-unix-owned-trees-include-setsid-descendants.md) | Unix owned trees include `setsid` descendants (BEAM port programs): parent-PID ancestry, tracked by PID + start time (pidfds on Linux), primary members asked first; faster `/proc` scan | accepted |
+| [0211](0211-unix-crash-cleanup-reaper.md) | Owned trees do not outlive an IDE crash on Unix: a reaper (this executable, entered from a constructor before `main`) started at the first spawn; Windows keeps `KILL_ON_JOB_CLOSE` | accepted |
+| [0212](0212-ci-proc-beam-tests-proposal.md) | CI runs ide-proc's real-BEAM tests: a step in the Linux `toolchain` job and a path-filtered macOS job | proposed |

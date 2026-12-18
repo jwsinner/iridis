@@ -199,6 +199,8 @@ impl Tree {
                 group: 0,
                 never_owned: is_never_owned(&name),
                 console_host,
+                escaped: false,
+                start: 0,
                 name,
             });
         }
@@ -207,6 +209,21 @@ impl Tree {
         }
         Ok(out)
     }
+
+    /// Same as `members`: job membership follows every descendant, so there is nothing to
+    /// track between listings (the Unix side remembers `setsid` descendants here).
+    pub(crate) fn refresh(&mut self) -> io::Result<Vec<Member>> {
+        self.members()
+    }
+
+    /// Unix only: escaped members waiting for their graceful request. Never on Windows.
+    pub(crate) fn escaped_pending(&self, _members: &[Member]) -> bool {
+        false
+    }
+
+    /// The job record was finished; nothing to do on Windows (the job handle is released
+    /// in `release`).
+    pub(crate) fn finished(&mut self) {}
 
     pub(crate) fn graceful(&mut self, members: &[Member]) -> bool {
         if !members.iter().any(Member::owned) {
@@ -304,7 +321,7 @@ impl Tree {
 
     /// Processes a priority change applies to: every process in the job (job membership
     /// follows every descendant, including detached ones).
-    pub(crate) fn priority_targets(&self) -> io::Result<Vec<Member>> {
+    pub(crate) fn priority_targets(&mut self) -> io::Result<Vec<Member>> {
         self.members()
     }
 
@@ -337,6 +354,12 @@ impl Tree {
         }
         first_err.map_or(Ok(()), Err)
     }
+}
+
+/// Owned trees die with the IDE on Windows without any helper: every job has
+/// `KILL_ON_JOB_CLOSE`, and the kernel closes the IDE's job handles when it exits or crashes.
+pub(crate) fn crash_cleanup_active() -> bool {
+    true
 }
 
 /// Whether this process may undo a priority lowering: always on Windows, where any

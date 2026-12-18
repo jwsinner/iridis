@@ -2,6 +2,7 @@
 
 mod list;
 mod pty;
+mod reaper;
 
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -14,6 +15,7 @@ use crate::spec::{CommandSpec, std_stdio};
 use crate::{Priority, PtySize};
 
 pub(crate) use pty::{PtyMaster, PtyRead, PtyWrite};
+pub(crate) use reaper::active as crash_cleanup_active;
 
 /// The root process of an owned tree.
 pub(crate) struct Leader {
@@ -43,47 +45,129 @@ fn exit_info(status: std::process::ExitStatus) -> ExitInfo {
 }
 
 /// An owned tree: every live process whose process group or session ID equals the root's
-/// PID.
+/// PID, plus every descendant that left both with `setsid` (`list.rs`; ADR 0210).
 ///
-/// Invariant: the kernel does not reuse a PID while a process group or session with that ID
+/// Invariants: the kernel does not reuse a PID while a process group or session with that ID
 /// still has members, so `leader` keeps naming this tree even after the root is reaped.
+/// `tracked` holds every escaped member seen by a `refresh`, as `(pid, start time)` sorted by
+/// PID, so it stays owned after its parent exits and it is re-parented; on Linux `pidfds`
+/// (same order) holds a pidfd for each, so signals cannot reach a reused PID.
 pub(crate) struct Tree {
     leader: u32,
     pty: bool,
+    tracked: Vec<(u32, u64)>,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pidfds: Vec<Option<std::os::fd::OwnedFd>>,
+    /// The graceful request has gone to the escaped members (see `Member::escaped`).
+    escaped_asked: bool,
 }
 
 impl Tree {
-    pub(crate) fn members(&self) -> io::Result<Vec<Member>> {
-        list::members(self.leader)
+    fn new(leader: u32, pty: bool) -> Self {
+        reaper::register(leader);
+        Self {
+            leader,
+            pty,
+            tracked: Vec::new(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            pidfds: Vec::new(),
+            escaped_asked: false,
+        }
     }
 
-    /// Asks the tree to exit. Returns true if at least one signal was delivered (or there
-    /// was nothing left to signal).
+    /// Live members (primary, escaped and tracked). Does not change what is tracked.
+    pub(crate) fn members(&self) -> io::Result<Vec<Member>> {
+        list::members(self.leader, &self.tracked)
+    }
+
+    /// Live members, and remembers every escaped member so it stays owned once its parent
+    /// exits (tells the crash reaper too). Forgets tracked processes that have exited.
+    pub(crate) fn refresh(&mut self) -> io::Result<Vec<Member>> {
+        let members = self.members()?;
+        let live = |pid: u32, start: u64| {
+            members
+                .iter()
+                .any(|m| m.pid == pid && m.start == start && m.escaped)
+        };
+        if self.tracked.iter().any(|&(pid, start)| !live(pid, start)) {
+            let mut i = 0;
+            while i < self.tracked.len() {
+                let (pid, start) = self.tracked[i];
+                if live(pid, start) {
+                    i += 1;
+                } else {
+                    self.tracked.remove(i);
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    self.pidfds.remove(i);
+                }
+            }
+        }
+        for m in members.iter().filter(|m| m.escaped && !m.never_owned) {
+            if let Err(at) = self.tracked.binary_search(&(m.pid, m.start)) {
+                // A stale entry with the same PID was removed above, so `at` is the slot.
+                self.tracked.insert(at, (m.pid, m.start));
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                self.pidfds.insert(at, pidfd::open(m.pid, m.start));
+                reaper::track(self.leader, m.pid, m.start);
+            }
+        }
+        Ok(members)
+    }
+
+    /// True while escaped members are left that have not had the graceful request, and no
+    /// primary member remains: the caller should ask them now.
+    pub(crate) fn escaped_pending(&self, members: &[Member]) -> bool {
+        !self.escaped_asked
+            && !members.iter().any(|m| m.owned() && !m.escaped)
+            && members.iter().any(|m| m.owned() && m.escaped)
+    }
+
+    /// Asks the tree to exit: the primary members if any is left, else the escaped ones.
+    /// Returns true if at least one signal was delivered (or there was nothing left to
+    /// signal).
     pub(crate) fn graceful(&mut self, members: &[Member]) -> bool {
         if members.iter().all(|m| m.never_owned) {
             return true;
         }
+        let which = self.graceful_targets(members);
         let mut sent = false;
         if self.pty {
             // Terminal hang-up: what closing a terminal window does. Interactive shells
             // ignore SIGTERM but exit (and hang up their jobs) on SIGHUP.
-            sent |= signal_members(members, libc::SIGHUP);
+            sent |= self.signal(members, which, libc::SIGHUP);
         }
-        sent |= signal_members(members, libc::SIGTERM);
+        sent |= self.signal(members, which, libc::SIGTERM);
         // Stopped processes (Ctrl+Z) cannot act on SIGTERM until continued.
-        signal_members(members, libc::SIGCONT);
+        self.signal(members, which, libc::SIGCONT);
         sent
     }
 
-    /// Repeats SIGTERM (see `StopOptions::resend`).
+    /// Repeats SIGTERM (see `StopOptions::resend`), to the same targets as `graceful`.
     pub(crate) fn resend_graceful(&mut self, members: &[Member]) {
-        signal_members(members, libc::SIGTERM);
+        let which = self.graceful_targets(members);
+        self.signal(members, which, libc::SIGTERM);
+        self.signal(members, which, libc::SIGCONT);
     }
 
-    /// SIGKILL to the tree. `_settle` is unused: a killed process is a zombie (filtered
-    /// from listings) as soon as the signal is delivered.
+    /// Escaped members get the graceful request only once the primary ones are gone: they
+    /// are a VM's port programs, which the VM shuts down in its own order, and its
+    /// `erl_child_setup`, whose death under a running VM makes the VM abort and write
+    /// `erl_crash.dump` (ADR 0210).
+    fn graceful_targets(&mut self, members: &[Member]) -> Which {
+        if members.iter().any(|m| m.owned() && !m.escaped) {
+            Which::Primary
+        } else {
+            self.escaped_asked = true;
+            Which::Escaped
+        }
+    }
+
+    /// SIGKILL to the tree, primary members first, so a VM is already dying when its
+    /// `erl_child_setup` goes (no crash dump). `_settle` is unused: a killed process is a
+    /// zombie (filtered from listings) as soon as the signal is delivered.
     pub(crate) fn force(&mut self, members: &[Member], _settle: Duration) -> io::Result<()> {
-        signal_members(members, libc::SIGKILL);
+        self.signal(members, Which::Primary, libc::SIGKILL);
+        self.signal(members, Which::Escaped, libc::SIGKILL);
         Ok(())
     }
 
@@ -98,14 +182,18 @@ impl Tree {
 
     pub(crate) fn release(&mut self, _never_owned_remaining: bool) {}
 
+    /// The job record was finished: the crash reaper no longer needs to cover this tree.
+    pub(crate) fn finished(&mut self) {
+        reaper::unregister(self.leader);
+    }
+
     pub(crate) fn raw_priority(&self) -> io::Result<RawPriority> {
         get_raw_priority(self.leader)
     }
 
-    /// Processes a priority change applies to: the members plus descendants that left the
-    /// group and session (`list::priority_targets`).
-    pub(crate) fn priority_targets(&self) -> io::Result<Vec<Member>> {
-        list::priority_targets(self.leader)
+    /// Processes a priority change applies to: every owned member, escaped ones included.
+    pub(crate) fn priority_targets(&mut self) -> io::Result<Vec<Member>> {
+        self.refresh()
     }
 
     pub(crate) fn set_raw_priority(&self, members: &[Member], p: RawPriority) -> io::Result<()> {
@@ -120,33 +208,125 @@ impl Tree {
         }
         first_err.map_or(Ok(()), Err)
     }
+
+    /// Sends `sig` to the primary or the escaped owned members.
+    ///
+    /// Whole process groups are signalled with `killpg` (atomic with respect to forks inside
+    /// the group) when the group is known to be this tree's: it holds a primary member, or
+    /// (Linux) it is led by a tracked process the pidfd signal just reached. A group that
+    /// also holds a never-owned process is signalled process by process so that process is
+    /// spared. Other escaped members are signalled one by one: through their pidfd when
+    /// tracked (Linux), else by PID right after the listing that found them.
+    fn signal(&self, members: &[Member], which: Which, sig: libc::c_int) -> bool {
+        let wanted = |m: &Member| m.owned() && m.escaped == (which == Which::Escaped);
+        let mut groups: Vec<u32> = Vec::new();
+        let mut sent = false;
+        for m in members.iter().filter(|m| wanted(m)) {
+            if which == Which::Primary {
+                groups.push(m.group);
+                continue;
+            }
+            match self.pidfd_signal(m, sig) {
+                Some(true) => {
+                    sent = true;
+                    if m.group == m.pid {
+                        groups.push(m.group);
+                    }
+                }
+                Some(false) => {} // exited
+                // SAFETY: plain syscall.
+                None => sent |= unsafe { libc::kill(m.pid as libc::pid_t, sig) } == 0,
+            }
+        }
+        groups.sort_unstable();
+        groups.dedup();
+        for g in groups {
+            if members.iter().any(|m| m.group == g && m.never_owned) {
+                for m in members.iter().filter(|m| m.group == g && wanted(m)) {
+                    if which == Which::Primary {
+                        // SAFETY: plain syscall.
+                        sent |= unsafe { libc::kill(m.pid as libc::pid_t, sig) } == 0;
+                    }
+                }
+            } else {
+                // SAFETY: plain syscall.
+                sent |= unsafe { libc::killpg(g as libc::pid_t, sig) } == 0;
+            }
+        }
+        sent
+    }
+
+    /// Signals a tracked member through its pidfd: `Some(delivered)`, or `None` if there is
+    /// no pidfd for it (not tracked, not Linux, or pidfds unavailable).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn pidfd_signal(&self, m: &Member, sig: libc::c_int) -> Option<bool> {
+        let at = self.tracked.binary_search(&(m.pid, m.start)).ok()?;
+        let fd = self.pidfds[at].as_ref()?;
+        pidfd::send_signal(fd, sig)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn pidfd_signal(&self, _m: &Member, _sig: libc::c_int) -> Option<bool> {
+        None
+    }
 }
 
-/// Sends `sig` to every owned member. Whole process groups are signalled with `killpg`
-/// (atomic with respect to forks inside the group); a group that also contains a
-/// never-owned process is signalled process by process so that process is spared.
-fn signal_members(members: &[Member], sig: libc::c_int) -> bool {
-    let mut groups: Vec<u32> = members
-        .iter()
-        .filter(|m| !m.never_owned)
-        .map(|m| m.group)
-        .collect();
-    groups.sort_unstable();
-    groups.dedup();
-    let mut sent = false;
-    for g in groups {
-        let shared = members.iter().any(|m| m.group == g && m.never_owned);
-        if shared {
-            for m in members.iter().filter(|m| m.group == g && !m.never_owned) {
-                // SAFETY: plain syscall.
-                sent |= unsafe { libc::kill(m.pid as libc::pid_t, sig) } == 0;
-            }
-        } else {
-            // SAFETY: plain syscall.
-            sent |= unsafe { libc::killpg(g as libc::pid_t, sig) } == 0;
+/// Which owned members a signal goes to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Which {
+    /// In the root's group or session.
+    Primary,
+    /// Outside them (`Member::escaped`).
+    Escaped,
+}
+
+/// pidfds (Linux 5.3+): a process handle that cannot come to name another process.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) mod pidfd {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    /// A pidfd for `pid`, checked to be the process that started at `start` (the PID may
+    /// have been reused between the listing and this call). `None` if pidfds are
+    /// unavailable or the process is gone.
+    pub(crate) fn open(pid: u32, start: u64) -> Option<OwnedFd> {
+        let fd = open_raw(pid)?;
+        // The pidfd pins whichever process has the PID now; make sure it is the one listed.
+        let same = super::list::start_time(pid) == Some(start);
+        same.then_some(fd)
+    }
+
+    /// `pidfd_open(pid, 0)`, close-on-exec.
+    pub(crate) fn open_raw(pid: u32) -> Option<OwnedFd> {
+        // SAFETY: plain syscall; returns a new descriptor or -1.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: `fd` is a new descriptor we own.
+        Some(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+    }
+
+    /// `Some(true)` if delivered, `Some(false)` if the process has exited, `None` if the
+    /// call is unsupported.
+    pub(crate) fn send_signal(fd: &OwnedFd, sig: libc::c_int) -> Option<bool> {
+        // SAFETY: plain syscall on a pidfd we own.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                sig,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        if rc == 0 {
+            return Some(true);
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => Some(false),
+            _ => None,
         }
     }
-    sent
 }
 
 /// Platform priority value: nice value on Linux; Darwin background flag on macOS.
@@ -390,10 +570,7 @@ pub(crate) fn spawn_pipes(spec: &CommandSpec) -> io::Result<Spawned> {
         stdout: child.stdout.take(),
         stderr: child.stderr.take(),
         leader: Leader { child },
-        tree: Tree {
-            leader: pid,
-            pty: false,
-        },
+        tree: Tree::new(pid, false),
     })
 }
 
@@ -425,14 +602,7 @@ pub(crate) fn spawn_pty(
     // session's last process closes the terminal.
     drop(cmd);
     let pid = child.id();
-    Ok((
-        Leader { child },
-        Tree {
-            leader: pid,
-            pty: true,
-        },
-        master,
-    ))
+    Ok((Leader { child }, Tree::new(pid, true), master))
 }
 
 pub(crate) fn pty_resize(master: &PtyMaster, _tree: &Tree, size: PtySize) -> io::Result<()> {

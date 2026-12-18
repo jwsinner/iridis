@@ -211,3 +211,15 @@ Running log of ticket work, decisions and deviations, newest first.
   the GUI in Docker, and xwin compile checks. Windows and macOS tests and new demo builds
   wait. Once it's back, re-run CI on main's head and check the cost of the macOS jobs (macOS
   minutes are billed at about 10×).
+- **A-07 setsid / crash cleanup** merged (ADRs 0210–0212). On Unix, owned trees now include
+  `setsid` descendants by parent-PID ancestry. Escapees are recorded by (pid, start time)
+  and signalled through pidfds; epmd and finished daemons are spared. A lazily started
+  `iridis-reaper` (the same binary, entered from a pre-main constructor) cleans up owned
+  trees when the IDE is killed with -9: all 6 owned processes were gone in about 1.03 s over 5
+  runs, and a real BEAM with a stubborn port in 1.07 s. This closes the ADR 0004 gap
+  "Unix trees surviving an IDE crash". Instruction counts went down: spawn −9.5%, stop
+  −40%, `live_processes` −35%. The first spawn now costs 366 µs against 162 µs because it
+  starts the reaper, which uses 1.9 MB RSS. Behaviour change: stopping a tree whose port
+  programs ignore EOF reports Forced instead of a falsely Graceful stop that leaked them.
+  macOS is compile-checked only. ADR 0212's CI text (real-BEAM proc tests, plus a
+  `proc-macos` job) stays proposed until GitHub Actions billing is back.

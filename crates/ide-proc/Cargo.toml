@@ -28,12 +28,26 @@ windows-sys = { version = "0.61.2", features = [
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 
+# Benchmarks run on Linux only (benches/*.rs); criterion's `alloca` cannot be built for
+# other targets from Linux, which would block cross-checking the tests.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+gungraun = "0.20.1"
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
 ] }
+
+[[bench]]
+name = "instr_proc"
+harness = false
+
+[[bench]]
+name = "wall_proc"
+harness = false
 
 [lints]
 workspace = true
