@@ -1,0 +1,344 @@
+//! An open document: text, incremental tree-sitter tree, line index and extracted symbols.
+
+use tree_sitter::{InputEdit, Parser, Tree};
+
+use crate::extract::{Extractor, FileSymbols, NONE, TestKind};
+use crate::grammar::Grammar;
+use crate::span::{LineIndex, Pos, Span};
+
+/// One text replacement: bytes `start..old_end` of the current text become `new_text`.
+///
+/// Invariants (checked, panics otherwise): `start <= old_end <= text.len()`, both on UTF-8
+/// character boundaries.
+#[derive(Clone, Copy, Debug)]
+pub struct TextEdit<'a> {
+    /// First replaced byte.
+    pub start: usize,
+    /// One past the last replaced byte.
+    pub old_end: usize,
+    /// Replacement text.
+    pub new_text: &'a str,
+}
+
+/// An Elixir document kept parsed under edits.
+///
+/// Invariants: `tree` is the parse of exactly `text`; `symbols` is the extraction of `tree`;
+/// `lines` indexes `text`. Every method that changes the text restores all three before
+/// returning, so readers never see a stale tree. Not `Sync`-shared: own one per document and
+/// move it to a worker thread if needed (it is `Send`).
+pub struct ParsedFile {
+    text: String,
+    parser: Parser,
+    tree: Tree,
+    lines: LineIndex,
+    symbols: FileSymbols,
+    extractor: Extractor,
+    version: u64,
+}
+
+impl std::fmt::Debug for ParsedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedFile")
+            .field("len", &self.text.len())
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Kind of an [`OutlineItem`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OutlineKind {
+    /// `defmodule`.
+    Module,
+    /// `defprotocol`.
+    Protocol,
+    /// `defimpl`.
+    Impl,
+    /// Public function (`def`, `defdelegate`).
+    Function,
+    /// Private function (`defp`).
+    PrivateFunction,
+    /// `defmacro`/`defmacrop`/`defguard`/`defguardp`.
+    Macro,
+    /// `@type`/`@typep`/`@opaque`.
+    Type,
+    /// `@callback`/`@macrocallback`.
+    Callback,
+    /// ExUnit `describe`.
+    Describe,
+    /// ExUnit `test`.
+    Test,
+}
+
+/// One row of a document outline, flattened in source order.
+///
+/// Invariants: rows are sorted by `span.start_byte`; `depth` is 0 for top-level modules and
+/// increases by one per level of nesting; `index` points into the [`FileSymbols`] vector that
+/// matches `kind` (modules, functions, attributes or tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutlineItem {
+    /// What the row is.
+    pub kind: OutlineKind,
+    /// Nesting depth for indentation.
+    pub depth: u16,
+    /// Name as written (for modules, the alias as written; for tests, the string content).
+    pub name: Span,
+    /// Arity for functions (min..=max with defaults); 0 otherwise.
+    pub arity_min: u8,
+    /// Maximum arity; equal to `arity_min` without default arguments.
+    pub arity_max: u8,
+    /// Whole item range, for folding and "reveal".
+    pub span: Span,
+    /// Index into the matching [`FileSymbols`] vector.
+    pub index: u32,
+}
+
+impl ParsedFile {
+    /// Parses `text` from scratch.
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&Grammar::get().elixir)
+            .expect("bundled tree-sitter-elixir grammar is ABI-compatible");
+        let tree = parser
+            .parse(text.as_bytes(), None)
+            .expect("parse without timeout or cancellation always returns a tree");
+        let mut extractor = Extractor::new();
+        let mut symbols = FileSymbols::default();
+        extractor.extract(&tree, text.as_bytes(), &mut symbols);
+        Self {
+            lines: LineIndex::new(&text),
+            text,
+            parser,
+            tree,
+            symbols,
+            extractor,
+            version: 0,
+        }
+    }
+
+    /// The current text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Text covered by `span` (empty if out of bounds).
+    pub fn slice(&self, span: Span) -> &str {
+        self.text.get(span.bytes()).unwrap_or("")
+    }
+
+    /// The tree-sitter tree for the current text.
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// Extracted symbols for the current text.
+    pub fn symbols(&self) -> &FileSymbols {
+        &self.symbols
+    }
+
+    /// The line index for the current text.
+    pub fn lines(&self) -> &LineIndex {
+        &self.lines
+    }
+
+    /// Incremented by every edit.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Position of a byte offset.
+    pub fn pos(&self, byte: usize) -> Pos {
+        self.lines.pos(byte as u32)
+    }
+
+    /// True if the parse contains syntax errors (the tree is still usable).
+    pub fn has_errors(&self) -> bool {
+        self.tree.root_node().has_error()
+    }
+
+    /// Replaces bytes `start..old_end` with `new_text`, reparses incrementally and
+    /// re-extracts symbols.
+    pub fn edit(&mut self, start: usize, old_end: usize, new_text: &str) {
+        self.apply_one(start, old_end, new_text);
+        self.reparse();
+    }
+
+    /// Applies several edits in order (each against the text left by the previous one), then
+    /// reparses once. Cheaper than calling [`ParsedFile::edit`] per edit for multi-cursor or
+    /// formatter changes.
+    pub fn edit_many(&mut self, edits: &[TextEdit<'_>]) {
+        for e in edits {
+            self.apply_one(e.start, e.old_end, e.new_text);
+        }
+        self.reparse();
+    }
+
+    /// Replaces the whole text and parses from scratch (file reload).
+    pub fn set_text(&mut self, text: &str) {
+        self.text.clear();
+        self.text.push_str(text);
+        self.lines.rebuild(&self.text);
+        self.version += 1;
+        self.tree = self
+            .parser
+            .parse(self.text.as_bytes(), None)
+            .expect("parse without timeout or cancellation always returns a tree");
+        self.extractor
+            .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+    }
+
+    fn apply_one(&mut self, start: usize, old_end: usize, new_text: &str) {
+        assert!(
+            start <= old_end
+                && old_end <= self.text.len()
+                && self.text.is_char_boundary(start)
+                && self.text.is_char_boundary(old_end),
+            "edit {start}..{old_end} out of bounds or not on a char boundary (len {})",
+            self.text.len()
+        );
+        let start_pos = self.lines.pos(start as u32);
+        let old_end_pos = self.lines.pos(old_end as u32);
+        self.text.replace_range(start..old_end, new_text);
+        self.lines
+            .apply_edit(start as u32, old_end as u32, new_text);
+        let new_end = start + new_text.len();
+        let new_end_pos = self.lines.pos(new_end as u32);
+        self.tree.edit(&InputEdit {
+            start_byte: start,
+            old_end_byte: old_end,
+            new_end_byte: new_end,
+            start_position: start_pos.to_point(),
+            old_end_position: old_end_pos.to_point(),
+            new_end_position: new_end_pos.to_point(),
+        });
+        self.version += 1;
+    }
+
+    /// Reparses only; symbols are updated by [`ParsedFile::reparse`].
+    fn reparse_tree(&mut self) {
+        let new_tree = self
+            .parser
+            .parse(self.text.as_bytes(), Some(&self.tree))
+            .expect("parse without timeout or cancellation always returns a tree");
+        self.tree = new_tree;
+    }
+
+    fn reparse(&mut self) {
+        self.reparse_tree();
+        self.extractor
+            .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+    }
+
+    /// Human-readable dump of all extracted facts (golden-test format; see [`crate::dump`]).
+    pub fn dump(&self) -> String {
+        crate::dump::dump(&self.text, &self.symbols)
+    }
+
+    /// Builds the outline into `out` (cleared first): modules, functions, types, callbacks,
+    /// describes and tests, in source order with nesting depth. `@spec`s are omitted (they
+    /// annotate a function already listed).
+    pub fn outline_into(&self, out: &mut Vec<OutlineItem>) {
+        outline_into(&self.symbols, out);
+    }
+
+    /// Convenience wrapper over [`ParsedFile::outline_into`] that allocates a new vector.
+    pub fn outline(&self) -> Vec<OutlineItem> {
+        let mut v = Vec::new();
+        self.outline_into(&mut v);
+        v
+    }
+
+    #[doc(hidden)]
+    /// Benchmark hook: reparse after an edit without re-extracting symbols. Leaves
+    /// `symbols` stale until the next edit; not for application use.
+    pub fn bench_edit_tree_only(&mut self, start: usize, old_end: usize, new_text: &str) {
+        self.apply_one(start, old_end, new_text);
+        self.reparse_tree();
+    }
+
+    #[doc(hidden)]
+    /// Benchmark hook: re-runs extraction on the current tree.
+    pub fn bench_reextract(&mut self) {
+        self.extractor
+            .extract(&self.tree, self.text.as_bytes(), &mut self.symbols);
+    }
+}
+
+/// Outline for any [`FileSymbols`] (see [`ParsedFile::outline_into`]).
+pub fn outline_into(s: &FileSymbols, out: &mut Vec<OutlineItem>) {
+    use crate::extract::{AttrKind, DefKind, ModuleKind};
+    out.clear();
+    let module_depth = |mut m: u32| {
+        let mut d = 0u16;
+        while m != NONE {
+            m = s.modules[m as usize].parent;
+            d += 1;
+        }
+        d
+    };
+    for (i, m) in s.modules.iter().enumerate() {
+        out.push(OutlineItem {
+            kind: match m.kind {
+                ModuleKind::Module => OutlineKind::Module,
+                ModuleKind::Protocol => OutlineKind::Protocol,
+                ModuleKind::Impl => OutlineKind::Impl,
+            },
+            depth: module_depth(m.parent),
+            name: m.name,
+            arity_min: 0,
+            arity_max: 0,
+            span: m.span,
+            index: i as u32,
+        });
+    }
+    for (i, f) in s.functions.iter().enumerate() {
+        out.push(OutlineItem {
+            kind: match f.kind {
+                DefKind::Def | DefKind::Defdelegate => OutlineKind::Function,
+                DefKind::Defp => OutlineKind::PrivateFunction,
+                _ => OutlineKind::Macro,
+            },
+            depth: module_depth(f.module),
+            name: f.name,
+            arity_min: f.arity_min,
+            arity_max: f.arity_max,
+            span: f.span,
+            index: i as u32,
+        });
+    }
+    for (i, a) in s.attributes.iter().enumerate() {
+        let kind = match a.kind {
+            AttrKind::Spec => continue,
+            AttrKind::Callback | AttrKind::Macrocallback => OutlineKind::Callback,
+            AttrKind::Type | AttrKind::Typep | AttrKind::Opaque => OutlineKind::Type,
+        };
+        out.push(OutlineItem {
+            kind,
+            depth: module_depth(a.module),
+            name: a.name,
+            arity_min: a.arity,
+            arity_max: a.arity,
+            span: a.span,
+            index: i as u32,
+        });
+    }
+    for (i, t) in s.tests.iter().enumerate() {
+        let depth = module_depth(t.module) + u16::from(t.parent != NONE);
+        out.push(OutlineItem {
+            kind: match t.kind {
+                TestKind::Describe => OutlineKind::Describe,
+                TestKind::Test => OutlineKind::Test,
+            },
+            depth,
+            name: t.name,
+            arity_min: 0,
+            arity_max: 0,
+            span: t.span,
+            index: i as u32,
+        });
+    }
+    // Unstable sort (no scratch allocation); ties broken by depth so parents come first.
+    out.sort_unstable_by_key(|o| (o.span.start_byte, o.depth));
+}
