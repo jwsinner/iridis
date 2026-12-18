@@ -83,3 +83,14 @@ ms (IDE 5.6).
   and Expert was ready again 0.8 s later (first backoff 0.5 s, then initialize).
 - Definition into `deps/` on `umbrella-with-deps` answered once Expert had built the
   project (under 3 minutes cold on this machine; the screenshot run waited 180 s).
+
+## Checks run locally (no CI)
+
+- Host: `cargo fmt --all --check`, workspace clippy and tests (excluding ide-ui),
+  `cargo xtask check-hot`, `cargo deny check`, `cargo xtask matrix --check`.
+- GUI Docker (after `cargo clean -p` of the workspace crates): `cargo clippy -p ide-ui
+  --all-targets -- -D warnings` and `cargo test -p ide-ui` (31 passed, 1 ignored).
+- Windows (`iridis-xwin:spike`, `cargo xwin clippy --target x86_64-pc-windows-msvc`):
+  `-p ide-lsp -p ide-doc -p ide-hex --all-targets -D warnings` and `--no-deps -p ide-ui
+  -D warnings` both pass. This is a compile check only. gpui's debug build uses placeholder
+  shaders, so nothing has run on Windows.
