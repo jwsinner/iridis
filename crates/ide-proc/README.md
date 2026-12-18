@@ -134,7 +134,18 @@ assert_eq!(sup.spawn_attempts(), 1);     // C-01: proves an untrusted project sp
   on `PATH` or in `cwd`), or run the program directly with an argument array.
 - **Windows priority:** children inherit `BELOW_NORMAL`/`IDLE` from the IDE; `restore_priority`
   returns to the class the tree had before `lower_priority`, not necessarily `Normal`.
-- **Linux priority:** restoring needs `CAP_SYS_NICE` or `RLIMIT_NICE`; see ADR 0011.
+- **Linux priority:** restoring needs `CAP_SYS_NICE` or `RLIMIT_NICE`; see ADR 0011. Ask
+  `ide_proc::priority_restorable()` first instead of learning it from a failed restore
+  (C-05 then keeps background work lowered for good; ADR 0171).
+- **Linux priority is per thread.** `setpriority(PRIO_PROCESS, pid)` changes only the thread
+  whose TID is `pid`, so `lower_priority`/`restore_priority` set every thread listed in
+  `/proc/<pid>/task`. Before C-05 a running BEAM kept its schedulers at nice 0 (ADR 0171).
+- **Priority reaches `setsid` descendants (Unix).** The BEAM starts every port program
+  through `erl_child_setup`, which calls `setsid()` for itself and each program, so Expert's
+  engine node and a Phoenix app's watchers are not in the owned tree's group or session.
+  `lower_priority`/`restore_priority` also apply to every live descendant (by parent PID)
+  that left the tree (never `epmd`); they stay *not owned* (not stopped, not leaks).
+  Observed with OTP 29.2 (ADR 0171); a re-parented orphan is not found.
 - **macOS priority** is the Darwin background state set from the IDE, read back through
   `proc_pidinfo` (`getpriority(PRIO_DARWIN_PROCESS, pid)` reports the caller's own state).
 - **Shells in a PTY** ignore SIGTERM; the session-wide SIGHUP handles them.

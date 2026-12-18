@@ -1,7 +1,13 @@
 //! Ignore-rule parity with git (B-03 acceptance): every path of a temporary repository with
 //! tricky ignore files is classified by `ide_fs::walk` and by `git check-ignore --stdin`,
 //! and the answers must agree. Skipped (with a message) when `git` is not installed.
+//!
+//! Unix only: the random patterns produce names Windows cannot create (`*`, `?`, `\\`), and
+//! the harness pins `core.ignorecase=false`, which NTFS does not honour. The matching itself
+//! is platform-independent (gix-ignore); case folding is covered by the `ignore.rs` unit tests,
+//! which run on every OS.
 
+#![cfg(unix)]
 #![allow(clippy::disallowed_macros)] // HOT-OK: tests only
 
 mod common;
@@ -221,13 +227,17 @@ fn known_differences_from_git() {
         let t = walk(root, &opts(&global)).unwrap();
         let ours = our_ignored(&t, &paths);
         let theirs = git_ignored(root, root, &global, &paths);
-        assert!(
-            theirs.contains(path),
-            "{gitignore}: git no longer ignores {path}"
-        );
+        // gix follows gitignore(5) here. git 2.43 did not; newer git may (the CI runners'
+        // git does for `a**/b`), so either git verdict is accepted, but gix's must not move.
+        if !theirs.contains(path) {
+            eprintln!(
+                "{}: this git follows gitignore(5) for {path}",
+                gitignore.trim()
+            );
+        }
         assert!(
             !ours.contains(path),
-            "{gitignore}: gix now agrees with git on {path}"
+            "{gitignore}: gix's verdict on {path} changed"
         );
     }
     for same in ["**/b", "a/**/b", "a/**", "a*/b", "a**b", "/**a", "\\**/b"] {

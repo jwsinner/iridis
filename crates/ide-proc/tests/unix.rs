@@ -148,18 +148,35 @@ fn daemonizing_grandchild_is_not_owned() {
 fn epmd_named_process_in_tree_is_spared() {
     // An `epmd` that did not daemonize sits inside the process group: it must be excluded
     // from leak checks and survive the stop, while its group mates are killed.
+    //
+    // The stand-in is a copy of `sleep` named `epmd`, and the copy is made by `cp` inside
+    // the tree, not by this process. Writing it here (`std::fs::copy`) raced with the other
+    // tests: a test thread that forks while the copy's write descriptor is open hands that
+    // descriptor to its child until the child execs (close-on-exec only acts at exec), and
+    // exec'ing a file someone still has open for writing fails with ETXTBSY. Under load the
+    // window between fork and exec is long enough to hit: `sh` printed "Text file busy",
+    // the stand-in never started and the wait below timed out (4 of 120 stressed runs).
+    // `sh` waits for `cp` to exit before it execs the copy, so no writer can be left.
     let dir = tempdir("epmd");
     let epmd = dir.join("epmd");
-    std::fs::copy(which("sleep"), &epmd).unwrap();
-    let script = format!("'{}' 100 & sleep 100 & wait", epmd.display());
+    let script = format!(
+        "cp '{}' '{}' || exit 97; '{}' 100 & sleep 100 & wait",
+        which("sleep").display(),
+        epmd.display(),
+        epmd.display()
+    );
     let sup = Supervisor::new();
     let mut p = sup.spawn(&sh(&script)).unwrap();
-    assert!(eventually(LONG, || p
-        .never_owned_processes()
-        .unwrap()
-        .len()
-        == 1
-        && p.live_processes().unwrap().len() == 2));
+    let ready = eventually(LONG, || {
+        p.never_owned_processes().unwrap().len() == 1 && p.live_processes().unwrap().len() == 2
+    });
+    if !ready {
+        let (live, spared) = (p.live_processes(), p.never_owned_processes());
+        let _ = p.stop(StopOptions::with_grace(Duration::ZERO));
+        let mut err = String::new();
+        let _ = p.take_stderr().unwrap().read_to_string(&mut err);
+        panic!("tree never settled: live {live:?}, never owned {spared:?}, stderr {err:?}");
+    }
     let epmd_pid = p.never_owned_processes().unwrap()[0].pid;
     assert!(p.live_processes().unwrap().iter().all(|i| i.name != "epmd"));
 
@@ -384,12 +401,62 @@ fn priority_lowered_and_restored() {
 
     match p.restore_priority() {
         Ok(()) => {
+            assert!(
+                ide_proc::priority_restorable(),
+                "restore worked unannounced"
+            );
             assert_eq!(p.priority().unwrap(), Priority::Normal);
             assert_eq!(os_priority(p.pid()), 0);
         }
-        Err(e) => restore_refused(&p, &e),
+        Err(e) => {
+            assert!(
+                !ide_proc::priority_restorable(),
+                "announced restore failed: {e}"
+            );
+            restore_refused(&p, &e);
+        }
     }
     p.stop(StopOptions::default()).unwrap();
+}
+
+#[test]
+fn priority_reaches_descendants_that_left_the_session() {
+    // Stand-in for the BEAM's erl_child_setup: a child that calls setsid() but stays a
+    // child (no double fork), like Expert's engine node under the manager node.
+    let dir = tempdir("setsid-child");
+    let pidfile = dir.join("pid");
+    let script = format!(
+        "perl -MPOSIX -e 'POSIX::setsid() or die; open(F, \">{}\"); print F $$; close F; \
+         exec \"sleep\", \"100\"' & wait",
+        pidfile.display()
+    );
+    let sup = Supervisor::new();
+    let mut p = sup.spawn(&sh(&script)).unwrap();
+    assert!(eventually(LONG, || std::fs::read_to_string(&pidfile)
+        .is_ok_and(|s| !s.is_empty())));
+    let child: u32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Not owned (it left the tree), but its priority follows the tree's.
+    assert!(p.live_processes().unwrap().iter().all(|i| i.pid != child));
+    let before = os_priority(child);
+    p.lower_priority(Priority::Low).unwrap();
+    assert_ne!(
+        os_priority(child),
+        before,
+        "the setsid child was not lowered"
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(os_priority(child), 10);
+    let restored = p.restore_priority();
+    if restored.is_ok() {
+        assert_eq!(os_priority(child), before);
+    }
+    p.stop(StopOptions::default()).unwrap();
+    // SAFETY: test cleanup of the stand-in this test started (it is not owned).
+    unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
 }
 
 /// Linux without CAP_SYS_NICE: refusing the restore is only acceptable if RLIMIT_NICE
@@ -468,4 +535,57 @@ fn tempdir(tag: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
+}
+
+/// Child half of `priority_reaches_every_thread`: holds four extra threads for a while.
+/// Does nothing unless started by that test.
+#[test]
+#[ignore = "helper process for priority_reaches_every_thread"]
+fn threaded_helper() {
+    if std::env::var_os("IRIDIS_PROC_THREADED_HELPER").is_none() {
+        return;
+    }
+    let ts: Vec<_> = (0..4)
+        .map(|_| std::thread::spawn(|| std::thread::sleep(Duration::from_secs(30))))
+        .collect();
+    for t in ts {
+        let _ = t.join();
+    }
+}
+
+/// Linux nice is per thread: lowering a running multithreaded process (a BEAM with its
+/// schedulers) must reach every thread, not only the one whose TID is the PID.
+#[cfg(target_os = "linux")]
+#[test]
+fn priority_reaches_every_thread() {
+    let nices = |pid: u32| -> Vec<i32> {
+        std::fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .flatten()
+            .filter_map(|t| std::fs::read_to_string(t.path().join("stat")).ok())
+            .map(|s| {
+                let rest = s.rsplit_once(')').unwrap().1;
+                // Field 19 (nice) is the 17th after the command name.
+                rest.split_whitespace().nth(16).unwrap().parse().unwrap()
+            })
+            .collect()
+    };
+    let exe = std::env::current_exe().unwrap();
+    let spec = CommandSpec::new(exe)
+        .args(["--exact", "threaded_helper", "--ignored", "--nocapture"])
+        .env("IRIDIS_PROC_THREADED_HELPER", "1");
+    let sup = Supervisor::new();
+    let mut p = sup.spawn(&spec).unwrap();
+    let pid = p.pid();
+    // libtest's runner thread plus the helper's four.
+    assert!(
+        eventually(LONG, || nices(pid).len() >= 6),
+        "threads: {:?}",
+        nices(pid)
+    );
+    assert!(nices(pid).iter().all(|n| *n == 0), "{:?}", nices(pid));
+    p.lower_priority(Priority::Low).unwrap();
+    let after = nices(pid);
+    assert!(after.iter().all(|n| *n == 10), "per-thread nice {after:?}");
+    p.stop(StopOptions::default()).unwrap();
 }

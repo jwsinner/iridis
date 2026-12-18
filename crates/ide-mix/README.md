@@ -1,7 +1,7 @@
 # ide-mix
 
-Toolchain resolution, trust store, project probe and application model for Iridis
-(tickets A-08, C-01, C-02). UI-independent: no UI dependency; every process goes through
+Toolchain resolution, trust store, project probe, application model and job runner for
+Iridis (tickets A-08, C-01, C-02, C-05). UI-independent: no UI dependency; every process goes through
 `ide_proc::Supervisor` (ADR 0011).
 
 | Module | What | Decisions |
@@ -9,6 +9,7 @@ Toolchain resolution, trust store, project probe and application model for Iridi
 | `toolchain` | `resolve`: find `elixir`/`mix`/`iex`/`erl`, versions, doctor problems | ADR 0050, 0051 |
 | `trust` | `TrustStore`, `TrustedProject` token, `Revocation` | ADR 0130, 0131 |
 | `project` | `ProjectModel` (apps, source/test paths, deps), `files::detect` (provisional), `probe::run` (trusted), `reprobe` (triggers, debouncer) | ADR 0132, 0133, 0134 |
+| `jobs` | `JobQueue`: one writer per build root, visible queue, "waiting for Mix", job records, Expert's priority while user jobs run, `compile.redundant` | ADR 0170, 0171, 0172 |
 
 **The rule (G9): an untrusted project runs nothing.** Only `TrustStore` issues a
 `TrustedProject`; without one, `resolve` reads files only, the resulting `Toolchain` hands
@@ -59,6 +60,43 @@ if let Some(rev) = store.revoke(root)? {
 # let _ = project;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+## Running jobs (C-05)
+
+```rust,no_run
+use std::sync::Arc;
+use std::time::Duration;
+use ide_mix::jobs::{JobEvent, JobKind, JobQueue, JobRequest, Origin};
+use ide_proc::Supervisor;
+# fn demo(project: ide_mix::TrustedProject, toolchain: ide_mix::Toolchain,
+#         expert: Arc<dyn ide_mix::jobs::Background>) -> Result<(), ide_mix::jobs::SubmitError> {
+let sup = Supervisor::new();             // the IDE's one supervisor
+let queue = JobQueue::new(sup.clone());  // one per IDE process; PriorityPolicy::auto()
+let events = queue.subscribe();          // Queued / Started / WaitingForMix / Resumed / Finished
+let expert_bg = queue.add_background(expert); // ide_lsp::Session::priority_handle()
+
+let root = project.root().to_owned();
+let job = queue.submit(&project, &toolchain, JobRequest::new(JobKind::Compile, &root))?;
+// Later, on a background thread or from events:
+let record = job.wait(Duration::from_secs(600)); // §8.4 record (env names only)
+let out = job.output(0);                          // retained stdout+stderr
+
+// A test run through ide-exunit: reserve the build root, spawn when granted.
+let slot = queue.reserve(&project, &toolchain, JobRequest::new(JobKind::Test, &root))?;
+if slot.wait_granted(Duration::from_secs(600)) {
+    // let run = ide_exunit::ExUnitRunner::start(...); slot.attach_run(run.run_id());
+    // ... when the run ends: slot.finish(Some(exit));
+}
+queue.remove_background(expert_bg);
+# let _ = (events, record, out, Origin::User);
+# Ok(()) }
+```
+
+States for the run dock (`JobState`): **Queued** `{ position, behind }` ("Queued · 2nd after
+compile (dev)"), **Running**, **WaitingForMix** `{ lock, held_by }` ("Waiting for Mix · build
+directory locked by process 4242", when the user's own `mix` or another window compiles the
+same build root), **Finished**(`Outcome`). `Untrusted` from `submit`/`reserve` means nothing
+was queued or spawned (G9).
 
 ## Re-probing
 
@@ -166,3 +204,47 @@ whose probe fails stays fully usable (editing, Expert if it starts, tests).
   ide-proc enforces it).
 - Revocations returned by `reload()` (another window revoked) are handled the same way,
   with a toast "Trust for `<root>` was revoked in another window".
+
+## GUI integration for C-05 (for the lead agent to schedule; ide-ui is not touched here)
+
+In order; decisions in ADRs 0170–0172.
+
+1. **One queue.** At startup create `JobQueue::new(sup.clone())` with the IDE's single
+   `Supervisor` (the same one Expert, ide-exunit and the runtime use, so
+   `JobQueue::scan_audit` sees every spawn). Keep it in the workspace model; it is `Clone`.
+2. **Expert yields.** After `ide_lsp::Session::start`, call
+   `queue.add_background(Arc::new(session.priority_handle()))`; call `remove_background`
+   when the session is dropped (revoke, project close). Nothing else touches Expert's
+   priority; never call `Session::set_priority` directly.
+3. **Every Mix command goes through the queue.** Command palette "Mix: Compile", "Mix: Get
+   Dependencies", "Mix: Run Task…" → `queue.submit(&token, &toolchain,
+   JobRequest::new(kind, model.root).origin(Origin::User).source_version(<save
+   generation>))`; pass `.build_path(model.build_path)` when the probe reports a custom
+   one, `.cwd(child)` + `.app(name)` for an umbrella child. Offer save-all first (§8.4).
+4. **Test runs reserve.** Before `ide_exunit::ExUnitRunner::start`, `queue.reserve(...)`
+   with `JobKind::Test` (and the run's `MIX_ENV`); start the runner only after
+   `JobEvent::Started { id }` for that reservation (or `wait_granted` on a worker thread);
+   then `attach_run(run_id)`; forward the run's stderr lines to `note_stderr_line` (shows
+   "waiting for Mix"); `finish(exit)` when the run ends; cancel = `slot.cancel()` before it
+   is granted, the runner's own cancel after.
+5. **Run dock.** Subscribe once (`queue.subscribe()`) on a background thread and forward
+   events to the UI thread. Rows from `queue.jobs()`: argv (monospace, copyable), build root
+   (`<project> · <env>`), state text as above, elapsed; queued rows show their position and a
+   Cancel button (`JobHandle::cancel`); a running row shows Stop. Finished rows keep the
+   record: exit code, duration, `queue_wait`, `mix_lock_wait` when non-zero, toolchain, env
+   var *names*, and the retained output (`JobHandle::output(since)`; show the `Truncation`
+   line when present). "Waiting for Mix (held by process N)" ends with `Resumed` or with
+   `Finished`: real Mix often prints nothing after it gets the lock. While
+   `queue.user_work_running() > 0` the Expert status item can say "Expert yields to your
+   build".
+6. **Disabled, not hidden, when untrusted.** `SubmitError::Untrusted` → the command shows
+   disabled with "Trust this folder to run project code" (ADR 0135).
+7. **Revoke.** In the revoke flow (§4 above) call `queue.revoke(&revocation)` first; it
+   stops the queue's running jobs and drops queued ones; then stop the remaining
+   `to_stop` runs the IDE holds itself (exclude the IDs `revoke` returned).
+8. **Warm-on-open (C-08)** submits with `Origin::WarmOnOpen` (lowered, not counted as
+   redundant). Any other automation that compiles must use `Origin::Ide { reason }` and will
+   count in `compile.redundant`, which fails the perf suite.
+9. **Perf runs.** Before writing the trace in a perf-e2e run, call `queue.scan_audit()`
+   (marks `job.compile_redundant` for compiles that bypassed the queue); `cargo xtask
+   perf-e2e` sums those events over the suite (`compile.redundant`, budget 0).

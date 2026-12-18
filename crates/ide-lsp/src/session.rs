@@ -25,6 +25,34 @@ use crate::uri;
 /// block; calls are not coalesced (progress can produce dozens per second).
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// Sets a [`Session`]'s server priority from any thread ([`Session::priority_handle`]).
+/// Never blocks: it posts to the session thread. Does nothing once the session ended.
+#[derive(Clone)]
+pub struct PriorityHandle {
+    inbox: Sender<Msg>,
+}
+
+impl PriorityHandle {
+    /// Lowers the server's process tree to `priority`, or restores it with
+    /// [`Priority::Normal`].
+    pub fn set(&self, priority: Priority) {
+        let _ = self.inbox.send(Msg::Cmd(Command::Priority(priority)));
+    }
+}
+
+impl fmt::Debug for PriorityHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PriorityHandle").finish_non_exhaustive()
+    }
+}
+
+/// The job queue drives Expert's priority through this (ADR 0171).
+impl ide_mix::jobs::Background for PriorityHandle {
+    fn set_priority(&self, priority: Priority) {
+        self.set(priority);
+    }
+}
+
 /// When to restart a crashed server.
 ///
 /// Delay before restart `n` (0-based) is `min(initial_backoff × 2ⁿ, max_backoff)`. The count
@@ -379,6 +407,16 @@ impl Session {
     /// while a user-triggered compile or test run is going (T5).
     pub fn set_priority(&self, priority: Priority) {
         self.send(Command::Priority(priority));
+    }
+
+    /// A cheap, cloneable handle that sets the server's priority from any thread. Register
+    /// it with the job queue so Expert yields to the user's compiles and tests (C-05, T5):
+    /// `queue.add_background(Arc::new(session.priority_handle()))`. The priority also
+    /// applies to servers started later (restarts).
+    pub fn priority_handle(&self) -> PriorityHandle {
+        PriorityHandle {
+            inbox: self.inbox.clone(),
+        }
     }
 
     /// Stops the current server (if any) and starts a fresh one, resetting the restart

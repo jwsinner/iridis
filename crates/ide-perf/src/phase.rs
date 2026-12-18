@@ -58,11 +58,19 @@ pub enum Phase {
     ProjectWalked = 20,
     /// Floor runs only (`iridis --perf-floor`): one screen of the file read and highlighted.
     FloorHighlighted = 21,
+    /// A Mix job's process was spawned (marked by `ide-mix`'s job queue; one per job).
+    JobSpawned = 22,
+    /// A Mix job's process tree ended (marked by `ide-mix`'s job queue; one per job).
+    JobExited = 23,
+    /// The IDE started a compile the user did not request (T5 violation; one per compile).
+    /// `cargo xtask perf-e2e` counts these across the whole suite as `compile.redundant`,
+    /// whose budget is 0 (ADR 0172).
+    CompileRedundant = 24,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 22] = [
+    pub const ALL: [Phase; 25] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -85,6 +93,9 @@ impl Phase {
         Phase::SessionRead,
         Phase::ProjectWalked,
         Phase::FloorHighlighted,
+        Phase::JobSpawned,
+        Phase::JobExited,
+        Phase::CompileRedundant,
     ];
 
     /// The stable name written to trace files.
@@ -112,6 +123,9 @@ impl Phase {
             Phase::SessionRead => "workspace.session_read",
             Phase::ProjectWalked => "workspace.walked",
             Phase::FloorHighlighted => "floor.highlighted",
+            Phase::JobSpawned => "job.spawned",
+            Phase::JobExited => "job.exited",
+            Phase::CompileRedundant => "job.compile_redundant",
         }
     }
 

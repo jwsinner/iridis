@@ -576,12 +576,12 @@ pub fn canonical_root(path: &Path) -> Result<PathBuf, TrustError> {
 }
 
 /// Canonical form when the path exists, else the lexical form (verbatim prefix removed).
-fn canonical_or_lexical(path: &Path) -> PathBuf {
+pub(crate) fn canonical_or_lexical(path: &Path) -> PathBuf {
     normalize(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()))
 }
 
 /// `path` is `root` or below it (component-wise, so `/a/bc` is not inside `/a/b`).
-fn is_within(path: &Path, root: &Path) -> bool {
+pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 

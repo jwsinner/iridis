@@ -3929,6 +3929,7 @@ name = "ide-mix"
 version = "0.0.1"
 dependencies = [
  "ide-index",
+ "ide-perf",
  "ide-proc",
  "serde",
  "serde_json",

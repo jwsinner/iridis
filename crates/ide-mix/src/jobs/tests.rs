@@ -1,0 +1,687 @@
+//! Job queue tests with a fake `mix` (Unix shell script; no Elixir needed). The real-Mix
+//! lock test is in `tests/jobs.rs` (gated on a toolchain).
+
+use super::*;
+use crate::testutil::TempDir;
+
+#[test]
+fn build_roots_follow_mix_precedence() {
+    let t = TempDir::new("jobs-root");
+    let p = t.mkdir("proj");
+    let none: Vec<(OsString, OsString)> = Vec::new();
+    // Inherited MIX_BUILD_* variables would change the answers; the tests' environment
+    // has none (checked rather than assumed).
+    if std::env::var_os("MIX_BUILD_PATH").is_some() || std::env::var_os("MIX_BUILD_ROOT").is_some()
+    {
+        return;
+    }
+    let r = BuildRoot::resolve(&p, "dev", &none, None);
+    assert_eq!(r.dir, p.join("_build/dev"));
+    assert_eq!(r.mix_env, "dev");
+    let env = vec![(OsString::from("MIX_BUILD_ROOT"), OsString::from("out"))];
+    assert_eq!(
+        BuildRoot::resolve(&p, "test", &env, None).dir,
+        p.join("out/test")
+    );
+    let env = vec![(OsString::from("MIX_BUILD_PATH"), OsString::from("/abs/b"))];
+    assert_eq!(
+        BuildRoot::resolve(&p, "test", &env, None).dir,
+        PathBuf::from("/abs/b")
+    );
+    assert_eq!(
+        BuildRoot::resolve(&p, "dev", &none, Some(Path::new("custom/dev"))).dir,
+        p.join("custom/dev")
+    );
+    // Two spellings of one project are one build root.
+    let dotted = p.join("../proj");
+    assert_eq!(BuildRoot::resolve(&dotted, "dev", &none, None), r);
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::sync::Mutex as StdMutex;
+
+    use super::*;
+    use crate::env::HostEnv;
+    use crate::toolchain::{LoginShell, Request, resolve};
+    use crate::trust::TrustStore;
+
+    /// `mix <task> [sleep=S] [exit=N] [secret=$VAR]`. `lockwait` prints Mix's lock message,
+    /// then compiles after 0.4 s.
+    const FAKE_MIX: &str = r#"#!/bin/sh
+# The toolchain's PATH holds only the fake installation.
+PATH="$PATH:/usr/bin:/bin"
+task="$1"; [ $# -gt 0 ] && shift
+if [ "$task" = lockwait ]; then
+  # As Mix does: nothing on stdout before the message.
+  echo "Waiting for lock on the build directory (held by process 4242)" >&2
+  sleep 0.4
+  echo "Compiling 1 file (.ex)"
+fi
+echo "task=$task env=$MIX_ENV dir=$(pwd)"
+for a in "$@"; do
+  case "$a" in
+    sleep=*) sleep "${a#sleep=}" ;;
+    exit=*) exit "${a#exit=}" ;;
+  esac
+done
+exit 0
+"#;
+
+    struct Fx {
+        _t: TempDir,
+        project: PathBuf,
+        store: TrustStore,
+        token: TrustedProject,
+        tc: Toolchain,
+        sup: Supervisor,
+    }
+
+    fn fixture(tag: &str) -> Fx {
+        let t = TempDir::new(tag);
+        let otp = t.fake_otp("otp", "28.5.0.10", "16.4.0.9");
+        let root = otp.parent().unwrap().to_owned();
+        let probe = format!(
+            "IRIDIS-PROBE-1\t1.20.5\t28\t28\t16.4.0.9\t28.5.0.10\t{}\ttrue",
+            root.display()
+        );
+        let ex = t.fake_elixir("elixir", "1.20.5", Some(&probe));
+        t.write_exec("elixir/bin/mix", FAKE_MIX);
+        let project = t.mkdir("proj");
+        let mut store = TrustStore::in_memory();
+        let token = store.trust(&project, None).unwrap();
+        let sup = Supervisor::new();
+        let mut req = Request::trusted(&token);
+        req.env = HostEnv::from_vars([
+            ("PATH", std::env::join_paths([&ex, &otp]).unwrap()),
+            ("HOME", t.path().join("home").into_os_string()),
+        ]);
+        req.login_shell = LoginShell::Never;
+        let tc = resolve(&sup, &req);
+        assert!(
+            tc.command(ToolKind::Mix).is_some(),
+            "{}",
+            tc.diagnostic_text()
+        );
+        Fx {
+            project: token.root().to_owned(),
+            _t: t,
+            store,
+            token,
+            tc,
+            sup,
+        }
+    }
+
+    const T: Duration = Duration::from_secs(20);
+
+    fn events(rx: &Receiver<JobEvent>) -> Vec<JobEvent> {
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn untrusted_or_revoked_runs_nothing() {
+        let mut fx = fixture("jobs-g9");
+        let before = fx.sup.spawn_attempts();
+        let q = JobQueue::new(fx.sup.clone());
+        // A toolchain resolved without trust hands out no commands.
+        let untrusted = resolve(&fx.sup, &Request::untrusted(&fx.project));
+        let e = q
+            .submit(
+                &fx.token,
+                &untrusted,
+                JobRequest::new(JobKind::Compile, &fx.project),
+            )
+            .unwrap_err();
+        assert!(matches!(e, SubmitError::Untrusted), "{e}");
+        // A directory the token does not cover.
+        let outside = std::env::temp_dir();
+        let e = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &outside),
+            )
+            .unwrap_err();
+        assert!(matches!(e, SubmitError::Untrusted));
+        // Revoked.
+        fx.store.revoke(&fx.project).unwrap().unwrap();
+        assert!(matches!(
+            q.submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Test, &fx.project)
+            ),
+            Err(SubmitError::Untrusted)
+        ));
+        assert!(matches!(
+            q.reserve(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Test, &fx.project)
+            ),
+            Err(SubmitError::Untrusted)
+        ));
+        assert_eq!(fx.sup.spawn_attempts(), before, "nothing may run");
+        assert!(q.jobs().is_empty() && q.records().is_empty());
+    }
+
+    #[test]
+    fn one_job_per_build_root_in_order_with_records() {
+        let fx = fixture("jobs-order");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let rx = q.subscribe();
+        let req = |k: JobKind| JobRequest::new(k, &fx.project).source_version(7);
+        let a = q
+            .submit(&fx.token, &fx.tc, req(JobKind::Compile).args(["sleep=0.4"]))
+            .unwrap();
+        // Another build root (test env): runs alongside.
+        let b = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                req(JobKind::Test).env("SECRET_TOKEN", "hunter2"),
+            )
+            .unwrap();
+        let c = q
+            .submit(&fx.token, &fx.tc, req(JobKind::Compile).args(["exit=3"]))
+            .unwrap();
+        let d = q.submit(&fx.token, &fx.tc, req(JobKind::DepsGet)).unwrap();
+        assert!(matches!(a.state(), Some(JobState::Running { .. })));
+        assert!(matches!(
+            b.state(),
+            Some(JobState::Running { .. } | JobState::Finished(_))
+        ));
+        assert_eq!(
+            c.state(),
+            Some(JobState::Queued {
+                position: 1,
+                behind: a.id()
+            })
+        );
+        assert_eq!(
+            d.state(),
+            Some(JobState::Queued {
+                position: 2,
+                behind: a.id()
+            })
+        );
+        let rc = c.wait(T).unwrap();
+        let ra = a.wait(T).unwrap();
+        let rd = d.wait(T).unwrap();
+        let rb = b.wait(T).unwrap();
+        assert!(ra.outcome.success() && rb.outcome.success() && rd.outcome.success());
+        assert_eq!(
+            rc.outcome,
+            Outcome::Completed {
+                exit: Some(ExitInfo::Code(3))
+            }
+        );
+        // Order on the shared root: a ended before c started, c before d.
+        assert!(ra.stopped <= rc.started.unwrap());
+        assert!(rc.stopped <= rd.started.unwrap());
+        assert!(
+            rc.queue_wait >= Duration::from_millis(300),
+            "{:?}",
+            rc.queue_wait
+        );
+        assert_eq!(ra.queue_wait.as_millis() / 100, 0);
+        // The record (§8.4).
+        assert_eq!(rb.mix_env, "test");
+        assert_eq!(ra.mix_env, "dev");
+        assert_eq!(ra.build_root.dir, fx.project.join("_build/dev"));
+        assert_eq!(rb.build_root.dir, fx.project.join("_build/test"));
+        assert_eq!(ra.argv[1], "compile");
+        assert_eq!(ra.argv[2], "sleep=0.4");
+        assert!(ra.argv[0].to_string_lossy().ends_with("mix"));
+        assert_eq!(ra.cwd, fx.project);
+        assert_eq!(ra.source_version, Some(7));
+        assert_eq!(ra.toolchain.elixir_version.as_deref(), Some("1.20.5"));
+        assert!(ra.run_id.is_some() && ra.started.is_some());
+        assert!(rb.env_names.iter().any(|n| n == "SECRET_TOKEN"));
+        assert!(rb.env_names.iter().any(|n| n == "MIX_ENV"));
+        let dbg = format!("{rb:?}");
+        assert!(
+            !dbg.contains("hunter2"),
+            "a record must not hold values: {dbg}"
+        );
+        // Output is retained, and reaches the right job.
+        let out = String::from_utf8(b.output(0).unwrap().bytes).unwrap();
+        assert!(out.contains("task=test env=test"), "{out}");
+        // Events: c and d were announced as queued, d moved up after a.
+        let ev = events(&rx);
+        let queued: Vec<(JobId, usize)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                JobEvent::Queued { id, position, .. } => Some((*id, *position)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            queued.contains(&(c.id(), 1)) && queued.contains(&(d.id(), 2)),
+            "{queued:?}"
+        );
+        assert!(queued.contains(&(d.id(), 1)), "{queued:?}");
+        let finished = ev
+            .iter()
+            .filter(|e| matches!(e, JobEvent::Finished(_)))
+            .count();
+        assert_eq!(finished, 4);
+        let n = q.counters();
+        assert_eq!((n.submitted, n.queued, n.compile_redundant), (4, 2, 0));
+        assert!(q.jobs().is_empty());
+    }
+
+    #[test]
+    fn identical_queued_user_job_is_coalesced() {
+        let fx = fixture("jobs-dedup");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let req = || JobRequest::new(JobKind::Compile, &fx.project);
+        let a = q
+            .submit(&fx.token, &fx.tc, req().args(["sleep=0.3"]))
+            .unwrap();
+        let b = q.submit(&fx.token, &fx.tc, req()).unwrap();
+        let c = q.submit(&fx.token, &fx.tc, req()).unwrap();
+        assert_eq!(b.id(), c.id());
+        // A different command is a different job.
+        let d = q
+            .submit(&fx.token, &fx.tc, req().args(["--force"]))
+            .unwrap();
+        assert_ne!(d.id(), b.id());
+        for h in [&a, &b, &d] {
+            assert!(h.wait(T).unwrap().outcome.success());
+        }
+        assert_eq!(q.counters().coalesced, 1);
+        assert_eq!(q.records().len(), 3);
+    }
+
+    #[test]
+    fn waiting_for_mix_is_visible() {
+        let fx = fixture("jobs-lock");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let rx = q.subscribe();
+        let h = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Task("lockwait".into()), &fx.project),
+            )
+            .unwrap();
+        let deadline = Instant::now() + T;
+        let mut seen = None;
+        while Instant::now() < deadline && seen.is_none() {
+            if let Some(JobState::WaitingForMix { lock, held_by, .. }) = h.state() {
+                seen = Some((lock, held_by));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(seen, Some((MixLock::Build, Some(4242))));
+        let r = h.wait(T).unwrap();
+        assert!(r.outcome.success());
+        assert!(
+            r.mix_lock_wait >= Duration::from_millis(300),
+            "{:?}",
+            r.mix_lock_wait
+        );
+        let ev = events(&rx);
+        let i = ev
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    JobEvent::WaitingForMix {
+                        held_by: Some(4242),
+                        ..
+                    }
+                )
+            })
+            .expect("WaitingForMix event");
+        assert!(
+            ev[i..]
+                .iter()
+                .any(|e| matches!(e, JobEvent::Resumed { .. })),
+            "{ev:?}"
+        );
+        assert_eq!(q.counters().mix_lock_waits, 1);
+    }
+
+    #[test]
+    fn cancel_queued_and_running_jobs() {
+        let fx = fixture("jobs-cancel");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let req = || JobRequest::new(JobKind::Compile, &fx.project);
+        let a = q
+            .submit(&fx.token, &fx.tc, req().args(["sleep=30"]))
+            .unwrap();
+        let b = q.submit(&fx.token, &fx.tc, req().args(["x"])).unwrap();
+        b.cancel();
+        let rb = b.wait(T).unwrap();
+        assert_eq!(
+            rb.outcome,
+            Outcome::Cancelled {
+                started: false,
+                exit: None
+            }
+        );
+        assert!(rb.run_id.is_none());
+        let t0 = Instant::now();
+        a.cancel();
+        let ra = a.wait(T).unwrap();
+        assert!(
+            matches!(ra.outcome, Outcome::Cancelled { started: true, .. }),
+            "{ra:?}"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        // Nothing of the cancelled tree is left.
+        let rec = fx
+            .sup
+            .audit()
+            .iter()
+            .find(|r| Some(r.run_id) == ra.run_id)
+            .cloned()
+            .unwrap();
+        assert!(matches!(rec.state, ide_proc::JobState::Finished { .. }));
+    }
+
+    type Seen = Arc<StdMutex<Vec<Priority>>>;
+
+    fn recorder(q: &JobQueue) -> (BackgroundId, Seen) {
+        let seen: Seen = Arc::new(StdMutex::new(Vec::new()));
+        let s = seen.clone();
+        let id = q.add_background(Arc::new(move |p: Priority| s.lock().unwrap().push(p)));
+        (id, seen)
+    }
+
+    #[test]
+    fn expert_priority_follows_user_cpu_jobs() {
+        let fx = fixture("jobs-prio");
+        let q = JobQueue::with_policy(
+            fx.sup.clone(),
+            PriorityPolicy::Dynamic {
+                during: Priority::Low,
+            },
+        );
+        let (_, seen) = recorder(&q);
+        // Not CPU work: no change.
+        q.submit(
+            &fx.token,
+            &fx.tc,
+            JobRequest::new(JobKind::DepsGet, &fx.project),
+        )
+        .unwrap()
+        .wait(T)
+        .unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+        // Two user compiles back to back on one root, a test alongside: lowered once,
+        // restored once after the last.
+        let req = |k| JobRequest::new(k, &fx.project).args(["sleep=0.2"]);
+        let a = q.submit(&fx.token, &fx.tc, req(JobKind::Compile)).unwrap();
+        assert_eq!(*seen.lock().unwrap(), [Priority::Low]);
+        assert_eq!(q.user_work_running(), 1);
+        let b = q
+            .submit(&fx.token, &fx.tc, req(JobKind::Compile).args(["2"]))
+            .unwrap();
+        let c = q.submit(&fx.token, &fx.tc, req(JobKind::Test)).unwrap();
+        for h in [&a, &b, &c] {
+            h.wait(T).unwrap();
+        }
+        assert_eq!(*seen.lock().unwrap(), [Priority::Low, Priority::Normal]);
+        assert_eq!(q.user_work_running(), 0);
+        // Warm-on-open and IDE jobs are not user work.
+        q.submit(
+            &fx.token,
+            &fx.tc,
+            JobRequest::new(JobKind::Compile, &fx.project).origin(Origin::WarmOnOpen),
+        )
+        .unwrap()
+        .wait(T)
+        .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn fixed_policy_lowers_at_registration_only() {
+        let fx = fixture("jobs-fixed");
+        let q = JobQueue::with_policy(
+            fx.sup.clone(),
+            PriorityPolicy::Fixed {
+                level: Priority::Low,
+            },
+        );
+        let (id, seen) = recorder(&q);
+        assert_eq!(*seen.lock().unwrap(), [Priority::Low]);
+        q.submit(
+            &fx.token,
+            &fx.tc,
+            JobRequest::new(JobKind::Compile, &fx.project),
+        )
+        .unwrap()
+        .wait(T)
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), [Priority::Low]);
+        q.remove_background(id);
+        assert_eq!(
+            JobQueue::new(fx.sup.clone()).priority_policy(),
+            PriorityPolicy::auto()
+        );
+    }
+
+    /// Nice value of `pid` (Linux), from `/proc/<pid>/stat` field 19.
+    #[cfg(target_os = "linux")]
+    fn nice(pid: u32) -> Option<i32> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        s.rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(16)?
+            .parse()
+            .ok()
+    }
+
+    #[test]
+    fn warm_on_open_runs_lowered() {
+        let fx = fixture("jobs-warm");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let h = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project)
+                    .args(["sleep=0.5"])
+                    .origin(Origin::WarmOnOpen),
+            )
+            .unwrap();
+        let Some(JobState::Running { pid: Some(pid), .. }) = h.state() else {
+            panic!("{:?}", h.state());
+        };
+        #[cfg(target_os = "linux")]
+        assert_eq!(nice(pid), Some(10));
+        let _ = pid;
+        assert!(h.wait(T).unwrap().outcome.success());
+        assert_eq!(
+            q.counters().compile_redundant,
+            0,
+            "warm-on-open is excepted"
+        );
+    }
+
+    #[test]
+    fn compile_redundant_counts_unrequested_compiles() {
+        let fx = fixture("jobs-redundant");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let ide = Origin::Ide {
+            reason: "test: a compile nobody asked for",
+        };
+        // A user compile and an IDE deps.get are fine.
+        for r in [
+            JobRequest::new(JobKind::Compile, &fx.project),
+            JobRequest::new(JobKind::DepsGet, &fx.project).origin(ide),
+            JobRequest::new(JobKind::Format, &fx.project)
+                .args(["--no-compile"])
+                .origin(ide),
+        ] {
+            q.submit(&fx.token, &fx.tc, r).unwrap().wait(T).unwrap();
+        }
+        assert_eq!(q.counters().compile_redundant, 0);
+        // An IDE-started compile is not.
+        let r = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Task("phx.server".into()), &fx.project).origin(ide),
+            )
+            .unwrap()
+            .wait(T)
+            .unwrap();
+        assert_eq!(r.origin, ide);
+        assert_eq!(q.counters().compile_redundant, 1);
+        // `mix format` may compile (formatter plugins), so an IDE-started one counts.
+        q.submit(
+            &fx.token,
+            &fx.tc,
+            JobRequest::new(JobKind::Format, &fx.project).origin(ide),
+        )
+        .unwrap()
+        .wait(T)
+        .unwrap();
+        assert_eq!(q.counters().compile_redundant, 2);
+        // The queue's own runs are known to the audit scan.
+        assert!(q.scan_audit().is_empty());
+        // A reservation's run is requested work.
+        let mix = fx.tc.command(ToolKind::Mix).unwrap();
+        let res = q
+            .reserve(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Test, &fx.project),
+            )
+            .unwrap();
+        assert!(res.wait_granted(T));
+        let mut p = fx
+            .token
+            .spawn(&fx.sup, &mix.clone().args(["test"]).cwd(&fx.project))
+            .unwrap();
+        res.attach_run(p.run_id());
+        let exit = p.wait().unwrap();
+        res.finish(Some(exit));
+        assert!(q.scan_audit().is_empty());
+        let rec = q.records().into_iter().last().unwrap();
+        assert_eq!(rec.argv[1], "test");
+        assert!(rec.outcome.success());
+        // A compile that bypassed the queue is found by the audit scan, once.
+        let mut p = fx
+            .token
+            .spawn(&fx.sup, &mix.args(["compile"]).cwd(&fx.project))
+            .unwrap();
+        p.wait().unwrap();
+        assert_eq!(q.scan_audit(), [p.run_id()]);
+        assert!(q.scan_audit().is_empty());
+        assert_eq!(q.counters().compile_redundant, 3);
+        // Toolchain probes and other non-Mix runs never count.
+        assert!(
+            fx.sup
+                .audit()
+                .iter()
+                .any(|r| r.argv.iter().any(|a| a == "-e")),
+            "the resolution probe is in the audit log"
+        );
+    }
+
+    #[test]
+    fn reservation_queues_and_is_granted() {
+        let fx = fixture("jobs-reserve");
+        let q = JobQueue::with_policy(
+            fx.sup.clone(),
+            PriorityPolicy::Dynamic {
+                during: Priority::Low,
+            },
+        );
+        let (_, seen) = recorder(&q);
+        let a = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project).args(["sleep=0.3"]),
+            )
+            .unwrap();
+        let r = q
+            .reserve(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Test, &fx.project).mix_env("dev"),
+            )
+            .unwrap();
+        assert!(!r.is_granted());
+        assert!(matches!(
+            r.state(),
+            Some(JobState::Queued { position: 1, .. })
+        ));
+        assert!(r.wait_granted(T));
+        assert!(a.wait(T).unwrap().outcome.success());
+        r.note_stderr_line("Waiting for lock on the build directory (held by process 9)");
+        assert!(matches!(
+            r.state(),
+            Some(JobState::WaitingForMix {
+                held_by: Some(9),
+                ..
+            })
+        ));
+        r.note_stderr_line("Compiling 2 files (.ex)");
+        assert!(matches!(r.state(), Some(JobState::Running { .. })));
+        let id = r.id();
+        r.finish(Some(ExitInfo::Code(1)));
+        let rec = q.records().into_iter().find(|x| x.id == id).unwrap();
+        assert_eq!(
+            rec.outcome,
+            Outcome::Completed {
+                exit: Some(ExitInfo::Code(1))
+            }
+        );
+        // Lowered during the compile and the reservation, restored once after.
+        assert_eq!(*seen.lock().unwrap(), [Priority::Low, Priority::Normal]);
+        // Dropping an ungranted reservation withdraws it.
+        let a = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project).args(["sleep=0.2"]),
+            )
+            .unwrap();
+        let r = q
+            .reserve(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project),
+            )
+            .unwrap();
+        let id = r.id();
+        drop(r);
+        a.wait(T).unwrap();
+        let rec = q.records().into_iter().find(|x| x.id == id).unwrap();
+        assert_eq!(
+            rec.outcome,
+            Outcome::Cancelled {
+                started: false,
+                exit: None
+            }
+        );
+    }
+
+    #[test]
+    fn revocation_ends_the_projects_jobs() {
+        let mut fx = fixture("jobs-revoke");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let req = |a: &str| JobRequest::new(JobKind::Compile, &fx.project).args([a]);
+        let a = q.submit(&fx.token, &fx.tc, req("sleep=30")).unwrap();
+        let b = q.submit(&fx.token, &fx.tc, req("x")).unwrap();
+        let rev = fx.store.revoke(&fx.project).unwrap().unwrap();
+        let stopping = q.revoke(&rev);
+        let ra = a.wait(T).unwrap();
+        let rb = b.wait(T).unwrap();
+        assert_eq!(stopping, [ra.run_id.unwrap()]);
+        assert_eq!(ra.outcome, Outcome::Revoked { started: true });
+        assert_eq!(rb.outcome, Outcome::Revoked { started: false });
+        // The revoked token's runs need no further stopping.
+        assert!(rev.to_stop(&fx.sup.audit()).is_empty());
+    }
+}

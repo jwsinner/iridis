@@ -23,6 +23,11 @@
 //!   probed by Mix in trusted projects ([`project::probe`]), re-probed on change
 //!   ([`project::reprobe`]).
 //!
+//! Ticket C-05:
+//!
+//! - [`jobs`]: the job runner: one queue per build root, Mix-lock awareness, job records,
+//!   Expert's priority while user jobs run, and the `compile.redundant` counter (T5).
+//!
 //! Decisions: ADR 0050 (window, Expert pin, Mix lock and JSON findings), ADR 0051
 //! (resolution order, version managers, shims, login shell), ADRs 0130-0135 (trust store,
 //! enforcement, provisional model, probe, re-probe, GUI integration). The GUI contract is
@@ -32,6 +37,7 @@ pub mod decl;
 pub mod doctor;
 pub mod env;
 pub mod inspect;
+pub mod jobs;
 pub mod manager;
 pub mod probe;
 pub mod project;
