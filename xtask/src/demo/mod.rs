@@ -309,6 +309,16 @@ fn check(exe: &Path, shaders: &BTreeMap<String, Vec<u8>>, reference: Option<&Pat
         )),
         Err(e) => errors.push(format!("embedded shaders: {e}")),
     }
+    // gpui's build script embeds resources/windows/gpui.manifest.xml (embed-resource, which
+    // fails the build if it can't): per-monitor DPI awareness, Common Controls 6, asInvoker.
+    let manifest = app_manifest(&bytes);
+    match manifest {
+        Some(m) if m.windows(12).any(|w| w == b"PerMonitorV2") => report.push(format!(
+            "manifest: embedded ({} bytes, PerMonitorV2, Common-Controls 6.0)",
+            m.len()
+        )),
+        _ => errors.push("no application manifest with PerMonitorV2 DPI awareness".into()),
+    }
     if let Some(r) = reference {
         let rb = read(r)?;
         let ri = pe::parse(&rb).map_err(|e| format!("{}: {e}", r.display()))?;
@@ -348,6 +358,11 @@ fn check(exe: &Path, shaders: &BTreeMap<String, Vec<u8>>, reference: Option<&Pat
             Ok(_) => report.push("reference: WARNING its shaders differ from ours".into()),
             Err(e) => report.push(format!("reference: WARNING its shaders do not map: {e}")),
         }
+        report.push(if app_manifest(&rb) == manifest {
+            "reference: same application manifest".into()
+        } else {
+            "reference: WARNING application manifest differs".into()
+        });
         if ri.subsystem != info.subsystem || ri.machine != info.machine {
             report.push("reference: WARNING machine or subsystem differs".into());
         }
@@ -362,6 +377,15 @@ fn check(exe: &Path, shaders: &BTreeMap<String, Vec<u8>>, reference: Option<&Pat
             report.join("\n")
         ))
     }
+}
+
+/// The embedded side-by-side manifest (`<assembly …>…</assembly>`), if any.
+fn app_manifest(exe: &[u8]) -> Option<&[u8]> {
+    let start = b"<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\"";
+    let end = b"</assembly>";
+    let i = exe.windows(start.len()).position(|w| w == start)?;
+    let len = exe[i..].windows(end.len()).position(|w| w == end)?;
+    Some(&exe[i..i + len + end.len()])
 }
 
 fn home() -> Res<PathBuf> {
