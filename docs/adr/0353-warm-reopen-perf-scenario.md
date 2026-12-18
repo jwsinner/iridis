@@ -75,7 +75,7 @@ With `IRIDIS_FIXTURES_DIR` pointing at an empty directory the scenarios are skip
 the note `skipped (fixture phoenix-with-deps not fetched into … (run cargo xtask fixtures
 fetch phoenix-with-deps))`, and the rest of the run goes on.
 
-## Proposed perf/e2e.toml text (append after `ttw-library-git`)
+## Proposed perf/e2e.toml text (append at the end of the file)
 ```toml
 
 # ---- Warm reopen of a project with dependencies (P-06, ADR 0353) --------------------------
