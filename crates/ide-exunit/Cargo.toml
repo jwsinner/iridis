@@ -21,6 +21,12 @@ ide-runtime = { path = "../ide-runtime" }
 [dev-dependencies]
 # Allocation assertions for the per-event model and catalog updates (tickets §3.4).
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
+gungraun = "0.20.1"
+
+# Instruction counts: discovery of one file, per-event model + catalog update, value diff.
+[[bench]]
+name = "instr_exunit"
+harness = false
 
 [lints]
 workspace = true

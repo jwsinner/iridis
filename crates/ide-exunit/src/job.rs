@@ -172,11 +172,11 @@ impl TestJob {
         self.cancel.store(true, Ordering::Release);
     }
 
-    /// The run, once started.
+    /// The run, once started; kept after the end (its console feeds the cockpit).
     pub fn run(&self) -> Option<&Run> {
         match &self.phase {
             Phase::Running(r) => Some(r),
-            _ => None,
+            _ => self.finished.as_deref(),
         }
     }
 

@@ -37,6 +37,10 @@ shows, which spans runs (the catalog, ADR 0252).
 Option A.
 - Targets: `Suite` (root), `App`, `File`, `Line(file, line)`, `Node` (module, describe,
   test, doctest or generated placeholder), `FailedOnly` (the catalog's current failures).
+  A module is always `<file> --only module:<Name>`: like test and describe locations it is
+  an explicit selection, so it overrides `test_helper.exs` excludes (a plain path would
+  not). Checked against real Mix: all 72 node and failed-only targets of the library and
+  umbrella fixtures select exactly their tests (`tests/phase_d.rs`).
   Each command runs from the app directory (root-relative `apps/<app>/…` paths from the root
   when failures span apps). A `note` says when a command selects more than the target.
 - `TestJob::start(queue, runner, project, toolchain, project_root, request, opts, job)`
@@ -58,8 +62,8 @@ Option A.
 
 ## Consequences
 - `TestJob` consumes `RunEvent`s as `TestJobEvent::Run(…)` and returns its own `Finished`.
-- A plain file target does not override `test_helper.exs` excludes (Mix behaviour); the GUI
-  shows excluded tests as such.
+- File, app and suite targets are plain paths and keep `test_helper.exs` excludes (Mix CLI
+  behaviour); the GUI shows the excluded tests as such.
 
 ## How to overrule
 Use name filters everywhere by making `pick` return `Pick::Filter` for tests; or bypass the

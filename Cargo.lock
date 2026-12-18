@@ -4701,6 +4701,7 @@ dependencies = [
 name = "ide-exunit"
 version = "0.0.1"
 dependencies = [
+ "gungraun",
  "ide-index",
  "ide-mix",
  "ide-perf",

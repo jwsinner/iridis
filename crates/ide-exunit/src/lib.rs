@@ -13,6 +13,11 @@
 //! - [`TestRun::rerun_test`], [`TestRun::rerun_selection`], [`TestRun::rerun_failed`]: the
 //!   exact commands for the TE-04 actions.
 //!
+//! - Phase D (W2 cockpit core): [`Discoverer`] and [`Catalog`] (static discovery, stable
+//!   identities, reconciliation with runs), [`Target`] → exact commands, [`TestJob`] (runs
+//!   through the C-05 job queue), [`FailureView`] (cockpit data), [`StaleRunner`] (stale
+//!   tests on save). ADRs 0250–0256.
+//!
 //! The API for the GUI is described in `crates/ide-exunit/README.md`. Decisions: ADRs
 //! 0090 (payload encoding), 0091 (event schema, versioning and run outcomes), 0092
 //! (formatter build and loading), 0093 (project formatters and `test_helper.exs`), 0094

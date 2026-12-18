@@ -53,9 +53,10 @@ engine decides the test tree.
 ## Reasoning
 1. **Performance.** Discovery is a cold path over whole test trees; the scanner is the
    fastest engine the project has, and the declaration pass reuses its tokens, so the cost
-   over the existing scan is one walk over a `Vec` of 16-byte tokens. Buffers are reused, so
-   rediscovering a saved file allocates nothing in steady state. Numbers:
-   `docs/perf/d-exunit.md`.
+   over the existing scan is one walk over a `Vec` of 16-byte tokens. The scanner's and
+   discoverer's buffers are reused across files. Numbers (`docs/perf/d-exunit.md`): 5,857
+   tests in hexpm's and its deps' 337 test files in 16.6 ms cold, 19.2 ms with the reads;
+   unchanged files are skipped by content hash.
 2. **Developer experience.** No change to extraction, the grammar or the reparse path; the
    ExUnit-specific rules (names, tag precedence) sit next to the code that reconciles them
    with runtime events, and are unit-tested against ExUnit's documented behaviour, then

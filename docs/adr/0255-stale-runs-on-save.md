@@ -13,9 +13,11 @@ projects (§9.2), and its result is what `s2f.test` measures for stale runs.
   or modules they depend on at compile/runtime, changed since the last `--stale` run; the
   manifest lives in the test build root, so runs share that root's lock with every other test
   run. A run that is interrupted does not record its manifest, so the next `--stale` selects
-  the same files again (checked on the library fixture, `tests/phase_d.rs`).
+  the same files again (checked: a stale run cancelled for a user run, then re-armed, ran
+  all 80 tests of its generated project, `tests/phase_d.rs`). After editing one module of
+  the library fixture, `--stale` ran only the test module referencing it.
 - Editors save in bursts: "save all", format-on-save rewriting the buffer, auto-save on focus
-  loss. A burst spans tens of milliseconds; a debounce of 150 ms coalesces it while adding
+  loss. Such a burst is expected to span tens of milliseconds (not measured here); a debounce of 150 ms coalesces it while adding
   little to `s2f.test` (the run itself takes ≥ 0.5 s of toolchain time).
 - The queue serialises jobs per build root; a stale run queued first would make a user run
   wait for it, which T6 forbids.

@@ -163,7 +163,8 @@ impl Catalog {
         let single = self.test_modules_in(f) <= 1;
         let module = self.str(node.module);
         Ok(match node.kind {
-            NodeKind::Module if single => (Pick::Location(file), None),
+            // Always a filter: a module is an explicit selection, so like a test or describe
+            // location it overrides `test_helper.exs` excludes (a plain path would not).
             NodeKind::Module => (
                 Pick::Filter {
                     file,
