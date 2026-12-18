@@ -137,6 +137,13 @@ note = "The JSON module was added in Elixir 1.18; every cell has it. Checked by 
 results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
 
 [[row]]
+capability = "Project probe: Mix evaluates mix.exs without compiling (MX-01, §8.4)"
+provider = "Mix (Mix.Project.in_project, apps_paths)"
+alpha = "required"
+note = "ide-mix project probe (crates/ide-mix/elixir/project_probe.ex; ADRs 0133-0134): apps, elixirc/erlc/test paths, deps declarations with options, build/deps/lock/config paths, environments, per MIX_ENV, as schema-1 JSON written to a file. Verified on Linux by the ide-mix `probe` tests on the library and umbrella fixtures (golden JSON), noisy stdout, raising/halting/hanging mix.exs (file-mode fallback with reason, timeout stops the tree), project files byte-identical, revoke stops a running VM. probe.time 292-309 ms warm per cell (docs/perf/c-02-probe.md). Windows: CI toolchain-windows; macOS not yet run."
+results = { "elixir-1.20/otp-29" = "supported", "elixir-1.20/otp-28" = "supported", "elixir-1.19/otp-28" = "supported", "elixir-1.19/otp-27" = "supported" }
+
+[[row]]
 capability = "Node.list(:hidden); net_kernel monitoring with node type info"
 provider = "OTP"
 alpha = "dagger"
