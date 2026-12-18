@@ -71,6 +71,7 @@ pub struct Workspace {
     probe_doc: Option<(PathBuf, SharedString)>,
     tasks: Vec<Task<()>>,
     first_render: bool,
+    window: AnyWindowHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -89,13 +90,14 @@ impl Workspace {
     pub fn new(
         startup: Startup,
         prefetch: Option<Prefetch>,
+        recovery: Option<std::sync::mpsc::Receiver<Vec<crate::recovery::Offer>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         crate::file_tree::bind_keys(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|_| OutlineView::new());
-        let editors = cx.new(|_| Editors::new());
+        let editors = cx.new(Editors::new);
         let status = cx.new(|_| StatusBar::new());
         let services = cx.new(ProjectServices::new);
 
@@ -135,8 +137,8 @@ impl Workspace {
                     EditorsEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                     }
-                    EditorsEvent::Saved(path, text) => {
-                        this.reoutline_file(path.clone(), text.clone(), cx)
+                    EditorsEvent::Outline(path, outline) => {
+                        this.patch_outline(path.clone(), outline.clone(), cx)
                     }
                 },
             ),
@@ -179,9 +181,13 @@ impl Workspace {
             probe_doc: None,
             tasks: Vec::new(),
             first_render: true,
+            window: window.window_handle(),
             focus: cx.focus_handle(),
             _subs: subs,
         };
+        if let Some(rx) = recovery {
+            this.await_recovery(rx, window, cx);
+        }
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
@@ -378,6 +384,9 @@ impl Workspace {
         }
         self.ttw.s1_marked = true;
         perf::reached(Phase::FileVisible, cx);
+        if crate::perf_edit::active() {
+            crate::perf_edit::start(self.editors.clone(), self.window, cx);
+        }
     }
 
     /// Hands the restored active file to the services once the outline names the project's
@@ -458,8 +467,14 @@ impl Workspace {
         self.offer_probe_doc(cx);
     }
 
-    /// Re-outline one saved file (off-thread) and patch the Application view.
-    fn reoutline_file(&mut self, path: PathBuf, text: SharedString, cx: &mut Context<Self>) {
+    /// An open file's symbols changed (typing paused, or its whole parse landed): patch its
+    /// entry in the Application view if its outline differs.
+    fn patch_outline(
+        &mut self,
+        path: PathBuf,
+        outline: adapter::FileOutline,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.root.as_ref() else {
             return;
         };
@@ -470,36 +485,204 @@ impl Workspace {
         if !crate::languages::is_elixir_source(&rel) || !self.outline.read(cx).is_loaded() {
             return;
         }
-        let source = self.outline_source.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let outline_path = path.clone();
-            let outline = cx
+        let files = &mut self.outline_files;
+        match files.iter().position(|f| f.1 == path) {
+            Some(i) if files[i].2 == outline => return,
+            Some(i) if outline.modules.is_empty() => {
+                files.remove(i);
+            }
+            Some(i) => files[i].2 = outline,
+            None if !outline.modules.is_empty() => {
+                let at = files.partition_point(|f| f.0 < rel);
+                files.insert(at, (rel, path, outline));
+            }
+            None => return,
+        }
+        let files = self.outline_files.clone();
+        self.outline.update(cx, |o, cx| {
+            let (name, ms) = o.build_info();
+            o.set_outline(files, name, ms, cx)
+        });
+        self.symbol_items = None;
+    }
+
+    /// Waits (off the UI thread) for the startup recovery triage, then offers what it found.
+    fn await_recovery(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<Vec<crate::recovery::Offer>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let offers = cx
                 .background_executor()
-                .spawn(async move { source.outline(&outline_path, &text) })
+                .spawn(async move { rx.recv().unwrap_or_default() })
                 .await;
-            this.update(cx, |this, cx| {
-                let files = &mut this.outline_files;
-                match files.iter().position(|f| f.1 == path) {
-                    Some(i) if outline.modules.is_empty() => {
-                        files.remove(i);
-                    }
-                    Some(i) => files[i].2 = outline,
-                    None if !outline.modules.is_empty() => {
-                        let at = files.partition_point(|f| f.0 < rel);
-                        files.insert(at, (rel, path, outline));
-                    }
-                    None => return,
-                }
-                let files = this.outline_files.clone();
-                this.outline.update(cx, |o, cx| {
-                    let (name, ms) = o.build_info();
-                    o.set_outline(files, name, ms, cx)
-                });
-                this.symbol_items = None;
+            this.update_in(cx, |this, window, cx| {
+                this.offer_recovery(offers, false, window, cx)
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// "Restore Unsaved Changes…": re-reads the snapshots put off earlier.
+    fn restore_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let offers = cx
+                .background_executor()
+                .spawn(async move { crate::recovery::held() })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.offer_recovery(offers, true, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The recovery dialog (G7): unsaved text from a session that ended without saving.
+    /// Restore / Discard act on every listed file; Decide Later (or Escape) keeps them.
+    fn offer_recovery(
+        &mut self,
+        offers: Vec<crate::recovery::Offer>,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::dialog::DialogFooter;
+        if offers.is_empty() {
+            if asked {
+                self.status.update(cx, |s, cx| {
+                    s.notice("No unsaved changes to restore".into(), cx)
+                });
+            }
+            return;
+        }
+        log::info!("recovery: offering {} file(s)", offers.len());
+        let rows: Rc<Vec<(SharedString, SharedString, bool)>> = Rc::new(
+            offers
+                .iter()
+                .map(|o| {
+                    let path = o.rec.path.as_deref().unwrap_or(std::path::Path::new(""));
+                    let shown = self
+                        .root
+                        .as_deref()
+                        .and_then(|r| path.strip_prefix(r).ok())
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let lines = o.rec.text.lines().count();
+                    let mut detail = format!("{lines} lines");
+                    let warn = o.missing || o.disk_changed;
+                    if o.missing {
+                        detail.push_str(" · the file was deleted since");
+                    } else if o.disk_changed {
+                        detail.push_str(" · the file changed on disk since");
+                    }
+                    (SharedString::from(shown), SharedString::from(detail), warn)
+                })
+                .collect(),
+        );
+        let recs: Rc<Vec<ide_doc::Recovered>> =
+            Rc::new(offers.into_iter().map(|o| o.rec).collect());
+        let weak = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog: Dialog, _, cx| {
+            let theme = cx.theme();
+            let (muted, warn_color, mono) = (
+                theme.muted_foreground,
+                theme.warning,
+                theme.mono_font_family.clone(),
+            );
+            let list = rows.iter().map(|(path, detail, warn)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .py_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_family(mono.clone())
+                            .child(path.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if *warn { warn_color } else { muted })
+                            .child(detail.clone()),
+                    )
+            });
+            let restore = {
+                let (weak, recs) = (weak.clone(), recs.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    let recs = recs.clone();
+                    weak.update(cx, |this, cx| {
+                        this.editors.update(cx, |e, cx| {
+                            for rec in recs.iter() {
+                                e.restore_recovered(rec.clone(), window, cx);
+                            }
+                        })
+                    })
+                    .ok();
+                }
+            };
+            let discard = {
+                let recs = recs.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    for rec in recs.iter() {
+                        if let Err(e) = rec.discard() {
+                            log::warn!("recovery: discard {}: {e}", rec.file.display());
+                        }
+                    }
+                    log::info!("recovery: {} snapshot(s) discarded by the user", recs.len());
+                }
+            };
+            let count = rows.len();
+            dialog
+                .title(if count == 1 {
+                    "Restore unsaved changes?".to_owned()
+                } else {
+                    format!("Restore unsaved changes to {count} files?")
+                })
+                .w(px(560.))
+                .close_button(false)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_sm().text_color(muted).child(
+                            "Iridis closed without saving these files. Restore puts the \
+                             unsaved text back in the editor (not saved yet; Undo returns to \
+                             the file on disk).",
+                        ))
+                        .child(div().flex().flex_col().children(list)),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("recovery-discard")
+                                .label("Discard")
+                                .ghost()
+                                .on_click(discard),
+                        )
+                        .child(
+                            Button::new("recovery-later")
+                                .label("Decide Later")
+                                .outline()
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("recovery-restore")
+                                .label("Restore")
+                                .primary()
+                                .on_click(restore),
+                        ),
+                )
         });
-        self.tasks.push(task);
     }
 
     fn open_file(
@@ -556,8 +739,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let dirty = self.editors.read(cx).dirty_count();
+        let dirty = self.editors.update(cx, |e, _| e.dirty_count());
         if dirty == 0 {
+            // Nothing unsaved: drop the (clean) documents' snapshots, if any.
+            self.editors.update(cx, |e, _| e.shutdown());
             return true;
         }
         let msg = if dirty == 1 {
@@ -596,6 +781,8 @@ impl Workspace {
                     _ => false,
                 };
                 if close {
+                    // Saved, or the user chose to drop the edits: no recovery next start.
+                    this.editors.update(cx, |e, _| e.shutdown());
                     if then_quit {
                         cx.quit();
                     } else {
@@ -834,6 +1021,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::perf_edit::active() {
+            crate::perf_edit::frame_started();
+        }
         if self.first_render {
             self.first_render = false;
             window.on_next_frame(|_, cx| perf::reached(Phase::FirstFrame, cx));
@@ -949,6 +1139,30 @@ impl Render for Workspace {
                     cx.open_with_system(&dir);
                 }
             }))
+            // Editor commands keep (or, from the palette, give back) the editor's focus.
+            .on_action(cx.listener(|this, _: &ToggleComment, window, cx| {
+                this.editors.update(cx, |e, cx| {
+                    e.toggle_comment(window, cx);
+                    e.focus_active(window, cx);
+                })
+            }))
+            .on_action(cx.listener(|this, _: &FoldAll, window, cx| {
+                this.editors.update(cx, |e, cx| {
+                    e.fold_all(true, cx);
+                    e.focus_active(window, cx);
+                })
+            }))
+            .on_action(cx.listener(|this, _: &UnfoldAll, window, cx| {
+                this.editors.update(cx, |e, cx| {
+                    e.fold_all(false, cx);
+                    e.focus_active(window, cx);
+                })
+            }))
+            .on_action(
+                cx.listener(|this, _: &RestoreUnsaved, window, cx| {
+                    this.restore_unsaved(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.confirm_close(true, window, cx) {
                     cx.quit();

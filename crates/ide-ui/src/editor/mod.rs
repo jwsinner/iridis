@@ -1,0 +1,1273 @@
+//! Editor area: tabs over gpui-kit `EditorState`s bound to `ide-doc` (ADR 0121, 0150).
+//!
+//! **Text ownership.** [`ide_doc::DocStore`] (one per window, owned here) holds the canonical
+//! text of every open file; each tab's `EditorState` is a view whose edits reach the store
+//! through `InputEditsEvent` → `Document::sync_from_view` (the store adopts the editor's rope,
+//! no second copy). Versions, the dirty state (undo back to the saved text clears it, checked
+//! when typing pauses), conflict-checked background saves, recovery snapshots (`tick()` once
+//! a second) and read-only lossy files all come from ide-doc. The editor's undo is
+//! authoritative.
+//!
+//! **Syntax.** Elixir tabs keep one `ide_index::ParsedFile` ([`syntax::DocParse`]) that the
+//! editor's highlighter keeps current on every edit (tree only); when typing pauses
+//! ([`PAUSE`]) the tab's symbols are re-extracted, the Application view is patched
+//! ([`EditorsEvent::Outline`]) and the breadcrumbs follow. Large files open with a
+//! first-screen parse and parse whole in the background.
+
+pub mod breadcrumbs;
+pub mod elixir;
+pub mod syntax;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::input::{
+    Editor, EditorState, InputEditsEvent, Position, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle,
+};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_doc::{DocId, DocStore, LoadedFile, Recovered, SaveError, ViewEdit};
+use ide_index::ParsedFile;
+
+use crate::languages::{self, Lang};
+use crate::outline::adapter::{self, FileOutline};
+use breadcrumbs::Breadcrumbs;
+use syntax::{DocParse, SharedParse};
+
+/// Typing pause after which symbols, outline, breadcrumbs and the dirty state are refreshed.
+pub const PAUSE: Duration = Duration::from_millis(150);
+/// Recovery snapshot cadence (`DocStore::tick`).
+const TICK: Duration = Duration::from_secs(1);
+
+/// A file read for opening (built on a background thread).
+pub struct Loaded {
+    /// The decoded file.
+    pub file: LoadedFile,
+    /// A copy of its text for the editor (the store compares the editor's rope with `file`).
+    pub text: SharedString,
+    /// Elixir only: the parse, and whether it covers only the first screen.
+    pub parse: Option<(ParsedFile, bool)>,
+}
+
+/// Reads `path` and, for Elixir, parses it (whole, or the first screen through `line` for
+/// large files). Blocking: run it off the UI thread.
+pub fn load(path: &Path, line: Option<u32>) -> std::io::Result<Loaded> {
+    let file = LoadedFile::read(path)?;
+    Ok(loaded(file, path, line))
+}
+
+fn loaded(file: LoadedFile, path: &Path, line: Option<u32>) -> Loaded {
+    let text = SharedString::from(file.text().to_owned());
+    let parse = languages::for_path(path)
+        .is_elixir()
+        .then(|| syntax::parse_for_open(file.text(), line));
+    Loaded { file, text, parse }
+}
+
+/// One open file.
+pub struct Tab {
+    /// Absolute path.
+    pub path: PathBuf,
+    /// File name.
+    pub title: SharedString,
+    /// Path shown in the status bar (project-relative when possible).
+    pub display_path: SharedString,
+    /// Editor language.
+    pub lang: Lang,
+    /// The editor.
+    pub state: Entity<EditorState>,
+    /// The document in the store.
+    doc: DocId,
+    /// Elixir: the parse shared with the editor's highlighter.
+    parse: Option<SharedParse>,
+    /// Unsaved changes (ide-doc's dirty state, cached for rendering).
+    pub dirty: bool,
+    /// Opened lossily (not UTF-8): saving is disabled.
+    pub read_only: bool,
+    pause: Option<Task<()>>,
+    full_parse: Option<Task<()>>,
+    brackets: Option<RangeDecorationCollection>,
+    /// Cursor and parse version the cursor facts were last computed for.
+    facts_at: Option<(usize, u64, bool)>,
+    bracket_pair: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    _subs: [Subscription; 1],
+}
+
+/// Events for the workspace.
+pub enum EditorsEvent {
+    /// Active tab changed (or its file was replaced); status bar and window title follow.
+    ActiveChanged,
+    /// A tab's dirty state changed.
+    DirtyChanged,
+    /// A transient message for the status bar.
+    Notice(SharedString),
+    /// The active file of a [`Editors::restore`] is open, active and focused (asynchronous
+    /// restores only). Carries its path and text.
+    RestoredActive(PathBuf, SharedString),
+    /// The frame showing the restored active file has been drawn: `ttw.s1`'s "last file
+    /// visible and editable".
+    RestoredDrawn,
+    /// An open Elixir file's symbols were refreshed after an edit (typing paused or its full
+    /// parse landed): the Application view patches that file.
+    Outline(PathBuf, FileOutline),
+}
+
+/// The tabbed editor area.
+pub struct Editors {
+    store: DocStore,
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    root: Option<PathBuf>,
+    /// The restored active tab was inserted and its frame not yet drawn (see `render`).
+    restore_draw_pending: bool,
+    breadcrumbs: Entity<Breadcrumbs>,
+    /// Recovered texts waiting for their tab to open.
+    pending_recovery: Vec<Recovered>,
+    observe_active: Option<Subscription>,
+    scratch: String,
+    _tick: Task<()>,
+}
+
+impl EventEmitter<EditorsEvent> for Editors {}
+
+impl Editors {
+    /// No tabs. Starts the store (with recovery snapshots in the data directory) and its
+    /// snapshot timer.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let store = match crate::recovery::dir() {
+            Some(dir) => DocStore::with_recovery(dir.clone()).unwrap_or_else(|e| {
+                log::warn!("recovery snapshots disabled ({}): {e}", dir.display());
+                DocStore::new()
+            }),
+            None => DocStore::new(),
+        };
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if this.update(cx, |this, _| this.store.tick()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            store,
+            tabs: Vec::new(),
+            active: None,
+            root: None,
+            restore_draw_pending: false,
+            breadcrumbs: cx.new(|_| Breadcrumbs::new()),
+            pending_recovery: Vec::new(),
+            observe_active: None,
+            scratch: String::new(),
+            _tick: tick,
+        }
+    }
+
+    /// Set the project root (for display paths).
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+    }
+
+    /// The active tab.
+    pub fn active(&self) -> Option<&Tab> {
+        self.active.and_then(|i| self.tabs.get(i))
+    }
+
+    /// Number of tabs with unsaved changes (re-checking each against its saved text, so an
+    /// edit undone a moment ago does not count).
+    pub fn dirty_count(&mut self) -> usize {
+        for t in &mut self.tabs {
+            if let Some(d) = self.store.get_mut(t.doc) {
+                t.dirty = d.refresh_dirty();
+            }
+        }
+        self.tabs.iter().filter(|t| t.dirty).count()
+    }
+
+    /// Whether there are no tabs.
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    fn display_path(&self, path: &Path) -> SharedString {
+        let rel = self
+            .root
+            .as_deref()
+            .and_then(|r| path.strip_prefix(r).ok())
+            .unwrap_or(path);
+        SharedString::from(rel.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// Open `path` (or switch to it) and optionally put the cursor on `line` (0-based).
+    pub fn open(
+        &mut self,
+        path: PathBuf,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
+            self.activate(ix, window, cx);
+            if let Some(line) = line {
+                self.goto_line(line, window, cx);
+            }
+            return;
+        }
+        let read_path = path.clone();
+        let missing_ok = self
+            .pending_recovery
+            .iter()
+            .any(|r| r.path.as_deref() == Some(path.as_path()));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match load(&read_path, line) {
+                        // A recovered file deleted since: open it empty (saving recreates it).
+                        Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => {
+                            let f = LoadedFile::decode(Some(read_path.clone()), Vec::new(), None);
+                            Ok(loaded(f, &read_path, line))
+                        }
+                        r => r,
+                    }
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(loaded) => {
+                    this.insert_tab(path, loaded, line, true, window, cx);
+                }
+                Err(e) => {
+                    log::warn!("open {path:?}: {e}");
+                    cx.emit(EditorsEvent::Notice(
+                        format!("Could not open {}: {e}", path.display()).into(),
+                    ));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Restore tabs from the session (or the command line): `active` (one of `paths`) is
+    /// opened and focused first, so `ttw.s1` doesn't wait for the others; then the rest are
+    /// read in one background task and inserted around it in `paths` order, without changing
+    /// the active tab. Unreadable files are skipped (logged).
+    ///
+    /// `prefetched` is the active file's read (and parse) started in `main()`. If it has
+    /// already finished the tab is inserted now and its path and text are returned (the
+    /// caller is the workspace, mid-construction, so no event is sent); otherwise
+    /// [`EditorsEvent::RestoredActive`] follows once it is open.
+    pub fn restore(
+        &mut self,
+        paths: Vec<PathBuf>,
+        active: Option<PathBuf>,
+        prefetched: Option<Receiver<std::io::Result<Loaded>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, SharedString)> {
+        let active = active.or_else(|| paths.last().cloned())?;
+        let mut pending = prefetched;
+        let mut done = None;
+        if let Some(rx) = &pending {
+            match rx.try_recv() {
+                Ok(Ok(loaded)) => {
+                    let text = loaded.text.clone();
+                    self.insert_tab(active.clone(), loaded, None, true, window, cx);
+                    self.restore_draw_pending = true;
+                    done = Some((active.clone(), text));
+                    pending = None;
+                }
+                Ok(Err(e)) => {
+                    log::warn!("restore {active:?}: {e}");
+                    self.restore_draw_pending = true;
+                    done = Some((active.clone(), SharedString::new_static("")));
+                    pending = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => pending = None,
+            }
+        }
+        let first_done = done.is_some();
+        let order = paths.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if !first_done {
+                let first = active.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move {
+                        match pending.and_then(|rx| rx.recv().ok()) {
+                            Some(r) => r,
+                            None => load(&first, None),
+                        }
+                    })
+                    .await;
+                this.update_in(cx, |this, window, cx| match read {
+                    Ok(loaded) => {
+                        let text = loaded.text.clone();
+                        this.insert_tab(active.clone(), loaded, None, true, window, cx);
+                        this.restore_draw_pending = true;
+                        cx.emit(EditorsEvent::RestoredActive(active.clone(), text));
+                    }
+                    Err(e) => {
+                        log::warn!("restore {active:?}: {e}");
+                        this.restore_draw_pending = true;
+                        cx.notify();
+                        cx.emit(EditorsEvent::RestoredActive(
+                            active.clone(),
+                            SharedString::new_static(""),
+                        ));
+                    }
+                })
+                .ok();
+            }
+            let rest: Vec<PathBuf> = paths.into_iter().filter(|p| *p != active).collect();
+            if rest.is_empty() {
+                return;
+            }
+            let reads = cx
+                .background_executor()
+                .spawn(async move {
+                    rest.into_iter()
+                        .map(|p| {
+                            let r = load(&p, None);
+                            (p, r)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                for (p, r) in reads {
+                    match r {
+                        Ok(loaded) => this.insert_tab(p, loaded, None, false, window, cx),
+                        Err(e) => log::warn!("restore {p:?}: {e}"),
+                    }
+                }
+                this.reorder(&order);
+                cx.emit(EditorsEvent::ActiveChanged);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        done
+    }
+
+    /// Sort tabs into `order` (tabs not in it go last), keeping the active tab active.
+    fn reorder(&mut self, order: &[PathBuf]) {
+        let active = self.active.map(|a| self.tabs[a].path.clone());
+        let rank = |p: &Path| order.iter().position(|o| o == p).unwrap_or(usize::MAX);
+        self.tabs.sort_by_key(|t| rank(&t.path));
+        self.active = active.and_then(|a| self.tabs.iter().position(|t| t.path == a));
+    }
+
+    /// Paths of the open tabs, in order, and the active one (for the session).
+    pub fn session_tabs(&self) -> (Vec<PathBuf>, Option<PathBuf>) {
+        (
+            self.tabs.iter().map(|t| t.path.clone()).collect(),
+            self.active().map(|t| t.path.clone()),
+        )
+    }
+
+    fn insert_tab(
+        &mut self,
+        path: PathBuf,
+        loaded: Loaded,
+        line: Option<u32>,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A second open may have raced the first.
+        if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
+            if activate {
+                self.activate(ix, window, cx);
+            }
+            return;
+        }
+        if crate::perf_edit::active() {
+            crate::perf_edit::tab_inserting(&path, false);
+        }
+        let lang = languages::for_path(&path);
+        let Loaded { file, text, parse } = loaded;
+        let mut read_only = file.is_lossy();
+        let partial = parse.as_ref().is_some_and(|p| p.1);
+        let parse = parse.map(|(file, partial)| DocParse::new(file, partial));
+        let state = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(lang.id)
+                .folding(parse.is_some())
+                // No soft wrap (code-editor convention; VS Code's default): wrapping measures
+                // every line of the file on the first layout, ~30 ms per 10k lines (ADR 0150).
+                .soft_wrap(false)
+                .default_value(text)
+        });
+        if let Some(p) = &parse {
+            let factory = syntax::factory(p.clone());
+            state.update(cx, |s, cx| s.set_highlighter_factory(factory, cx));
+        }
+        let doc = {
+            let view = state.read(cx).text().clone();
+            match self.store.open_viewed(file, &view) {
+                Ok(opened) => opened.id,
+                Err(e) => {
+                    // The editor changed the text on load: never let it be saved.
+                    log::error!(
+                        "open {path:?}: the editor's text differs from the file ({e}); read-only"
+                    );
+                    read_only = true;
+                    self.store.create(&view.to_string())
+                }
+            }
+        };
+        if read_only {
+            state.update(cx, |s, cx| s.set_readonly(true, cx));
+            cx.emit(EditorsEvent::Notice(
+                "File is not valid UTF-8: opened read-only".into(),
+            ));
+        }
+        let sub = cx.subscribe(&state, |this, state, ev: &InputEditsEvent, cx| {
+            this.on_edits(&state, ev, cx)
+        });
+        let title = SharedString::from(
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+        let tab = Tab {
+            display_path: self.display_path(&path),
+            path: path.clone(),
+            title,
+            lang,
+            state,
+            doc,
+            parse,
+            dirty: false,
+            read_only,
+            pause: None,
+            full_parse: None,
+            brackets: None,
+            facts_at: None,
+            bracket_pair: None,
+            _subs: [sub],
+        };
+        let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
+        self.tabs.insert(ix, tab);
+        if partial {
+            self.start_full_parse(ix, cx);
+        }
+        if let Some(r) = self
+            .pending_recovery
+            .iter()
+            .position(|r| r.path.as_deref() == Some(path.as_path()))
+        {
+            let rec = self.pending_recovery.swap_remove(r);
+            self.apply_recovered(ix, rec, window, cx);
+        }
+        if crate::perf_edit::active() {
+            crate::perf_edit::tab_inserting(&path, true);
+        }
+        if !activate {
+            // Inserted after the active tab: the active index is unchanged.
+            return;
+        }
+        self.activate(ix, window, cx);
+        if let Some(line) = line {
+            self.goto_line(line, window, cx);
+        }
+    }
+
+    /// Every editor change: the store adopts the editor's rope; dirty state; pause timer.
+    fn on_edits(
+        &mut self,
+        state: &Entity<EditorState>,
+        ev: &InputEditsEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
+            return;
+        };
+        let tab = &mut self.tabs[ix];
+        let Some(doc) = self.store.get_mut(tab.doc) else {
+            return;
+        };
+        let synced = doc.sync_from_view(ev.edits().iter().map(|(e, after)| ViewEdit {
+            start: e.start_byte,
+            old_end: e.old_end_byte,
+            new_end: e.new_end_byte,
+            after,
+        }));
+        if let Err(e) = synced {
+            log::error!(
+                "{}: view sync failed ({e}); resyncing from the editor",
+                tab.title
+            );
+            let _ = doc.resync_from_view(state.read(cx).text());
+        }
+        let dirty = doc.is_dirty();
+        if dirty != tab.dirty {
+            tab.dirty = dirty;
+            cx.emit(EditorsEvent::DirtyChanged);
+            cx.notify();
+        }
+        let state = state.clone();
+        tab.pause = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            this.update(cx, |this, cx| this.on_pause(&state, cx)).ok();
+        }));
+    }
+
+    /// Typing paused: dirty re-check (undo to the saved text), symbols, outline, crumbs.
+    fn on_pause(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+        let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
+            return;
+        };
+        let tab = &mut self.tabs[ix];
+        tab.pause = None;
+        let Some(doc) = self.store.get_mut(tab.doc) else {
+            return;
+        };
+        let dirty = doc.refresh_dirty();
+        if dirty != tab.dirty {
+            tab.dirty = dirty;
+            cx.emit(EditorsEvent::DirtyChanged);
+            cx.notify();
+        }
+        if let Some(parse) = &tab.parse {
+            let mut p = parse.borrow_mut();
+            if !p.partial {
+                // Guard: the parse must be the document's text (~40 µs per MB).
+                if *doc.rope() != p.file.text() {
+                    log::error!(
+                        "{}: parse out of step with the document; reparsing",
+                        tab.title
+                    );
+                    p.file.set_text(&doc.text_string());
+                }
+                p.file.refresh_symbols();
+                let outline = adapter::outline_of(&p.file);
+                drop(p);
+                cx.emit(EditorsEvent::Outline(tab.path.clone(), outline));
+            }
+        }
+        if self.active == Some(ix) {
+            self.update_cursor_facts(cx);
+        }
+    }
+
+    /// Parses a partially parsed tab's whole text in the background, then installs it.
+    fn start_full_parse(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[ix];
+        let (Some(parse), Some(doc)) = (tab.parse.clone(), self.store.get(tab.doc)) else {
+            return;
+        };
+        let rope = doc.rope().clone();
+        let edits = parse.borrow().edits;
+        let state = tab.state.clone();
+        tab.full_parse = Some(cx.spawn(async move |this, cx| {
+            let t0 = Instant::now();
+            let file = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut s = String::with_capacity(rope.len());
+                    for c in rope.chunks() {
+                        s.push_str(c);
+                    }
+                    ParsedFile::new(s)
+                })
+                .await;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            this.update(cx, |this, cx| {
+                this.install_full_parse(&state, file, edits, ms, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn install_full_parse(
+        &mut self,
+        state: &Entity<EditorState>,
+        file: ParsedFile,
+        edits: u64,
+        ms: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
+            return;
+        };
+        let tab = &mut self.tabs[ix];
+        tab.full_parse = None;
+        let Some(parse) = tab.parse.clone() else {
+            return;
+        };
+        if parse.borrow().edits != edits {
+            // Edited while parsing: parse the current text again.
+            self.start_full_parse(ix, cx);
+            return;
+        }
+        log::info!("{}: full parse in {ms:.1} ms (background)", tab.title);
+        {
+            let mut p = parse.borrow_mut();
+            p.file = file;
+            p.partial = false;
+        }
+        let folds = syntax::fold_candidates(&parse.borrow());
+        state.update(cx, |s, cx| s.apply_highlighter_fold_candidates(folds, cx));
+        let outline = adapter::outline_of(&parse.borrow().file);
+        cx.emit(EditorsEvent::Outline(tab.path.clone(), outline));
+        if self.active == Some(ix) {
+            self.update_cursor_facts(cx);
+        }
+    }
+
+    /// Bracket pair at the cursor and breadcrumbs, recomputed only when the cursor or the
+    /// parse changed.
+    fn update_cursor_facts(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else {
+            self.breadcrumbs
+                .update(cx, |b, cx| b.set(SharedString::new_static(""), None, cx));
+            return;
+        };
+        let tab = &mut self.tabs[ix];
+        let path = tab.display_path.clone();
+        let Some(parse) = tab.parse.clone() else {
+            self.breadcrumbs.update(cx, |b, cx| b.set(path, None, cx));
+            return;
+        };
+        let cursor = tab.state.read(cx).cursor();
+        let p = parse.borrow();
+        let fresh = !p.partial && !p.file.symbols_stale();
+        let key = (cursor, p.file.version(), fresh);
+        if tab.facts_at == Some(key) {
+            return;
+        }
+        tab.facts_at = Some(key);
+        let pair = if cursor <= p.file.text().len() {
+            p.file.matching_pair(cursor)
+        } else {
+            None
+        };
+        if pair != tab.bracket_pair {
+            tab.bracket_pair = pair.clone();
+            let color = cx.theme().muted_foreground;
+            let decos: Vec<RangeDecoration> = pair
+                .into_iter()
+                .flat_map(|(a, b)| [a, b])
+                .map(|r| {
+                    RangeDecoration::new(r)
+                        .with_style(RangeDecorationStyle::Frame)
+                        .with_color(color)
+                })
+                .collect();
+            match &tab.brackets {
+                Some(c) => c.set(decos, cx),
+                None => {
+                    let c = tab
+                        .state
+                        .update(cx, |s, cx| s.create_range_decorations_collection(decos, cx));
+                    tab.brackets = Some(c);
+                }
+            }
+        }
+        // Stale symbols (typing): keep the last crumbs until the pause refreshes them.
+        if fresh {
+            let crumbs = adapter::crumbs(&p.file, cursor);
+            drop(p);
+            self.breadcrumbs
+                .update(cx, |b, cx| b.set(path, Some(crumbs), cx));
+        }
+    }
+
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = Some(ix);
+        if let Some(tab) = self.tabs.get(ix) {
+            let state = tab.state.clone();
+            state.update(cx, |s, cx| s.focus(window, cx));
+            syntax::set_focused(tab.parse.clone());
+            self.observe_active =
+                Some(cx.observe(&state, |this, _, cx| this.update_cursor_facts(cx)));
+        }
+        self.update_cursor_facts(cx);
+        cx.emit(EditorsEvent::ActiveChanged);
+        cx.notify();
+    }
+
+    /// Focus the active editor.
+    pub fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        if let Some(tab) = self.active() {
+            let state = tab.state.clone();
+            state.update(cx, |s, cx| s.focus(window, cx));
+        }
+    }
+
+    /// Move the active editor's cursor to `line` (0-based), centered.
+    pub fn goto_line(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active() {
+            tab.state.update(cx, |s, cx| {
+                s.set_cursor_position(Position { line, character: 0 }, window, cx);
+            });
+        }
+    }
+
+    /// Cycle tabs.
+    pub fn cycle(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len() as isize;
+        if let Some(a) = self.active
+            && n > 1
+        {
+            let ix = (a as isize + delta).rem_euclid(n) as usize;
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// Toggle `#` comments on the lines of the active Elixir editor's selection (one undoable
+    /// edit).
+    pub fn toggle_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active() else { return };
+        if !tab.lang.is_elixir() {
+            cx.emit(EditorsEvent::Notice(
+                "Toggle Comment works in Elixir files".into(),
+            ));
+            return;
+        }
+        if tab.read_only {
+            return;
+        }
+        let state = tab.state.clone();
+        let (lines, cursor_shift, sel) = {
+            let s = state.read(cx);
+            let rope = s.text();
+            let sel = s.selected_range();
+            let lt = ide_doc::ropey::LineType::LF;
+            let first = rope.byte_to_line_idx(sel.start, lt);
+            let mut last = rope.byte_to_line_idx(sel.end, lt);
+            if sel.end > sel.start && last > first && rope.line_to_byte_idx(last, lt) == sel.end {
+                last -= 1;
+            }
+            let start = rope.line_to_byte_idx(first, lt);
+            let end = if last + 1 < rope.len_lines(lt) {
+                rope.line_to_byte_idx(last + 1, lt) - 1
+            } else {
+                rope.len()
+            };
+            let mut old = String::with_capacity(end - start);
+            for c in rope.slice(start..end).chunks() {
+                old.push_str(c);
+            }
+            ide_index::toggle_line_comments(&old, &mut self.scratch);
+            if self.scratch == old {
+                return;
+            }
+            // Keep a bare cursor on its line: shift it by its line's change.
+            let first_line_old = old.split('\n').next().map_or(0, str::len);
+            let first_line_new = self.scratch.split('\n').next().map_or(0, str::len);
+            let shift = first_line_new as isize - first_line_old as isize;
+            ((start..end, self.scratch.clone()), shift, sel)
+        };
+        let ((range, new_text), shift) = (lines, cursor_shift);
+        let new_len = new_text.len();
+        state.update(cx, |s, cx| {
+            s.set_selected_range(range.clone(), cx);
+            s.replace(new_text, window, cx);
+            if sel.is_empty() {
+                let at = (sel.start as isize + shift)
+                    .clamp(range.start as isize, (range.start + new_len) as isize);
+                s.set_selected_range(at as usize..at as usize, cx);
+            } else {
+                s.set_selected_range(range.start..range.start + new_len, cx);
+            }
+        });
+    }
+
+    /// Fold or unfold every region of the active editor.
+    pub fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active() {
+            tab.state.update(cx, |s, cx| {
+                if fold {
+                    s.fold_all(cx)
+                } else {
+                    s.unfold_all(cx)
+                }
+            });
+        }
+    }
+
+    /// Save the active tab.
+    pub fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.active {
+            self.save(ix, false, None, window, cx);
+        }
+    }
+
+    /// Save tab `ix` on a background thread. With `force`, overwrite even if the file changed
+    /// on disk. `then_close` closes the tab after a successful save.
+    fn save(
+        &mut self,
+        ix: usize,
+        force: bool,
+        then_close: Option<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let Some(doc) = self.store.get(tab.doc) else {
+            return;
+        };
+        let job = match doc.save_job() {
+            Ok(j) if force => j.force(),
+            Ok(j) => j,
+            Err(SaveError::ReadOnly) => {
+                cx.emit(EditorsEvent::Notice(
+                    "This file was opened read-only (not UTF-8)".into(),
+                ));
+                return;
+            }
+            Err(e) => {
+                cx.emit(EditorsEvent::Notice(format!("Cannot save: {e}").into()));
+                return;
+            }
+        };
+        let path = tab.path.clone();
+        let state = tab.state.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            match result {
+                Ok(done) => {
+                    this.update_in(cx, |this, window, cx| {
+                        let Some(ix) = this.tabs.iter().position(|t| t.state == state) else {
+                            return;
+                        };
+                        let tab = &mut this.tabs[ix];
+                        if let Some(doc) = this.store.get_mut(tab.doc) {
+                            doc.finish_save(done);
+                            tab.dirty = doc.is_dirty();
+                        }
+                        cx.emit(EditorsEvent::DirtyChanged);
+                        cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
+                        cx.notify();
+                        if then_close.is_some() && !this.tabs[ix].dirty {
+                            this.remove_tab(ix, window, cx);
+                        }
+                    })
+                    .ok();
+                }
+                Err(SaveError::Conflict { current }) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let (msg, answers): (String, &[&str]) = if current.is_some() {
+                        (
+                            format!("{name} changed on disk since it was opened."),
+                            &["Overwrite", "Reload from Disk", "Cancel"],
+                        )
+                    } else {
+                        (
+                            format!("{name} was deleted on disk."),
+                            &["Save Anyway", "Cancel"],
+                        )
+                    };
+                    let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &msg,
+                            Some("Your unsaved edits are still in the editor."),
+                            answers,
+                            cx,
+                        )
+                    }) else {
+                        return;
+                    };
+                    let Ok(choice) = answer.await else { return };
+                    this.update_in(cx, |this, window, cx| {
+                        let Some(ix) = this.tabs.iter().position(|t| t.state == state) else {
+                            return;
+                        };
+                        match (current.is_some(), choice) {
+                            (_, 0) => this.save(ix, true, then_close, window, cx),
+                            (true, 1) => this.reload(ix, window, cx),
+                            _ => {}
+                        }
+                    })
+                    .ok();
+                }
+                Err(e) => {
+                    log::warn!("save {path:?}: {e}");
+                    let msg = format!("Could not save {}: {e}", path.display());
+                    this.update_in(cx, |_, window, cx| {
+                        drop(window.prompt(PromptLevel::Critical, &msg, None, &["OK"], cx));
+                    })
+                    .ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Replace tab `ix`'s text with the file on disk (discarding edits).
+    fn reload(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        match LoadedFile::read(&tab.path) {
+            Ok(file) => {
+                let state = tab.state.clone();
+                let lossy = file.is_lossy();
+                state.update(cx, |s, cx| {
+                    s.set_value(SharedString::from(file.text().to_owned()), window, cx);
+                    s.set_readonly(lossy, cx);
+                });
+                let view = state.read(cx).text().clone();
+                let tab = &mut self.tabs[ix];
+                if let Some(doc) = self.store.get_mut(tab.doc)
+                    && let Err(e) = doc.reload_from_view(file, &view)
+                {
+                    log::error!("reload {:?}: {e}", tab.path);
+                }
+                tab.dirty = false;
+                tab.read_only = lossy;
+                cx.emit(EditorsEvent::DirtyChanged);
+                cx.notify();
+            }
+            Err(e) => cx.emit(EditorsEvent::Notice(
+                format!("Could not reload: {e}").into(),
+            )),
+        }
+    }
+
+    /// Close the active tab, asking first if it has unsaved changes.
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.active {
+            self.close(ix, window, cx);
+        }
+    }
+
+    fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(ix) else {
+            return;
+        };
+        if let Some(d) = self.store.get_mut(tab.doc) {
+            tab.dirty = d.refresh_dirty();
+        }
+        if !tab.dirty {
+            self.remove_tab(ix, window, cx);
+            return;
+        }
+        let msg = format!("Save changes to {}?", tab.title);
+        let state = tab.state.clone();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &msg,
+            Some("Your changes will be lost if you don't save them."),
+            &["Save", "Don't Save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let Some(ix) = this.tabs.iter().position(|t| t.state == state) else {
+                    return;
+                };
+                match choice {
+                    0 => this.save(ix, false, Some(()), window, cx),
+                    1 => this.remove_tab(ix, window, cx),
+                    _ => {}
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.remove(ix);
+        // Closing deletes the document's recovery snapshot.
+        self.store.close(tab.doc);
+        self.active = if self.tabs.is_empty() {
+            None
+        } else {
+            Some(match self.active {
+                Some(a) if a > ix => a - 1,
+                Some(a) if a == ix => ix.min(self.tabs.len() - 1),
+                Some(a) => a,
+                None => 0,
+            })
+        };
+        if let Some(a) = self.active {
+            self.activate(a, window, cx);
+        } else {
+            syntax::set_focused(None);
+            self.observe_active = None;
+            self.update_cursor_facts(cx);
+            cx.emit(EditorsEvent::ActiveChanged);
+            cx.notify();
+        }
+    }
+
+    /// Save every dirty tab synchronously (used when the window closes). Returns the names of
+    /// files that could not be saved (conflicts included: nothing is overwritten).
+    pub fn save_all_blocking(&mut self, cx: &mut Context<Self>) -> Vec<String> {
+        let mut failed = Vec::new();
+        for tab in self.tabs.iter_mut().filter(|t| t.dirty) {
+            let Some(doc) = self.store.get_mut(tab.doc) else {
+                continue;
+            };
+            match doc.save() {
+                Ok(_) => tab.dirty = doc.is_dirty(),
+                Err(e) => {
+                    log::warn!("save {:?}: {e}", tab.path);
+                    failed.push(format!("{} ({e})", tab.title));
+                }
+            }
+        }
+        cx.notify();
+        failed
+    }
+
+    /// Before the app exits with nothing left to keep (everything saved, or the user chose
+    /// Don't Save): closes every document, which deletes its recovery snapshot, and waits
+    /// for the snapshot writer to finish. Unsaved text that should survive is never passed
+    /// through here (a crash or kill leaves the snapshots for the next start).
+    pub fn shutdown(&mut self) {
+        let mut store = std::mem::take(&mut self.store);
+        for t in &self.tabs {
+            store.close(t.doc);
+        }
+        drop(store);
+    }
+
+    /// Perf driver: whether `path`'s tab has its whole-file parse (or is not Elixir).
+    pub(crate) fn perf_fully_parsed(&self, path: &Path) -> bool {
+        self.tabs
+            .iter()
+            .find(|t| t.path == path)
+            .is_none_or(|t| t.parse.as_ref().is_none_or(|p| !p.borrow().partial))
+    }
+
+    /// Perf driver: close `path`'s tab, discarding its edits.
+    pub(crate) fn perf_close(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
+            self.remove_tab(ix, window, cx);
+        }
+    }
+
+    /// Applies recovered unsaved text: to the open tab for its path now (an undoable edit
+    /// through the editor, so the store and parse follow), or after opening the file.
+    pub fn restore_recovered(
+        &mut self,
+        rec: Recovered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = rec.path.clone() else {
+            log::warn!(
+                "recovered untitled buffer {:?} skipped (no untitled tabs yet)",
+                rec.file
+            );
+            return;
+        };
+        if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
+            self.apply_recovered(ix, rec, window, cx);
+            self.activate(ix, window, cx);
+        } else {
+            self.pending_recovery.push(rec);
+            self.open(path, None, window, cx);
+        }
+    }
+
+    fn apply_recovered(
+        &mut self,
+        ix: usize,
+        rec: Recovered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = &self.tabs[ix];
+        if tab.read_only {
+            log::warn!("recovery for read-only {:?} kept on disk", tab.path);
+            return;
+        }
+        let state = tab.state.clone();
+        state.update(cx, |s, cx| {
+            s.replace_all(SharedString::from(rec.text.clone()), window, cx)
+        });
+        if let Err(e) = rec.discard() {
+            log::warn!("discard {:?}: {e}", rec.file);
+        }
+        cx.emit(EditorsEvent::Notice(
+            format!("Restored unsaved changes to {}", tab.title).into(),
+        ));
+    }
+
+    fn render_tab(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tab = &self.tabs[ix];
+        let theme = cx.theme();
+        let active = self.active == Some(ix);
+        let dirty = tab.dirty;
+        let group: SharedString = SharedString::from(format!("tab-{ix}"));
+        div()
+            .id(("tab", ix))
+            .group(group.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap_1()
+            .h_full()
+            .pl_3()
+            .pr_1()
+            .text_sm()
+            .border_r_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .when(active, |d| {
+                d.bg(theme.tab_active)
+                    .text_color(theme.tab_active_foreground)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(theme.primary),
+                    )
+            })
+            .when(!active, |d| {
+                d.bg(theme.tab)
+                    .text_color(theme.tab_foreground)
+                    .hover(|s| s.bg(theme.list_hover))
+            })
+            .child(
+                div()
+                    .child(tab.title.clone())
+                    .when(tab.read_only, |d| d.italic()),
+            )
+            .child(
+                div()
+                    .id(("tab-close", ix))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .hover(|s| s.bg(theme.muted))
+                    .child(
+                        div()
+                            .when(dirty, |d| {
+                                d.group_hover(group.clone(), |s| s.invisible())
+                                    .child(div().size(px(8.)).rounded_full().bg(theme.foreground))
+                            })
+                            .when(!dirty, |d| {
+                                d.invisible().group_hover(group.clone(), |s| s.visible())
+                            }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .invisible()
+                            .group_hover(group.clone(), |s| s.visible())
+                            .child(Icon::new(IconName::Close).xsmall()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close(ix, window, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.is_middle_click() {
+                    this.close(ix, window, cx);
+                } else {
+                    this.activate(ix, window, cx);
+                }
+            }))
+    }
+}
+
+impl Render for Editors {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A next-frame callback registered while rendering runs once this frame was drawn
+        // (one registered from an update would run before the change is drawn).
+        if self.restore_draw_pending {
+            self.restore_draw_pending = false;
+            let weak = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                weak.update(cx, |_, cx| cx.emit(EditorsEvent::RestoredDrawn))
+                    .ok();
+            });
+        }
+        let theme = cx.theme();
+        let (bg, border, muted, tab_bar) = (
+            theme.background,
+            theme.border,
+            theme.muted_foreground,
+            theme.tab_bar,
+        );
+        let mono = theme.mono_font_family.clone();
+        let Some(active) = self.active() else {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .bg(bg)
+                .text_color(muted)
+                .text_sm()
+                .child(div().text_xl().child("Iridis"))
+                .child(hint("Go to File", "Ctrl+P", &mono))
+                .child(hint("Go to Symbol", "Ctrl+Shift+O", &mono))
+                .child(hint("Command Palette", "Ctrl+Shift+P", &mono))
+                .child(hint("Open Folder", "Ctrl+O", &mono))
+                .into_any_element();
+        };
+        let active_path = active.path.clone();
+        let editor = Editor::new(&active.state).bordered(false).h_full();
+        let tabs: Vec<_> = (0..self.tabs.len())
+            .map(|ix| self.render_tab(ix, cx))
+            .collect();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(
+                div()
+                    .id("tab-strip")
+                    .h(px(34.))
+                    .flex_none()
+                    .flex()
+                    .bg(tab_bar)
+                    .border_b_1()
+                    .border_color(border)
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .child(self.breadcrumbs.clone())
+            .child(div().flex_1().min_h_0().child(editor))
+            .when(crate::perf_edit::active(), |d| {
+                // Painted after the editor: the end of the frame's editor paint (ADR 0153).
+                let path = active_path.clone();
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, _, _| crate::perf_edit::painted(Some(&path)),
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn hint(label: &'static str, keys: &'static str, mono: &SharedString) -> impl IntoElement {
+    div()
+        .flex()
+        .gap_4()
+        .child(div().w(px(160.)).text_right().child(label))
+        .child(div().w(px(160.)).font_family(mono.clone()).child(keys))
+}

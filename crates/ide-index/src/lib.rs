@@ -13,6 +13,7 @@
 //! See `crates/ide-index/README.md` for usage examples.
 
 mod dump;
+mod editing;
 mod extract;
 mod feed;
 mod grammar;
@@ -27,11 +28,12 @@ pub mod testgen;
 mod workspace;
 
 pub use dump::dump;
+pub use editing::{Enclosing, Fold, TextContext, toggle_line_comments};
 pub use extract::{
     AttrKind, AttributeDecl, Clause, DefKind, DepElement, DepsDecl, Extractor, FileSymbols,
     FunctionDef, HeexRegion, ModuleDef, ModuleKind, NONE, Origin, TestBlock, TestKind, Visibility,
 };
-pub use highlight::{HighlightKind, HighlightSpan, Highlighter};
+pub use highlight::{HighlightKind, HighlightSpan, Highlighter, prepare_highlighting};
 pub use intern::{Interner, NameId};
 pub use parsed::{OutlineItem, OutlineKind, ParsedFile, TextEdit, outline_into};
 pub use scan::Scanner;

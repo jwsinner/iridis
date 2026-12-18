@@ -158,3 +158,17 @@ Running log of ticket work, decisions and deviations, newest first.
   `Candidates`/`QuickOpen`/`CommandPalette` (ide-search README). Gaps: there is no
   `phoenix-with-deps` fixture yet (benches ran on a synthetic or scratch corpus), deps/_build
   are excluded only as the first path component, and initials queries need ranking work.
+- **B-02 editor integration** merged (ADRs 0150–0153). The editor is bound to ide-doc:
+  undoing back to the saved text clears dirty, saves run in the background with the
+  conflict prompt, 1 s snapshots, and lossy files open read-only. One ide-index parse per
+  Elixir tab drives highlighting, folds, brackets, auto-pair, the Application view and
+  breadcrumbs, with queries compiled off the UI thread. `ttw.s1` p50 went from 178 to 95 ms
+  cold (1.12× floor). `edit.open` 10k is 14.6 ms p95 against the 16 ms budget; `edit.input` is 13.6 ms p95 at
+  10k and 13.5 at 50k (llvmpipe). A 50k-line file opens highlighted in about 12 ms, with the
+  full parse in the background. Recovery after kill -9 is tested (Restore / Discard / Decide
+  Later). No soft wrap, because it cost 30 ms on first draw. Gaps: the HEEx query still
+  compiles on the UI thread; `end` doesn't dedent; Enter inserts LF in CRLF files; LSP
+  didChange is left to C-04; recovery is all-or-nothing; perf-e2e has no edit scenarios.
+  Infra: cargo fingerprints don't depend on the path, so a target dir shared between
+  worktrees mounted at the same `/w` can serve stale artifacts. The lead's GUI check now
+  runs `cargo clean -p <workspace crates>` first.

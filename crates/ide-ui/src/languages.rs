@@ -29,6 +29,13 @@ pub struct Lang {
     pub label: &'static str,
 }
 
+impl Lang {
+    /// Elixir source (parsed by ide-index for highlighting, folds and the outline).
+    pub fn is_elixir(&self) -> bool {
+        self.id == "elixir"
+    }
+}
+
 const ELIXIR: Lang = Lang {
     id: "elixir",
     label: "Elixir",

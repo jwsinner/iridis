@@ -3,7 +3,7 @@
 //! restore, and (trusted projects only) the toolchain resolution.
 //!
 //! UI init and the first frame take most of `ttw.s1` (tens of milliseconds); the walk, the
-//! outline and the file read take a few. Running them on plain threads during UI init means the
+//! outline and the file read (and parse) take a few. Running them on plain threads during UI init means the
 //! workspace usually finds them done when it is built, so the project tree and the restored
 //! file are in the first frame and the toolchain is resolved ~UI-init earlier. Each result is a
 //! one-shot channel; the workspace takes it without blocking if it is ready and waits for it
@@ -14,8 +14,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
-use ide_fs::{ProjectTree, ReadText};
+use ide_fs::ProjectTree;
 
+use crate::editor::{self, Loaded};
 use crate::outline::adapter::{self, FileOutline};
 use crate::paths::Startup;
 use crate::services::Pipeline;
@@ -37,8 +38,8 @@ pub struct Prefetch {
     pub walk: Option<Receiver<Walked>>,
     /// The outline of the walked tree.
     pub outline: Option<Receiver<Outlined>>,
-    /// The active file's read.
-    pub file: Option<Receiver<std::io::Result<ReadText>>>,
+    /// The active file's read (and, for Elixir, its parse: ADR 0150).
+    pub file: Option<Receiver<std::io::Result<Loaded>>>,
     /// The toolchain pipeline (trusted only).
     pub toolchain: Option<Pipeline>,
 }
@@ -92,7 +93,7 @@ pub fn start(startup: &Startup, trusted: bool) -> Option<Prefetch> {
         std::thread::Builder::new()
             .name("iridis-prefetch-file".into())
             .spawn(move || {
-                let _ = tx.send(ide_fs::read_text(&path));
+                let _ = tx.send(editor::load(&path, None));
             })
             .ok()
             .map(|_| rx)

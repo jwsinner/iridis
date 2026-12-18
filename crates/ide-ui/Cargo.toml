@@ -23,6 +23,8 @@ tree-sitter-heex = "=0.8.1"
 log = "0.4"
 ide-fs = { path = "../ide-fs" }
 ide-index = { path = "../ide-index" }
+ide-doc = { path = "../ide-doc" }
+regex = "1"
 ide-search = { path = "../ide-search" }
 ide-mix = { path = "../ide-mix" }
 ide-lsp = { path = "../ide-lsp" }
