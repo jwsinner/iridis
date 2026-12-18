@@ -28,7 +28,7 @@
 
 **Ticket status:** `ready` (fully specified), `blocked` (dependency or founder decision open), `epic` (to be split into `ready` tickets after its prerequisites land). Only `ready` tickets are worked.
 
-**Detail level.** Phase A is fully specified. Phases B–C are specified with the frontend decision (A-06) as their main open dependency. Phase D is refined into tickets (ADR 0250); Phases E–F are epics, refined after A-14.
+**Detail level.** Phase A is fully specified. Phases B–C are specified with the frontend decision (A-06) as their main open dependency. Phases D and E are refined into tickets (ADRs 0250, 0290); Phase F is epics, refined after A-14.
 
 ---
 
@@ -673,15 +673,104 @@ a **core** part (`ide-exunit`, plus small additive APIs elsewhere) and a **GUI**
 - *core:* `s2f.test` IDE overhead measured and the budget value proposed with the exact TOML.
 - *GUI:* enabled setting survives restart; `s2f.test` IDE overhead within budget in perf-e2e.
 
-### 7.5 Phase E — BEAM workspace (W1) — epics
+### 7.5 Phase E — BEAM workspace (W1) ◆
 
-| Epic | Spec | Notes for refinement |
-|---|---|---|
-| E-01 Runtime sessions | RT-01 | Instrumented vs plain launch from A-12; identity; stop/detach |
-| E-02 Supervision and process model | RT-02, §8.8.2 | Limits from spec table; omitted counts; restart detection on refresh |
-| E-03 State inspector | RT-03 | Lazy bounded term viewer; masking; timeouts |
-| E-04 Runtime → source | §8.8.3 | Compiled-source staleness label |
-| E-05 Node list | RT-04, §8.8.4 | Table only; generations; no connect/RPC (G13) |
+Refined from the epics by [ADR 0290](../adr/0290-phase-e-ticket-refinement.md). As in §7.4,
+each ticket has a **core** part (`ide-runtime` and the Erlang helper in `helper/`, plus small
+additive APIs elsewhere) and a **GUI** part (`ide-ui`, scheduled by the lead). The core part is
+done when its *core* acceptance lines pass (the gated suite
+`crates/ide-runtime/tests/phase_e.rs`, run with `IRIDIS_ELIXIR_TESTS=1`); the ticket is done
+when the *GUI* lines pass too. The GUI order is in `crates/ide-runtime/README.md`.
+
+**Status (2026-12-18):** the core parts of E-01 to E-05 are done and merged; the GUI parts are not started.
+
+### E-01 — Runtime runs: instrumented or plain, identity, stop and detach
+**Depends on:** A-12, C-01 (trust tokens), C-05 · **Crates:** `ide-runtime` (core), `ide-ui` (GUI) · **Spec:** RT-01, §8.8.1, §8.5, §9.2 · **Budgets:** none new; helper overhead measured (idle reductions, memory)
+
+**Goal:** One object per run of the user's app that owns the VM, attaches the helper when it connects, says why when it does not, and ends with nothing left behind.
+
+**Scope:**
+- *Core.* `RuntimeRun::start` (trusted projects only: nothing spawns without a valid `TrustedProject` covering the directory) in two modes: *instrumented* (helper injected per ADR 0120's `ELIXIR_ERL_OPTIONS` rules) or *plain* (instrumentation variables removed). Pipes or a PTY (IEx).
+- *Core.* Identity: session id (the listener's), `ide-proc` run id, root OS pid; the RT-01 header (`RunStatus`): node name or "distribution disabled" (following the node list when distribution starts later), OTP/ERTS/Elixir versions, uptime, VM start time, connection state.
+- *Core.* States: starting, attached, uninstrumented (plain; not connected within the attach timeout, with the helper's own `iridis_helper:` diagnostic line when it printed one; attach failed; helper's files missing, so never injected, because `-s` with a missing module aborts the boot; helper gone while the app runs), detached, exited, stopped.
+- *Core.* Detach removes the helper (connection and workers stopped, node monitor and cache table removed) and leaves the app running and owned; stop detaches (≤ 1 s) and stops the whole owned tree; both report what is left.
+- *GUI.* Run/Run plain/Stop/Detach actions; the header; uninstrumented reason banner; IEx in a terminal tab.
+
+**Out of scope:** Attaching to a VM the IDE did not start; releases; remote nodes.
+
+**Acceptance:**
+- *core:* an instrumented lab VM reports node, distribution disabled, OTP and Elixir versions equal to the toolchain's, uptime and VM pid; two runs have distinct session and run ids; the token variables are gone from the VM's environment.
+- *core:* after detach the VM has no helper process, no helper registration and no cache table, and keeps running; stop leaves no owned process (`remaining` empty).
+- *core:* a plain run loads no helper module; a run whose helper files are missing starts plain and says why; a command that never connects times out into "not connected" with the helper's line, keeps running and stops cleanly.
+- *GUI:* RT-01 header and states visible; Stop and Detach leave no owned processes (checked with the process list of the OS).
+
+### E-02 — Supervision tree and process table with incremental refresh
+**Depends on:** E-01 · **Crates:** `ide-runtime`, `helper/` (core), `ide-ui` (GUI) · **Spec:** RT-02, §8.8.2, G6 · **Budgets:** proposed in ADR 0297 (`runtime.refresh.*` on the 10,000-process lab VM); spec §9.1 "runtime refresh (500-process fixture) within ~1 s"
+
+**Goal:** Running applications → supervision tree, and a searchable process list, refreshed by hand, where a refresh costs what changed rather than what exists, and every limit, death and restart is visible.
+
+**Scope:**
+- *Core.* Limits from the §8.8.2 table, each visible when hit: 500 children per expansion with the omitted count; supervisors above 10,000 children refused until confirmed; 2,000 process rows with the omitted count; 1 MiB responses.
+- *Core.* Incremental refresh (ADR 0292): a supervisor whose reductions have not changed since the last answer has the same children, so the helper answers "unchanged" without enumerating; process rows travel only when `{reductions, message_queue_len}` changed, with the exited ones listed as gone, per stream (≤ 16 per connection) in an ETS cache owned by the helper. Full refresh when the helper lacks the capability.
+- *Core.* `SupervisionTree` (ADR 0293): applications → top supervisor → children, stable node ids across refreshes (child id, or PID for dynamic children), restart detection (same id, new PID: restart count and previous PID), restarting/not-running states, exited children shown for one refresh then removed, expand/collapse/expand-all, refreshes ≤ 16 requests in flight.
+- *Core.* `ProcessTable`: rows sorted by PID, merge-applied deltas, interned names and MFAs, first-seen and changed refresh numbers, case-insensitive search over name, PID and functions without allocating per row.
+- *GUI.* Runtime workspace tree and table (virtualized), Refresh, search box, omitted/refused/restart/dead markers, row → state inspector (E-03) and → source (E-04).
+
+**Out of scope:** Automatic polling; graphs; per-process tracing.
+
+**Acceptance:**
+- *core:* the lab VM's tree matches `Supervisor.which_children` (A-12 truth test) and, after killing `OtpLab.Config`, shows one restart with the previous PID; a terminated dynamic worker is shown exited once, then removed; new workers appear; an idle refresh transfers no child rows.
+- *core:* incremental process refreshes produce the same PID set and stable fields as a full refresh after workers come and go.
+- *core:* with 10,000 workers: 500 shown and 9,500 omitted under `WorkerSup`; 2,000 rows and the rest counted; full versus incremental refresh times recorded (`docs/perf/e-runtime.md`); the helper does nothing while idle.
+- *GUI:* G6 (dead and restarted PIDs handled, limits visible, UI never blocks); the 500-process refresh within ~1 s end to end.
+
+### E-03 — State inspector
+**Depends on:** E-02 · **Crates:** `ide-runtime`, `helper/` (core), `ide-ui` (GUI) · **Spec:** RT-03, §8.8.2, G6, G12 · **Budgets:** none new; inspector latency measured
+
+**Goal:** An explicit, bounded, read-only state snapshot, rendered lazily as rows, whose cut parts and further pages are fetched only when the user opens them.
+
+**Scope:**
+- *Core.* `Inspector`: one request at a time (a new request cancels the previous), timeouts (2 s default), clear failures: timed out, process exited, behaviour not supported, too large (with the memory and the limit; confirm to proceed), state changed since the first snapshot, disconnected.
+- *Core.* `TermView`: rows for expanded collections only; cut subterms fetched by path, long lists, tuples and maps fetched by page (offset) — ADR 0294; keyword lists and structs rendered as such; Elixir syntax; `… N more`, depth-limit and binary-prefix markers; no row past 20,000.
+- *Core.* Masking along paths: a path into a secret field returns the mask, never the value; masked count shown ("best-effort").
+- *GUI.* Inspector pane (right column), explicit "Inspect state" action, loading/timeout/exited states, copy value (masked stays masked unless revealed explicitly).
+
+**Out of scope:** Editing state; message queue contents; custom `Inspect` implementations.
+
+**Acceptance:**
+- *core:* on the lab VM, `Big` is cut at depth 3 and the cut subterm is fetched into the view; a 5,000-element list pages 20 at a time; `Vault` secrets stay masked when the path leads straight to them and nowhere in the rendered rows; `Slow` times out at the requested timeout; a dead PID is "process exited"; `erl_prim_loader` is "not supported".
+- *core:* snapshot latency p50/p95 measured for a small and a bounded large state.
+- *GUI:* G6 timeouts visible, UI never blocks.
+
+### E-04 — Runtime to source
+**Depends on:** E-02 · **Crates:** `ide-runtime`, `helper/` (core), `ide-ui` (GUI) · **Spec:** §8.8.3, RT-02, G6 · **Budgets:** none (one request per navigation)
+
+**Goal:** From a process's module or function to the file and line the VM compiled, labelled "compiled source" with the difference whenever the VM, the disk and the editor disagree.
+
+**Scope:**
+- *Core.* A `SOURCE` request (≤ 64 modules and functions): load status (`code:module_status`), object file or preloaded/cover-compiled, compiled source path, object mtime, module line, function lines from the documentation chunk; names matched as text, never converted to atoms.
+- *Core.* `source::link`: origin (project, dependency, toolchain), toolchain sources remapped to the installed copy when the build path does not exist, differences (VM runs older code, object removed, source saved after compile, unsaved edits in the editor, source missing) with text; `refine_module_line` for Elixir's `@moduledoc` anno.
+- *GUI.* Jump from tree, table and inspector rows; the "compiled source" label with the differences.
+
+**Out of scope:** Reloading code; navigation into code loaded from memory (says so).
+
+**Acceptance:**
+- *core:* on a copy of the lab project: `OtpLab.Big` links to its file with no difference; `Config.init/1` resolves to its `def` line; `Enum` resolves to an existing toolchain file; a missing module is not loaded; touching the source after compiling labels it, unsaved edits label it, and recompiling while the VM runs reports that the VM runs older code.
+- *GUI:* G6 "source links per §8.8.3".
+
+### E-05 — Node list
+**Depends on:** E-01 · **Crates:** `ide-runtime`, `helper/` (core), `ide-ui` (GUI) · **Spec:** RT-04, §8.8.4, G13 · **Budgets:** none
+
+**Goal:** The §8.8.4 table, exactly.
+
+**Scope:**
+- *Core.* `NodeTable` (A-12): snapshots and nodeup/nodedown events reconciled in the helper's order, deduplicated, generations counted per reconnect; own node and distribution state follow the VM when the app starts distribution after attach; the RT-01 header follows the table.
+- *Core.* The helper never starts distribution, connects, issues RPC or reads cookies (static import check, A-12).
+- *GUI.* The table (peer, visible/hidden, connected, first seen, last change, generation), "distribution disabled", "not sampled" for every remote metric.
+
+**Acceptance:**
+- *core:* unnamed VM: distribution disabled; the app starting distribution later updates own name and the header; a peer that connects, leaves and returns has generation 2; the VM's connections are exactly the peers the test started (A-12).
+- *GUI:* G13.
 
 ### 7.6 Phase F — Alpha hardening — epics
 

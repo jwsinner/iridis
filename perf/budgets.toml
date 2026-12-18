@@ -110,3 +110,34 @@ percentile = 95
 unit = "ms"
 threshold = 10.0
 
+
+# Runtime workspace refresh on the 10,000-worker lab VM (fixtures/otp with
+# OTP_LAB_WORKERS=10000), incremental path (E-02, ADR 0292/0297): APPLICATIONS + every
+# supervisor's CHILDREN with `if_unchanged`, or a 2,000-row PROCESSES delta, request to
+# applied model, host release build. Each refresh kind is measured separately; the budget
+# applies to each. Measured by the ide-runtime gated test
+# `phase_e::e02_ten_thousand_processes_limits_and_refresh_cost` until a perf-e2e scenario
+# records the GUI's refresh span.
+[[budget]]
+metric = "runtime.refresh.incremental"
+fixture = "otp-lab-10k"
+percentile = 95
+unit = "ms"
+threshold = 10.0
+
+# Same VM, full refresh (new model; 2,000 process rows read and sent; the largest of the
+# tree or process refresh). A-12 suggested ≤ 25 ms for 2,000 rows.
+[[budget]]
+metric = "runtime.refresh.full"
+fixture = "otp-lab-10k"
+percentile = 95
+unit = "ms"
+threshold = 25.0
+
+# State snapshot to ready view (E-03) for OtpLab.Big under the default bounds.
+[[budget]]
+metric = "runtime.state"
+fixture = "otp-lab"
+percentile = 95
+unit = "ms"
+threshold = 10.0

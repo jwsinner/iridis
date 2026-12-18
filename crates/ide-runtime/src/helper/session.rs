@@ -11,9 +11,10 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_STATE, Children, ChildrenOptions,
-    ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
-    PROTOCOL_VERSION, ProcessList, ProcessOptions, ProcessSelection, RuntimeError, StateOptions,
+    self, Applications, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SOURCE, CAP_STATE,
+    CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, ENV_PREFIX, NodeEvent,
+    NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION, PathStep,
+    ProcessList, ProcessOptions, ProcessSelection, RuntimeError, SourceInfo, StateOptions,
     StateSnapshot, Target, method,
 };
 use crate::channel::{
@@ -31,7 +32,12 @@ pub fn channel_config() -> ChannelConfig {
         protocol: PROTOCOL,
         protocol_versions: (PROTOCOL_VERSION, PROTOCOL_VERSION),
         encodings: &[Encoding::ETF],
-        capabilities: CAP_NODE_EVENTS | CAP_STATE | CAP_PROCESSES,
+        capabilities: CAP_NODE_EVENTS
+            | CAP_STATE
+            | CAP_PROCESSES
+            | CAP_INCREMENTAL
+            | CAP_SOURCE
+            | CAP_STATE_PATH,
         // A dev VM's helper sends few events; never let them stall responses.
         overflow: crate::channel::Overflow::DropNewest,
         allow_reconnect: false,
@@ -78,6 +84,10 @@ pub enum LaunchError {
     Untrusted,
     /// The helper could not be injected into the command.
     Inject(InjectError),
+    /// The helper's beams are not in this directory (cache cleaned): nothing was
+    /// started, because `-s` with a missing module aborts the VM's boot. Reinstall with
+    /// [`HelperDist::install`], or start plain ([`RuntimeRun`](super::RuntimeRun) does).
+    HelperMissing(std::path::PathBuf),
     /// The spawn failed.
     Io(io::Error),
 }
@@ -90,6 +100,9 @@ impl std::fmt::Display for LaunchError {
                  started)",
             ),
             LaunchError::Inject(e) => write!(f, "{e}"),
+            LaunchError::HelperMissing(p) => {
+                write!(f, "the runtime helper is missing from {}", p.display())
+            }
             LaunchError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -132,6 +145,10 @@ impl RuntimeListener {
         if !project.covers(cwd) {
             return Err(LaunchError::Untrusted);
         }
+        if !dist.is_complete() {
+            // Injecting a missing helper would abort the VM's boot.
+            return Err(LaunchError::HelperMissing(dist.ebin().to_path_buf()));
+        }
         let spec = self
             .instrument(spec.cwd(cwd), dist)
             .map_err(LaunchError::Inject)?;
@@ -164,6 +181,7 @@ impl RuntimeListener {
         };
         let client = RuntimeClient {
             req: conn.requester(),
+            caps: conn.welcome().capabilities,
         };
         let info = client
             .info()
@@ -220,6 +238,8 @@ impl<T> PendingReply<T> {
 #[derive(Clone, Debug)]
 pub struct RuntimeClient {
     req: Requester,
+    /// Capability bits both sides support (WELCOME).
+    caps: u64,
 }
 
 macro_rules! decoder {
@@ -268,12 +288,67 @@ impl RuntimeClient {
         sup: &Target,
         opts: &ChildrenOptions,
     ) -> Result<PendingReply<Children>, RuntimeError> {
-        let p = protocol::encode_children(sup, opts);
+        let p = protocol::encode_children(sup, opts, None);
         self.send(
             method::CHILDREN,
             &p,
             opts.timeout * 2 + MARGIN,
             decoder!(protocol::decode_children),
+        )
+    }
+
+    /// Capability bits both sides support ([`CAP_INCREMENTAL`], [`CAP_SOURCE`], ...).
+    pub fn capabilities(&self) -> u64 {
+        self.caps
+    }
+
+    fn require(&self, cap: u64, what: &str) -> Result<(), RuntimeError> {
+        if self.caps & cap == cap {
+            Ok(())
+        } else {
+            let mut m = String::from("the runtime helper does not support ");
+            m.push_str(what);
+            Err(RuntimeError::NotSupported(m))
+        }
+    }
+
+    /// An incremental supervisor expansion (ADR 0292): with the [`Children::stamp`] of the
+    /// last full answer for this supervisor, an unchanged supervisor answers
+    /// [`ChildrenUpdate::Unchanged`] without being called; otherwise (or with `None`) the
+    /// answer is the full, fresh expansion.
+    pub fn children_if_changed(
+        &self,
+        sup: &Target,
+        opts: &ChildrenOptions,
+        stamp: Option<u64>,
+    ) -> Result<PendingReply<ChildrenUpdate>, RuntimeError> {
+        self.require(CAP_INCREMENTAL, "incremental refresh")?;
+        let p = protocol::encode_children(sup, opts, stamp);
+        self.send(
+            method::CHILDREN,
+            &p,
+            opts.timeout * 2 + MARGIN,
+            decoder!(protocol::decode_children_update),
+        )
+    }
+
+    /// Incremental process rows (ADR 0292): only rows that changed since `delta.base` on
+    /// that stream are sent; see [`ProcessList`] for how to apply the answer (the
+    /// [`ProcessTable`](crate::helper::model::ProcessTable) model does it). A base the
+    /// helper does not hold gets a full answer (`delta == false`).
+    pub fn processes_delta(
+        &self,
+        sel: &ProcessSelection,
+        opts: &ProcessOptions,
+        delta: DeltaBase,
+    ) -> Result<PendingReply<ProcessList>, RuntimeError> {
+        self.require(CAP_INCREMENTAL, "incremental refresh")?;
+        let p = protocol::encode_processes(sel, opts, Some(delta));
+        self.send(
+            method::PROCESSES,
+            &p,
+            PROCESSES_DEFAULT_TIMEOUT + MARGIN,
+            decoder!(protocol::decode_processes),
         )
     }
 
@@ -283,7 +358,7 @@ impl RuntimeClient {
         sel: &ProcessSelection,
         opts: &ProcessOptions,
     ) -> Result<PendingReply<ProcessList>, RuntimeError> {
-        let p = protocol::encode_processes(sel, opts);
+        let p = protocol::encode_processes(sel, opts, None);
         self.send(
             method::PROCESSES,
             &p,
@@ -304,6 +379,48 @@ impl RuntimeClient {
             &p,
             opts.timeout + MARGIN,
             decoder!(protocol::decode_state),
+        )
+    }
+
+    /// A bounded snapshot of part of a process's state (ADR 0294): the subterm at `path`
+    /// (empty: the whole state) of a **fresh** `sys:get_state`, from element `offset` of
+    /// that collection on (0: from the start). Explicit request only, like
+    /// [`state`](Self::state). A path that no longer exists fails with
+    /// [`RuntimeError::StateChanged`].
+    pub fn state_at(
+        &self,
+        target: &Target,
+        opts: &StateOptions,
+        path: &[PathStep],
+        offset: u64,
+    ) -> Result<PendingReply<StateSnapshot>, RuntimeError> {
+        if !path.is_empty() || offset > 0 {
+            self.require(CAP_STATE_PATH, "partial state snapshots")?;
+        }
+        let p = protocol::encode_state_at(target, opts, path, offset);
+        self.send(
+            method::STATE,
+            &p,
+            opts.timeout + MARGIN,
+            decoder!(protocol::decode_state),
+        )
+    }
+
+    /// Source association of modules and functions (spec §8.8.3, ADR 0295): at most
+    /// [`SOURCE_LIMIT`](super::SOURCE_LIMIT) of each (more are ignored). Names are text
+    /// (`Elixir.MyApp.Worker`); unknown names come back as not loaded, never as new atoms.
+    pub fn source(
+        &self,
+        modules: &[&str],
+        functions: &[(&str, &str, u8)],
+    ) -> Result<PendingReply<SourceInfo>, RuntimeError> {
+        self.require(CAP_SOURCE, "source association")?;
+        let p = protocol::encode_source(modules, functions);
+        self.send(
+            method::SOURCE,
+            &p,
+            Duration::from_secs(5) + MARGIN,
+            decoder!(protocol::decode_source),
         )
     }
 
