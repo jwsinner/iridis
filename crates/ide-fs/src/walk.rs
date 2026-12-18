@@ -488,6 +488,18 @@ fn cmp_entry(a_dir: bool, a: &str, b_dir: bool, b: &str) -> std::cmp::Ordering {
     b_dir.cmp(&a_dir).then_with(|| cmp_name(a, b))
 }
 
+/// A sort key consistent with [`cmp_entry`]: directories first, then the first 7 bytes of
+/// the ASCII-folded name, zero-padded (names hold no NUL, so a shorter prefix sorts first).
+/// Equal keys need the full [`cmp_name`].
+#[inline]
+fn sort_key(kind: Kind, name: &str) -> u64 {
+    let mut k = u64::from(!matches!(kind, Kind::Dir | Kind::LinkDir)) << 56;
+    for (i, &c) in name.as_bytes().iter().take(7).enumerate() {
+        k |= u64::from(c.to_ascii_lowercase()) << (48 - 8 * i);
+    }
+    k
+}
+
 /// Case-insensitive (ASCII) name order, ties broken by byte order.
 fn cmp_name(a: &str, b: &str) -> std::cmp::Ordering {
     let ai = a.bytes().map(|c| c.to_ascii_lowercase());
@@ -517,7 +529,7 @@ struct Builder<'a> {
     /// Absolute path of the current directory.
     path: PathBuf,
     listings: Vec<Listing>,
-    order: Vec<Vec<u32>>,
+    order: Vec<Vec<(u64, u32)>>,
     buf: sys::Buf,
     // Output.
     pieces: Vec<Piece>,
@@ -981,21 +993,20 @@ impl<'a> Builder<'a> {
             }
         }
         order.clear();
-        order.extend(0..listing.items.len() as u32);
+        order.extend(
+            (0..listing.items.len())
+                .map(|i| (sort_key(listing.items[i].2, listing.name(i)), i as u32)),
+        );
         {
             let l = &listing;
-            order.sort_unstable_by(|&a, &b| {
-                let (ka, kb) = (l.items[a as usize].2, l.items[b as usize].2);
-                cmp_entry(
-                    matches!(ka, Kind::Dir | Kind::LinkDir),
-                    l.name(a as usize),
-                    matches!(kb, Kind::Dir | Kind::LinkDir),
-                    l.name(b as usize),
-                )
+            // The key orders by kind and the first 7 folded bytes; only ties compare names.
+            order.sort_unstable_by(|&(ka, a), &(kb, b)| {
+                ka.cmp(&kb)
+                    .then_with(|| cmp_name(l.name(a as usize), l.name(b as usize)))
             });
         }
         let mut oi = 0usize;
-        for &item in order.iter() {
+        for &(_, item) in order.iter() {
             let (_, _, kind) = listing.items[item as usize];
             let name = listing.name(item as usize);
             let is_dir = matches!(kind, Kind::Dir | Kind::LinkDir);
@@ -1173,6 +1184,48 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
     use std::fs;
+
+    #[test]
+    fn sort_key_agrees_with_display_order() {
+        let names = [
+            "a",
+            "A",
+            "ab",
+            "aB",
+            "abcdefg",
+            "abcdefgh",
+            "abcdefgH",
+            "ABCDEFGZ",
+            "abcdefg_",
+            "_a",
+            "Z",
+            "z",
+            "zz",
+            "\u{e9}t\u{e9}",
+            "\u{c9}t\u{e9}",
+            "mix.exs",
+            "mix.lock",
+            "Mix.exs",
+            "1",
+        ];
+        for a in names {
+            for b in names {
+                for (ka, kb) in [
+                    (Kind::Dir, Kind::File),
+                    (Kind::File, Kind::File),
+                    (Kind::LinkDir, Kind::Dir),
+                ] {
+                    let da = matches!(ka, Kind::Dir | Kind::LinkDir);
+                    let db = matches!(kb, Kind::Dir | Kind::LinkDir);
+                    let want = cmp_entry(da, a, db, b);
+                    let got = sort_key(ka, a)
+                        .cmp(&sort_key(kb, b))
+                        .then_with(|| cmp_name(a, b));
+                    assert_eq!(got, want, "{a:?}/{ka:?} vs {b:?}/{kb:?}");
+                }
+            }
+        }
+    }
 
     fn fixture() -> TempDir {
         let d = TempDir::new();
