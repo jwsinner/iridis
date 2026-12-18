@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ide_mix::toolchain::{Method, Request, Trust, VersionSource, resolve};
-use ide_mix::{ProblemKind, ToolKind, WindowStatus};
+use ide_mix::{ProblemKind, ToolKind, TrustStore, WindowStatus};
 use ide_proc::{StopOptions, Supervisor};
 
 /// What the environment says to expect.
@@ -90,7 +90,7 @@ fn doctor_reports_the_installed_cell() {
     }
     let sup = Supervisor::new();
     let t0 = Instant::now();
-    let tc = resolve(&sup, &Request::new(None, Trust::Trusted));
+    let tc = resolve(&sup, &Request::no_project());
     println!("{}", tc.diagnostic_text());
     println!("trusted resolve: {:?}", t0.elapsed());
 
@@ -199,7 +199,7 @@ fn mix_locks_concurrent_compilation() {
         return;
     }
     let sup = Supervisor::new();
-    let tc = resolve(&sup, &Request::new(None, Trust::Trusted));
+    let tc = resolve(&sup, &Request::no_project());
     let dir = temp_project("mixlock");
     let spec = || {
         tc.command(ToolKind::Mix)
@@ -263,7 +263,8 @@ fn mise_project() {
     let dir = std::fs::canonicalize(&dir).unwrap();
 
     let sup = Supervisor::new();
-    let tc = resolve(&sup, &Request::new(Some(&dir), Trust::Trusted));
+    let token = TrustStore::in_memory().trust(&dir, None).unwrap();
+    let tc = resolve(&sup, &Request::trusted(&token));
     println!("{}", tc.diagnostic_text());
     let ex = tc.elixir.as_ref().unwrap();
     assert!(matches!(
@@ -301,7 +302,7 @@ fn mise_project() {
     if let Some(shims) = ide_mix::manager::Manager::Mise.shims_dir(&ide_mix::HostEnv::current())
         && shims.join("elixir").exists()
     {
-        let mut r = Request::new(Some(&dir), Trust::Trusted);
+        let mut r = Request::trusted(&token);
         r.method = ide_mix::MethodConfig::Inherited;
         r.env.set("PATH", &shims);
         let sh = resolve(&Supervisor::new(), &r);

@@ -3,9 +3,11 @@
 //!
 //! Entry point: [`resolve`]. Blocking; run it off the UI thread. Cost:
 //!
-//! - **Untrusted** projects: files only (declarations, `PATH` search, version files). No
+//! - **Untrusted** projects ([`Trust::Untrusted`], or a token that does not cover the
+//!   project or was revoked): files only (declarations, `PATH` search, version files). No
 //!   process is spawned (spec §9.2, ticket C-01). Typically well under a millisecond.
-//! - **Trusted** projects: additionally runs the version manager when one is in use
+//! - **Trusted** projects ([`Trust::Trusted`] with the store's token) and
+//!   [`Trust::NoProject`]: additionally runs the version manager when one is in use
 //!   (`mise env --json` + `mise ls --current --json`, ≈ 10 ms each; or `asdf which`) and one
 //!   `elixir -e` probe (≈ 150 ms on Linux) to confirm the toolchain runs and to read what
 //!   files cannot tell (the OTP release Elixir was compiled with, JSON availability).
@@ -26,16 +28,57 @@ use crate::manager::{self, Manager, Shim};
 use crate::probe::{self, RuntimeInfo};
 use crate::run::{self, RunError};
 use crate::search;
+use crate::trust::TrustedProject;
 use crate::version::{ElixirVersion, OtpVersion};
 use crate::window::{self, WindowStatus};
 
-/// Whether the project is trusted (spec §9.2). The trust store itself is ticket C-01.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// On whose authority resolution may run anything (spec §9.2; ADR 0131).
+///
+/// Invariant: [`Trust::Trusted`] can only be built from a [`TrustedProject`], which only the
+/// [`TrustStore`](crate::trust::TrustStore) issues. [`resolve`] downgrades a request to
+/// [`Trust::Untrusted`] when the token does not cover the project, was revoked, or when
+/// [`Trust::NoProject`] is combined with a project root.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trust {
     /// Read static declarations and files only; run nothing.
     Untrusted,
-    /// May run the version manager and the toolchain itself.
-    Trusted,
+    /// The project is trusted: may run the version manager and the toolchain itself.
+    Trusted(TrustedProject),
+    /// No project is involved (`Request::project` is `None`): may run the user's own
+    /// toolchain in a neutral directory, reading no project file. Used for the IDE's own
+    /// work (the status-bar probe, compiling the IDE's formatter and helper) and tests.
+    /// Never pair it with a project directory: project-scoped entry points require
+    /// [`Toolchain::trusted_for`].
+    NoProject,
+}
+
+impl Trust {
+    /// True if resolution and the resulting toolchain may run processes.
+    pub fn may_run(&self) -> bool {
+        match self {
+            Self::Untrusted => false,
+            Self::Trusted(t) => t.is_valid(),
+            Self::NoProject => true,
+        }
+    }
+
+    /// The project token, if trusted.
+    pub fn project(&self) -> Option<&TrustedProject> {
+        match self {
+            Self::Trusted(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// What `req` may actually do: see the type's invariant.
+    fn effective(project: Option<&Path>, trust: &Trust) -> Trust {
+        match (project, trust) {
+            (Some(p), Trust::Trusted(t)) if t.covers(p) => trust.clone(),
+            (None, Trust::Trusted(t)) if t.is_valid() => trust.clone(),
+            (None, Trust::NoProject) => Trust::NoProject,
+            _ => Trust::Untrusted,
+        }
+    }
 }
 
 /// Explicitly configured executables (a user setting, never read from the project).
@@ -87,7 +130,7 @@ pub enum LoginShell {
 pub struct Request {
     /// Project root, if any. Declarations are read from it and its ancestors.
     pub project: Option<PathBuf>,
-    /// Trust state of the project.
+    /// Trust state of the project (see [`Trust`]'s invariant).
     pub trust: Trust,
     /// Configured method.
     pub method: MethodConfig,
@@ -111,6 +154,21 @@ impl Request {
             timeout: Duration::from_secs(20),
             env: HostEnv::current(),
         }
+    }
+
+    /// [`Request::new`] for a trusted project: the token's root, [`Trust::Trusted`].
+    pub fn trusted(project: &TrustedProject) -> Self {
+        Self::new(Some(project.root()), Trust::Trusted(project.clone()))
+    }
+
+    /// [`Request::new`] for an untrusted project: files only, nothing runs.
+    pub fn untrusted(project: &Path) -> Self {
+        Self::new(Some(project), Trust::Untrusted)
+    }
+
+    /// [`Request::new`] without a project ([`Trust::NoProject`]).
+    pub fn no_project() -> Self {
+        Self::new(None, Trust::NoProject)
     }
 }
 
@@ -198,7 +256,8 @@ pub struct ManagerUse {
 pub struct Toolchain {
     /// Project root, if any.
     pub project: Option<PathBuf>,
-    /// Trust state used.
+    /// Trust actually used (after [`resolve`]'s downgrade rules). A toolchain resolved
+    /// without trust hands out no commands.
     pub trust: Trust,
     /// `elixir`.
     pub elixir: Option<Tool>,
@@ -259,10 +318,23 @@ impl Toolchain {
     }
 
     /// A command running `kind` with the toolchain's environment, or `None` if the tool was
-    /// not found. Add arguments, cwd and `MIX_ENV` as needed.
+    /// not found or the toolchain may not run anything (untrusted project, revoked trust:
+    /// G9). Add arguments, cwd and `MIX_ENV` as needed. For a project, spawn it through
+    /// [`TrustedProject::spawn`] (see [`trusted_for`](Self::trusted_for)) so revoking trust
+    /// can stop it.
     pub fn command(&self, kind: ToolKind) -> Option<CommandSpec> {
+        if !self.trust.may_run() {
+            return None;
+        }
         let t = self.tool(kind)?;
         Some(self.apply_env(CommandSpec::new(&t.path)))
+    }
+
+    /// The project token if this toolchain was resolved trusted, the trust is still valid
+    /// and `path` is inside the trusted root. Project-scoped operations (Expert, Mix tasks,
+    /// tests, runtime sessions, the project probe) check this before starting anything.
+    pub fn trusted_for(&self, path: &Path) -> Option<&TrustedProject> {
+        self.trust.project().filter(|t| t.covers(path))
     }
 
     /// One line for a status bar: `Elixir 1.20.5 · OTP 29.2`, with a qualifier when outside
@@ -307,8 +379,10 @@ impl Toolchain {
         }
         s.push_str(&format!(
             "trust: {}\n",
-            match self.trust {
-                Trust::Trusted => "trusted",
+            match &self.trust {
+                Trust::Trusted(t) if t.is_valid() => "trusted",
+                Trust::Trusted(_) => "trust revoked (nothing more will run)",
+                Trust::NoProject => "no project",
                 Trust::Untrusted => "untrusted (nothing was run)",
             }
         ));
@@ -447,6 +521,8 @@ impl ManagerView {
 struct Ctx<'a> {
     sup: &'a Supervisor,
     req: &'a Request,
+    /// Effective trust ([`Trust::effective`]).
+    trust: Trust,
     decls: Declarations,
     problems: Vec<Problem>,
     exts: Vec<String>,
@@ -461,9 +537,11 @@ struct Ctx<'a> {
 pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
     let t0 = Instant::now();
     let decls = decl::discover(req.project.as_deref(), &req.env);
+    let trust = Trust::effective(req.project.as_deref(), &req.trust);
     let mut cx = Ctx {
         sup,
         req,
+        trust,
         decls,
         problems: Vec::new(),
         exts: search::executable_extensions(req.env.var("PATHEXT")),
@@ -490,7 +568,7 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
     let want_login = cfg!(unix)
         && match req.login_shell {
             LoginShell::Never => false,
-            LoginShell::IfNotFound => missing && req.trust == Trust::Trusted,
+            LoginShell::IfNotFound => missing && cx.trusted(),
             LoginShell::Compare => true,
         };
     if want_login {
@@ -590,7 +668,7 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
     }
 
     // Runtime probe (trusted only).
-    if req.trust == Trust::Trusted
+    if cx.trusted()
         && let (Some(ex), Some(_)) = (&elixir, &erl)
     {
         let mut spec = req
@@ -602,7 +680,7 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
             spec = spec.env(k, v);
         }
         cx.spawned += 1;
-        match run::capture(sup, spec, req.timeout) {
+        match run::capture(sup, cx.trust.project(), spec, req.timeout) {
             Ok(out) => match probe::parse(&out.stdout) {
                 Some(info) => cx.apply_runtime(info, &mut versions, otp_root.as_deref()),
                 None => cx.problems.push(
@@ -662,7 +740,7 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
         );
     }
     cx.check_declared(&elixir, &erl, &versions);
-    if req.trust == Trust::Untrusted {
+    if !cx.trusted() {
         cx.problems.push(Problem::new(
             ProblemKind::StaticOnly,
             Severity::Info,
@@ -675,7 +753,7 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
     problems.sort_by_key(|p| std::cmp::Reverse(p.severity));
     Toolchain {
         project: req.project.clone(),
-        trust: req.trust,
+        trust: cx.trust,
         elixir,
         mix,
         iex,
@@ -697,7 +775,7 @@ impl Ctx<'_> {
     }
 
     fn trusted(&self) -> bool {
-        self.req.trust == Trust::Trusted
+        self.trust.may_run()
     }
 
     /// Resolves `[elixir, mix, iex, erl]` by the configured method.
@@ -1046,6 +1124,7 @@ impl Ctx<'_> {
         self.spawned += 1;
         run::capture(
             self.sup,
+            self.trust.project(),
             self.req.env.command(exe).args(args).cwd(dir),
             self.req.timeout,
         )
@@ -1353,6 +1432,7 @@ impl Ctx<'_> {
         self.spawned += 1;
         let out = run::capture(
             self.sup,
+            self.trust.project(),
             self.req
                 .env
                 .command(&shell)
@@ -1553,7 +1633,7 @@ pub fn probe_elixir(timeout: Duration) -> ElixirProbe {
 
 /// [`probe_elixir`] with the caller's supervisor.
 pub fn probe_elixir_with(sup: &Supervisor, timeout: Duration) -> ElixirProbe {
-    let mut req = Request::new(None, Trust::Trusted);
+    let mut req = Request::new(None, Trust::NoProject);
     req.timeout = timeout;
     ElixirProbe::from_toolchain(&resolve(sup, &req))
 }

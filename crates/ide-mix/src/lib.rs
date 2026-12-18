@@ -15,8 +15,18 @@
 //!   from `capabilities/matrix.toml`.
 //! - [`toolchain::probe_elixir`]: the A-04 status-bar entry point, now backed by `resolve`.
 //!
+//! Tickets C-01 and C-02:
+//!
+//! - [`trust`]: the trust store and the [`TrustedProject`] token every executing operation
+//!   requires; an untrusted project runs nothing (G9).
+//! - [`project`]: the application model: provisional from files ([`project::files`]),
+//!   probed by Mix in trusted projects ([`project::probe`]), re-probed on change
+//!   ([`project::reprobe`]).
+//!
 //! Decisions: ADR 0050 (window, Expert pin, Mix lock and JSON findings), ADR 0051
-//! (resolution order, version managers, shims, login shell).
+//! (resolution order, version managers, shims, login shell), ADRs 0130-0135 (trust store,
+//! enforcement, provisional model, probe, re-probe, GUI integration). The GUI contract is
+//! in `crates/ide-mix/README.md`.
 
 pub mod decl;
 pub mod doctor;
@@ -24,9 +34,11 @@ pub mod env;
 pub mod inspect;
 pub mod manager;
 pub mod probe;
+pub mod project;
 mod run;
 pub mod search;
 pub mod toolchain;
+pub mod trust;
 pub mod version;
 pub mod window;
 
@@ -35,9 +47,16 @@ mod testutil;
 
 pub use doctor::{Problem, ProblemKind, Severity, ToolKind};
 pub use env::HostEnv;
+pub use project::{App, Dep, DepOptions, FileModeReason, Origin, ProbeError, ProjectModel};
 pub use toolchain::{
     ExplicitPaths, LoginShell, Method, MethodConfig, Request, Tool, Toolchain, Trust, Versions,
     resolve,
 };
+pub use trust::{Revocation, TrustError, TrustRecord, TrustStore, TrustedProject};
 pub use version::{ElixirVersion, OtpVersion};
 pub use window::{Cell, EXPERT, WINDOW, WindowStatus};
+
+/// Compiles the README examples as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

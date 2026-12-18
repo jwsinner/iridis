@@ -27,7 +27,7 @@ ADRs [0090](../../docs/adr/0090-exunit-payload-encoding-etf.md) (ETF payloads),
 ```rust,no_run
 use std::time::Duration;
 use ide_exunit::{ExUnitRunner, FormatterCache, Outcome, RunEvent, RunOptions, RunRequest, Status};
-use ide_mix::toolchain::{Request, Trust, resolve};
+use ide_mix::toolchain::{Request, resolve};
 use ide_proc::Supervisor;
 
 let sup = Supervisor::new();                                  // the IDE's one supervisor
@@ -35,7 +35,9 @@ let cache = FormatterCache::new(ide_exunit::default_cache_dir().expect("cache di
 let runner = ExUnitRunner::new(sup.clone(), cache);
 
 let project = std::path::Path::new("/path/to/project");
-let toolchain = resolve(&sup, &Request::new(Some(project), Trust::Trusted));
+let store = ide_mix::TrustStore::open_default()?;            // the IDE keeps one
+let trusted = store.get(project).expect("tests run in trusted projects only");
+let toolchain = resolve(&sup, &Request::trusted(&trusted));
 // Optional, in the background when the toolchain resolves: compiles the formatter
 // (~0.4 s, once per Elixir minor × OTP major) so the first run starts at once.
 runner.prepare(&toolchain)?;

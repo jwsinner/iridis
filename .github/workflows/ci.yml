@@ -10,6 +10,9 @@
 #    capabilities/matrix.toml plus one out-of-window toolchain, each running the ide-mix
 #    `cells` test (the doctor must report exactly the pinned versions; Mix's build lock is
 #    exercised). Linux only for the full matrix; one Windows cell proves `.bat` resolution.
+#    Tickets C-01/C-02 (ADRs 0130-0135) add the ide-mix `probe` test (project probe on the
+#    library and umbrella fixtures, file-mode fallback, noisy/halting/hanging mix.exs,
+#    revoke stopping a VM) on the oldest and newest Linux cell and the Windows cell.
 #    On pull requests they run only when toolchain-related paths change.
 #  - expert, expert-windows: ticket A-09 (ADRs 0080-0082). The ide-lsp integration test
 #    against the pinned Expert on the library fixture, one cell (1.20/OTP 29); the test gives
@@ -162,7 +165,7 @@ jobs:
           JOBS: ${{ inputs.jobs || 'all' }}
           BEFORE: ${{ github.event.before }}
         run: |
-          toolchain='^(crates/ide-mix/|crates/ide-proc/|capabilities/|\.github/workflows/ci\.yml|Cargo\.lock)'
+          toolchain='^(crates/ide-mix/|crates/ide-proc/|crates/ide-index/|capabilities/|fixtures/library/|fixtures/umbrella/|\.github/workflows/ci\.yml|Cargo\.lock)'
           lsp='^(crates/ide-lsp/|crates/ide-mix/|crates/ide-proc/|fixtures/library/|\.github/workflows/ci\.yml|Cargo\.lock)'
           exunit='^(crates/ide-exunit/|formatter/|fixtures/umbrella/|fixtures/library/|crates/ide-runtime/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
           runtime='^(crates/ide-runtime/|helper/|fixtures/otp/|crates/ide-proc/|crates/ide-mix/|\.github/workflows/ci\.yml|Cargo\.lock)'
@@ -228,6 +231,11 @@ jobs:
         env:
           IRIDIS_CELL: ${{ matrix.cell }}
         run: cargo test -p ide-mix --test cells -- --ignored --nocapture --test-threads=1
+      - name: Project probe, file-mode fallback, revoke (C-01/C-02)
+        if: matrix.cell == 'elixir-1.20/otp-29' || matrix.cell == 'elixir-1.19/otp-27'
+        env:
+          IRIDIS_CELL: ${{ matrix.cell }}
+        run: cargo test -p ide-mix --test probe -- --nocapture --test-threads=1
 
   toolchain-windows:
     needs: changes
@@ -254,6 +262,12 @@ jobs:
         env:
           IRIDIS_CELL: elixir-1.20/otp-29
         run: cargo test -p ide-mix --test cells -- --ignored --nocapture --test-threads=1
+      - name: G9 and the project probe via elixir.bat (C-01/C-02)
+        env:
+          IRIDIS_CELL: elixir-1.20/otp-29
+        run: |
+          cargo test -p ide-mix --test g9 -- --nocapture
+          cargo test -p ide-mix --test probe -- --nocapture --test-threads=1
 
   # A-09: ide-lsp against the pinned Expert (crates/ide-lsp/tests/expert.rs), one cell.
   expert:

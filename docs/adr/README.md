@@ -62,3 +62,9 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0122](0122-ide-doc-versions-history-and-change-log.md) | ide-doc versions, undo groups (arena), change log with pull cursors for consumers | accepted |
 | [0123](0123-ide-doc-recovery-snapshots.md) | Recovery snapshots: background writer, tick schedule, plain files with xxh3, fsync + rename | accepted |
 | [0124](0124-ide-doc-encoding-line-endings-and-saving.md) | Verbatim text, BOM flag, detected line endings, xxh3 disk stamps, conflict-checked atomic saves | accepted |
+| [0130](0130-trust-store-format-and-canonical-roots.md) | Trust store: one JSON file in the app-data dir, atomic writes, canonical roots (symlinks resolved, lossless `\\?\` stripping, OS-reported case), downward inheritance | accepted |
+| [0131](0131-trust-enforcement-trustedproject-token.md) | "Untrusted runs nothing" by construction: `TrustedProject` token, unified `Trust` (`Trusted(token)`, `NoProject`), revocation lists runs to stop | accepted |
+| [0132](0132-provisional-application-model-rules.md) | Provisional application model from `mix.exs` via the ide-index grammar: Mix root, umbrella rules, literal values, flagged guesses | accepted |
+| [0133](0133-project-probe-shipping-schema-and-errors.md) | Project probe: embedded module compiled once per toolchain into the cache, JSON schema 1 with additive versioning, errors as fallback file mode | accepted |
+| [0134](0134-reprobe-triggers-and-debouncing.md) | Re-probe triggers (mix.exs, lock, config, children, toolchain files) and a 250 ms clock-injected debouncer | accepted |
+| [0135](0135-trust-prompt-and-application-view-states.md) | Trust prompt as a non-modal banner; Application view states provisional → probed → file mode; revoke flow (GUI contract) | accepted |

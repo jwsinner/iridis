@@ -1,0 +1,4 @@
+# The probe script is embedded with include_str! and installed content-addressed: keep its
+# bytes (and so its hash and `mix format` result) identical on every OS (ADR 0133).
+crates/ide-mix/elixir/*.ex text eol=lf
+crates/ide-mix/tests/golden/*.json text eol=lf
