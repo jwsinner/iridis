@@ -11,6 +11,7 @@
 
 use std::time::Instant;
 
+use crate::design::TypeScale as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use ide_mix::reload::{Level, OutputEvent, OutputWatch, Status};
@@ -86,7 +87,7 @@ pub fn badge(id: impl Into<ElementId>, status: &Status, cx: &App) -> AnyElement 
     div()
         .id(id)
         .flex_none()
-        .text_xs()
+        .text_caption()
         .text_color(color)
         .child(SharedString::from(status.badge.clone()))
         .tooltip(move |window, cx| {

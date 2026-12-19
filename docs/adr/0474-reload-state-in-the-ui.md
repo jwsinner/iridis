@@ -13,7 +13,7 @@ existing styles.
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. A badge in the session's own header (console header; terminal tab strip), plus one status-bar notice when it reaches an outcome (chosen)** | A short string per session, rebuilt only on transitions | The state is next to the output it describes; the notice catches the user's eye in the editor | Uses the existing muted/warning/success/danger colours and the kit's `Tooltip`: no new tokens | — |
+| **A. A badge in the session's own header (console header; terminal tab strip), plus one status-bar notice when it reaches an outcome (chosen)** | A short string per session, rebuilt only on transitions | The state is next to the output it describes; the notice catches the user's eye in the editor | Uses the existing muted/warning/success/danger colours, U-01's `text_caption` ("badges, timings") and the kit's `Tooltip`: no new tokens | — |
 | B. A permanent status-bar item | Same | Far from the session; with two sessions it is ambiguous | Competes with U-01's status-bar redesign | Conflicts with the other lane |
 | C. Editor gutter/inline markers on the saved file | Per-file state, redraws | Nice for "this file is not loaded yet", but C-10 has no per-file loaded set without module→file maps | Needs new styles | Scope |
 
@@ -21,7 +21,7 @@ existing styles.
 A.
 - **Badge:** `iterate::badge(id, &Status, cx)` renders the status's short text (for example
   "saved · Recompile", "recompiling…", "reloaded · 0.31 s", "compile error"). Its colour is
-  set by `Level` (Idle/Pending: muted, Busy: warning, Ok: success, Error: danger). The
+  set by `Level` (Busy: muted, Pending: warning, Ok: success, Error: danger). The
   tooltip has the detail sentence.
 - **Where:** the runtime console header shows it, and so does the terminal tab strip for
   the tab with a session. A **Recompile** button sits next to it when the session is IEx
