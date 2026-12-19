@@ -1368,7 +1368,7 @@ The founder expects Tab to insert the selected completion, and found that an exp
 - **Overhead:** the overhead of history recording is measured.
 
 ### DBG-08 — Debug one test
-**Status:** ready · **Depends on:** DBG-04, D-02 (runner), D-01 (formatter) · **Crates:** `ide-exunit`, `ide-debug`, `helper/` · **Spec:** DBG-00, W2 · **Budgets:** none new
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-19; ADRs 0610–0613; README "Debug one test" steps). Test modules are captured by a compiler tracer (`on_module`), not the parse transform; breakpoints wait by name (methods 0x0340–0x0342) and the formatter's `init` holds the run until they are armed; `--trace` turns timeouts off; start to first stop p50 ~0.5–0.6 s on phoenix · **Depends on:** DBG-04, D-02 (runner), D-01 (formatter) · **Crates:** `ide-exunit`, `ide-debug`, `helper/` · **Spec:** DBG-00, W2 · **Budgets:** none new
 
 **Goal:** "Debug" next to every test in the gutter and the test tree. It stops in the test and in the code it calls.
 
