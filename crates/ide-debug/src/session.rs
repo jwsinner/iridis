@@ -285,6 +285,13 @@ impl DebugSession {
         self.command(Command::RemoveWatch(id))
     }
 
+    /// The project's trust changed (G9; ADR 0573): a grant turns evaluation, watches,
+    /// conditions and log points on (in an attached engine at once), `None` turns them off.
+    /// [`SessionConfig::trust`] is the trust at start.
+    pub fn set_trust(&self, trust: Option<ide_mix::TrustedProject>) -> Result<(), CommandError> {
+        self.command(Command::SetTrust(trust))
+    }
+
     /// Asks for a variable or an evaluation result as a bounded, masked
     /// [`TermPart`](ide_runtime::helper::TermPart): the whole value (`path` empty,
     /// `offset` 0: a [`TermView`](ide_runtime::helper::inspect::TermView)'s base) or the

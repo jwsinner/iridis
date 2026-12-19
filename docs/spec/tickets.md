@@ -1403,7 +1403,7 @@ The founder expects Tab to insert the selected completion, and found that an exp
 - **Budget:** `debug.idle_overhead` within budget.
 
 ### DBG-10 — Debugger UI
-**Status:** ready · **Depends on:** DBG-03 (works on recorded events first), U-01 (tokens) · **Crates:** `ide-ui` · **Spec:** DBG-00, UX-01–UX-03 · **Budgets:** `debug.break`, `debug.step` (perf-e2e); `edit.input` must not regress
+**Status:** done on Linux, macOS and Windows checks pending (2026-12-19; ADRs 0550–0558, `docs/perf/dbg-10-ui.md`; frame timeline 0 late frames under a 200-stop storm; `debug.break_shown` p95 68.7 ms and `debug.step_shown` p95 95.4 ms proposed for perf-e2e; DBG-05/07 parts greyed until their engines land) · **Depends on:** DBG-03 (works on recorded events first), U-01 (tokens) · **Crates:** `ide-ui` · **Spec:** DBG-00, UX-01–UX-03 · **Budgets:** `debug.break`, `debug.step` (perf-e2e); `edit.input` must not regress
 
 **Goal:** A debugger UI at IntelliJ and Xcode polish, built for non-stop.
 

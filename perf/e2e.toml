@@ -504,3 +504,65 @@ to = "save.app_reflected"
 split = true
 toolchain = [["app.reload_requested", "app.compiled"]]
 requires_toolchain = true
+
+# ---- Debugger: a breakpoint hit, shown (DBG-10, ADR 0557) --------------------------------
+# IRIDIS_PERF_DEBUG=1: once the folder is trusted and the window is up, the app sets a
+# breakpoint at lib/shop_web/controllers/product_controller.ex:7 (ProductController.index/2),
+# starts Debug (`mix phx.server` under the helper with +D; `mix deps.get` offline first if
+# the copy has no deps/), waits until the breakpoint is armed, then makes one GET /products.
+# debug.hit is the VM's hit time (the engine's t_hit, mapped to the IDE's clock);
+# debug.break_shown is the end of the second frame after the stop reached the UI thread,
+# so the frame showing it (panel, execution line, inline values) was presented. Includes
+# the platform's frame waits (two under Xvfb); the decode share is budgeted as debug.break
+# by the gated session test (ADR 0535). Warm: the copy keeps deps and _build between runs.
+# Needs Elixir with OTP 29+ on PATH (skipped with a note otherwise).
+[[scenario]]
+name = "debug-break-phoenix"
+description = "breakpoint hit to the frame showing it: Debug on phoenix, a breakpoint in ProductController.index/2, one GET /products"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}", "{project}/lib/shop_web/controllers/product_controller.ex"]
+project = "fixtures/phoenix"
+state = "warm"
+env = { IRIDIS_TRUST_FOR_PERF = "1", IRIDIS_PERF_DEBUG = "1", HEX_OFFLINE = "1", PORT = "4618" }
+fixture = "phoenix"
+runs = 7
+warmup = 1
+timeout_s = 300
+exit_after = "debug.break_shown"
+
+[[scenario.metric]]
+name = "debug.break_shown"
+from = "debug.hit"
+to = "debug.break_shown"
+requires_toolchain = true
+
+# ---- Debugger: a step over, shown (DBG-10 on DBG-04, ADR 0557) ----------------------------
+# IRIDIS_PERF_DEBUG=step: as debug-break-phoenix, then at the first stop (line 7) the app
+# sends Step Over; debug.step_sent is when the UI sent it, debug.step_shown the end of the
+# second frame after the next stop (line 9) reached the UI thread, so the frame showing it
+# was presented. Includes the platform's frame waits (two under Xvfb); the engine's share
+# is budgeted as debug.step by the gated session test (ADR 0565).
+# Needs Elixir with OTP 29+ on PATH (skipped with a note otherwise).
+[[scenario]]
+name = "debug-step-phoenix"
+description = "Step Over to the frame showing the next stop: Debug on phoenix, a breakpoint in ProductController.index/2, one GET /products, one step"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}", "{project}/lib/shop_web/controllers/product_controller.ex"]
+project = "fixtures/phoenix"
+state = "warm"
+env = { IRIDIS_TRUST_FOR_PERF = "1", IRIDIS_PERF_DEBUG = "step", HEX_OFFLINE = "1", PORT = "4619" }
+fixture = "phoenix"
+runs = 7
+warmup = 1
+timeout_s = 300
+exit_after = "debug.step_shown"
+
+[[scenario.metric]]
+name = "debug.step_shown"
+from = "debug.step_sent"
+to = "debug.step_shown"
+requires_toolchain = true

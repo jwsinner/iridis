@@ -115,6 +115,20 @@ actions!(
         ShowTerminal,
         NewTerminal,
         RunConfigurations,
+        // The debugger (DBG-10; ADRs 0550-0557).
+        DebugApp,
+        DebugContinue,
+        DebugPause,
+        DebugStepOver,
+        DebugStepInto,
+        DebugStepOut,
+        DebugRunToCursor,
+        DebugStop,
+        DebugDetach,
+        DebugResumeAll,
+        ToggleBreakpoint,
+        ClearAllBreakpoints,
+        ShowDebug,
         // The macro viewer (C-18).
         ToggleMacroViewer,
         MacroOneMoreLevel,
@@ -255,7 +269,99 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(sk!("0"), ZoomReset, ws),
         // Settings: macOS's Cmd+, (Ctrl+, elsewhere, as in VS Code).
         KeyBinding::new(sk!(","), OpenSettingsFile, ws),
+        // The debugger (ADR 0555): VS Code's keys on Windows and Linux, Xcode's on macOS.
+        KeyBinding::new(debug_keys::bind::CONTINUE, DebugContinue, ws),
+        KeyBinding::new(debug_keys::bind::STOP, DebugStop, ws),
+        KeyBinding::new(debug_keys::bind::STEP_OVER, DebugStepOver, ws),
+        KeyBinding::new(debug_keys::bind::STEP_INTO, DebugStepInto, ws),
+        KeyBinding::new(debug_keys::bind::STEP_OUT, DebugStepOut, ws),
+        KeyBinding::new(debug_keys::bind::RUN_TO_CURSOR, DebugRunToCursor, ws),
+        KeyBinding::new(debug_keys::bind::TOGGLE_BREAKPOINT, ToggleBreakpoint, ws),
+        KeyBinding::new(debug_keys::bind::SHOW_DEBUG, ShowDebug, ws),
     ]
+    .into_iter()
+    .chain(debug_keys::bind::PAUSE.map(|k| KeyBinding::new(k, DebugPause, ws)))
+    .collect()
+}
+
+/// The debugger's default keys (ADR 0555). Windows and Linux: VS Code's (F5 Continue, or
+/// Debug when nothing is paused; F10/F11/Shift+F11 steps; F9 breakpoint). macOS: Xcode's
+/// (⌃⌘Y Continue, F6/F7/F8 steps, ⌘\ breakpoint, ⌘⇧Y the debug area), except Stop: ⇧⌘., as
+/// ⌘. is Refactor This (C-19). The IntelliJ set (F8/F7/Shift+F8/F9) is a `keymap.txt` away;
+/// the demo READMEs list it.
+pub mod debug_keys {
+    const MAC: bool = cfg!(target_os = "macos");
+
+    /// Labels in [`super::shortcut_label`]'s notation (`Control+` is ⌃ on macOS).
+    pub const CONTINUE: &str = if MAC { "Control+Ctrl+Y" } else { "F5" };
+    /// Pause (no Xcode key of its own: ⌃⌘Y toggles there).
+    pub const PAUSE: &str = if MAC { "" } else { "F6" };
+    /// Stop.
+    pub const STOP: &str = if MAC { "Ctrl+Shift+." } else { "Shift+F5" };
+    /// Step over.
+    pub const STEP_OVER: &str = if MAC { "F6" } else { "F10" };
+    /// Step into.
+    pub const STEP_INTO: &str = if MAC { "F7" } else { "F11" };
+    /// Step out.
+    pub const STEP_OUT: &str = if MAC { "F8" } else { "Shift+F11" };
+    /// Run to cursor.
+    pub const RUN_TO_CURSOR: &str = if MAC { "Control+Ctrl+C" } else { "Ctrl+F10" };
+    /// Toggle breakpoint.
+    pub const TOGGLE_BREAKPOINT: &str = if MAC { "Ctrl+\\" } else { "F9" };
+    /// Show the Debug panel.
+    pub const SHOW_DEBUG: &str = if MAC { "Ctrl+Shift+Y" } else { "Ctrl+Shift+D" };
+
+    /// The same keys as GPUI binds them.
+    pub mod bind {
+        use super::MAC;
+        /// Continue.
+        pub const CONTINUE: &str = if MAC { "ctrl-cmd-y" } else { "f5" };
+        /// Pause.
+        pub const PAUSE: Option<&str> = if MAC { None } else { Some("f6") };
+        /// Stop.
+        pub const STOP: &str = if MAC { "cmd-shift-." } else { "shift-f5" };
+        /// Step over.
+        pub const STEP_OVER: &str = if MAC { "f6" } else { "f10" };
+        /// Step into.
+        pub const STEP_INTO: &str = if MAC { "f7" } else { "f11" };
+        /// Step out.
+        pub const STEP_OUT: &str = if MAC { "f8" } else { "shift-f11" };
+        /// Run to cursor.
+        pub const RUN_TO_CURSOR: &str = if MAC { "ctrl-cmd-c" } else { "ctrl-f10" };
+        /// Toggle breakpoint.
+        pub const TOGGLE_BREAKPOINT: &str = if MAC { "cmd-\\" } else { "f9" };
+        /// Show the Debug panel.
+        pub const SHOW_DEBUG: &str = if MAC { "cmd-shift-y" } else { "ctrl-shift-d" };
+    }
+
+    /// IntelliJ's debugger keys as `keymap.txt` lines (Windows and Linux), for users who
+    /// want them instead. The demo READMEs print the same lines; a test parses them.
+    #[cfg(test)]
+    pub const INTELLIJ_KEYMAP: &str = "iridis-keymap 1
+# IntelliJ debugger keys (Windows and Linux)
+f9        DebugContinue
+f8        DebugStepOver
+f7        DebugStepInto
+shift-f8  DebugStepOut
+alt-f9    DebugRunToCursor
+ctrl-f2   DebugStop
+ctrl-f8   ToggleBreakpoint
+shift-f9  DebugApp
+";
+
+    /// IntelliJ's debugger keys as `keymap.txt` lines (macOS).
+    #[cfg(test)]
+    pub const INTELLIJ_KEYMAP_MAC: &str = "iridis-keymap 1
+# IntelliJ debugger keys (macOS)
+alt-cmd-r  DebugContinue
+f8         DebugStepOver
+f7         DebugStepInto
+shift-f8   DebugStepOut
+alt-f9     DebugRunToCursor
+cmd-f2     DebugStop
+cmd-f8     ToggleBreakpoint
+ctrl-d     DebugApp
+";
 }
 
 /// `s`, a shortcut in Windows/Linux notation (`Ctrl+Shift+P`), as this OS shows it. On
@@ -292,7 +398,8 @@ fn mac_label(s: &str) -> String {
             let stays_ctrl = matches!(key, "Tab" | "Space" | "PgUp" | "PgDn" | "`");
             let has = |m: &str| mods.contains(&m);
             let mut out = String::new();
-            if has("Ctrl") && stays_ctrl {
+            // `Control+` is the Control key itself (Xcode's ⌃⌘Y), never ⌘.
+            if (has("Ctrl") && stays_ctrl) || has("Control") {
                 out.push('⌃');
             }
             if has("Alt") {
@@ -832,6 +939,84 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(NewTerminal),
     },
     CommandSpec {
+        name: "Debug",
+        aliases: "debug debugger start debugging breakpoint attach +d erl_debugger app phx.server",
+        shortcut: "",
+        action: || Box::new(DebugApp),
+    },
+    CommandSpec {
+        name: "Debug: Continue",
+        aliases: "resume continue run debugger paused process",
+        shortcut: debug_keys::CONTINUE,
+        action: || Box::new(DebugContinue),
+    },
+    CommandSpec {
+        name: "Debug: Resume All Processes",
+        aliases: "resume all continue every paused process debugger",
+        shortcut: "",
+        action: || Box::new(DebugResumeAll),
+    },
+    CommandSpec {
+        name: "Debug: Pause",
+        aliases: "pause suspend break process debugger",
+        shortcut: debug_keys::PAUSE,
+        action: || Box::new(DebugPause),
+    },
+    CommandSpec {
+        name: "Debug: Step Over",
+        aliases: "step over next line debugger",
+        shortcut: debug_keys::STEP_OVER,
+        action: || Box::new(DebugStepOver),
+    },
+    CommandSpec {
+        name: "Debug: Step Into",
+        aliases: "step into function call debugger",
+        shortcut: debug_keys::STEP_INTO,
+        action: || Box::new(DebugStepInto),
+    },
+    CommandSpec {
+        name: "Debug: Step Out",
+        aliases: "step out return caller debugger",
+        shortcut: debug_keys::STEP_OUT,
+        action: || Box::new(DebugStepOut),
+    },
+    CommandSpec {
+        name: "Debug: Run to Cursor",
+        aliases: "run to cursor line continue until debugger",
+        shortcut: debug_keys::RUN_TO_CURSOR,
+        action: || Box::new(DebugRunToCursor),
+    },
+    CommandSpec {
+        name: "Debug: Stop",
+        aliases: "stop debugging end session kill app vm debugger",
+        shortcut: debug_keys::STOP,
+        action: || Box::new(DebugStop),
+    },
+    CommandSpec {
+        name: "Debug: Detach",
+        aliases: "detach debugger resume everyone restore modules keep running",
+        shortcut: "",
+        action: || Box::new(DebugDetach),
+    },
+    CommandSpec {
+        name: "Toggle Breakpoint",
+        aliases: "breakpoint add remove set clear line debugger",
+        shortcut: debug_keys::TOGGLE_BREAKPOINT,
+        action: || Box::new(ToggleBreakpoint),
+    },
+    CommandSpec {
+        name: "Remove All Breakpoints",
+        aliases: "clear delete all breakpoints debugger",
+        shortcut: "",
+        action: || Box::new(ClearAllBreakpoints),
+    },
+    CommandSpec {
+        name: "Show Debug",
+        aliases: "debug panel tool window paused processes call stack variables",
+        shortcut: debug_keys::SHOW_DEBUG,
+        action: || Box::new(ShowDebug),
+    },
+    CommandSpec {
         name: "Run Configurations…",
         aliases: "run configuration launch config env environment phx.server iex custom",
         shortcut: "",
@@ -1088,6 +1273,12 @@ mod tests {
             ("Del (in Files)", "⌘⌫ (in Files)"),
             ("F12", "F12"),
             ("Ctrl+/", "⌘/"),
+            // Xcode's debugger keys (ADR 0555).
+            ("Control+Ctrl+Y", "⌃⌘Y"),
+            ("Control+Ctrl+C", "⌃⌘C"),
+            ("Ctrl+\\", "⌘\\"),
+            ("Ctrl+.", "⌘."),
+            ("Ctrl+Shift+.", "⇧⌘."),
             ("", ""),
         ] {
             assert_eq!(mac_label(win), mac, "{win}");

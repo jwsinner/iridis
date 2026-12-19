@@ -4974,6 +4974,7 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "gpui_platform",
+ "ide-debug",
  "ide-doc",
  "ide-exunit",
  "ide-fs",

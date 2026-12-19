@@ -283,7 +283,7 @@ links"), with Mac keys:
 
 ## Debugger engine check (DBG-02, pending on macOS)
 
-There is no debugger UI yet (DBG-10). This checks the engine underneath it on your Mac, with
+This checks the debugger's engine (see "Debugger" below for the UI) on your Mac, with
 the same gated test as on Linux. You need a checkout with Rust (as in
 `build-macos-locally.md`), Elixir 1.20.5 on OTP 29 first on `PATH` (the C-14 install, or
 your own), and Hex packages in your local cache (run `mix deps.get` once in a copy of
@@ -414,6 +414,48 @@ It works as described in README-windows.md ("Macro viewer"), with **⇧⌘X** to
   - that typing in a `quote` body stays smooth while the panel is open;
   - that the panel's text and colours read well in both light and dark.
 
+## Debugger (DBG-10)
+
+It works as described in README-windows.md ("Debugger"), with Xcode's keys:
+
+| Action | Key |
+|---|---|
+| Continue (or start Debug) | ⌃⌘Y |
+| Step Over / Into / Out | F6 / F7 / F8 |
+| Run to Cursor | ⌃⌘C (also in the editor's right-click menu) |
+| Toggle Breakpoint | ⌘\ |
+| Stop | ⇧⌘. (⌘. is Refactor This) |
+| Show the Debug view | ⇧⌘Y |
+
+- It needs Elixir on **OTP 29 or newer** and a trusted folder. On OTP 27/28 the Debug view
+  offers **Open Toolchain…** (`docs/demo/img/dbg10-needs-otp29-dark.png`).
+- Screenshots: `docs/demo/img/dbg10-stopped-dark.png` (a stop), `dbg10-step-light.png`
+  (after Step Over), `dbg10-two-paused-dark.png` (non-stop),
+  `dbg10-breakpoint-editor-light.png` (right-click a breakpoint).
+- **IntelliJ keys instead:** add these lines to `keymap.txt` (*Open Keymap File*):
+
+  ```
+  alt-cmd-r DebugContinue
+  f8 DebugStepOver
+  f7 DebugStepInto
+  shift-f8 DebugStepOut
+  alt-f9 DebugRunToCursor
+  cmd-f2 DebugStop
+  cmd-f8 ToggleBreakpoint
+  ctrl-d DebugApp
+  ```
+
+Please check on your Mac:
+1. In `fixtures/phoenix` (trusted, OTP 29), set a breakpoint on line 7 of
+   `lib/shop_web/controllers/product_controller.ex` and press **⌃⌘Y**. Open
+   http://localhost:4000/products: Safari waits, and Iridis shows the stop.
+2. Press **F6** twice: the band moves to line 9, then line 11. Then **⌃⌘Y**: the page
+   loads.
+3. Reload the page in two Safari tabs: two processes are paused, and the second is
+   announced without taking your selection.
+4. Tell us how the stop, the stack and the variables read next to Xcode's debug area, in
+   light and dark.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |
@@ -440,6 +482,9 @@ It works as described in README-windows.md ("Macro viewer"), with **⇧⌘X** to
 | Show / hide terminal, new terminal | ⌃` / ⌃⇧` |
 | Macro viewer | ⇧⌘X |
 | Rename symbol / Refactor This (in the editor) | ⇧F6 or F2 / ⌘. |
+| Debug: continue (or start) / stop | ⌃⌘Y / ⇧⌘. |
+| Debug: step over / into / out, run to cursor | F6 / F7 / F8, ⌃⌘C |
+| Toggle breakpoint / Debug view | ⌘\ / ⇧⌘Y |
 | Terminal copy / paste / select all | ⌘C / ⌘V / ⌘A |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
 | Settings file | ⌘, |

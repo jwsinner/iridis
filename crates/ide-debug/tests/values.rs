@@ -521,3 +521,46 @@ fn trusted_evaluation_watches_options_values_and_logs() {
     drop(rs);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn trust_granted_while_attached_turns_evaluation_on() {
+    // The IDE starts its session with the first breakpoint, often before the folder is
+    // trusted; the grant reaches the attached engine at once, and so does a revoke.
+    let dir = root("granted");
+    let mut store = ide_mix::TrustStore::in_memory();
+    let (mut rs, mut f) = attach();
+    let d = DebugSession::start(SessionConfig::default(), || {}).unwrap();
+    d.bind_session(&mut rs).unwrap();
+    let r = f.expect(method::DEBUG_INFO);
+    f.ok(r.id, &debug_info(vec![]));
+    until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
+    assert_eq!(d.snapshot().evaluation, EvalGate::Untrusted);
+
+    let project = store.trust(&dir, None).unwrap();
+    d.set_trust(Some(project)).unwrap();
+    let r = f.expect(method::DEBUG_OPTIONS);
+    let t = TermTree::decode(&r.payload).unwrap();
+    assert_eq!(t.as_atom(get(&t, "evaluate")), Some("true"));
+    f.ok(r.id, &m(vec![("evaluate", a("true"))]));
+    until(&d, "on", |s| s.evaluation == EvalGate::On);
+
+    d.set_trust(None).unwrap();
+    let r = f.expect(method::DEBUG_OPTIONS);
+    let t = TermTree::decode(&r.payload).unwrap();
+    assert_eq!(t.as_atom(get(&t, "evaluate")), Some("false"));
+    f.ok(r.id, &m(vec![("evaluate", a("false"))]));
+    until(&d, "off", |s| s.evaluation == EvalGate::Untrusted);
+    drop(d);
+    let r = f.expect(method::DEBUG_DETACH);
+    f.ok(
+        r.id,
+        &m(vec![
+            ("resumed", T::I(1)),
+            ("restored", T::L(vec![])),
+            ("pending", T::L(vec![])),
+        ]),
+    );
+    drop(rs);
+}

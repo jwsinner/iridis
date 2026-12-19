@@ -956,7 +956,20 @@ paused_view(Pid, #{mfa := MFA, line := Line, t_hit := T, bp := {M, Req}}) ->
       message_queue_len => case ?TRY(erlang:process_info(Pid, message_queue_len)) of
                                {message_queue_len, N} -> N;
                                _ -> 0
-                           end}.
+                           end,
+      initial_call => initial_call(Pid)}.
+
+%% What the process was started as: proc_lib's `'$initial_call'` (GenServer, Task, Agent:
+%% the callback module) when set, else the VM's initial call; `undefined` once it is gone.
+initial_call(Pid) ->
+    case ?TRY(erlang:process_info(Pid, [{dictionary, '$initial_call'}, initial_call])) of
+        [{{dictionary, '$initial_call'}, {M, F, A}}, _] when is_atom(M), is_atom(F) ->
+            {M, F, A};
+        [_, {initial_call, {M, F, A}}] when is_atom(M), is_atom(F) ->
+            {M, F, A};
+        _ ->
+            undefined
+    end.
 
 %% A stop as the protocol shows it: a step's stop has `reason => step` and a `step` map
 %% instead of a `breakpoint`.

@@ -1,9 +1,11 @@
 //! The app's asset source: gpui-kit's default component icons plus the few Lucide icons
 //! the tests views use (ADR 0274), the removal action's `package-minus` (C-15), New
 //! Project's `folder-plus` (C-16), Generate's wand, file and question icons (C-17), the
-//! macro viewer's (C-18) and Refactor's pencil, function, arrows, at-sign, replace, link,
-//! info and moved-file icons (C-19). Each extra icon is a few hundred bytes of SVG embedded
-//! at compile time; `AllAssets` would embed all 1,830 (about 1 MiB).
+//! macro viewer's (C-18), Refactor's pencil, function, arrows, at-sign, replace, link, info
+//! and moved-file icons (C-19) and the debugger's toolbar icons (DBG-10). Each extra icon is
+//! a few hundred bytes of SVG embedded at compile time; `AllAssets` would embed all 1,830
+//! (about 1 MiB). The debugger's gutter glyphs (`iridis/*.svg`) are drawn for Iridis
+//! (`debug_ui::gutter::SVGS`).
 
 use std::borrow::Cow;
 
@@ -14,15 +16,23 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         Activity,
+        ArrowDownToLine,
         ArrowRightLeft,
+        ArrowUpFromLine,
         AtSign,
         Braces,
+        Bug,
+        BugPlay,
         ChevronsRight,
         Circle,
         CircleDashed,
+        CircleDot,
         CircleMinus,
+        CirclePause,
         CirclePlay,
         CircleStop,
+        Clock,
+        FastForward,
         FileDiff,
         FileMinus,
         FilePen,
@@ -36,11 +46,14 @@ gpui_kit::assets::icon_assets!(
         Hammer,
         Hourglass,
         Info,
+        Layers,
         Link,
         MessageCircleQuestionMark,
         Package,
         PackageMinus,
         PencilLine,
+        PhoneIncoming,
+        RedoDot,
         Replace,
         RotateCcw,
         ShieldAlert,
@@ -48,7 +61,10 @@ gpui_kit::assets::icon_assets!(
         SquareFunction,
         StepBack,
         StepForward,
+        TextCursor,
         Trash,
+        Unplug,
+        Variable,
         WandSparkles,
     ]
 );
@@ -58,6 +74,12 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, svg)) = crate::debug_ui::gutter::SVGS
+            .iter()
+            .find(|(p, _)| *p == path)
+        {
+            return Ok(Some(Cow::Borrowed(svg.as_bytes())));
+        }
         // The extras first: the default source reports an unknown path as an error.
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
@@ -82,6 +104,12 @@ mod tests {
     fn extra_and_default_icons_load() {
         for p in [
             "icons/circle-play.svg",
+            "icons/bug.svg",
+            "icons/redo-dot.svg",
+            "icons/arrow-down-to-line.svg",
+            "icons/unplug.svg",
+            "iridis/breakpoint.svg",
+            "iridis/execution.svg",
             "icons/hourglass.svg",
             "icons/circle-check.svg",
             "icons/package-minus.svg",

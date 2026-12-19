@@ -26,6 +26,7 @@ use crate::decode::{
 use crate::wire::{
     self, BreakpointOptions, ProcId, Scope, StepKind, ValueTarget, encode, event, method,
 };
+use crate::features::Features;
 
 /// Most DEBUG requests the session keeps outstanding; the rest wait in its queue. The
 /// connection's limit (16) is shared with the runtime views' requests.
@@ -477,6 +478,8 @@ pub struct DebugSnapshot {
     pub logs: Arc<VecDeque<LogLine>>,
     /// Whether evaluation, conditions and log points can run.
     pub evaluation: EvalGate,
+    /// What the attached engine can do ([`Features::NONE`] unless attached; ADR 0550).
+    pub features: Features,
 }
 
 impl DebugSnapshot {
@@ -687,6 +690,9 @@ pub enum Command {
         /// The token its [`ValueAnswer`] gets.
         token: ValueToken,
     },
+    /// The project's trust changed (G9; ADR 0573): granted turns evaluation on in an
+    /// attached engine, `None` or a revoked grant turns it off.
+    SetTrust(Option<TrustedProject>),
     /// Detach the engine: everyone resumes, modules are restored; the store is kept.
     Detach,
     /// Attach again after [`Command::Detach`] on the same connection, re-arming the store.
@@ -765,6 +771,7 @@ pub(crate) struct Model {
     link: u32,
     state: LinkState,
     caps_source: bool,
+    features: Features,
     files: Arc<Vec<PathBuf>>,
     modules: Arc<Vec<Box<str>>>,
     nodes: Arc<Vec<Box<str>>>,
@@ -812,6 +819,7 @@ impl Model {
             link: 0,
             state: LinkState::Unbound,
             caps_source: false,
+            features: Features::NONE,
             files: Arc::new(Vec::new()),
             modules: Arc::new(Vec::new()),
             nodes: Arc::new(Vec::new()),
@@ -844,6 +852,16 @@ impl Model {
     pub fn set_trust(&mut self, trust: Option<TrustedProject>) {
         self.trust = trust;
         self.check_trust();
+        // Trusted after the attach: evaluation goes on now (attach() sends it otherwise).
+        if self.trusted() && !self.eval_sent && self.connected() {
+            self.eval_sent = true;
+            self.push_req(
+                Kind::Options,
+                method::DEBUG_OPTIONS,
+                encode::debug_options(true),
+            );
+        }
+        self.dirty = true;
     }
 
     fn trusted(&self) -> bool {
@@ -1429,6 +1447,30 @@ impl Model {
                     }
                 };
                 self.push_req(Kind::ModulesChanged, method::MODULES_CHANGED, payload);
+                // A breakpoint the engine refused (its module was not on the code path yet:
+                // set while Mix was still starting the VM) is sent again (DBG-10).
+                let link = self.link;
+                let any = self
+                    .breakpoints
+                    .iter()
+                    .any(|b| matches!(b.state, BpState::Failed(_)));
+                let failed: Vec<BreakpointId> = if !any {
+                    Vec::new()
+                } else {
+                    Arc::make_mut(&mut self.breakpoints)
+                        .iter_mut()
+                        .filter(|b| matches!(b.state, BpState::Failed(_)))
+                        .map(|b| {
+                            b.state = BpState::Sending;
+                            b.link = link;
+                            b.id
+                        })
+                        .collect()
+                };
+                for id in failed {
+                    self.set_request(id);
+                }
+                self.dirty = true;
                 Ok(())
             }
             Command::BreakpointOptions {
@@ -1553,6 +1595,10 @@ impl Model {
                 });
                 self.push_req(Kind::Value(handle.pid, token), method::VALUE, payload);
                 self.dirty = true;
+                Ok(())
+            }
+            Command::SetTrust(trust) => {
+                self.set_trust(trust);
                 Ok(())
             }
             Command::Detach => {
@@ -2163,6 +2209,7 @@ impl Model {
             schema: info.schema,
             otp: info.text.get(info.otp_release).into(),
         };
+        self.features = info.features.unwrap_or(Features::SCHEMA_1);
         self.reconcile_paused(seq, &info.text, &info.paused);
         self.reconcile_stepping(seq, &info.text, &info.stepping);
         let mut pend = Vec::new();
@@ -2259,6 +2306,11 @@ impl Model {
             watches: self.watches.clone(),
             logs: self.logs.clone(),
             evaluation: self.gate(),
+            features: if matches!(self.state, LinkState::Attached { .. }) {
+                self.features
+            } else {
+                Features::NONE
+            },
         })
     }
 
