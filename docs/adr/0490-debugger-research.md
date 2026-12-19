@@ -84,7 +84,12 @@ and OTP 29.2, the compiler sources, and experiments.
     identity transform gives Mix-compiled modules breakable lines at Elixir line numbers.
     `elixir_erl_compiler:env_compiler_options/0` appends `ERL_COMPILER_OPTIONS` to every
     module's options.
-  - `@compile [:beam_debug_info, {:parse_transform, …}]` gives the same result per module.
+  - `@compile [:beam_debug_info, {:parse_transform, …}]` also gives breakable lines per
+    module. However, Elixir 1.20 warns that "`@compile {:parse_transform, _}` is deprecated.
+    Elixir will no longer support Erlang-based transforms in future versions". The
+    environment-variable route prints no warning today, but it relies on the same code
+    path. It is a fragile route, so the design uses it only where nothing else works:
+    in-memory test modules (DBG-08).
   - `elixirc_options` and Mix offer no Erlang-compiler option, and `ERL_COMPILER_OPTIONS`
     reaches dependencies too. Mix does not track the variable, so a change does not
     recompile anything.

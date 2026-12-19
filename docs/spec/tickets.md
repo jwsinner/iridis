@@ -1250,6 +1250,8 @@ Agents measured both on a loaded machine, so first establish how much of each is
 **Scope:**
 - **The run:** `mix test path:line` with `+D` and the agent.
 - **Test modules:** they exist only in memory, compiled from `.exs`. They get breakable lines through the `ERL_COMPILER_OPTIONS` + identity parse transform route (ADR 0490).
+  - Elixir has deprecated Erlang parse transforms in `@compile`. If that route goes away, capture each test module's bytecode with an Elixir compiler tracer (`:on_module`) and instrument from it.
+  - Record the choice in an ADR.
 - **Breakpoints before the first test:** the IDE's ExUnit formatter installs pending breakpoints in its `init`, before the first test runs.
 - **Timeouts:** ExUnit timeouts are off while debugging.
 - **Results:** they still reach the test tree. Cancel resumes and stops cleanly.
