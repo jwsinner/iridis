@@ -11,10 +11,19 @@
 //!
 //! - `applied`: from the request's send to the answer swapped into the panel (VM, decode,
 //!   highlighting parse, the panel's update);
-//! - `send_to_panel`: from the send to the end of the frame that shows it;
+//! - `send_to_panel`: from the send to the end of the paint of the frame that shows it (a
+//!   zero-size canvas painted after the output editor, as `edit.input`'s marker is; GPUI's
+//!   present follows);
 //! - `key_to_panel`: from the last keystroke to the end of the frame that shows the
 //!   expansion of the buffer as it is after that keystroke (a *confirmed* answer: one for an
-//!   older buffer does not count). This is the `macro.expand` metric (ADR 0583).
+//!   older buffer does not count), to the same paint. This is the `macro.expand` metric
+//!   (ADR 0583).
+//!
+//! Each is also split as ADR 0430 splits `edit.open`: `tick_wait` (the answer in the panel
+//! to the start of the next frame: GPUI draws only on its tick, U[0, one period]), `draw`
+//! (that frame's start to the panel's paint) and `key_to_panel_work` (`key_to_panel`
+//! without the tick wait). `pacer_ms` is the tick's period, from 31 chained frame requests:
+//! Xvfb's mode sets it (48 ms on this machine's Xvfb, 16.7 ms on a 60 Hz display).
 //!
 //! **Bursts.** `IRIDIS_PERF_MACRO_RATE=<keys per second>` then types
 //! `IRIDIS_PERF_MACRO_BURSTS` bursts (default 5) of `IRIDIS_PERF_MACRO_BURST` keys (default
@@ -27,6 +36,7 @@
 //! a hover would. `IRIDIS_PERF_MACRO_OUT=<file>` writes the JSON there;
 //! `IRIDIS_PERF_MACRO_HOLD=1` keeps the app open afterwards (screenshots), else it quits.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -94,7 +104,9 @@ pub struct Applied {
     pub fired: Instant,
     /// Swapped into the panel.
     pub applied: Instant,
-    /// The end of the frame that drew it (`None` until drawn).
+    /// The start of the next frame (the end of the wait for the frame tick).
+    pub frame: Option<Instant>,
+    /// The end of the panel's first paint after it (`None` until painted).
     pub painted: Option<Instant>,
     /// It was an expansion (not an error).
     pub expanded: bool,
@@ -115,6 +127,97 @@ pub struct Burst {
     pub superseded: u64,
     /// The keys were typed over this long.
     pub typing: Duration,
+}
+
+/// The answer whose paint is awaited (its count), when the next frame started after it,
+/// and when the panel was painted in that frame.
+#[derive(Clone, Copy)]
+struct Paint {
+    count: u64,
+    frame: Option<Instant>,
+    painted: Option<Instant>,
+}
+
+thread_local! {
+    static PAINT: Cell<Paint> = const {
+        Cell::new(Paint {
+            count: 0,
+            frame: None,
+            painted: None,
+        })
+    };
+}
+
+/// The answer `count` is in the panel: its paint is the next one.
+pub fn expect_paint(count: u64) {
+    PAINT.with(|p| {
+        p.set(Paint {
+            count,
+            frame: None,
+            painted: None,
+        })
+    });
+}
+
+/// The frame after answer `count` started (an `on_next_frame` callback: before its layout
+/// and paint). The time from the answer to here is the wait for GPUI's frame tick.
+pub fn frame_started(count: u64) {
+    PAINT.with(|p| {
+        let mut v = p.get();
+        if v.count == count && v.frame.is_none() {
+            v.frame = Some(Instant::now());
+            p.set(v);
+        }
+    });
+}
+
+/// The panel's marker canvas, painted after the output editor.
+pub fn panel_painted() {
+    PAINT.with(|p| {
+        let mut v = p.get();
+        if v.count > 0 && v.painted.is_none() {
+            v.painted = Some(Instant::now());
+            p.set(v);
+        }
+    });
+}
+
+/// When the frame after answer `count` started, and when the panel was painted in it.
+pub fn painted_for(count: u64) -> (Option<Instant>, Option<Instant>) {
+    PAINT.with(|p| {
+        let v = p.get();
+        if v.count == count {
+            (v.frame, v.painted)
+        } else {
+            (None, None)
+        }
+    })
+}
+
+thread_local! {
+    static TICKS: std::cell::RefCell<Vec<Instant>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn tick_chain(window: &mut Window, left: u32) {
+    TICKS.with(|t| t.borrow_mut().push(Instant::now()));
+    if left > 0 {
+        window.on_next_frame(move |window, _| tick_chain(window, left - 1));
+    }
+}
+
+/// Starts measuring the frame pacer's period (31 consecutive frame requests; GPUI's X11
+/// client ticks at the RandR mode's rate, and Xvfb's mode depends on the screen size).
+pub fn start_pacer(window: &mut Window) {
+    TICKS.with(|t| t.borrow_mut().clear());
+    window.on_next_frame(|window, _| tick_chain(window, 30));
+}
+
+/// The pacer's intervals, once all 31 ticks have come.
+pub fn pacer() -> Option<Vec<f64>> {
+    TICKS.with(|t| {
+        let t = t.borrow();
+        (t.len() > 30).then(|| t.windows(2).map(|w| ms(w[1] - w[0])).collect())
+    })
 }
 
 /// The keystrokes that type `text` (`\n` is Enter).
@@ -152,6 +255,7 @@ pub fn report(
     edits: &[(Applied, Instant)],
     bursts: &[Burst],
     rate: Option<f64>,
+    pacer: &[f64],
 ) -> String {
     let pick = |f: &dyn Fn(&(Applied, Instant)) -> Option<f64>| -> Vec<f64> {
         let mut v: Vec<f64> = edits.iter().filter_map(f).collect();
@@ -161,6 +265,14 @@ pub fn report(
     let applied = pick(&|(a, _)| Some(ms(a.applied - a.fired)));
     let painted = pick(&|(a, _)| a.painted.map(|p| ms(p - a.fired)));
     let key = pick(&|(a, k)| a.painted.map(|p| ms(p - *k)));
+    // The wait for GPUI's frame tick, and the rest (ADR 0430's split): the key to the answer
+    // in the panel, plus the frame's layout and paint.
+    let wait = pick(&|(a, _)| a.frame.map(|f| ms(f.saturating_duration_since(a.applied))));
+    let draw = pick(&|(a, _)| Some(ms(a.painted?.saturating_duration_since(a.frame?))));
+    let work = pick(&|(a, k)| {
+        let f = a.frame?;
+        Some(ms(a.applied - *k) + ms(a.painted?.saturating_duration_since(f)))
+    });
     let mut s = String::from("{\n");
     let _ = writeln!(s, "  \"first_expansion_ms\": {},", first.map_or(-1.0, ms));
     let _ = writeln!(s, "  \"vm_boot_ms\": {},", boot.map_or(-1.0, ms));
@@ -174,11 +286,17 @@ pub fn report(
         ("applied", &applied),
         ("send_to_panel", &painted),
         ("key_to_panel", &key),
+        ("tick_wait", &wait),
+        ("draw", &draw),
+        ("key_to_panel_work", &work),
     ] {
         let _ = writeln!(s, "  \"{name}_ms\": {},", stats(v));
     }
     let mut lags: Vec<f64> = bursts.iter().filter_map(|b| b.lag.map(ms)).collect();
     lags.sort_by(f64::total_cmp);
+    let mut pacer = pacer.to_vec();
+    pacer.sort_by(f64::total_cmp);
+    let _ = writeln!(s, "  \"pacer_ms\": {},", stats(&pacer));
     let _ = writeln!(s, "  \"burst_rate\": {},", rate.unwrap_or(0.0));
     let _ = writeln!(s, "  \"burst_lag_ms\": {},", stats(&lags));
     s.push_str("  \"bursts\": [");

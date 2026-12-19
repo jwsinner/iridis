@@ -790,7 +790,15 @@ impl MacroPanel {
                             cx.notify();
                         }
                     }))
-                    .child(Editor::new(&self.output).bordered(false).h_full()),
+                    .child(Editor::new(&self.output).bordered(false).h_full())
+                    .when(driver::spec().is_some(), |d| {
+                        // Painted after the output: the `macro.expand` driver's frame mark.
+                        d.child(
+                            canvas(|_, _, _| {}, |_, _, _, _| driver::panel_painted())
+                                .absolute()
+                                .size_0(),
+                        )
+                    }),
             )
             .into_any_element()
     }

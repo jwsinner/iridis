@@ -640,7 +640,7 @@ impl Workspace {
         panel.update(cx, |p, cx| p.set_busy(false, cx));
         self.macro_set_marks(marks, cx);
         if driver::spec().is_some() {
-            self.macro_record_applied(&inflight, current, expanded, window, cx);
+            self.macro_record_applied(&inflight, current, expanded, window);
         }
         // Latest wins: the edits made while this one ran, as one request.
         if self.macro_ui.queued {
@@ -648,37 +648,26 @@ impl Workspace {
         }
     }
 
-    /// The driver's record: the answer is in the panel now; the frame after the next one
-    /// starts once the frame showing it was drawn and presented.
+    /// The driver's record: the answer is in the panel now; the panel's next paint shows it.
     fn macro_record_applied(
         &mut self,
         inflight: &Inflight,
         current: bool,
         expanded: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
     ) {
         let count = self.macro_ui.applied.map_or(0, |a| a.count) + 1;
         self.macro_ui.applied = Some(driver::Applied {
             count,
             fired: inflight.fired,
             applied: Instant::now(),
+            frame: None,
             painted: None,
             expanded,
             current,
         });
-        let weak = cx.entity().downgrade();
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, cx| {
-                let _ = weak.update(cx, |this, _| {
-                    if let Some(a) = &mut this.macro_ui.applied
-                        && a.count == count
-                    {
-                        a.painted = Some(Instant::now());
-                    }
-                });
-            });
-        });
+        driver::expect_paint(count);
+        window.on_next_frame(move |_, _| driver::frame_started(count));
         window.refresh();
     }
 
@@ -1109,7 +1098,14 @@ async fn macro_drive(
     ws: WeakEntity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> String {
-    let get = |cx: &mut App| ws.upgrade().map(|w| w.read(cx).macro_ui.applied);
+    let get = |cx: &mut App| {
+        ws.upgrade().map(|w| {
+            w.read(cx).macro_ui.applied.map(|mut a| {
+                (a.frame, a.painted) = driver::painted_for(a.count);
+                a
+            })
+        })
+    };
     // The toolchain and the trust token (an untrusted folder: the panel says why).
     let ready = wait_until(cx, Duration::from_secs(180), |_, cx| {
         ws.upgrade().is_none_or(|w| {
@@ -1186,6 +1182,9 @@ async fn macro_drive(
         .update(|_, cx| ws.upgrade().and_then(|w| w.read(cx).macro_ui.boot))
         .ok()
         .flatten();
+    let _ = cx.update(|window, _| driver::start_pacer(window));
+    let _ = wait_until(cx, Duration::from_secs(5), |_, _| driver::pacer().is_some()).await;
+    let pacer = driver::pacer().unwrap_or_default();
     let keys = driver::keystrokes(&spec.typed);
     let back = Keystroke::parse("backspace").ok();
     // Types the text (`forward`) or removes it.
@@ -1294,7 +1293,7 @@ async fn macro_drive(
             });
         });
     }
-    driver::report(first, boot, &edits, &bursts, spec.rate)
+    driver::report(first, boot, &edits, &bursts, spec.rate, &pacer)
 }
 
 #[cfg(test)]
