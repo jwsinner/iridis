@@ -18,7 +18,6 @@
 //!   says why and types nothing. Trusted folders only (an untrusted folder runs no session).
 //! - **The `s2f.app` perf driver** (`IRIDIS_PERF_APP`, ADR 0472).
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
@@ -53,12 +52,8 @@ enum Driver {
     Booting,
     /// Waiting for the server to answer, then for Expert to settle.
     Waiting,
-    /// The edit is typed and saved; `marker` must appear in the response.
-    Saved {
-        marker: String,
-        path: PathBuf,
-    },
-    /// The request is out.
+    /// The edit is typed and being saved; a thread makes the request once it is on disk,
+    /// and `marker` must appear in the response.
     Requested {
         marker: String,
     },
@@ -273,7 +268,6 @@ impl Workspace {
     /// A file was saved: every session's pending changes.
     pub(super) fn iterate_saved(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         if self.iterate.sessions.is_empty() {
-            self.iterate_driver_saved(path, cx);
             return;
         }
         let Some(root) = self.root.clone() else {
@@ -285,7 +279,6 @@ impl Workspace {
             s.iter.saved(kind, now);
         }
         self.iterate_refresh(cx);
-        self.iterate_driver_saved(path, cx);
     }
 
     fn iterate_incoming(&mut self, m: Incoming, window: &mut Window, cx: &mut Context<Self>) {
@@ -603,12 +596,40 @@ impl Workspace {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
                 .await;
+            // The browser's request follows the file on disk (Phoenix's watcher, then
+            // LiveReload), not the IDE's `Saved` event: a thread watches the file and makes
+            // the request as soon as the edit is there.
+            let (tx, rx) = async_channel::bounded(1);
+            let watch_path = path.clone();
+            let watch_marker = marker.clone();
+            let port = app_port();
+            let spawned = std::thread::Builder::new()
+                .name("iridis-perf-app".into())
+                .spawn(move || {
+                    let _ = tx.send_blocking(request_after_write(&watch_path, &watch_marker, port));
+                });
+            if let Err(e) = spawned {
+                log::warn!("perf: app driver: no watcher thread: {e}");
+                return;
+            }
             this.update_in(cx, |this, window, cx| {
-                this.iterate.driver = Driver::Saved {
+                this.iterate.driver = Driver::Requested {
                     marker: marker.clone(),
-                    path: path.clone(),
                 };
                 this.editors.update(cx, |e, cx| e.save_active(window, cx));
+            })
+            .ok();
+            let r = rx.recv().await;
+            this.update(cx, |_, cx| match r {
+                Ok(Ok((200, body))) if body.contains(&marker) => {
+                    log::info!("perf: app driver: the response shows `{marker}`");
+                    perf::reached(Phase::AppResponseOk, cx);
+                }
+                Ok(Ok((code, _))) => {
+                    log::warn!("perf: app driver: HTTP {code} without `{marker}`")
+                }
+                Ok(Err(e)) => log::warn!("perf: app driver: request failed: {e}"),
+                Err(_) => log::warn!("perf: app driver: the watcher thread ended"),
             })
             .ok();
         })
@@ -629,40 +650,6 @@ impl Workspace {
                 ..
             }
         )
-    }
-
-    /// The driver's save landed: the request a browser's live reload would make.
-    fn iterate_driver_saved(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let Driver::Saved { marker, path: p } = &self.iterate.driver else {
-            return;
-        };
-        if p != path {
-            return;
-        }
-        let marker = marker.clone();
-        self.iterate.driver = Driver::Requested {
-            marker: marker.clone(),
-        };
-        let port = app_port();
-        let task = cx.background_spawn(async move {
-            perf::mark(Phase::AppReloadRequested);
-            http_get(port, "/products")
-        });
-        cx.spawn(async move |this, cx| {
-            let r = task.await;
-            this.update(cx, |_, cx| match r {
-                Ok((200, body)) if body.contains(&marker) => {
-                    log::info!("perf: app driver: the response shows `{marker}`");
-                    perf::reached(Phase::AppResponseOk, cx);
-                }
-                Ok((code, _)) => {
-                    log::warn!("perf: app driver: HTTP {code} without `{marker}`")
-                }
-                Err(e) => log::warn!("perf: app driver: request failed: {e}"),
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// The session's VM loaded the change: `app.compiled` at the notification's arrival,
@@ -690,6 +677,27 @@ fn key_name(ch: char) -> Option<&'static str> {
     const KEYS: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
     let i = KEYS.find(ch)?;
     KEYS.get(i..i + 1)
+}
+
+/// Perf driver: waits (≤ 10 s) until `path` contains `marker`, then marks
+/// [`Phase::AppReloadRequested`] and makes the request a browser's live reload would make.
+fn request_after_write(
+    path: &std::path::Path,
+    marker: &str,
+    port: u16,
+) -> std::io::Result<(u16, String)> {
+    let t0 = Instant::now();
+    while !std::fs::read_to_string(path).is_ok_and(|t| t.contains(marker)) {
+        if t0.elapsed() > Duration::from_secs(10) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the edit never reached the disk",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    perf::mark(Phase::AppReloadRequested);
+    http_get(port, "/products")
 }
 
 /// The perf driver's server port (`PORT`, as the fixture's `config/dev.exs` reads it).
