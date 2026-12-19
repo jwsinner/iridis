@@ -4987,6 +4987,7 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "ide-debug",
+ "ide-diag",
  "ide-doc",
  "ide-exunit",
  "ide-fs",

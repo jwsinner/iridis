@@ -5,6 +5,8 @@
 //! `ui.font_size <px>`, `editor.font_family <name>` and `editor.font_size <px>`; a key not
 //! in the file means the OS default. `editor.completion_accept both|tab|enter` (ADR 0590)
 //! picks the keys that insert the selected completion; both by default.
+//! `ui.whats_new_seen <edition>` (F-05a, ADR 0634) records which What's New sheet was shown,
+//! so it opens once per edition.
 //!
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
@@ -27,6 +29,7 @@ const KEY_UI_SIZE: &str = "ui.font_size";
 const KEY_CODE_FONT: &str = "editor.font_family";
 const KEY_CODE_SIZE: &str = "editor.font_size";
 const KEY_ACCEPT: &str = "editor.completion_accept";
+const KEY_WHATS_NEW: &str = "ui.whats_new_seen";
 
 /// The keys that insert the selected completion (ADR 0590). The other key does what it does
 /// without a menu: Tab indents, Enter starts a new line, and the menu closes.
@@ -193,6 +196,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// The keys that insert a completion (ADR 0590).
     pub completion_accept: CompletionAccept,
+    /// The What's New edition already shown (ADR 0634); `None` before the first launch.
+    pub whats_new_seen: Option<String>,
     /// Lines this build does not know, kept verbatim.
     other: Vec<String>,
 }
@@ -237,6 +242,9 @@ impl Settings {
                 }
                 Some((KEY_ACCEPT, v)) if CompletionAccept::parse(v).is_some() => {
                     s.completion_accept = CompletionAccept::parse(v).unwrap_or_default()
+                }
+                Some((KEY_WHATS_NEW, v)) if !v.trim().is_empty() => {
+                    s.whats_new_seen = Some(v.trim().to_owned())
                 }
                 _ if line.trim().is_empty() => {}
                 _ => s.other.push(line.to_owned()),
@@ -302,6 +310,13 @@ impl Settings {
         }
         if self.completion_accept != CompletionAccept::default() {
             out.push_str(&format!("{KEY_ACCEPT} {}\n", self.completion_accept.name()));
+        }
+        if let Some(e) = self
+            .whats_new_seen
+            .as_deref()
+            .filter(|e| !e.contains(['\n', '\r']))
+        {
+            out.push_str(&format!("{KEY_WHATS_NEW} {e}\n"));
         }
         for l in &self.other {
             out.push_str(l);
@@ -445,6 +460,15 @@ mod tests {
         let s = Settings::parse("iridis-settings 1\neditor.completion_accept space\n");
         assert_eq!(s.completion_accept, A::Both);
         assert!(s.to_text().contains("editor.completion_accept space"));
+    }
+
+    #[test]
+    fn whats_new_seen_round_trips() {
+        assert_eq!(Settings::default().whats_new_seen, None);
+        assert!(!Settings::default().to_text().contains("whats_new"));
+        let s = Settings::parse("iridis-settings 1\nui.whats_new_seen alpha-1\n");
+        assert_eq!(s.whats_new_seen.as_deref(), Some("alpha-1"));
+        assert_eq!(Settings::parse(&s.to_text()), s);
     }
 
     #[test]

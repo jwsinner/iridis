@@ -14,6 +14,7 @@ mod assets;
 mod change_preview;
 mod debug_ui;
 mod design;
+mod diagnostics_ui;
 mod diff_view;
 mod editor;
 mod exunit_ui;
@@ -54,6 +55,7 @@ mod theme;
 mod toolchain_ui;
 mod trust;
 mod windex;
+mod whats_new;
 mod workspace;
 
 // Per-thread allocation counting for `assert_allocs!` in tests (no effect on other threads).
