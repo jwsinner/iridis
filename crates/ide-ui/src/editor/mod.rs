@@ -22,6 +22,7 @@ pub mod format;
 mod git_marks;
 mod lsp_sync;
 mod macro_marks;
+mod refactored;
 mod session_view;
 mod syntactic;
 pub mod syntax;
@@ -1695,23 +1696,7 @@ impl Editors {
                 }
             }
             DiskState::Deleted => match c.moved {
-                Some(to) => {
-                    self.lsp_close_tab(ix);
-                    if let Some(doc) = self.store.get_mut(c.doc) {
-                        doc.set_path(Some(to.clone()));
-                    }
-                    let display = self.display_path(&to);
-                    let tab = &mut self.tabs[ix];
-                    tab.title = to
-                        .file_name()
-                        .map(|n| SharedString::from(n.to_string_lossy().into_owned()))
-                        .unwrap_or_else(|| tab.title.clone());
-                    tab.display_path = display;
-                    tab.path = to;
-                    self.lsp_open_tab(ix);
-                    cx.emit(EditorsEvent::ActiveChanged);
-                    cx.notify();
-                }
+                Some(to) => self.move_tab(ix, to, cx),
                 None => {
                     if !self.tabs[ix].deleted {
                         self.tabs[ix].deleted = true;
@@ -2123,7 +2108,21 @@ impl Render for Editors {
         };
         let active_path = active.path.clone();
         let conflict = active.conflict.is_some().then(|| active.title.clone());
-        let editor = Editor::new(&active.state).bordered(false).h_full();
+        let mut editor = Editor::new(&active.state).bordered(false).h_full();
+        // Elixir: Rename… and Refactor ▸ first (C-19; ADR 0547), then the editor's own.
+        if active.lang.is_elixir() {
+            let state = active.state.downgrade();
+            editor = editor.context_menu(move |menu, _, cx| {
+                let menu = crate::refactor::context_menu(menu);
+                match state.upgrade() {
+                    Some(s) => gpui_kit::component::input::default_context_menu(
+                        menu,
+                        s.read(cx).context_menu_capabilities(),
+                    ),
+                    None => menu,
+                }
+            });
+        }
         let tabs: Vec<_> = (0..self.tabs.len())
             .map(|ix| self.render_tab(ix, cx))
             .collect();

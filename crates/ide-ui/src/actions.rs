@@ -16,6 +16,16 @@ actions!(
         GenerateAuth,
         GenerateMigration,
         UndoLastGenerator,
+        // Refactoring, previewed before it writes (C-19; ADR 0547).
+        RenameSymbol,
+        RefactorThis,
+        ExtractFunction,
+        ExtractModuleAttribute,
+        InlineVariable,
+        IntroduceAlias,
+        ConvertPipeToCalls,
+        ConvertToPipe,
+        UndoLastRefactoring,
         Save,
         CloseTab,
         QuickOpen,
@@ -202,6 +212,13 @@ pub fn default_bindings() -> Vec<KeyBinding> {
             Some(EDITOR),
         ),
         KeyBinding::new("shift-f12", FindReferences, ws),
+        // Refactoring (C-19; ADR 0547): IntelliJ's Shift+F6 and VS Code's F2 (in the
+        // editor; F2 in Files renames the file) rename; Ctrl/Cmd+. lists what applies at
+        // the cursor (over the editor's own code-action key: Iridis has no code actions).
+        KeyBinding::new("shift-f6", RenameSymbol, ws),
+        KeyBinding::new("f2", RenameSymbol, Some(EDITOR)),
+        KeyBinding::new(sk!("."), RefactorThis, ws),
+        KeyBinding::new(sk!("."), RefactorThis, Some(EDITOR)),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "ctrl--"
@@ -569,6 +586,60 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "revert generated files phx.gen rollback",
         shortcut: "",
         action: || Box::new(UndoLastGenerator),
+    },
+    CommandSpec {
+        name: "Rename Symbol…",
+        aliases: "refactor rename module function variable everywhere references",
+        shortcut: "Shift+F6",
+        action: || Box::new(RenameSymbol),
+    },
+    CommandSpec {
+        name: "Refactor This…",
+        aliases: "refactor code actions quick fix extract inline pipe alias",
+        shortcut: "Ctrl+.",
+        action: || Box::new(RefactorThis),
+    },
+    CommandSpec {
+        name: "Extract Function…",
+        aliases: "refactor extract method defp selection",
+        shortcut: "",
+        action: || Box::new(ExtractFunction),
+    },
+    CommandSpec {
+        name: "Extract Module Attribute…",
+        aliases: "refactor extract constant @attribute literal",
+        shortcut: "",
+        action: || Box::new(ExtractModuleAttribute),
+    },
+    CommandSpec {
+        name: "Inline Variable",
+        aliases: "refactor inline variable binding",
+        shortcut: "",
+        action: || Box::new(InlineVariable),
+    },
+    CommandSpec {
+        name: "Introduce Alias",
+        aliases: "refactor alias module shorten qualified",
+        shortcut: "",
+        action: || Box::new(IntroduceAlias),
+    },
+    CommandSpec {
+        name: "Convert Pipe to Nested Calls",
+        aliases: "refactor pipeline |> unpipe nested call",
+        shortcut: "",
+        action: || Box::new(ConvertPipeToCalls),
+    },
+    CommandSpec {
+        name: "Convert to Pipe",
+        aliases: "refactor pipeline |> pipe nested call",
+        shortcut: "",
+        action: || Box::new(ConvertToPipe),
+    },
+    CommandSpec {
+        name: "Undo Last Refactoring",
+        aliases: "refactor revert rename rollback",
+        shortcut: "",
+        action: || Box::new(UndoLastRefactoring),
     },
     CommandSpec {
         name: "Save",

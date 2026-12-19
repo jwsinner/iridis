@@ -311,3 +311,15 @@ fixture = "library"
 percentile = 95
 unit = "ms"
 threshold = 150.0
+
+# Refactoring (C-19; ADR 0548): request to preview on a worker, i.e. list the project's
+# files, plan the rename (facts, `use` injections, references) and diff every changed
+# file. Renaming Hexpm.Accounts.Organizations (62 files, 347 edits, 2 moves), the
+# widest of the measured requests. Gated test hexpm_request_to_preview_timings, release
+# build: median 99.5 ms at load ~8 (module), 79.7 ms (function), 5.0 ms (variable).
+[[budget]]
+metric = "refactor.preview"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 250.0

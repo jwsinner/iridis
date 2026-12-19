@@ -1,0 +1,24 @@
+[package]
+name = "ide-refactor"
+description = "Refactoring engine (C-19): rename and restructure Elixir code, planned off the UI thread as a previewable change set"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Parsing (tree-sitter Elixir with the reserved-`end` patch, ADR 0200) and source listing.
+ide-index = { path = "../ide-index" }
+tree-sitter = "0.27"
+# The change set, its checks, atomic apply and one-step undo (C-17, ADRs 0512, 0514).
+ide-mix = { path = "../ide-mix" }
+memchr = "2"
+
+[dev-dependencies]
+proptest = "1.12"
+# The preview's diffs, for the request-to-preview timings (tests/mix.rs).
+ide-git = { path = "../ide-git" }
+
+[lints]
+workspace = true

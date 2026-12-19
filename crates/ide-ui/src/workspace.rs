@@ -68,6 +68,8 @@ mod macro_flow;
 pub(crate) use macro_flow::MACRO_PAUSE;
 #[path = "new_project/workspace_glue.rs"]
 mod new_project_flow;
+#[path = "refactor/workspace_glue.rs"]
+mod refactor_flow;
 #[path = "workspace_remove.rs"]
 mod remove_flow;
 #[path = "workspace_runtime.rs"]
@@ -143,6 +145,11 @@ pub(crate) enum Aux {
     Generate {
         view: Entity<crate::generators::GenerateView>,
     },
+    /// Refactor (C-19; ADR 0547). Shown only: the workspace owns it
+    /// (`refactor_flow::RefactorUi`), so Undo Last Refactoring works after it closes.
+    Refactor {
+        view: Entity<crate::refactor::RefactorView>,
+    },
 }
 
 /// The main window's root view.
@@ -199,6 +206,7 @@ pub struct Workspace {
     new_project_ui: new_project_flow::NewProjectUi,
     /// Generators previewed before they write (C-17).
     generators_ui: generators_flow::GeneratorsUi,
+    refactor_ui: refactor_flow::RefactorUi,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
@@ -489,6 +497,7 @@ impl Workspace {
             toolchain_ui: Default::default(),
             new_project_ui: Default::default(),
             generators_ui: Default::default(),
+            refactor_ui: Default::default(),
             lsp_ui,
             tests_ui,
             runtime,
@@ -570,6 +579,7 @@ impl Workspace {
         self.warm_open(cx);
         self.fetch_reset();
         self.generators_folder_closed();
+        self.refactor_ui = Default::default();
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -1352,16 +1362,30 @@ impl Workspace {
                     Arc::new(ide_search::Candidates::new()),
                 ),
             },
+            // Built off the UI thread from the cursor (`refactor_flow`).
+            PickerMode::Refactor => return,
         };
+        self.show_picker(mode, source, window, cx);
+    }
+
+    /// Shows the picker over `source`.
+    fn show_picker(
+        &mut self,
+        mode: PickerMode,
+        source: PickerSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let picker = cx.new(|cx| Picker::new(mode, source, window, cx));
         let sub = cx.subscribe_in(
             &picker,
             window,
-            |this, _, ev: &PickerEvent, window, cx| match ev {
+            move |this, _, ev: &PickerEvent, window, cx| match ev {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
                 PickerEvent::Disabled(why) => {
                     // In a restricted folder the reason is trust: ask (ADR 0455).
-                    if !this.trust_ui.trusted && this.root.is_some() {
+                    if mode != PickerMode::Refactor && !this.trust_ui.trusted && this.root.is_some()
+                    {
                         this.close_picker(window, cx);
                         this.needs_trust(cx);
                     } else {
@@ -1695,6 +1719,7 @@ impl Render for Workspace {
             Some(Aux::Fetch { view }) => view.clone().into_any_element(),
             Some(Aux::NewProject { view }) => view.clone().into_any_element(),
             Some(Aux::Generate { view }) => view.clone().into_any_element(),
+            Some(Aux::Refactor { view }) => view.clone().into_any_element(),
             None => match self.macro_ui.panel() {
                 // The macro viewer beside the editors (C-18).
                 Some(panel) => h_resizable("macro-split")
@@ -1776,6 +1801,7 @@ impl Render for Workspace {
                     this.generate_undo(window, cx)
                 }),
             )
+            .map(|el| refactor_flow::on_actions(el, cx))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
             // Formatting commands, like the editor commands below, give the editor its
             // focus back when they come from the palette.
