@@ -1219,7 +1219,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Hot-crate rules:** `ide-debug` passes `cargo xtask check-hot`.
 
 ### DBG-04 — Stepping: over, into, out, run to cursor, across processes
-**Status:** ready · **Depends on:** DBG-03 · **Crates:** `helper/`, `ide-debug` · **Spec:** DBG-00 · **Budgets:** `debug.step`
+**Status:** done on Linux, macOS and Windows runs pending (2026-12-19; ADRs 0560–0566, `docs/perf/dbg-04-stepping.md`; `debug.step` p95 1.73 ms on phoenix) · **Depends on:** DBG-03 · **Crates:** `helper/`, `ide-debug` · **Spec:** DBG-00 · **Budgets:** `debug.step`
 
 **Goal:** Steps that land where a JetBrains user expects, built from process-scoped temporary breakpoints plus a stack-depth check (ADR 0492), with every other process running.
 
