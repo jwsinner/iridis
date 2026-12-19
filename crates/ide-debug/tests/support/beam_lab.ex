@@ -29,6 +29,16 @@ defmodule Shop.BeamLab do
     end
   end
 
+  # An Agent whose function is a closure on the caller's line: a message-scoped breakpoint
+  # on the line stops the Agent (handling `{:get, _}`), not the caller that passes it.
+  defmodule Store do
+    @moduledoc false
+    use Agent
+
+    def start, do: Agent.start(fn -> %{"k" => 1} end, name: __MODULE__)
+    def get(k), do: Agent.get(__MODULE__, &Map.get(&1, k)) # @store
+  end
+
   defmodule Other do
     @moduledoc false
     # Never instrumented by the test: its raise is a notice, not a stop.
@@ -77,6 +87,17 @@ defmodule Shop.BeamLab do
       [{_, r}] -> %{result: r}
       [] -> %{result: :pending}
     end
+  end
+
+  def cmd(:store_start, _) do
+    {:ok, pid} = Store.start()
+    %{store: pid}
+  end
+
+  def cmd(:store_get, k) do
+    t = table()
+    pid = spawn(fn -> :ets.insert(t, {{:result, {:store, k}}, Store.get(k)}) end)
+    %{caller: pid}
   end
 
   def cmd(:crash, _) do

@@ -396,7 +396,7 @@ initial_call(Pid) ->
 
 sync_targets(W) ->
     Want = maps:from_list([{P, M} || T <- W#w.targets, P <- resolve(T),
-                                     {ok, _, M} <- [iridis_dbg_step:server_module(P, node())]]),
+                                     {ok, M} <- [callback_module(P)]]),
     S = W#w.session,
     %% Gone or changed targets: off.
     Tracked0 = maps:filter(fun(P, #{module := M}) ->
@@ -426,6 +426,27 @@ sync_targets(W) ->
                                 end
                         end, Tracked0, Want),
     W#w{tracked = Tracked}.
+
+%% The module whose handle_call/3, handle_cast/2 and handle_info/2 a server runs: a
+%% GenServer's own (`'$initial_call'` is `{Mod, init, 1}`), or `Elixir.Agent.Server` for an
+%% Elixir Agent, which replaces `'$initial_call'` with its start function's.
+callback_module(P) ->
+    case iridis_dbg_step:server_module(P, node()) of
+        {ok, _, M} -> {ok, M};
+        none -> agent(P)
+    end.
+
+agent(P) ->
+    case ?TRY(erlang:process_info(P, [initial_call, current_stacktrace])) of
+        [{initial_call, {proc_lib, init_p, 5}}, {current_stacktrace, Stack}] when is_list(Stack) ->
+            case erlang:module_loaded('Elixir.Agent.Server')
+                andalso lists:any(fun({gen_server, _, _, _}) -> true; (_) -> false end, Stack) of
+                true -> {ok, 'Elixir.Agent.Server'};
+                false -> none
+            end;
+        _ ->
+            none
+    end.
 
 resolve(P) when is_pid(P) ->
     case is_process_alive(P) of

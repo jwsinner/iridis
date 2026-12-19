@@ -28,6 +28,11 @@ from them.
   - At a hit in scope, the agent asks it for the message: `trace:delivered/2` first, so
     the last trace message has arrived, then at most 250 ms.
   - Its own trace session (ADR 0603) keeps the user's `:dbg` untouched.
+- **Agents too.** An Elixir Agent replaces `'$initial_call'` with its start function's,
+  so its callback module (`Elixir.Agent.Server`) is recognised by a `gen_server` frame on
+  its stack. A breakpoint on `Agent.get(Store, &Map.get(&1, k))` scoped to the Agent
+  handling `{:get, _}` stops the Agent running the closure, not the caller that passes
+  the same line first (the gated test checks this).
 - **Targets** are a local pid, or `{name, Text}` resolved at each hit by text. A name
   re-registered by a restarted GenServer keeps working.
 - **Built on DBG-05's options.** `set_breakpoint_with(file, line, module, scope,

@@ -163,11 +163,54 @@ fn beam_only_on_phoenix() {
     let cart_h = callers_mailbox_and_hold(&s, &mut vm, cart);
     history_beside_user_dbg_and_overhead(&s, &mut vm, cart_h);
     crash_event(&s, &mut vm, cart, cart_h);
+    agent_scope(&s, &mut vm);
     raise_in_a_controller(&s, &mut vm);
 
     let snap = s.snapshot();
     eprintln!("stats: {:?}", snap.stats);
     assert_eq!(snap.stats.decode_errors, 0);
+}
+
+/// An Agent's closure on the caller's own line: the message scope stops the Agent handling
+/// `{:get, _}` and lets the caller (which runs the same line first) pass.
+fn agent_scope(s: &DebugSession, vm: &mut Vm) {
+    let line = line_of(LAB, "store");
+    let file = source(LAB);
+    let store = pid_of(&vm.cmd("beam store_start nil"), "store");
+    s.set_breakpoint(
+        &file,
+        line,
+        &module_of(LAB, line),
+        Scope::Message {
+            target: MessageTarget::Name("Elixir.Shop.BeamLab.Store".into()),
+            pattern: "{:get, _}".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(resolved(s, LAB, line), (Status::Verified, Some(line)));
+    let caller = pid_of(&vm.cmd("beam store_get \"k\""), "caller");
+    let p = stop_of(s, "the Agent handling {:get, _}", |p| same(p, store));
+    assert_eq!(p.stop.paused.line, Some(line));
+    assert!(
+        !s.snapshot()
+            .paused
+            .iter()
+            .any(|x| same(x.handle.pid, caller)),
+        "the caller passed the line"
+    );
+    s.callers(vec![p.handle]).unwrap();
+    let snap = until(s, "the Agent's caller", |snap| {
+        snap.beam.callers.as_ref().is_some_and(|(m, _)| {
+            m.servers
+                .first()
+                .is_some_and(|sv| m.callers_of(sv).iter().any(|c| same_w(c.pid, caller)))
+        })
+    });
+    drop(snap);
+    s.clear_breakpoint(&file, line).unwrap();
+    s.resume(p.handle).unwrap();
+    gone(s, p.handle);
+    eprintln!("agent scope: the Agent stopped, its caller listed");
 }
 
 /// Message scope, callers against their timeout, the mailbox, holding the callers.
