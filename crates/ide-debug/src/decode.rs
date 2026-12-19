@@ -23,6 +23,9 @@ use ide_runtime::helper::{NodeId, Term, TermTree};
 
 use crate::wire::StepKind;
 
+pub mod beam;
+pub use beam::RaiseInfo;
+
 /// What one decoded message may hold at most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -230,7 +233,10 @@ pub enum StopReason {
     Breakpoint,
     /// A step ended here ([`PausedWire::step`] says which; DBG-04).
     Step,
-    /// A reason this version does not know (DBG-07 adds raises).
+    /// Where an instrumented module raises, before the exception exists
+    /// ([`PausedWire::raise`] says what; DBG-07). It can only continue.
+    Raise,
+    /// A reason this version does not know.
     Other(TextRef),
 }
 
@@ -278,6 +284,8 @@ pub struct PausedWire {
     pub message_queue_len: u64,
     /// The step this stop ended ([`StopReason::Step`]).
     pub step: Option<StepInfo>,
+    /// The exception about to be raised ([`StopReason::Raise`]; DBG-07).
+    pub raise: Option<RaiseInfo>,
 }
 
 /// A STOPPED event: the paused process with its frames and the top frame's variables.
@@ -335,6 +343,22 @@ impl Status {
 pub enum WireScope {
     /// Every process.
     Any,
+    /// One process.
+    Pid(WirePid),
+    /// A registered name.
+    Name(TextRef),
+    /// One GenServer handling a message that matches `pattern` (DBG-07).
+    Message {
+        /// The server.
+        target: WireTarget,
+        /// The pattern's source.
+        pattern: TextRef,
+    },
+}
+
+/// The server of a [`WireScope::Message`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireTarget {
     /// One process.
     Pid(WirePid),
     /// A registered name.
@@ -997,7 +1021,12 @@ impl<'a> Ctx<'a> {
         let reason = match t.map_get(m, "reason").and_then(|n| t.as_atom(n)) {
             Some("breakpoint") | None => StopReason::Breakpoint,
             Some("step") => StopReason::Step,
+            Some("raise") => StopReason::Raise,
             Some(other) => StopReason::Other(self.push(other.as_bytes())),
+        };
+        let raise = match t.map_get(m, "raise") {
+            Some(r) if matches!(t.get(r), Term::Map { .. }) => Some(self.raise_info(r)),
+            _ => None,
         };
         let step = match t.map_get(m, "step") {
             Some(s) if matches!(t.get(s), Term::Map { .. }) => t
@@ -1037,6 +1066,7 @@ impl<'a> Ctx<'a> {
             initial_call: t.map_get(m, "initial_call").and_then(|n| self.mfa(n)),
             message_queue_len: self.u64_or(m, "message_queue_len", 0),
             step,
+            raise,
         })
     }
 
@@ -1195,6 +1225,26 @@ impl<'a> Ctx<'a> {
                     if elems.len() == 2 && t.as_atom(elems[0]) == Some("name") =>
                 {
                     WireScope::Name(self.string(elems[1]))
+                }
+                Term::Tuple { elems, .. }
+                    if elems.len() == 4 && t.as_atom(elems[0]) == Some("message") =>
+                {
+                    let target = match t.get(elems[1]) {
+                        Term::Pid(_) => self.pid(elems[1]).map(WireTarget::Pid),
+                        Term::Tuple { elems: n, .. }
+                            if n.len() == 2 && t.as_atom(n[0]) == Some("name") =>
+                        {
+                            Some(WireTarget::Name(self.string(n[1])))
+                        }
+                        _ => None,
+                    };
+                    match target {
+                        Some(target) => WireScope::Message {
+                            target,
+                            pattern: self.string(elems[3]),
+                        },
+                        None => WireScope::Any,
+                    }
                 }
                 _ => WireScope::Any,
             },

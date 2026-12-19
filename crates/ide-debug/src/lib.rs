@@ -13,6 +13,7 @@
 //!   drain the connection's DEBUG event lane, send requests and publish (ADR 0532).
 //! - [`features`]: what the attached engine can do, from its `info` (ADR 0550).
 //! - [`locate`]: an editor line → the VM's module, from the workspace index (ADR 0533).
+//! - [`pattern`]: the Elixir patterns of message-scoped breakpoints (DBG-07, ADR 0601).
 //!
 //! The engine in the VM stays separable (ADR 0526): this crate talks to it only through
 //! `ide-runtime`'s helper connection, whose channel adapter (`iridis_dbg_channel`) is the
@@ -43,5 +44,6 @@ pub mod decode;
 pub mod features;
 pub mod locate;
 pub mod model;
+pub mod pattern;
 pub mod session;
 pub mod wire;

@@ -33,6 +33,20 @@ pub mod method {
     pub const RUN_TO: u16 = 0x030B;
     /// What a step into may instrument: the project root and opted-in packages (DBG-04).
     pub const STEP_OPTIONS: u16 = 0x030C;
+    /// A process's mailbox page, links and monitors (DBG-07).
+    pub const MAILBOX: u16 = 0x0320;
+    /// Callers waiting in `GenServer.call` on paused processes (DBG-07).
+    pub const CALLERS: u16 = 0x0321;
+    /// Hold (suspend) or release a paused process's callers (DBG-07).
+    pub const HOLD_CALLERS: u16 = 0x0322;
+    /// Break on raise, raise notices, crash events (DBG-07).
+    pub const BEAM_OPTIONS: u16 = 0x0323;
+    /// Record the call history of processes (DBG-07).
+    pub const HISTORY_START: u16 = 0x0324;
+    /// Stop recording (DBG-07).
+    pub const HISTORY_STOP: u16 = 0x0325;
+    /// A page of a process's call history (DBG-07).
+    pub const HISTORY: u16 = 0x0326;
 }
 
 /// Event types (`0x0401..=0x04FF`).
@@ -53,6 +67,12 @@ pub mod event {
     pub const STEP_CONTINUED: u16 = 0x0406;
     /// A step ended without a stop (cancelled by CONTINUE) (DBG-04).
     pub const STEP_ENDED: u16 = 0x0407;
+    /// An exception left an uninstrumented project function (DBG-07 raise notice).
+    pub const RAISED: u16 = 0x0420;
+    /// A project process crashed (DBG-07).
+    pub const CRASHED: u16 = 0x0421;
+    /// The call history stopped recording on its own (overload; DBG-07).
+    pub const HISTORY_STOPPED: u16 = 0x0422;
 }
 
 /// Application error codes of the DEBUG methods (with the channel's own codes).
@@ -135,6 +155,47 @@ pub enum Scope {
     Process(ProcId),
     /// The process registered under this name at each hit (matched by text, never an atom).
     Name(Box<str>),
+    /// One GenServer, and only while it handles a message matching an Elixir pattern
+    /// (`{:add, _}`; [`crate::pattern`]), DBG-07. A pattern that does not parse is refused
+    /// by the session before anything is sent.
+    Message {
+        /// The server.
+        target: MessageTarget,
+        /// The pattern's source.
+        pattern: Box<str>,
+    },
+}
+
+/// The process of a [`Scope::Message`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageTarget {
+    /// One local process.
+    Process(ProcId),
+    /// The process registered under this name.
+    Name(Box<str>),
+}
+
+/// The DBG-07 options ([`method::BEAM_OPTIONS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeamOptions {
+    /// Pause where an instrumented module raises.
+    pub break_on_raise: bool,
+    /// With break on raise: a notice when an exception leaves an uninstrumented project
+    /// function.
+    pub raise_notices: bool,
+    /// A notice when a project process crashes.
+    pub crash_events: bool,
+}
+
+impl Default for BeamOptions {
+    /// The engine's defaults: crash events on, break on raise off.
+    fn default() -> Self {
+        BeamOptions {
+            break_on_raise: false,
+            raise_notices: true,
+            crash_events: true,
+        }
+    }
 }
 
 /// ETF writers for the request parameters. `node` is the text of the pid's node (the
@@ -164,6 +225,25 @@ pub mod encode {
             }
             Scope::Name(n) => {
                 w.atom("scope").tuple(2).atom("name").binary(n.as_bytes());
+            }
+            Scope::Message { target, pattern } => {
+                // {message, Target, Spec, Source}
+                w.atom("scope").tuple(4).atom("message");
+                match target {
+                    MessageTarget::Process(p) => {
+                        pid(&mut w, node, *p);
+                    }
+                    MessageTarget::Name(n) => {
+                        w.tuple(2).atom("name").binary(n.as_bytes());
+                    }
+                }
+                match crate::pattern::parse(pattern) {
+                    Ok(p) => p.encode(&mut w),
+                    Err(_) => {
+                        w.atom("any");
+                    }
+                }
+                w.binary(pattern.as_bytes());
             }
         }
         w.finish()
@@ -257,6 +337,91 @@ pub mod encode {
             w.nil();
         }
         w.finish()
+    }
+
+    /// MAILBOX: `pid`, `offset`, `limit` (≤ 500).
+    pub fn mailbox(node: &str, p: ProcId, offset: u32, limit: u32) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(3);
+        w.atom("pid");
+        pid(&mut w, node, p);
+        w.atom("offset").int(i64::from(offset));
+        w.atom("limit").int(i64::from(limit.clamp(1, 500)));
+        w.finish()
+    }
+
+    /// CALLERS: `pids` (≤ 64), each with its node's text.
+    pub fn callers(pids: &[(&str, ProcId)]) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(1);
+        pid_list(&mut w, "pids", pids);
+        w.finish()
+    }
+
+    /// HOLD_CALLERS: `pid`, `hold`.
+    pub fn hold_callers(node: &str, p: ProcId, hold: bool) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(2);
+        w.atom("pid");
+        pid(&mut w, node, p);
+        w.atom("hold").bool(hold);
+        w.finish()
+    }
+
+    /// BEAM_OPTIONS: `break_on_raise`, `raise_notices`, `crash_events`.
+    pub fn beam_options(o: BeamOptions) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(3);
+        w.atom("break_on_raise").bool(o.break_on_raise);
+        w.atom("raise_notices").bool(o.raise_notices);
+        w.atom("crash_events").bool(o.crash_events);
+        w.finish()
+    }
+
+    /// HISTORY_START: `pids` (≤ 16).
+    pub fn history_start(pids: &[(&str, ProcId)]) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(1);
+        pid_list(&mut w, "pids", pids);
+        w.finish()
+    }
+
+    /// HISTORY_STOP: `pids` (`None`: all).
+    pub fn history_stop(pids: Option<&[(&str, ProcId)]>) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        match pids {
+            None => {
+                w.map(0);
+            }
+            Some(ps) => {
+                w.map(1);
+                pid_list(&mut w, "pids", ps);
+            }
+        }
+        w.finish()
+    }
+
+    /// HISTORY: `pid`, `before` (a sequence number; `None`: the latest events), `limit`.
+    pub fn history(node: &str, p: ProcId, before: Option<u64>, limit: u32) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(if before.is_some() { 3 } else { 2 });
+        w.atom("pid");
+        pid(&mut w, node, p);
+        if let Some(b) = before {
+            w.atom("before").int(b.min(i64::MAX as u64) as i64);
+        }
+        w.atom("limit").int(i64::from(limit.clamp(1, 500)));
+        w.finish()
+    }
+
+    fn pid_list(w: &mut EtfWriter, key: &str, pids: &[(&str, ProcId)]) {
+        w.atom(key).list(pids.len() as u32);
+        for (node, p) in pids {
+            pid(w, node, *p);
+        }
+        if !pids.is_empty() {
+            w.nil();
+        }
     }
 
     fn pid(w: &mut EtfWriter, node: &str, p: ProcId) {

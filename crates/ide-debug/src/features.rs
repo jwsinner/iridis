@@ -57,11 +57,15 @@ pub enum Feature {
     CrashEvents,
     /// The bounded call history (DBG-07).
     CallHistory,
+    /// Breakpoints scoped to a GenServer handling a matching message (DBG-07).
+    MessageScope,
+    /// Pause (hold) a paused process's callers too (DBG-07).
+    HoldCallers,
 }
 
 impl Feature {
     /// Every feature, in bit order.
-    pub const ALL: [Feature; 21] = [
+    pub const ALL: [Feature; 23] = [
         Feature::LineBreakpoints,
         Feature::ProcessScope,
         Feature::Continue,
@@ -83,6 +87,8 @@ impl Feature {
         Feature::BreakOnRaise,
         Feature::CrashEvents,
         Feature::CallHistory,
+        Feature::MessageScope,
+        Feature::HoldCallers,
     ];
 
     /// The engine's name for it (an atom on the wire).
@@ -109,6 +115,8 @@ impl Feature {
             Feature::BreakOnRaise => "break_on_raise",
             Feature::CrashEvents => "crash_events",
             Feature::CallHistory => "call_history",
+            Feature::MessageScope => "message_scope",
+            Feature::HoldCallers => "hold_callers",
         }
     }
 
