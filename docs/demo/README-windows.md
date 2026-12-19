@@ -600,6 +600,63 @@ Please check on Windows:
 - **About / Performance** (palette) shows startup timings, project-walk timings, the
   Application view's last build (modules, functions, time), and where the log file is.
 
+## Macro viewer
+
+**Ctrl+Shift+X** (or *Macro Viewer: Toggle* in the palette) opens a panel to the right of
+the editor. It shows the Elixir code a macro generates, and follows the cursor and your
+unsaved edits.
+
+- **At a call.** Put the cursor on a macro call, for example `use ShopWeb, :controller`,
+  `schema`/`embedded_schema`, `field`, a `test`, or your own macro. The panel shows the
+  call's expansion with the module's real aliases, imports and requires. By default it
+  shows *the macro's own layers*: the macros its code uses are expanded, but the Kernel's
+  (`def`, `if`) are not. Use the header buttons, or the palette's *One More Level*, *One
+  Level Less* and *Expand Fully*, to step through `expand_once` levels.
+
+  ![Call site](img/c18-call-site.png)
+
+- **While writing a macro.** Put the cursor inside a `defmacro`, or inside a function with
+  a `quote` in a module that defines macros (Phoenix's `def controller do quote do …`). The
+  panel picks a real call of that macro from the project. *Example Call* lists the calls;
+  click one, or type your own call in the box. Edit the macro's `quote` body, and about a
+  fifth of a second after you stop typing the panel shows the new expansion. You don't
+  need to save.
+  - Each `unquote(...)` that produced output is framed in the editor. Point at it to light
+    up what it produced in the panel, or point at output in the panel to light up its
+    `unquote`. The footer names the unquote and its line.
+
+  ![Authoring: an unquote and its output](img/c18-authoring-hover.png)
+
+  ![Editing Phoenix's controller/0 live](img/c18-phoenix-authoring.png)
+
+- **Hygiene.** Variables the macro introduced are underlined blue: the caller can't see
+  them. Variables from the caller are green, and `var!` (the macro reaching into the
+  caller) is amber. Point at one to see its module and counter. Aliases tell you the
+  module they resolved to.
+
+  ![Ecto embedded_schema with hygiene](img/c18-schema-hygiene.png)
+
+- **Errors.** A macro that raises, or generates code that doesn't compile, shows an error
+  card with the message, a link to the line, and the top stack frames. That line is
+  underlined in the editor. The last good expansion stays, dimmed.
+
+  ![A macro that raises](img/c18-error.png)
+
+- **Where it runs.** Expansion runs your project's macros, so it needs a trusted folder.
+  In restricted mode the panel says so and offers **Trust Folder…**; nothing runs
+  (`docs/demo/img/c18-untrusted.png`). It also needs a compiled project (`_build`); if
+  there isn't one, the panel offers **Compile**.
+  - The code runs in a separate *scratch* Elixir VM started for this purpose, never in
+    your running app. Its status shows in the panel's footer.
+  - An expansion that takes longer than 5 seconds is stopped, and the VM restarts by
+    itself. *Restart the Scratch VM* in the palette also restarts it.
+- **What to check:**
+  - In `sample_project`, put the cursor in `defconst`'s `quote` in
+    `lib/sample_bank/macros.ex`. Point at `unquote(name)`, then change `unquote(value)` to
+    `-unquote(value)` and watch the panel follow.
+  - In a Phoenix app, put the cursor on `use MyAppWeb, :controller` and step one level at
+    a time.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |
@@ -624,6 +681,7 @@ Please check on Windows:
 | Find in project | Ctrl+Shift+F |
 | Find in file | Ctrl+F |
 | Show / hide terminal, new terminal | Ctrl+` / Ctrl+Shift+` |
+| Macro viewer | Ctrl+Shift+X |
 | Terminal copy / paste / select all | Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+A |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Zoom in / out / reset | Ctrl+= / Ctrl+- / Ctrl+0 |
