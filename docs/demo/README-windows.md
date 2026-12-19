@@ -872,6 +872,16 @@ them comes a small table of step latencies. Please send the whole output, pass o
 - **Native dialogs are unstyled.** The confirmation dialogs (save, conflict) are the plain
   Windows task dialogs.
 
+## Completions: Tab or Enter (C-21)
+
+1. In an Elixir file, start typing `def` inside a module and wait for the completion menu.
+2. Press **Tab**. The completion goes in. `end` lines up under the `def` line, and the
+   function name is selected.
+3. Press Tab where no menu is open. It indents, as before.
+4. To choose the keys, open the Command Palette and run "Completion: Accept with Tab
+   Only", "… Enter Only" or "… Tab or Enter" (the default). With Tab only, Enter closes the
+   menu and starts a new line. The choice is kept after a restart.
+
 ## Performance numbers to look at
 
 Open **About / Performance** from the palette after startup. It shows the time from process

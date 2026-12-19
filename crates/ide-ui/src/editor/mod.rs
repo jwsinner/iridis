@@ -16,6 +16,7 @@
 
 mod adopt;
 pub mod breadcrumbs;
+mod completion_keys;
 mod deps;
 pub mod elixir;
 pub mod format;
@@ -248,6 +249,8 @@ pub struct Editors {
     read_only_next: Vec<PathBuf>,
     /// The macro viewer's marks and hover, while it watches a file (C-18).
     macro_watch: Option<macro_marks::MacroWatch>,
+    /// The keys that insert a completion (ADR 0590; `completion_keys`).
+    completion_accept: crate::settings::CompletionAccept,
 }
 
 /// A bulk edit's reparse with what the worker derived from it (ADR 0431).
@@ -313,6 +316,7 @@ impl Editors {
             index: crate::windex::Handle::default(),
             read_only_next: Vec::new(),
             macro_watch: None,
+            completion_accept: Default::default(),
         }
     }
 
@@ -2146,7 +2150,7 @@ impl Render for Editors {
             .child(self.breadcrumbs.clone())
             .children(conflict.map(|title| self.render_conflict(title, cx)))
             .child(
-                div()
+                self.completion_keys(div(), cx)
                     .flex_1()
                     .min_h_0()
                     .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {

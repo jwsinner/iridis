@@ -55,6 +55,9 @@ actions!(
         FormatDocument,
         FormatSelection,
         ToggleFormatOnSave,
+        CompletionAcceptBoth,
+        CompletionAcceptTab,
+        CompletionAcceptEnter,
         ShowFormatterOutput,
         WarmUpSettings,
         CancelWarmUp,
@@ -676,6 +679,25 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "format on save setting formatter mix format",
         shortcut: "",
         action: || Box::new(ToggleFormatOnSave),
+    },
+    // Which keys insert the selected completion (ADR 0590).
+    CommandSpec {
+        name: "Completion: Accept with Tab or Enter",
+        aliases: "autocomplete suggestion insert key setting tab enter return",
+        shortcut: "",
+        action: || Box::new(CompletionAcceptBoth),
+    },
+    CommandSpec {
+        name: "Completion: Accept with Tab Only",
+        aliases: "autocomplete suggestion insert key setting tab",
+        shortcut: "",
+        action: || Box::new(CompletionAcceptTab),
+    },
+    CommandSpec {
+        name: "Completion: Accept with Enter Only",
+        aliases: "autocomplete suggestion insert key setting enter return",
+        shortcut: "",
+        action: || Box::new(CompletionAcceptEnter),
     },
     CommandSpec {
         name: "Show Formatter Output",

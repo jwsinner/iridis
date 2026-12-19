@@ -483,6 +483,16 @@ it two or three times: the first run after a build is a cold start. Started this
 inherits Terminal's environment. Started from Finder, it gets the PATH and locale fixes of
 ADR 0370 instead, and the log says so ("launch environment: appended to PATH …").
 
+## Completions: Tab or Enter (C-21)
+
+1. In an Elixir file, start typing `def` inside a module and wait for the completion menu.
+2. Press **Tab**. The completion goes in. `end` lines up under the `def` line, and the
+   function name is selected.
+3. Press Tab where no menu is open. It indents, as before.
+4. To choose the keys, open the Command Palette and run "Completion: Accept with Tab
+   Only", "… Enter Only" or "… Tab or Enter" (the default). With Tab only, Enter closes the
+   menu and starts a new line. The choice is kept after a restart.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

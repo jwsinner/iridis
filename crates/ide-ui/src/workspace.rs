@@ -1817,6 +1817,18 @@ impl Render for Workspace {
                 this.editors.update(cx, |e, cx| e.focus_active(window, cx));
                 this.toggle_format_on_save(cx)
             }))
+            .on_action(cx.listener(|this, _: &CompletionAcceptBoth, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.set_completion_accept(crate::settings::CompletionAccept::Both, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CompletionAcceptTab, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.set_completion_accept(crate::settings::CompletionAccept::Tab, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CompletionAcceptEnter, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.set_completion_accept(crate::settings::CompletionAccept::Enter, cx)
+            }))
             .on_action(cx.listener(|this, _: &ShowFormatterOutput, window, cx| {
                 this.show_formatter_output(window, cx)
             }))

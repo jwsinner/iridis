@@ -2,6 +2,10 @@
 //! selection (ADR 0244): the editor component inserts completion text verbatim, so the
 //! completion provider expands the snippet first, and the editor selects the first
 //! placeholder after the insertion. Later tab stops are not navigable (no snippet session).
+//!
+//! A multi-line completion is indented like the line it goes into ([`reindent`], ADR 0590):
+//! the server writes `do\n  $0\nend` from column 0, so without it `end` lands at column 0
+//! instead of under the line that holds the `do`.
 
 /// An expanded snippet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +166,68 @@ pub fn expand(snippet: &str) -> Expanded {
     }
 }
 
+/// One level of indent in the languages the completions come from (Elixir, HEEx).
+pub const INDENT_UNIT: &str = "  ";
+
+/// Indents a multi-line completion like the line it is inserted into (LSP's
+/// `insertTextMode: adjustIndentation`): every line after the first gets `indent` (the
+/// current line's leading whitespace) in front, and with `tabs` (a snippet) each leading
+/// tab of those lines becomes `unit`, the editor's indent. Lines left empty stay empty, so
+/// no trailing whitespace is inserted. `select`, a byte range in `text`, moves with its text.
+pub fn reindent(
+    text: &str,
+    indent: &str,
+    unit: &str,
+    tabs: bool,
+    select: Option<std::ops::Range<usize>>,
+) -> (String, Option<std::ops::Range<usize>>) {
+    if !text.contains('\n') || (indent.is_empty() && !(tabs && text.contains("\n\t"))) {
+        return (text.to_owned(), select);
+    }
+    let mut out = String::with_capacity(text.len() + indent.len() * 4);
+    // Per line: (its start in `text`, where its text starts after the leading tabs, where
+    // that text starts in `out`).
+    let mut shifts: Vec<(usize, usize, usize)> = Vec::new();
+    let mut at = 0;
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+            let (lead, rest) = if tabs {
+                let k = line.len() - line.trim_start_matches('\t').len();
+                (k, &line[k..])
+            } else {
+                (0, line)
+            };
+            // An empty line gets an indent only when the selection is on it (`do\n$0\nend`).
+            let on_sel = select
+                .as_ref()
+                .is_some_and(|r| r.start == at && line.is_empty());
+            if !line.is_empty() || on_sel {
+                out.push_str(indent);
+                for _ in 0..lead {
+                    out.push_str(unit);
+                }
+            }
+            shifts.push((at, at + lead, out.len()));
+            out.push_str(rest);
+        } else {
+            shifts.push((0, 0, 0));
+            out.push_str(line);
+        }
+        at += line.len() + 1;
+    }
+    let map = |o: usize| {
+        let i = shifts
+            .partition_point(|(ls, _, _)| *ls <= o)
+            .saturating_sub(1);
+        let (_, src, dst) = shifts[i];
+        // An offset inside a line's replaced leading tabs goes to that line's text start.
+        dst + o.saturating_sub(src)
+    };
+    let select = select.map(|r| map(r.start)..map(r.end));
+    (out, select)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +262,35 @@ mod tests {
         assert_eq!(e.text, "outer inner");
         assert_eq!(e.select, Some(0..11));
         assert_eq!(expand("a$").text, "a$");
+    }
+
+    #[test]
+    fn multi_line_completions_take_the_line_indent() {
+        // `end` under the line that holds the `do`, the body one level in (founder report).
+        let e = expand("def ${1:name}(${2:args}) do\n  $0\nend");
+        let (t, sel) = reindent(&e.text, "    ", "  ", true, e.select);
+        assert_eq!(t, "def name(args) do\n      \n    end");
+        assert_eq!(&t[sel.unwrap()], "name");
+        // The selection on a later line moves with its text.
+        let e = expand("do\n  ${1:body}\nend");
+        let (t, sel) = reindent(&e.text, "  ", "  ", true, e.select);
+        assert_eq!(t, "do\n    body\n  end");
+        assert_eq!(&t[sel.unwrap()], "body");
+        // Snippet tabs become the editor's indent; empty lines stay empty.
+        let e = expand("case $1 do\n\t$2 ->\n\n\t\t$0\nend");
+        let (t, sel) = reindent(&e.text, "  ", "  ", true, e.select);
+        assert_eq!(t, "case  do\n     ->\n\n      \n  end");
+        assert_eq!(sel, Some(5..5));
+        // A cursor on an empty line still gets the indent.
+        let (t, sel) = reindent("do\n\nend", "  ", "  ", true, Some(3..3));
+        assert_eq!(t, "do\n  \n  end");
+        assert_eq!(sel, Some(5..5));
+        // Single lines and column 0 are unchanged; plain text keeps its tabs.
+        assert_eq!(reindent("foo()", "    ", "  ", true, None).0, "foo()");
+        assert_eq!(
+            reindent("do\n  x\nend", "", "  ", true, None).0,
+            "do\n  x\nend"
+        );
+        assert_eq!(reindent("a\n\tb", "  ", "  ", false, None).0, "a\n  \tb");
     }
 }

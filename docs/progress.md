@@ -1215,3 +1215,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Verified on hexpm:** compiles with `--warnings-as-errors` and `mix test` passes 5,773 tests after rename.
   - **Budget:** the lead applied ADR 0548, `refactor.preview` p95 ≤ 250 ms on `phoenix-with-deps`.
 - **C-18b queued** (founder feedback: macro preview lags typing). Key → panel was ~310 ms, of which the 200 ms pause is most. Plan: no fixed pause (latest wins), optimistic same-frame echo for literal edits in the `quote` body, a diff-based apply in the output editor, and a cheaper VM step.
+- **C-21 done by the lead** (founder feedback; ADR 0590).
+  - **Tab inserts the selected completion.** Enter still does by default. `editor.completion_accept both|tab|enter` chooses, set from three "Completion: Accept with …" palette commands.
+  - **How:** Tab is caught in the capture phase and routed to the menu through gpui-kit's public `route_overlay_action`. No fork.
+  - **Indentation:** multi-line completions take their line's indent, so `end` lines up under the line with the `do`.
+  - **Checks:** GUI suite 113 pass (3 new); clippy on Linux, Windows and macOS clean.
+  - **Pending:** a Mac and Windows check by the founder.
