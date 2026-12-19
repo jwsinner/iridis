@@ -4882,6 +4882,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-refactor"
+version = "0.0.1"
+dependencies = [
+ "ide-index",
+ "ide-mix",
+ "memchr",
+ "tree-sitter",
+]
+
+[[package]]
 name = "ide-runtime"
 version = "0.0.1"
 dependencies = [
