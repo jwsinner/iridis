@@ -979,6 +979,14 @@ impl Editors {
         }
     }
 
+    /// Every tab's path and unsaved state, in tab order (the journey probe; ADR 0620).
+    pub fn journey_tabs(&self) -> Vec<(PathBuf, bool)> {
+        self.tabs
+            .iter()
+            .map(|t| (t.path.clone(), t.dirty))
+            .collect()
+    }
+
     /// The current text of the open file at `path` (unsaved edits included).
     pub fn text_of(&self, path: &Path) -> Option<String> {
         let tab = self.tabs.iter().find(|t| t.path == path)?;

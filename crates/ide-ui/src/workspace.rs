@@ -63,6 +63,8 @@ mod hex_flow;
 mod index_flow;
 #[path = "workspace_iterate.rs"]
 mod iterate_flow;
+#[path = "workspace_journey.rs"]
+mod journey_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
 #[path = "workspace_macro.rs"]
@@ -548,6 +550,7 @@ impl Workspace {
         });
         this.session.startup = Some(startup.session);
         this.format_init(cx);
+        this.start_journey_probe(window, cx);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {

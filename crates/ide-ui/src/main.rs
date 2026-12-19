@@ -26,6 +26,7 @@ mod generators;
 mod git_ui;
 mod hex_ui;
 mod iterate;
+mod journey;
 mod keymap;
 mod languages;
 mod logging;
