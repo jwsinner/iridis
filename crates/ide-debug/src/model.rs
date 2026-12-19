@@ -78,6 +78,11 @@ pub enum BpState {
 }
 
 impl BpState {
+    /// Resolved to a line the engine stops at (verified or moved).
+    pub fn is_armed(&self) -> bool {
+        matches!(self, BpState::Resolved { status, .. } if status.is_armed())
+    }
+
     fn resolution(&self) -> Option<(Status, Option<u32>)> {
         match self {
             BpState::Resolved { status, line, .. } => Some((*status, *line)),

@@ -22,7 +22,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-use ide_runtime::helper::source::{self, SourceLink};
+use ide_runtime::helper::source::{self, Difference, SourceLink};
 use ide_runtime::helper::{
     CAP_DEBUG, CAP_SOURCE, DebugLane, DebugReply, PendingReply, RuntimeClient, RuntimeError,
     RuntimeSession, SourceInfo,
@@ -570,7 +570,12 @@ fn source_check(info: &SourceInfo, files: &[PathBuf], root: &Path) -> SourceChec
             }
     };
     if files.is_empty() || files.iter().any(|f| same(f, &link.path)) {
-        SourceCheck::Matches(link.differences)
+        // Asked once a breakpoint is armed, i.e. the module runs instrumented code, which
+        // SOURCE (code:module_status/1) cannot tell from older code. Real staleness is the
+        // engine's to report (`stale_beam`, MODULES_CHANGED; ADR 0523).
+        let mut d = link.differences;
+        d.retain(|x| *x != Difference::VmRunsOlderCode);
+        SourceCheck::Matches(d)
     } else {
         SourceCheck::OtherFile(link.path)
     }

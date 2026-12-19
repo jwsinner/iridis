@@ -14,7 +14,7 @@ use ide_runtime::channel::client::{ClientOptions, TestClient, hello_frame};
 use ide_runtime::channel::frame::{self, Header};
 use ide_runtime::channel::{
     ChannelConfig, ChannelError, CloseReason, Encoding, ErrorCode, Flags, HandshakeError, Incoming,
-    Kind, Listener, Overflow, ProtocolError, RemoteError, Side, Token,
+    Kind, Listener, Overflow, PriorityLane, ProtocolError, RemoteError, Side, Token,
 };
 
 const T: Duration = Duration::from_secs(5);
@@ -878,5 +878,133 @@ fn busy_when_outgoing_queue_full() {
             Err(ChannelError::Busy) => break,
             Err(e) => panic!("{e:?}"),
         }
+    }
+}
+
+fn lane_cfg(items: usize) -> ChannelConfig {
+    ChannelConfig {
+        overflow: Overflow::DropNewest,
+        queue_items: 4,
+        priority: Some(PriorityLane {
+            first: 0x0401,
+            last: 0x0405,
+            items,
+            bytes: 1 << 20,
+        }),
+        ..Default::default()
+    }
+}
+
+/// Fills the ordinary queue (4 items), then sends a request: its BUSY answer is the
+/// reader's last effect (frames are handled in order), so after it everything sent before
+/// has been routed.
+fn sync(c: &mut TestClient, id: u32) {
+    for _ in 0..5 {
+        c.event(1, b"fill").unwrap();
+    }
+    c.request(id, 2, b"").unwrap();
+    loop {
+        let h = c.recv().unwrap().unwrap();
+        if h.id == id {
+            break;
+        }
+    }
+}
+
+#[test]
+fn priority_lane_is_lossless_under_drop_newest_and_keeps_order() {
+    let (l, port, token) = listener(lane_cfg(1024));
+    let mut c = connect(port, &token);
+    let conn = l.accept(T).unwrap();
+    let lane = conn.take_priority_events().unwrap();
+    assert!(conn.take_priority_events().is_none(), "taken once");
+    for i in 0..200u16 {
+        c.event(1, &i.to_be_bytes()).unwrap(); // ordinary: most are dropped
+        c.event(0x0401 + i % 5, &i.to_be_bytes()).unwrap();
+    }
+    sync(&mut c, 1);
+    for i in 0..200u16 {
+        let m = lane.recv_timeout(T).unwrap();
+        assert_eq!((m.method, &m.payload[..]), (0x0401 + i % 5, &i.to_be_bytes()[..]));
+    }
+    assert_eq!(lane.try_recv().unwrap(), None);
+    assert_eq!(lane.delivered(), 200);
+    assert_eq!(lane.generation(), 1);
+    // The ordinary queue kept its bound and counted its drops; no lane event leaked into it.
+    let mut ordinary = 0;
+    while let Some(item) = conn.try_recv().unwrap() {
+        if let Incoming::Event(m) = item {
+            assert_eq!(m.method, 1);
+            ordinary += 1;
+        }
+    }
+    assert_eq!(ordinary, 4);
+    assert_eq!(conn.stats().dropped_by_host, 201);
+}
+
+#[test]
+fn a_full_lane_pushes_back_on_the_child_and_loses_nothing() {
+    let (l, port, token) = listener(lane_cfg(4));
+    let mut c = connect(port, &token);
+    let conn = l.accept(T).unwrap();
+    let lane = conn.take_priority_events().unwrap();
+    let sender = thread::spawn(move || {
+        for i in 0..500u32 {
+            c.event(0x0402, &i.to_be_bytes()).unwrap();
+        }
+        c
+    });
+    for i in 0..500u32 {
+        if i % 50 == 0 {
+            thread::sleep(Duration::from_millis(5)); // a slow consumer
+        }
+        let m = lane.recv_timeout(T).unwrap();
+        assert_eq!(&m.payload[..], &i.to_be_bytes()[..]);
+    }
+    let _c = sender.join().unwrap();
+    assert_eq!(conn.stats().dropped_by_host, 0);
+}
+
+#[test]
+fn notify_runs_per_item_and_once_at_the_end() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (l, port, token) = listener(lane_cfg(1024));
+    let mut c = connect(port, &token);
+    let conn = l.accept(T).unwrap();
+    let lane = conn.take_priority_events().unwrap();
+    let n = Arc::new(AtomicUsize::new(0));
+    let n2 = n.clone();
+    assert!(lane.set_notify(move || {
+        n2.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert!(!lane.set_notify(|| {}), "only the first registration takes effect");
+    for i in 0..10u8 {
+        c.event(0x0403, &[i]).unwrap();
+    }
+    sync(&mut c, 1);
+    assert_eq!(n.load(Ordering::SeqCst), 10);
+    drop(c);
+    let deadline = Instant::now() + T;
+    while n.load(Ordering::SeqCst) < 11 {
+        assert!(Instant::now() < deadline, "no end notification");
+        thread::sleep(Duration::from_millis(1));
+    }
+    for _ in 0..10 {
+        lane.try_recv().unwrap().unwrap();
+    }
+    assert!(lane.try_recv().is_err(), "the lane ends with the connection");
+}
+
+#[test]
+fn a_dropped_lane_falls_back_to_the_incoming_queue() {
+    let (l, port, token) = listener(lane_cfg(4));
+    let mut c = connect(port, &token);
+    let conn = l.accept(T).unwrap();
+    drop(conn.take_priority_events().unwrap());
+    c.event(0x0401, b"stop").unwrap();
+    match conn.recv_timeout(T).unwrap() {
+        Incoming::Event(m) => assert_eq!((m.method, &m.payload[..]), (0x0401, &b"stop"[..])),
+        o => panic!("{o:?}"),
     }
 }

@@ -67,7 +67,7 @@ fn small() -> Limits {
         max_frames: 8,
         max_vars: 5,
         max_text: 40,
-        max_total_text: 2000,
+        max_total_text: 300,
         max_list: 16,
     }
 }
@@ -131,6 +131,7 @@ proptest! {
         let lim = small();
         let mut st = stopped(1, "Elixir.ShopWeb.ProductController", 7, nframes, nvars);
         if let T::M(kv) = &mut st {
+            kv.retain(|(k, _)| k != "registered_name");
             kv.push(("registered_name".into(), a(&"n".repeat(text.min(255)))));
         }
         // Long previews.
@@ -151,7 +152,10 @@ proptest! {
         match decode::stopped(&p, &lim) {
             Ok(s) => {
                 prop_assert!(check_stop(&s, &lim));
-                let over = nframes > lim.max_frames || nvars > lim.max_vars || text > lim.max_text;
+                // Variables exist only in frame 0; previews only when there are variables.
+                let vars_over = nframes > 0
+                    && (nvars > lim.max_vars || (nvars > 0 && text > lim.max_text));
+                let over = nframes > lim.max_frames || vars_over || text.min(255) > lim.max_text;
                 prop_assert!(!over || s.truncated, "cut but not marked");
                 prop_assert_eq!(
                     s.frames.frames.len() as u64 + s.frames.omitted,
@@ -194,10 +198,7 @@ fn deep_nesting_and_impossible_lengths_fail_cleanly() {
     for _ in 0..10_000 {
         deep.extend_from_slice(&[108, 0, 0, 0, 1]);
     }
-    deep.push(106);
-    for _ in 0..10_000 {
-        deep.push(106);
-    }
+    deep.extend(std::iter::repeat_n(106, 10_001));
     assert!(matches!(
         decode::stopped(&deep, &lim),
         Err(DecodeError::Etf(_))

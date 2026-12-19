@@ -1931,6 +1931,12 @@ impl ReaderLoop {
         for slot in slots {
             let _ = slot.tx.try_send(Err(s.ended_error()));
         }
+        // The lane's consumer learns of the end from the disconnected channel, first: the
+        // pushes below may wait for the incoming queue's consumer.
+        drop(self.lane.take());
+        if let Some(n) = s.lane.as_ref().and_then(|l| l.notify.get()) {
+            n();
+        }
         if self.host_dropped > 0 {
             let marker = self.take_marker();
             let _ = self.push_blocking(marker);
@@ -1938,11 +1944,6 @@ impl ReaderLoop {
         // Uncharged: the close notice is never subject to the bounds.
         self.batch.push(Incoming::Closed(reason));
         let _ = self.flush();
-        // The lane's consumer learns of the end from the disconnected channel.
-        drop(self.lane.take());
-        if let Some(n) = s.lane.as_ref().and_then(|l| l.notify.get()) {
-            n();
-        }
         // The writer flushes what is queued (e.g. a final ERROR or DETACH) and closes. If it
         // is stuck on a peer that does not read, close the socket to unblock it.
         if s.out.try_send(Out::Close).is_err()
