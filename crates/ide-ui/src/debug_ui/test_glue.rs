@@ -274,7 +274,13 @@ impl Workspace {
 
     /// The run's VM connected: bind its DEBUG lane in test-run mode.
     fn debug_test_attached(&mut self, serial: u64, mut rs: RuntimeSession, cx: &mut Context<Self>) {
-        let Some(t) = self.debug.test.active.as_mut().filter(|t| t.serial == serial) else {
+        let Some(t) = self
+            .debug
+            .test
+            .active
+            .as_mut()
+            .filter(|t| t.serial == serial)
+        else {
             return;
         };
         let client = rs.client().clone();

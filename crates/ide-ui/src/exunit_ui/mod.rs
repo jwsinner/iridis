@@ -36,9 +36,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use ide_exunit::{
-    Catalog, DebugRun, ExUnitRunner, FailureView, FormatterCache, FrameContext, JobOptions, Limits, NodeId,
-    Outcome, ResultStatus, RunOptions, RunReason, RunRequest, StaleDecision, StaleScheduler,
-    StaleSettings, Target, TargetCommand, TestJob, TestRecord, TestRun,
+    Catalog, DebugRun, ExUnitRunner, FailureView, FormatterCache, FrameContext, JobOptions, Limits,
+    NodeId, Outcome, ResultStatus, RunOptions, RunReason, RunRequest, StaleDecision,
+    StaleScheduler, StaleSettings, Target, TargetCommand, TestJob, TestRecord, TestRun,
 };
 use ide_mix::jobs::{JobEvent, JobId};
 use ide_mix::project::ProjectModel;

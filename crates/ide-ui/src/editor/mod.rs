@@ -28,8 +28,8 @@ mod macro_marks;
 mod refactored;
 mod session_view;
 mod syntactic;
-mod test_menu;
 pub mod syntax;
+mod test_menu;
 
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
 

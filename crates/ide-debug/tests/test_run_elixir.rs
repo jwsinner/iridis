@@ -301,3 +301,30 @@ fn paused_at_within(s: &DebugSession, line: u32, within: Duration) -> ide_debug:
         .unwrap()
         .clone()
 }
+
+/// The run dock's own Stop cancels without detaching: the VM still ends (SIGTERM, then
+/// the kill after the grace period) and nothing is left.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn cancel_while_paused_without_detach_leaves_no_vm() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut d = debug_run(&[(TEST_FILE, BODY_LINE)]);
+    let _p5 = paused_at_within(&d.session, BODY_LINE, T);
+    let os_pid = lock(&d.rt)
+        .as_ref()
+        .map(|rs| rs.info().os_pid.clone())
+        .expect("attached");
+    let t = Instant::now();
+    d.run.canceller().cancel();
+    let (o, _) = drain(&mut d.run, T);
+    let stop_ms = t.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(o, Outcome::Cancelled);
+    drop(lock(&d.rt).take());
+    assert!(!vm_alive(&os_pid), "VM {os_pid} is gone");
+    eprintln!(
+        "dbg08: cancel while paused, no detach -> Finished(Cancelled) {stop_ms:.0} ms; load {}",
+        load()
+    );
+}

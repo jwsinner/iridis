@@ -60,11 +60,7 @@ pub fn declared(line: &str) -> SharedString {
 impl Editors {
     /// A right press on the gutter's icon column: the row's test marker menu, if the row
     /// has a marker and no debugger mark (a breakpoint's editor wins its row).
-    pub(super) fn test_menu_press(
-        &mut self,
-        ev: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn test_menu_press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         use gpui_kit::component::input::{GutterColumn, InputHitArea};
         let Some(tab) = self.active() else {
             return false;
@@ -132,7 +128,13 @@ impl Editors {
                 )
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .when(!hint.is_empty(), |d| {
-                    d.child(div().flex_none().text_small().text_color(p.text_subtle).child(hint))
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_small()
+                            .text_color(p.text_subtle)
+                            .child(hint),
+                    )
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.test_menu = None;
@@ -192,8 +194,12 @@ impl Editors {
                 cx,
             ));
         Some(
-            deferred(anchored().position(menu.at).child(div().mt(space::S1).child(card)))
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(menu.at)
+                    .child(div().mt(space::S1).child(card)),
+            )
+            .into_any_element(),
         )
     }
 }
