@@ -45,6 +45,8 @@ Mesa's software WSI, which ticks at 32 ms here.
 | phoenix, software, ~6 (15 keys/s run) | 19.1 / **20.6** / 24.5 | 8.5 / 11.7 | | |
 | phoenix, software, ~9 (four runs) | **21.2**, **21.1**, **20.8**, **21.7** (max 33.1) | 11.3–12.3 | | |
 | phoenix, Intel (32 ms tick), ~9 | 10.8 / **36.7** / 37.9 | 5.3 / 23.1 | 6.0 / 14.1 | 3.1 / 21.3 |
+| library, software, ~26–28 (heavily loaded) | 21.0 / **44.4** / 69.4 | 20.9 / 37.1 | 3.4 / 13.9 | 9.1 / 28.7 |
+| phoenix, software, ~24–26 (heavily loaded) | 16.7 / **42.5** / 48.0 | 12.4 / 31.6 | 3.7 / 14.3 | 6.0 / 25.2 |
 
 The phoenix case edits `controller/0`'s `quote` and expands a real `use ShopWeb, :controller`
 from the app: the large output.
@@ -63,7 +65,9 @@ Bursts, 5 × 20 keys per run, on every software run above:
 ## Decision
 - Budget `macro.expand` as **`key_to_panel` p95 on the `library` fixture, ≤ 50 ms**. That is
   the ticket's target. It is 2.4× today's p95 at low and at moderate load (20.5 ms), and
-  well under one key at 500 keys per minute.
+  well under one key at 500 keys per minute. On a heavily loaded machine (load ~25 on 16
+  cores) p95 was 42–44 ms. So the budget holds there too, with little room: run it with the
+  load noted, as for every GUI budget.
 - Measure on the uncapped window, which gives a 16 ms tick under Xvfb as on a 60 Hz display.
   The tick wait is reported next to the number but stays in it, because it is what the user
   waits for. A regression that brings back a pause, a VM compile per key (~15 ms, as on

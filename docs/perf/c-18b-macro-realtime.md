@@ -34,8 +34,12 @@ p50 / p95 / max, ms:
 | phoenix, llvmpipe, 15 keys/s (a) | 9 | 18.4 / **20.8** / 21.6 | 8.0 / 11.3 / 15.0 | 5.1 / 11.2 | 6.1 / 9.4 |
 | phoenix, llvmpipe, 15 keys/s (b) | 8–9 | 18.8 / **21.7** / 33.1 | 8.6 / 11.7 / 29.9 | 9.0 / 11.2 | 6.4 / 9.3 |
 | phoenix, Intel, 15 keys/s | 8–9 | 10.8 / **36.7** / 37.9 | 5.3 / 23.1 / 26.5 | 6.0 / 14.1 | 3.1 / 21.3 |
+| library, llvmpipe, 15 keys/s, after merging main | 26–28 | 21.0 / **44.4** / 69.4 | 20.9 / 37.1 / 60.2 | 3.4 / 13.9 | 9.1 / 28.7 |
+| phoenix, llvmpipe, 15 keys/s, after merging main | 24–26 | 16.7 / **42.5** / 48.0 | 12.4 / 31.6 / 46.3 | 3.7 / 14.3 | 6.0 / 25.2 |
 
 - Library is `lib/sample_bank/macros.ex:14:32`, inside `defconst`'s `quote`.
+- The last two rows ran while other lanes kept the machine at load ~25 on 16 cores. p95
+  doubles there but stays under 50 ms; the bursts still got 20 answers for 20 keys.
 - Phoenix is `lib/shop_web.ex:21:22`, inside `controller/0`'s `quote`. It expands a real
   `use ShopWeb, :controller` from the app: the large output.
 
