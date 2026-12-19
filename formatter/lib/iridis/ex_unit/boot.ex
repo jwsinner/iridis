@@ -2,7 +2,8 @@ defmodule Iridis.ExUnit.Boot do
   @moduledoc false
   # Runs inside the test VM before Elixir starts, through `-s Elixir.Iridis.ExUnit.Boot start`
   # in ERL_AFLAGS (ADR 0092). It must never raise: a crash here would stop the VM from
-  # booting. Only Erlang and pure Elixir calls: the :elixir application is not started yet.
+  # booting. Only Erlang and pure Elixir calls: the :elixir application is not started yet
+  # (a debug run starts it here, last: Iridis.ExUnit.Debug.boot/0).
 
   @port ~c"IRIDIS_EXUNIT_PORT"
   @token ~c"IRIDIS_EXUNIT_TOKEN"
@@ -20,13 +21,21 @@ defmodule Iridis.ExUnit.Boot do
 
       # Mix prunes code paths before compiling (`prune_code_paths`), which removes our -pa
       # directory. Modules already loaded stay loaded, so load them all now.
-      for m <- [Iridis.ExUnitFormatter, Iridis.ExUnit.Channel, Iridis.ExUnit.Event] do
+      for m <- [
+            Iridis.ExUnitFormatter,
+            Iridis.ExUnit.Channel,
+            Iridis.ExUnit.Event,
+            Iridis.ExUnit.Debug
+          ] do
         :code.ensure_loaded(m)
       end
 
       if is_list(port) and is_list(token) do
         Iridis.ExUnit.Channel.start(port, token)
       end
+
+      # A "Debug test" run (DBG-08): the compiler tracer goes in before anything compiles.
+      Iridis.ExUnit.Debug.boot()
     catch
       _, _ -> :ok
     end

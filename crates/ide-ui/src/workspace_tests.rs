@@ -70,6 +70,9 @@ impl TestsUi {
                     NavEvent::Run(target, title) => {
                         this.run_tests(*target, title.clone(), window, cx)
                     }
+                    NavEvent::Debug(target, title) => {
+                        this.debug_tests(*target, title.clone(), window, cx)
+                    }
                     NavEvent::Select(node) => {
                         let node = *node;
                         this.tests_ui.results.update(cx, |r, cx| r.show(node, cx));
@@ -156,6 +159,7 @@ impl Workspace {
                     .nav
                     .update(cx, |n, cx| n.refresh(structure, cx));
                 self.sync_tests_state(cx);
+                self.debug_tests_changed(cx);
                 // Event → frame latency (the frame after this handler shows the change).
                 if let Some(t) = self.tests_ui.service.read(cx).take_undrawn() {
                     window.on_next_frame(move |_, _| shared::record_latency(t.elapsed()));
@@ -475,6 +479,10 @@ impl Workspace {
     /// Stops the newest test run that is not over.
     pub(super) fn stop_tests(&mut self, cx: &mut Context<Self>) {
         let active = self.tests_ui.service.read(cx).active_run();
+        // A debug test run: detach first, then cancel (DBG-08).
+        if active.is_some() && active == self.debug.test.job() && self.debug_tests_stop(cx) {
+            return;
+        }
         match active {
             Some(id) => self.tests_ui.service.update(cx, |t, _| t.cancel(id)),
             None => self

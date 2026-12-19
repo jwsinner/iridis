@@ -75,10 +75,14 @@ policy(Policy, Beam) ->
         _ -> ok
     end.
 
-%% After a breakpoint request: the watcher follows the message-scope targets.
+%% After a breakpoint request (DBG-08's pending ones too): the watcher follows the
+%% message-scope targets.
 -spec after_request(term(), map()) -> ok.
 after_request(Req, Bps) when element(1, Req) =:= set_breakpoint;
-                             element(1, Req) =:= clear_breakpoint ->
+                             element(1, Req) =:= clear_breakpoint;
+                             element(1, Req) =:= set_pending;
+                             element(1, Req) =:= clear_pending;
+                             element(1, Req) =:= arm_pending ->
     case erlang:whereis(iridis_dbg_watch) of
         W when is_pid(W) ->
             Targets = lists:usort([T || _ := #{scope := {message, T, _, _}} <- Bps]),

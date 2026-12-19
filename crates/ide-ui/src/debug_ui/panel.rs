@@ -469,12 +469,41 @@ impl DebugPanel {
                             .into_any_element(),
                     ),
                 ),
+                (Start::Starting, _) if s.test_run.is_some() => (
+                    Icon::new(IconName::LoaderCircle),
+                    "Starting the Test with the Debugger",
+                    format!(
+                        "{}: mix test compiles and boots the VM with +D; the first test waits until your breakpoints are armed, in the test file and in the code it calls. ExUnit's timeouts are off (--trace).",
+                        s.test_run.as_deref().unwrap_or("Debug test")
+                    ),
+                    None,
+                ),
                 (Start::Starting, _) => (
                     Icon::new(IconName::LoaderCircle),
                     "Starting the App with the Debugger",
                     "The VM compiles and boots, then the debugger attaches and arms your breakpoints."
                         .to_owned(),
                     None,
+                ),
+                (Start::Idle, LinkState::Lost(_) | LinkState::Detached) if s.test_run.is_some() => (
+                    Icon::new(Lucide::BugPlay),
+                    "The Test Run Ended",
+                    format!(
+                        "{}: its result is in the Tests view. Breakpoints are kept; debug it again, or debug another test from its gutter marker (right click, or {}) or the Tests view.",
+                        s.test_run.as_deref().unwrap_or("Debug test"),
+                        if cfg!(target_os = "macos") { "⌥ click" } else { "Alt+click" }
+                    ),
+                    Some(
+                        Button::new("dbg-test-again")
+                            .label("Debug Again")
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.service
+                                    .update(cx, |_, cx| cx.emit(DebugEvent::DebugTestAgain))
+                            }))
+                            .into_any_element(),
+                    ),
                 ),
                 (_, LinkState::Unavailable) => (
                     Icon::new(IconName::TriangleAlert),

@@ -36,9 +36,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use ide_exunit::{
-    Catalog, ExUnitRunner, FailureView, FormatterCache, FrameContext, JobOptions, Limits, NodeId,
-    Outcome, ResultStatus, RunOptions, RunReason, RunRequest, StaleDecision, StaleScheduler,
-    StaleSettings, Target, TargetCommand, TestJob, TestRecord, TestRun,
+    Catalog, DebugRun, ExUnitRunner, FailureView, FormatterCache, FrameContext, JobOptions, Limits,
+    NodeId, Outcome, ResultStatus, RunOptions, RunReason, RunRequest, StaleDecision,
+    StaleScheduler, StaleSettings, Target, TargetCommand, TestJob, TestRecord, TestRun,
 };
 use ide_mix::jobs::{JobEvent, JobId};
 use ide_mix::project::ProjectModel;
@@ -367,10 +367,52 @@ impl TestsService {
             cmd.note,
             RunReason::User,
             title.clone(),
+            RunOptions::default(),
             cx,
         )?;
         self.last_target = Some((target, title));
         Ok(id)
+    }
+
+    /// Starts `target` under the debugger (DBG-08): `mix test` with `+D`, the runtime
+    /// helper and the test-module capture ([`ide_exunit::debug`]). The caller checked the
+    /// OTP version and holds the helper's listener. Not remembered as the last target
+    /// (Rerun Last runs without the debugger).
+    pub fn debug(
+        &mut self,
+        target: Target,
+        title: impl Into<SharedString>,
+        debug: DebugRun,
+        cx: &mut Context<Self>,
+    ) -> Result<JobId, SharedString> {
+        if !debuggable(target) {
+            return Err("Debug runs one test file at a time: pick a file, module or test".into());
+        }
+        let cmd = self.command(target)?;
+        let opts = RunOptions {
+            debug: Some(debug),
+            ..RunOptions::default()
+        };
+        self.start(
+            cmd.request.clone(),
+            cmd.note,
+            RunReason::User,
+            title.into(),
+            opts,
+            cx,
+        )
+    }
+
+    /// The OTP release of the project's toolchain, when runs are possible: (major, full).
+    pub fn otp(&self) -> Option<(u32, String)> {
+        let rc = self.runnable.as_ref()?;
+        let otp = rc.toolchain.versions.otp.as_ref()?;
+        Some((otp.major, otp.full.clone()))
+    }
+
+    /// Whether run `id` is over (or unknown).
+    pub fn is_over(&self, id: JobId) -> bool {
+        lock(&self.shared).run(id).is_none_or(|r| r.phase.is_over())
     }
 
     /// Runs the last target again.
@@ -388,7 +430,14 @@ impl TestsService {
         title: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Result<JobId, SharedString> {
-        self.start(request, None, RunReason::User, title.into(), cx)
+        self.start(
+            request,
+            None,
+            RunReason::User,
+            title.into(),
+            RunOptions::default(),
+            cx,
+        )
     }
 
     fn start(
@@ -397,6 +446,7 @@ impl TestsService {
         note: Option<String>,
         reason: RunReason,
         title: SharedString,
+        opts: RunOptions,
         cx: &mut Context<Self>,
     ) -> Result<JobId, SharedString> {
         let (Some(rc), Some(runner), Some(root)) = (
@@ -430,7 +480,7 @@ impl TestsService {
             &rc.toolchain,
             &root,
             request.clone(),
-            RunOptions::default(),
+            opts,
             job_opts,
         )
         .map_err(|e| SharedString::from(e.to_string()))?;
@@ -674,6 +724,7 @@ impl TestsService {
                     None,
                     RunReason::Stale,
                     "Stale tests (on save)".into(),
+                    RunOptions::default(),
                     cx,
                 ) {
                     log::info!("stale run not started: {why}");
@@ -1076,6 +1127,13 @@ pub fn display_command(r: &RunRequest) -> String {
         note: None,
     }
     .display()
+}
+
+/// Whether `target` can run under the debugger: its command names its test files (the
+/// debug run waits for them to compile before the first test, ADR 0611), so not the whole
+/// suite or an umbrella app.
+pub fn debuggable(target: Target) -> bool {
+    !matches!(target, Target::Suite | Target::App(_))
 }
 
 /// Whether `path` is an ExUnit test file (`*_test.exs`).

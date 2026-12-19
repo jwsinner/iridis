@@ -85,6 +85,9 @@ Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 | `{beam, {history_start, [Pid]}}` (DBG-07) | `0x0324` HISTORY_START | `pids` (≤ 16 at a time) | `#{recording => [Pid], modules, setup_us}`: calls, returns and exceptions of project functions in those processes, the last 1,000 per process (ADR 0605) |
 | `{beam, {history_stop, all \| [Pid]}}` (DBG-07) | `0x0325` HISTORY_STOP | `pids` (omitted: all) | `#{stopped => [Pid], recording => [Pid]}` (what is still recorded); the rings stay readable |
 | `{beam, {history, Pid, Before, Limit}}` (DBG-07) | `0x0326` HISTORY | `pid`, `before` (a sequence number; omitted: the latest), `limit` (200, at most 500) | `#{pid, total, kept, recording, more, events => [#{seq, t, kind => call \| return \| exception, mfa, depth, preview}]}`, oldest first |
+| `{set_pending, Name, Line, Scope, none \| Options}` (DBG-08) | `0x0340` BREAKPOINT_SET_PENDING | as BREAKPOINT_SET (options included) | A module that is loaded or on the code path: as BREAKPOINT_SET. Otherwise the breakpoint waits by name (no atom is made) and the answer is `Breakpoint` with `module` as a binary, `status => unverified`, `reason => not_loaded`; it is armed (BREAKPOINT_RESOLVED) when a debug test run's tracer defines the module, or at the run's barrier when the module is found (ADR 0611) |
+| `{clear_pending, Name, M \| undefined, Line}` (DBG-08) | `0x0341` BREAKPOINT_CLEAR_PENDING | `module`, `line` | Drops the waiting entry; clears as BREAKPOINT_CLEAR when the module exists |
+| `test_ready` (DBG-08) | `0x0342` TEST_READY | — | `#{ready}`: the host has sent every breakpoint; a debug test run's first test may start (ADR 0611) |
 
 Errors:
 
@@ -123,7 +126,8 @@ Errors:
 ### Values, evaluation and conditions (DBG-05)
 
 ADRs 0570–0577. Features in `info` (ADR 0550): `evaluate`, `watches`, `conditions`,
-`log_points`, `hit_counts`, `value_pages`.
+`log_points`, `hit_counts`, `value_pages`; DBG-08 adds `test_modules` (the three requests
+above, ADRs 0610–0611).
 
 - **Never in the paused process.** Each expression, condition and log message runs in a
   new short-lived process with the frame's binding, killed at its deadline (5 s for

@@ -138,7 +138,8 @@ modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term, iridis_helpe
               iridis_dbg, iridis_dbg_guard, iridis_dbg_compile, iridis_dbg_table, iridis_dbg_vars,
               iridis_dbg_step, iridis_dbg_eval, iridis_dbg_beam, iridis_dbg_watch,
               iridis_dbg_trace, iridis_dbg_crash, iridis_dbg_channel_beam,
-              iridis_dbg_channel].
+              iridis_dbg_channel,
+              iridis_dbg_capture].
 
 caps() ->
     Base = ?CAPS bor iridis_helper_scratch:caps(),

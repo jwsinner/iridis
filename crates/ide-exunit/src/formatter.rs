@@ -38,6 +38,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../formatter/lib/iridis/ex_unit/event.ex"),
     ),
     (
+        "debug.ex",
+        include_str!("../../../formatter/lib/iridis/ex_unit/debug.ex"),
+    ),
+    (
         "ex_unit_formatter.ex",
         include_str!("../../../formatter/lib/iridis/ex_unit_formatter.ex"),
     ),
@@ -48,6 +52,7 @@ const BEAMS: &[&str] = &[
     "Elixir.Iridis.ExUnit.Boot.beam",
     "Elixir.Iridis.ExUnit.Channel.beam",
     "Elixir.Iridis.ExUnit.Event.beam",
+    "Elixir.Iridis.ExUnit.Debug.beam",
     "Elixir.Iridis.ExUnitFormatter.beam",
 ];
 

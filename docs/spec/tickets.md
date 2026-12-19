@@ -1063,6 +1063,15 @@ The founder expects Tab to insert the selected completion, and found that an exp
   and the setting's round trip. On a Mac and on Windows: Tab inserts a completion, Tab
   without a menu indents, and `def` expands with its `end` aligned.
 
+### Q-02 — Deterministic `stale_run_after_editing_one_module`
+**Status:** ready (lead, 2026-12-19) · **Crates:** `ide-exunit` (tests)
+
+The gated `phase_d::stale_run_after_editing_one_module` fails about half the time when run with the other gated tests, and passes alone. It fails on main as well as on branches, and DBG-08 found it. Likely cause: Mix's `--stale` compares mtimes at one-second resolution, so an edit in the same second as the first run looks unchanged.
+
+**Fix:** make the test independent of the clock, for example by setting the edited file's mtime explicitly (`filetime`-style through std `File::set_modified`) rather than sleeping. If the cause turns out to be in the product's stale logic, fix it there instead.
+
+**Acceptance:** 20 consecutive gated runs pass with the full ide-exunit gated suite.
+
 ### F-03a — End-to-end journeys, soak and crash recovery
 **Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 
@@ -1368,7 +1377,7 @@ The founder expects Tab to insert the selected completion, and found that an exp
 - **Overhead:** the overhead of history recording is measured.
 
 ### DBG-08 — Debug one test
-**Status:** ready · **Depends on:** DBG-04, D-02 (runner), D-01 (formatter) · **Crates:** `ide-exunit`, `ide-debug`, `helper/` · **Spec:** DBG-00, W2 · **Budgets:** none new
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-19; ADRs 0610–0613; README "Debug one test" steps). Test modules are captured by a compiler tracer (`on_module`), not the parse transform; breakpoints wait by name (methods 0x0340–0x0342) and the formatter's `init` holds the run until they are armed; `--trace` turns timeouts off; start to first stop p50 ~0.5–0.6 s on phoenix · **Depends on:** DBG-04, D-02 (runner), D-01 (formatter) · **Crates:** `ide-exunit`, `ide-debug`, `helper/` · **Spec:** DBG-00, W2 · **Budgets:** none new
 
 **Goal:** "Debug" next to every test in the gutter and the test tree. It stops in the test and in the code it calls.
 

@@ -12,7 +12,7 @@
 %% Message schema: docs/debug-protocol.md (version 1).
 -module(iridis_dbg_channel).
 
--export([submit/4, await/0, encode_event/1, decode/2]).
+-export([submit/4, await/0, encode_event/1, decode/2, module_atom/1]).
 
 -define(M_DEBUG_INFO, 16#0301).
 -define(M_BREAKPOINT_SET, 16#0302).
@@ -29,6 +29,10 @@
 -define(M_EVALUATE, 16#030D).
 -define(M_VALUE, 16#030E).
 -define(M_DEBUG_OPTIONS, 16#030F).
+%% Test modules (DBG-08, ADR 0611): 0x0340-0x034F.
+-define(M_BREAKPOINT_SET_PENDING, 16#0340).
+-define(M_BREAKPOINT_CLEAR_PENDING, 16#0341).
+-define(M_TEST_READY, 16#0342).
 
 -define(EV_STOPPED, 16#0401).
 -define(EV_RESUMED, 16#0402).
@@ -231,6 +235,33 @@ decode(?M_MODULES_CHANGED, P) ->
             {ok, {modules_changed, [M || B <- L, {ok, M} <- [loaded(B)]]}};
         _ -> {error, ?E_BAD_REQUEST, <<"modules must be all or a list of names">>}
     end;
+decode(?M_BREAKPOINT_SET_PENDING, P) ->
+    %% A module that is loaded or on the code path is set as usual; one that is not (a test
+    %% module compiled when the run starts, or project code before Mix has put it on the
+    %% path) waits by name: no atom is made from the host's text.
+    with_name(P, fun(B, L) ->
+                         case {scope(maps:get(scope, P, any)), bp_options(P), module_atom(B)} of
+                             {{ok, S}, {ok, none}, {ok, M}} -> {ok, {set_breakpoint, M, L, S}};
+                             {{ok, S}, {ok, O}, {ok, M}} -> {ok, {set_breakpoint, M, L, S, O}};
+                             {{ok, S}, {ok, O}, error} -> {ok, {set_pending, B, L, S, O}};
+                             {error, _, _} ->
+                                 {error, ?E_BAD_REQUEST,
+                                  <<"scope must be any, a local pid or {name, Name}">>};
+                             {_, error, _} ->
+                                 {error, ?E_BAD_REQUEST,
+                                  <<"condition and log (binaries of at most 4,096 bytes), "
+                                    "hit_count (positive integer), hit_mode (ge, eq or every)">>}
+                         end
+                 end);
+decode(?M_BREAKPOINT_CLEAR_PENDING, P) ->
+    with_name(P, fun(B, L) ->
+                         case module_atom(B) of
+                             {ok, M} -> {ok, {clear_pending, B, M, L}};
+                             error -> {ok, {clear_pending, B, undefined, L}}
+                         end
+                 end);
+decode(?M_TEST_READY, _) ->
+    {ok, test_ready};
 decode(M, P) when M >= 16#0320, M =< 16#032F ->
     iridis_dbg_channel_beam:decode(M, P);
 decode(_, _) ->
@@ -304,6 +335,15 @@ step({key, {int, I}}) -> is_integer(I);
 step({key, {pos, I}}) -> is_integer(I) andalso I >= 0;
 step(_) -> false.
 
+with_name(P, F) ->
+    case {maps:get(module, P, undefined), maps:get(line, P, undefined)} of
+        {B, L} when is_binary(B), byte_size(B) > 0, byte_size(B) =< 255,
+                    is_integer(L), L > 0, L < 16#1000000 ->
+            F(B, L);
+        _ ->
+            {error, ?E_BAD_REQUEST, <<"module (binary) and line (positive integer) are required">>}
+    end.
+
 with_module(P, F) ->
     case {maps:get(module, P, undefined), maps:get(line, P, undefined)} of
         {B, L} when is_binary(B), byte_size(B) > 0, byte_size(B) =< 255,
@@ -328,6 +368,9 @@ scope(Pid) when is_pid(Pid), node(Pid) =:= node() -> {ok, Pid};
 scope({name, N}) when is_binary(N), byte_size(N) =< 255 -> {ok, {name, N}};
 scope(S) -> iridis_dbg_channel_beam:scope(S).
 
+%% The module named B when it is loaded or its `.beam` is on the code path (no atom is made
+%% otherwise). Also used by iridis_dbg_capture.
+-spec module_atom(binary()) -> {ok, module()} | error.
 module_atom(B) ->
     case loaded(B) of
         {ok, M} -> {ok, M};

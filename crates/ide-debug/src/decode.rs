@@ -1503,11 +1503,16 @@ impl<'a> Ctx<'a> {
         if !matches!(t.get(m), Term::Map { .. }) {
             return Err(DecodeError::Shape("breakpoint is not a map"));
         }
+        // An atom; a binary for a breakpoint waiting for its module (BREAKPOINT_SET_PENDING:
+        // the helper makes no atom of a name it has not loaded).
         let module = t
             .map_get(m, "module")
-            .and_then(|n| t.as_atom(n))
+            .and_then(|n| match t.get(n) {
+                Term::Binary { bytes, total } if (bytes.len() as u64) == total => Some(bytes),
+                _ => t.as_atom(n).map(str::as_bytes),
+            })
             .ok_or(DecodeError::Shape("breakpoint module"))?;
-        let module = self.push(module.as_bytes());
+        let module = self.push(module);
         let requested_line = self
             .line(m, "requested_line")
             .ok_or(DecodeError::Shape("requested_line"))?;

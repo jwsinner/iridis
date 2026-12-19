@@ -175,6 +175,8 @@ pub enum DebugEvent {
     Start,
     /// Stop the plain run and start it again with the debugger.
     Restart,
+    /// Debug the last debugged test again (the panel after a test run, DBG-08).
+    DebugTestAgain,
     /// Open the trust dialog.
     Trust,
 }
@@ -234,6 +236,9 @@ pub struct DebugService {
     pub start: Start,
     /// The runtime run the session is bound to.
     pub bound: Option<u64>,
+    /// The debugged test run's title (`Debug test GET /products …`) while the session is
+    /// for a test run, and after it ended (DBG-08); `None` for the app.
+    pub test_run: Option<SharedString>,
     /// The right-hand tab.
     pub tab: Tab,
     /// Mailboxes, callers, history, notices (DBG-07).
@@ -272,6 +277,7 @@ impl DebugService {
             step_sent: None,
             start: Start::Idle,
             bound: None,
+            test_run: None,
             tab: Tab::Variables,
             beam: beam::BeamUi::default(),
             last_error: None,
@@ -435,8 +441,36 @@ impl DebugService {
         cx.notify();
     }
 
+    /// Binds a debug test run's connection (DBG-08; ADR 0611): breakpoints go by name and
+    /// the run's first test waits until they are armed.
+    pub fn bind_test_run(
+        &mut self,
+        serial: u64,
+        client: RuntimeClient,
+        lane: DebugLane,
+        cx: &mut Context<Self>,
+    ) {
+        self.start = Start::Running(serial);
+        self.bound = Some(serial);
+        let r = match self.session(cx) {
+            Some(s) => s.bind_test_run(client, lane),
+            None => return,
+        };
+        self.command(r, cx);
+        cx.notify();
+    }
+
+    /// A debug test run (`title`) is starting: queued or compiling, then booting.
+    pub fn starting_test(&mut self, title: SharedString, cx: &mut Context<Self>) {
+        self.test_run = Some(title);
+        self.start = Start::Starting;
+        let _ = self.session(cx);
+        cx.notify();
+    }
+
     /// The debug run is starting.
     pub fn starting(&mut self, cx: &mut Context<Self>) {
+        self.test_run = None;
         self.start = Start::Starting;
         // A breakpoint set before the first run is stored in the session from now on.
         let _ = self.session(cx);
