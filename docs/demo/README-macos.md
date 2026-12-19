@@ -502,6 +502,10 @@ What only the BEAM can show, in the same Debug view (OTP 29, a trusted folder):
   0605), only in the recorded processes. Your own `:dbg` and `:recon_trace` sessions keep
   working beside it.
 
+Screenshots: `docs/demo/img/dbg07-callers-dark.png` (the catalog's Agent paused, two
+requests counting down), `dbg07-mailbox-light.png` (the second request's queued call),
+`dbg07-raise-dark.png` (a stop at a `raise`, the step buttons off).
+
 Please check, in `fixtures/phoenix` (trusted, OTP 29):
 1. Right-click line 33 of `lib/shop/catalog.ex`. Under **Stop In**, choose **Handling**,
    type `Shop.Catalog` as the GenServer and `{:get, _}` as the pattern, and press

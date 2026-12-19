@@ -1363,4 +1363,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Open:** see the DBG-07 report.
     - The raise-notice re-arm gap.
     - Secret strings are masked by key only, not redacted as text in mailbox messages.
-    - The crash and raise UI has no screenshots yet.
+    - No screenshot of the crash report or the History tab yet (the fixture has no crashing process); Callers, Mailbox and a raise stop are in `docs/demo/img/dbg07-*.png`.

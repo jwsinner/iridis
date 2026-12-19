@@ -34,9 +34,11 @@ use crate::design::{self, TypeScale as _, icon, radius, size, space, ui};
 
 /// Messages asked per MAILBOX page.
 const MAILBOX_PAGE: u32 = 200;
+/// The Mailbox tab re-reads a queue of at most this many messages each second.
+const MAILBOX_POLL_MAX: u64 = 1_000;
 /// Events asked per HISTORY page.
 const HISTORY_PAGE: u32 = 500;
-/// How often the Callers and History tabs refresh while shown.
+/// How often the Mailbox, Callers and History tabs refresh while shown.
 const POLL: Duration = Duration::from_secs(1);
 /// Width of the index column of the mailbox and the kind column of the history.
 const INDEX_W: Pixels = px(36.);
@@ -169,7 +171,10 @@ impl DebugService {
                     let r = s.mailbox(key.0, 0, MAILBOX_PAGE);
                     self.command(r, cx);
                 }
-                self.beam.poll = None;
+                // Calls keep arriving while it is paused: refreshed each second.
+                if sel.is_some() {
+                    self.ensure_poll(cx);
+                }
             }
             Tab::Callers if attached && self.has(Feature::Callers) && sel.is_some() => {
                 self.ensure_poll(cx);
@@ -220,6 +225,20 @@ impl DebugService {
     fn poll_once(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.session else { return };
         let r = match self.tab {
+            // Re-read while the queue is short: a long one costs a copy in the VM, so it
+            // waits for Refresh.
+            Tab::Mailbox => match self.selected() {
+                Some(p)
+                    if self
+                        .snap
+                        .beam
+                        .mailbox(p.handle.pid)
+                        .is_none_or(|m| m.total <= MAILBOX_POLL_MAX) =>
+                {
+                    s.mailbox(p.handle, 0, MAILBOX_PAGE)
+                }
+                _ => return,
+            },
             Tab::Callers => match self.selected() {
                 Some(p) => s.callers(vec![p.handle]),
                 None => return,

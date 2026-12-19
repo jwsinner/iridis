@@ -207,6 +207,23 @@ fn agent_scope(s: &DebugSession, vm: &mut Vm) {
         })
     });
     drop(snap);
+    // A second caller queues its call in the Agent's mailbox.
+    let second = pid_of(&vm.cmd("beam store_get \"k\""), "caller");
+    std::thread::sleep(Duration::from_millis(300));
+    s.mailbox(p.handle, 0, 50).unwrap();
+    let snap = until(s, "the Agent's mailbox", |snap| {
+        snap.beam
+            .mailbox(p.handle.pid)
+            .is_some_and(|m| m.total >= 1)
+    });
+    let mb = snap.beam.mailbox(p.handle.pid).unwrap();
+    assert_eq!(mb.messages[0].kind, MessageKind::Call);
+    assert_eq!(mb.messages[0].from.map(|x| (x.id, x.serial)), Some(second));
+    eprintln!(
+        "agent mailbox: {} message(s), {}",
+        mb.total,
+        mb.text.get(mb.messages[0].preview)
+    );
     s.clear_breakpoint(&file, line).unwrap();
     s.resume(p.handle).unwrap();
     gone(s, p.handle);

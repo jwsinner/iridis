@@ -30,7 +30,8 @@ breakpoint's options.
     (gated on `hold_callers`).
   - **History tab.** Record or stop, the events with depth indentation, and the crash
     report (Stack, Last Calls) above them.
-  - The tabs poll once a second while shown and paused, and only then.
+  - The tabs poll once a second while shown and paused, and only then (the Mailbox tab
+    only while the queue has at most 1,000 messages; past that, its Refresh button).
   - **Toolbar.** A "Break on Raise" toggle, gated on `break_on_raise`. Step buttons are
     disabled at a raise stop, with the reason.
   - **Notices.** Raised and crashed notices in the notice strip (NoticeKind Raised and
