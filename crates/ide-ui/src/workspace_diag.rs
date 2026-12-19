@@ -43,20 +43,20 @@ impl Workspace {
 
     /// What the UI thread contributes: About's lines plus the build, window and GPU.
     fn diagnostics_inputs(&self, window: &Window, cx: &App) -> Inputs {
-        let mut about: Vec<(String, String)> = Vec::new();
-        about.push(("Commit".into(), COMMIT.into()));
-        about.push((
-            "Target".into(),
-            format!(
-                "{}-{}",
-                std::env::consts::ARCH,
-                std::env::consts::OS
+        let mut about: Vec<(String, String)> = self
+            .about_lines(cx)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        // After Version (About's first line): the commit and the target triple.
+        let at = usize::from(!about.is_empty());
+        about.insert(at, ("Commit".into(), COMMIT.into()));
+        about.insert(
+            at + 1,
+            (
+                "Target".into(),
+                format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             ),
-        ));
-        about.extend(
-            self.about_lines(cx)
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v.to_string())),
         );
         let size = window.viewport_size();
         about.push((

@@ -73,6 +73,23 @@ const GENERIC_NAMES: &[&str] = &[
     "elixir",
     "erlang",
     "mix",
+    // Path words: a fallback name taken from an odd home directory must not eat paths.
+    "home",
+    "tmp",
+    "temp",
+    "var",
+    "usr",
+    "opt",
+    "src",
+    "lib",
+    "bin",
+    "etc",
+    "mnt",
+    "srv",
+    "work",
+    "workspace",
+    "app",
+    "data",
 ];
 
 /// What the redactor knows about this machine: the names and paths to hide.
@@ -98,11 +115,7 @@ impl Scope {
         let user = env("USER")
             .or_else(|| env("LOGNAME"))
             .or_else(|| env("USERNAME"))
-            .or_else(|| {
-                home.as_deref()
-                    .and_then(Path::file_name)
-                    .map(|n| n.to_string_lossy().into_owned())
-            });
+            .or_else(|| home.as_deref().and_then(home_owner));
         let mut projects = projects.to_vec();
         // The canonical form too: logs may print either.
         for p in projects.clone() {
@@ -119,6 +132,17 @@ impl Scope {
             projects,
         }
     }
+}
+
+/// The account name in a home directory such as `/home/jdoe`, `/Users/jdoe` or
+/// `C:\Users\jdoe`; `None` for other homes (`/tmp/home`, `/root`), whose last part is not
+/// a name.
+fn home_owner(home: &Path) -> Option<String> {
+    let parent = home.parent()?.file_name()?.to_string_lossy();
+    if !(parent.eq_ignore_ascii_case("home") || parent.eq_ignore_ascii_case("users")) {
+        return None;
+    }
+    Some(home.file_name()?.to_string_lossy().into_owned())
 }
 
 /// How much of each kind a redaction replaced.
@@ -552,6 +576,30 @@ mod tests {
             Redactor::new(&s).redact("dev build on ab").text,
             "dev build on ab"
         );
+        // A path word as the name (a container's HOME=/tmp/home) leaves paths readable.
+        let s = Scope {
+            home: Some(PathBuf::from("/tmp/home")),
+            user: Some("home".into()),
+            ..Scope::default()
+        };
+        assert_eq!(
+            Redactor::new(&s).redact("/home/bob/.local/bin and /tmp/home/x").text,
+            "/home/<user>/.local/bin and ~/x"
+        );
+    }
+
+    #[test]
+    fn the_fallback_user_name_comes_only_from_a_real_home() {
+        assert_eq!(home_owner(Path::new("/home/jdoe")).as_deref(), Some("jdoe"));
+        assert_eq!(home_owner(Path::new("/Users/jdoe")).as_deref(), Some("jdoe"));
+        assert_eq!(home_owner(Path::new("/tmp/home")), None);
+        assert_eq!(home_owner(Path::new("/root")), None);
+        if cfg!(windows) {
+            assert_eq!(
+                home_owner(Path::new(r"C:\Users\jdoe")).as_deref(),
+                Some("jdoe")
+            );
+        }
     }
 
     #[test]

@@ -200,13 +200,21 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     },
 ];
 
-/// The keys bound to `action` now: the binding that wins (the last one added, so a user
-/// keymap line beats the default), as this OS writes it.
-pub(crate) fn keys_for(action: &dyn Action, cx: &App) -> Option<SharedString> {
+/// The keys bound to `action` now, as this OS writes them: at most two, the last added (a
+/// user keymap line beats the default) last; Command Palette shows `Ctrl+Shift+P or F1`.
+pub(crate) fn keys_for(action: &dyn Action, cx: &App) -> Vec<SharedString> {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
-    let b = keymap.bindings_for_action(action).last()?;
-    Some(crate::keymap::format_keys(b.keystrokes(), cfg!(target_os = "macos")).into())
+    let mut out: Vec<SharedString> = Vec::new();
+    for b in keymap.bindings_for_action(action) {
+        let label: SharedString =
+            crate::keymap::format_keys(b.keystrokes(), cfg!(target_os = "macos")).into();
+        out.retain(|l| *l != label);
+        out.push(label);
+    }
+    let skip = out.len().saturating_sub(2);
+    out.drain(..skip);
+    out
 }
 
 /// Opens the sheet. From the startup path it also records the edition as seen.
@@ -215,10 +223,11 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
         mark_seen(cx);
     }
     // Labels are read once, when the sheet opens, not per frame.
-    let keys: std::rc::Rc<Vec<(&'static str, SharedString)>> = std::rc::Rc::new(
+    let keys: std::rc::Rc<Vec<(&'static str, Vec<SharedString>)>> = std::rc::Rc::new(
         SHORTCUTS
             .iter()
-            .filter_map(|s| keys_for(&*(s.action)(), cx).map(|k| (s.label, k)))
+            .map(|s| (s.label, keys_for(&*(s.action)(), cx)))
+            .filter(|(_, k)| !k.is_empty())
             .collect(),
     );
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
@@ -351,14 +360,21 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// A label such as `⇧⌘P` or `Ctrl+K Ctrl+F` as key chips: one chip per chord.
-fn chord_chips(keys: &SharedString, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::S1)
-        .children(keys.split(' ').map(|c| design::ui::kbd(SharedString::from(c.to_owned()), cx)))
+/// Labels such as `⇧⌘P` or `Ctrl+K Ctrl+F` as key chips, one chip per chord, alternatives
+/// joined by a muted "or".
+fn chord_chips(alternatives: &[SharedString], cx: &App) -> Div {
+    let muted = design::colors(cx).text_subtle;
+    let mut row = div().flex().flex_none().items_center().gap(space::S1);
+    for (i, keys) in alternatives.iter().enumerate() {
+        if i > 0 {
+            row = row.child(div().text_caption().text_color(muted).child("or"));
+        }
+        row = row.children(
+            keys.split(' ')
+                .map(|c| design::ui::kbd(SharedString::from(c.to_owned()), cx)),
+        );
+    }
+    row
 }
 
 /// Help → What's New and Shortcuts, and the startup sheet.
