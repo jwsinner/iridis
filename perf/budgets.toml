@@ -250,3 +250,50 @@ metric = "vm.restart"
 fixture = "e2e-suite"
 unit = "count"
 threshold = 0.0
+
+# Debugger (DBG-00; ADRs 0491-0494). A process hits an enabled line breakpoint -> the IDE
+# has decoded the STOPPED event (pid, frames, the top frame's Elixir-named variable
+# previews) into the debug model and requested a redraw. Host release build; phoenix
+# fixture, a controller action hit by a real HTTP request; measured from the event's
+# t_hit (VM clock, same host). DBG-01 spike, agent -> client socket: p50 0.20-0.23 ms,
+# p95 0.31-0.39 ms. The wait for GPUI's frame tick is reported beside it, not budgeted
+# (ADR 0430).
+[[budget]]
+metric = "debug.break"
+fixture = "phoenix"
+percentile = 95
+unit = "ms"
+threshold = 10.0
+floor = 0.2
+
+# Step over: the step command leaves the IDE -> the next STOPPED event is decoded into
+# the model (same endpoint as debug.break). Includes the stepped line's own work
+# (spike: Catalog.list_products/0 via an Agent call). DBG-01 spike: p50 0.85-0.93 ms,
+# p95 0.97-2.09 ms.
+[[budget]]
+metric = "debug.step"
+fixture = "phoenix"
+percentile = 95
+unit = "ms"
+threshold = 15.0
+
+# Arming a breakpoint in a module that is not instrumented yet: the request leaves the
+# IDE -> BREAKPOINT_RESOLVED (verified) is decoded; covers reading the debug chunk,
+# recompiling with beam_debug_info and hot-loading (ADR 0492). Project modules of the
+# phoenix fixture. DBG-01 spike, in the VM: median 5.8 ms, p95 29 ms, max 39 ms.
+[[budget]]
+metric = "debug.instrument"
+fixture = "phoenix"
+percentile = 95
+unit = "ms"
+threshold = 100.0
+
+# No-breakpoint overhead: median request latency of GET /api/products (8 keep-alive
+# connections, 10 s) on a VM the IDE started for debugging (+D, debug agent loaded and
+# registered, no breakpoints, nothing instrumented), divided by the same VM started
+# without +D and without the agent (the floor). Interleaved runs. DBG-01 spike: 0.98-1.02.
+[[budget]]
+metric = "debug.idle_overhead"
+fixture = "phoenix"
+unit = "x-floor"
+threshold = 1.05

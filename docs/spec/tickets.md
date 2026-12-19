@@ -994,7 +994,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - An untrusted folder runs nothing.
 
 ### DBG-00 — Debugger: a state-of-the-art BEAM debugger (alpha must-have)
-**Status:** epic. DBG-01 is `ready` and is next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05
+**Status:** epic, refined (ADR 0495). DBG-01 is done; DBG-02 is `ready` and next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05
 
 **Why it can be a differentiator now:**
 - Today's Elixir debugging is ElixirLS's DAP over `:int`. `:int` interprets modules (many times slower, no NIFs, timeouts in interpreted code), so most people use `dbg`/`IO.inspect`/`IEx.pry` instead.
@@ -1018,10 +1018,18 @@ Agents measured both on a loaded machine, so first establish how much of each is
   - attach to nodes from the E-05 node list.
 - **Performance:** zero cost for code without breakpoints; no interpreted modules on the default path; the UI thread never waits for the VM.
 
-**Order:** DBG-01 (spike and decision). Then tickets refined from it: the engine and protocol, breakpoints and stepping, variables and evaluation, process-aware features, test and Phoenix integration, the UI, and attach to remote nodes.
+**Order (refined by DBG-01, ADR 0495):** DBG-02 → DBG-03 → {DBG-04, DBG-05, DBG-06} → DBG-07 → {DBG-08, DBG-09} → DBG-11.
+- DBG-10 (the UI) starts after DBG-03 on recorded events and finishes after DBG-07.
+- Alpha scope: DBG-02–DBG-11.
+- DBG-12 (an `:int` fallback for OTP 27/28) is `later`.
+- **Decisions:**
+  - Our own non-stop agent on `erl_debugger`, OTP 29+ (ADR 0491; `edb` is all-stop and is a reference only).
+  - Modules are instrumented on demand from their own debug chunk, with exact line tables and Elixir variable names (ADR 0492).
+  - DEBUG methods on the framed channel, not DAP (ADR 0493).
+  - Budgets `debug.break`, `debug.step`, `debug.instrument` and `debug.idle_overhead` (ADR 0494).
 
 ### DBG-01 — Debugger spike: engine choice and Elixir mapping
-**Status:** ready · **Depends on:** E-01 (runtime runs, helper), C-14 (toolchain) · **Crates:** spike under `spikes/` plus ADRs · **Budgets:** proposes `debug.*` budgets (break-to-UI latency, step latency, overhead with no breakpoints)
+**Status:** done (2026-12-19; ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, prototype in `spikes/dbg-01/`) · **Depends on:** E-01 (runtime runs, helper), C-14 (toolchain) · **Crates:** spike under `spikes/` plus ADRs · **Budgets:** proposes `debug.*` budgets (break-to-UI latency, step latency, overhead with no breakpoints)
 
 **Scope:** research, prototype and measure, then decide in ADRs:
 - **`erl_debugger` directly** from our own helper. Check:
@@ -1037,6 +1045,289 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Prototype:** on the Phoenix fixture, a line breakpoint in a controller action, hit from a real request, shows the stack and Elixir-named variables. Step over and continue work. The rest of the app keeps serving requests while that process is paused.
 - **Measurements:** the overhead of `+D` and `beam_debug_info` against a normal build, and break-to-UI latency.
 - **Decisions:** the engine choice, and a refined ticket list for the epic.
+
+**Done (2026-12-19).**
+- **Prototype** (`spikes/dbg-01/`): an Erlang agent on `erl_debugger` and a client in a separate OS process.
+  - On the `phoenix` fixture, a breakpoint in `ProductController.index`, hit by a real request, stops only that process.
+  - The client sees the stack and Elixir-named variables (`conn`, `_params`, `products`).
+  - Step into, out and over work, and continue returns 200.
+  - 20 concurrent requests are served while the process is paused.
+  - A breakpoint inside a one-line capture stops the catalog `Agent`. Its blocked callers and queued `$gen_call`s are listed, and unrelated requests keep working.
+- **Measurements** (OTP 29.2):
+  - Hit to client: p50 0.20–0.23 ms, p95 ≤ 0.39 ms. Step over: p50 0.85–0.93 ms.
+  - `+D` alone costs nothing measurable.
+  - `beam_debug_info` costs 0–27% in the module that has it, and 5× in tight loops with `beam_debug_stack`.
+  - Modules are therefore instrumented on demand: 5.8 ms median to arm a breakpoint in a project module.
+- **Findings:**
+  - Elixir's `@compile :beam_debug_info` yields no breakable lines unless a parse transform forces the full compile route.
+  - OTP 28.5 aborts loading some debug-compiled Elixir modules under `+D`, so the debugger needs OTP 29+.
+  - `edb` 1.0 runs on stock OTP but is all-stop (2–29 ms to suspend and resume every process per stop) and has no Elixir mapping, so it is a reference only.
+- **Decisions:** ADRs 0490–0495. Exact budget TOML is in ADR 0494, for the lead.
+
+### DBG-02 — Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables
+**Status:** ready · **Depends on:** DBG-01, E-01, A-11a · **Crates:** `helper/` (new `iridis_dbg*` modules only; existing helper behaviour unchanged), `ide-runtime` (gated test) · **Spec:** DBG-00 · **Budgets:** `debug.instrument` (ADR 0494)
+
+**Goal:** The spike's agent (`spikes/dbg-01/agent/iridis_dbg.erl`) made production-grade inside the helper. Breakpoints stop only the process that hits them. Only modules that hold breakpoints are recompiled, and they go back to their `.beam` when the last breakpoint is gone.
+
+**Scope:**
+- **Lifecycle (`iridis_dbg`):**
+  - The registered `erl_debugger` process starts on the first DEBUG request, never at boot.
+  - On detach or a lost connection it resumes every paused process, then unregisters. A process is never left paused without an IDE.
+  - If the slot is taken (`already_exists`), the holder's pid is reported.
+  - Gate: OTP ≥ 29 and `erl_debugger:supported()`; otherwise the capability bit is absent. No debug module calls `erl_debugger` on OTP 27/28.
+  - Compiled like the rest of the helper (ADR 0106).
+- **Instrumentation (`iridis_dbg_compile`, ADR 0492):**
+  - Elixir modules: `sys_coverage` plus breakable fun bodies, then `v3_core` and `from_core`. Erlang-source modules: `compile:forms`.
+  - Hot-load with `soft_purge` only. Old code still running → `INSTRUMENT_PENDING` with those pids, then retried. Never `code:purge`.
+  - Restore from the `.beam` when the module's last breakpoint is cleared.
+  - Re-instrument after the module is reloaded: on the IDE's "compiled" notice, plus a 1 s MD5 check of breakpoint modules.
+- **Line tables (`iridis_dbg_table`):**
+  - The exact `{F, A, Line}` → debug entry table from `get_debug_info` zipped with the disassembly, with an OTP 29 adapter.
+  - Computed when the breakpoint is set (no cold first stop), with a line-only fallback marked approximate.
+- **Breakpoints:**
+  - Set, clear and list by module and line.
+  - Resolution to the next breakable line in the same function, as verified, moved (with the line) or unverified (with the reason).
+  - Process scope: a pid or a registered name.
+- **Stops:**
+  - Suspend, read frames bounded by `MaxTermSize`, resume reading.
+  - Elixir variables for the top frame in the event: latest version, rebound count, `_`/`__` rules, `&N` in captures, `inspect` previews.
+  - Other frames on request. Continue.
+- **Tests:** the spike scenario as an `IRIDIS_ELIXIR_TESTS=1` gated test (driver in Erlang or Rust, no hex.pm, the `phoenix` fixture from the cache).
+
+**Out of scope:** stepping (DBG-04), evaluation and conditions (DBG-05), the wire schema in Rust (DBG-03).
+
+**Acceptance:**
+- **The spike's scenario** (gated, OTP 29 cell, `phoenix` fixture):
+  - A breakpoint at `ProductController.index` line 7, hit by a real HTTP request, stops that request's process.
+  - Its frames and variables (`conn`, `_params`, then `products` at line 9) are exactly as listed in the test.
+  - 20 concurrent unrelated requests return 200 while it is paused.
+  - Continue returns the paused request with 200.
+- **One-line funs:** a breakpoint on `Shop.Catalog` line 33, scoped to the catalog Agent, stops in `-get_product!/1-fun-0-` in the Agent's process, while the request process passes the same line unpaused.
+- **Detach:** detach with two paused processes resumes both, and the node keeps serving. A second debugger registering gets the holder pid.
+- **Restore:** clearing the last breakpoint restores the disk module (MD5 equal). A process held in old code yields `INSTRUMENT_PENDING`, then succeeds after it moves on, and no process is killed.
+- **Old OTP:** on OTP 27/28 cells the capability is absent, and the helper's existing tests are unchanged.
+- **Budget:** `debug.instrument` is measured over the fixture's project modules and meets ADR 0494.
+- **Checks:** `cargo xtask helper --check` passes. The gated test passes on Linux, macOS and Windows (cross-OS).
+
+### DBG-03 — Debug protocol and host session (`ide-debug`)
+**Status:** ready · **Depends on:** DBG-02 · **Crates:** new `ide-debug` (hot), `ide-runtime` (connection), `docs/protocol/` · **Spec:** DBG-00, G6 · **Budgets:** `debug.break`, `debug.step` (ADR 0494)
+
+**Goal:** The IDE side of ADR 0493. Typed DEBUG requests and events over the helper's framed channel, and a session model that holds several paused processes at once. Nothing touches the UI thread.
+
+**Scope:**
+- **Protocol:**
+  - `docs/protocol/` debug section: method range, capability bit, ETF schemas.
+  - Events: `STOPPED`, `RESUMED`, `PROCESS_EXITED`, `BREAKPOINT_RESOLVED`, `INSTRUMENT_PENDING`.
+  - Additive versioning (ADR 0104).
+- **Delivery:**
+  - Stop events use blocking delivery, and the writer sends queued debug events before bulk answers.
+  - The trace carries `t_hit` → decoded, for `debug.break`.
+- **`DebugSession` (per `RuntimeRun`):**
+  - The paused-process set (non-stop).
+  - A breakpoint store keyed by file and line, mapped to modules via the workspace index and the E-04 source link.
+  - Re-arm on reconnect, with generation-checked handles (ADR 0062).
+- **Decoding:**
+  - Workers decode with bounds, and the model is swapped by pointer.
+  - Fuzz the decoder against the bounds.
+- **Hot crate:** propose the `perf/hot-crates.toml` line for `ide-debug`, as exact text, for the lead.
+
+**Acceptance:**
+- **Fuzzing:** malformed and oversized payloads fail cleanly.
+- **Priority:** a `STOPPED` sent during a 2 MiB PROCESSES answer is decoded before the answer completes.
+- **Latency:** the gated test measures `debug.break` and `debug.step` on `phoenix` within budget (host release build).
+- **Reconnect:** after a helper reconnect the breakpoints are re-armed, with the same resolutions.
+- **Hot-crate rules:** `ide-debug` passes `cargo xtask check-hot`.
+
+### DBG-04 — Stepping: over, into, out, run to cursor, across processes
+**Status:** ready · **Depends on:** DBG-03 · **Crates:** `helper/`, `ide-debug` · **Spec:** DBG-00 · **Budgets:** `debug.step`
+
+**Goal:** Steps that land where a JetBrains user expects, built from process-scoped temporary breakpoints plus a stack-depth check (ADR 0492), with every other process running.
+
+**Scope:**
+- **Basic steps:**
+  - Over, out, into and run to cursor.
+  - Temporary lines are reference-counted and shared with user breakpoints.
+  - Recursion is skipped by depth.
+- **Exceptions:** unwinding to a caller frame (catch slots) stops at the handler's next line.
+- **Step into:**
+  - Instruments project code on the way. Dependencies only when opted in per package.
+  - Dynamic calls are resolved from runtime values, as `edb` does (fun_info, variable targets).
+- **Across processes:**
+  - Into `GenServer.call` to a project GenServer: a one-shot `handle_call/3` breakpoint filtered on `From`'s pid.
+  - Into funs run by `Agent` or `Task` in another process: the fun's lines scoped to that pid.
+  - A "continued in process X" event.
+- **Process exit:** a process that exits while stepping gives `PROCESS_EXITED`, with the reason.
+
+**Acceptance:**
+- **Line sequences:** a fixture debug module (recursion, `case`/`with`/`cond`, comprehension, `try`/`rescue`, GenServer call, Agent fun) produces the expected stop sequences for over, into and out, as a table in the test.
+- **Independence:** two processes step independently at the same time.
+- **Budget:** `debug.step` within budget.
+
+### DBG-05 — Variables, evaluate in frame, watches, conditional and log breakpoints
+**Status:** ready · **Depends on:** DBG-03 · **Crates:** `helper/`, `ide-debug`, `ide-runtime` (`TermView`) · **Spec:** DBG-00, G9, G12 · **Budgets:** `debug.break` must not regress
+
+**Goal:** Variables read as Elixir, values open lazily, and expressions evaluate against a paused frame without touching the paused process.
+
+**Scope:**
+- **Names:**
+  - Rebinding history.
+  - Macro-hygiene marking from the `elixir_v1` chunk's AST context ("from macro …").
+  - Generated frames labelled with their macro call site.
+- **Values:**
+  - Lazy, through `peek_stack_frame_slot/4` and the E-03 `TermView` paths and pages.
+  - Masking (ADRs 0294, 0103).
+  - Structs, maps and keyword lists rendered as Elixir.
+- **Evaluate in frame:**
+  - An Elixir expression with the frame's binding, in a separate short-lived process with a timeout. Never in the paused process.
+  - Results go to a `TermView`.
+- **Watches:** re-evaluated on each stop.
+- **Breakpoint kinds:**
+  - Conditional (an Elixir boolean evaluated by the agent with the binding).
+  - Hit count.
+  - Log points (`#{}` template, no pause).
+  - Condition errors are shown at the breakpoint, never swallowed.
+- **Trust:** evaluation, conditions and log points run only in trusted folders (G9).
+
+**Acceptance:**
+- **Names and values:** a fixture variables module (rebinding, pipelines, `with`/`case`/`cond`, comprehensions, macro variables) shows names and values exactly as tabled in the test.
+- **Evaluation:** `Map.keys(conn.params)` evaluates in the controller frame, and the paused process's reductions do not change.
+- **Masking:** masked fields stay masked.
+- **Costs:** the cost per hit of a false condition and of a log point is measured and reported.
+
+### DBG-06 — Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code
+**Status:** ready · **Depends on:** DBG-02 · **Crates:** `helper/` · **Spec:** DBG-00 · **Budgets:** `debug.instrument` must hold
+
+**Goal:** Every Elixir construct a user would put a breakpoint on is breakable. Stepping through a pipeline shows each stage's value.
+
+**Scope:**
+- **Breakable bodies:** one-line `fn` and capture bodies (done in the spike).
+- **Pipelines:**
+  - Each stage is breakable, with its input and output values.
+  - Choose and record the transform: either rewrite the debug copy's Erlang forms to bind each stage to a temporary, or rewrite at Elixir AST level as `IEx.Pry` does and compile through `:elixir_erl`.
+- **Clauses:** `case`/`with`/`cond`/`if` clause heads and `else` branches, comprehension filters and bodies.
+- **Generated code:** macro-generated lines mapped to the call site, with a `generated` flag.
+- **Semantics preserved:** evaluation order kept, no new warnings.
+
+**Acceptance:**
+- **Semantics:** the `phoenix` fixture's test suite passes with every project module instrumented.
+- **Pipelines:** stepping through a 4-stage pipeline in the variables module shows 4 stage values.
+- **Snapshot:** the breakable-line table of the variables module matches a snapshot.
+- **Budget:** `debug.instrument` within budget.
+
+### DBG-07 — BEAM-only: mailboxes, waiting callers, scoped breakpoints, raise and crash, call history
+**Status:** ready · **Depends on:** DBG-04 · **Crates:** `helper/`, `ide-debug` · **Spec:** DBG-00, G6 · **Budgets:** none new; overheads measured
+
+**Goal:** The debugger features only the BEAM can offer, on top of non-stop pausing.
+
+**Scope:**
+- **Mailbox of a paused process:**
+  - `$gen_call`/`$gen_cast`/system messages decoded with their senders, bounded and lazy.
+  - Links and monitors shown.
+- **Callers about to time out:**
+  - Processes in `gen:do_call` monitoring the paused pid, with the time since the pause against the 5 s default.
+  - Optionally, pause the callers too.
+- **Scoped breakpoints:**
+  - By pid, by registered name, or "this GenServer handling this message" (pid + a condition on the message argument).
+- **Break on raise:**
+  - In instrumented modules, `raise`/`throw`/`exit`/`:erlang.error` calls pass through a hook with a permanent breakpoint, so the process pauses at the raise site with its variables.
+  - Uninstrumented project modules give a notification through an OTP 27+ trace session (`exception_from`).
+- **Break on crash:**
+  - A non-normal exit of a project process gives a notification with the reason, the stack and the recent calls. A crashed process cannot be paused.
+- **Bounded call history:**
+  - Trace sessions, isolated from the user's own `:dbg`.
+  - Calls and returns in project modules, for the selected pids, in a ring of 1,000 events: "what happened before this breakpoint".
+
+**Acceptance:**
+- **Callers:** with a fixture GenServer paused, a caller from another request is listed with its elapsed time before the 5 s timeout, and the mailbox lists the queued call.
+- **Raise:** a raise in a controller pauses at the raise line with its variables.
+- **Crash:** a crashing GenServer produces a crash event with the reason and its history.
+- **Coexistence:** a user `:dbg` session running alongside still sees its own events.
+- **Overhead:** the overhead of history recording is measured.
+
+### DBG-08 — Debug one test
+**Status:** ready · **Depends on:** DBG-04, D-02 (runner), D-01 (formatter) · **Crates:** `ide-exunit`, `ide-debug`, `helper/` · **Spec:** DBG-00, W2 · **Budgets:** none new
+
+**Goal:** "Debug" next to every test in the gutter and the test tree. It stops in the test and in the code it calls.
+
+**Scope:**
+- **The run:** `mix test path:line` with `+D` and the agent.
+- **Test modules:** they exist only in memory, compiled from `.exs`. They get breakable lines through the `ERL_COMPILER_OPTIONS` + identity parse transform route (ADR 0490).
+  - Elixir has deprecated Erlang parse transforms in `@compile`. If that route goes away, capture each test module's bytecode with an Elixir compiler tracer (`:on_module`) and instrument from it.
+  - Record the choice in an ADR.
+- **Breakpoints before the first test:** the IDE's ExUnit formatter installs pending breakpoints in its `init`, before the first test runs.
+- **Timeouts:** ExUnit timeouts are off while debugging.
+- **Results:** they still reach the test tree. Cancel resumes and stops cleanly.
+
+**Acceptance:**
+- **Stops:** for one debugged test, a breakpoint in the controller test body and one in the controller both stop.
+- **Results:** the result appears in the tree.
+- **Cancel:** cancelling while paused ends the run with no VM left behind.
+
+### DBG-09 — Debug the running app: warm VM and Phoenix without a restart
+**Status:** ready · **Depends on:** DBG-03, C-08, C-10 · **Crates:** `ide-runtime`, `ide-mix`, `ide-debug` · **Spec:** DBG-00, T5 · **Budgets:** `debug.idle_overhead`
+
+**Goal:** Every VM the IDE starts is debuggable at once. No "restart in debug mode".
+
+**Scope:**
+- **Launch flags:** IDE-started VMs (run configurations, warm VM, Phoenix server, IEx) get `+D` on OTP ≥ 29 by default, with the setting `debug.enable_on_launch` (default on).
+- **Attach:** "Debug" on a running app attaches with no restart.
+- **Without `+D`:** a VM started without it offers "Restart with debugging".
+- **Code reload:** after the Phoenix code reloader or C-10's recompile, modules with breakpoints are re-instrumented.
+
+**Acceptance:**
+- **Stops:** start the `phoenix` fixture from the IDE, set a breakpoint, and a `curl` stops.
+- **Reload:** edit the controller and reload it by a request; the breakpoint is still armed at its resolved line.
+- **Budget:** `debug.idle_overhead` within budget.
+
+### DBG-10 — Debugger UI
+**Status:** ready · **Depends on:** DBG-03 (works on recorded events first), U-01 (tokens) · **Crates:** `ide-ui` · **Spec:** DBG-00, UX-01–UX-03 · **Budgets:** `debug.break`, `debug.step` (perf-e2e); `edit.input` must not regress
+
+**Goal:** A debugger UI at IntelliJ and Xcode polish, built for non-stop.
+
+**Scope:**
+- **Gutter breakpoints:**
+  - Set and toggle.
+  - A conditional, log and hit-count editor.
+  - States: verified, moved, unverified (with the reason).
+- **DEBUG view:**
+  - Paused processes: a non-stop list labelled by registered name or initial call, with the reason.
+  - Call stack: project frames emphasised, dependency and OTP frames collapsed, generated frames labelled.
+  - Variables: a lazy tree in Elixir syntax, with rebinding history.
+  - Watches and an evaluate console.
+  - Mailbox and callers tabs.
+- **In the editor:** inline values at line ends.
+- **Steps:** a step toolbar and keys, with IntelliJ and VS Code keymaps.
+- **Events:** notifications for raises and crashes, and the call history.
+- **Performance and trust:**
+  - Every helper call on a worker; models swapped by pointer.
+  - A perf-e2e driver (`IRIDIS_PERF_DEBUG`) for `debug.break` and `debug.step` (exact `perf/e2e.toml` text for the lead).
+  - Untrusted folders run nothing.
+
+**Acceptance:**
+- **Polish:** the founder judges it polished.
+- **UI thread:** it never waits on the VM (frame timeline).
+- **Budgets:** perf-e2e measures `debug.break` and `debug.step` within budget, and `edit.input` is unchanged.
+
+### DBG-11 — Attach to remote and distributed nodes
+**Status:** ready · **Depends on:** DBG-03, E-05 · **Crates:** `ide-runtime`, `helper/` · **Spec:** DBG-00, RT-04, §8.8.4 · **Budgets:** none new
+
+**Goal:** Debug any node in the E-05 node list that runs with `+D` on OTP 29+.
+
+**Scope:**
+- **Loading the agent:** the debug modules are loaded on the node over distribution (`code:load_binary`) and register there.
+- **Events:** they travel through that node's helper (E-05 attach), or are proxied by the local helper.
+- **Rules:** cookie and trust rules follow E-05. A node without `+D` or with OTP < 29 is explained.
+- **Calls to another node:** a call into another node's process is shown as "continues on node X".
+
+**Acceptance:**
+- **Stops:** on `fixtures/distributed`, a breakpoint on the second node stops and is shown with the node's name.
+- **Detach:** detach resumes the paused processes on both nodes.
+- **No `+D`:** a node without `+D` shows the reason.
+
+### DBG-12 — `:int` fallback for OTP 27/28
+**Status:** later (ADR 0491) · **Depends on:** DBG-03 · **Crates:** `helper/`
+
+**Goal:** Interpreted-module debugging behind the same DEBUG protocol, clearly labelled slow. Only if users on OTP 27/28 need it before the toolchain window leaves them.
 
 ### U-01 — Visual design pass: a polished native feel
 **Status:** done on Linux, awaiting the founder's macOS judgement (2026-12-18; ADRs 0450–0455, `docs/design/README.md`, `docs/perf/u-01-design.md`) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress

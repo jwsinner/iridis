@@ -1036,3 +1036,39 @@ Running log of ticket work, decisions and deviations, newest first.
     manifest entries.
   - **Follow-ups:** a rare badge race under heavy load, and a per-file "not loaded yet"
     marker.
+- **DBG-01 done** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, prototype in
+  `spikes/dbg-01/`).
+  - **Decision:** our own non-stop debugger agent on OTP's `erl_debugger`, for OTP 29+.
+    - Only the process that hits a breakpoint pauses; the rest of the app keeps serving.
+    - A module is recompiled with debug info only while it holds a breakpoint, then
+      restored.
+    - Variables show under their Elixir names.
+    - The protocol is our framed channel, not DAP.
+  - **Prototype** on the Phoenix fixture: a breakpoint in a controller, hit by a real
+    request, shows the stack and `conn`/`products`. Step into, out and over work.
+    20 concurrent requests are served while the process is paused. A breakpoint inside a
+    one-line fn stops the catalog Agent, and its blocked callers and queued calls are
+    listed.
+  - **Numbers:**
+    - Hit to client: p50 0.2 ms. Step: p50 0.9 ms.
+    - `+D` costs nothing measurable.
+    - Arming a breakpoint takes 5.8 ms median.
+  - **Findings:**
+    - OTP 28.5 aborts loading some debug-compiled Elixir under `+D`, so the debugger needs
+      OTP 29 (one click via C-14).
+    - WhatsApp's `edb` 1.0 freezes the whole node and has no Elixir mapping, so it is a
+      reference only.
+  - **The epic is now DBG-02…DBG-12:** agent core, protocol and session, stepping,
+    variables and eval, Elixir line fidelity (pipelines), BEAM-only features (mailboxes,
+    callers about to time out, break on raise and crash, call history), debug a test,
+    debug the running app, UI, remote nodes, and `:int` (later).
+  - **For the lead to apply:** the proposed `debug.*` budgets, as exact TOML in ADR 0494.
+- **DBG-01 merged** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, `spikes/dbg-01/`).
+  - **Engine:** our own, built on OTP's native `erl_debugger`, for OTP 29+. `edb` pauses the whole node at every stop and is kept as a reference only. The `:int` fallback is deferred to DBG-12.
+  - **Prototype, on the Phoenix fixture:** a real request stops in a controller action, with the stack and Elixir-named variables; step into, over and out and continue all work. Twenty concurrent requests are served while that process is paused.
+  - **Latency:** break-to-client p95 0.31–0.39 ms; step p95 ≤ 2.1 ms.
+  - **Overhead:** `+D` alone shows no measurable cost. Modules are instrumented on demand only while they hold a breakpoint (median 5.8 ms to arm).
+  - **OTP 28:** under `+D` it aborts the VM on some debug-compiled Elixir modules (reproducer in the spike), so debugging needs OTP 29.
+  - **Lead applied** ADR 0494: the `debug.break`, `debug.step`, `debug.instrument` and `debug.idle_overhead` budgets on `phoenix`.
+  - **Next:** DBG-02 → DBG-11 refined in tickets.md.
+  - **Not yet reported upstream** (outward-facing): the OTP 28 crash.
