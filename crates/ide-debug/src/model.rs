@@ -464,6 +464,7 @@ pub(crate) enum Kind {
     ModulesChanged,
     Detach,
     Source(ModuleId),
+    TestReady,
 }
 
 /// A request the model wants sent.
@@ -526,6 +527,11 @@ pub(crate) struct Model {
     step_packages: Vec<Box<str>>,
     /// STEP_OPTIONS went out in this link (sent before its first step).
     step_options_sent: bool,
+    /// This link is a debug test run's (DBG-08, ADR 0611): breakpoints go by
+    /// BREAKPOINT_SET_PENDING (the VM boots before Mix puts the project on the code path,
+    /// and test modules are defined only when the run compiles them), and TEST_READY
+    /// follows the attach's breakpoints.
+    test_run: bool,
     next_bp: u32,
     stats: Stats,
     last_error: Option<Arc<CommandError>>,
@@ -561,6 +567,7 @@ impl Model {
             step_root: None,
             step_packages: Vec::new(),
             step_options_sent: false,
+            test_run: false,
             next_bp: 1,
             stats: Stats::default(),
             last_error: None,
@@ -673,7 +680,7 @@ impl Model {
     // Requests
 
     fn push_req(&mut self, kind: Kind, method: u16, payload: Vec<u8>) {
-        let timeout = if method == method::BREAKPOINT_SET {
+        let timeout = if method == method::BREAKPOINT_SET || method == method::BREAKPOINT_SET_PENDING {
             SET_TIMEOUT
         } else {
             REQ_TIMEOUT
@@ -716,15 +723,24 @@ impl Model {
             _ => "".into(),
         };
         let payload = encode::set_breakpoint(&module, b.line, &b.scope, &node);
-        self.push_req(Kind::SetBp(id), method::BREAKPOINT_SET, payload);
+        // A test run's engine keeps a breakpoint whose module it cannot find yet by name,
+        // and arms it once the module exists (DBG-08).
+        let m = if self.test_run {
+            method::BREAKPOINT_SET_PENDING
+        } else {
+            method::BREAKPOINT_SET
+        };
+        self.push_req(Kind::SetBp(id), m, payload);
     }
 
     // -----------------------------------------------------------------------------------
     // Binding
 
     /// A new connection: everything of the old link is stale; the store is re-armed.
-    pub fn bind(&mut self, caps_debug: bool, caps_source: bool) {
+    /// `test_run`: the connection is a debug test run's (see [`Model::test_run`]).
+    pub fn bind(&mut self, caps_debug: bool, caps_source: bool, test_run: bool) {
         self.link += 1;
+        self.test_run = test_run;
         self.caps_source = caps_source;
         self.queue.clear();
         self.in_flight = 0;
@@ -761,6 +777,10 @@ impl Model {
         }
         for id in ids {
             self.set_request(id);
+        }
+        if self.test_run {
+            // After every breakpoint: the engine handles requests in order.
+            self.push_req(Kind::TestReady, method::TEST_READY, encode::empty());
         }
         self.dirty = true;
     }
@@ -900,11 +920,12 @@ impl Model {
                 // cleared right after.
                 if self.connected() && b.link == self.link && b.state != BpState::Unarmed {
                     let module = self.modules[b.module.0 as usize].clone();
-                    self.push_req(
-                        Kind::ClearBp,
-                        method::BREAKPOINT_CLEAR,
-                        encode::clear_breakpoint(&module, b.line),
-                    );
+                    let m = if self.test_run {
+                        method::BREAKPOINT_CLEAR_PENDING
+                    } else {
+                        method::BREAKPOINT_CLEAR
+                    };
+                    self.push_req(Kind::ClearBp, m, encode::clear_breakpoint(&module, b.line));
                 }
                 self.dirty = true;
                 Ok(())
@@ -1487,6 +1508,8 @@ impl Model {
             }
             // An engine before DBG-04 has no STEP_OPTIONS (UNKNOWN_METHOD): nothing to show.
             Kind::StepOptions => return,
+            // An engine before DBG-08 has no TEST_READY: the run's barrier times out instead.
+            Kind::TestReady => return,
             Kind::Continue(pid) | Kind::Step(pid) | Kind::RunTo(pid) => {
                 if let Ok(i) = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid)) {
                     if e == CommandError::NotPaused {
