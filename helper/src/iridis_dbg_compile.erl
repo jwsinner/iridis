@@ -141,9 +141,9 @@ source_opt(S) when is_binary(S) -> [{source, unicode:characters_to_list(S)}];
 source_opt(_) -> [].
 
 recompile(M, Backend, Data, Opts) ->
-    try Backend:debug_info(erlang_v1, M, Data, []) of
-        {ok, Forms} ->
-            Analysis = iridis_dbg_table:analyse(Forms),
+    try forms(M, Backend, Data) of
+        {ok, Forms, Names} ->
+            Analysis = maps:merge(iridis_dbg_table:analyse(Forms), Names),
             Res = case Backend of
                       elixir_erl -> elixir_compile(Forms, [no_auto_import | Opts]);
                       _ -> compile:forms(Forms, [beam_debug_info, binary, return_errors,
@@ -159,6 +159,140 @@ recompile(M, Backend, Data, Opts) ->
     catch
         _:_ -> {error, compile_failed}
     end.
+
+%% The module's Erlang forms, and for Elixir modules the names of what macros brought
+%% (ADR 0570): `hygiene`, the hygienic macro variables per source function clause, and
+%% `generated`, the functions a macro defined, with the macro and its call site.
+forms(M, elixir_erl = Backend, {elixir_v1, Map, Specs} = Data) ->
+    case ?TRY(mark(Map)) of
+        {Marked, Occ} when is_map(Marked) ->
+            case Backend:debug_info(erlang_v1, M, {elixir_v1, Marked, Specs}, []) of
+                {ok, Forms0} ->
+                    {Forms, Hyg} = unmark(Forms0, Occ),
+                    {ok, Forms, #{hygiene => Hyg, generated => generated(Map)}};
+                Other ->
+                    Other
+            end;
+        _ ->
+            plain_forms(M, Backend, Data)
+    end;
+forms(M, Backend, Data) ->
+    plain_forms(M, Backend, Data).
+
+plain_forms(M, Backend, Data) ->
+    case Backend:debug_info(erlang_v1, M, Data, []) of
+        {ok, Forms} -> {ok, Forms, #{}};
+        Other -> Other
+    end.
+
+%% Hygienic variables (an Elixir variable whose context is a macro module, not nil) compile
+%% to `_N`, like the compiler's temporaries. Each occurrence gets a sentinel column, so its
+%% Erlang variable can be found in the translated forms; unmark/2 puts the column back.
+-define(MARK, 900000000).
+
+mark(#{definitions := Defs} = Map) ->
+    {Defs1, {_, Occ}} = mark_t(Defs, {0, #{}}),
+    {Map#{definitions := Defs1}, Occ}.
+
+mark_t({Name, Meta, Ctx} = V, {N, Occ} = Acc)
+  when is_atom(Name), is_list(Meta), is_atom(Ctx), Ctx =/= nil ->
+    case lists:keymember(version, 1, Meta) andalso not compiler_context(Ctx) of
+        true ->
+            Col = case lists:keyfind(column, 1, Meta) of
+                      {column, C} -> C;
+                      false -> undefined
+                  end,
+            Meta1 = lists:keystore(column, 1, Meta, {column, ?MARK + N}),
+            {{Name, Meta1, Ctx}, {N + 1, Occ#{N => {atom_to_binary(Name, utf8), Ctx, Col}}}};
+        false ->
+            {V, Acc}
+    end;
+mark_t(T, Acc) when is_tuple(T) ->
+    {L, Acc1} = mark_t(tuple_to_list(T), Acc),
+    {list_to_tuple(L), Acc1};
+mark_t([H | T], Acc) ->
+    {H1, Acc1} = mark_t(H, Acc),
+    {T1, Acc2} = mark_t(T, Acc1),
+    {[H1 | T1], Acc2};
+mark_t(X, Acc) ->
+    {X, Acc}.
+
+%% The compiler's own variables (the `&1` of a capture is `{'_&', _, elixir_fn}`) are not a
+%% macro's: they keep the plain `_N` naming, where a capture shows `&N`.
+compiler_context(Ctx) ->
+    case atom_to_binary(Ctx, utf8) of
+        <<"elixir_", _/binary>> -> true;
+        _ -> false
+    end.
+
+%% The forms with the sentinel columns put back, and #{{Name, Arity} => [{Lo, Hi,
+%% #{ErlVar => {ElixirName, Macro}}}]} per function clause (names as binaries).
+unmark(Forms, Occ) ->
+    lists:mapfoldl(
+      fun({function, A, F, Ar, Clauses}, Acc) ->
+              {Cs, Hs} = lists:unzip([clause(C, Occ) || C <- Clauses]),
+              Key = {atom_to_binary(F, utf8), Ar},
+              Acc1 = case [H || {_, _, Hm} = H <- Hs, map_size(Hm) > 0] of
+                         [] -> Acc;
+                         Kept -> Acc#{Key => Kept}
+                     end,
+              {{function, A, F, Ar, Cs}, Acc1};
+         (Form, Acc) ->
+              {Form, Acc}
+      end, #{}, Forms).
+
+clause({clause, A, _, _, _} = C, Occ) ->
+    Lo = ?TRY(erl_anno:line(A)),
+    {C1, {Hi, H}} = unmark_t(C, Occ, {Lo, #{}}),
+    {C1, {Lo, Hi, H}}.
+
+unmark_t({var, A, Name} = V, Occ, {Hi, H} = Acc) when is_atom(Name) ->
+    case ?TRY(erl_anno:column(A)) of
+        Col when is_integer(Col), Col >= ?MARK, is_map_key(Col - ?MARK, Occ) ->
+            {Ex, Ctx, Orig} = maps:get(Col - ?MARK, Occ),
+            Line = erl_anno:line(A),
+            A1 = case Orig of
+                     undefined -> erl_anno:set_location(Line, A);
+                     _ -> erl_anno:set_location({Line, Orig}, A)
+                 end,
+            {{var, A1, Name}, {max(Hi, Line), H#{atom_to_binary(Name, utf8) => {Ex, Ctx}}}};
+        _ ->
+            {V, line_acc(A, Acc)}
+    end;
+unmark_t(T, Occ, Acc) when is_tuple(T), tuple_size(T) >= 2 ->
+    {L, Acc1} = unmark_t(tuple_to_list(T), Occ, line_acc(element(2, T), Acc)),
+    {list_to_tuple(L), Acc1};
+unmark_t([H | T], Occ, Acc) ->
+    {H1, Acc1} = unmark_t(H, Occ, Acc),
+    {T1, Acc2} = unmark_t(T, Occ, Acc1),
+    {[H1 | T1], Acc2};
+unmark_t(X, _Occ, Acc) ->
+    {X, Acc}.
+
+line_acc(A, {Hi, H}) ->
+    case ?TRY(erl_anno:file(A)) of
+        undefined ->
+            case ?TRY(erl_anno:line(A)) of
+                L when is_integer(L), L > Hi -> {L, H};
+                _ -> {Hi, H}
+            end;
+        _ ->
+            {Hi, H}
+    end.
+
+%% Functions a macro defined: their definition's meta names the macro (`context`) and the
+%% call site (`line`; `file` when the macro kept its own location).
+generated(#{definitions := Defs}) ->
+    maps:from_list(
+      [{{atom_to_binary(F, utf8), A},
+        maps:from_list([{macro, Ctx}, {line, proplists:get_value(line, Meta, 0)}]
+                       ++ case lists:keyfind(file, 1, Meta) of
+                              {file, {File, FLine}} when is_binary(File); is_list(File) ->
+                                  [{file, unicode:characters_to_binary(File)}, {file_line, FLine}];
+                              _ -> []
+                          end)}
+       || {{F, A}, _Kind, Meta, _} <- Defs, is_list(Meta),
+          {context, Ctx} <- [lists:keyfind(context, 1, Meta)], is_atom(Ctx), Ctx =/= nil]).
 
 elixir_compile(Forms0, Extra) ->
     {ok, Forms1} = sys_coverage:beam_debug_info(Forms0),

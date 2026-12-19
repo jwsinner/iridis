@@ -380,6 +380,14 @@ impl Workspace {
                     EditorsEvent::Breakpoint(path, line, module) => {
                         this.debug_breakpoint(path.clone(), *line, module.clone(), cx)
                     }
+                    EditorsEvent::BreakpointOptions(path, line, module, options) => this
+                        .debug_breakpoint_options(
+                            path.clone(),
+                            *line,
+                            module.clone(),
+                            options.clone(),
+                            cx,
+                        ),
                     EditorsEvent::GitHunk(path, line) => this.git_open_diff(
                         path.clone(),
                         crate::git_ui::changes::DiffKind::Unstaged,

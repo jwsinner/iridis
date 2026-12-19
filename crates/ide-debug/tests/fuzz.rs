@@ -43,6 +43,14 @@ fn all(bytes: &[u8], lim: &Limits) -> usize {
     ok += usize::from(decode::cleared(bytes, lim).is_ok());
     ok += usize::from(decode::detached(bytes, lim).is_ok());
     let _ = decode::busy_holder(bytes, lim);
+    // DBG-05.
+    ok += usize::from(decode::evaluated(bytes, lim).is_ok_and(|e| {
+        e.results.len() <= lim.max_list && e.results.iter().all(|r| r.expr.len() <= lim.max_text)
+    }));
+    ok += usize::from(decode::value(bytes, lim).is_ok());
+    ok += usize::from(decode::options(bytes, lim).is_ok());
+    ok += usize::from(decode::log(bytes, lim).is_ok_and(|l| l.text.len() <= lim.max_total_text));
+    ok += usize::from(decode::bp_error(bytes, lim).is_ok());
     ok
 }
 
@@ -65,6 +73,7 @@ fn check_stop(s: &decode::Stop, lim: &Limits) -> bool {
         let _ = s.text.get(fr.mfa.module);
         for v in f.vars_of(fr) {
             assert!(s.text.get(v.value).len() <= lim.max_text);
+            assert!(f.history_of(v).len() <= 8);
         }
     }
     true
@@ -94,6 +103,37 @@ fn valid_payloads() -> Vec<Vec<u8>> {
             ("module", a("Elixir.A")),
             ("op", a("instrument")),
             ("pids", T::L(vec![T::P(1), T::P(2)])),
+        ])),
+        // DBG-05: an EVALUATE answer, a VALUE answer, a LOG event.
+        enc(&m(vec![(
+            "results",
+            T::L(vec![
+                m(vec![
+                    ("id", T::I(1)),
+                    ("ok", a("true")),
+                    ("expr", b("Map.keys(conn.params)")),
+                    ("preview", b("[\"page\"]")),
+                    ("value", T::L(vec![b("page"), b("sort")])),
+                    ("masked", T::I(0)),
+                    ("truncated", a("false")),
+                    ("remaining", T::I(0)),
+                ]),
+                m(vec![
+                    ("ok", a("false")),
+                    ("kind", a("compile")),
+                    ("message", b("undefined variable \"y\"")),
+                ]),
+            ]),
+        )])),
+        enc(&m(vec![
+            ("value", T::Tu(vec![a("$iridis"), a("masked"), a("binary")])),
+            ("masked", T::I(1)),
+        ])),
+        enc(&m(vec![
+            ("module", a("Elixir.A")),
+            ("line", T::I(3)),
+            ("pid", T::P(5)),
+            ("text", b("hello")),
         ])),
     ]
 }

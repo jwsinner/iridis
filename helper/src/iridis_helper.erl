@@ -136,7 +136,7 @@ restore_erl_aflags() ->
 
 modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term, iridis_helper_scratch,
               iridis_dbg, iridis_dbg_guard, iridis_dbg_compile, iridis_dbg_table, iridis_dbg_vars,
-              iridis_dbg_step,
+              iridis_dbg_step, iridis_dbg_eval,
               iridis_dbg_channel].
 
 caps() ->
