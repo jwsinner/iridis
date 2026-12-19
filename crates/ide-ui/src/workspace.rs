@@ -45,6 +45,8 @@ use crate::status::{StatusBar, StatusEvent, Toolchain};
 mod app_flow;
 #[path = "workspace_chrome.rs"]
 pub(crate) mod chrome;
+#[path = "debug_ui/workspace_glue.rs"]
+mod debug_flow;
 #[path = "workspace_fetch.rs"]
 mod fetch_flow;
 #[path = "workspace_files.rs"]
@@ -218,6 +220,8 @@ pub struct Workspace {
     macro_ui: macro_flow::MacroUi,
     /// The fast iteration loop: running sessions' reload state, Recompile (C-10).
     iterate: iterate_flow::IterateUi,
+    /// The debugger: breakpoints, the Debug panel, debug runs (DBG-10).
+    debug: debug_flow::DebugUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -285,6 +289,7 @@ impl Workspace {
         let runtime = runtime_flow::RuntimeUi::new(window, cx);
         let terminal = terminal_flow::TerminalUi::new(window, cx);
         let iterate = iterate_flow::IterateUi::new(window, cx);
+        let debug = debug_flow::DebugUi::new(window, cx);
         runtime
             .service
             .update(cx, |s, _| s.reload_tx = Some(iterate.tx.clone()));
@@ -368,7 +373,13 @@ impl Workspace {
                     EditorsEvent::References(symbol, locs) => {
                         this.show_references(symbol.clone(), locs, cx)
                     }
-                    EditorsEvent::TabOpened(path) => this.git_read_bases(vec![path.clone()], cx),
+                    EditorsEvent::TabOpened(path) => {
+                        this.git_read_bases(vec![path.clone()], cx);
+                        this.debug_push_marks(Some(path), cx);
+                    }
+                    EditorsEvent::Breakpoint(path, line, module) => {
+                        this.debug_breakpoint(path.clone(), *line, module.clone(), cx)
+                    }
                     EditorsEvent::GitHunk(path, line) => this.git_open_diff(
                         path.clone(),
                         crate::git_ui::changes::DiffKind::Unstaged,
@@ -503,6 +514,7 @@ impl Workspace {
             terminal,
             macro_ui: Default::default(),
             iterate,
+            debug,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -637,6 +649,7 @@ impl Workspace {
                 .unwrap_or_else(|| root.display().to_string()),
         );
         self.root = Some(root.clone());
+        self.debug_folder_changed(cx);
         self.tree = None;
         self.aux = None;
         self.macro_folder_changed(window, cx);
@@ -1816,6 +1829,18 @@ impl Render for Workspace {
                 this.editors.update(cx, |e, cx| e.focus_active(window, cx));
                 this.toggle_format_on_save(cx)
             }))
+            .on_action(cx.listener(|this, _: &CompletionAcceptBoth, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.set_completion_accept(crate::settings::CompletionAccept::Both, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CompletionAcceptTab, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.set_completion_accept(crate::settings::CompletionAccept::Tab, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CompletionAcceptEnter, window, cx| {
+                this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                this.set_completion_accept(crate::settings::CompletionAccept::Enter, cx)
+            }))
             .on_action(cx.listener(|this, _: &ShowFormatterOutput, window, cx| {
                 this.show_formatter_output(window, cx)
             }))
@@ -1986,6 +2011,42 @@ impl Render for Workspace {
                 this.run_app(crate::runtime_ui::RunKind::Plain, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Recompile, _, cx| this.recompile(None, cx)))
+            // The debugger (DBG-10).
+            .on_action(cx.listener(|this, _: &DebugApp, window, cx| this.debug_app(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &DebugContinue, window, cx| this.debug_continue(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &DebugResumeAll, _, cx| {
+                this.debug.service.update(cx, |s, cx| s.resume_all(cx))
+            }))
+            .on_action(cx.listener(|this, _: &DebugPause, _, cx| {
+                this.debug_unsupported("Pause", ide_debug::features::Feature::Pause, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DebugStepOver, _, cx| {
+                this.debug_step(ide_debug::wire::StepKind::Over, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DebugStepInto, _, cx| {
+                this.debug_step(ide_debug::wire::StepKind::Into, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DebugStepOut, _, cx| {
+                this.debug_step(ide_debug::wire::StepKind::Out, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &DebugRunToCursor, _, cx| this.debug_run_to_cursor(cx)),
+            )
+            .on_action(cx.listener(|this, _: &DebugStop, _, cx| this.debug_stop(cx)))
+            .on_action(cx.listener(|this, _: &DebugDetach, _, cx| {
+                this.debug.service.update(cx, |s, cx| s.detach(cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleBreakpoint, _, cx| this.debug_toggle_at_cursor(cx)),
+            )
+            .on_action(cx.listener(|this, _: &ClearAllBreakpoints, _, cx| {
+                this.debug
+                    .service
+                    .update(cx, |s, cx| s.clear_all_breakpoints(cx))
+            }))
+            .on_action(cx.listener(|this, _: &ShowDebug, window, cx| this.show_debug(window, cx)))
             .on_action(cx.listener(|this, _: &StopApp, _, cx| {
                 this.runtime.service.update(cx, |s, cx| s.stop(cx))
             }))
@@ -2341,6 +2402,7 @@ fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
                 | "Recompile in IEx"
                 | "Run Plain (without the runtime helper)"
                 | "Run Configurations…"
+                | "Debug"
                     if !trusted =>
                 {
                     Some(crate::exunit_ui::UNTRUSTED.into())

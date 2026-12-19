@@ -11,6 +11,7 @@
 //!   [`DebugSnapshot`](model::DebugSnapshot)s the session publishes.
 //! - [`session`]: [`DebugSession`](session::DebugSession), the workers that own the model,
 //!   drain the connection's DEBUG event lane, send requests and publish (ADR 0532).
+//! - [`features`]: what the attached engine can do, from its `info` (ADR 0550).
 //! - [`locate`]: an editor line → the VM's module, from the workspace index (ADR 0533).
 //!
 //! The engine in the VM stays separable (ADR 0526): this crate talks to it only through
@@ -39,6 +40,7 @@
 //! ```
 
 pub mod decode;
+pub mod features;
 pub mod locate;
 pub mod model;
 pub mod session;

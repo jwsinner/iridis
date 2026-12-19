@@ -715,6 +715,77 @@ unsaved edits.
   - In a Phoenix app, put the cursor on `use MyAppWeb, :controller` and step one level at
     a time.
 
+## Debugger (DBG-10)
+
+Breakpoints, a non-stop view of every paused process, stepping, and values right in the
+code. The debugger is Iridis's own engine inside your app's VM (OTP 29's native
+debugger), so it needs Elixir on **OTP 29 or newer** and a trusted folder.
+- **Breakpoints:** click left of a line number, or press **F9** on the line. The dot shows
+  what the VM made of it:
+  - a red dot: verified;
+  - a red dot with a notch: moved to the next line that can stop, which shows a small ring
+    (the tooltip names it);
+  - a grey ring: unverified, with the reason in its tooltip
+    (`docs/demo/img/dbg10-gutter-tooltip-dark.png`);
+  - an amber dashed ring: on its way, or waiting for its module to load.
+
+  Right-click a dot to edit it (`docs/demo/img/dbg10-breakpoint-editor-dark.png`). The
+  condition, log message and hit count fields are there, but stay disabled until the
+  engine supports them.
+- **Start:** the **Debug** button (the bug) next to Run, **Debug** in a run
+  configuration, or the palette's *Debug App*. This starts `mix phx.server` (or your run)
+  with the debugger on. On OTP 27/28, the Debug view says so and offers **Open
+  Toolchain…** (`docs/demo/img/dbg10-needs-otp29-dark.png`). In restricted mode nothing
+  runs (`docs/demo/img/dbg10-untrusted-dark.png`).
+- **When a process stops** (`docs/demo/img/dbg10-stopped-dark.png`, `-light.png`):
+  - the editor opens its line with a blue band and arrow;
+  - the bottom **Debug** view lists **Paused Processes**, by registered name or initial
+    call, with how long each has been paused;
+  - the **Call Stack** shows your frames first, collapses dependency and OTP frames
+    ("12 frames in Phoenix, Plug"), and labels generated ones;
+  - **Variables** shows values in Elixir syntax as a tree that opens lazily (a 10,000-item
+    list opens instantly).
+  - Values also show at the ends of lines in the editor. Click a frame to open its source;
+    dependency and OTP sources open read-only.
+- **Non-stop:** other requests keep running. When another process pauses, the status bar
+  and the panel say so, and its row gets a dot. Your selection stays where it is
+  (`docs/demo/img/dbg10-two-paused-dark.png`).
+- **Stepping** (`docs/demo/img/dbg10-step-dark.png`): **F10** Step Over, **F11** Step
+  Into, **Shift+F11** Step Out, **Ctrl+F10** Run to Cursor (also in the editor's
+  right-click menu, `docs/demo/img/dbg10-context-menu-dark.png`, and
+  `docs/demo/img/dbg10-run-to-cursor-light.png`).
+  - **F5** continues the selected process (or starts Debug).
+  - **Shift+F5** stops the app; **Detach** (toolbar) leaves it running without the
+    debugger.
+  - While a step runs, the stack says "Running Step Over…".
+  - A Step Into that enters a GenServer call continues in the server process. Iridis
+    selects that process, says "Step Into continued in …", and badges its row "from step".
+- **Not yet** (shown greyed out, waiting for the engine): Pause, Watches and Evaluate
+  (DBG-05), Mailbox and Callers (DBG-07), History.
+- **IntelliJ keys instead:** add these lines to `keymap.txt` (*Open Keymap File*):
+
+  ```
+  f9 DebugContinue
+  f8 DebugStepOver
+  f7 DebugStepInto
+  shift-f8 DebugStepOut
+  alt-f9 DebugRunToCursor
+  ctrl-f2 DebugStop
+  ctrl-f8 ToggleBreakpoint
+  shift-f9 DebugApp
+  ```
+
+Please check on your PC:
+1. In `fixtures/phoenix` (trusted, OTP 29), set a breakpoint on line 7 of
+   `lib/shop_web/controllers/product_controller.ex` and press **F5**. Open
+   http://localhost:4000/products: the browser waits, and Iridis shows the stop.
+2. Press **F10** twice: the band moves to line 9, then line 11, and `products` appears at
+   the end of line 7. Then press **F5**: the page loads.
+3. Reload the page in two browser tabs: two processes are paused, and the second is
+   announced without taking your selection.
+4. Tell us how this compares with IntelliJ's or Visual Studio's debugger: what is missing,
+   what is in the way, and how quickly each stop and step appears.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |
@@ -741,6 +812,9 @@ unsaved edits.
 | Show / hide terminal, new terminal | Ctrl+` / Ctrl+Shift+` |
 | Macro viewer | Ctrl+Shift+X |
 | Rename symbol / Refactor This (in the editor) | Shift+F6 or F2 / Ctrl+. |
+| Debug: continue (or start) / stop | F5 / Shift+F5 |
+| Debug: step over / into / out, run to cursor | F10 / F11 / Shift+F11, Ctrl+F10 |
+| Toggle breakpoint / Debug view | F9 / Ctrl+Shift+D |
 | Terminal copy / paste / select all | Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+A |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Zoom in / out / reset | Ctrl+= / Ctrl+- / Ctrl+0 |
@@ -785,7 +859,7 @@ commands** (Ctrl+P) in the middle, Run, Run All Tests and the panel toggles on t
 
 ## Debugger engine check (DBG-02, pending on Windows)
 
-There is no debugger UI yet (DBG-10). This checks the engine underneath it on your PC, with
+This checks the debugger's engine (see "Debugger" above for the UI) on your PC, with
 the same gated test as on Linux. You need a checkout with Rust (as in
 `build-windows-locally.md`), Elixir 1.20.5 on OTP 29 first on `PATH` (the C-14 install, or
 your own), and Hex packages in your local cache (run `mix deps.get` once in a copy of
@@ -871,6 +945,16 @@ them comes a small table of step latencies. Please send the whole output, pass o
 - Files that aren't valid UTF-8 open read-only.
 - **Native dialogs are unstyled.** The confirmation dialogs (save, conflict) are the plain
   Windows task dialogs.
+
+## Completions: Tab or Enter (C-21)
+
+1. In an Elixir file, start typing `def` inside a module and wait for the completion menu.
+2. Press **Tab**. The completion goes in. `end` lines up under the `def` line, and the
+   function name is selected.
+3. Press Tab where no menu is open. It indents, as before.
+4. To choose the keys, open the Command Palette and run "Completion: Accept with Tab
+   Only", "… Enter Only" or "… Tab or Enter" (the default). With Tab only, Enter closes the
+   menu and starts a new line. The choice is kept after a restart.
 
 ## Performance numbers to look at
 

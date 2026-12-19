@@ -79,33 +79,48 @@ pub(super) struct Diag {
 pub(super) struct DiagGutter {
     rows: RefCell<Vec<(usize, Severity)>>,
     pub(super) tests: RefCell<Vec<(usize, crate::exunit_ui::gutter::Mark)>>,
+    /// Breakpoints and execution points (DBG-10): they win their row.
+    pub(super) debug: RefCell<Vec<super::debug_marks::DebugMark>>,
 }
 
 impl LineDecorationProvider for DiagGutter {
     fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
         let all = self.rows.borrow();
         let tests = self.tests.borrow();
+        let debug = self.debug.borrow();
         let from = all.partition_point(|(r, _)| *r < rows.start);
         let tfrom = tests.partition_point(|(r, _)| *r < rows.start);
+        let dfrom = debug.partition_point(|m| m.0 < rows.start);
+        let dbg = &debug[dfrom..dfrom + debug[dfrom..].partition_point(|m| m.0 < rows.end)];
         let t = cx.theme();
-        let mut out: Vec<LineDecoration> = tests[tfrom..]
+        let mut out: Vec<LineDecoration> = dbg
             .iter()
-            .take_while(|(r, _)| *r < rows.end)
-            .map(|(r, m)| {
+            .map(|(r, m, _)| {
                 let (icon, color) = m.icon(cx);
-                LineDecoration::new(*r).with_gutter_icon(icon, color)
+                let d = LineDecoration::new(*r).with_gutter_icon(icon, color);
+                match m.background(cx) {
+                    Some(bg) => d.with_background(bg),
+                    None => d,
+                }
             })
             .collect();
-        let tested = out.len();
+        let taken = |r: &usize| dbg.binary_search_by_key(r, |m| m.0).is_ok();
+        out.extend(
+            tests[tfrom..]
+                .iter()
+                .take_while(|(r, _)| *r < rows.end)
+                .filter(|(r, _)| !taken(r))
+                .map(|(r, m)| {
+                    let (icon, color) = m.icon(cx);
+                    LineDecoration::new(*r).with_gutter_icon(icon, color)
+                }),
+        );
+        let tests = &tests[tfrom..];
         out.extend(
             all[from..]
                 .iter()
                 .take_while(|(r, _)| *r < rows.end)
-                .filter(|(r, _)| {
-                    tests[tfrom..tfrom + tested]
-                        .binary_search_by_key(r, |x| x.0)
-                        .is_err()
-                })
+                .filter(|(r, _)| !taken(r) && tests.binary_search_by_key(r, |x| x.0).is_err())
                 .map(|(r, s)| {
                     let (icon, color) = match s {
                         Severity::Error => ("icons/circle-x.svg", t.danger),

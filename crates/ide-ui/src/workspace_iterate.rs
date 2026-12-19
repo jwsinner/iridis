@@ -303,6 +303,8 @@ impl Workspace {
         };
         let pid = m.os_pid.unwrap_or(0);
         let modules = m.module_count();
+        // Breakpoint modules are re-instrumented now, not at the engine's next tick (DBG-10).
+        self.debug.service.update(cx, |s, cx| s.modules_changed(cx));
         log::info!(
             "iterate: Mix compiled {modules} module(s) of {:?} in OS process {pid} ({env})",
             m.app

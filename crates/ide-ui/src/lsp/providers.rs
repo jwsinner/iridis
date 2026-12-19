@@ -266,19 +266,32 @@ impl CompletionCache {
     }
 }
 
-/// An item for the editor's menu, replacing `start..offset` (the typed word) with its text.
+/// The leading whitespace of the line holding `offset`: the indent a multi-line completion
+/// inserted there takes (ADR 0590).
+fn line_indent(text: &Rope, offset: usize) -> String {
+    let row = text.offset_to_point(offset).row;
+    let line_start = text.line_start_offset(row);
+    text.slice(line_start..offset)
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
+}
+
+/// An item for the editor's menu, replacing `start..offset` (the typed word) with its text,
+/// a multi-line one indented like the line (`indent`).
 fn menu_item(
     it: &CompletionItem,
     text: &Rope,
     start: usize,
     offset: usize,
+    indent: &str,
     snippets: &mut Vec<(String, Range<usize>)>,
 ) -> lsp::CompletionItem {
     let (new_text, select) = if it.is_snippet {
         let e = snippet::expand(&it.insert_text);
-        (e.text, e.select)
+        snippet::reindent(&e.text, indent, snippet::INDENT_UNIT, true, e.select)
     } else {
-        (it.insert_text.clone(), None)
+        snippet::reindent(&it.insert_text, indent, snippet::INDENT_UNIT, false, None)
     };
     if let Some(sel) = select {
         snippets.push((new_text.clone(), sel));
@@ -322,9 +335,10 @@ impl TabLsp {
         c.filter(&query, &mut ix);
         let mut snippets = self.snippets.borrow_mut();
         snippets.clear();
+        let indent = line_indent(text, start);
         let items = ix
             .into_iter()
-            .map(|i| menu_item(&c.items[i], text, start, offset, &mut snippets))
+            .map(|i| menu_item(&c.items[i], text, start, offset, &indent, &mut snippets))
             .collect();
         lsp::CompletionResponse::List(lsp::CompletionList {
             is_incomplete: c.incomplete,
@@ -426,7 +440,7 @@ mod tests {
     use ide_lsp::lsp_types as lsp;
     use ide_lsp::{CompletionItem, CompletionList};
 
-    use super::{CompletionCache, menu_item, word_start};
+    use super::{CompletionCache, line_indent, menu_item, word_start};
 
     fn item(label: &str) -> CompletionItem {
         CompletionItem {
@@ -474,7 +488,7 @@ mod tests {
         it.insert_text = "deposit(${1:account}, ${2:amount})".into();
         it.is_snippet = true;
         let mut sn = Vec::new();
-        let m = menu_item(&it, &r, 6, 8, &mut sn);
+        let m = menu_item(&it, &r, 6, 8, &line_indent(&r, 6), &mut sn);
         match m.text_edit {
             Some(lsp::CompletionTextEdit::Edit(e)) => {
                 assert_eq!(e.new_text, "deposit(account, amount)");
@@ -484,5 +498,27 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(sn, [("deposit(account, amount)".to_owned(), 8..15)]);
+    }
+
+    #[test]
+    fn multi_line_items_take_the_indent_of_their_line() {
+        // `end` under the `def`, not at column 0 (founder report; ADR 0590).
+        let r = Rope::from("defmodule A do\n  de\nend\n");
+        let start = "defmodule A do\n  ".len();
+        assert_eq!(line_indent(&r, start), "  ");
+        let mut it = item("def");
+        it.insert_text = "def ${1:name}(${2:args}) do\n  $0\nend".into();
+        it.is_snippet = true;
+        let mut sn = Vec::new();
+        let m = menu_item(&it, &r, start, start + 2, &line_indent(&r, start), &mut sn);
+        let want = "def name(args) do\n    \n  end";
+        match m.text_edit {
+            Some(lsp::CompletionTextEdit::Edit(e)) => assert_eq!(e.new_text, want),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(sn, [(want.to_owned(), 4..8)]);
+        // A word typed mid-line still takes the line's indent, not its column.
+        let r = Rope::from("\tx = ca");
+        assert_eq!(line_indent(&r, 5), "\t");
     }
 }

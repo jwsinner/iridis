@@ -21,6 +21,7 @@ use crate::decode::{
     PausedList, PausedWire, PendingWire, PidMsg, Status, StepMsg, SteppingWire, Stop, Text,
     WirePid,
 };
+use crate::features::Features;
 use crate::wire::{self, ProcId, Scope, StepKind, encode, event, method};
 
 /// Most DEBUG requests the session keeps outstanding; the rest wait in its queue. The
@@ -285,6 +286,8 @@ pub struct DebugSnapshot {
     pub stats: Stats,
     /// The latest command or request failure, for the UI's status line.
     pub last_error: Option<Arc<CommandError>>,
+    /// What the attached engine can do ([`Features::NONE`] unless attached; ADR 0550).
+    pub features: Features,
 }
 
 impl DebugSnapshot {
@@ -510,6 +513,7 @@ pub(crate) struct Model {
     link: u32,
     state: LinkState,
     caps_source: bool,
+    features: Features,
     files: Arc<Vec<PathBuf>>,
     modules: Arc<Vec<Box<str>>>,
     nodes: Arc<Vec<Box<str>>>,
@@ -546,6 +550,7 @@ impl Model {
             link: 0,
             state: LinkState::Unbound,
             caps_source: false,
+            features: Features::NONE,
             files: Arc::new(Vec::new()),
             modules: Arc::new(Vec::new()),
             nodes: Arc::new(Vec::new()),
@@ -1003,6 +1008,30 @@ impl Model {
                     }
                 };
                 self.push_req(Kind::ModulesChanged, method::MODULES_CHANGED, payload);
+                // A breakpoint the engine refused (its module was not on the code path yet:
+                // set while Mix was still starting the VM) is sent again (DBG-10).
+                let link = self.link;
+                let any = self
+                    .breakpoints
+                    .iter()
+                    .any(|b| matches!(b.state, BpState::Failed(_)));
+                let failed: Vec<BreakpointId> = if !any {
+                    Vec::new()
+                } else {
+                    Arc::make_mut(&mut self.breakpoints)
+                        .iter_mut()
+                        .filter(|b| matches!(b.state, BpState::Failed(_)))
+                        .map(|b| {
+                            b.state = BpState::Sending;
+                            b.link = link;
+                            b.id
+                        })
+                        .collect()
+                };
+                for id in failed {
+                    self.set_request(id);
+                }
+                self.dirty = true;
                 Ok(())
             }
             Command::Detach => {
@@ -1486,6 +1515,7 @@ impl Model {
             schema: info.schema,
             otp: info.text.get(info.otp_release).into(),
         };
+        self.features = info.features.unwrap_or(Features::SCHEMA_1);
         self.reconcile_paused(seq, &info.text, &info.paused);
         self.reconcile_stepping(seq, &info.text, &info.stepping);
         let mut pend = Vec::new();
@@ -1581,6 +1611,11 @@ impl Model {
             nodes: self.nodes.clone(),
             stats: self.stats,
             last_error: self.last_error.clone(),
+            features: if matches!(self.state, LinkState::Attached { .. }) {
+                self.features
+            } else {
+                Features::NONE
+            },
         })
     }
 

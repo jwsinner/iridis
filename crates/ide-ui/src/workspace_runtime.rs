@@ -161,6 +161,7 @@ impl Workspace {
             view.update(cx, |v, cx| v.set_runnable(trusted, blocked.clone(), cx));
         }
         self.maybe_drive_app(window, cx);
+        self.debug_perf_start(window, cx);
         if perf::runtime_driver()
             && self.runtime.driver == Driver::Idle
             && trusted
@@ -197,14 +198,28 @@ impl Workspace {
     }
 
     fn runtime_event(&mut self, ev: &RuntimeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_runtime_event(ev, window, cx);
         match ev {
+            RuntimeEvent::Attached(_) => {}
             RuntimeEvent::Notice(msg) => {
                 if !msg.is_empty() {
                     self.status.update(cx, |s, cx| s.notice(msg.clone(), cx));
                 }
             }
             RuntimeEvent::Started => {
-                self.lsp_ui.bottom = Some(Bottom::Console);
+                // A debug run keeps the Debug panel up (its "Starting" state).
+                let debug = self
+                    .runtime
+                    .service
+                    .read(cx)
+                    .slot
+                    .as_ref()
+                    .is_some_and(|s| s.debug);
+                self.lsp_ui.bottom = Some(if debug {
+                    Bottom::Debug
+                } else {
+                    Bottom::Console
+                });
                 self.iterate_runtime_started(cx);
                 cx.notify();
             }

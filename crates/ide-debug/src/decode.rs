@@ -272,6 +272,8 @@ pub struct PausedWire {
     pub breakpoint: Option<(TextRef, u32)>,
     /// Its registered name.
     pub registered_name: Option<TextRef>,
+    /// What the process was started as (proc_lib's `'$initial_call'`, else the VM's).
+    pub initial_call: Option<Mfa>,
     /// Its mailbox length at the stop.
     pub message_queue_len: u64,
     /// The step this stop ended ([`StopReason::Step`]).
@@ -400,6 +402,8 @@ pub struct Info {
     pub schema: i64,
     /// The VM's OTP release.
     pub otp_release: TextRef,
+    /// The engine's features (`None`: it sent no list, a schema 1 engine before ADR 0550).
+    pub features: Option<crate::features::Features>,
     /// The guard process (the node's registered `erl_debugger`).
     pub guard: Option<WirePid>,
     /// Breakpoints.
@@ -623,6 +627,14 @@ pub fn info(payload: &[u8], lim: &Limits) -> Result<Info, DecodeError> {
         None => TextRef::default(),
     };
     let guard = t.map_get(r, "guard").and_then(|n| d.pid(n));
+    let features = t.map_get(r, "features").map(|l| {
+        let names = t.list(l);
+        crate::features::Features::from_names(
+            names[..names.len().min(lim.max_list)]
+                .iter()
+                .filter_map(|n| t.as_atom(*n)),
+        )
+    });
     let breakpoints = match t.map_get(r, "breakpoints") {
         Some(l) => d.list(l, |d, n| d.breakpoint(n))?,
         None => Vec::new(),
@@ -642,6 +654,7 @@ pub fn info(payload: &[u8], lim: &Limits) -> Result<Info, DecodeError> {
     Ok(Info {
         schema,
         otp_release,
+        features,
         guard,
         breakpoints,
         pending,
@@ -1021,6 +1034,7 @@ impl<'a> Ctx<'a> {
             t_hit_ns: self.i64_opt(m, "t_hit"),
             breakpoint,
             registered_name,
+            initial_call: t.map_get(m, "initial_call").and_then(|n| self.mfa(n)),
             message_queue_len: self.u64_or(m, "message_queue_len", 0),
             step,
         })

@@ -1,0 +1,1379 @@
+//! The Debug panel in the bottom dock (DBG-10; ADR 0552), laid out like IntelliJ's
+//! "Threads & Variables" debugger and Xcode's debug area:
+//!
+//! ```text
+//! ┌ ▶ ⏸ ■ │ ↷ ↓ ↑ ⌶ │ ⏏  ·····························  Attached · OTP 29 · 2 paused ┐
+//! │ Paused Processes │ Call Stack               │ Variables  Watches  Mailbox  …   │
+//! │ ● Shop.Catalog   │ ShopWeb.ProductControll… │ ▸ conn = %Plug.Conn{…}   %Plug…  │
+//! │   #PID<0.701.0>  │ ▸ 6 frames in phoenix, … │   _params = %{}          map, …  │
+//! │                  │                          │ ⌶ Evaluate in this frame…        │
+//! └──────────────────┴──────────────────────────┴──────────────────────────────────┘
+//! ```
+//!
+//! Every list is a `uniform_list` (only visible rows are laid out). The toolbar's buttons
+//! dispatch the workspace's debug actions, so each is also in the palette and on a key; a
+//! button whose engine feature is missing is drawn disabled with a tooltip saying why.
+//! Before a debug run the panel is an empty state that starts one, or says why it cannot
+//! (OTP older than 29, an untrusted folder, a run without the debugger).
+
+use std::ops::Range;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_debug::features::Feature;
+use ide_debug::model::LinkState;
+use ide_debug::wire::StepKind;
+
+use super::present::{self, FrameClass, StackRow};
+use super::value::Kind;
+use super::{DebugEvent, DebugService, NoticeKind, Start, Tab, gutter, process_label, stack};
+use crate::actions::{self, *};
+use crate::design::{self, TypeScale as _, icon, radius, size, space, ui};
+
+/// Width of the paused-process column.
+const PROCS_W: Pixels = px(260.);
+/// Width of the call-stack column.
+const STACK_W: Pixels = px(380.);
+/// Indent per tree level.
+const INDENT: Pixels = px(14.);
+/// The chevron's column.
+const CHEVRON_W: Pixels = px(14.);
+
+/// See the module docs.
+pub struct DebugPanel {
+    service: Entity<DebugService>,
+    procs: UniformListScrollHandle,
+    frames: UniformListScrollHandle,
+    vars: UniformListScrollHandle,
+    bps: UniformListScrollHandle,
+    focus: FocusHandle,
+    _sub: Subscription,
+}
+
+impl DebugPanel {
+    /// A panel over `service`.
+    pub fn new(service: Entity<DebugService>, cx: &mut Context<Self>) -> DebugPanel {
+        let sub = cx.observe(&service, |_, _, cx| cx.notify());
+        DebugPanel {
+            service,
+            procs: UniformListScrollHandle::new(),
+            frames: UniformListScrollHandle::new(),
+            vars: UniformListScrollHandle::new(),
+            bps: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+            _sub: sub,
+        }
+    }
+
+    /// The panel's focus.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+}
+
+fn dispatch(f: fn() -> Box<dyn Action>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |_, window, cx| window.dispatch_action(f(), cx)
+}
+
+/// A toolbar button: enabled (dispatches its action) or drawn disabled with `why`.
+fn tool(
+    id: &'static str,
+    icon_name: impl Into<Icon>,
+    tip: SharedString,
+    enabled: Result<(), &'static str>,
+    accent: Option<Hsla>,
+    action: fn() -> Box<dyn Action>,
+    cx: &App,
+) -> AnyElement {
+    let p = design::colors(cx);
+    match enabled {
+        Ok(()) => {
+            let b = ui::icon_button(id, icon_name, tip, cx).on_click(dispatch(action));
+            match accent {
+                Some(c) => b.text_color(c).into_any_element(),
+                None => b.into_any_element(),
+            }
+        }
+        Err(why) => {
+            let tip: SharedString = format!("{tip} — {why}").into();
+            div()
+                .id(id)
+                .size(size::ICON_BUTTON)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius::SM)
+                .text_color(p.text_subtle)
+                .child(Icon::new(icon_name).size(icon::MD))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element()
+        }
+    }
+}
+
+fn tip(name: &str, keys: &'static str) -> SharedString {
+    if keys.is_empty() {
+        SharedString::from(name.to_owned())
+    } else {
+        format!("{name} ({})", actions::shortcut_label(keys)).into()
+    }
+}
+
+fn now_ns() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as i64)
+}
+
+fn divider(cx: &App) -> Div {
+    div()
+        .w(size::INDICATOR / 2.)
+        .h(space::S4)
+        .mx(space::S1)
+        .bg(design::colors(cx).border)
+}
+
+impl DebugPanel {
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.service.read(cx);
+        let p = design::colors(cx);
+        let paused = s.selected().is_some();
+        let attached = s.attached();
+        let running = matches!(s.start, Start::Running(_) | Start::Starting);
+        const NOT_PAUSED: &str = "select a paused process";
+        const NO_ENGINE: &str = "not supported by the attached debug engine yet";
+        let need = |f: Feature| -> Result<(), &'static str> {
+            if !attached || !paused {
+                Err(NOT_PAUSED)
+            } else if s.has(f) {
+                Ok(())
+            } else {
+                Err(NO_ENGINE)
+            }
+        };
+        let cont: Result<(), &'static str> = if paused { Ok(()) } else { Err(NOT_PAUSED) };
+        let pause = if !attached {
+            Err("not debugging")
+        } else if s.has(Feature::Pause) {
+            Ok(())
+        } else {
+            Err(NO_ENGINE)
+        };
+        let stop = if running {
+            Ok(())
+        } else {
+            Err("not debugging")
+        };
+        let detach = if attached {
+            Ok(())
+        } else {
+            Err("not attached")
+        };
+        let n = s.snap.paused.len();
+        let status: SharedString = match &s.snap.state {
+            LinkState::Attached { otp, .. } => {
+                let bps = s.snap.breakpoints.len();
+                let mut t = format!("Attached · OTP {otp}");
+                if n > 0 {
+                    t.push_str(&format!(" · {n} paused"));
+                }
+                t.push_str(&match bps {
+                    0 => String::new(),
+                    1 => " · 1 breakpoint".to_owned(),
+                    b => format!(" · {b} breakpoints"),
+                });
+                t.into()
+            }
+            LinkState::Attaching => "Attaching…".into(),
+            LinkState::Unbound if s.start == Start::Starting => "Starting…".into(),
+            LinkState::Detached => "Detached".into(),
+            LinkState::Lost(_) => "Ended".into(),
+            LinkState::Unavailable => "Not debuggable".into(),
+            LinkState::Busy { .. } => "Another debugger is attached".into(),
+            LinkState::Unbound => SharedString::default(),
+        };
+        div()
+            .h(size::TAB_STRIP)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(space::S0_5)
+            .px(space::S2)
+            .border_b_1()
+            .border_color(p.border)
+            .child(tool(
+                "dbg-continue",
+                IconName::Play,
+                tip("Continue", debug_keys::CONTINUE),
+                cont,
+                paused.then_some(p.success),
+                || Box::new(DebugContinue),
+                cx,
+            ))
+            .child(tool(
+                "dbg-pause",
+                IconName::Pause,
+                tip("Pause", debug_keys::PAUSE),
+                pause,
+                None,
+                || Box::new(DebugPause),
+                cx,
+            ))
+            .child(tool(
+                "dbg-stop",
+                IconName::Square,
+                tip("Stop", debug_keys::STOP),
+                stop,
+                running.then_some(p.danger),
+                || Box::new(DebugStop),
+                cx,
+            ))
+            .child(divider(cx))
+            .child(tool(
+                "dbg-step-over",
+                Lucide::RedoDot,
+                tip("Step Over", debug_keys::STEP_OVER),
+                need(Feature::Step),
+                None,
+                || Box::new(DebugStepOver),
+                cx,
+            ))
+            .child(tool(
+                "dbg-step-into",
+                Lucide::ArrowDownToLine,
+                tip("Step Into", debug_keys::STEP_INTO),
+                need(Feature::Step),
+                None,
+                || Box::new(DebugStepInto),
+                cx,
+            ))
+            .child(tool(
+                "dbg-step-out",
+                Lucide::ArrowUpFromLine,
+                tip("Step Out", debug_keys::STEP_OUT),
+                need(Feature::Step),
+                None,
+                || Box::new(DebugStepOut),
+                cx,
+            ))
+            .child(tool(
+                "dbg-run-to-cursor",
+                Lucide::TextCursor,
+                tip("Run to Cursor", debug_keys::RUN_TO_CURSOR),
+                need(Feature::RunToCursor),
+                None,
+                || Box::new(DebugRunToCursor),
+                cx,
+            ))
+            .child(divider(cx))
+            .child(tool(
+                "dbg-resume-all",
+                Lucide::FastForward,
+                tip("Resume All Processes", ""),
+                if n > 0 {
+                    Ok(())
+                } else {
+                    Err("nothing is paused")
+                },
+                None,
+                || Box::new(DebugResumeAll),
+                cx,
+            ))
+            .child(tool(
+                "dbg-detach",
+                Lucide::Unplug,
+                tip("Detach (everyone resumes, the app keeps running)", ""),
+                detach,
+                None,
+                || Box::new(DebugDetach),
+                cx,
+            ))
+            .child(ui::spacer())
+            .child(
+                div()
+                    .text_small()
+                    .text_color(p.text_muted)
+                    .truncate()
+                    .child(status),
+            )
+    }
+
+    /// The panel before or after a debug run: what to do next.
+    fn idle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.service.read(cx);
+        let p = design::colors(cx);
+        let state = s.snap.state.clone();
+        if matches!(state, LinkState::Attached { .. } | LinkState::Attaching) {
+            return None;
+        }
+        let debug_button = |label: &'static str| {
+            Button::new("dbg-start")
+                .label(label)
+                .primary()
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.service.update(cx, |_, cx| cx.emit(DebugEvent::Start))
+                }))
+        };
+        let (icon_name, title, body, action): (Icon, &str, String, Option<AnyElement>) =
+            match (&s.start, &state) {
+                (Start::NeedsOtp(found), _) => (
+                    Icon::new(IconName::TriangleAlert),
+                    "The Debugger Needs OTP 29",
+                    match found {
+                        Some(v) => format!(
+                            "This project uses OTP {v}. The debugger runs on OTP 29 or later; install it from the toolchain page, then Debug again."
+                        ),
+                        None => "The project's OTP version is not known yet. The debugger runs on OTP 29 or later.".to_owned(),
+                    },
+                    Some(
+                        Button::new("dbg-toolchain")
+                            .label("Open Toolchain…")
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.service.update(cx, |_, cx| cx.emit(DebugEvent::Toolchain))
+                            }))
+                            .into_any_element(),
+                    ),
+                ),
+                (Start::NoToolchain(why), _) => (
+                    Icon::new(IconName::TriangleAlert),
+                    "The Toolchain Is Not Usable",
+                    format!("{why}. The debugger runs on OTP 29 or later; set up a toolchain, then Debug again."),
+                    Some(
+                        Button::new("dbg-toolchain")
+                            .label("Open Toolchain…")
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.service.update(cx, |_, cx| cx.emit(DebugEvent::Toolchain))
+                            }))
+                            .into_any_element(),
+                    ),
+                ),
+                (Start::Untrusted, _) => (
+                    Icon::new(IconName::TriangleAlert),
+                    "Trust This Folder to Debug",
+                    "Debugging runs the project's code. Nothing runs until you trust the folder."
+                        .to_owned(),
+                    Some(
+                        Button::new("dbg-trust")
+                            .label("Trust Folder…")
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.service.update(cx, |_, cx| cx.emit(DebugEvent::Trust))
+                            }))
+                            .into_any_element(),
+                    ),
+                ),
+                (Start::RunningPlain, _) => (
+                    Icon::new(Lucide::Bug),
+                    "The App Runs Without the Debugger",
+                    "It was started with Run. Restart it with the debugger attached (the VM starts with +D)."
+                        .to_owned(),
+                    Some(
+                        Button::new("dbg-restart")
+                            .label("Restart with Debugger")
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.service.update(cx, |_, cx| cx.emit(DebugEvent::Restart))
+                            }))
+                            .into_any_element(),
+                    ),
+                ),
+                (Start::Starting, _) => (
+                    Icon::new(IconName::LoaderCircle),
+                    "Starting the App with the Debugger",
+                    "The VM compiles and boots, then the debugger attaches and arms your breakpoints."
+                        .to_owned(),
+                    None,
+                ),
+                (_, LinkState::Unavailable) => (
+                    Icon::new(IconName::TriangleAlert),
+                    "This VM Cannot Be Debugged",
+                    "The debug engine needs OTP 29 or later and an emulator started with +D."
+                        .to_owned(),
+                    Some(debug_button("Restart with Debugger").into_any_element()),
+                ),
+                (_, LinkState::Busy { holder }) => (
+                    Icon::new(IconName::TriangleAlert),
+                    "Another Debugger Is Attached",
+                    format!(
+                        "The node's debugger slot is held{}. Detach it, then attach again.",
+                        holder.as_deref().map(|h| format!(" by {h}")).unwrap_or_default()
+                    ),
+                    None,
+                ),
+                (_, LinkState::Detached) => (
+                    Icon::new(Lucide::Unplug),
+                    "Detached",
+                    "Every paused process resumed and the original modules are back. The app keeps running; breakpoints are kept."
+                        .to_owned(),
+                    Some(
+                        Button::new("dbg-attach")
+                            .label("Attach Again")
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.service.update(cx, |s, cx| s.attach(cx))
+                            }))
+                            .into_any_element(),
+                    ),
+                ),
+                _ => (
+                    Icon::new(Lucide::BugPlay),
+                    "Debug the App",
+                    format!(
+                        "Starts the app with the debugger attached (OTP 29+). Click the gutter to set breakpoints ({}); only the process that hits one pauses, and the rest of the app keeps serving.",
+                        actions::shortcut_label(debug_keys::TOGGLE_BREAKPOINT)
+                    ),
+                    Some(debug_button("Debug").into_any_element()),
+                ),
+            };
+        let bps = s.snap.breakpoints.len();
+        Some(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::S2)
+                .p(space::S6)
+                .text_center()
+                .child(icon_name.size(icon::LG).text_color(p.text_subtle))
+                .child(
+                    div()
+                        .text_title()
+                        .text_color(p.text)
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .max_w(rems(30.))
+                        .text_ui()
+                        .text_color(p.text_muted)
+                        .child(body),
+                )
+                .when(bps > 0, |d| {
+                    d.child(
+                        div()
+                            .text_small()
+                            .text_color(p.text_muted)
+                            .child(match bps {
+                                1 => "1 breakpoint set".to_owned(),
+                                n => format!("{n} breakpoints set"),
+                            }),
+                    )
+                })
+                .children(action.map(|a| div().pt(space::S1).child(a)))
+                .into_any_element(),
+        )
+    }
+
+    fn column_header(title: &'static str, count: Option<usize>, cx: &App) -> Div {
+        let p = design::colors(cx);
+        div()
+            .h(size::ROW)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(space::S1)
+            .px(space::S2)
+            .text_label()
+            .text_color(p.text_muted)
+            .child(title)
+            .children(
+                count
+                    .filter(|n| *n > 0)
+                    .map(|n| ui::badge(n.to_string(), None, cx)),
+            )
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Paused processes
+
+    fn render_procs(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let s = self.service.read(cx);
+        let p = *design::colors(cx);
+        let snap = s.snap.clone();
+        let now = now_ns();
+        let mut out = Vec::with_capacity(range.len());
+        for ix in range {
+            let Some(pp) = snap.paused.get(ix) else { break };
+            let h = pp.handle;
+            let selected = s.sel == Some(h);
+            let unseen = s.unseen.contains(&h.pid);
+            let (label, pid) = process_label(pp);
+            // The reason is the icon (and the tooltip); the line is the stack's first row.
+            let detail = pp
+                .timing
+                .t_hit_ns
+                .map(|t| present::elapsed_text(((now - t).max(0) / 1_000_000) as u64))
+                .unwrap_or_default();
+            let mq = pp.stop.paused.message_queue_len;
+            let mfa = &pp.stop.paused.mfa;
+            let at = present::function_label(
+                pp.stop.text.get(mfa.module),
+                pp.stop.text.get(mfa.function),
+                mfa.arity,
+            );
+            let line = pp
+                .stop
+                .paused
+                .line
+                .map(|l| format!(", line {l}"))
+                .unwrap_or_default();
+            let since = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" {detail} ago")
+            };
+            let mail = match mq {
+                1 => "1 message waiting".to_owned(),
+                n => format!("{n} messages waiting"),
+            };
+            let step = pp.stop.paused.step;
+            let why = match step.map(|st| st.kind) {
+                Some(StepKind::Over) => "after Step Over",
+                Some(StepKind::Into) => "after Step Into",
+                Some(StepKind::Out) => "after Step Out",
+                Some(StepKind::RunTo) => "at the cursor (Run to Cursor)",
+                None => "at a breakpoint",
+            };
+            let continued = step.is_some_and(|st| st.from.is_some());
+            let via = if continued {
+                "\nA Step Into continued here: this process handles the call"
+            } else {
+                ""
+            };
+            let tip: SharedString =
+                format!("{label} {pid}\nPaused {why} in {at}{line}{since}\n{mail}{via}").into();
+            let weak = self.service.downgrade();
+            out.push(
+                div()
+                    .id(("dbg-proc", ix))
+                    .h(size::ROW)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .px(space::S2)
+                    .rounded(radius::SM)
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(p.selected_inactive))
+                    .when(!selected, |d| d.hover(|st| st.bg(p.hover)))
+                    .child(
+                        Icon::new(if step.is_some() {
+                            Lucide::StepForward
+                        } else {
+                            Lucide::CirclePause
+                        })
+                        .size(icon::SM)
+                        .flex_none()
+                        .text_color(if pp.resuming {
+                            p.text_subtle
+                        } else if step.is_some() {
+                            p.info
+                        } else {
+                            p.warning
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.text)
+                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                            .child(present::short_label(&label).to_owned()),
+                    )
+                    .when(continued, |d| d.child(ui::badge("from step", None, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_small()
+                            .text_color(p.text_muted)
+                            .child(detail),
+                    )
+                    .when(unseen, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .size(size::DOT)
+                                .rounded(radius::FULL)
+                                .bg(p.accent),
+                        )
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(move |_, _, cx| {
+                        weak.update(cx, |s, cx| s.select(h, cx)).ok();
+                    })
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Call stack
+
+    fn stack_rows(&self, cx: &App) -> (Vec<StackRow>, Vec<FrameClass>) {
+        let s = self.service.read(cx);
+        let Some(pp) = s.selected() else {
+            return (Vec::new(), Vec::new());
+        };
+        let (set, text) = stack(pp);
+        let root = s.root();
+        let classes: Vec<FrameClass> = set
+            .frames
+            .iter()
+            .map(|f| {
+                present::frame_class(
+                    f.file.map(|r| std::path::Path::new(text.get(r))),
+                    text.get(f.mfa.module),
+                    root,
+                )
+            })
+            .collect();
+        // The selected frame's group stays open.
+        let mut open = s.open_groups.clone();
+        let rows0 = present::stack_rows(&classes, &open);
+        for r in &rows0 {
+            if let StackRow::Group { first, len, .. } = r
+                && (*first..first + len).contains(&s.frame)
+            {
+                open.push(*first);
+            }
+        }
+        (present::stack_rows(&classes, &open), classes)
+    }
+
+    fn render_frames(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (rows, classes) = self.stack_rows(cx);
+        let s = self.service.read(cx);
+        let p = *design::colors(cx);
+        let Some(pp) = s.selected() else {
+            return Vec::new();
+        };
+        let (set, text) = stack(pp);
+        let root = s.root().map(std::path::Path::to_path_buf);
+        let mut out = Vec::with_capacity(range.len());
+        for ix in range {
+            let Some(row) = rows.get(ix) else { break };
+            let weak = self.service.downgrade();
+            match row {
+                StackRow::Group { first, len, label } => {
+                    let first = *first;
+                    out.push(
+                        div()
+                            .id(("dbg-frame", ix))
+                            .h(size::ROW)
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(space::S1)
+                            .px(space::S2)
+                            .rounded(radius::SM)
+                            .cursor_pointer()
+                            .text_color(p.text_muted)
+                            .hover(|st| st.bg(p.hover))
+                            .child(
+                                div().w(CHEVRON_W).flex_none().child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .xsmall()
+                                        .text_color(p.text_muted),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .italic()
+                                    .child(format!("{len} frames in {label}")),
+                            )
+                            .on_click(move |_, _, cx| {
+                                weak.update(cx, |s, cx| s.toggle_group(first, cx)).ok();
+                            })
+                            .into_any_element(),
+                    );
+                }
+                StackRow::Frame(i) => {
+                    let i = *i;
+                    let Some(f) = set.frames.get(i) else { continue };
+                    let class = &classes[i];
+                    let library = class.is_library();
+                    let selected = s.frame == i;
+                    let fname = text.get(f.mfa.function);
+                    let (func, module) =
+                        present::function_parts(text.get(f.mfa.module), fname, f.mfa.arity);
+                    let generated = present::is_generated(fname, f.line);
+                    let loc = match (f.file, f.line) {
+                        (Some(file), Some(l)) => format!(
+                            "{}:{l}",
+                            std::path::Path::new(text.get(file))
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        ),
+                        (_, Some(l)) => format!("line {l}"),
+                        _ => String::new(),
+                    };
+                    let path_tip: SharedString = f
+                        .file
+                        .map(|r| {
+                            present::short_path(std::path::Path::new(text.get(r)), root.as_deref())
+                        })
+                        .unwrap_or_else(|| "no source file".to_owned())
+                        .into();
+                    let in_group = i > 0 && library;
+                    out.push(
+                        div()
+                            .id(("dbg-frame", ix))
+                            .h(size::ROW)
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(space::S1)
+                            .px(space::S2)
+                            .rounded(radius::SM)
+                            .cursor_pointer()
+                            .when(selected, |d| d.bg(p.selected_inactive))
+                            .when(!selected, |d| d.hover(|st| st.bg(p.hover)))
+                            .child(div().w(CHEVRON_W).flex_none().when(i == 0, |d| {
+                                d.child(Icon::new(Lucide::CircleDot).xsmall().text_color(p.accent))
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(space::S1_5)
+                                    .overflow_hidden()
+                                    .when(in_group, |d| d.pl(space::S2))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .max_w_full()
+                                            .truncate()
+                                            .text_color(if library { p.text_muted } else { p.text })
+                                            .when(!library, |d| d.font_weight(FontWeight::MEDIUM))
+                                            .child(func),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_small()
+                                            .text_color(p.text_muted)
+                                            .child(module),
+                                    ),
+                            )
+                            .when(generated, |d| d.child(ui::badge("generated", None, cx)))
+                            .when(!library || selected, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_small()
+                                        .text_color(p.text_muted)
+                                        .child(loc),
+                                )
+                            })
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(path_tip.clone()).build(window, cx)
+                            })
+                            .on_click(move |_, _, cx| {
+                                weak.update(cx, |s, cx| s.select_frame(i, cx)).ok();
+                            })
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Variables
+
+    fn render_vars(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let s = self.service.read(cx);
+        let p = *design::colors(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let t = &s.tree;
+        let mut out = Vec::with_capacity(range.len());
+        for ix in range {
+            let Some(&n) = t.rows.get(ix) else { break };
+            let node = &t.nodes[n as usize];
+            let expandable = t.expandable(n);
+            let name: SharedString = match (&node.key, node.index) {
+                (Some(k), _) => k.to_string().into(),
+                (None, Some(i)) => format!("[{i}]").into(),
+                _ => SharedString::default(),
+            };
+            let value = t.value(n);
+            // One line: the row shows the start; the tooltip the whole preview.
+            let shown: SharedString = value
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into();
+            let summary = t.summary(n);
+            let more = node.more;
+            let rebound = node.rebound;
+            let open = node.open;
+            let depth = node.depth as f32;
+            let full: SharedString = if super::value::is_cut(value) {
+                format!("{value}\n\nThe engine cuts previews at 480 bytes; expand to see the parts it sent.").into()
+            } else {
+                value.to_owned().into()
+            };
+            let kind_color = match node.kind {
+                Kind::String | Kind::Charlist => p.success,
+                Kind::Number => p.info,
+                Kind::Atom => p.link,
+                _ => p.text,
+            };
+            let weak = self.service.downgrade();
+            out.push(
+                div()
+                    .id(("dbg-var", ix))
+                    .h(size::ROW)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1)
+                    .pl(space::S1)
+                    .pr(space::S2)
+                    .rounded(radius::SM)
+                    .hover(|st| st.bg(p.hover))
+                    .when(expandable, |d| d.cursor_pointer())
+                    .when(depth > 0., |d| d.child(div().flex_none().w(INDENT * depth)))
+                    .child(div().w(CHEVRON_W).flex_none().when(expandable, |d| {
+                        d.child(
+                            Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall()
+                            .text_color(p.text_muted),
+                        )
+                    }))
+                    .child(div().flex_none().text_color(p.text).child(name))
+                    .when(rebound > 0, |d| {
+                        let tip: SharedString = match rebound {
+                            1 => "Rebound once before this line; this is the latest value".into(),
+                            r => format!(
+                                "Rebound {r} times before this line; this is the latest value"
+                            )
+                            .into(),
+                        };
+                        d.child(
+                            div()
+                                .id(("dbg-var-rebound", ix))
+                                .child(ui::badge(format!("↻{rebound}"), None, cx))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                }),
+                        )
+                    })
+                    .child(div().flex_none().text_color(p.text_muted).child("="))
+                    .child(
+                        div()
+                            .id(("dbg-var-value", ix))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_color(kind_color)
+                            .child(shown)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(full.clone()).build(window, cx)
+                            }),
+                    )
+                    .when(open && more > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_small()
+                                .text_color(p.text_muted)
+                                .child(format!("+{more} not in preview")),
+                        )
+                    })
+                    .children(summary.map(|sm| {
+                        div()
+                            .flex_none()
+                            .text_small()
+                            .text_color(p.text_muted)
+                            .child(sm)
+                    }))
+                    .on_click(move |_, _, cx| {
+                        if expandable {
+                            weak.update(cx, |s, cx| s.toggle_var(n, cx)).ok();
+                        }
+                    })
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.service.read(cx);
+        let p = design::colors(cx);
+        let cur = s.tab;
+        let attached = s.attached();
+        let mut strip = div()
+            .h(size::ROW + space::S1)
+            .flex_none()
+            .flex()
+            .items_end()
+            .gap(space::S3)
+            .px(space::S2)
+            .border_b_1()
+            .border_color(p.border);
+        for t in Tab::ALL {
+            let supported = t.feature().is_none_or(|f| s.has(f));
+            let active = t == cur;
+            let weak = self.service.downgrade();
+            let label: SharedString = match t {
+                Tab::Breakpoints if !s.snap.breakpoints.is_empty() => {
+                    format!("{} {}", t.title(), s.snap.breakpoints.len()).into()
+                }
+                _ => t.title().into(),
+            };
+            let tip: Option<SharedString> = (!supported).then(|| {
+                if attached {
+                    "Not reported by the attached debug engine yet".into()
+                } else {
+                    "Available while debugging, when the engine reports it".into()
+                }
+            });
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!("dbg-tab-{}", t.title())))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .border_b(size::INDICATOR)
+                    .border_color(if active {
+                        p.accent
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .text_color(if active {
+                        p.text
+                    } else if supported {
+                        p.text_muted
+                    } else {
+                        p.text_subtle
+                    })
+                    .hover(|st| st.text_color(p.text))
+                    .child(label)
+                    .when_some(tip, |d, tip| {
+                        d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .on_click(move |_, _, cx| {
+                        weak.update(cx, |s, cx| s.set_tab(t, cx)).ok();
+                    }),
+            );
+        }
+        strip
+    }
+
+    fn tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.service.read(cx);
+        let tab = s.tab;
+        let empty = |icon_name: Icon, title: &str, body: &str, cx: &App| {
+            ui::empty_state(icon_name, title.to_owned(), body.to_owned(), cx).into_any_element()
+        };
+        match tab {
+            Tab::Variables => {
+                if s.selected().is_none() {
+                    return empty(
+                        Icon::new(Lucide::Variable),
+                        "No Process Selected",
+                        "Variables of the selected frame show here, named as in your code.",
+                        cx,
+                    );
+                }
+                if s.loading_vars() {
+                    return empty(
+                        Icon::new(IconName::LoaderCircle),
+                        "Reading Variables…",
+                        "Asked the paused process's frame for its variables.",
+                        cx,
+                    );
+                }
+                if s.tree.rows.is_empty() {
+                    return empty(
+                        Icon::new(Lucide::Variable),
+                        "No Variables",
+                        "This frame has no bound variables at this line.",
+                        cx,
+                    );
+                }
+                let n = s.tree.rows.len();
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list("dbg-vars", n, cx.processor(Self::render_vars))
+                            .size_full()
+                            .p(space::S1)
+                            .track_scroll(&self.vars),
+                    )
+                    .into_any_element()
+            }
+            Tab::Breakpoints => {
+                let n = s.snap.breakpoints.len();
+                if n == 0 {
+                    return empty(
+                        Icon::new(Lucide::CircleDot),
+                        "No Breakpoints",
+                        "Click the gutter beside a line number to set one.",
+                        cx,
+                    );
+                }
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list("dbg-bps", n, cx.processor(Self::render_bps))
+                            .size_full()
+                            .p(space::S1)
+                            .track_scroll(&self.bps),
+                    )
+                    .into_any_element()
+            }
+            Tab::Watches => empty(
+                Icon::new(IconName::Eye),
+                "Watches",
+                "Expressions re-evaluated at every stop. The attached debug engine does not evaluate expressions yet.",
+                cx,
+            ),
+            Tab::Mailbox => empty(
+                Icon::new(IconName::Inbox),
+                "Mailbox",
+                "Messages waiting for the paused process, with their senders, plus its links and monitors. Not reported by the attached debug engine yet.",
+                cx,
+            ),
+            Tab::Callers => empty(
+                Icon::new(Lucide::PhoneIncoming),
+                "Waiting Callers",
+                "Processes blocked in a call to the paused process, and how long until their call times out. Not reported by the attached debug engine yet.",
+                cx,
+            ),
+            Tab::History => empty(
+                Icon::new(Lucide::Clock),
+                "Call History",
+                "The calls and returns that led to this stop. Not recorded by the attached debug engine yet.",
+                cx,
+            ),
+        }
+    }
+
+    fn render_bps(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let s = self.service.read(cx);
+        let p = *design::colors(cx);
+        let snap = s.snap.clone();
+        let root = s.root().map(std::path::Path::to_path_buf);
+        let mut out = Vec::with_capacity(range.len());
+        for ix in range {
+            let Some(b) = snap.breakpoints.get(ix) else {
+                break;
+            };
+            let mark = gutter::breakpoint_mark(b);
+            let (path, color) = mark.icon(cx);
+            let file = snap.file(b.file).to_path_buf();
+            let line = b.line;
+            let where_: String = format!("{}:{line}", present::short_path(&file, root.as_deref()));
+            let tip: SharedString = gutter::tooltip(&snap, &file, line)
+                .unwrap_or_default()
+                .into();
+            let func = b
+                .function
+                .as_ref()
+                .map(|(f, a)| present::function_label(snap.module(b.module), f, *a))
+                .unwrap_or_else(|| present::module_name(snap.module(b.module)).into_owned());
+            let hits = b.hits;
+            let weak = self.service.downgrade();
+            let (f2, l2) = (file.clone(), line);
+            out.push(
+                div()
+                    .id(("dbg-bp", ix))
+                    .h(size::ROW)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .px(space::S2)
+                    .rounded(radius::SM)
+                    .cursor_pointer()
+                    .hover(|st| st.bg(p.hover))
+                    .child(
+                        Icon::empty()
+                            .path(path)
+                            .size(icon::SM)
+                            .flex_none()
+                            .text_color(color),
+                    )
+                    .child(div().flex_none().text_color(p.text).child(where_))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_small()
+                            .text_color(p.text_muted)
+                            .child(func),
+                    )
+                    .when(hits > 0, |d| {
+                        d.child(ui::badge(format!("{hits} hits"), None, cx))
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(move |_, _, cx| {
+                        weak.update(cx, |_, cx| {
+                            cx.emit(DebugEvent::Open(super::FrameSource {
+                                file: Some(f2.clone()),
+                                line: Some(l2),
+                                module: String::new(),
+                                function: None,
+                            }))
+                        })
+                        .ok();
+                    })
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn console(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.service.read(cx);
+        let p = design::colors(cx);
+        let ok = s.attached() && s.has(Feature::Evaluate) && s.selected().is_some();
+        let text = if ok {
+            "Evaluate an expression in the selected frame…"
+        } else if s.attached() {
+            "Evaluate in frame: not supported by the attached debug engine yet"
+        } else {
+            "Evaluate in frame: available while paused"
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .px(space::S2)
+            .py(space::S1)
+            .border_t_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(size::ROW)
+                    .flex()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .px(space::S2)
+                    .rounded(radius::MD)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.inset)
+                    .text_color(if ok { p.text_muted } else { p.text_subtle })
+                    .child(Icon::new(IconName::ChevronRight).xsmall())
+                    .child(div().truncate().child(text)),
+            )
+    }
+}
+
+impl DebugPanel {
+    /// The latest notification (a process that paused while another is selected; DBG-07's
+    /// raise and crash events), for a few seconds; a click selects its process.
+    fn notice_strip(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let p = *design::colors(cx);
+        let n = self.service.read(cx).latest_notice()?.clone();
+        let (glyph, color) = match n.kind {
+            NoticeKind::Paused => (Icon::new(Lucide::CirclePause), p.info),
+            NoticeKind::Raised => (Icon::new(IconName::TriangleAlert), p.warning),
+            NoticeKind::Crashed => (Icon::new(IconName::CircleX), p.danger),
+        };
+        let service = self.service.downgrade();
+        Some(
+            div()
+                .id("dbg-notice")
+                .flex_none()
+                .h(size::ROW)
+                .px(space::S2)
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .border_t_1()
+                .border_color(p.border)
+                .text_small()
+                .text_color(p.text_muted)
+                .when(n.handle.is_some(), |d| {
+                    d.cursor_pointer().hover(|st| st.bg(p.hover))
+                })
+                .child(glyph.size(icon::XS).text_color(color))
+                .child(div().flex_1().min_w_0().truncate().child(n.text.clone()))
+                .on_click(move |_, _, cx| {
+                    if let Some(h) = n.handle {
+                        service.update(cx, |s, cx| s.select(h, cx)).ok();
+                    }
+                }),
+        )
+    }
+}
+
+impl Render for DebugPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *design::colors(cx);
+        let toolbar = self.toolbar(cx);
+        let root = div()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.panel)
+            .child(toolbar);
+        if let Some(idle) = self.idle(cx) {
+            return root.child(div().flex_1().min_h_0().child(idle));
+        }
+        let s = self.service.read(cx);
+        let n_procs = s.snap.paused.len();
+        let (rows, _) = self.stack_rows(cx);
+        let n_frames = rows.len();
+        let has_sel = s.selected().is_some();
+        // While the selected process runs a step it is not paused: say so (DBG-04).
+        let stack_hint: SharedString = match s.stepping_selected().map(|st| st.kind) {
+            Some(StepKind::Over) => "Running Step Over: it pauses at the next line.".into(),
+            Some(StepKind::Into) => "Running Step Into: it pauses in the call.".into(),
+            Some(StepKind::Out) => "Running Step Out: it pauses in the caller.".into(),
+            Some(StepKind::RunTo) => "Running to the cursor's line.".into(),
+            None => "Select a paused process to see where it is.".into(),
+        };
+        let procs = div()
+            .w(PROCS_W)
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(p.border)
+            .child(Self::column_header("Paused Processes", Some(n_procs), cx))
+            .child(if n_procs == 0 {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(space::S3)
+                    .text_small()
+                    .text_color(p.text_muted)
+                    .child("Nothing is paused. The app is running; a process pauses when it reaches a breakpoint.")
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list("dbg-procs", n_procs, cx.processor(Self::render_procs))
+                            .size_full()
+                            .p(space::S1)
+                            .track_scroll(&self.procs),
+                    )
+                    .into_any_element()
+            })
+            .children(self.notice_strip(cx));
+        let frames = div()
+            .w(STACK_W)
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(p.border)
+            .child(Self::column_header("Call Stack", None, cx))
+            .child(if !has_sel {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(space::S3)
+                    .text_small()
+                    .text_color(p.text_muted)
+                    .child(stack_hint)
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list("dbg-frames", n_frames, cx.processor(Self::render_frames))
+                            .size_full()
+                            .p(space::S1)
+                            .track_scroll(&self.frames),
+                    )
+                    .into_any_element()
+            });
+        let tabs = self.tabs(cx);
+        let body = self.tab_body(cx);
+        let console = self.console(cx);
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(tabs)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(console);
+        root.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(procs)
+                .child(frames)
+                .child(right),
+        )
+    }
+}

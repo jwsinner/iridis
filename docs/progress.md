@@ -1215,6 +1215,49 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Verified on hexpm:** compiles with `--warnings-as-errors` and `mix test` passes 5,773 tests after rename.
   - **Budget:** the lead applied ADR 0548, `refactor.preview` p95 ≤ 250 ms on `phoenix-with-deps`.
 - **C-18b queued** (founder feedback: macro preview lags typing). Key → panel was ~310 ms, of which the 200 ms pause is most. Plan: no fixed pause (latest wins), optimistic same-frame echo for literal edits in the `quote` body, a diff-based apply in the output editor, and a cheaper VM step.
+- **C-21 done by the lead** (founder feedback; ADR 0590).
+  - **Tab inserts the selected completion.** Enter still does by default. `editor.completion_accept both|tab|enter` chooses, set from three "Completion: Accept with …" palette commands.
+  - **How:** Tab is caught in the capture phase and routed to the menu through gpui-kit's public `route_overlay_action`. No fork.
+  - **Indentation:** multi-line completions take their line's indent, so `end` lines up under the line with the `do`.
+  - **Checks:** GUI suite 113 pass (3 new); clippy on Linux, Windows and macOS clean.
+  - **Pending:** a Mac and Windows check by the founder.
+- **`demo-local` republished from da9f977** (cross-built with `cargo xtask demo windows`):
+  - **Zip:** 20,923,833 bytes, sha256 69298c75c79468d4e7d8f20af35933a6a1fb25fd2e3bc044a336c37beba786b0.
+  - **Checks:** the same 36 DLL imports, shaders and manifest as the `demo-latest` exe. The exe is 1.66× its size.
+  - **Adds since 8305518:** C-03, C-06, C-07, C-08/C-13, C-10, C-14, C-15, C-16, C-17, C-18, C-19, C-21, U-01/B-07, and the P-07/P-08 speed-ups.
+  - **Debugger:** the engine is in, but there is no debugger UI yet (DBG-10 is running).
+  - **Status:** still untested on Windows.
+- **DBG-10 done on Linux** (ADRs 0550–0558, `docs/perf/dbg-10-ui.md`, screenshots `docs/demo/img/dbg10-*.png` in both themes). The debugger UI, built for non-stop, on DBG-02/03/04.
+  - **Capabilities:** the engine reports its features in INFO (`features`). The UI enables, greys out or hides each control from that set, never from hard-coded flags, and draws empty states where later tickets' data goes: Pause, Watches, Evaluate and breakpoint conditions (DBG-05); Mailbox and Callers (DBG-07); History.
+  - **Gutter:** click (or F9) toggles a breakpoint. Glyphs for verified, moved (and the line it moved to), unverified (reason in the tooltip) and pending, the execution line, and other paused processes. A right-click editor has condition, log message and hit count, disabled until DBG-05 with a note saying so.
+  - **Debug start:** a Debug button next to Run, in run configurations and for the Phoenix server, with `+D` on OTP 29+. OTP 27/28 is explained, with Open Toolchain…; a toolchain that cannot run is explained too. Untrusted folders run nothing. Breakpoints set while Mix boots are sent again when the app is up (they used to fail with "no such module").
+  - **Debug view** (a bottom-dock tab):
+    - **Paused Processes:** non-stop, labelled by registered name or initial call, with the time paused and a step icon for step stops.
+    - **Call Stack:** function first, project frames emphasised, dependency and OTP runs folded, generated frames badged.
+    - **Variables:** a lazy tree in Elixir syntax (a 10k list does not stall), kept open across stops.
+    - **Toolbar:** Continue, Pause, steps, Run to Cursor, Stop, Detach.
+  - **Editor:** a translucent execution band and arrow (the cursor line is now translucent so the band shows), inline values at line ends, and frame sources opened on click (dependency and OTP read-only). Toggle Breakpoint and Run to Cursor are in the editor's context menu, after C-19's items.
+  - **Stepping (DBG-04 wired):**
+    - Over, into, out and run to cursor, enabled from the `step` and `run_to_cursor` features.
+    - A stepping process stays selected ("Running Step Over…"). A Step Into that continues in a GenServer selects that process, with a notice and a "from step" badge.
+  - **Keys** (ADR 0555): VS Code's on Windows and Linux (F5, F10, F11, Shift+F11, Ctrl+F10, F9); Xcode's on macOS, with Stop on ⇧⌘. because C-19 has ⌘.. IntelliJ's set is in the READMEs as `keymap.txt` lines, parsed by a test.
+  - **Notices:** "process paused" in the status bar and the panel when the paused process is not the selected one. Raise and crash have their slots (DBG-07).
+  - **Measured (release, llvmpipe under Xvfb):**
+    - **Frame timeline:** a storm of 200 concurrent paused requests, then 8 request loops for 10 s (~2,700 stops), load 16–21. Frame gaps p95 16.0 ms, max 16.7 ms, 0 over 33 ms. The UI took p50 76 µs per snapshot.
+    - **perf-e2e** (proposed scenarios): `debug.break_shown` (VM hit → frame presented) p50 47.4 / p95 68.7 ms; `debug.step_shown` p50 64.4 / p95 95.4 ms (load 20–29).
+    - **`edit.input`:** 6 rounds paired against main. Work p95 median 5.85 vs 6.05 ms, with 0 lost frames.
+  - **Proposed:** the `debug-break-phoenix` and `debug-step-phoenix` perf-e2e scenarios (exact `perf/e2e.toml` text in ADR 0557). No new budget.
+  - **Checks:** fmt; workspace clippy and tests; ide-ui clippy and tests in Docker (132 passed); Windows clippy (xwin) for ide-ui and ide-debug; check-hot; check-budgets; deny; check-macos; the gated `session_elixir`, `stepping_elixir` and `debug_elixir` tests.
+  - **Pending:** the founder's macOS and Windows check (README "Debugger" sections). Breakpoints do not follow edits yet, and frames generated by `use` are not labelled.
+- **DBG-10 merged** (squashed, ADRs 0550–0558).
+  - **What it is:** the debugger UI. A gutter, a Debug view with paused processes, the stack and variables, inline values, and stepping wired to DBG-04.
+  - **Speed:** breakpoint hit → shown p95 68.7 ms; step → shown p95 95.4 ms.
+  - **Budgets:** the lead applied ADR 0557's `debug-break-phoenix` and `debug-step-phoenix` perf-e2e scenarios. No new budget.
+  - **Why squashed:** the branch history had a stray `erl_crash.dump`, so the merge was squashed to keep it out of main.
+  - **Open:**
+    - An inline value is lost after a click (gpui-base inlay refresh).
+    - No UI for step packages.
+    - Breakpoints don't follow edits.
 - **C-18b done on Linux** (ADRs 0580–0584, `docs/perf/c-18b-macro-realtime.md`). The macro panel now follows typing: key → confirmed panel p95 ~21 ms on library and phoenix (`use ShopWeb, :controller`), down from ~309 ms.
   - **No pause:** latest wins, with one request in flight and one queued, coalesced at the end of the turn; a request overdue by 1 s is superseded (ADR 0580).
   - **Diff apply:** the output takes one difference with an incremental re-highlight (up to 16 KiB), and the worker skips its whole parse then. The scroll is kept (ADR 0581).

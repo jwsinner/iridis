@@ -81,6 +81,10 @@
 
 %% Version of the message schema (docs/debug-protocol.md); additive changes keep it.
 -define(SCHEMA, 1).
+%% What this engine can do, in `info` (docs/debug-protocol.md, "Features"): the IDE greys
+%% out the rest. Tickets that add a request add its name here (ADR 0550).
+-define(FEATURES, [line_breakpoints, process_scope, continue, frames, detach,
+                   modules_changed, step, run_to_cursor]).
 %% Retry pending loads and check breakpoint modules' MD5 this often (ADR 0492).
 -define(TICK_MS, 1000).
 %% A reader that has not rendered its previews by then is replaced by the pure fallback.
@@ -323,6 +327,7 @@ request(info, _From, St) ->
             agent => self(),
             started_ms => St#st.started,
             otp_release => list_to_binary(erlang:system_info(otp_release)),
+            features => ?FEATURES,
             breakpoints => [bp_view(K, B) || K := B <- St#st.bps],
             modules => maps:keys(St#st.mods),
             pending => [pending_view(M, P) || M := P <- St#st.pending],
@@ -795,7 +800,20 @@ paused_view(Pid, #{mfa := MFA, line := Line, t_hit := T, bp := {M, Req}}) ->
       message_queue_len => case ?TRY(erlang:process_info(Pid, message_queue_len)) of
                                {message_queue_len, N} -> N;
                                _ -> 0
-                           end}.
+                           end,
+      initial_call => initial_call(Pid)}.
+
+%% What the process was started as: proc_lib's `'$initial_call'` (GenServer, Task, Agent:
+%% the callback module) when set, else the VM's initial call; `undefined` once it is gone.
+initial_call(Pid) ->
+    case ?TRY(erlang:process_info(Pid, [{dictionary, '$initial_call'}, initial_call])) of
+        [{{dictionary, '$initial_call'}, {M, F, A}}, _] when is_atom(M), is_atom(F) ->
+            {M, F, A};
+        [_, {initial_call, {M, F, A}}] when is_atom(M), is_atom(F) ->
+            {M, F, A};
+        _ ->
+            undefined
+    end.
 
 %% A stop as the protocol shows it: a step's stop has `reason => step` and a `step` map
 %% instead of a `breakpoint`.

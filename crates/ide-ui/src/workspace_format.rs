@@ -97,16 +97,37 @@ enum Failure {
 }
 
 impl Workspace {
-    /// Reads the format-on-save setting off the UI thread (startup).
+    /// Reads the format-on-save and completion-key settings off the UI thread (startup).
     pub(super) fn format_init(&mut self, cx: &mut Context<Self>) {
         let task = cx.spawn(async move |this, cx| {
-            let on = cx
+            let s = cx
                 .background_executor()
-                .spawn(async move { crate::settings::Settings::load().format_on_save })
+                .spawn(async move { crate::settings::Settings::load() })
                 .await;
-            this.update(cx, |this, _| this.format.on_save = on).ok();
+            this.update(cx, |this, cx| {
+                this.format.on_save = s.format_on_save;
+                this.editors
+                    .update(cx, |e, _| e.set_completion_accept(s.completion_accept));
+            })
+            .ok();
         });
         self.tasks.push(task);
+    }
+
+    /// Sets the keys that insert a completion (persisted; ADR 0590).
+    pub(super) fn set_completion_accept(
+        &mut self,
+        accept: crate::settings::CompletionAccept,
+        cx: &mut Context<Self>,
+    ) {
+        self.editors
+            .update(cx, |e, _| e.set_completion_accept(accept));
+        cx.background_executor()
+            .spawn(
+                async move { crate::settings::Settings::update(|s| s.completion_accept = accept) },
+            )
+            .detach();
+        self.notice(format!("Completions insert with {}", accept.label()), cx);
     }
 
     /// Format Document (`selection` false) or Format Selection.

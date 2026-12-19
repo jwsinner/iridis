@@ -51,6 +51,9 @@ ide-git = { path = "../ide-git" }
 ide-proc = { path = "../ide-proc" }
 # The runtime workspace (Phase E GUI; ADRs 0340-0346): runs, tree, table, inspector, nodes.
 ide-runtime = { path = "../ide-runtime" }
+# The debugger's host session (DBG-03; ADRs 0530-0536): typed DEBUG protocol, non-stop model,
+# lock-free snapshots. The Debug panel, gutter and toolbar (DBG-10) read it.
+ide-debug = { path = "../ide-debug" }
 # The terminal panel, IEx sessions and stack-frame links (C-06; ADRs 0410-0415): alacritty's
 # VT core (Apache-2.0) behind ide-term. Replaces vt100 here (ADR 0410).
 ide-term = { path = "../ide-term" }

@@ -1,0 +1,263 @@
+//! Inline values at line ends (DBG-10; ADR 0554), as IntelliJ shows them while paused:
+//! `conn: %Plug.Conn{…}   params: %{"id" => "7"}` after the lines of the stopped function
+//! that use those names, up to the execution line.
+//!
+//! The values are the top frame's previews from the stop (no request to the VM). The lines
+//! come from the editor's text: from the nearest `def`/`defp`/`defmacro`/`fn` head above the
+//! execution line down to it, each variable shown on the last of those lines that names it
+//! (outside strings and comments), at most [`PER_LINE`] per line and [`VALUE_CHARS`]
+//! characters per value. The editor draws them as inlay hints in the muted colour (gpui-kit's
+//! `InlayHintProvider`); they are read-only, the caret steps over them, and they go when the
+//! process resumes.
+
+use std::cell::RefCell;
+use std::ops::Range;
+
+use gpui_kit::component::input::{InlayHintProvider, Rope};
+use gpui_kit::{App, Task, Window};
+use ide_lsp::lsp_types as lsp;
+
+/// Most values on one line.
+pub const PER_LINE: usize = 4;
+/// Longest value text (characters) before it is cut with `…`.
+pub const VALUE_CHARS: usize = 60;
+/// How far up the function head is looked for.
+const MAX_SCAN: usize = 400;
+
+/// The hints of a stop: (0-based line, label), sorted by line.
+pub fn hints(text: &str, exec_line: u32, vars: &[(String, String)]) -> Vec<(u32, String)> {
+    if vars.is_empty() || exec_line == 0 {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let exec = (exec_line - 1) as usize;
+    if exec >= lines.len() {
+        return Vec::new();
+    }
+    let mut start = exec;
+    for i in (exec.saturating_sub(MAX_SCAN)..=exec).rev() {
+        start = i;
+        if is_head(lines[i]) {
+            break;
+        }
+    }
+    // The last line in start..=exec that names each variable.
+    let mut at: Vec<(usize, usize)> = Vec::new(); // (line, var index)
+    for (vi, (name, _)) in vars.iter().enumerate() {
+        if name.starts_with('&') {
+            continue;
+        }
+        if let Some(l) = (start..=exec).rev().find(|&l| names(lines[l], name)) {
+            at.push((l, vi));
+        }
+    }
+    at.sort();
+    let mut out: Vec<(u32, String)> = Vec::new();
+    let mut i = 0;
+    while i < at.len() {
+        let line = at[i].0;
+        let mut label = String::new();
+        let mut n = 0;
+        while i < at.len() && at[i].0 == line {
+            if n < PER_LINE {
+                let (name, value) = &vars[at[i].1];
+                if !label.is_empty() {
+                    label.push_str("   ");
+                }
+                label.push_str(name);
+                label.push_str(": ");
+                label.push_str(&cut(value));
+                n += 1;
+            }
+            i += 1;
+        }
+        out.push((line as u32, label));
+    }
+    out
+}
+
+fn cut(v: &str) -> String {
+    let one: String = v.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= VALUE_CHARS {
+        return one;
+    }
+    let mut s: String = one.chars().take(VALUE_CHARS - 1).collect();
+    s.push('…');
+    s
+}
+
+/// A function head: `def x(…)`, `defp`, `defmacro(p)`, or an `fn … ->` on its own.
+fn is_head(line: &str) -> bool {
+    let t = line.trim_start();
+    ["def ", "defp ", "defmacro ", "defmacrop ", "defn "]
+        .iter()
+        .any(|k| t.starts_with(k))
+}
+
+/// Whether `line` names the variable `name` as a whole word, outside strings and comments.
+fn names(line: &str, name: &str) -> bool {
+    let b = line.as_bytes();
+    let n = name.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' => in_str = true,
+            b'#' => return false,
+            _ if b[i..].starts_with(n) => {
+                let before = i.checked_sub(1).map(|j| b[j]);
+                let after = b.get(i + n.len()).copied();
+                let word = |x: Option<u8>| {
+                    x.is_some_and(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'?' | b'!'))
+                };
+                // `:conn` is an atom, `.conn` a field, `conn:` a keyword key.
+                let atomish = matches!(before, Some(b':') | Some(b'.') | Some(b'@'))
+                    || (after == Some(b':') && b.get(i + n.len() + 1) == Some(&b' '));
+                if !word(before) && !word(after) && !atomish {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The inlay provider of one tab: the hints of the current stop, as LSP inlay hints at the
+/// ends of their lines.
+#[derive(Default)]
+pub struct InlineValues {
+    /// (0-based line, label), sorted.
+    pub hints: RefCell<Vec<(u32, String)>>,
+}
+
+impl InlayHintProvider for InlineValues {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        range: Range<usize>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp::InlayHint>>> {
+        let hints = self.hints.borrow();
+        let mut out = Vec::with_capacity(hints.len());
+        let lt = ide_doc::ropey::LineType::LF;
+        let first = text.byte_to_line_idx(range.start.min(text.len()), lt) as u32;
+        let last = text.byte_to_line_idx(range.end.min(text.len()), lt) as u32;
+        for (line, label) in hints.iter() {
+            if *line < first || *line > last || (*line as usize) >= text.len_lines(lt) {
+                continue;
+            }
+            let l = text.line(*line as usize, lt);
+            let s = l.to_string();
+            let content = s.trim_end_matches(['\n', '\r']);
+            let character: u32 = content.encode_utf16().count() as u32;
+            out.push(lsp::InlayHint {
+                position: lsp::Position {
+                    line: *line,
+                    character,
+                },
+                label: lsp::InlayHintLabel::String(label.clone()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: None,
+            });
+        }
+        Task::ready(Ok(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = "\
+defmodule ShopWeb.ProductController do
+  use ShopWeb, :controller
+
+  def index(conn, _params) do
+    products = Catalog.list_products()
+    render(conn, :index, products: products)
+  end
+
+  def show(conn, %{\"id\" => id}) do
+    product = Catalog.get_product!(id) # conn is not here
+    render(conn, :show, product: product)
+  end
+end
+";
+
+    fn vars(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn values_go_on_the_last_line_that_names_them() {
+        let v = vars(&[
+            (
+                "conn",
+                "%Plug.Conn{adapter: {Plug.Cowboy.Conn, :...}, assigns: %{}, halted: false, host: \"localhost\"}",
+            ),
+            ("_params", "%{}"),
+            ("products", "[%Shop.Product{id: 1}]"),
+        ]);
+        let h = hints(SRC, 6, &v);
+        assert_eq!(
+            h,
+            [
+                (3, "_params: %{}".to_owned()),
+                // `products:` the keyword key does not count, `products` the value does.
+                (
+                    5,
+                    "conn: %Plug.Conn{adapter: {Plug.Cowboy.Conn, :...}, assigns: %{},…   \
+                     products: [%Shop.Product{id: 1}]"
+                        .to_owned()
+                ),
+            ]
+        );
+        // Only lines up to the execution line count.
+        let h = hints(SRC, 5, &v);
+        assert_eq!(h.iter().map(|x| x.0).collect::<Vec<_>>(), [3, 4]);
+    }
+
+    #[test]
+    fn strings_comments_atoms_and_other_functions_are_skipped() {
+        let v = vars(&[
+            ("conn", "%Plug.Conn{}"),
+            ("id", "\"7\""),
+            ("product", "nil"),
+        ]);
+        let h = hints(SRC, 10, &v);
+        // Line 9 (0-based) mentions `conn` only in a comment; the head is line 8.
+        assert_eq!(
+            h,
+            [
+                (8, "conn: %Plug.Conn{}".to_owned()),
+                (9, "id: \"7\"   product: nil".to_owned()),
+            ]
+        );
+        assert!(!names("x = :conn", "conn"));
+        assert!(!names("a.conn", "conn"));
+        assert!(!names("\"conn\"", "conn"));
+        assert!(names("conn |> put(:a)", "conn"));
+        assert!(!names("connection", "conn"));
+    }
+}

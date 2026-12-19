@@ -1,0 +1,445 @@
+//! The debugger in the editor (DBG-10; ADRs 0552, 0554): breakpoint and execution marks in
+//! the gutter's icon column, the execution line's background, the breakpoint tooltip on
+//! hover, the right-click breakpoint editor, and inline values at line ends.
+//!
+//! The workspace computes the marks from the debug snapshot (`debug_ui::gutter`) and hands
+//! each open file its rows; this module only stores them in the tab's gutter provider
+//! (`lsp_sync::DiagGutter`, the one icon column) and repaints when they changed. A click in
+//! the line numbers or the icon column (not on a test marker) toggles a breakpoint: the
+//! module comes from the tab's own parse (`ide_debug::locate`), so nothing waits.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::component::input::{GutterColumn, InputHitArea};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_debug::features::{Feature, Features};
+
+use super::{Editors, EditorsEvent};
+use crate::debug_ui::gutter::Mark;
+use crate::debug_ui::inline::InlineValues;
+use crate::design::{self, TypeScale as _, radius, size, space};
+
+/// Width of the breakpoint editor popover.
+const POPOVER_W: Pixels = px(340.);
+
+/// One debugger mark of a tab: row, mark, tooltip.
+pub type DebugMark = (usize, Mark, SharedString);
+
+/// Where inline values go: the file, the 1-based line the frame is stopped at, and its
+/// variables (name, preview).
+pub type InlineAt<'a> = (&'a Path, u32, &'a [(String, String)]);
+
+/// The editor's debugger state.
+#[derive(Default)]
+pub struct EditorDebug {
+    /// What the attached engine can do (the breakpoint editor's fields).
+    pub features: Features,
+    /// The gutter row under the mouse with a mark: (path, row, where to show the tooltip).
+    hover: Option<(PathBuf, usize, Point<Pixels>)>,
+    /// The open breakpoint editor.
+    popover: Option<Popover>,
+    /// Inline-value providers by file.
+    inline: Vec<(PathBuf, Rc<InlineValues>)>,
+}
+
+struct Popover {
+    path: PathBuf,
+    /// 1-based line.
+    line: u32,
+    at: Point<Pixels>,
+    mark: Option<Mark>,
+    tip: Option<SharedString>,
+}
+
+impl Editors {
+    /// The debugger marks of `path` (sorted by row). The tab repaints only when they
+    /// changed.
+    pub fn set_debug_marks(&mut self, path: &Path, marks: Vec<DebugMark>, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) else {
+            return;
+        };
+        if tab.gutter.is_none() && marks.is_empty() {
+            return;
+        }
+        let g = Self::ensure_gutter(tab, cx);
+        let mut cur = g.debug.borrow_mut();
+        if *cur == marks {
+            return;
+        }
+        *cur = marks;
+        drop(cur);
+        tab.state.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Paths of the open tabs.
+    pub fn open_paths(&self) -> Vec<PathBuf> {
+        self.tabs.iter().map(|t| t.path.clone()).collect()
+    }
+
+    /// The engine's features, for the breakpoint editor.
+    pub fn set_debug_features(&mut self, f: Features) {
+        self.debug.features = f;
+    }
+
+    /// Inline values for `path`: the variables (name, preview) of a frame stopped at
+    /// `line` (1-based); `None` clears every file's.
+    pub fn set_inline_values(&mut self, at: Option<InlineAt<'_>>, cx: &mut Context<Self>) {
+        // Clear the others.
+        let keep = at.map(|(p, _, _)| p.to_path_buf());
+        let stale: Vec<PathBuf> = self
+            .debug
+            .inline
+            .iter()
+            .filter(|(p, iv)| Some(p) != keep.as_ref() && !iv.hints.borrow().is_empty())
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in stale {
+            self.apply_inline(&p, Vec::new(), cx);
+        }
+        let Some((path, line, vars)) = at else { return };
+        let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
+            return;
+        };
+        let text = tab.state.read(cx).value().to_string();
+        let hints = crate::debug_ui::inline::hints(&text, line, vars);
+        self.apply_inline(path, hints, cx);
+    }
+
+    fn apply_inline(&mut self, path: &Path, hints: Vec<(u32, String)>, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
+            self.debug.inline.retain(|(p, _)| p != path);
+            return;
+        };
+        let iv = match self.debug.inline.iter().find(|(p, _)| p == path) {
+            Some((_, iv)) => iv.clone(),
+            None => {
+                if hints.is_empty() {
+                    return;
+                }
+                let iv = Rc::new(InlineValues::default());
+                let provider = iv.clone();
+                tab.state.update(cx, |s, _| {
+                    s.lsp_mut().inlay_hint_provider = Some(provider);
+                });
+                self.debug.inline.push((path.to_path_buf(), iv.clone()));
+                iv
+            }
+        };
+        if *iv.hints.borrow() == hints {
+            return;
+        }
+        *iv.hints.borrow_mut() = hints;
+        // The editor fetches hints after an edit; ask now.
+        tab.state.update(cx, |s, cx| s.refresh(cx));
+    }
+
+    /// The active tab's cursor line as a breakpoint target: (file, 1-based line, module).
+    pub fn breakpoint_at_cursor(&self, cx: &App) -> Option<(PathBuf, u32, Option<String>)> {
+        let tab = self.active()?;
+        let line = tab.state.read(cx).cursor_position().line + 1;
+        Some((tab.path.clone(), line, self.module_at(tab, line)))
+    }
+
+    fn module_at(&self, tab: &super::Tab, line: u32) -> Option<String> {
+        if !tab.lang.is_elixir() {
+            return None;
+        }
+        let parse = tab.parse.as_ref()?;
+        let parse = parse.borrow();
+        let file = &parse.file;
+        ide_debug::locate::module_at_line(file.text().as_bytes(), file.symbols(), line)
+    }
+
+    /// A left press on the gutter's line numbers or icon column: toggles the row's
+    /// breakpoint. Returns whether the press was taken.
+    pub(super) fn debug_gutter_press(
+        &mut self,
+        row: usize,
+        column: Option<GutterColumn>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(
+            column,
+            Some(GutterColumn::Icons | GutterColumn::LineNumbers)
+        ) {
+            return false;
+        }
+        let Some(tab) = self.active() else {
+            return false;
+        };
+        if !tab.lang.is_elixir() {
+            return false;
+        }
+        let line = row as u32 + 1;
+        let module = self.module_at(tab, line);
+        let path = tab.path.clone();
+        self.debug.popover = None;
+        cx.emit(EditorsEvent::Breakpoint(path, line, module));
+        true
+    }
+
+    /// A right press in the gutter opens the breakpoint editor for the row.
+    pub(super) fn debug_gutter_menu(
+        &mut self,
+        ev: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tab) = self.active() else {
+            return false;
+        };
+        if !tab.lang.is_elixir() {
+            return false;
+        }
+        let Some(hit) = tab.state.read(cx).hit_test(ev.position) else {
+            return false;
+        };
+        let (InputHitArea::Gutter { .. }, Some(row)) = (hit.area, hit.row) else {
+            return false;
+        };
+        let (mark, tip) = self.mark_at(tab, row);
+        self.debug.popover = Some(Popover {
+            path: tab.path.clone(),
+            line: row as u32 + 1,
+            at: ev.position,
+            mark,
+            tip,
+        });
+        self.debug.hover = None;
+        cx.notify();
+        true
+    }
+
+    fn mark_at(&self, tab: &super::Tab, row: usize) -> (Option<Mark>, Option<SharedString>) {
+        let Some((_, g)) = &tab.gutter else {
+            return (None, None);
+        };
+        let marks = g.debug.borrow();
+        match marks.binary_search_by_key(&row, |m| m.0) {
+            Ok(i) => (Some(marks[i].1), Some(marks[i].2.clone())),
+            Err(_) => (None, None),
+        }
+    }
+
+    /// The mouse moved over the editor: the tooltip of a gutter mark under it.
+    pub(super) fn debug_hover(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let next = self.active().and_then(|tab| {
+            let (_, g) = tab.gutter.as_ref()?;
+            if g.debug.borrow().is_empty() {
+                return None;
+            }
+            let hit = tab.state.read(cx).hit_test(ev.position)?;
+            let InputHitArea::Gutter {
+                column: Some(GutterColumn::Icons | GutterColumn::LineNumbers),
+                ..
+            } = hit.area
+            else {
+                return None;
+            };
+            let row = hit.row?;
+            let (m, _) = self.mark_at(tab, row);
+            m?;
+            let at = tab
+                .state
+                .read(cx)
+                .row_bounds(row)
+                .map_or(ev.position, |b| point(ev.position.x, b.bottom()));
+            Some((tab.path.clone(), row, at))
+        });
+        let same = match (&self.debug.hover, &next) {
+            (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.debug.hover = next;
+            cx.notify();
+        }
+    }
+
+    /// The hover tooltip and the breakpoint editor, drawn over the editor.
+    pub(super) fn debug_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(pop) = &self.debug.popover {
+            return Some(self.render_popover(pop, cx));
+        }
+        let (path, row, at) = self.debug.hover.clone()?;
+        let tab = self.tabs.iter().find(|t| t.path == path)?;
+        let (_, tip) = self.mark_at(tab, row);
+        let tip = tip?;
+        let p = design::colors(cx);
+        Some(
+            deferred(
+                anchored().position(at).child(
+                    div()
+                        .mt(space::S1)
+                        .max_w(POPOVER_W)
+                        .px(space::S2)
+                        .py(space::S1)
+                        .rounded(radius::MD)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.raised)
+                        .shadow_lg()
+                        .text_small()
+                        .text_color(p.text)
+                        .child(tip),
+                ),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn render_popover(&self, pop: &Popover, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        let p = *design::colors(cx);
+        let f = self.debug.features;
+        let has_bp = pop.mark.is_some_and(Mark::is_breakpoint);
+        let field = |id: &'static str, label: &'static str, hint: &'static str, ok: bool| {
+            let why: SharedString = if ok {
+                hint.into()
+            } else {
+                format!("{hint} — not supported by the attached debug engine yet").into()
+            };
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .gap(space::S0_5)
+                .child(div().text_label().text_color(p.text_muted).child(label))
+                .child(
+                    div()
+                        .h(size::ROW)
+                        .flex()
+                        .items_center()
+                        .px(space::S2)
+                        .rounded(radius::MD)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.inset)
+                        .text_color(p.text_subtle)
+                        .child(div().truncate().child(hint)),
+                )
+                .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+        };
+        let (path, line) = (pop.path.clone(), pop.line);
+        let title: SharedString = if has_bp {
+            format!("Breakpoint at Line {line}").into()
+        } else {
+            format!("Line {line}").into()
+        };
+        let card = div()
+            .id("bp-editor")
+            .w(POPOVER_W)
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .p(space::S3)
+            .rounded(radius::LG)
+            .border_1()
+            .border_color(p.border)
+            .bg(p.raised)
+            .shadow_lg()
+            .text_ui()
+            .text_color(p.text)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.debug.popover = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(
+                        Icon::empty()
+                            .path(crate::debug_ui::gutter::icons::BREAKPOINT)
+                            .size(crate::design::icon::SM)
+                            .text_color(if has_bp { p.danger } else { p.text_subtle }),
+                    )
+                    .child(div().text_title().child(title)),
+            )
+            .children(
+                pop.tip
+                    .clone()
+                    .map(|t| div().text_small().text_color(p.text_muted).child(t)),
+            )
+            .child(field(
+                "bp-condition",
+                "Condition",
+                "Pause only when this Elixir expression is true",
+                f.has(Feature::Conditions),
+            ))
+            .child(field(
+                "bp-log",
+                "Log Message",
+                "Log \"#{expr}\" and keep running",
+                f.has(Feature::LogPoints),
+            ))
+            .child(field(
+                "bp-hits",
+                "Hit Count",
+                "Pause on the Nth hit",
+                f.has(Feature::HitCounts),
+            ))
+            .when(
+                !(f.has(Feature::Conditions)
+                    || f.has(Feature::LogPoints)
+                    || f.has(Feature::HitCounts)),
+                |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .text_small()
+                            .text_color(p.text_muted)
+                            .child(Icon::new(IconName::Info).size(crate::design::icon::XS))
+                            .child(
+                                "The attached debug engine stops on every hit. Conditions, \
+                                 log messages and hit counts need a newer one.",
+                            ),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::S2)
+                    .pt(space::S1)
+                    .child(
+                        Button::new("bp-editor-toggle")
+                            .label(if has_bp { "Remove" } else { "Add Breakpoint" })
+                            .when(has_bp, |b| b.ghost())
+                            .when(!has_bp, |b| b.primary())
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.debug.popover = None;
+                                let module = this
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.path == path)
+                                    .and_then(|t| this.module_at(t, line));
+                                cx.emit(EditorsEvent::Breakpoint(path.clone(), line, module));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("bp-editor-done")
+                            .label("Done")
+                            .when(has_bp, |b| b.primary())
+                            .when(!has_bp, |b| b.ghost())
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.debug.popover = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        deferred(anchored().position(pop.at).child(card)).into_any_element()
+    }
+}

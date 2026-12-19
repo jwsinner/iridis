@@ -1045,6 +1045,24 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - The request p50 overhead while tracing is within the proposed budget.
 - An untrusted folder runs nothing.
 
+### C-21 — Completion: Tab to insert (configurable), multi-line completions indented
+
+**Status:** done (lead, 2026-12-19; ADR 0590). From founder feedback.
+
+The founder expects Tab to insert the selected completion, and found that an expanded
+`do … end` completion puts `end` at column 0.
+
+- Tab and Enter both insert by default. `editor.completion_accept both|tab|enter` in
+  settings.txt chooses the keys, and three palette commands set it: "Completion: Accept
+  with Tab or Enter", "… Tab Only" and "… Enter Only".
+- With no menu open, Tab still indents. With only Tab accepting, Enter closes the menu and
+  starts a new line.
+- A multi-line completion takes the indent of the line it goes into: `end` sits under the
+  line that holds the `do`, and the body is one level in. Snippet tabs become two spaces.
+- **Acceptance:** unit tests for the re-indent (selection kept, empty lines left empty)
+  and the setting's round trip. On a Mac and on Windows: Tab inserts a completion, Tab
+  without a menu indents, and `def` expands with its `end` aligned.
+
 ### F-03a — End-to-end journeys, soak and crash recovery
 **Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 
@@ -1385,7 +1403,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Budget:** `debug.idle_overhead` within budget.
 
 ### DBG-10 — Debugger UI
-**Status:** ready · **Depends on:** DBG-03 (works on recorded events first), U-01 (tokens) · **Crates:** `ide-ui` · **Spec:** DBG-00, UX-01–UX-03 · **Budgets:** `debug.break`, `debug.step` (perf-e2e); `edit.input` must not regress
+**Status:** done on Linux, macOS and Windows checks pending (2026-12-19; ADRs 0550–0558, `docs/perf/dbg-10-ui.md`; frame timeline 0 late frames under a 200-stop storm; `debug.break_shown` p95 68.7 ms and `debug.step_shown` p95 95.4 ms proposed for perf-e2e; DBG-05/07 parts greyed until their engines land) · **Depends on:** DBG-03 (works on recorded events first), U-01 (tokens) · **Crates:** `ide-ui` · **Spec:** DBG-00, UX-01–UX-03 · **Budgets:** `debug.break`, `debug.step` (perf-e2e); `edit.input` must not regress
 
 **Goal:** A debugger UI at IntelliJ and Xcode polish, built for non-stop.
 

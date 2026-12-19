@@ -116,11 +116,21 @@ pub enum Phase {
     /// `phx.server` or a long-running Mix task). `cargo xtask perf-e2e` counts starts beyond
     /// the first of each run across the suite as `vm.restart` (C-10, ADR 0473; budget 0).
     RunVmStarted = 41,
+    /// A process hit a breakpoint, at the VM's own hit time (the engine's `t_hit`, mapped
+    /// to the IDE's clock; DBG-10, ADR 0557). Starts `debug.break`.
+    DebugHit = 42,
+    /// The frame that shows that stop (the Debug panel, the execution line) was drawn and
+    /// presented. Ends `debug.break`.
+    DebugBreakShown = 43,
+    /// A step was asked for (DBG-04's engine; the driver's "click"). Starts `debug.step`.
+    DebugStepSent = 44,
+    /// The frame that shows the step's stop was drawn. Ends `debug.step`.
+    DebugStepShown = 45,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 42] = [
+    pub const ALL: [Phase; 46] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -163,6 +173,10 @@ impl Phase {
         Phase::AppCompiled,
         Phase::AppResponseOk,
         Phase::RunVmStarted,
+        Phase::DebugHit,
+        Phase::DebugBreakShown,
+        Phase::DebugStepSent,
+        Phase::DebugStepShown,
     ];
 
     /// The stable name written to trace files.
@@ -210,6 +224,10 @@ impl Phase {
             Phase::AppCompiled => "app.compiled",
             Phase::AppResponseOk => "app.response_ok",
             Phase::RunVmStarted => "run.vm_started",
+            Phase::DebugHit => "debug.hit",
+            Phase::DebugBreakShown => "debug.break_shown",
+            Phase::DebugStepSent => "debug.step_sent",
+            Phase::DebugStepShown => "debug.step_shown",
         }
     }
 

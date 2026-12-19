@@ -158,6 +158,18 @@ pub enum RuntimeEvent {
     Ready,
     /// A Stop finished (the run's tree is gone, or `remaining` says what is left).
     Stopped,
+    /// The helper attached to run `serial` (before the project's application starts): a
+    /// debug run's DEBUG lane is ready to take ([`RuntimeService::take_debug_link`]).
+    Attached(u64),
+}
+
+/// How [`RuntimeService::start_with`] starts the VM (DBG-10; ADR 0551).
+#[derive(Clone, Debug, Default)]
+pub struct Launch {
+    /// Start the emulator with `+D` (OTP 29+), so the debugger can attach.
+    pub debug: bool,
+    /// A run configuration's own command (C-06) and its text, instead of the project's.
+    pub custom: Option<(ide_proc::CommandSpec, String, Vec<String>)>,
 }
 
 /// A runtime → source navigation result (E-04).
@@ -224,6 +236,8 @@ pub struct Slot {
     pub remaining: Vec<String>,
     pub stop_error: Option<SharedString>,
     nodes_fp: u64,
+    /// Started with `+D` for the debugger (DBG-10).
+    pub debug: bool,
 }
 
 impl Slot {
@@ -499,6 +513,22 @@ impl RuntimeService {
         self.starting.is_some() || self.slot.as_ref().is_some_and(Slot::alive)
     }
 
+    /// The attached debug run's connection and DEBUG lane, for the debugger (DBG-10). The
+    /// lane can be taken once per run; `None` for a run without `+D` or before attach.
+    pub fn take_debug_link(
+        &mut self,
+        serial: u64,
+    ) -> Option<(RuntimeClient, ide_runtime::helper::DebugLane)> {
+        let s = self
+            .slot
+            .as_mut()
+            .filter(|s| s.serial == serial && s.debug)?;
+        let session = s.run.as_mut()?.session_mut()?;
+        let client = session.client().clone();
+        let lane = session.take_debug_lane()?;
+        Some((client, lane))
+    }
+
     /// The client of the attached session.
     pub fn client(&self) -> Option<RuntimeClient> {
         let s = self.slot.as_ref()?;
@@ -539,6 +569,20 @@ impl RuntimeService {
         toolchain: Arc<Toolchain>,
         cx: &mut Context<Self>,
     ) {
+        self.start_with(kind, root, token, toolchain, Launch::default(), cx);
+    }
+
+    /// [`start`](Self::start) with `launch`: for the debugger (`+D`) or a run
+    /// configuration's command (DBG-10).
+    pub fn start_with(
+        &mut self,
+        kind: RunKind,
+        root: PathBuf,
+        token: TrustedProject,
+        toolchain: Arc<Toolchain>,
+        launch: Launch,
+        cx: &mut Context<Self>,
+    ) {
         if self.active() {
             cx.emit(RuntimeEvent::Notice(
                 "The app is already running: stop it first".into(),
@@ -562,21 +606,41 @@ impl RuntimeService {
             };
             let mix_exs = std::fs::read_to_string(root.join("mix.exs")).unwrap_or_default();
             let (tool, args) = command_for(kind, is_phoenix(&mix_exs));
-            let spec = toolchain
-                .command(tool)
-                .ok_or_else(|| format!("`{}` was not found in the toolchain", tool.name()))?
-                .args(args.iter().copied());
-            let mut command = String::from(tool.name());
-            for a in args {
-                command.push(' ');
-                command.push_str(a);
-            }
+            let (spec, command, owned_args) = match launch.custom {
+                Some((spec, text, args)) => (spec, text, Some(args)),
+                None => {
+                    let spec = toolchain
+                        .command(tool)
+                        .ok_or_else(|| format!("`{}` was not found in the toolchain", tool.name()))?
+                        .args(args.iter().copied());
+                    let mut command = String::from(tool.name());
+                    for a in args {
+                        command.push(' ');
+                        command.push_str(a);
+                    }
+                    (spec, command, None)
+                }
+            };
+            let spec = if launch.debug {
+                crate::debug_ui::launch::with_debugger(spec)
+            } else {
+                spec
+            };
             // The VM compiles the project before it boots: take the build root through the
             // job queue like any user compile (queued behind one, recorded, Expert yields;
             // not a `compile.redundant`), until the run leaves Starting.
-            let task = boot_task(args);
-            let req =
-                JobRequest::new(JobKind::Task(task.0.into()), &root).args(task.1.iter().copied());
+            let req = match &owned_args {
+                Some(a) => {
+                    let (task, rest) = crate::debug_ui::launch::boot_task_of(a);
+                    JobRequest::new(JobKind::Task(task), &root)
+                        .args(rest.iter().map(String::as_str))
+                }
+                None => {
+                    let task = boot_task(args);
+                    JobRequest::new(JobKind::Task(task.0.into()), &root)
+                        .args(task.1.iter().copied())
+                }
+            };
             let boot = job_queue()
                 .reserve(&token, &toolchain, req)
                 .map_err(|e| format!("could not start `{command}`: {e}"))?;
@@ -609,6 +673,7 @@ impl RuntimeService {
             boot.attach_run(run.status().identity.run_id);
             Ok::<_, String>((run, dist, command, root, project_app(&mix_exs), boot))
         });
+        let debug = launch.debug;
         cx.spawn(async move |this, cx| {
             let r = task.await;
             this.update(cx, |this, cx| {
@@ -617,6 +682,9 @@ impl RuntimeService {
                     Ok((run, dist, command, root, app, boot)) => {
                         this.dist = Some(dist);
                         this.install(kind, run, command, root, app, boot, cx);
+                        if let Some(s) = this.slot.as_mut() {
+                            s.debug = debug;
+                        }
                     }
                     Err(e) => {
                         ::log::warn!("runtime: {e}");
@@ -736,6 +804,7 @@ impl RuntimeService {
             remaining: Vec::new(),
             stop_error: None,
             nodes_fp: 0,
+            debug: false,
         });
         self.reset_models();
         perf::mark(Phase::RunVmStarted);
@@ -854,6 +923,7 @@ impl RuntimeService {
         let (Some(client), Some(slot)) = (self.client(), self.slot.as_mut()) else {
             return;
         };
+        cx.emit(RuntimeEvent::Attached(slot.serial));
         slot.waiting_for_app = slot.app.is_some();
         let app = slot.app.clone();
         let serial = slot.serial;

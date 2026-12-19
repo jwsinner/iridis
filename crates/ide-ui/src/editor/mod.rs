@@ -16,6 +16,9 @@
 
 mod adopt;
 pub mod breadcrumbs;
+mod completion_keys;
+mod debug_marks;
+pub use debug_marks::DebugMark;
 mod deps;
 pub mod elixir;
 pub mod format;
@@ -191,6 +194,8 @@ pub enum EditorsEvent {
     TestFileEdited(PathBuf),
     /// A click on a test marker in the gutter: the file and the zero-based row (D-02).
     GutterRun(PathBuf, usize),
+    /// Toggle the breakpoint at (file, 1-based line), in this module of the file (DBG-10).
+    Breakpoint(PathBuf, u32, Option<String>),
     /// A tab was opened (its git base is read next).
     TabOpened(PathBuf),
     /// A click on a git change bar: open the file's diff at this one-based line (C-09).
@@ -246,8 +251,12 @@ pub struct Editors {
     index: crate::windex::Handle,
     /// Files to open read-only (toolchain sources reached from the runtime view, E-04).
     read_only_next: Vec<PathBuf>,
+    /// The debugger's marks, tooltip, breakpoint editor and inline values (DBG-10).
+    debug: debug_marks::EditorDebug,
     /// The macro viewer's marks and hover, while it watches a file (C-18).
     macro_watch: Option<macro_marks::MacroWatch>,
+    /// The keys that insert a completion (ADR 0590; `completion_keys`).
+    completion_accept: crate::settings::CompletionAccept,
 }
 
 /// A bulk edit's reparse with what the worker derived from it (ADR 0431).
@@ -312,7 +321,9 @@ impl Editors {
             session_cursor: None,
             index: crate::windex::Handle::default(),
             read_only_next: Vec::new(),
+            debug: Default::default(),
             macro_watch: None,
+            completion_accept: Default::default(),
         }
     }
 
@@ -801,6 +812,11 @@ impl Editors {
         };
         let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
         self.tabs.insert(ix, tab);
+        // Elixir tabs keep the icon column, where breakpoints go (DBG-10, ADR 0552), so it
+        // does not appear (and shift the text) with the first breakpoint.
+        if self.tabs[ix].lang.is_elixir() {
+            Self::ensure_gutter(&mut self.tabs[ix], cx);
+        }
         self.lsp_open_tab(ix);
         self.diags_from_closed(ix, cx);
         if partial {
@@ -1024,16 +1040,26 @@ impl Editors {
                 column: Some(GutterColumn::Decorations),
                 ..
             } => return self.git_strip_press(row, cx),
+            InputHitArea::Gutter {
+                column: Some(GutterColumn::LineNumbers),
+                ..
+            } => return self.debug_gutter_press(row, Some(GutterColumn::LineNumbers), cx),
             _ => return false,
         }
         let marked = tab
             .gutter
             .as_ref()
             .is_some_and(|(_, g)| g.tests.borrow().binary_search_by_key(&row, |m| m.0).is_ok());
-        if marked {
+        // A breakpoint on a test's line wins the column (it is drawn there): clear it first.
+        let debug = tab
+            .gutter
+            .as_ref()
+            .is_some_and(|(_, g)| g.debug.borrow().binary_search_by_key(&row, |m| m.0).is_ok());
+        if marked && !debug {
             cx.emit(EditorsEvent::GutterRun(tab.path.clone(), row));
+            return true;
         }
-        marked
+        self.debug_gutter_press(row, Some(GutterColumn::Icons), cx)
     }
 
     /// Runs a bulk edit's reparse on a worker and installs it (ADR 0431). The worker also
@@ -2109,11 +2135,12 @@ impl Render for Editors {
         let active_path = active.path.clone();
         let conflict = active.conflict.is_some().then(|| active.title.clone());
         let mut editor = Editor::new(&active.state).bordered(false).h_full();
-        // Elixir: Rename… and Refactor ▸ first (C-19; ADR 0547), then the editor's own.
+        // Elixir: Rename… and Refactor ▸ first (C-19; ADR 0547), the debugger's (DBG-10),
+        // then the editor's own.
         if active.lang.is_elixir() {
             let state = active.state.downgrade();
             editor = editor.context_menu(move |menu, _, cx| {
-                let menu = crate::refactor::context_menu(menu);
+                let menu = crate::debug_ui::context_menu(crate::refactor::context_menu(menu));
                 match state.upgrade() {
                     Some(s) => gpui_kit::component::input::default_context_menu(
                         menu,
@@ -2146,21 +2173,29 @@ impl Render for Editors {
             .child(self.breadcrumbs.clone())
             .children(conflict.map(|title| self.render_conflict(title, cx)))
             .child(
-                div()
+                self.completion_keys(div(), cx)
                     .flex_1()
                     .min_h_0()
                     .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                        if ev.button == MouseButton::Left && this.gutter_press(ev, cx) {
+                        let taken = match ev.button {
+                            MouseButton::Left => this.gutter_press(ev, cx),
+                            MouseButton::Right => this.debug_gutter_menu(ev, cx),
+                            _ => false,
+                        };
+                        if taken {
                             cx.stop_propagation();
                         }
                     }))
-                    // The macro viewer's source hover (C-18): only while it marks this file.
-                    .when(self.macro_watching_active(), |d| {
-                        d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                            this.macro_mouse_move(ev.position, cx)
-                        }))
-                    })
-                    .child(editor),
+                    // The debugger's gutter hover (DBG-10) and the macro viewer's source hover
+                    // (C-18, only while it marks this file).
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                        this.debug_hover(ev, cx);
+                        if this.macro_watching_active() {
+                            this.macro_mouse_move(ev.position, cx);
+                        }
+                    }))
+                    .child(editor)
+                    .children(self.debug_overlay(cx)),
             )
             .when(crate::perf_edit::active(), |d| {
                 // Painted after the editor: the end of the frame's editor paint (ADR 0153).
