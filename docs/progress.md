@@ -1271,3 +1271,41 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Speed:** the 200 ms pause is gone (latest wins), the panel applies a difference, and the VM step is cheaper (quotes run as templates, no compile for a quote-body edit). Confirmed key → panel p95 on library 308.6 → 20.5 ms; on phoenix 20.3 ms; at load ~25 it is 42–44 ms.
   - **Echo:** not built, per the founder's ≤ 50 ms rule (ADR 0584).
   - **Budget:** the lead applied ADR 0583, `macro.expand` p95 ≤ 50 ms on library, replacing ADR 0505's 150 ms pause-to-panel budget.
+- **DBG-05 done on Linux** (ADRs 0570–0578, `docs/perf/dbg-05-values.md`, screenshots `docs/demo/img/dbg05-*.png` in both themes). Variables, evaluate in frame, watches, conditional, hit-count and log breakpoints, on DBG-03's session and in DBG-10's window.
+  - **Evaluation** (ADRs 0570, 0571):
+    - Each expression runs in a new short-lived process with the frame's binding and a 5 s timeout, never in the paused process.
+    - The stop's frame reader stays alive as the frame's holder, so the paused process's reductions do not change. The gated test checks this around every evaluation and page.
+    - The environment is the module's own at that line: `__MODULE__` and the source's `alias`, `import`, `require` and `use`.
+    - The engine (`iridis_dbg_eval:eval/3`) uses only OTP and Elixir's public `Code`, `Macro` and `Exception`, so C-20 can reuse it.
+  - **Values:**
+    - Results and variables page through `TermView<TermPart>` (ADR 0577).
+    - Masked fields stay masked in results, pages, watches and log lines. Secret values in the binding are also redacted from previews and error messages, so `raise inspect(account)` shows `*****` (ADR 0572).
+  - **Names** (ADR 0575):
+    - Rebound variables carry their earlier values.
+    - A macro's own (hygienic) variables are found through `elixir_erl` and labelled "from Macro".
+    - Functions a macro defined are labelled `generated`, with the macro and its call line.
+    - A regression the ide-runtime gated test caught is fixed: a capture's `&1` keeps its name.
+  - **Conditions, hit counts, log points** (ADR 0574):
+    - Conditions are compiled once per breakpoint and decided per hit, against a cached context.
+    - Hit counts: from hit, only hit, or every N, counted after the condition.
+    - Log points render `#{}`, never stop, and are capped at 1,000 a second.
+    - A condition that fails stops the process and shows the error at the breakpoint; it is never swallowed.
+  - **Trust** (G9; ADR 0573): evaluation, watches, conditions and log points run only in a trusted folder.
+    - The host turns them on in the engine with a valid grant, and off before anything else when trust is revoked.
+    - A running session now follows the folder's trust (`set_trust`).
+  - **Host API** (ADR 0576): `evaluate`, `add_watch`/`remove_watch`, `set_breakpoint_with`/`set_breakpoint_options`, `fetch_value`, `set_trust`. Answers live with each stop.
+  - **Engine features:** `evaluate`, `watches`, `conditions`, `log_points`, `hit_counts` and `value_pages`.
+  - **Window** (ADR 0578), filling DBG-10's empty states:
+    - The evaluate line evaluates in the selected frame on Enter, and the new **Console** tab keeps a transcript of results, errors and log messages.
+    - The **Watches** tab adds and removes watches and shows their values at each stop.
+    - The breakpoint editor's Condition, Log Message and Hit Count are real fields, disabled with a reason when the engine or trust does not allow them.
+    - The gutter has conditional, log point and failed-options marks, and the Breakpoints tab shows options, errors and counts.
+  - **Measured** (release; medians of 6 runs, load 5–21):
+    - Per hit: false condition 37 µs, hit count only 3.6 µs, log point 77 µs.
+    - Evaluation round trip about 0.5–1 ms, and 5–15 ms for the first evaluation in a module, which builds its environment.
+    - `debug.break` p95 0.52–0.57 ms at load 7 (DBG-04: 0.53 ms at load 6–9), so no regression.
+  - **Checks:** see the DBG-05 report.
+  - **Not done:**
+    - Results and watches are one-line previews with a tooltip; paging into them in the UI (`Children::Remote`) is a follow-up, though the API and engine serve it.
+    - The last line of `Vars.large/1` (116, the function's return tuple) is not breakable in OTP 29, so the large-value test stops at 115 and pages the map through an evaluation result.
+    - The founder's macOS and Windows checks (README "Debugger" steps 5–11).
