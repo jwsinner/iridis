@@ -38,6 +38,12 @@
 //! - [`format`]: `mix format` on an unsaved buffer (stdin, the file's path for the right
 //!   `.formatter.exs`), the fallback when Expert cannot format; trusted only.
 //!
+//! Ticket C-16:
+//!
+//! - [`new_project`]: the New Project wizard's core: templates and options, the exact
+//!   generator command lines, name checks, Mix archives, the predicted file tree, and
+//!   generating into a staging folder with Cancel.
+//!
 //! Decisions: ADR 0050 (window, Expert pin, Mix lock and JSON findings), ADR 0051
 //! (resolution order, version managers, shims, login shell), ADR 0370 ([`launch_env`]: what
 //! a Finder launch lacks), ADRs 0130-0135 (trust store,
@@ -52,6 +58,7 @@ pub mod inspect;
 pub mod jobs;
 pub mod launch_env;
 pub mod manager;
+pub mod new_project;
 pub mod probe;
 pub mod project;
 mod run;
