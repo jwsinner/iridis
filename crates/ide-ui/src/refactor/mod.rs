@@ -21,21 +21,22 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_mix::generators::ChangeKind;
 use ide_refactor::{
-    CallToPipe, ExtractAttribute, ExtractFunction, FunctionRename, InlineVariable,
-    IntroduceAlias, ModuleRename, PipeToCall, Plan, Project, Request, Severity, VariableRename,
+    CallToPipe, ExtractAttribute, ExtractFunction, FunctionRename, InlineVariable, IntroduceAlias,
+    Kind, ModuleRename, PipeToCall, Plan, Project, Request, Severity, VariableRename,
 };
 
 use crate::change_preview::{self, Built, FileRow, PreviewFile, RowState};
@@ -269,14 +270,12 @@ impl Spec {
                 range: range.clone(),
                 name,
             }),
-            Spec::ExtractAttribute { rel, range } => {
-                Request::ExtractAttribute(ExtractAttribute {
-                    rel: rel.clone(),
-                    range: range.clone(),
-                    name: name.trim_start_matches('@').to_owned(),
-                    all: o.all,
-                })
-            }
+            Spec::ExtractAttribute { rel, range } => Request::ExtractAttribute(ExtractAttribute {
+                rel: rel.clone(),
+                range: range.clone(),
+                name: name.trim_start_matches('@').to_owned(),
+                all: o.all,
+            }),
             Spec::IntroduceAlias { rel, offset } => Request::IntroduceAlias(IntroduceAlias {
                 rel: rel.clone(),
                 offset: *offset,
@@ -320,12 +319,42 @@ pub struct PlanInput {
     pub overlays: Vec<(PathBuf, Arc<str>)>,
     /// The workspace index (names taken in dependencies), when built.
     pub index: Option<Arc<crate::windex::Published>>,
+    /// The project as first read, reused while typing re-plans: the files it read stay
+    /// read. Apply checks every file is still as read (Preview Again reads afresh).
+    project: Mutex<Option<Arc<Project>>>,
+}
+
+impl PlanInput {
+    /// Planning input for `root` with these unsaved buffers.
+    pub fn new(
+        root: PathBuf,
+        overlays: Vec<(PathBuf, Arc<str>)>,
+        index: Option<Arc<crate::windex::Published>>,
+    ) -> Self {
+        PlanInput {
+            root,
+            overlays,
+            index,
+            project: Mutex::new(None),
+        }
+    }
+
+    fn project(&self) -> std::io::Result<Arc<Project>> {
+        let mut p = self.project.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = &*p {
+            return Ok(p.clone());
+        }
+        let scanned =
+            Arc::new(Project::scan(&self.root)?.with_overlays(self.overlays.iter().cloned()));
+        *p = Some(scanned.clone());
+        Ok(scanned)
+    }
 }
 
 /// Plans `req` and diffs the result (blocking: run it on a worker).
 pub fn plan_and_build(input: &PlanInput, req: &Request) -> (Plan, Built) {
-    let project = match Project::scan(&input.root) {
-        Ok(p) => p.with_overlays(input.overlays.iter().cloned()),
+    let project = match input.project() {
+        Ok(p) => p,
         Err(e) => {
             let mut plan = Plan::default();
             plan.conflicts.push(ide_refactor::Conflict {
@@ -356,6 +385,35 @@ fn preview_files(plan: &Plan) -> Vec<PreviewFile> {
         .collect()
 }
 
+/// The palette command of a refactoring.
+pub(crate) fn action_of(k: Kind) -> Box<dyn Action> {
+    match k {
+        Kind::Rename => Box::new(crate::actions::RenameSymbol),
+        Kind::PipeToCall => Box::new(crate::actions::ConvertPipeToCalls),
+        Kind::CallToPipe => Box::new(crate::actions::ConvertToPipe),
+        Kind::ExtractFunction => Box::new(crate::actions::ExtractFunction),
+        Kind::InlineVariable => Box::new(crate::actions::InlineVariable),
+        Kind::ExtractAttribute => Box::new(crate::actions::ExtractModuleAttribute),
+        Kind::IntroduceAlias => Box::new(crate::actions::IntroduceAlias),
+    }
+}
+
+/// The editor's context menu: Rename… and Refactor ▸ before its own items (Elixir only).
+pub(crate) fn context_menu(menu: NativeMenu) -> NativeMenu {
+    let mut sub = NativeMenu::new();
+    for k in Kind::ALL.into_iter().filter(|k| *k != Kind::Rename) {
+        sub = sub.menu(k.label(), action_of(k));
+    }
+    sub = sub.separator().menu(
+        "Undo Last Refactoring",
+        Box::new(crate::actions::UndoLastRefactoring),
+    );
+    menu.menu("Rename…", Box::new(crate::actions::RenameSymbol))
+        .menu("Refactor This…", Box::new(crate::actions::RefactorThis))
+        .submenu("Refactor", sub)
+        .separator()
+}
+
 /// Events for the workspace.
 pub enum RefactorEvent {
     /// Close the view.
@@ -369,6 +427,8 @@ pub enum RefactorEvent {
     },
     /// Undo the last apply.
     Undo,
+    /// Plan again from the files as they are now (after Apply found some changed).
+    Refresh,
     /// Open a project file at a 0-based line.
     Open {
         /// The file.
@@ -421,12 +481,7 @@ pub struct RefactorView {
 
 impl RefactorView {
     /// A view for `spec`, planning at once.
-    pub fn new(
-        spec: Spec,
-        input: PlanInput,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(spec: Spec, input: PlanInput, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subs = Vec::new();
         let name = spec.name_field().map(|(_, value, sel)| {
             let st = cx.new(|cx| InputState::new(window, cx).default_value(value));
@@ -466,16 +521,6 @@ impl RefactorView {
         };
         v.replan(false, cx);
         v
-    }
-
-    /// What it refactors.
-    pub fn spec(&self) -> &Spec {
-        &self.spec
-    }
-
-    /// The plan shown, if any.
-    pub fn plan(&self) -> Option<Arc<Plan>> {
-        self.ready.as_ref().map(|r| r.plan.clone())
     }
 
     fn name_value(&self, cx: &App) -> String {
@@ -638,7 +683,6 @@ impl RefactorView {
             summary,
             undone: false,
         });
-        window_blur_name(self, cx);
         cx.notify();
     }
 
@@ -652,28 +696,19 @@ impl RefactorView {
         cx.notify();
     }
 
+    /// Plans again from `input` (the files as they are now).
+    pub fn set_input(&mut self, input: PlanInput, cx: &mut Context<Self>) {
+        self.input = Arc::new(input);
+        if let Some(r) = &mut self.ready {
+            r.stale.clear();
+        }
+        self.replan(false, cx);
+    }
+
     /// The view was shown (again): the first frame's time is logged once.
     pub fn opened(&mut self, at: Instant, cx: &mut Context<Self>) {
         self.opened_at = Some(at);
         cx.notify();
-    }
-
-    /// Focus for the workspace to restore (the name field, else the view).
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        match &self.name {
-            Some(n) if self.applied.is_none() => {
-                let h = n.read(cx).focus_handle(cx);
-                window.focus(&h, cx);
-            }
-            _ => window.focus(&self.focus, cx),
-        }
-    }
-}
-
-/// After apply the name can't change.
-fn window_blur_name(v: &mut RefactorView, cx: &mut Context<RefactorView>) {
-    if let Some(n) = &v.name {
-        n.update(cx, |s, cx| s.set_disabled(true, cx));
     }
 }
 
@@ -759,19 +794,20 @@ impl RefactorView {
         let mut opts = div().flex().flex_wrap().items_center().gap(space::S4);
         let o = self.opts;
         let mut any = false;
-        let mut check = |id: &'static str, label: &'static str, on: bool, f: fn(&mut Options, bool)| {
-            any = true;
-            opts = std::mem::replace(&mut opts, div()).child(
-                Checkbox::new(id)
-                    .label(label)
-                    .checked(on)
-                    .disabled(locked)
-                    .on_click(cx.listener(move |this, v: &bool, _, cx| {
-                        let v = *v;
-                        this.set_opt(|o| f(o, v), cx)
-                    })),
-            );
-        };
+        let mut check =
+            |id: &'static str, label: &'static str, on: bool, f: fn(&mut Options, bool)| {
+                any = true;
+                opts = std::mem::replace(&mut opts, div()).child(
+                    Checkbox::new(id)
+                        .label(label)
+                        .checked(on)
+                        .disabled(locked)
+                        .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                            let v = *v;
+                            this.set_opt(|o| f(o, v), cx)
+                        })),
+                );
+            };
         match &self.spec {
             Spec::Module { .. } => {
                 check("rf-nested", "Nested modules", o.nested, |o, v| o.nested = v);
@@ -789,9 +825,12 @@ impl RefactorView {
                 });
             }
             Spec::ExtractAttribute { .. } => {
-                check("rf-all", "Replace every occurrence in the module", o.all, |o, v| {
-                    o.all = v
-                });
+                check(
+                    "rf-all",
+                    "Replace every occurrence in the module",
+                    o.all,
+                    |o, v| o.all = v,
+                );
             }
             _ => {}
         }
@@ -835,16 +874,13 @@ impl RefactorView {
                 .gap(space::S2)
                 .px(space::S3)
                 .py(space::S2)
-                .child(
-                    div()
-                        .text_ui()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(if plan.files.is_empty() {
-                            "No changes".to_owned()
-                        } else {
-                            parts.join(" · ")
-                        }),
-                )
+                .child(div().text_ui().font_weight(FontWeight::SEMIBOLD).child(
+                    if plan.files.is_empty() {
+                        "No changes".to_owned()
+                    } else {
+                        parts.join(" · ")
+                    },
+                ))
                 .when(self.planning.is_some(), |d| {
                     d.child(Spinner::new().small().color(p.text_muted))
                 })
@@ -894,18 +930,23 @@ impl RefactorView {
             col = col.child(
                 ui::banner(Tone::Danger, IconName::TriangleAlert, cx)
                     .child(
-                        div().flex_1().min_w_0().flex().flex_col().child(format!(
-                            "{} changed since the preview, so nothing was written.",
-                            plural(r.stale.len(), "file", "files")
-                        ))
-                        .child(hint(first, cx)),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(format!(
+                                "{} changed since the preview, so nothing was written.",
+                                plural(r.stale.len(), "file", "files")
+                            ))
+                            .child(hint(first, cx)),
                     )
                     .child(
                         Button::new("rf-again")
                             .label("Preview Again")
                             .outline()
                             .small()
-                            .on_click(cx.listener(|this, _, _, cx| this.replan(false, cx))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(RefactorEvent::Refresh))),
                     ),
             );
         }
@@ -939,12 +980,11 @@ impl RefactorView {
                                     .size(icon::SM)
                                     .text_color(p.text_muted),
                             )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_small()
-                                    .child(format!("{}:{}", note.rel, note.line + 1)),
-                            )
+                            .child(div().flex_none().text_small().child(format!(
+                                "{}:{}",
+                                note.rel,
+                                note.line + 1
+                            )))
                             .child(
                                 mono(note.excerpt.trim().to_owned(), cx)
                                     .min_w_0()
@@ -991,10 +1031,7 @@ impl RefactorView {
                                 .size(icon::XS)
                                 .text_color(p.text_muted),
                             )
-                            .child(ui::section_label(
-                                format!("May Also Be Affected ({n})"),
-                                cx,
-                            ))
+                            .child(ui::section_label(format!("May Also Be Affected ({n})"), cx))
                             .child(hint("not edited: check these by hand", cx))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_notes = !this.show_notes;
@@ -1232,7 +1269,9 @@ impl Render for RefactorView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .when(self.working.is_some(), |d| d.opacity(design::opacity::DISABLED))
+                    .when(self.working.is_some(), |d| {
+                        d.opacity(design::opacity::DISABLED)
+                    })
                     .child(self.render_body(cx)),
             )
             .child(self.render_footer(cx))
@@ -1250,7 +1289,10 @@ mod tests {
             from: "Shop.Catalog".into(),
         };
         let (label, value, sel) = spec.name_field().unwrap();
-        assert_eq!((label, value.as_str(), sel), ("New name", "Shop.Catalog", 5..12));
+        assert_eq!(
+            (label, value.as_str(), sel),
+            ("New name", "Shop.Catalog", 5..12)
+        );
         let o = Options {
             tests: false,
             ..Options::default()

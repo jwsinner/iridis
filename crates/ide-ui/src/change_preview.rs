@@ -208,10 +208,13 @@ pub fn file_row<V: 'static>(
                         .child(dir),
                 ),
         )
-        .children(
-            st.note
-                .map(|n| div().flex_none().text_caption().text_color(p.text_muted).child(n)),
-        )
+        .children(st.note.map(|n| {
+            div()
+                .flex_none()
+                .text_caption()
+                .text_color(p.text_muted)
+                .child(n)
+        }))
         .children(st.badge.map(|b| ui::badge(b, Some(Tone::Danger), cx)))
         .child(
             div()
@@ -224,7 +227,11 @@ pub fn file_row<V: 'static>(
                     d.child(div().text_color(p.success).child(format!("+{}", row.added)))
                 })
                 .when(!row.binary && row.removed > 0, |d| {
-                    d.child(div().text_color(p.danger).child(format!("−{}", row.removed)))
+                    d.child(
+                        div()
+                            .text_color(p.danger)
+                            .child(format!("−{}", row.removed)),
+                    )
                 }),
         )
         .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))

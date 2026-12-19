@@ -40,6 +40,7 @@ mod picker;
 mod prefetch;
 mod problems;
 mod recovery;
+mod refactor;
 mod references;
 mod runtime_ui;
 mod search_panel;

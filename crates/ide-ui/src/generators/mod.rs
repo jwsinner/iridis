@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffMode, DiffState};
+use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
@@ -38,8 +38,8 @@ use ide_mix::generators::fields::ARRAY_INNER;
 use ide_mix::generators::spec::{Checks, SpecField};
 use ide_mix::generators::steps::{RouteScope, add_routes};
 use ide_mix::generators::{
-    Available, ChangeKind, ChangeSet, Conflict, ConflictReason, Control, Field, FieldType, GenSpec,
-    Generator, HashingLib, PostStep, Preview, PreviewEvent, SIMPLE_TYPES, Scope, Stage, StepAction,
+    Available, ChangeSet, Conflict, ConflictReason, Control, Field, FieldType, GenSpec, Generator,
+    HashingLib, PostStep, Preview, PreviewEvent, SIMPLE_TYPES, Scope, Stage, StepAction,
 };
 use ide_mix::new_project::MixCommand;
 
@@ -2323,7 +2323,8 @@ pub fn context_hint(rel: &str, app: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeKind, ChangeSet, build, context_hint};
+    use super::{ChangeSet, build, context_hint};
+    use ide_mix::generators::ChangeKind;
 
     #[test]
     fn the_files_menu_suggests_a_context() {

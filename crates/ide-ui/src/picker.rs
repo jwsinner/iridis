@@ -191,6 +191,8 @@ pub enum PickerMode {
     Commands,
     /// Modules and functions.
     Symbols,
+    /// The refactorings at the editor's cursor (C-19, Ctrl/Cmd+.).
+    Refactor,
 }
 
 /// Emitted to the workspace.
@@ -239,6 +241,7 @@ impl Picker {
             PickerMode::Files => "Go to file…",
             PickerMode::Commands => "Type a command…",
             PickerMode::Symbols => "Go to module or function…  (e.g. acc dep)",
+            PickerMode::Refactor => "Refactor…",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(
@@ -532,6 +535,7 @@ impl Render for Picker {
                                 PickerMode::Files => "files",
                                 PickerMode::Commands => "commands",
                                 PickerMode::Symbols => "symbols · syntactic",
+                                PickerMode::Refactor => "refactorings at the cursor",
                             })
                             .child(div().ml_auto().child(if matching > count {
                                 format!("top {count} of {matching} matches · {total}")

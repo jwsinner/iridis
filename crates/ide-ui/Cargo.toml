@@ -35,6 +35,7 @@ ide-doc = { path = "../ide-doc" }
 regex = "1"
 ide-search = { path = "../ide-search" }
 ide-mix = { path = "../ide-mix" }
+ide-refactor = { path = "../ide-refactor" }
 # The toolchain doctor and installer (C-14; ADRs 0380-0387).
 ide-toolchain = { path = "../ide-toolchain" }
 ide-lsp = { path = "../ide-lsp" }
