@@ -30,6 +30,7 @@ Release build, `iridis-linux-run:spike`, llvmpipe under Xvfb at 1680×1000. Each
 | Scenario | first expansion (VM boot) | applied p50 / p95 | pause_to_panel p50 / p95 / max | key_to_panel p95 |
 |---|---:|---:|---:|---:|
 | library `lib/sample_bank/macros.ex:14:32` (`defconst`, authoring) | 883 ms (798) | 22.6 / 47.7 | 108.0 / 110.3 / 111.8 | 309.9 |
+| library, after merging main (DBG-02 helper) | 834 ms (728) | 20.1 / 63.8 | 108.0 / 113.9 / 151.8 | 314.0 |
 | library, earlier build | 963 ms (862) | 19.9 / 28.7 | 108.1 / 110.6 / 111.0 | 310.7 |
 | phoenix `lib/shop_web.ex:21:22` (`controller/0`, authoring) | 1,627 ms (1,480) | 35.5 / 46.0 | 102.1 / 111.4 / 139.8 | 311.2 |
 | library, macro raises (1 edit) | 1,059 ms (957) | 29.8 | 104.8 | 304.9 |
