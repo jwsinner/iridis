@@ -23,7 +23,7 @@
 -export([start/2, stop/1, request/4, policy/2, after_request/2, paused/1, resumed/1,
          sync_raises/2, is_raise_line/1, raise_point/1, raise_site/4, raise_stopped/2,
          frames/1, valid_scope/1, in_scope/2, match/2, rewrite/1, preview/1, preview/2,
-         preview/3, message_kind/1, mailbox/5, kind_of/1, exception_message/1,
+         preview/3, message_kind/1, mailbox/5, kind_of/1, exception_message/1, exception/2,
          project_module/2, analyse/1]).
 %% A mailbox longer than this is counted, not copied (`process_info(_, messages)` copies the
 %% whole queue: there is no bounded read).
@@ -336,8 +336,8 @@ raise_site(Pid, Line, Tables, #{raise := true}) ->
                     {ok, case Reason of
                              {ok, R} ->
                                  _ = raise_stopped(Pid, R),
-                                 Base#{kind => kind_of(R), message => exception_message(R),
-                                       preview => preview(R)};
+                                 {Kind, Msg} = exception(Class, R),
+                                 Base#{kind => Kind, message => Msg, preview => preview(R)};
                              error ->
                                  Base#{kind => undefined, message => undefined,
                                        preview => <<"(not readable)">>}
@@ -404,7 +404,69 @@ kind_of(_) -> undefined.
 -spec exception_message(term()) -> binary() | undefined.
 exception_message(#{'__exception__' := true, message := M}) when is_binary(M) ->
     cut(M, 2000);
+exception_message(#{'__struct__' := S, '__exception__' := true} = E) ->
+    struct_message(atom_to_binary(S, utf8), E);
 exception_message(_) ->
+    undefined.
+
+%% The kind and message of an exception as an Elixir developer reads them: in a VM that
+%% runs Elixir, an Erlang error is named by the exception Elixir turns it into (`{badkey,
+%% K}` is a `KeyError`, as Logger prints it), with that exception's message built from
+%% previews (no user code: no `message/1`, no Inspect implementations). Elsewhere, and for
+%% throws and exits, the reason's own tag.
+-spec exception(atom(), term()) -> {binary() | undefined, binary() | undefined}.
+exception(error, R) when not is_map(R) ->
+    case erlang:module_loaded('Elixir.Kernel') andalso erlang_error(R) of
+        {Kind, Msg} -> {<<"Elixir.", Kind/binary>>, Msg};
+        _ -> {kind_of(R), undefined}
+    end;
+exception(_Class, R) ->
+    {kind_of(R), exception_message(R)}.
+
+erlang_error(badarg) -> {<<"ArgumentError">>, <<"argument error">>};
+erlang_error(badarith) ->
+    {<<"ArithmeticError">>, <<"bad argument in arithmetic expression">>};
+erlang_error(system_limit) -> {<<"SystemLimitError">>, <<"a system limit has been reached">>};
+erlang_error(function_clause) -> {<<"FunctionClauseError">>, <<"no function clause matching">>};
+erlang_error(undef) -> {<<"UndefinedFunctionError">>, <<"undefined function">>};
+erlang_error({badkey, K}) -> {<<"KeyError">>, <<"key ", (preview(K, 240))/binary, " not found">>};
+erlang_error({badmap, T}) -> {<<"BadMapError">>, <<"expected a map, got: ", (preview(T, 240))/binary>>};
+erlang_error({badmatch, T}) ->
+    {<<"MatchError">>, <<"no match of right hand side value: ", (preview(T, 240))/binary>>};
+erlang_error({case_clause, T}) ->
+    {<<"CaseClauseError">>, <<"no case clause matching: ", (preview(T, 240))/binary>>};
+erlang_error({try_clause, T}) ->
+    {<<"TryClauseError">>, <<"no try clause matching: ", (preview(T, 240))/binary>>};
+erlang_error({with_clause, T}) ->
+    {<<"WithClauseError">>, <<"no with clause matching: ", (preview(T, 240))/binary>>};
+erlang_error({badfun, T}) ->
+    {<<"BadFunctionError">>, <<"expected a function, got: ", (preview(T, 240))/binary>>};
+erlang_error({badarity, {F, Args}}) when is_function(F), is_list(Args) ->
+    {<<"BadArityError">>, <<(preview(F, 120))/binary, " called with ",
+                            (integer_to_binary(length(Args)))/binary, " argument(s)">>};
+erlang_error(_) -> false.
+
+%% Messages of Elixir's own exceptions whose `message` field is empty (computed by
+%% `message/1`, which the helper does not call).
+struct_message(<<"Elixir.KeyError">>, #{key := K}) ->
+    <<"key ", (preview(K, 240))/binary, " not found">>;
+struct_message(<<"Elixir.MatchError">>, #{term := T}) ->
+    <<"no match of right hand side value: ", (preview(T, 240))/binary>>;
+struct_message(<<"Elixir.CaseClauseError">>, #{term := T}) ->
+    <<"no case clause matching: ", (preview(T, 240))/binary>>;
+struct_message(<<"Elixir.BadMapError">>, #{term := T}) ->
+    <<"expected a map, got: ", (preview(T, 240))/binary>>;
+struct_message(Kind, #{module := M, function := F, arity := A})
+  when (Kind =:= <<"Elixir.FunctionClauseError">> orelse
+        Kind =:= <<"Elixir.UndefinedFunctionError">>),
+       is_atom(M), is_atom(F), is_integer(A) ->
+    Fun = <<(module_name(M))/binary, ".", (atom_to_binary(F, utf8))/binary, "/",
+            (integer_to_binary(A))/binary>>,
+    case Kind of
+        <<"Elixir.FunctionClauseError">> -> <<"no function clause matching in ", Fun/binary>>;
+        _ -> <<"function ", Fun/binary, " is undefined or private">>
+    end;
+struct_message(_, _) ->
     undefined.
 
 %% Frames as the IDE sees them: a raise point's line is its site's, its variables hidden.
@@ -738,8 +800,12 @@ p(T, _, B, _) when is_function(T) ->
     {arity, A} = erlang:fun_info(T, arity),
     out(iolist_to_binary(["#Function<", module_name(M), ".", atom_to_binary(N, utf8), "/",
                           integer_to_binary(A), ">"]), B);
-p(T, D, B, S) when is_tuple(T) ->
+p(T, D, B, S) when is_tuple(T), tuple_size(T) =< ?P_ELEMS ->
     seq(<<"{">>, tuple_to_list(T), <<"}">>, D, B, S, fun p/4);
+p(T, D, B, S) when is_tuple(T) ->
+    %% Only what is printed is copied out (a large tuple is cut at P_ELEMS anyway).
+    Head = [element(I, T) || I <- lists:seq(1, ?P_ELEMS + 1)],
+    seq(<<"{">>, Head, <<"}">>, D, B, S, fun p/4);
 p([], _, B, _) -> out(<<"[]">>, B);
 p(T, D, B, S) when is_list(T) ->
     case keyword(T) of
@@ -747,13 +813,14 @@ p(T, D, B, S) when is_list(T) ->
         false -> list(T, D, B, S)
     end;
 p(#{'__struct__' := Mod} = T, D, B, S) when is_atom(Mod) ->
-    Fields = lists:sort([{K, V} || K := V <- T, K =/= '__struct__', K =/= '__exception__']),
+    Fields = [KV || {K, _} = KV <- map_head(T, ?P_ELEMS + 3),
+                    K =/= '__struct__', K =/= '__exception__'],
     {Head, B1} = out([<<"%">>, module_name(Mod), <<"{">>], B),
     {Body, B2} = items(Fields, D, B1, S, fun(KV, D1, Bx, S1) -> kw(KV, D1, Bx, S1) end),
     {Tail, B3} = out(<<"}">>, B2),
     {[Head, Body, Tail], B3};
 p(T, D, B, S) when is_map(T) ->
-    KVs = lists:sort(maps:to_list(T)),
+    KVs = map_head(T, ?P_ELEMS + 1),
     case lists:all(fun({K, _}) -> is_atom(K) andalso simple_atom(K) end, KVs) of
         true ->
             seq(<<"%{">>, KVs, <<"}">>, D, B, S, fun(KV, D1, B1, S1) -> kw(KV, D1, B1, S1) end);
@@ -765,6 +832,19 @@ p(_, _, B, _) ->
 
 out(Bin, B) ->
     {Bin, B - iolist_size(Bin)}.
+
+%% The first N pairs of a map without copying the rest: a small map (flatmap, at most 32
+%% keys) in key order, as Elixir's inspect prints it; a larger one in the map's own order
+%% (inspect prints those unordered too). The cost is bounded by N, not the map's size: a
+%% GenServer state of 100k keys previews as fast as one of ten.
+map_head(M, N) when map_size(M) =< 32 ->
+    lists:sublist(lists:sort(maps:to_list(M)), N);
+map_head(M, N) ->
+    map_take(maps:next(maps:iterator(M)), N, []).
+
+map_take(none, _, Acc) -> lists:reverse(Acc);
+map_take(_, 0, Acc) -> lists:reverse(Acc);
+map_take({K, V, I}, N, Acc) -> map_take(maps:next(I), N - 1, [{K, V} | Acc]).
 
 seq(Open, Items, Close, D, B, S, F) ->
     {O, B1} = out(Open, B),

@@ -172,6 +172,21 @@ pub fn shop() -> &'static Shop {
             dir.join("lib/shop/stepping.ex"),
         )
         .unwrap();
+        // DBG-07's lab: a GenServer, a module never instrumented, a controller that raises.
+        let support = repo().join("crates/ide-debug/tests/support");
+        std::fs::copy(support.join("beam_lab.ex"), dir.join("lib/shop/beam_lab.ex")).unwrap();
+        std::fs::copy(
+            support.join("beam_lab_controller.ex"),
+            dir.join("lib/shop_web/controllers/beam_lab_controller.ex"),
+        )
+        .unwrap();
+        let router = dir.join("lib/shop_web/router.ex");
+        let text = std::fs::read_to_string(&router).unwrap();
+        let api = "    get \"/products\", ProductController, :index\n";
+        assert!(text.contains(api), "the fixture's /api scope");
+        let routes = "    get \"/beam_lab/ok\", BeamLabController, :ok\n    \
+                      get \"/beam_lab/raise/:n\", BeamLabController, :raise_it\n";
+        std::fs::write(&router, text.replace(api, &format!("{api}{routes}"))).unwrap();
         let cfg = dir.join("config/dev.exs");
         let text = std::fs::read_to_string(&cfg).unwrap();
         let start = text.find("  watchers: [").unwrap();

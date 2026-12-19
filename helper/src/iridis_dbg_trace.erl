@@ -110,6 +110,11 @@ options(T, Opts) ->
 -spec init(pid(), pid(), fun(), {pid(), reference()}) -> ok.
 init(Agent, Owner, Secret, {Parent, Ref}) ->
     process_flag(message_queue_data, off_heap),
+    %% Low priority: a traced process's trace messages make this process runnable in the
+    %% traced process's run queue, ahead of whoever it answers next; at normal priority the
+    %% history's previews were paid by the traced call's caller (+10 µs a call, ADR 0605).
+    %% Under sustained load the backlog guard stops recording instead.
+    process_flag(priority, low),
     _ = put(iridis_dbg_secret, Secret),
     case ?TRY(register(?NAME, self())) of
         true ->
@@ -312,6 +317,10 @@ hist_patterns(H) ->
                                                     [{'_', [], [{exception_trace}]}], [local])),
                             [?TRY(trace:function(S, {M, F, A}, [{'_', [], []}], [local]))
                              || {F, A} <- Loops],
+                            %% Generated reflection (Logger and the runtime call these while a
+                            %% process crashes): noise in a history.
+                            [?TRY(trace:function(S, {M, F, A}, false, [local]))
+                             || {F, A} <- [{module_info, 0}, {module_info, 1}, {'__info__', 1}]],
                             Acc#{M => Md5}
                     end
             end, #{}, Mods),
@@ -517,9 +526,9 @@ notice(Pid, MFA, Class, Value, H) ->
         true ->
             H1;
         false ->
+            {Kind, Msg} = iridis_dbg_beam:exception(Class, Value),
             event(raised, #{pid => Pid, mfa => MFA, class => Class,
-                            kind => iridis_dbg_beam:kind_of(Value),
-                            message => iridis_dbg_beam:exception_message(Value),
+                            kind => Kind, message => Msg,
                             preview => iridis_dbg_beam:preview(Value),
                             registered_name => registered_name(Pid),
                             t => os:system_time(nanosecond)}, H1),
@@ -593,12 +602,12 @@ emit_crash(Pid, H) ->
         {#{info := Info}, Crashes} ->
             {History, Total} = ring_tail(Pid, H),
             Reason = maps:get(reason, Info, undefined),
+            Class = maps:get(class, Info, exit),
+            {Kind, Msg} = iridis_dbg_beam:exception(Class, Reason),
             Ev = #{pid => Pid,
                    registered_name => maps:get(registered_name, Info, undefined),
                    initial_call => maps:get(initial_call, Info, undefined),
-                   class => maps:get(class, Info, exit),
-                   kind => iridis_dbg_beam:kind_of(Reason),
-                   message => iridis_dbg_beam:exception_message(Reason),
+                   class => Class, kind => Kind, message => Msg,
                    reason => iridis_dbg_beam:preview(Reason),
                    stack => stack_view(maps:get(stack, Info, [])),
                    last_message => case maps:find(last_message, Info) of
