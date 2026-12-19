@@ -36,6 +36,9 @@ Option E (`ide_mix::generators::scratch`):
   folder keeps the project's name (Phoenix derives names from it). The cache is
   `paths::cache_dir()`.
 - `File::try_lock` on `lock`: a second preview of the same project gets `Busy`, not a race.
+  `prepare` retries for up to 250 ms first: `flock` is shared with a child between `fork`
+  and `exec`, so another thread spawning a process can make a just-released lock look held
+  (seen as a flaky unit test under load).
 - A mirror manifest records, per copied file, the project's size and mtime and the
   scratch's; the next preview copies only files whose project stat changed or whose
   scratch copy the last run changed, deletes files the last run created, and never follows

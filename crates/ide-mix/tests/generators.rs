@@ -18,7 +18,6 @@
 //! ```
 
 #[path = "../../../fixtures/support/fixture_paths.rs"]
-#[allow(dead_code)]
 mod fixture_paths;
 
 use std::collections::{BTreeMap, BTreeSet};

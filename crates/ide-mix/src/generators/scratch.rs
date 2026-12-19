@@ -56,6 +56,9 @@ const SKIP_IN_MIX_ROOT: &[&str] = &[
 /// A scratch entry unused for this long is removed by the next [`Scratch::prepare`].
 pub const STALE_AFTER: Duration = Duration::from_secs(14 * 24 * 3600);
 
+/// How long [`Scratch::prepare`] retries a held lock before it reports [`ScratchError::Busy`].
+const LOCK_WAIT: Duration = Duration::from_millis(250);
+
 /// Why the scratch copy could not be prepared.
 #[derive(Debug)]
 pub enum ScratchError {
@@ -344,10 +347,18 @@ impl Scratch {
             .truncate(false)
             .write(true)
             .open(entry.join("lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Err(ScratchError::Busy),
-            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        // `flock` is shared with a child between `fork` and `exec`, so a lock just released
+        // can look held for a moment while another thread spawns a process: retry briefly.
+        let until = Instant::now() + LOCK_WAIT;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(fs::TryLockError::WouldBlock) => return Err(ScratchError::Busy),
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
         }
         // The lock file's mtime is the entry's last use (for the sweep).
         let _ = lock.set_modified(SystemTime::now());
