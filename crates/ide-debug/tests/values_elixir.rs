@@ -729,14 +729,23 @@ fn conditions_hit_counts_log_points_and_their_costs_on_phoenix() {
             .is_some_and(|b| b.state.is_armed())
     })
     .unwrap();
-    resume(&s, p.handle);
-    let p = paused_at(&s, 128, None);
+    // The same process stops again at once (n == 2): wait for that stop, not for a gap.
+    let h = p.handle;
+    s.resume(h).unwrap();
+    let snap = wait_for(&s, W, |snap| {
+        snap.paused(h)
+            .is_some_and(|q| !q.resuming && table(q).iter().any(|(n, v, ..)| n == "n" && v == "2"))
+    })
+    .unwrap_or_else(|snap| panic!("no stop at n == 2: {:?}", snap.paused(h).map(table)));
     assert!(
-        table(&p).iter().any(|(n, v, ..)| n == "n" && v == "2"),
-        "{:?}",
-        table(&p)
+        snap.paused(h)
+            .unwrap()
+            .stop
+            .paused
+            .condition_error
+            .is_none()
     );
-    resume(&s, p.handle);
+    resume(&s, h);
 
     // Hit counts: every 3rd counted hit, after the condition (n odd: 9, 7, 5, 3, 1).
     s.set_breakpoint_options(

@@ -196,7 +196,7 @@ mark(#{definitions := Defs} = Map) ->
 
 mark_t({Name, Meta, Ctx} = V, {N, Occ} = Acc)
   when is_atom(Name), is_list(Meta), is_atom(Ctx), Ctx =/= nil ->
-    case lists:keymember(version, 1, Meta) of
+    case lists:keymember(version, 1, Meta) andalso not compiler_context(Ctx) of
         true ->
             Col = case lists:keyfind(column, 1, Meta) of
                       {column, C} -> C;
@@ -216,6 +216,14 @@ mark_t([H | T], Acc) ->
     {[H1 | T1], Acc2};
 mark_t(X, Acc) ->
     {X, Acc}.
+
+%% The compiler's own variables (the `&1` of a capture is `{'_&', _, elixir_fn}`) are not a
+%% macro's: they keep the plain `_N` naming, where a capture shows `&N`.
+compiler_context(Ctx) ->
+    case atom_to_binary(Ctx, utf8) of
+        <<"elixir_", _/binary>> -> true;
+        _ -> false
+    end.
 
 %% The forms with the sentinel columns put back, and #{{Name, Arity} => [{Lo, Hi,
 %% #{ErlVar => {ElixirName, Macro}}}]} per function clause (names as binaries).
