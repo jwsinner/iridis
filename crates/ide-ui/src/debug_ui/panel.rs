@@ -928,6 +928,22 @@ impl DebugPanel {
             let summary = t.summary(n);
             let more = node.more;
             let rebound = node.rebound;
+            // DBG-05: earlier values of a rebound name, and a macro's own variable.
+            let history: Vec<String> = node
+                .about
+                .as_ref()
+                .map(|a| {
+                    a.history
+                        .iter()
+                        .map(|h| h.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let from_macro: Option<SharedString> = node
+                .about
+                .as_ref()
+                .and_then(|a| a.from_macro.as_deref())
+                .map(|m| m.to_owned().into());
             let open = node.open;
             let depth = node.depth as f32;
             let full: SharedString = if super::value::is_cut(value) {
@@ -968,14 +984,38 @@ impl DebugPanel {
                         )
                     }))
                     .child(div().flex_none().text_color(p.text).child(name))
+                    .when_some(from_macro, |d, m| {
+                        let tip: SharedString = format!(
+                            "Bound by the {m} macro. It is the macro's own variable (hygiene), \
+                             not one of yours with the same name."
+                        )
+                        .into();
+                        d.child(
+                            div()
+                                .id(("dbg-var-macro", ix))
+                                .child(ui::badge(format!("from {m}"), None, cx))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                }),
+                        )
+                    })
                     .when(rebound > 0, |d| {
-                        let tip: SharedString = match rebound {
-                            1 => "Rebound once before this line; this is the latest value".into(),
+                        let mut tip = match rebound {
+                            1 => {
+                                "Rebound once before this line; this is the latest value".to_owned()
+                            }
                             r => format!(
                                 "Rebound {r} times before this line; this is the latest value"
-                            )
-                            .into(),
+                            ),
                         };
+                        if !history.is_empty() {
+                            tip.push_str("\n\nEarlier, newest first:");
+                            for h in &history {
+                                tip.push_str("\n  ");
+                                tip.push_str(h);
+                            }
+                        }
+                        let tip: SharedString = tip.into();
                         d.child(
                             div()
                                 .id(("dbg-var-rebound", ix))

@@ -843,11 +843,28 @@ impl DebugService {
         };
         let vars = frame_vars(&p, f.no);
         match vars {
-            Some((vs, text)) => {
-                self.tree = VarTree::new(vs.iter().map(|v| VarIn {
-                    name: text.get(v.name),
-                    value: text.get(v.value),
-                    rebound: v.rebound,
+            Some((vs, set, text)) => {
+                self.tree = VarTree::new(vs.iter().map(|v| {
+                    let from_macro = v
+                        .macro_module
+                        .map(|m| present::module_name(text.get(m)).into());
+                    let history: Vec<Box<str>> = set
+                        .history_of(v)
+                        .iter()
+                        .map(|h| text.get(*h).into())
+                        .collect();
+                    let about = (from_macro.is_some() || !history.is_empty()).then(|| {
+                        Box::new(value::VarAbout {
+                            from_macro,
+                            history,
+                        })
+                    });
+                    VarIn {
+                        name: text.get(v.name),
+                        value: text.get(v.value),
+                        rebound: v.rebound,
+                        about,
+                    }
                 }));
                 self.tree.reopen(&open);
             }
@@ -927,7 +944,7 @@ pub fn stack(p: &Paused) -> (&FrameSet, &Text) {
 }
 
 /// The variables of frame number `no`, from the stop (the top frame) or a FRAMES answer.
-fn frame_vars(p: &Paused, no: u32) -> Option<(&[ide_debug::decode::Var], &Text)> {
+fn frame_vars(p: &Paused, no: u32) -> Option<(&[ide_debug::decode::Var], &FrameSet, &Text)> {
     let has = |set: &FrameSet| -> Option<Frame> {
         set.frames
             .iter()
@@ -937,10 +954,10 @@ fn frame_vars(p: &Paused, no: u32) -> Option<(&[ide_debug::decode::Var], &Text)>
     if let Some(f) = &p.frames
         && let Some(fr) = has(&f.frames)
     {
-        return Some((f.frames.vars_of(&fr), &f.text));
+        return Some((f.frames.vars_of(&fr), &f.frames, &f.text));
     }
     let fr = has(&p.stop.frames)?;
-    Some((p.stop.frames.vars_of(&fr), &p.stop.text))
+    Some((p.stop.frames.vars_of(&fr), &p.stop.frames, &p.stop.text))
 }
 
 /// A paused process's label and detail (its pid).

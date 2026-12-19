@@ -40,6 +40,11 @@ not to add a parallel UI. Two gaps had to be closed on the way:
   condition or log error is shown in red. A field the engine or the folder's trust does
   not allow is disabled, with a tooltip saying why (ADR 0550). Hit counts are not code,
   so they work in untrusted folders.
+- **Variables.** A macro's own (hygienic) variable gets a "from Macro" badge and a
+  tooltip saying it is not the user's variable of that name. A rebound name's "↻N" badge
+  lists its earlier values in the tooltip, newest first (ADR 0575's history). The call
+  stack labels a frame that a macro defined as `generated`, and its tooltip names the
+  macro and the line of its call.
 - **Gutter.** Three new marks, armed or not yet sent:
   - conditional: a dot with `=` cut out;
   - log point: a diamond;
