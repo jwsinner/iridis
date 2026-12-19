@@ -1337,3 +1337,42 @@ Running log of ticket work, decisions and deviations, newest first.
     - `assert_receive` timeouts still apply while paused.
     - There is no Debug for the whole suite or an umbrella.
   - **Lead note:** gated ide-exunit `phase_d::stale_run_after_editing_one_module` is flaky on main as well (2 of 4 runs fail; it passes alone). The likely cause is `--stale` mtime resolution when the edit lands in the same second. Q-02 below.
+- **DBG-07 done on Linux** (ADRs 0600–0609). The BEAM-only debugger features (mailboxes, waiting callers, message-scoped breakpoints, break on raise, crash events, call history) on DBG-04's non-stop engine and in DBG-10/DBG-05's window.
+  - **Engine** (ADR 0600): methods `0x0320`–`0x0326`, events `0x0420`–`0x0422`, and the features `mailbox`, `callers`, `hold_callers`, `message_scope`, `break_on_raise`, `crash_events` and `call_history`.
+    - New modules: `iridis_dbg_beam` (glue and pure functions), `iridis_dbg_watch` (callers, holds, the handled message), `iridis_dbg_trace` (the recorder), `iridis_dbg_crash` (the logger handler) and `iridis_dbg_channel_beam`.
+    - No atoms from host strings.
+  - **Message scope** (ADR 0601): an Elixir pattern subset, parsed by the host and matched by text.
+    - The watcher traces the target's callbacks and sends only the message, never the state.
+    - It is built on DBG-05's options. A hit outside the scope is not counted (a hit count of `Exactly 1` stops only the first matching message).
+  - **Break on raise** (ADR 0602): instrumented modules get breakable raise points, on only while the option is on. The stop has the site's variables and can only continue.
+  - **Trace sessions** (ADR 0603): one OTP 27+ session per feature, isolated from the user's `:dbg`. The gated test runs a user `:dbg` throughout and it sees all its events.
+    - The recorder is a trace engine with a small API (`start/3`, `history_start/3`, …) that C-20 can reuse.
+    - New modules are armed on a 1 s tick over `erlang:loaded/0` (0.4 ms), so a raise in a module loaded less than a second earlier can be missed.
+  - **Previews** (ADR 0604): pure and bounded, with no `Inspect` and maps cut without a walk. They are masked with DBG-05's secret predicate.
+    - Erlang errors read as Elixir exceptions (`KeyError: key … not found`).
+  - **History** (ADR 0605): opt-in per process, a 1,000-event ring of previews, and a low-priority recorder with an overload stop.
+    - Overhead per `GenServer.call` at p50: +3.9 to +9.1 µs (load 3–25). The first version was +10–20 µs.
+  - **Crash events** (ADR 0606): a logger handler for project processes, merged with the history. 149–158 ms from crash to event.
+  - **Callers** (ADR 0607): exact arrival times from a `receive` trace, a 0.6–1.4 ms answer, and Hold. Held callers survived a 5.5 s pause against a 5 s timeout.
+  - **Window** (ADR 0608), filling DBG-10's empty states:
+    - Mailbox, Callers (live countdown, Hold/Release) and History (record, crash report) tabs.
+    - A Break on Raise toolbar toggle, and raise and crash notices that open the report and the source.
+    - **Stop In** in the breakpoint editor: Any Process, This Process, Named, or Handling a message.
+    - Everything is gated on the engine's features.
+  - **Budgets:** `debug.history_overhead` (p50 ≤ 15 µs) and `debug.raise_stop` (p95 ≤ 50 ms) are proposed in ADR 0609 for the lead. No protected file was changed.
+  - **Open:** see the DBG-07 report.
+    - The raise-notice re-arm gap.
+    - Secret strings are masked by key only, not redacted as text in mailbox messages.
+    - No screenshot of the crash report or the History tab yet (the fixture has no crashing process); Callers, Mailbox and a raise stop are in `docs/demo/img/dbg07-*.png`.
+- **DBG-07 merged** (ADRs 0600–0609): debugger features only the BEAM can offer.
+  - **What it adds:**
+    - a mailbox, with `$gen_call`/`$gen_cast` decoded;
+    - callers about to time out, with a countdown and Hold/Release;
+    - scoped breakpoints: a process, a name, or a GenServer handling a message;
+    - break on raise;
+    - crash events with their history;
+    - bounded call history (ring of 1,000), on its own trace session, which a user's `:dbg` still sees alongside.
+  - **Cost:** history adds +3.9–9.1 µs per `GenServer.call`. A stop at a raise takes 7–33 ms.
+  - **Reuse:** the trace engine `iridis_dbg_trace` is separable for C-20.
+  - **Deferred:** ADR 0609's budgets go to P-09, because no driver emits them yet.
+  - **Leftovers:** DBG-13.

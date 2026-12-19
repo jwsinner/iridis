@@ -406,12 +406,12 @@ impl Workspace {
                     EditorsEvent::Breakpoint(path, line, module) => {
                         this.debug_breakpoint(path.clone(), *line, module.clone(), cx)
                     }
-                    EditorsEvent::BreakpointOptions(path, line, module, options) => this
+                    EditorsEvent::BreakpointOptions(path, line, module, options, scope) => this
                         .debug_breakpoint_options(
                             path.clone(),
                             *line,
                             module.clone(),
-                            options.clone(),
+                            (options.clone(), scope.clone()),
                             cx,
                         ),
                     EditorsEvent::GitHunk(path, line) => this.git_open_diff(

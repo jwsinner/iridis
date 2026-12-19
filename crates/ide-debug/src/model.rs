@@ -25,8 +25,14 @@ use crate::decode::{
 };
 use crate::features::Features;
 use crate::wire::{
-    self, BreakpointOptions, ProcId, Scope, StepKind, ValueTarget, encode, event, method,
+    self, BreakpointOptions, MessageTarget, ProcId, Scope, StepKind, ValueTarget, encode, event,
+    method,
 };
+
+pub mod beam;
+
+use beam::{BeamAnswer, BeamKind};
+pub use beam::{BeamCommand, BeamState, Notice, NoticeKind};
 
 /// Most DEBUG requests the session keeps outstanding; the rest wait in its queue. The
 /// connection's limit (16) is shared with the runtime views' requests.
@@ -480,6 +486,8 @@ pub struct DebugSnapshot {
     pub evaluation: EvalGate,
     /// What the attached engine can do ([`Features::NONE`] unless attached; ADR 0550).
     pub features: Features,
+    /// Mailboxes, callers, call histories, options and notices (DBG-07).
+    pub beam: Arc<BeamState>,
 }
 
 impl DebugSnapshot {
@@ -697,6 +705,8 @@ pub enum Command {
     Detach,
     /// Attach again after [`Command::Detach`] on the same connection, re-arming the store.
     Attach,
+    /// Mailboxes, callers, break on raise, call history (DBG-07).
+    Beam(BeamCommand),
 }
 
 /// What an answer is for.
@@ -719,6 +729,7 @@ pub(crate) enum Kind {
     Watches(ProcId, u64),
     Value(ProcId, ValueToken),
     Options,
+    Beam(BeamKind),
     TestReady,
 }
 
@@ -754,6 +765,7 @@ pub(crate) enum Answer {
     Evaluated(EvalMsg),
     Value(TermPart),
     Options(bool),
+    Beam(BeamAnswer),
 }
 
 /// An answer on its way to the model.
@@ -809,6 +821,9 @@ pub(crate) struct Model {
     watch_batches: Vec<(u64, Vec<WatchId>)>,
     next_batch: u64,
     logs: Arc<VecDeque<LogLine>>,
+    /// DBG-07.
+    beam: Arc<BeamState>,
+    next_notice: u64,
 }
 
 fn now_ns() -> i64 {
@@ -844,6 +859,8 @@ impl Model {
             queue: VecDeque::new(),
             in_flight: 0,
             dirty: true,
+            beam: Arc::new(BeamState::default()),
+            next_notice: 0,
             trust: None,
             eval_sent: false,
             eval_on: false,
@@ -1068,7 +1085,11 @@ impl Model {
         }
         let module = self.modules[b.module.0 as usize].clone();
         let node = match b.scope {
-            Scope::Process(p) => self.node_name(p),
+            Scope::Process(p)
+            | Scope::Message {
+                target: MessageTarget::Process(p),
+                ..
+            } => self.node_name(p),
             _ => "".into(),
         };
         let payload = if b.options.is_empty() {
@@ -1217,6 +1238,7 @@ impl Model {
         if !self.paused.is_empty() {
             self.paused = Arc::new(Vec::new());
         }
+        self.beam_clear();
         if !self.stepping.is_empty() {
             self.stepping = Arc::new(Vec::new());
         }
@@ -1269,6 +1291,15 @@ impl Model {
                 scope,
                 options,
             } => {
+                if let Scope::Message { pattern, .. } = &scope
+                    && let Err(e) = crate::pattern::parse(pattern)
+                {
+                    return Err(CommandError::Failed {
+                        method: method::BREAKPOINT_SET,
+                        code: None,
+                        message: e.to_string().into(),
+                    });
+                }
                 if let Some(o) = &options
                     && o.evaluates()
                     && !self.trusted()
@@ -1647,6 +1678,7 @@ impl Model {
                 self.attach();
                 Ok(())
             }
+            Command::Beam(c) => self.beam_command(c),
         }
     }
 
@@ -1705,6 +1737,12 @@ impl Model {
             }
             event::INSTRUMENT_PENDING => {
                 decode::pending(payload, &lim).map(|m| self.pending_load(&m.text, &m.pending))
+            }
+            m if beam::is_event(m) => {
+                if self.beam_event(m, payload).is_err() {
+                    self.stats.decode_errors += 1;
+                }
+                Ok(())
             }
             event::LOG => decode::log(payload, &lim).map(|m| self.logged(&m)),
             event::BREAKPOINT_ERROR => decode::bp_error(payload, &lim).map(|m| self.bp_error(&m)),
@@ -1820,6 +1858,7 @@ impl Model {
         {
             Arc::make_mut(&mut self.paused).remove(i);
             self.dirty = true;
+            self.beam_resumed(pid);
         }
         if let Some(kind) = m.step {
             self.insert_stepping(pid, seq, kind);
@@ -2115,6 +2154,7 @@ impl Model {
                 }
                 self.dirty = true;
             }
+            (Kind::Beam(k), Answer::Beam(a)) => self.beam_reply(k, a),
             // CONTINUE, CLEAR, MODULES_CHANGED: the events say what happened.
             _ => {}
         }
@@ -2222,6 +2262,12 @@ impl Model {
                     }
                 }
             }
+            Kind::Beam(k) => {
+                // An engine before DBG-07 has no BEAM_OPTIONS: nothing to show.
+                if self.beam_failed(k, &e) {
+                    return;
+                }
+            }
             _ => {}
         }
         self.last_error = Some(Arc::new(e));
@@ -2234,6 +2280,7 @@ impl Model {
             otp: info.text.get(info.otp_release).into(),
         };
         self.features = info.features.unwrap_or(Features::SCHEMA_1);
+        self.beam_attached();
         self.reconcile_paused(seq, &info.text, &info.paused);
         self.reconcile_stepping(seq, &info.text, &info.stepping);
         let mut pend = Vec::new();
@@ -2335,6 +2382,7 @@ impl Model {
             } else {
                 Features::NONE
             },
+            beam: self.beam.clone(),
         })
     }
 
@@ -2380,6 +2428,17 @@ impl Stop {
         }
         p.breakpoint = w.breakpoint.map(|(m, l)| (out.copy(text, m), l));
         p.registered_name = w.registered_name.map(|r| out.copy(text, r));
+        p.raise = w.raise.map(|mut r| {
+            r.kind = r.kind.map(|k| out.copy(text, k));
+            r.message = r.message.map(|m| out.copy(text, m));
+            r.preview = out.copy(text, r.preview);
+            r.caught_by = r.caught_by.map(|(mut m, l)| {
+                m.module = out.copy(text, m.module);
+                m.function = out.copy(text, m.function);
+                (m, l)
+            });
+            r
+        });
         p.condition_error = w.condition_error.map(|r| out.copy(text, r));
         Stop {
             text: out.finish(),

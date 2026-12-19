@@ -18,6 +18,7 @@ mod adopt;
 pub mod breadcrumbs;
 mod completion_keys;
 mod debug_marks;
+mod debug_scope;
 pub use debug_marks::DebugMark;
 mod deps;
 pub mod elixir;
@@ -200,13 +201,14 @@ pub enum EditorsEvent {
     GutterDebug(PathBuf, usize),
     /// Toggle the breakpoint at (file, 1-based line), in this module of the file (DBG-10).
     Breakpoint(PathBuf, u32, Option<String>),
-    /// Set the options of the breakpoint at (file, 1-based line), or a breakpoint with them
-    /// in this module when the line has none (DBG-05).
+    /// Set the options and scope of the breakpoint at (file, 1-based line), or a breakpoint
+    /// with them in this module when the line has none (DBG-05, DBG-07).
     BreakpointOptions(
         PathBuf,
         u32,
         Option<String>,
         ide_debug::wire::BreakpointOptions,
+        ide_debug::wire::Scope,
     ),
     /// A tab was opened (its git base is read next).
     TabOpened(PathBuf),
