@@ -44,6 +44,8 @@ use ide_mix::new_project::{
 };
 use ide_mix::toolchain::{Request, Toolchain};
 
+use crate::design::ui::Tone;
+use crate::design::{self, TypeScale as _, icon, radius, size, space, ui};
 use crate::services;
 
 /// Lines of generator output kept for the log.
@@ -228,28 +230,34 @@ impl NewProjectView {
             cx.new(|cx| InputState::new(window, cx).default_value(location.display().to_string()));
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search hex.pm"));
         let mut subs = Vec::new();
-        subs.push(
-            cx.subscribe_in(&name, window, |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.name_changed(window, cx);
-                }
-            }),
-        );
-        subs.push(
-            cx.subscribe_in(&module, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                    let _ = this;
-                }
-            }),
-        );
-        subs.push(
-            cx.subscribe_in(&location, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.schedule_target_check(cx);
-                }
-            }),
-        );
+        subs.push(cx.subscribe_in(
+            &name,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.name_changed(window, cx),
+                // Enter in a project field is Create, as in a dialog (the footer says so).
+                InputEvent::PressEnter { .. } => this.create(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &module,
+            window,
+            |this, _, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.create(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &location,
+            window,
+            |this, _, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => this.schedule_target_check(cx),
+                InputEvent::PressEnter { .. } => this.create(cx),
+                _ => {}
+            },
+        ));
         subs.push(
             cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => this.schedule_search(cx),
@@ -1030,41 +1038,56 @@ fn package_facts(name: &str) -> (String, Result<(String, String, bool), String>)
 
 // ---- rendering ---------------------------------------------------------------------
 
+/// The settings column's width (the preview takes the rest).
+const SETTINGS_WIDTH: Pixels = px(460.);
+/// The width of a field label in the Project section ("Location").
+const FIELD_LABEL: Rems = rems(4.5);
+/// One level of indentation in the predicted file tree.
+const TREE_INDENT: f32 = 0.875;
+
+/// A titled group: the section label, then its rows.
 fn section(title: &'static str, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
-    div().flex().flex_col().gap_2().child(
-        div()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(muted)
-            .child(title),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S2)
+        .child(ui::section_label(title, cx))
 }
 
 fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
+        .text_small()
+        .text_color(design::colors(cx).text_muted)
         .child(text.into())
 }
 
-fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
-    let theme = cx.theme();
+fn error_text(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .font_family(theme.mono_font_family.clone())
-        .text_sm()
+        .text_small()
+        .text_color(design::colors(cx).danger)
         .child(text.into())
+}
+
+/// Command lines and mix.exs tuples: the code font (ADR 0452).
+fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_small()
+        .child(text.into())
+}
+
+/// The key that confirms a dialog, as the platform names it.
+fn enter_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "↩"
+    } else {
+        "Enter"
+    }
 }
 
 impl NewProjectView {
     fn render_template(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, primary, muted, hover) = (
-            theme.border,
-            theme.primary,
-            theme.muted_foreground,
-            theme.list_hover,
-        );
+        let p = *design::colors(cx);
         let card = |id: &'static str,
                     kind: Kind,
                     title: &'static str,
@@ -1076,23 +1099,28 @@ impl NewProjectView {
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded_md()
+                .gap(space::S1)
+                .p(space::S3)
+                .rounded(radius::LG)
                 .border_1()
-                .border_color(if on { primary } else { border })
-                .when(on, |d| d.bg(primary.opacity(0.08)))
-                .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                .border_color(if on { p.accent } else { p.border_strong })
+                .when(on, |d| d.bg(p.selected_inactive))
+                .when(!on, |d| d.hover(move |s| s.bg(p.hover)))
                 .cursor_pointer()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_xs().text_color(muted).child(sub))
+                .child(
+                    div()
+                        .text_ui()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(div().text_small().text_color(p.text_muted).child(sub))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_kind(kind, cx)))
         };
-        section("TEMPLATE", cx)
+        section("Template", cx)
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .gap(space::S2)
                     .child(card(
                         "np-kind-phoenix",
                         Kind::Phoenix,
@@ -1112,62 +1140,51 @@ impl NewProjectView {
     }
 
     fn render_project(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let danger = theme.danger;
         let spec = self.spec(cx);
         let (app_err, mod_err) = spec.validate_names();
-        let label = |t: &'static str| div().w(px(72.)).flex_none().text_sm().child(t);
-        let err =
-            |e: Option<String>| e.map(|e| div().pl(px(80.)).text_xs().text_color(danger).child(e));
-        let target_line: AnyElement = match &self.target {
-            Some(Ok(p)) => hint(format!("Creates {}", p.display()), cx).into_any_element(),
-            Some(Err(e)) => div()
-                .text_xs()
-                .text_color(danger)
-                .child(e.to_string())
-                .into_any_element(),
-            None => hint("Checking the location…", cx).into_any_element(),
+        let label = |t: &'static str| div().w(FIELD_LABEL).flex_none().text_ui().child(t);
+        let indent = |d: Div| {
+            div()
+                .flex()
+                .child(div().w(FIELD_LABEL).flex_none())
+                .child(d)
         };
-        section("PROJECT", cx)
+        let err = |e: Option<String>, cx: &App| e.map(|e| indent(error_text(e, cx)));
+        let target_line = match &self.target {
+            Some(Ok(p)) => hint(format!("Creates {}", p.display()), cx),
+            Some(Err(e)) => error_text(e.to_string(), cx),
+            None => hint("Checking the location…", cx),
+        };
+        let field = |l: &'static str, input: &Entity<InputState>| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(label(l))
+                .child(div().flex_1().child(Input::new(input).small()))
+        };
+        section("Project", cx)
+            .child(field("Name", &self.name))
+            .children(err(app_err.err().map(|e| e.to_string()), cx))
+            .child(field("Module", &self.module))
+            .children(err(mod_err.err().map(|e| e.to_string()), cx))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(label("Name"))
-                    .child(div().flex_1().child(Input::new(&self.name).small())),
+                field("Location", &self.location).child(
+                    Button::new("np-browse")
+                        .label("Browse…")
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                ),
             )
-            .children(err(app_err.err().map(|e| e.to_string())))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(label("Module"))
-                    .child(div().flex_1().child(Input::new(&self.module).small())),
-            )
-            .children(err(mod_err.err().map(|e| e.to_string())))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(label("Location"))
-                    .child(div().flex_1().child(Input::new(&self.location).small()))
-                    .child(
-                        Button::new("np-browse")
-                            .label("Browse…")
-                            .outline()
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-                    ),
-            )
-            .child(div().pl(px(80.)).child(target_line))
+            .child(indent(target_line))
             .into_any_element()
     }
 
     fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = design::colors(cx).text_muted;
         let weak = cx.entity().downgrade();
+        let mono_font = cx.theme().mono_font_family.clone();
         let flag = |id: &'static str,
                     label: &'static str,
                     flag: &'static str,
@@ -1178,7 +1195,7 @@ impl NewProjectView {
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(space::S2)
                 .child(
                     Checkbox::new(id)
                         .label(label)
@@ -1194,12 +1211,19 @@ impl NewProjectView {
                             .ok();
                         }),
                 )
-                .child(div().flex_1())
-                .child(div().text_xs().opacity(0.6).child(flag))
+                .child(ui::spacer())
+                // The generator flag this sets, as the command shows it.
+                .child(
+                    div()
+                        .font_family(mono_font.clone())
+                        .text_caption()
+                        .text_color(muted)
+                        .child(flag),
+                )
         };
         let sup = &self.supported;
         match self.kind {
-            Kind::Mix => section("OPTIONS", cx)
+            Kind::Mix => section("Options", cx)
                 .child(flag(
                     "np-sup",
                     "Supervision tree and application callback",
@@ -1240,13 +1264,13 @@ impl NewProjectView {
                             .ok();
                         }
                     });
-                section("OPTIONS", cx)
+                section("Options", cx)
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .child(div().text_sm().child("Database"))
+                            .gap(space::S1)
+                            .child(div().text_ui().child("Database"))
                             .child(dbs),
                     )
                     .child(flag(
@@ -1349,24 +1373,18 @@ impl NewProjectView {
     }
 
     fn render_toolchain(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, warn, success, border) = (
-            theme.muted_foreground,
-            theme.warning,
-            theme.success,
-            theme.border,
-        );
-        let mut s = section("TOOLCHAIN", cx);
+        let p = *design::colors(cx);
+        let mut s = section("Toolchain", cx);
         match &self.env {
             None => {
                 s = s.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(Spinner::new().xsmall().color(muted))
+                        .gap(space::S2)
+                        .text_ui()
+                        .text_color(p.text_muted)
+                        .child(Spinner::new().xsmall().color(p.text_muted))
                         .child("Looking for Elixir…"),
                 );
             }
@@ -1376,9 +1394,16 @@ impl NewProjectView {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .child(Icon::new(IconName::TriangleAlert).small().text_color(warn))
-                        .child(div().flex_1().text_sm().child(if env.tc.elixir.is_none() {
+                        .gap(space::S2)
+                        .p(space::S2)
+                        .rounded(radius::MD)
+                        .bg(p.warning_tint)
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(icon::MD)
+                                .text_color(p.warning),
+                        )
+                        .child(div().flex_1().text_ui().child(if env.tc.elixir.is_none() {
                             "Elixir was not found".to_owned()
                         } else {
                             format!("Elixir is not usable: {}", env.tc.summary())
@@ -1399,12 +1424,16 @@ impl NewProjectView {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .text_sm()
-                        .child(Icon::new(IconName::CircleCheck).small().text_color(success))
+                        .gap(space::S2)
+                        .text_ui()
+                        .child(
+                            Icon::new(IconName::CircleCheck)
+                                .size(icon::SM)
+                                .text_color(p.success),
+                        )
                         .child(env.tc.summary())
                         .when(self.env_loading, |d| {
-                            d.child(Spinner::new().xsmall().color(muted))
+                            d.child(Spinner::new().xsmall().color(p.text_muted))
                         }),
                 );
                 let arch: Vec<String> = env
@@ -1419,41 +1448,45 @@ impl NewProjectView {
                 }
             }
         }
-        for (i, p) in self.prerequisites(cx).into_iter().enumerate() {
-            let cmd = p.command.clone();
-            let title: SharedString = format!("Installing {}", p.what).into();
+        for (i, pr) in self.prerequisites(cx).into_iter().enumerate() {
+            let cmd = pr.command.clone();
+            let title: SharedString = format!("Installing {}", pr.what).into();
             s = s.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
+                    .gap(space::S1)
+                    .p(space::S2)
+                    .rounded(radius::MD)
                     .border_1()
-                    .border_color(if p.required {
-                        warn.opacity(0.6)
-                    } else {
-                        border
+                    .when(pr.required, |d| {
+                        d.border_color(p.warning).bg(p.warning_tint)
                     })
+                    .when(!pr.required, |d| d.border_color(p.border))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(div().flex_1().text_sm().child(if p.required {
-                                format!("{} is needed: {}", p.what, p.why)
+                            .gap(space::S2)
+                            .child(if pr.required {
+                                ui::badge("Required", Some(Tone::Warning), cx)
                             } else {
-                                format!("Update available: {}", p.why)
+                                ui::badge("Optional", None, cx)
+                            })
+                            .child(div().flex_1().text_ui().child(if pr.required {
+                                format!("{} is needed: {}", pr.what, pr.why)
+                            } else {
+                                format!("Update available: {}", pr.why)
                             }))
                             .child(
                                 Button::new(("np-prereq", i))
-                                    .label(if p.required {
-                                        format!("Install {}", p.what)
+                                    .label(if pr.required {
+                                        format!("Install {}", pr.what)
                                     } else {
-                                        format!("Update to {}", p.what)
+                                        format!("Update to {}", pr.what)
                                     })
-                                    .when(p.required, |b| b.primary())
-                                    .when(!p.required, |b| b.outline())
+                                    .when(pr.required, |b| b.primary())
+                                    .when(!pr.required, |b| b.outline())
                                     .small()
                                     .disabled(self.is_busy())
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1461,24 +1494,21 @@ impl NewProjectView {
                                     })),
                             ),
                     )
-                    .child(mono(p.command.display(), cx).text_xs().text_color(muted)),
+                    // The exact command the button runs.
+                    .child(
+                        mono(pr.command.display(), cx)
+                            .text_caption()
+                            .text_color(p.text_muted),
+                    ),
             );
         }
         s.into_any_element()
     }
 
     fn render_packages(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, hover, primary, success, danger) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.list_hover,
-            theme.primary,
-            theme.success,
-            theme.danger,
-        );
+        let p = *design::colors(cx);
         let umbrella = self.spec(cx).umbrella();
-        let mut s = section("PACKAGES", cx);
+        let mut s = section("Packages", cx);
         if umbrella {
             return s
                 .child(hint(
@@ -1490,72 +1520,61 @@ impl NewProjectView {
         }
         // Picked.
         if !self.picked.is_empty() {
-            let mut list = div().flex().flex_col().gap_1();
-            for (i, p) in self.picked.iter().enumerate() {
-                let name = p.name.clone();
-                let status: AnyElement = if p.loading {
-                    Spinner::new().xsmall().color(muted).into_any_element()
-                } else if let Some(e) = &p.error {
-                    div()
-                        .text_xs()
-                        .text_color(danger)
-                        .truncate()
-                        .child(e.clone())
+            let mut list = div().flex().flex_col().gap(space::S1);
+            for (i, pk) in self.picked.iter().enumerate() {
+                let name = pk.name.clone();
+                let status: AnyElement = if pk.loading {
+                    Spinner::new()
+                        .xsmall()
+                        .color(p.text_muted)
                         .into_any_element()
-                } else if p.installer == Some(true) && self.installers {
-                    div()
-                        .text_xs()
-                        .px_1()
-                        .rounded_sm()
-                        .bg(success.opacity(0.15))
-                        .text_color(success)
-                        .child("Igniter installer")
-                        .into_any_element()
+                } else if let Some(e) = &pk.error {
+                    error_text(e.clone(), cx).truncate().into_any_element()
+                } else if pk.installer == Some(true) && self.installers {
+                    ui::badge("Igniter installer", Some(Tone::Success), cx).into_any_element()
                 } else {
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(p.requirement.clone().unwrap_or_default())
+                    ui::badge(pk.requirement.clone().unwrap_or_default(), None, cx)
                         .into_any_element()
                 };
                 list = list.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(primary.opacity(0.06))
-                        .child(Icon::new(gpui_kit::assets::IconName::Package).small())
+                        .gap(space::S2)
+                        .h(size::ROW)
+                        .px(space::S2)
+                        .rounded(radius::SM)
+                        .bg(p.selected_inactive)
                         .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(p.name.clone()),
+                            Icon::new(gpui_kit::assets::IconName::Package)
+                                .size(icon::SM)
+                                .text_color(p.text_muted),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(p.version.clone().unwrap_or_default()),
+                                .text_ui()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(pk.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_small()
+                                .text_color(p.text_muted)
+                                .child(pk.version.clone().unwrap_or_default()),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(p.about.clone()),
+                                .text_small()
+                                .text_color(p.text_muted)
+                                .child(pk.about.clone()),
                         )
                         .child(status)
                         .child(
-                            Button::new(("np-unpick", i))
-                                .icon(IconName::Close)
-                                .ghost()
-                                .xsmall()
-                                .tooltip("Remove")
+                            ui::icon_button(("np-unpick", i), IconName::Close, "Remove", cx)
+                                .size(size::ICON_BUTTON_SM)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle(&name, "", &[], true, cx)
                                 })),
@@ -1563,7 +1582,7 @@ impl NewProjectView {
                 );
             }
             s = s.child(list);
-            if self.picked.iter().any(|p| p.installer == Some(true)) {
+            if self.picked.iter().any(|pk| pk.installer == Some(true)) {
                 s = s.child(
                     Checkbox::new("np-installers")
                         .label("Run Igniter installers (configure the package: config, supervision tree, migrations)")
@@ -1579,7 +1598,7 @@ impl NewProjectView {
         s = s.child(
             Input::new(&self.query)
                 .small()
-                .prefix(Icon::new(IconName::Search).small()),
+                .prefix(Icon::new(IconName::Search).size(icon::SM)),
         );
         let row = |id: (&'static str, usize),
                    name: SharedString,
@@ -1591,42 +1610,51 @@ impl NewProjectView {
                    cx: &mut Context<Self>| {
             let n = name.to_string();
             let a = about.to_string();
+            let scope: Option<SharedString> = (!only.is_empty()).then(|| only.join(", ").into());
             div()
                 .id(id)
-                .h(px(26.))
-                .px_2()
+                .h(size::ROW)
+                .px(space::S2)
                 .flex()
                 .items_center()
-                .gap_2()
-                .rounded_sm()
+                .gap(space::S2)
+                .rounded(radius::SM)
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover))
+                .hover(move |s| s.bg(p.hover))
                 .child(
                     Icon::new(if picked {
                         gpui_kit::assets::IconName::SquareCheck
                     } else {
                         gpui_kit::assets::IconName::Square
                     })
-                    .small()
-                    .text_color(if picked { primary } else { muted }),
+                    .size(icon::SM)
+                    .text_color(if picked { p.accent } else { p.text_subtle }),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_sm()
+                        .text_ui()
                         .font_weight(FontWeight::MEDIUM)
                         .child(name),
                 )
-                .child(div().flex_none().text_xs().text_color(muted).child(version))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_small()
+                        .text_color(p.text_muted)
+                        .child(version),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_xs()
-                        .text_color(muted)
+                        .text_small()
+                        .text_color(p.text_muted)
                         .child(about),
                 )
+                // A suggestion only for some environments says which.
+                .children(scope.map(|s| ui::badge(s, None, cx)))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&n, &a, only, runtime, cx)))
         };
         let q_empty = self.query.read(cx).value().trim().is_empty();
@@ -1634,18 +1662,17 @@ impl NewProjectView {
             .flex()
             .flex_col()
             .border_1()
-            .border_color(border)
-            .rounded_md()
-            .p_1();
+            .border_color(p.border)
+            .rounded(radius::MD)
+            .p(space::S1);
         if q_empty {
             for (gi, (group, items)) in catalog::GROUPS.iter().enumerate() {
                 list = list.child(
                     div()
-                        .px_2()
-                        .pt(px(if gi == 0 { 2. } else { 6. }))
-                        .text_xs()
-                        .text_color(muted)
-                        .child(*group),
+                        .px(space::S2)
+                        .pt(if gi == 0 { space::S0_5 } else { space::S2 })
+                        .pb(space::S0_5)
+                        .child(ui::section_label(*group, cx)),
                 );
                 for (i, it) in items.iter().enumerate() {
                     list = list.child(row(
@@ -1663,24 +1690,34 @@ impl NewProjectView {
         } else if self.searching && self.found.is_empty() {
             list = list.child(
                 div()
-                    .p_2()
+                    .p(space::S2)
                     .flex()
-                    .gap_2()
+                    .gap(space::S2)
                     .items_center()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(Spinner::new().xsmall().color(muted))
+                    .text_ui()
+                    .text_color(p.text_muted)
+                    .child(Spinner::new().xsmall().color(p.text_muted))
                     .child("Searching hex.pm…"),
             );
         } else if let Some(e) = &self.search_error {
-            list = list.child(div().p_2().text_sm().text_color(danger).child(e.clone()));
+            list = list.child(
+                ui::empty_state(
+                    IconName::TriangleAlert,
+                    "Could Not Search hex.pm",
+                    e.clone(),
+                    cx,
+                )
+                .p(space::S4),
+            );
         } else if self.found.is_empty() {
             list = list.child(
-                div()
-                    .p_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("No packages found"),
+                ui::empty_state(
+                    IconName::Search,
+                    "No Packages Found",
+                    "Try another name or a shorter search.",
+                    cx,
+                )
+                .p(space::S4),
             );
         } else {
             for (i, f) in self.found.iter().enumerate() {
@@ -1706,25 +1743,33 @@ impl NewProjectView {
         spec: &Spec,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, code_bg) = (theme.muted_foreground, theme.border, theme.secondary);
+        let p = *design::colors(cx);
         let Ok(plan) = plan else {
-            return section("PREVIEW", cx)
-                .child(hint("Fix the name to see the commands and files.", cx))
+            return section("Preview", cx)
+                .child(ui::empty_state(
+                    IconName::TriangleAlert,
+                    "Nothing to Preview Yet",
+                    "Fix the project's name to see the commands and files.",
+                    cx,
+                ))
                 .into_any_element();
         };
         let step =
             |n: usize, text: SharedString, mono_text: bool, note: Option<String>, cx: &App| {
                 div()
                     .flex()
-                    .gap_2()
+                    .gap(space::S2)
                     .child(
                         div()
                             .flex_none()
-                            .w(px(18.))
-                            .text_xs()
-                            .text_color(muted)
-                            .pt(px(2.))
+                            .size(size::ICON_BUTTON_SM)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius::FULL)
+                            .bg(p.chip)
+                            .text_caption()
+                            .text_color(p.text_muted)
                             .child(format!("{n}")),
                     )
                     .child(
@@ -1733,22 +1778,24 @@ impl NewProjectView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(space::S0_5)
                             .child(if mono_text {
                                 mono(text, cx)
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .bg(code_bg)
+                                    .px(space::S2)
+                                    .py(space::S1)
+                                    .rounded(radius::SM)
+                                    .bg(p.inset)
+                                    .border_1()
+                                    .border_color(p.border)
                                     .into_any_element()
                             } else {
-                                div().text_sm().child(text).into_any_element()
+                                div().text_ui().child(text).into_any_element()
                             })
                             .children(note.map(|n| hint(n, cx))),
                     )
             };
         let mut n = 0;
-        let mut cmds = div().flex().flex_col().gap_2();
+        let mut cmds = div().flex().flex_col().gap(space::S2);
         n += 1;
         cmds = cmds.child(step(
             n,
@@ -1798,7 +1845,7 @@ impl NewProjectView {
                 n,
                 "mix deps.get".into(),
                 true,
-                Some("In the new project, through the job queue (RUN dock)".into()),
+                Some("In the new project, through the job queue (Run dock)".into()),
                 cx,
             ));
         }
@@ -1816,48 +1863,56 @@ impl NewProjectView {
         let mut files = div()
             .flex()
             .flex_col()
-            .font_family(theme.mono_font_family.clone())
-            .text_xs()
-            .p_2()
-            .rounded_md()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_small()
+            .p(space::S2)
+            .rounded(radius::MD)
+            .bg(p.inset)
             .border_1()
-            .border_color(border);
+            .border_color(p.border);
         files = files.child(
             div()
                 .flex()
-                .gap_1()
+                .gap(space::S1)
                 .items_center()
-                .child(Icon::new(IconName::FolderOpen).xsmall().text_color(muted))
+                .child(
+                    Icon::new(IconName::FolderOpen)
+                        .size(icon::XS)
+                        .text_color(p.text_muted),
+                )
                 .child(format!("{}/", plan.folder)),
         );
         for (depth, name, dir) in tree::display_lines(&paths) {
             files = files.child(
                 div()
-                    .pl(px(14. * (depth as f32 + 1.)))
+                    .pl(rems(TREE_INDENT * (depth as f32 + 1.)))
                     .flex()
-                    .gap_1()
+                    .gap(space::S1)
                     .items_center()
-                    .when(dir, |d| {
-                        d.child(Icon::new(IconName::Folder).xsmall().text_color(muted))
-                    })
-                    .when(!dir, |d| {
-                        d.child(Icon::new(IconName::File).xsmall().text_color(muted))
-                    })
+                    .child(
+                        Icon::new(if dir {
+                            IconName::Folder
+                        } else {
+                            IconName::File
+                        })
+                        .size(icon::XS)
+                        .text_color(p.text_subtle),
+                    )
                     .child(name),
             );
         }
         let installers = !spec.installer_packages().is_empty();
-        section("PREVIEW", cx)
+        section("Preview", cx)
             .child(cmds)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(div().text_sm().child(format!("{count} files")))
+                    .gap(space::S2)
+                    .child(ui::badge(format!("{count} files"), None, cx))
                     .when(installers, |d| {
                         d.child(hint(
-                            "plus what the Igniter installers add (listed in the log as they run)",
+                            "plus what the Igniter installers add (listed in the output as they run)",
                             cx,
                         ))
                     }),
@@ -1867,9 +1922,8 @@ impl NewProjectView {
     }
 
     fn render_log(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
-        let mut s = section("OUTPUT", cx);
+        let p = *design::colors(cx);
+        let mut s = section("Output", cx);
         match &self.run {
             Run::Busy {
                 title,
@@ -1888,41 +1942,50 @@ impl NewProjectView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(Spinner::new().small().color(muted))
+                            .gap(space::S2)
+                            .child(Spinner::new().small().color(p.text_muted))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_ui()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title.clone()),
                             )
-                            .child(hint(
-                                format!("{what} · {} s", started.elapsed().as_secs()),
+                            .child(hint(what, cx))
+                            .child(ui::badge(
+                                format!("{} s", started.elapsed().as_secs()),
+                                None,
                                 cx,
                             )),
                     )
-                    .child(mono(command.clone(), cx).text_xs().text_color(muted));
+                    .child(mono(command.clone(), cx).text_color(p.text_muted));
             }
             Run::Failed { title, error } => {
                 s = s.child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(space::S1)
+                        .p(space::S2)
+                        .rounded(radius::MD)
+                        .bg(p.danger_tint)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .child(Icon::new(IconName::CircleX).small().text_color(danger))
+                                .gap(space::S2)
+                                .child(
+                                    Icon::new(IconName::CircleX)
+                                        .size(icon::SM)
+                                        .text_color(p.danger),
+                                )
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_ui()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(title.clone()),
                                 ),
                         )
-                        .child(div().text_sm().text_color(danger).child(error.clone())),
+                        .child(error_text(error.clone(), cx)),
                 );
             }
             Run::Idle => {}
@@ -1930,12 +1993,13 @@ impl NewProjectView {
         let mut log = div()
             .flex()
             .flex_col()
-            .font_family(theme.mono_font_family.clone())
-            .text_xs()
-            .p_2()
-            .rounded_md()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_small()
+            .p(space::S2)
+            .rounded(radius::MD)
+            .bg(p.inset)
             .border_1()
-            .border_color(border);
+            .border_color(p.border);
         // The last lines (the view scrolls; older ones are in the IDE log).
         let skip = self.log.len().saturating_sub(120);
         for l in self.log.iter().skip(skip) {
@@ -1944,22 +2008,21 @@ impl NewProjectView {
         s.child(log).into_any_element()
     }
 
+    /// Cancel then Create, Create last, in a footer that never scrolls (ADR 0453). Left of
+    /// them: what stops Create, or the key that creates.
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, bg) = (theme.muted_foreground, theme.border, theme.background);
-        let bar = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_2()
-            .border_t_1()
-            .border_color(border)
-            .bg(bg);
+        let p = *design::colors(cx);
         if let Run::Busy { cancelling, .. } = &self.run {
-            return bar
-                .child(div().flex_1())
+            return ui::footer(cx)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_small()
+                        .text_color(p.text_muted)
+                        .child("Cancel stops the generator and removes everything it wrote."),
+                )
                 .child(
                     Button::new("np-cancel-run")
                         .label(if *cancelling {
@@ -1968,38 +2031,49 @@ impl NewProjectView {
                             "Cancel"
                         })
                         .outline()
-                        .small()
                         .disabled(*cancelling)
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
                 )
                 .into_any_element();
         }
         let blocker = self.blocker(cx);
-        bar.child(
-            div()
+        let status: AnyElement = match blocker.clone() {
+            Some(b) => div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_sm()
-                .text_color(muted)
-                .children(blocker.clone()),
-        )
-        .child(
-            Button::new("np-close")
-                .label("Cancel")
-                .ghost()
-                .small()
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(NewProjectEvent::Close))),
-        )
-        .child(
-            Button::new("np-create")
-                .label("Create")
-                .primary()
-                .small()
-                .disabled(blocker.is_some())
-                .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
-        )
-        .into_any_element()
+                .text_small()
+                .text_color(p.text_muted)
+                .child(b)
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(space::S1)
+                .text_small()
+                .text_color(p.text_muted)
+                .child(ui::kbd(enter_key(), cx))
+                .child("in a field creates the project")
+                .into_any_element(),
+        };
+        ui::footer(cx)
+            .child(status)
+            .child(
+                Button::new("np-close")
+                    .label("Cancel")
+                    .outline()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NewProjectEvent::Close))),
+            )
+            .child(
+                Button::new("np-create")
+                    .label("Create")
+                    .primary()
+                    .disabled(blocker.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+            )
+            .into_any_element()
     }
 }
 
@@ -2013,48 +2087,37 @@ impl Render for NewProjectView {
                 );
             });
         }
-        let theme = cx.theme();
-        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let p = *design::colors(cx);
         let spec = self.spec(cx);
         let plan = new_project::plan(&spec, &self.supported).map_err(|e| e.to_string());
-        let header = div()
-            .h(px(44.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .border_b_1()
-            .border_color(border)
-            .child(Icon::new(IconName::FolderOpen).small())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("New Project"))
+        let header = ui::panel_header(cx)
+            .text_ui()
+            .text_color(p.text)
+            .child(Icon::new(gpui_kit::assets::IconName::FolderPlus).size(icon::SM))
+            .child(div().text_title().child("New Project"))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(muted)
+                    .text_small()
+                    .text_color(p.text_muted)
                     .child("Elixir and Phoenix, from a template"),
             )
-            .child(div().flex_1())
+            .child(ui::spacer())
             .child(
-                Button::new("np-x")
-                    .icon(IconName::Close)
-                    .ghost()
-                    .small()
-                    .tooltip("Close (Escape)")
+                ui::icon_button("np-x", IconName::Close, "Close (Escape)", cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(NewProjectEvent::Close))),
             );
         let left = div()
             .id("np-left")
-            .w(px(460.))
+            .w(SETTINGS_WIDTH)
             .flex_none()
             .h_full()
             .overflow_y_scroll()
-            .p_4()
+            .p(space::S4)
             .flex()
             .flex_col()
-            .gap_5()
+            .gap(space::S6)
             .border_r_1()
-            .border_color(border)
+            .border_color(p.border)
             .child(self.render_template(cx))
             .child(self.render_project(cx))
             .child(self.render_options(cx))
@@ -2066,10 +2129,10 @@ impl Render for NewProjectView {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .p_4()
+            .p(space::S4)
             .flex()
             .flex_col()
-            .gap_5()
+            .gap(space::S6)
             .when(showing_log, |d| d.child(self.render_log(cx)))
             .child(self.render_packages(cx))
             .child(self.render_preview(&plan, &spec, cx));
@@ -2085,7 +2148,9 @@ impl Render for NewProjectView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(bg)
+            .bg(p.editor)
+            .text_ui()
+            .text_color(p.text)
             .child(header)
             .child(div().flex_1().min_h_0().flex().child(left).child(right))
             .child(self.render_footer(cx))
