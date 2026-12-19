@@ -1,4 +1,4 @@
 # Crates subject to the hot-path code rules in tickets.md §3.4.
 # Each listed crate must contain a clippy.toml identical to perf/hot-clippy.toml
 # (checked by `cargo xtask check-hot`). Protected path: lead-agent decision only.
-crates = ["ide-doc", "ide-index", "ide-search", "ide-proc", "ide-perf", "ide-runtime", "ide-fs", "ide-git", "ide-term"]
+crates = ["ide-doc", "ide-index", "ide-search", "ide-proc", "ide-perf", "ide-runtime", "ide-fs", "ide-git", "ide-term", "ide-debug"]

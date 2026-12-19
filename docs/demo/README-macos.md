@@ -298,6 +298,38 @@ Expected: `3 passed`, and a `PERF debug.instrument … p95=… ms` line (the bud
 Please send the whole output, pass or fail. On OTP 27/28 the same command passes with only
 the "no debugger" checks.
 
+Then the debug session (DBG-03), in the same shell, with a release build:
+
+```sh
+IRIDIS_ELIXIR_TESTS=1 cargo test --release -p ide-debug --test session_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `3 passed`, with `debug.break` and `debug.step` lines (budgets: p95 10 ms and
+15 ms), a priority line saying how many stops overlapped the PROCESSES answer, and
+`re-armed 4 breakpoints`. Please send the whole output.
+## Macro viewer
+
+It works as described in README-windows.md ("Macro viewer"), with **⇧⌘X** to toggle it.
+- Cursor on a macro call (`use ShopWeb, :controller`, `embedded_schema`, your own macro):
+  the panel shows its expansion with the module's real aliases and imports, and steps
+  through levels (`docs/demo/img/c18-call-site.png`).
+- Cursor inside a `defmacro`, or a `quote` helper of a `__using__` (Phoenix's
+  `def controller do quote do …`): the panel expands a real call of it from your project,
+  or one you type.
+  - Edit the `quote` body without saving, and the panel follows about 0.2 s after you stop
+    typing (`docs/demo/img/c18-phoenix-authoring.png`).
+  - Point at an `unquote(...)` to light up what it produced, and the other way round
+    (`docs/demo/img/c18-authoring-hover.png`).
+- Hygiene colours: the macro's variables blue, the caller's green, `var!` amber
+  (`docs/demo/img/c18-schema-hygiene.png`).
+- Errors show as a card with a link to the line (`docs/demo/img/c18-error.png`).
+- Trusted folders only (`docs/demo/img/c18-untrusted.png`). The code runs in a separate
+  scratch VM, never your app.
+- **Please check** on the Mac:
+  - how long the first expansion takes after ⇧⌘X (the scratch VM starting, ~1 s here);
+  - that typing in a `quote` body stays smooth while the panel is open;
+  - that the panel's text and colours read well in both light and dark.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |
@@ -322,6 +354,7 @@ the "no debugger" checks.
 | Undo / redo | ⌘Z / ⇧⌘Z |
 | Rename / delete in Files | F2 / ⌘⌫ |
 | Show / hide terminal, new terminal | ⌃` / ⌃⇧` |
+| Macro viewer | ⇧⌘X |
 | Terminal copy / paste / select all | ⌘C / ⌘V / ⌘A |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
 | Settings file | ⌘, |

@@ -101,6 +101,34 @@ pub struct ChannelConfig {
     /// Accept reconnects with the reconnect token (default true). When false the listener
     /// stops after the first authenticated connection.
     pub allow_reconnect: bool,
+    /// Events delivered on their own lane instead of the incoming queue (default none;
+    /// ADR 0530): never dropped, never queued behind other items. Take the lane with
+    /// [`Connection::take_priority_events`].
+    pub priority: Option<PriorityLane>,
+}
+
+/// A range of event methods with their own lossless lane (ADR 0530), e.g. the debugger's
+/// stop events: [`Overflow::DropNewest`] never applies to them, and they do not wait for
+/// the consumer of the incoming queue. When the lane is full the reader stops reading the
+/// socket (TCP then pushes back on the child, as [`Overflow::Block`] does) until the lane's
+/// consumer catches up; a lane whose consumer dropped it falls back to the incoming queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PriorityLane {
+    /// First event method of the lane.
+    pub first: u16,
+    /// Last event method of the lane (inclusive).
+    pub last: u16,
+    /// Bound in items.
+    pub items: usize,
+    /// Bound in bytes of payload capacity plus [`ITEM_OVERHEAD`] per item. One item larger
+    /// than the bound is admitted into an empty lane.
+    pub bytes: usize,
+}
+
+impl PriorityLane {
+    fn contains(&self, method: u16) -> bool {
+        (self.first..=self.last).contains(&method)
+    }
 }
 
 impl Default for ChannelConfig {
@@ -120,6 +148,7 @@ impl Default for ChannelConfig {
             max_in_flight: 16,
             max_peer_in_flight: 16,
             allow_reconnect: true,
+            priority: None,
         }
     }
 }
@@ -548,7 +577,26 @@ struct Shared {
     reader_thread: OnceLock<Thread>,
     /// Stacks of recycled payload buffers, consumer → reader.
     pool: SyncSender<Vec<Vec<u8>>>,
+    /// The priority lane's shared state, when the session has one.
+    lane: Option<LaneShared>,
 }
+
+/// Shared state of a [`PriorityLane`].
+struct LaneShared {
+    config: PriorityLane,
+    /// Bytes and items charged to the lane, packed like `Shared::queued`.
+    queued: AtomicU64,
+    /// The consumer dropped its [`PriorityEvents`]: the reader stops routing to the lane.
+    gone: AtomicBool,
+    /// Called by the reader after each item it puts in the lane, and when the connection
+    /// ends. Set once by the consumer.
+    notify: OnceLock<Notify>,
+    /// Items delivered through the lane (diagnostics).
+    delivered: AtomicU64,
+}
+
+/// A wake-up callback run on the reader thread; it must not block.
+type Notify = Box<dyn Fn() + Send + Sync>;
 
 struct PendingTable {
     /// Set (under the lock) when the reader exits; no registrations after that.
@@ -882,6 +930,103 @@ impl Drop for Pending {
     }
 }
 
+/// The receiving end of a connection's [`PriorityLane`] (ADR 0530), from
+/// [`Connection::take_priority_events`]. `Send`: give it to the thread that consumes the
+/// lane. Items arrive in the child's order; the lane ends (disconnected) with the
+/// connection.
+pub struct PriorityEvents {
+    rx: Receiver<Message>,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for PriorityEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PriorityEvents")
+            .field("session_id", &self.shared.session.id)
+            .field("generation", &self.shared.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PriorityEvents {
+    /// Registers the callback the reader runs after each item it puts in the lane and once
+    /// when the connection ends (so a consumer waiting elsewhere, e.g. on its own channel,
+    /// can drain the lane). It runs on the reader thread and must not block. Only the first
+    /// call takes effect; returns whether this one did. Items already in the lane get no
+    /// call: drain the lane once after registering.
+    pub fn set_notify(&self, f: impl Fn() + Send + Sync + 'static) -> bool {
+        let Some(lane) = &self.shared.lane else {
+            return false;
+        };
+        lane.notify.set(Box::new(f)).is_ok()
+    }
+
+    /// The connection generation the lane belongs to.
+    pub fn generation(&self) -> u32 {
+        self.shared.generation
+    }
+
+    /// Session ID.
+    pub fn session_id(&self) -> u64 {
+        self.shared.session.id
+    }
+
+    /// Items delivered through the lane so far.
+    pub fn delivered(&self) -> u64 {
+        self.shared
+            .lane
+            .as_ref()
+            .map_or(0, |l| l.delivered.load(Ordering::Relaxed))
+    }
+
+    /// The next item, without blocking: `Ok(None)` when the lane is empty, the connection's
+    /// close reason once it ended and the lane is drained.
+    pub fn try_recv(&self) -> Result<Option<Message>, ChannelError> {
+        match self.rx.try_recv() {
+            Ok(m) => Ok(Some(self.release(m))),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(self.shared.ended_error()),
+        }
+    }
+
+    /// The next item, waiting up to `timeout` ([`ChannelError::Timeout`]).
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Message, ChannelError> {
+        match self.rx.recv_timeout(timeout) {
+            Ok(m) => Ok(self.release(m)),
+            Err(RecvTimeoutError::Timeout) => Err(ChannelError::Timeout),
+            Err(RecvTimeoutError::Disconnected) => Err(self.shared.ended_error()),
+        }
+    }
+
+    fn release(&self, m: Message) -> Message {
+        let s = &self.shared;
+        if let Some(lane) = &s.lane {
+            lane.queued.fetch_sub(
+                charge(m.payload.capacity() + ITEM_OVERHEAD),
+                Ordering::SeqCst,
+            );
+            if s.reader_waiting.load(Ordering::SeqCst)
+                && let Some(t) = s.reader_thread.get()
+            {
+                t.unpark();
+            }
+        }
+        m
+    }
+}
+
+impl Drop for PriorityEvents {
+    fn drop(&mut self) {
+        let s = &self.shared;
+        if let Some(lane) = &s.lane {
+            lane.gone.store(true, Ordering::Release);
+            if let Some(t) = s.reader_thread.get() {
+                t.unpark();
+            }
+        }
+    }
+}
+
 /// One authenticated connection (one generation of the session).
 ///
 /// Receive with [`recv`](Self::recv) from one thread; send from any thread through the
@@ -899,6 +1044,8 @@ pub struct Connection {
     recycled: RefCell<Vec<Vec<u8>>>,
     /// Empty stacks coming back from the reader.
     empty_stacks: Receiver<Vec<Vec<u8>>>,
+    /// The priority lane's receiving end until [`Connection::take_priority_events`].
+    lane: RefCell<Option<Receiver<Message>>>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -937,6 +1084,20 @@ impl Connection {
         let read_stream = stream.try_clone()?;
         let write_stream = stream.try_clone()?;
         let generation = welcome.generation;
+        let (lane, lane_tx, lane_rx) = match cfg.priority {
+            Some(config) => {
+                let (tx, rx) = mpsc::sync_channel(config.items.max(1));
+                let shared = LaneShared {
+                    config,
+                    queued: AtomicU64::new(0),
+                    gone: AtomicBool::new(false),
+                    notify: OnceLock::new(),
+                    delivered: AtomicU64::new(0),
+                };
+                (Some(shared), Some(tx), Some(rx))
+            }
+            None => (None, None, None),
+        };
         let shared = Arc::new(Shared {
             session,
             generation,
@@ -961,6 +1122,7 @@ impl Connection {
             reader_waiting: AtomicBool::new(false),
             reader_thread: OnceLock::new(),
             pool: pool_tx,
+            lane,
         });
         thread::Builder::new()
             .name("iridis-channel-write".into())
@@ -974,6 +1136,7 @@ impl Connection {
                     stream: read_stream,
                     reader,
                     incoming: in_tx,
+                    lane: lane_tx,
                     pool: pool_rx,
                     free: Vec::new(),
                     empty_stacks: stack_tx,
@@ -997,6 +1160,18 @@ impl Connection {
             released: Cell::new(0),
             recycled: RefCell::new(Vec::with_capacity(RECYCLE_BATCH)),
             empty_stacks: stack_rx,
+            lane: RefCell::new(lane_rx),
+        })
+    }
+
+    /// The receiving end of the session's [`PriorityLane`], once: `None` without a lane or
+    /// after the first call. Items of the lane that arrived earlier are waiting in it.
+    /// Usable from any thread; dropping it sends later lane events to the incoming queue.
+    pub fn take_priority_events(&self) -> Option<PriorityEvents> {
+        let rx = self.lane.borrow_mut().take()?;
+        Some(PriorityEvents {
+            rx,
+            shared: self.req.shared.clone(),
         })
     }
 
@@ -1272,6 +1447,8 @@ struct ReaderLoop {
     stream: TcpStream,
     reader: FrameReader,
     incoming: SyncSender<Vec<Incoming>>,
+    /// The priority lane's sending end (`None` without a lane, or once its consumer left).
+    lane: Option<SyncSender<Message>>,
     /// Stacks of recycled buffers from the consumer.
     pool: Receiver<Vec<Vec<u8>>>,
     /// Local free buffers (from the pool and from discarded frames).
@@ -1425,6 +1602,12 @@ impl ReaderLoop {
                 if h.id != 0 {
                     return Step::Close(self.violation(unexpected));
                 }
+                if self.lane.is_some()
+                    && let Some(l) = &self.shared.lane
+                    && l.config.contains(h.method)
+                {
+                    return self.deliver_priority(msg(payload));
+                }
                 self.deliver(Incoming::Event(msg(payload)))
             }
             Kind::Request => {
@@ -1551,6 +1734,69 @@ impl ReaderLoop {
             return Step::Close(CloseReason::Local);
         }
         step
+    }
+
+    /// Puts an event in the priority lane: at once, never dropped. Waits (without reading
+    /// the socket) while the lane is full; falls back to the incoming queue once the lane's
+    /// consumer is gone.
+    fn deliver_priority(&mut self, m: Message) -> Step {
+        let shared = self.shared.clone();
+        let Some(lane) = &shared.lane else {
+            return self.deliver(Incoming::Event(m));
+        };
+        let cost = m.payload.capacity() + ITEM_OVERHEAD;
+        let fits = |l: &LaneShared| {
+            let (bytes, items) = unpack(l.queued.load(Ordering::SeqCst));
+            items < l.config.items.max(1) && (items == 0 || bytes + cost <= l.config.bytes)
+        };
+        if !lane.gone.load(Ordering::Acquire) && !fits(lane) {
+            // Whatever the incoming queue's consumer could use goes first.
+            if !self.flush() {
+                return Step::Close(CloseReason::Local);
+            }
+            shared.blocked.fetch_add(1, Ordering::Relaxed);
+            loop {
+                if shared.consumer_gone.load(Ordering::Acquire) {
+                    return Step::Close(CloseReason::Local);
+                }
+                if lane.gone.load(Ordering::Acquire) {
+                    break;
+                }
+                shared.reader_waiting.store(true, Ordering::SeqCst);
+                let ok = fits(lane);
+                if !ok {
+                    thread::park_timeout(Duration::from_millis(50));
+                }
+                shared.reader_waiting.store(false, Ordering::Release);
+                if ok || fits(lane) {
+                    break;
+                }
+            }
+        }
+        if lane.gone.load(Ordering::Acquire) {
+            self.lane = None;
+            return self.deliver(Incoming::Event(m));
+        }
+        let Some(tx) = &self.lane else {
+            return self.deliver(Incoming::Event(m));
+        };
+        lane.queued.fetch_add(charge(cost), Ordering::SeqCst);
+        match tx.try_send(m) {
+            Ok(()) => {
+                lane.delivered.fetch_add(1, Ordering::Relaxed);
+                if let Some(n) = lane.notify.get() {
+                    n();
+                }
+                Step::Continue
+            }
+            // The item bound is below the channel's capacity, so `Full` means the charge
+            // and the channel disagree: deliver through the queue rather than lose it.
+            Err(TrySendError::Full(m) | TrySendError::Disconnected(m)) => {
+                lane.queued.fetch_sub(charge(cost), Ordering::SeqCst);
+                self.lane = None;
+                self.deliver(Incoming::Event(m))
+            }
+        }
     }
 
     fn take_marker(&mut self) -> Incoming {
@@ -1686,6 +1932,12 @@ impl ReaderLoop {
         };
         for slot in slots {
             let _ = slot.tx.try_send(Err(s.ended_error()));
+        }
+        // The lane's consumer learns of the end from the disconnected channel, first: the
+        // pushes below may wait for the incoming queue's consumer.
+        drop(self.lane.take());
+        if let Some(n) = s.lane.as_ref().and_then(|l| l.notify.get()) {
+            n();
         }
         if self.host_dropped > 0 {
             let marker = self.take_marker();

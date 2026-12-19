@@ -12,7 +12,7 @@ Decisions: ADRs 0100–0106 and 0291–0295 (Phase E additions). Host implementa
 | Environment | `IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN` (unset by the helper after reading), `IRIDIS_RUNTIME_ERL_AFLAGS` (restore value, ADR 0105) |
 | HELLO protocol / version | 2 / 1 |
 | HELLO encoding | ETF (ADR 0100); the host accepts no other |
-| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525). The host uses an operation only if the bit is in both sides' sets |
+| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525); bit 7 scratch methods (C-18, ADR 0500), sent only by a helper started with `IRIDIS_RUNTIME_SCRATCH=1` (the macro viewer's scratch VM), never in the user's own runs. The host uses an operation only if the bit is in both sides' sets |
 | HELLO agent | `iridis_helper/<vsn> OTP-<release>` |
 | Reconnect | not allowed (a new attach is a new listener and token) |
 | Overflow policy (host → GUI) | drop newest with DROPPED markers; responses are never dropped |
@@ -77,11 +77,40 @@ CHILDREN and STATE only call processes whose behaviour is known without contacti
   the listed rows travel once more.
 - The cache table is deleted on DETACH and when the connection ends.
 
+### Scratch methods (bit 7, ADR 0500)
+
+Only in the macro viewer's scratch VM (`mix run --no-start --no-compile --no-deps-check
+--no-halt -e ':iridis_helper_scratch.loaded()'` with `IRIDIS_RUNTIME_SCRATCH=1`, which the
+helper reads and unsets at boot). Everywhere else they answer UNKNOWN_METHOD. Both run in a
+request worker that the connection process kills at its deadline.
+
+| ID | Name | Params | Response |
+|---|---|---|---|
+| `0x0501` | MACRO_PREPARE | `source` (the expander, `helper/elixir/iridis_scratch.ex`), `hash` | `#{schema => 1, elixir => Version, hash}`. Waits (up to 55 s) for the `-e` callback (Mix has loaded the project), then compiles the source in memory; idempotent by `hash`. A compile failure is `FAILED` with the reason. Deadline 60 s |
+| `0x0502` | MACRO_EXPAND | `caller => #{path, text \| text_file}` and `line`, `column` (one-based, characters), or `typed => Call` with `macro_name`; `macro => #{path, text \| text_file}` (authoring), `target` (module name), `steps`, `full`, `kernel`, `timeout` (5000 ms, 100–60000; also the deadline) | `NOT_SUPPORTED` before PREPARE. Else `#{schema, status => ok, text, marked, markers => [{Id, node \| head, L, C, CloseL, CloseC}], annotations => [{Id, Kind}], unquotes => [{Id, L, C, EndL, EndC}], call => #{line, column, end_line, end_column, module, name, source}, levels, more, errors, timings => #{macro_us, caller_us, expand_us, format_us, total_us}}` or `#{schema, status => error, error => #{phase, message, file, line, column, call_line, call_column, stack}}` (ADRs 0501–0503) |
+
+`text_file` names a file the host wrote in its scratch directory for buffers over 48 KiB.
+
 ### DEBUG methods and events
 
 Requests `0x0301`–`0x03FF` and events `0x0401`–`0x04FF`, with capability bit 6, are the
 debug engine's: `docs/debug-protocol.md` (ADRs 0525, 0526). Errors `0x8007` DEBUGGER_BUSY
 and `0x8008` NOT_PAUSED are theirs.
+
+Delivery (DBG-03, ADR 0530):
+- **Helper:** before it writes an answer of 64 KiB or more, the connection process writes
+  every debug event already in its mailbox. A stop that arrives while a PROCESSES worker
+  builds a 2 MiB answer goes out first. The answer's sequence number comes after those
+  events.
+- **Host:** events `0x0401`–`0x04FF` bypass the incoming queue and its drop policy. They
+  go into a lossless lane (1024 items, 16 MiB) that `ide-debug` consumes on its own
+  thread (`RuntimeSession::take_debug_lane`).
+  - A full lane stops the reader: TCP pushes back and nothing is dropped.
+  - The lane ends when the connection ends.
+  - Until the lane is taken, `take_debug_events()` drains it, keeping at most 4,096
+    events and counting the rest (`debug_events_overflow`).
+- **Ordering:** DEBUG answers keep their sequence number (`RuntimeClient::debug_call`), so
+  the session orders them against the events (`docs/debug-protocol.md`, host side).
 
 ### Events
 

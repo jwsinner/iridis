@@ -94,3 +94,46 @@ Errors:
 From the compiler's names (ADR 0492): `_name@N` → `name` (the highest `N` is current; the
 others count in `rebound`), `__name@N` → `_name`, `_N` hidden except inside capture funs
 (`&Map.get(&1, id)`) where it is `&N`, Erlang variables unchanged. Sorted by name.
+
+## Host side (`ide-debug`, DBG-03)
+
+The typed client of this protocol over the runtime helper channel. Decisions: ADRs
+0530–0536.
+
+- **Wire:** `ide_debug::wire` (method and event numbers, `SCHEMA = 1`, request encoders:
+  module names as binaries, `pid` written back with node, numbers and creation).
+- **Decoding:** `ide_debug::decode`, with explicit `Limits` (payload 4 MiB, 256 frames, 256
+  variables per frame, 8 KiB per text, 1 MiB total text, 4,096 list items).
+  - An oversized payload is refused before parsing.
+  - Invalid ETF and wrong shapes are typed errors; the session counts them and continues.
+  - Unknown keys and events are ignored (additive schema).
+  - Cuts are marked (`truncated`, `omitted`). Fuzzed with proptest (`tests/fuzz.rs`).
+- **Delivery:** events reach `ide-debug` through the helper channel's DEBUG lane. It is
+  lossless and never waits for the UI's poll, and the helper writes it ahead of bulk
+  answers (`docs/protocol/runtime-helper.md`).
+- **Ordering:** answers and events carry the helper's sequence number. Per breakpoint and
+  per paused process, the model applies only inputs newer than the one that last changed
+  it. So a `pending` BREAKPOINT_SET answer after its BREAKPOINT_RESOLVED, or a CONTINUE
+  answer after the process stopped again, never undoes the newer state.
+- **Session:** `DebugSession` (one per `RuntimeRun`) has two threads: `iridis-debug` owns
+  the model and `iridis-debug-wait` decodes answers. The UI reads an immutable
+  `DebugSnapshot` (lock-free `ArcSwap`), and `notify` asks for a redraw after each publish.
+  - Commands return at once; at most 8 DEBUG requests are in flight.
+  - The paused set is non-stop: any number of processes up to 4,096, each with its decoded
+    stop, frames and `StopTiming` (t_hit and t_sent from the VM; lane pop and model time
+    on the host).
+- **Breakpoint store:** keyed by editor file and line. The module comes from the workspace
+  index (`ide_debug::locate::module_at_line`), with scopes any, process or registered name.
+  - Each module's source is checked once per link with SOURCE (E-04): `Matches`,
+    `OtherFile` or `Unknown`.
+  - The engine keeps the disk beam's compile-info `source` on instrumented code, so the
+    link survives instrumentation.
+- **Links:** each bind (a new helper connection, or attach after detach) increments the
+  session's link.
+  - Handles carry the link, and an old handle is `Stale`.
+  - A bind sends DEBUG_INFO, then a BREAKPOINT_SET for each stored breakpoint, pipelined.
+    Each breakpoint then reports `Rearm::Same` or `Changed`.
+  - When the connection ends, the state is `Lost` and the paused set is cleared: the
+    engine resumed everyone.
+- **Not available:** no capability bit 6 gives `Unavailable`, and nothing is sent.
+  DEBUGGER_BUSY gives `Busy { holder }`.

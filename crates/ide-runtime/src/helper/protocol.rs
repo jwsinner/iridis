@@ -35,6 +35,9 @@ pub const CAP_STATE_PATH: u64 = 32;
 /// the raw payloads ([`RuntimeClient::debug_request`](super::RuntimeClient::debug_request),
 /// [`RuntimeSession::take_debug_events`](super::RuntimeSession::take_debug_events)).
 pub const CAP_DEBUG: u64 = 64;
+/// Capability bit: scratch-VM methods for the macro viewer (`MACRO_PREPARE`, `MACRO_EXPAND`;
+/// ADR 0500). Only a VM started as a scratch VM sends it.
+pub const CAP_SCRATCH: u64 = 128;
 /// Incremental PROCESSES streams per session (`0..STREAMS`).
 pub const STREAMS: u8 = 16;
 /// How long the helper may take for a process-list refresh before it gives up itself.
@@ -58,6 +61,11 @@ pub mod method {
     pub const NODES: u16 = 0x0106;
     /// Source association of modules and functions (spec §8.8.3).
     pub const SOURCE: u16 = 0x0107;
+    /// Compile the macro viewer's expander into a scratch VM (`0x05xx`: scratch methods,
+    /// capability bit 7; ADR 0500).
+    pub const MACRO_PREPARE: u16 = 0x0501;
+    /// One macro expansion in a scratch VM (ADR 0500).
+    pub const MACRO_EXPAND: u16 = 0x0502;
     /// Event: a node connected.
     pub const EV_NODE_UP: u16 = 0x0201;
     /// Event: a node disconnected.

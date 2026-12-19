@@ -1,9 +1,9 @@
 //! The app's asset source: gpui-kit's default component icons plus the few Lucide icons
 //! the tests views use (ADR 0274), the removal action's `package-minus` (C-15), New
-//! Project's `folder-plus` (C-16), Generate's wand, file and question icons (C-17) and
-//! Refactor's pencil, function, arrows, at-sign, replace, link, info and moved-file icons
-//! (C-19). Each extra icon is a few hundred bytes of SVG embedded at compile time;
-//! `AllAssets` would embed all 1,830 (about 1 MiB).
+//! Project's `folder-plus` (C-16), Generate's wand, file and question icons (C-17), the
+//! macro viewer's (C-18) and Refactor's pencil, function, arrows, at-sign, replace, link,
+//! info and moved-file icons (C-19). Each extra icon is a few hundred bytes of SVG embedded
+//! at compile time; `AllAssets` would embed all 1,830 (about 1 MiB).
 
 use std::borrow::Cow;
 
@@ -16,6 +16,8 @@ gpui_kit::assets::icon_assets!(
         Activity,
         ArrowRightLeft,
         AtSign,
+        Braces,
+        ChevronsRight,
         Circle,
         CircleDashed,
         CircleMinus,
@@ -31,6 +33,7 @@ gpui_kit::assets::icon_assets!(
         FolderPlus,
         GitBranch,
         GitCompare,
+        Hammer,
         Hourglass,
         Info,
         Link,
@@ -40,8 +43,11 @@ gpui_kit::assets::icon_assets!(
         PencilLine,
         Replace,
         RotateCcw,
+        ShieldAlert,
         SquareCheck,
         SquareFunction,
+        StepBack,
+        StepForward,
         Trash,
         WandSparkles,
     ]

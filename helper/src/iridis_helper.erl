@@ -29,7 +29,8 @@
 %% Capability bits: 1 = node monitor events, 2 = state snapshots, 4 = process metadata,
 %% 8 = incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`; ADR 0292),
 %% 16 = SOURCE (ADR 0295), 32 = STATE `path`/`offset` (ADR 0294); 64 = DEBUG methods, set
-%% only on OTP 29+ with `+D` (iridis_dbg:available/0; ADR 0525).
+%% only on OTP 29+ with `+D` (iridis_dbg:available/0; ADR 0525). Scratch VMs add 128
+%% (macro viewer, iridis_helper_scratch, ADR 0500).
 -define(CAPS, 63).
 -define(CAP_DEBUG, 64).
 %% Largest payload accepted from the host. Requests are small maps.
@@ -54,6 +55,9 @@
 -define(E_BUSY, 8).
 -define(E_FAILED, 9).
 -define(E_RESPONSE_TOO_LARGE, 10).
+
+%% Answers at least this large are bulk: queued debug events are sent before them (ADR 0530).
+-define(BULK_BYTES, 65536).
 
 -define(EV_NODE_UP, 16#0201).
 -define(EV_NODE_DOWN, 16#0202).
@@ -104,6 +108,7 @@ start_1() ->
                     %% Load every helper module now: Mix may later prune code paths it
                     %% does not know about, and the helper must keep working.
                     [{module, _} = code:ensure_loaded(M) || M <- modules()],
+                    ok = iridis_helper_scratch:enable(),
                     Pid = spawn(?MODULE, init, [{Port, Token}]),
                     %% Registration can only fail if another helper raced us.
                     catch register(?MODULE, Pid),
@@ -129,14 +134,15 @@ restore_erl_aflags() ->
     end,
     os:unsetenv(Var).
 
-modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term,
+modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term, iridis_helper_scratch,
               iridis_dbg, iridis_dbg_guard, iridis_dbg_compile, iridis_dbg_table, iridis_dbg_vars,
               iridis_dbg_channel].
 
 caps() ->
+    Base = ?CAPS bor iridis_helper_scratch:caps(),
     case catch iridis_dbg:available() of
-        true -> ?CAPS bor ?CAP_DEBUG;
-        _ -> ?CAPS
+        true -> Base bor ?CAP_DEBUG;
+        _ -> Base
     end.
 
 report(Text) ->
@@ -250,13 +256,35 @@ handle(St = #st{sock = S}) ->
             Reason = iridis_helper_term:bound_small(proplists:get_value(nodedown_reason, Info)),
             {continue, event(?EV_NODE_DOWN, {node_down, Node, node_type(Info), Reason}, St)};
         {iridis_dbg_event, _Agent, Event} ->
-            %% Debug engine events (iridis_dbg), framed by its channel adapter.
-            case iridis_dbg_channel:encode_event(Event) of
-                {ok, Method, Payload} -> {continue, send(?KIND_EVENT, 0, Method, 0, Payload, St)};
-                error -> {continue, St}
-            end;
+            {continue, debug_event(Event, St)};
         _Other ->
             {continue, St}
+    end.
+
+%% A debug engine event (iridis_dbg), framed by its channel adapter.
+debug_event(Event, St) ->
+    case iridis_dbg_channel:encode_event(Event) of
+        {ok, Method, Payload} -> send(?KIND_EVENT, 0, Method, 0, Payload, St);
+        error -> St
+    end.
+
+%% Debug events go ahead of bulk answers (ADR 0530): before a large answer is written, the
+%% debug events already in the mailbox are sent, so a stop never waits behind a
+%% PROCESSES or STATE answer that was ready at the same time. Frames are atomic on the
+%% wire: an event that arrives while a bulk answer is being written follows it.
+debug_first({ok, _Truncated, Payload}, St) ->
+    case iolist_size(Payload) >= ?BULK_BYTES of
+        true -> flush_debug_events(St);
+        false -> St
+    end;
+debug_first(_, St) ->
+    St.
+
+flush_debug_events(St) ->
+    receive
+        {iridis_dbg_event, _Agent, Event} -> flush_debug_events(debug_event(Event, St))
+    after 0 ->
+        St
     end.
 
 node_type(Info) ->
@@ -322,7 +350,7 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
                 {ok, Params} when ?IS_DEBUG(Method) ->
                     debug_request(Method, Id, Params, St);
                 {ok, Params} ->
-                    case iridis_helper_ops:inline(Method, Params) of
+                    case inline(Method, Params) of
                         {reply, Result} ->
                             {ok, reply(Id, Result, St)};
                         worker ->
@@ -330,9 +358,9 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
                             Cache = St#st.cache,
                             {Pid, MRef} =
                                 spawn_monitor(fun() ->
-                                    exit({iridis_result, iridis_helper_ops:run(Method, Params, HostMax, Cache)})
+                                    exit({iridis_result, run(Method, Params, HostMax, Cache)})
                                 end),
-                            Deadline = iridis_helper_ops:deadline(Method, Params),
+                            Deadline = deadline(Method, Params),
                             TRef = erlang:start_timer(Deadline, self(), {deadline, Id}),
                             {ok, St#st{workers = W#{Id => {Pid, MRef, TRef, Method}},
                                        by_mon = ByMon#{MRef => Id}}};
@@ -344,6 +372,22 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
             end
     end.
 
+%% Scratch methods (0x05xx) exist only in a scratch VM (iridis_helper_scratch); everything
+%% else is iridis_helper_ops, unchanged.
+inline(Method, _Params) when Method >= 16#0500, Method < 16#0600 ->
+    iridis_helper_scratch:inline(Method);
+inline(Method, Params) ->
+    iridis_helper_ops:inline(Method, Params).
+
+run(Method, Params, _HostMax, _Cache) when Method >= 16#0500, Method < 16#0600 ->
+    iridis_helper_scratch:run(Method, Params);
+run(Method, Params, HostMax, Cache) ->
+    iridis_helper_ops:run(Method, Params, HostMax, Cache).
+
+deadline(Method, Params) when Method >= 16#0500, Method < 16#0600 ->
+    iridis_helper_scratch:deadline(Method, Params);
+deadline(Method, Params) ->
+    iridis_helper_ops:deadline(Method, Params).
 %% DEBUG methods (ADR 0525): the debug engine's agent holds the breakpoint state, so it
 %% answers them, in the order they arrived (iridis_dbg_channel decodes them and sends them
 %% to it from here); a worker of the usual kind waits for its answer, so deadlines, CANCEL
@@ -412,7 +456,7 @@ worker_done(MRef, Reason, St = #st{by_mon = ByMon, workers = W}) ->
             St1 = St#st{workers = W1, by_mon = ByMon1},
             case Reason of
                 {iridis_result, Result} ->
-                    reply(Id, Result, St1);
+                    reply(Id, Result, debug_first(Result, St1));
                 _ ->
                     %% Never echo the crash reason: it may contain process state.
                     Msg = iolist_to_binary(io_lib:format("internal helper error in method 0x~4.16.0b", [Method])),

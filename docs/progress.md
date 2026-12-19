@@ -1120,3 +1120,43 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Pending:** the founder's macOS and Windows runs (steps in the demo READMEs).
 - **Alpha tickets added:** C-19 (safe refactoring: rename module, function and variable with file move; pipe ↔ call; extract function; preview and one undo), C-20 (evaluate selection inline in the running app; bounded call tracing), F-03a (journeys, soak, crash recovery, redaction) and F-05a (diagnostics export, issue template, known limitations). F-01 and F-02 still wait on founder decisions.
 - **C-17 merged** (ADRs 0510–0517, `docs/perf/c-17-generator-preview.md`). `phx.gen.*`, `ecto.gen.migration` and Igniter tasks run in a per-project scratch mirror; the changes are shown as a diff. Apply writes the previewed bytes (identical migration timestamps), and routes are added to `router.ex` within the diff. One undo covers all files. Untrusted projects run nothing. `phx.gen.live` takes 0.43 s to run and 20 ms to apply; `phx.gen.auth` 0.89 s and 55 ms.
+- **DBG-03** debug protocol and host session (ADRs 0530–0536, `crates/ide-debug`,
+  `docs/perf/dbg-03-session.md`, `docs/debug-protocol.md` host side):
+  - **`ide-debug`** (new hot crate):
+    - typed DEBUG wire;
+    - bounded decoding into one text arena per message, fuzzed with proptest;
+    - a `DebugSession` per run: a worker owns the model, a waiter decodes answers, and
+      the UI reads immutable snapshots through `ArcSwap` with a redraw `notify`;
+    - a non-stop paused set (up to 4,096 processes);
+    - a breakpoint store keyed by file and line, with the module taken from the workspace
+      index and checked against the VM's source link (E-04).
+  - **Stops are never dropped or delayed:** events 0x0401–0x04FF use their own lossless
+    lane on the host, which bypasses DropNewest and the UI's poll. The helper writes queued
+    debug events before any answer of 64 KiB or more.
+  - **Links:** each bound connection is a new link. Old handles are stale. Re-arming
+    pipelines INFO and every SET, and reports `Same` or `Changed` per breakpoint.
+  - **Engine fix:** instrumented code keeps its compile-info source, so the source link
+    survives instrumentation.
+  - **On `phoenix` (release, median of 3 runs, load 14–21):**
+    - `debug.break` p95 1.06 ms (budget 10 ms);
+    - `debug.step` p95 3.05 ms (budget 15 ms; CONTINUE proxy until DBG-04);
+    - frame-tick wait p50 8.3 ms, p95 14.3 ms (not budgeted);
+    - a stop during a 13k-row ~2 MiB PROCESSES answer was always in the model first;
+    - after a helper reconnect, four breakpoints were re-armed with the same resolutions.
+  - **Proposed:** the `perf/hot-crates.toml` line in ADR 0536 (the lead applies it).
+  - **Pending:** the gated test on macOS and Windows.
+- **DBG-03 merged** (ADRs 0530–0536, `docs/perf/dbg-03-session.md`).
+  - **New hot crate `ide-debug`:** typed protocol, bounded decoding (proptest fuzzing), a non-stop session model swapped by pointer, a breakpoint store keyed by file and line, and generation-checked handles.
+  - **Delivery:** the channel gives debug events a lossless priority lane. The helper writes queued debug events ahead of any answer of 64 KiB or more.
+  - **Fixed:** instrumented code lost its source path.
+  - **Measured on phoenix, release build:** `debug.break` p95 1.06 ms (budget 10); `debug.step` (a stand-in until DBG-04) p95 3.05 ms (budget 15).
+  - **Reconnect:** breakpoints are re-armed with the same resolutions in 46–137 ms.
+  - **Lead applied** ADR 0536: `ide-debug` in hot-crates.toml.
+  - **Flaky test:** the gated budget test failed once under a parallel GUI build and passed 4/4 alone. The race is handed to DBG-04.
+- **C-18 done on Linux** (ADRs 0500–0505, `docs/perf/c-18-macro-viewer.md`, screenshots `docs/demo/img/c18-*.png`). A live macro expansion panel (Ctrl+Shift+X / ⇧⌘X).
+  - **Call site:** the expansion of the call under the cursor with the module's real `__ENV__`, from a compile tracer over the unsaved text. Levels step by `expand_once`; the default shows the macro's own layers.
+  - **Authoring:** inside a `defmacro` or a `__using__` helper, the macro is recompiled from the unsaved buffer against a real call site from the project, or a typed call, 200 ms after typing pauses. Hovering an `unquote` lights up its output and the other way round. Hygiene colours mark macro and caller variables and `var!`; aliases resolve on hover. Errors show as a card and an underline at their location.
+  - **Isolation:** a warm scratch VM (`mix run --no-start`, the helper's new scratch methods 0x0501/0x0502, capability bit 7) with a deadline kill switch and automatic reboot, trusted folders only.
+  - **Measured:** pause to panel p95 110 ms under Xvfb (service ~15 ms), first expansion ~0.9–1.6 s including the VM boot. `edit.input` is untouched: one `Instant` per edit, and only while the panel is open.
+  - **Proposed:** the `macro.expand` budget (p95 ≤ 150 ms on `library`; exact TOML in ADR 0505).
+- **C-18 merged** (ADRs 0500–0505, `docs/perf/c-18-macro-viewer.md`). Live macro viewer (Ctrl/⇧⌘+Shift+X). Call-site expansion with the caller's real env, step in and out. Authoring mode re-expands a `defmacro` from the unsaved buffer 200 ms after typing pauses. `unquote` ↔ output hover; hygiene coloured; error cards. Runs in a warm scratch VM with a 5 s kill switch; trusted folders only. Pause to panel p95 110 ms (library) and 111 ms (phoenix). The lead applied ADR 0505: `macro.expand` p95 ≤ 150 ms on `library`. Helper scratch methods moved to 0x0501/0x0502, capability bit 7 (after DBG-02 took 0x03xx/0x04xx and bit 6).

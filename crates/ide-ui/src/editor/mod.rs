@@ -21,10 +21,13 @@ pub mod elixir;
 pub mod format;
 mod git_marks;
 mod lsp_sync;
+mod macro_marks;
 mod refactored;
 mod session_view;
 mod syntactic;
 pub mod syntax;
+
+pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
 
 use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
@@ -155,6 +158,9 @@ pub struct Tab {
     gutter: Option<(LineDecorationCollection, Rc<lsp_sync::DiagGutter>)>,
     /// Git change markers against the index (C-09), once the base was read.
     git: Option<git_marks::GitMarks>,
+    /// The macro viewer's `unquote` marks and error underline (C-18).
+    macro_marks: Option<RangeDecorationCollection>,
+    macro_error: Option<gpui_kit::component::input::TextDecorationCollection>,
     _subs: [Subscription; 1],
 }
 
@@ -194,6 +200,8 @@ pub enum EditorsEvent {
     Compare(PathBuf),
     /// Tabs, the active tab or a cursor changed: the session is saved soon (B-06).
     SessionChanged,
+    /// The mouse moved onto (`Some`) or off an `unquote` the macro viewer marked (C-18).
+    MacroHover(Option<u32>),
 }
 
 /// The tabbed editor area.
@@ -238,6 +246,8 @@ pub struct Editors {
     index: crate::windex::Handle,
     /// Files to open read-only (toolchain sources reached from the runtime view, E-04).
     read_only_next: Vec<PathBuf>,
+    /// The macro viewer's marks and hover, while it watches a file (C-18).
+    macro_watch: Option<macro_marks::MacroWatch>,
 }
 
 /// A bulk edit's reparse with what the worker derived from it (ADR 0431).
@@ -302,6 +312,7 @@ impl Editors {
             session_cursor: None,
             index: crate::windex::Handle::default(),
             read_only_next: Vec::new(),
+            macro_watch: None,
         }
     }
 
@@ -784,6 +795,8 @@ impl Editors {
             diags_moved: false,
             gutter: None,
             git: None,
+            macro_marks: None,
+            macro_error: None,
             _subs: [sub],
         };
         let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
@@ -2141,6 +2154,12 @@ impl Render for Editors {
                             cx.stop_propagation();
                         }
                     }))
+                    // The macro viewer's source hover (C-18): only while it marks this file.
+                    .when(self.macro_watching_active(), |d| {
+                        d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            this.macro_mouse_move(ev.position, cx)
+                        }))
+                    })
                     .child(editor),
             )
             .when(crate::perf_edit::active(), |d| {

@@ -1,0 +1,26 @@
+[package]
+name = "ide-debug"
+description = "Debugger host session: typed DEBUG protocol, bounded decoding, non-stop session model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The helper connection: DEBUG requests, the DEBUG event lane, ETF terms (ADRs 0525, 0530).
+ide-runtime = { path = "../ide-runtime" }
+# Breakpoint file:line -> module from the workspace index's module spans (ADR 0533).
+ide-index = { path = "../ide-index" }
+# The published snapshot: one lock-free pointer swap per change, read from the UI thread
+# without waiting (ADR 0532). MIT OR Apache-2.0; already in the tree through gix-odb.
+arc-swap = "1.9.5"
+
+[dev-dependencies]
+# Fuzzing the decoders against their bounds (already a dev-dependency of ide-runtime).
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+ide-mix = { path = "../ide-mix" }
+ide-proc = { path = "../ide-proc" }
+
+[lints]
+workspace = true

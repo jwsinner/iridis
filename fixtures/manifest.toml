@@ -24,7 +24,7 @@ spec = "§11.1 item 1"
 description = "Library: aliases/imports, nested modules, clauses, guards, protocol, behaviour, macros, docs, specs, ExUnit (normal and macro-generated)"
 licence = "LicenseRef-Proprietary (Iridis)"
 size = "16 files, 20 KB"
-budgets = ["s2f.test.ide", "toolchain.detect", "terminal.flood.ui_lateness"]
+budgets = ["s2f.test.ide", "toolchain.detect", "terminal.flood.ui_lateness", "macro.expand"]
 produced_by = "committed"
 
 [[fixture]]

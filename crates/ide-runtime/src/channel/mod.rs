@@ -63,5 +63,5 @@ pub use handshake::{
 };
 pub use host::{
     ChannelConfig, Connection, ConnectionStats, ITEM_OVERHEAD, Incoming, Listener, Message,
-    Overflow, POOL_MAX_CAPACITY, Pending, Requester,
+    Overflow, POOL_MAX_CAPACITY, Pending, PriorityEvents, PriorityLane, Requester,
 };

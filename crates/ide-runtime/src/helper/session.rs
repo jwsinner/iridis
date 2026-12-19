@@ -12,15 +12,16 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SOURCE,
-    CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, ENV_PREFIX,
-    NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION,
-    PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError, SourceInfo,
-    StateOptions, StateSnapshot, Target, method,
+    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SCRATCH,
+    CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase,
+    ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
+    PROTOCOL_VERSION, PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError,
+    SourceInfo, StateOptions, StateSnapshot, Target, method,
 };
+use super::term::TermTree;
 use crate::channel::{
     ChannelConfig, ChannelError, CloseReason, Connection, Encoding, ErrorCode, Incoming, Listener,
-    Message, Pending, Requester,
+    Message, Pending, PriorityEvents, PriorityLane, Requester,
 };
 
 /// Extra time the host waits beyond a helper-side timeout before giving up itself.
@@ -39,13 +40,31 @@ pub fn channel_config() -> ChannelConfig {
             | CAP_INCREMENTAL
             | CAP_SOURCE
             | CAP_STATE_PATH
-            | CAP_DEBUG,
+            | CAP_DEBUG
+            | CAP_SCRATCH,
         // A dev VM's helper sends few events; never let them stall responses.
         overflow: crate::channel::Overflow::DropNewest,
         allow_reconnect: false,
+        // DEBUG events (stops) are never dropped and never wait behind node events or the
+        // session's poller (ADR 0530).
+        priority: Some(PriorityLane {
+            first: method::EV_DEBUG_FIRST,
+            last: method::EV_DEBUG_LAST,
+            items: DEBUG_LANE_ITEMS,
+            bytes: DEBUG_LANE_BYTES,
+        }),
         ..ChannelConfig::default()
     }
 }
+
+/// Bound of the DEBUG event lane in items (ADR 0530).
+pub const DEBUG_LANE_ITEMS: usize = 1024;
+/// Bound of the DEBUG event lane in bytes (ADR 0530): eight stops of the helper's largest
+/// payload, far above the engine's bounded stops (64 frames, 64 variables of ≤ 480 bytes).
+pub const DEBUG_LANE_BYTES: usize = 16 * 1024 * 1024;
+/// DEBUG events [`RuntimeSession`] keeps for [`RuntimeSession::take_debug_events`] while
+/// nobody has taken the lane; more are counted, not kept.
+const DEBUG_BACKLOG: usize = 4096;
 
 /// Listens for one instrumented VM.
 #[derive(Debug)]
@@ -189,7 +208,9 @@ impl RuntimeListener {
             .info()
             .and_then(PendingReply::wait)
             .map_err(AttachError::Info)?;
+        let lane = conn.take_priority_events();
         Ok(RuntimeSession {
+            lane,
             conn,
             client,
             info,
@@ -197,6 +218,7 @@ impl RuntimeListener {
             ended: None,
             events: Vec::new(),
             debug_events: Vec::new(),
+            debug_overflow: 0,
         })
     }
 }
@@ -474,6 +496,20 @@ impl RuntimeClient {
         )
     }
 
+    /// A scratch-VM request (macro viewer, ADR 0500): `payload` is an ETF map, the answer
+    /// the decoded term. Needs [`CAP_SCRATCH`]: only a VM started as a scratch VM has it.
+    pub(crate) fn scratch(
+        &self,
+        method: u16,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> Result<PendingReply<TermTree>, RuntimeError> {
+        self.require(CAP_SCRATCH, "the macro viewer's scratch methods")?;
+        self.send(method, payload, timeout + MARGIN, |m: &Message| {
+            Ok(TermTree::decode(&m.payload)?)
+        })
+    }
+
     fn nodes(&self) -> Result<PendingReply<NodeSnapshot>, RuntimeError> {
         let p = protocol::encode_empty();
         self.send(
@@ -487,6 +523,38 @@ impl RuntimeClient {
     /// Whether the connection is still the live one.
     pub fn is_connected(&self) -> bool {
         self.req.is_current()
+    }
+
+    /// A DEBUG request whose answer keeps the helper's sequence number (ADR 0530), so a
+    /// session can order it against DEBUG events: `method` in
+    /// [`DEBUG_FIRST..=DEBUG_LAST`](method::DEBUG_FIRST), `payload` an ETF map. Only when
+    /// [`CAP_DEBUG`] is in [`capabilities`](Self::capabilities).
+    pub fn debug_call(
+        &self,
+        method: u16,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> Result<PendingReply<DebugReply>, RuntimeError> {
+        if !(method::DEBUG_FIRST..=method::DEBUG_LAST).contains(&method) {
+            return Err(RuntimeError::BadRequest("not a DEBUG method".into()));
+        }
+        self.send(method, payload, timeout, |m: &Message| {
+            Ok(DebugReply {
+                seq: m.seq,
+                truncated: m.truncated(),
+                payload: m.payload.clone(),
+            })
+        })
+    }
+
+    /// The connection generation this handle sends on.
+    pub fn generation(&self) -> u32 {
+        self.req.generation()
+    }
+
+    /// The session (run) ID of the connection.
+    pub fn session_id(&self) -> u64 {
+        self.req.session_id()
     }
 
     /// A DEBUG request (ADR 0525): `method` in
@@ -508,6 +576,76 @@ impl RuntimeClient {
     }
 }
 
+/// A DEBUG answer as received ([`RuntimeClient::debug_call`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugReply {
+    /// The helper's sequence number of the RESPONSE frame (same counter as events).
+    pub seq: u64,
+    /// The helper bounded the answer.
+    pub truncated: bool,
+    /// ETF payload.
+    pub payload: Vec<u8>,
+}
+
+/// The DEBUG event lane of one connection (ADR 0530), from
+/// [`RuntimeSession::take_debug_lane`]: stop events arrive here as soon as the reader has
+/// them, never dropped and never behind node events. `Send`; consumed by `ide-debug`'s
+/// session worker.
+#[derive(Debug)]
+pub struct DebugLane {
+    events: PriorityEvents,
+    /// Events received before the lane was taken, oldest first.
+    backlog: std::collections::VecDeque<DebugEvent>,
+}
+
+impl DebugLane {
+    /// See [`PriorityEvents::set_notify`]: runs on the channel's reader thread after each
+    /// event and once when the connection ends; must not block.
+    pub fn set_notify(&self, f: impl Fn() + Send + Sync + 'static) -> bool {
+        self.events.set_notify(f)
+    }
+
+    /// The connection generation.
+    pub fn generation(&self) -> u32 {
+        self.events.generation()
+    }
+
+    /// The session (run) ID.
+    pub fn session_id(&self) -> u64 {
+        self.events.session_id()
+    }
+
+    /// Events delivered through the lane so far.
+    pub fn delivered(&self) -> u64 {
+        self.events.delivered()
+    }
+
+    /// The next DEBUG event without blocking: `Ok(None)` when there is none yet, the close
+    /// reason once the connection ended and every event was taken.
+    pub fn try_recv(&mut self) -> Result<Option<DebugEvent>, RuntimeError> {
+        if let Some(e) = self.backlog.pop_front() {
+            return Ok(Some(e));
+        }
+        match self.events.try_recv() {
+            Ok(Some(m)) => Ok(Some(DebugEvent::from_message(m))),
+            Ok(None) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The next DEBUG event, waiting up to `timeout` ([`RuntimeError::HostTimeout`]).
+    pub fn recv_timeout(&mut self, timeout: Duration) -> Result<DebugEvent, RuntimeError> {
+        if let Some(e) = self.backlog.pop_front() {
+            return Ok(e);
+        }
+        match self.events.recv_timeout(timeout) {
+            Ok(m) => Ok(DebugEvent::from_message(m)),
+            Err(ChannelError::Timeout) => Err(RuntimeError::HostTimeout),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
 /// A DEBUG event as received: method (`EV_DEBUG_FIRST..=EV_DEBUG_LAST`), the helper's
 /// sequence number and the raw ETF payload (decoded by `ide-debug`, DBG-03).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -518,6 +656,16 @@ pub struct DebugEvent {
     pub seq: u64,
     /// ETF payload.
     pub payload: Vec<u8>,
+}
+
+impl DebugEvent {
+    fn from_message(m: Message) -> DebugEvent {
+        DebugEvent {
+            method: m.method,
+            seq: m.seq,
+            payload: m.payload,
+        }
+    }
 }
 
 /// One attached VM.
@@ -535,8 +683,12 @@ pub struct RuntimeSession {
     ended: Option<CloseReason>,
     /// Node events received but not yet applied, with their sequence numbers.
     events: Vec<(u64, NodeEvent)>,
-    /// DEBUG events received and not yet taken.
+    /// DEBUG events received through the incoming queue or the lane, not yet taken.
     debug_events: Vec<DebugEvent>,
+    /// DEBUG events not kept because `debug_events` was full.
+    debug_overflow: u64,
+    /// The DEBUG event lane until [`take_debug_lane`](Self::take_debug_lane).
+    lane: Option<PriorityEvents>,
 }
 
 impl RuntimeSession {
@@ -572,11 +724,8 @@ impl RuntimeSession {
             match self.conn.try_recv() {
                 Ok(Some(Incoming::Event(m))) => {
                     if (method::EV_DEBUG_FIRST..=method::EV_DEBUG_LAST).contains(&m.method) {
-                        self.debug_events.push(DebugEvent {
-                            method: m.method,
-                            seq: m.seq,
-                            payload: m.payload,
-                        });
+                        // Only once the lane's consumer dropped it (ADR 0530).
+                        self.keep_debug_event(DebugEvent::from_message(m));
                         continue;
                     }
                     if (m.method == method::EV_NODE_UP || m.method == method::EV_NODE_DOWN)
@@ -604,11 +753,44 @@ impl RuntimeSession {
         }
     }
 
+    fn keep_debug_event(&mut self, e: DebugEvent) {
+        if self.debug_events.len() < DEBUG_BACKLOG {
+            self.debug_events.push(e);
+        } else {
+            self.debug_overflow += 1;
+        }
+    }
+
     /// Drains incoming items without blocking and returns the DEBUG events received so far,
-    /// in arrival order.
+    /// in arrival order (from the lane, while nobody took it with
+    /// [`take_debug_lane`](Self::take_debug_lane)). At most 4,096 are kept between calls;
+    /// [`debug_events_overflow`](Self::debug_events_overflow) counts the rest.
     pub fn take_debug_events(&mut self) -> Vec<DebugEvent> {
         self.drain();
+        if let Some(lane) = self.lane.take() {
+            while let Ok(Some(m)) = lane.try_recv() {
+                self.keep_debug_event(DebugEvent::from_message(m));
+            }
+            self.lane = Some(lane);
+        }
         std::mem::take(&mut self.debug_events)
+    }
+
+    /// DEBUG events [`take_debug_events`](Self::take_debug_events) did not keep.
+    pub fn debug_events_overflow(&self) -> u64 {
+        self.debug_overflow
+    }
+
+    /// The connection's DEBUG event lane (ADR 0530), once: give it to the thread that
+    /// keeps the debug model (`ide-debug`). Events received before, and not yet taken with
+    /// [`take_debug_events`](Self::take_debug_events), come first.
+    pub fn take_debug_lane(&mut self) -> Option<DebugLane> {
+        let events = self.lane.take()?;
+        self.drain();
+        Some(DebugLane {
+            events,
+            backlog: std::mem::take(&mut self.debug_events).into(),
+        })
     }
 
     fn apply_events(&mut self, before_seq: u64) -> usize {
