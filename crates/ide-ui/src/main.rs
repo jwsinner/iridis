@@ -28,6 +28,7 @@ mod logging;
 mod lsp;
 #[cfg(target_os = "macos")]
 mod macos;
+mod new_project;
 mod outline;
 mod paths;
 mod perf;

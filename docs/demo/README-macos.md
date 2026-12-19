@@ -166,6 +166,37 @@ Dependency" and "Removing a dependency").
   the menu is hard to find.
 - All of these need Elixir and Erlang on the `PATH` that Iridis sees (ADR 0370).
 
+## Creating a new project
+
+**File → New Project…**, the **New Project…** button on the welcome screen, or **New
+Project…** in the palette (⇧⌘P) opens one page in the editor area, laid out like
+start.spring.io (`docs/demo/img/c16-wizard-phoenix.png`):
+- **Template:** Phoenix (`mix phx.new`) or Elixir (`mix new`). **Project:** name, module
+  and location; mistakes are shown under the field as you type, and **Create** says why it
+  is disabled. **Options:** each checkbox shows the generator flag it sets.
+- **Packages:** search hex.pm or pick from the suggestions. A package that ships an Igniter
+  installer (Oban, for one) gets a green **Igniter installer** badge and is set up by it
+  (config, supervision tree, migration) through `mix igniter.new`
+  (`docs/demo/img/c16-packages.png`). Others are added to `mix.exs`.
+- **Preview:** the exact command that will run, then "Trust and open", then `mix deps.get`
+  if needed, and the files the generator will write.
+- **Toolchain:** if Hex, Rebar3 or the `phx_new` / `igniter_new` generator is missing, a
+  **Required** row shows the exact command; nothing installs until you click its button
+  (`docs/demo/img/c16-prerequisites.png`). Without Elixir, **Set Up Elixir…** opens the
+  toolchain doctor.
+- **Create** (or Return in a field) runs the command, with its output on the page
+  (`docs/demo/img/c16-running.png`). The project is built in a hidden folder next to the
+  target and moved into place at the end, so **Cancel** or a failure leaves nothing behind.
+  The new project then opens trusted: no trust dialog (`docs/demo/img/c16-created.png`).
+
+Please check on your Mac:
+1. A Phoenix project with PostgreSQL and Oban (needs the network; about a minute). Start
+   Postgres (`brew services start postgresql`, user `postgres` / password `postgres`, or edit
+   `config/test.exs`), then **Run All Tests** in the new project.
+2. An Elixir library with "Supervision tree" ticked: **Run All Tests** passes.
+3. Press **Cancel** while a Phoenix project is generating: nothing is left in the folder.
+4. Tell us if anything you expected from IntelliJ or start.spring.io is missing.
+
 ## Application view
 
 It works as described in README-windows.md ("Application view"): apps → modules →

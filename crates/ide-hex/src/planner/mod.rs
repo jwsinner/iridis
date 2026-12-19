@@ -18,7 +18,7 @@ pub use analyze::{Candidate, DepEntry, DepsAnalysis, DepsShape, ListHome, NotLit
 pub(crate) use plan::write_atomic;
 pub use plan::{
     AddRequest, Conflict, CopyReason, EditPlan, Placement, PlanOutcome, Preview, RequestError,
-    TextEdit, TupleStyle, dep_tuple, plan_add,
+    TextEdit, TupleStyle, add_all, add_plain_deps, dep_tuple, plan_add,
 };
 pub use remove::{ManualReason, RemoveOutcome, plan_remove};
 pub use targets::{
