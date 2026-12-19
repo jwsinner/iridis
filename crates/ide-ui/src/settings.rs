@@ -3,7 +3,8 @@
 //! off by default. Warm-up has a per-folder override (`warm.folder on|off <path>`). The
 //! appearance keys (B-07, ADR 0452) are `ui.theme system|light|dark`, `ui.font_family <name>`,
 //! `ui.font_size <px>`, `editor.font_family <name>` and `editor.font_size <px>`; a key not
-//! in the file means the OS default.
+//! in the file means the OS default. `editor.completion_accept both|tab|enter` (ADR 0590)
+//! picks the keys that insert the selected completion; both by default.
 //!
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
@@ -25,6 +26,58 @@ const KEY_UI_FONT: &str = "ui.font_family";
 const KEY_UI_SIZE: &str = "ui.font_size";
 const KEY_CODE_FONT: &str = "editor.font_family";
 const KEY_CODE_SIZE: &str = "editor.font_size";
+const KEY_ACCEPT: &str = "editor.completion_accept";
+
+/// The keys that insert the selected completion (ADR 0590). The other key does what it does
+/// without a menu: Tab indents, Enter starts a new line, and the menu closes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompletionAccept {
+    /// Tab and Enter (the default).
+    #[default]
+    Both,
+    /// Tab only.
+    Tab,
+    /// Enter only.
+    Enter,
+}
+
+impl CompletionAccept {
+    fn parse(v: &str) -> Option<CompletionAccept> {
+        match v.trim() {
+            "both" => Some(CompletionAccept::Both),
+            "tab" => Some(CompletionAccept::Tab),
+            "enter" => Some(CompletionAccept::Enter),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            CompletionAccept::Both => "both",
+            CompletionAccept::Tab => "tab",
+            CompletionAccept::Enter => "enter",
+        }
+    }
+
+    /// Tab inserts the completion.
+    pub fn tab(self) -> bool {
+        self != CompletionAccept::Enter
+    }
+
+    /// Enter inserts the completion.
+    pub fn enter(self) -> bool {
+        self != CompletionAccept::Tab
+    }
+
+    /// What the status notice says.
+    pub fn label(self) -> &'static str {
+        match self {
+            CompletionAccept::Both => "Tab or Enter",
+            CompletionAccept::Tab => "Tab only (Enter starts a new line)",
+            CompletionAccept::Enter => "Enter only (Tab indents)",
+        }
+    }
+}
 
 /// Light, dark, or the OS's appearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,6 +191,8 @@ pub struct Settings {
     pub warm: Warm,
     /// Theme and fonts (B-07).
     pub appearance: Appearance,
+    /// The keys that insert a completion (ADR 0590).
+    pub completion_accept: CompletionAccept,
     /// Lines this build does not know, kept verbatim.
     other: Vec<String>,
 }
@@ -179,6 +234,9 @@ impl Settings {
                 }
                 Some((KEY_CODE_SIZE, v)) if v.trim().parse::<f32>().is_ok_and(f32::is_finite) => {
                     s.appearance.code_font_size = v.trim().parse().ok()
+                }
+                Some((KEY_ACCEPT, v)) if CompletionAccept::parse(v).is_some() => {
+                    s.completion_accept = CompletionAccept::parse(v).unwrap_or_default()
                 }
                 _ if line.trim().is_empty() => {}
                 _ => s.other.push(line.to_owned()),
@@ -241,6 +299,9 @@ impl Settings {
             if let Some(v) = v {
                 out.push_str(&format!("{key} {v}\n"));
             }
+        }
+        if self.completion_accept != CompletionAccept::default() {
+            out.push_str(&format!("{KEY_ACCEPT} {}\n", self.completion_accept.name()));
         }
         for l in &self.other {
             out.push_str(l);
@@ -362,6 +423,28 @@ mod tests {
             "a bad value is kept"
         );
         assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn completion_accept_defaults_to_both_and_round_trips() {
+        use super::CompletionAccept as A;
+        let d = Settings::default();
+        assert_eq!(d.completion_accept, A::Both);
+        assert!(d.completion_accept.tab() && d.completion_accept.enter());
+        assert!(!d.to_text().contains("completion_accept"));
+        for a in [A::Tab, A::Enter, A::Both] {
+            let s = Settings {
+                completion_accept: a,
+                ..Settings::default()
+            };
+            assert_eq!(Settings::parse(&s.to_text()).completion_accept, a);
+        }
+        assert!(A::Tab.tab() && !A::Tab.enter());
+        assert!(!A::Enter.tab() && A::Enter.enter());
+        // A value this build does not know is kept, and means the default.
+        let s = Settings::parse("iridis-settings 1\neditor.completion_accept space\n");
+        assert_eq!(s.completion_accept, A::Both);
+        assert!(s.to_text().contains("editor.completion_accept space"));
     }
 
     #[test]

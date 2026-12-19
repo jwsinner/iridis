@@ -994,7 +994,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - An untrusted folder runs nothing.
 
 ### C-19 — Safe refactoring: rename and restructure with preview
-**Status:** ready (alpha feature, 2026-12-19) · **Depends on:** C-04 (Expert), C-03 (workspace index), C-12/C-17 (multi-file preview, one undo), P-08 (bulk edits) · **Crates:** `ide-index`, `ide-ui`, `ide-lsp` · **Budgets:** proposes `refactor.preview` (request to preview); `edit.input` must not regress
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-19; ADRs 0540–0548, `docs/perf/c-19-refactor.md`). Our own engine in the new non-hot crate `ide-refactor` (Expert 0.2.6 has no rename); hexpm module rename (62 files, 2 moved) and function rename compile with `--warnings-as-errors` and pass `mix test` (5,773), undo byte-identical; request to preview 99.5 ms median (module) / 79.7 ms (function); `refactor.preview` budget text proposed in ADR 0548. `edit.input` untouched (nothing on the keystroke path) · **Depends on:** C-04 (Expert), C-03 (workspace index), C-12/C-17 (multi-file preview, one undo), P-08 (bulk edits) · **Crates:** `ide-refactor` (new), `ide-ui`, `ide-mix` (C-17's change set, unchanged) · **Budgets:** proposes `refactor.preview` (request to preview); `edit.input` must not regress
 
 **Goal:** the refactorings an IntelliJ user expects, each shown as a multi-file preview and applied as one undo.
 
@@ -1045,6 +1045,24 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - The request p50 overhead while tracing is within the proposed budget.
 - An untrusted folder runs nothing.
 
+### C-21 — Completion: Tab to insert (configurable), multi-line completions indented
+
+**Status:** done (lead, 2026-12-19; ADR 0590). From founder feedback.
+
+The founder expects Tab to insert the selected completion, and found that an expanded
+`do … end` completion puts `end` at column 0.
+
+- Tab and Enter both insert by default. `editor.completion_accept both|tab|enter` in
+  settings.txt chooses the keys, and three palette commands set it: "Completion: Accept
+  with Tab or Enter", "… Tab Only" and "… Enter Only".
+- With no menu open, Tab still indents. With only Tab accepting, Enter closes the menu and
+  starts a new line.
+- A multi-line completion takes the indent of the line it goes into: `end` sits under the
+  line that holds the `do`, and the body is one level in. Snippet tabs become two spaces.
+- **Acceptance:** unit tests for the re-indent (selection kept, empty lines left empty)
+  and the setting's round trip. On a Mac and on Windows: Tab inserts a completion, Tab
+  without a menu indents, and `def` expands with its `end` aligned.
+
 ### F-03a — End-to-end journeys, soak and crash recovery
 **Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 
@@ -1070,6 +1088,29 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Documents:** an issue template, a known-limitations page generated from open tickets and F-03a results, and alpha release notes.
 - **First-run:** a short what's-new and shortcuts sheet.
 - **Not in scope:** signing and installers (F-01) and licence and name (F-02), which wait on founder decisions.
+
+### C-18b — Macro viewer in real time
+**Status:** ready (founder feedback, 2026-12-19: "there is a delay between typing a character in a macro definition and seeing that character show up in the preview. Is there any way we can make that feel real-time?") · **Depends on:** C-18 · **Crates:** `ide-ui`, `ide-runtime`, `helper/` · **Budgets:** replaces `macro.expand` (pause → panel) with key → panel (proposed); `edit.input` must not regress
+
+**Why:** C-18 measured key → panel p95 at ~310 ms:
+- the 200 ms typing pause (most of it);
+- the expansion (VM 11–19 ms on a quiet machine);
+- the UI applying the result (10–30 ms: `set_value` and re-highlighting the whole output);
+- the frame wait.
+
+**Scope:**
+- **No fixed pause:** send on every edit, latest wins. At most one request in flight and one queued, and stale results are dropped by generation.
+- **Optimistic echo:** an edit to literal code inside the `quote` body, outside any `unquote`, maps to known output ranges (ADR 0503's marks). Patch the output text in the same frame and show it as provisional, then reconcile when the real expansion arrives.
+  - Edits inside `unquote(...)` or other macro-time code wait for the real result.
+  - A provisional patch that turns out wrong is replaced without flicker.
+- **A cheaper UI apply:** apply a minimal diff to the output editor and re-highlight only the changed region, through the P-08 bulk-edit path, instead of `set_value` on the whole output.
+- **A cheaper VM step:** recompile only what changed where possible (the macro's own function or module), and keep the compiled module warm. Measure each part.
+
+**Acceptance:**
+- An echoed keystroke appears in the panel in the next frame (≤ 16.7 ms after the key, on the UI thread).
+- The confirmed expansion reaches the panel within the proposed key → panel budget (target p95 ≤ 50 ms on a quiet machine) on library and phoenix.
+- A burst of 20 fast keystrokes leaves the panel matching the final text, with no extra VM requests beyond the latest-wins policy.
+- `edit.input` is unchanged (paired runs).
 
 ### DBG-00 — Debugger: a state-of-the-art BEAM debugger (alpha must-have)
 **Status:** epic, refined (ADR 0495). DBG-01 is done; DBG-02 is `ready` and next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05
