@@ -29,6 +29,8 @@ pub(super) enum Bottom {
     Console,
     /// Shells and run configurations (C-06; ADRs 0410-0415).
     Terminal,
+    /// The debugger (DBG-10).
+    Debug,
 }
 
 /// The bottom panel's entities.
@@ -222,7 +224,9 @@ impl Workspace {
             Bottom::Results => self.tests_ui.results.clone().into_any_element(),
             Bottom::Console => self.runtime.console.clone().into_any_element(),
             Bottom::Terminal => self.terminal.panel.clone().into_any_element(),
+            Bottom::Debug => self.debug.panel.clone().into_any_element(),
         };
+        let (debug_extra, debug_live) = self.debug_tab_state(cx);
         let terminal_live = self.terminal.panel.read(cx).active_count() > 0;
         let console_live = self.runtime.service.read(cx).active();
         let run_live = self.tests_ui.dock.read(cx).mix_active()
@@ -276,6 +280,14 @@ impl Workspace {
                             None,
                             console_live,
                             Bottom::Console,
+                            cx,
+                        ))
+                        .child(tab(
+                            "bottom-debug",
+                            "Debug",
+                            debug_extra,
+                            debug_live,
+                            Bottom::Debug,
                             cx,
                         ))
                         .child(tab(

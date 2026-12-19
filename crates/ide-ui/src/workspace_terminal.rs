@@ -483,8 +483,8 @@ impl Workspace {
                 ));
             }
             for (i, (name, cmd, secrets)) in configs.into_iter().enumerate() {
-                let (w1, w2, w3) = (weak.clone(), weak.clone(), weak.clone());
-                let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
+                let (w1, w2, w3, w4) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
+                let (n1, n2, n3, n4) = (name.clone(), name.clone(), name.clone(), name.clone());
                 let detail = if secrets == 0 {
                     cmd
                 } else {
@@ -526,6 +526,20 @@ impl Workspace {
                                     window.close_dialog(cx);
                                     w1.update(cx, |this, cx| {
                                         this.run_named(n1.clone(), window, cx)
+                                    })
+                                    .ok();
+                                }),
+                        )
+                        .child(
+                            // DBG-10: the same command with the debugger attached.
+                            Button::new(("cfg-debug", i))
+                                .label("Debug")
+                                .outline()
+                                .disabled(trusted.is_some())
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    w4.update(cx, |this, cx| {
+                                        this.debug_named(n4.clone(), window, cx)
                                     })
                                     .ok();
                                 }),
@@ -698,6 +712,40 @@ impl Workspace {
             } else {
                 this.ask_secrets(cfg, missing, window, cx);
             }
+        });
+    }
+
+    /// Debugs the configuration called `name` (DBG-10): its command with `+D`, through the
+    /// runtime run so the debugger can attach. Its secrets must have been entered (Run
+    /// asks for them).
+    fn debug_named(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_configs(window, cx, move |this, window, cx| {
+            let Some(cfg) = this
+                .terminal
+                .configs
+                .as_ref()
+                .and_then(|(_, c)| c.get(&name))
+                .cloned()
+            else {
+                return;
+            };
+            if !this
+                .terminal
+                .panel
+                .read(cx)
+                .secrets
+                .missing(&cfg)
+                .is_empty()
+            {
+                this.status.update(cx, |s, cx| {
+                    s.notice(
+                        format!("Run `{name}` once to enter its secrets, then Debug it").into(),
+                        cx,
+                    )
+                });
+                return;
+            }
+            this.debug_config(cfg, window, cx);
         });
     }
 

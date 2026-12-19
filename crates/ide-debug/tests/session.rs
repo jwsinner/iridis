@@ -539,3 +539,109 @@ fn commands_return_at_once() {
     assert_eq!(seen, 7, "DEBUG_INFO plus 7 BREAKPOINT_SETs in flight");
     drop(rs);
 }
+
+/// DBG-10 (ADR 0550): the engine's feature list reaches the snapshot (an engine that sends
+/// none gets the schema 1 set), and a stop carries the process's initial call.
+#[test]
+fn features_and_initial_calls_reach_the_snapshot() {
+    use ide_debug::features::{Feature, Features};
+
+    // No list: the schema 1 baseline.
+    let (mut rs, mut f) = attach();
+    let d = session();
+    assert_eq!(d.snapshot().features, Features::NONE, "unbound: nothing");
+    d.bind_session(&mut rs).unwrap();
+    let r = f.expect(method::DEBUG_INFO);
+    f.ok(r.id, &debug_info(vec![]));
+    let s = until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
+    assert_eq!(s.features, Features::SCHEMA_1);
+    assert!(s.features.has(Feature::Continue) && !s.features.has(Feature::Step));
+    drop(rs);
+
+    // A list, with a name this host does not know (ignored).
+    let (mut rs, mut f) = attach();
+    let d = session();
+    d.bind_session(&mut rs).unwrap();
+    let r = f.expect(method::DEBUG_INFO);
+    let mut info = debug_info(vec![]);
+    if let T::M(kv) = &mut info {
+        kv.push((
+            "features".into(),
+            T::L(vec![
+                a("line_breakpoints"),
+                a("continue"),
+                a("step"),
+                a("teleport"),
+            ]),
+        ));
+    }
+    f.ok(r.id, &info);
+    let s = until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
+    assert!(s.features.has(Feature::Step) && s.features.has(Feature::Continue));
+    assert!(
+        !s.features.has(Feature::Frames),
+        "only what the engine listed"
+    );
+
+    let mut st = stopped(100, CTRL, 7, 1, 0);
+    if let T::M(kv) = &mut st {
+        kv.push((
+            "initial_call".into(),
+            mfa("Elixir.Phoenix.Endpoint.Cowboy2Handler", "init", 2),
+        ));
+    }
+    f.event(event::STOPPED, &st);
+    let s = until(&d, "paused", |s| s.paused.len() == 1);
+    let p = &s.paused[0].stop;
+    let ic = p.paused.initial_call.expect("initial call");
+    assert_eq!(
+        p.text.get(ic.module),
+        "Elixir.Phoenix.Endpoint.Cowboy2Handler"
+    );
+    assert_eq!((p.text.get(ic.function), ic.arity), ("init", 2));
+    drop(rs);
+}
+
+/// DBG-10: a breakpoint set while Mix was still starting the VM (its module not on the code
+/// path yet) fails; the next MODULES_CHANGED (the app is up, or a compile) sends it again.
+#[test]
+fn a_failed_breakpoint_is_sent_again_on_modules_changed() {
+    let (mut rs, mut f) = attach();
+    let d = session();
+    d.set_breakpoint(FILE, 7, CTRL, Scope::Any).unwrap();
+    d.bind_session(&mut rs).unwrap();
+    let r = f.expect(method::DEBUG_INFO);
+    f.ok(r.id, &debug_info(vec![]));
+    let r = f.expect(method::BREAKPOINT_SET);
+    let mut detail = Vec::new();
+    ide_runtime::channel::RemoteError::encode(
+        ErrorCode(0x8001),
+        "no such module on the code path",
+        &[],
+        &mut detail,
+    );
+    f.c.send(
+        ide_runtime::channel::Kind::Error,
+        Flags::NONE,
+        0,
+        r.id,
+        &detail,
+    )
+    .unwrap();
+    until(&d, "failed", |s| {
+        matches!(s.breakpoints[0].state, BpState::Failed(_))
+    });
+    d.modules_changed(None).unwrap();
+    let r = f.expect(method::MODULES_CHANGED);
+    f.ok(r.id, &m(vec![]));
+    let r = f.expect(method::BREAKPOINT_SET);
+    f.ok(r.id, &bp(CTRL, 7, Some(7), "verified"));
+    until(&d, "verified", |s| {
+        resolved(s, 7) == Some((Status::Verified, Some(7)))
+    });
+    drop(rs);
+}

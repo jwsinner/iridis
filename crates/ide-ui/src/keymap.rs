@@ -341,6 +341,27 @@ mod tests {
         assert_eq!(format_keys(&[k("alt-left")], true), "⌥←");
     }
 
+    /// DBG-10 (ADR 0555): the IntelliJ debugger keys the READMEs print parse and name
+    /// real actions.
+    #[test]
+    fn the_intellij_debugger_keymaps_parse() {
+        let known: Vec<&str> = gpui_kit::generate_list_of_all_registered_actions()
+            .map(|a| a.name)
+            .collect();
+        for text in [
+            crate::actions::debug_keys::INTELLIJ_KEYMAP,
+            crate::actions::debug_keys::INTELLIJ_KEYMAP_MAC,
+        ] {
+            let (e, errors) = parse(text);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(e.len(), 8);
+            for x in &e {
+                let a = x.action.as_deref().unwrap();
+                assert!(known.contains(&a), "{a} is not an action");
+            }
+        }
+    }
+
     #[test]
     fn the_template_lists_the_actions_and_parses_clean() {
         let t = template();

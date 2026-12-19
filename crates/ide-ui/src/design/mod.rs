@@ -79,6 +79,10 @@ pub fn init(appearance: Appearance, cx: &mut App) {
 }
 
 /// Switches to `mode` and projects its palette onto the theme.
+/// The cursor line's shade over the editor background (black; dark and light themes).
+const ACTIVE_LINE_DARK: f32 = 0.24;
+const ACTIVE_LINE_LIGHT: f32 = 0.04;
+
 pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
     let palette = if mode.is_dark() {
@@ -96,6 +100,14 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         let mut hl = (*t.highlight_theme).clone();
         hl.style.editor_background = Some(palette.editor);
         hl.style.editor_gutter_background = Some(palette.editor);
+        // The cursor's line is a translucent shade (the stock theme's is opaque) so a row
+        // band under it still shows: the debugger's execution line (DBG-10, ADR 0552). The
+        // alphas give the stock look over the editor background.
+        hl.style.editor_active_line = Some(gpui_kit::black().opacity(if palette.dark {
+            ACTIVE_LINE_DARK
+        } else {
+            ACTIVE_LINE_LIGHT
+        }));
         t.highlight_theme = std::sync::Arc::new(hl);
     });
 }

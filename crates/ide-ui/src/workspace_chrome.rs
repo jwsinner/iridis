@@ -148,6 +148,20 @@ impl Workspace {
                 .on_click(dispatch(|| Box::new(RunApp))),
             )
             .child(
+                // DBG-10: the same app under the debugger (ADR 0551).
+                ui::icon_button(
+                    "toolbar-debug",
+                    gpui_kit::assets::IconName::Bug,
+                    tip!(
+                        "Debug the app ({})",
+                        actions::shortcut_label(actions::debug_keys::CONTINUE)
+                    ),
+                    cx,
+                )
+                .text_color(run_color)
+                .on_click(dispatch(|| Box::new(DebugApp))),
+            )
+            .child(
                 ui::icon_button(
                     "toolbar-test",
                     gpui_kit::assets::IconName::FlaskConical,

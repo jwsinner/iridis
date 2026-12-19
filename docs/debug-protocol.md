@@ -45,7 +45,7 @@ Common shapes:
 |---|---|
 | `Scope` | `any` \| `pid()` (local) \| `{name, Binary}` (registered name, matched by text at each hit) |
 | `Breakpoint` | `#{module, requested_line, line, status, reason, functions, scope, hits}`; `status` is `verified` \| `moved` \| `unverified` \| `pending` \| `unresolved`; `line` is the resolved line or `undefined`; `functions` the `[{F, A}]` that have the line; `reason` an atom when not verified (below) |
-| `Paused` | `#{pid, mfa, line, reason => breakpoint, t_hit, breakpoint => #{module, line}, registered_name, message_queue_len}`; `t_hit` is `os:system_time(nanosecond)` when the guard received the hit. A step's stop has `reason => step` and `step => #{kind, from, t_step}` instead of `breakpoint` (`from`: the stepping process whose step into continued here, else `undefined`; `t_step`: when the step started) |
+| `Paused` | `#{pid, mfa, line, reason => breakpoint, t_hit, breakpoint => #{module, line}, registered_name, initial_call, message_queue_len}`; `t_hit` is `os:system_time(nanosecond)` when the guard received the hit; `initial_call` is the `{M, F, A}` the process was started as (proc_lib's `'$initial_call'`, else the VM's; DBG-10). A step's stop has `reason => step` and `step => #{kind, from, t_step}` instead of `breakpoint` (`from`: the stepping process whose step into continued here, else `undefined`; `t_step`: when the step started) |
 | `StepKind` | `over` \| `into` \| `out` \| `run_to` |
 | `Frame` | `#{frame, mfa, line, file}` plus `vars => [Var]` for the frame whose variables were asked for |
 | `Var` | `#{name, value, slot, rebound}`: `name` the Elixir name (binary); `value` a preview (binary, ≤ 480 bytes + `...`); `slot` `{x, N}` \| `{y, N}` \| `literal`; `rebound` how many earlier versions of the name the entry lists |
@@ -59,7 +59,7 @@ Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 
 | Request | Channel method | Channel params (ETF map) | Answer `{ok, Map}` |
 |---|---|---|---|
-| `info` | `0x0301` DEBUG_INFO | — | `#{schema, guard, agent, started_ms, otp_release, breakpoints => [Breakpoint], modules => [module()], pending => [#{module, op, pids, since_ms}], paused => [Paused], stepping => [#{pid, kind, t_step}], hits, filtered}`. Over the channel this is also the attach. |
+| `info` | `0x0301` DEBUG_INFO | — | `#{schema, guard, agent, started_ms, otp_release, breakpoints => [Breakpoint], modules => [module()], pending => [#{module, op, pids, since_ms}], paused => [Paused], stepping => [#{pid, kind, t_step}], hits, filtered, features => [atom()]}`. Over the channel this is also the attach. `features` lists what the engine can do (ADR 0550): `line_breakpoints`, `process_scope`, `continue`, `frames`, `detach`, `modules_changed`, `step`, `run_to_cursor` now; later engines add `pause`, `evaluate`, `watches`, `conditions`, `log_points`, `hit_counts`, `value_pages`, `pipeline_stages`, `mailbox`, `callers`, `break_on_raise`, `crash_events`, `call_history`. Hosts ignore names they do not know; an answer without the key is treated as the first six. |
 | `{set_breakpoint, M, Line, Scope}` | `0x0302` BREAKPOINT_SET | `module` (binary), `line`, `scope` (`any` default) | `Breakpoint` plus `set_us` and `instrument_us => #{chunk, compile, load}`. Instruments the module if needed. Setting the same `{M, Line}` again replaces its scope. |
 | `{clear_breakpoint, M, Line}` | `0x0303` BREAKPOINT_CLEAR | `module`, `line` (the requested line) | `#{cleared, restored}`; `restored` is `true` (disk code back), `false` (other breakpoints remain, or not instrumented) or `pending`; with `kept => in_use \| linger` when the module stays instrumented for a paused process, a step, or a recent step (ADR 0561) |
 | `list_breakpoints` | `0x0304` BREAKPOINT_LIST | — | `#{breakpoints => [Breakpoint]}` |
@@ -178,6 +178,14 @@ The typed client of this protocol over the runtime helper channel. Decisions: AD
     engine resumed everyone.
 - **Not available:** no capability bit 6 gives `Unavailable`, and nothing is sent.
   DEBUGGER_BUSY gives `Busy { holder }`.
+- **Features (DBG-10, ADR 0550):** `DebugSnapshot.features` is the engine's `features` list
+  as a bitset (`ide_debug::features::Features`). It is `NONE` until attached, and
+  `SCHEMA_1` when the engine sent no list. The UI enables or disables each command and tab
+  by it.
+- **Refused breakpoints (DBG-10):** a BREAKPOINT_SET that fails is `Failed`. The usual
+  cause is a module not yet on the code path: the breakpoint was set while Mix was still
+  starting the VM. The next MODULES_CHANGED sends it again. The UI sends one when a debug
+  run's app is up (`RuntimeEvent::Ready`), and after each compile.
 
 ### Steps (host API, DBG-04)
 
