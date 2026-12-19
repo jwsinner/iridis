@@ -32,7 +32,10 @@ use ide_runtime::macros::{Caller, DEFAULT_TIMEOUT, ExpandMode, ExpandRequest, Ou
 
 use super::Workspace;
 use crate::editor::{Authoring, MacroCursor, MacroMarks, line_range};
-use crate::macro_ui::{Blocked, Example, Examples, MacroPanel, MacroPanelEvent, VmLine, driver};
+use crate::macro_ui::{
+    Blocked, DIFF_APPLY_MAX, Example, Examples, MacroPanel, MacroPanelEvent, VmLine, diff_span,
+    driver,
+};
 
 /// A request in flight longer than this is superseded by a newer edit (the service cancels
 /// it): a macro that loops or crawls does not hold the panel until its deadline. Normal
@@ -322,6 +325,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (tx, rx) = async_channel::unbounded::<Msg>();
+        // The last expansion's call and text: the panel applies a small change as a
+        // difference and reparses only that (ADR 0581), so the whole parse is skipped then.
+        let mut last: Option<(String, String, u32, String)> = None;
         let service = MacroService::start(
             cfg,
             Box::new(move |ev| {
@@ -331,7 +337,23 @@ impl Workspace {
                         // The highlighting parse, here rather than on the UI thread.
                         let parse = match &result {
                             Ok(o) => match o.as_ref() {
-                                Outcome::Expanded(e) => Some(Box::new(ParsedFile::new(&e.text))),
+                                Outcome::Expanded(e) => {
+                                    let small = last.as_ref().is_some_and(|(m, n, l, t)| {
+                                        (m, n, *l) == (&e.call.module, &e.call.name, e.call.line)
+                                            && !t.is_empty()
+                                            && {
+                                                let (r, n) = diff_span(t, &e.text);
+                                                r.len() + n.len() <= DIFF_APPLY_MAX
+                                            }
+                                    });
+                                    last = Some((
+                                        e.call.module.clone(),
+                                        e.call.name.clone(),
+                                        e.call.line,
+                                        e.text.clone(),
+                                    ));
+                                    (!small).then(|| Box::new(ParsedFile::new(&e.text)))
+                                }
                                 Outcome::Failed(_) => None,
                             },
                             Err(_) => None,

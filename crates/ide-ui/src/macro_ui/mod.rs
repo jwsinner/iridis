@@ -43,11 +43,11 @@ const HAIRLINE: Pixels = px(1.);
 /// The largest change (bytes removed plus added) applied to the output as a difference;
 /// larger ones replace the text with the worker's parse (the incremental reparse of a span
 /// this size costs about a frame on this thread, ADR 0431's `DETACH_BYTES`).
-const DIFF_APPLY_MAX: usize = 16 * 1024;
+pub const DIFF_APPLY_MAX: usize = 16 * 1024;
 
 /// The span of `old` that differs from `new` and the span of `new` that replaces it: the
 /// common prefix and suffix are left out, on character boundaries.
-fn diff_span(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+pub fn diff_span(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
     let (a, b) = (old.as_bytes(), new.as_bytes());
     let mut pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     while !old.is_char_boundary(pre) || !new.is_char_boundary(pre) {
@@ -342,10 +342,12 @@ impl MacroPanel {
                         s.set_selections(selections, cx);
                     }
                     None => {
-                        if let Some(p) = parse {
-                            let parse = crate::editor::syntax::DocParse::new(p, false);
-                            s.set_highlighter_factory(crate::editor::syntax::factory(parse), cx);
-                        }
+                        // The worker skips the parse when it expects a small difference; a
+                        // whole replacement without one parses here (rare: an answer the
+                        // panel did not show in between).
+                        let p = parse.unwrap_or_else(|| ide_index::ParsedFile::new(&expansion.text));
+                        let parse = crate::editor::syntax::DocParse::new(p, false);
+                        s.set_highlighter_factory(crate::editor::syntax::factory(parse), cx);
                         s.set_value(SharedString::from(expansion.text.clone()), window, cx);
                     }
                 }
