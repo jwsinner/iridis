@@ -194,6 +194,29 @@ links"), with Mac keys:
   defers the fix). Also try `vim`, `htop` (if installed) and `less` on a long file, a
   selection with the mouse and ⌘C/⌘V, and a run configuration with a secret variable.
 
+## Macro viewer
+
+It works as described in README-windows.md ("Macro viewer"), with **⇧⌘X** to toggle it.
+- Cursor on a macro call (`use ShopWeb, :controller`, `embedded_schema`, your own macro):
+  the panel shows its expansion with the module's real aliases and imports, and steps
+  through levels (`docs/demo/img/c18-call-site.png`).
+- Cursor inside a `defmacro`, or a `quote` helper of a `__using__` (Phoenix's
+  `def controller do quote do …`): the panel expands a real call of it from your project,
+  or one you type.
+  - Edit the `quote` body without saving, and the panel follows about 0.2 s after you stop
+    typing (`docs/demo/img/c18-phoenix-authoring.png`).
+  - Point at an `unquote(...)` to light up what it produced, and the other way round
+    (`docs/demo/img/c18-authoring-hover.png`).
+- Hygiene colours: the macro's variables blue, the caller's green, `var!` amber
+  (`docs/demo/img/c18-schema-hygiene.png`).
+- Errors show as a card with a link to the line (`docs/demo/img/c18-error.png`).
+- Trusted folders only (`docs/demo/img/c18-untrusted.png`). The code runs in a separate
+  scratch VM, never your app.
+- **Please check** on the Mac:
+  - how long the first expansion takes after ⇧⌘X (the scratch VM starting, ~1 s here);
+  - that typing in a `quote` body stays smooth while the panel is open;
+  - that the panel's text and colours read well in both light and dark.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |
@@ -218,6 +241,7 @@ links"), with Mac keys:
 | Undo / redo | ⌘Z / ⇧⌘Z |
 | Rename / delete in Files | F2 / ⌘⌫ |
 | Show / hide terminal, new terminal | ⌃` / ⌃⇧` |
+| Macro viewer | ⇧⌘X |
 | Terminal copy / paste / select all | ⌘C / ⌘V / ⌘A |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
 | Settings file | ⌘, |

@@ -972,7 +972,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 **Acceptance:** `phx.gen.live` and `phx.gen.auth` on the Phoenix fixture show a diff byte-identical to what applying writes. Applying is one undo. An untrusted project runs nothing.
 
 ### C-18 — Live macro expansion viewer
-**Status:** ready (founder idea, 2026-12-18: "a macro viewer that shows the expanded elixir code in real time as you're going into and out of quote/unquote") · **Depends on:** C-08 (warm runtime), C-07 (formatter), C-01 (trust) · **Crates:** `ide-runtime`, `helper/`, `ide-ui` · **Budgets:** proposes `macro.expand` (pause-to-panel latency); `edit.input` must not regress
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS check (2026-12-19; ADRs 0500–0505, `docs/perf/c-18-macro-viewer.md`; founder idea, 2026-12-18: "a macro viewer that shows the expanded elixir code in real time as you're going into and out of quote/unquote"). Pause to panel p95 110.3 ms (library) / 111.4 ms (phoenix) under Xvfb, service p95 ~15 ms on a quiet machine; `macro.expand` budget text proposed in ADR 0505. `edit.input` untouched (one `Instant` per edit while the panel is open) · **Depends on:** C-08 (warm runtime), C-07 (formatter), C-01 (trust) · **Crates:** `ide-runtime`, `helper/`, `ide-ui` · **Budgets:** proposes `macro.expand` (pause-to-panel latency); `edit.input` must not regress
 
 **Goal:** see what Elixir code a macro generates, live, at the call site and while writing the macro.
 

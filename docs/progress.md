@@ -988,3 +988,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - **B-07:** themes (light, dark, follow system), UI zoom, settings.txt applied live, a user keymap, and per-OS default bindings.
   - **Cost:** first frame +0.9 / +1.6 ms paired median (llvmpipe / Intel, 50 pairs each), `edit.input` unchanged, binary +0.37 %.
   - **Awaiting:** the founder's macOS judgement.
+- **C-18 done on Linux** (ADRs 0500–0505, `docs/perf/c-18-macro-viewer.md`, screenshots `docs/demo/img/c18-*.png`). A live macro expansion panel (Ctrl+Shift+X / ⇧⌘X).
+  - **Call site:** the expansion of the call under the cursor with the module's real `__ENV__`, from a compile tracer over the unsaved text. Levels step by `expand_once`; the default shows the macro's own layers.
+  - **Authoring:** inside a `defmacro` or a `__using__` helper, the macro is recompiled from the unsaved buffer against a real call site from the project, or a typed call, 200 ms after typing pauses. Hovering an `unquote` lights up its output and the other way round. Hygiene colours mark macro and caller variables and `var!`; aliases resolve on hover. Errors show as a card and an underline at their location.
+  - **Isolation:** a warm scratch VM (`mix run --no-start`, the helper's new scratch methods 0x0301/0x0302) with a deadline kill switch and automatic reboot, trusted folders only.
+  - **Measured:** pause to panel p95 110 ms under Xvfb (service ~15 ms), first expansion ~0.9–1.6 s including the VM boot. `edit.input` is untouched: one `Instant` per edit, and only while the panel is open.
+  - **Proposed:** the `macro.expand` budget (p95 ≤ 150 ms on `library`; exact TOML in ADR 0505).
