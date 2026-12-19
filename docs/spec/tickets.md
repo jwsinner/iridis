@@ -967,7 +967,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 **Acceptance:** from a machine with the toolchain, a Phoenix + Postgres + Oban project and a plain `--sup` library generate, open and pass `mix test`. The command shown equals the one run. Cancelling leaves no partial directory.
 
 ### C-17 — Preview generators before they write
-**Status:** ready · **Depends on:** C-12 (preview diff), C-05 (job queue) · **Crates:** `ide-mix`, `ide-ui`
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-19; ADRs 0510–0517, `docs/perf/c-17-generator-preview.md`) · **Depends on:** C-12 (preview diff), C-05 (job queue) · **Crates:** `ide-mix`, `ide-ui` · **Budgets:** none on the open path; the Generate view is built on first use
 
 **Goal:** `mix phx.gen.*`, `ecto.gen.migration` and Igniter tasks run against a scratch copy first, appear as a reviewable diff (new files and edits), and apply in one undoable step. A form builds the arguments, for example the fields of `phx.gen.live`.
 

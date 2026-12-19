@@ -52,8 +52,6 @@ type Lucide = gpui_kit::assets::IconName;
 const FORM_WIDTH: Pixels = px(440.);
 /// The width of a field label ("Context").
 const FIELD_LABEL: Rems = rems(4.5);
-/// A generator tile (two to a row in the form).
-const TILE_WIDTH: Rems = rems(12.75);
 /// A field row's type button.
 const TYPE_WIDTH: Rems = rems(8.5);
 /// The changed-files list's height before it scrolls.
@@ -760,23 +758,32 @@ impl GenerateView {
             let out = cx
                 .background_executor()
                 .spawn(async move {
-                    let changes = if on {
-                        base.with_edit(&routes.rel, |t| {
-                            add_routes(t, &routes.snippet, routes.scope)
-                        })
-                        .ok()
-                        .flatten()
-                        .unwrap_or(base)
+                    // `None`: the scope was not found or the routes are there already.
+                    let (changes, added) = if on {
+                        match base
+                            .with_edit(&routes.rel, |t| {
+                                add_routes(t, &routes.snippet, routes.scope)
+                            })
+                            .ok()
+                            .flatten()
+                        {
+                            Some(c) => (c, true),
+                            None => (base, false),
+                        }
                     } else {
-                        base
+                        (base, true)
                     };
                     let built = build(&changes);
-                    (changes, built)
+                    (changes, built, added)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if let Phase::Ready(r) = &mut this.phase {
-                    let (changes, built) = out;
+                    let (changes, built, added) = out;
+                    if !added {
+                        r.routes = None;
+                        r.routes_on = false;
+                    }
                     r.changes = changes;
                     r.rows = built.rows;
                     r.diff.update(cx, |d, cx| d.set_files(built.files, cx));
@@ -948,64 +955,71 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 impl GenerateView {
     fn render_generators(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *design::colors(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let mut all: Vec<Generator> = Generator::BUILT_IN.to_vec();
         all.push(Generator::Task(String::new()));
         let current = std::mem::discriminant(&self.generator);
-        let mut grid = div().flex().flex_wrap().gap(space::S2);
-        for (i, g) in all.into_iter().enumerate() {
+        let tile = |i: usize, g: Generator, cx: &mut Context<Self>| {
             let on = std::mem::discriminant(&g) == current;
             let missing = self.missing(&g).is_some();
-            let (title, sub): (SharedString, &'static str) = match &g {
-                Generator::Task(_) => (
-                    "Igniter or Other Task".into(),
-                    "Installers, igniter.*, any Mix task",
+            let (title, task): (SharedString, SharedString) = match &g {
+                Generator::Task(_) => ("Igniter or Other".into(), "mix <task>".into()),
+                g => (
+                    g.label().to_owned().into(),
+                    format!("mix {}", g.task()).into(),
                 ),
-                g => (g.label().to_owned().into(), g.about()),
-            };
-            let task: SharedString = match &g {
-                Generator::Task(_) => "mix <task>".into(),
-                g => format!("mix {}", g.task()).into(),
             };
             let pick = g.clone();
-            grid = grid.child(
-                div()
-                    .id(("gen-kind", i))
-                    .w(TILE_WIDTH)
-                    .flex()
-                    .flex_col()
-                    .gap(space::S0_5)
-                    .p(space::S2)
-                    .rounded(radius::LG)
-                    .border_1()
-                    .border_color(if on { p.accent } else { p.border_strong })
-                    .when(on, |d| d.bg(p.selected_inactive))
-                    .when(!on, |d| d.hover(move |s| s.bg(p.hover)))
-                    .cursor_pointer()
-                    .child(
-                        div().flex().items_center().gap(space::S1).child(
-                            div()
-                                .text_ui()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .when(missing, |d| d.text_color(p.text_muted))
-                                .child(title),
-                        ),
-                    )
-                    .child(div().text_caption().text_color(p.text_muted).child(sub))
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_caption()
-                            .text_color(p.text_subtle)
-                            .child(task),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.is_busy() {
-                            this.set_generator(pick.clone(), window, cx)
-                        }
-                    })),
-            );
+            div()
+                .id(("gen-kind", i))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(space::S0_5)
+                .px(space::S2)
+                .py(space::S1_5)
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(if on { p.accent } else { p.border_strong })
+                .when(on, |d| d.bg(p.selected_inactive))
+                .when(!on, |d| d.hover(move |s| s.bg(p.hover)))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .text_ui()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .when(missing, |d| d.text_color(p.text_muted))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .font_family(mono_font.clone())
+                        .text_caption()
+                        .text_color(p.text_subtle)
+                        .truncate()
+                        .child(task),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.is_busy() {
+                        this.set_generator(pick.clone(), window, cx)
+                    }
+                }))
+        };
+        let mut grid = div().flex().flex_col().gap(space::S2);
+        let mut it = all.into_iter().enumerate();
+        while let Some((i, g)) = it.next() {
+            let mut row = div().flex().gap(space::S2).child(tile(i, g, cx));
+            if let Some((j, g)) = it.next() {
+                row = row.child(tile(j, g, cx));
+            }
+            grid = grid.child(row);
         }
-        section("Generator", cx).child(grid).into_any_element()
+        section("Generator", cx)
+            .child(grid)
+            .child(hint(self.generator.about(), cx))
+            .into_any_element()
     }
 
     fn render_names(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1017,7 +1031,22 @@ impl GenerateView {
             installers: &installers,
         };
         let errors = self.spec(cx).errors(&checks);
+        // An empty input's error is only in the footer: no red text before typing.
+        let filled: Vec<SpecField> = [
+            (SpecField::Context, &self.context),
+            (SpecField::Schema, &self.schema),
+            (SpecField::Table, &self.table),
+            (SpecField::Migration, &self.migration),
+            (SpecField::Task, &self.task),
+        ]
+        .into_iter()
+        .filter(|(_, i)| !i.read(cx).value().trim().is_empty())
+        .map(|(f, _)| f)
+        .collect();
         let err_for = |f: SpecField| -> Option<String> {
+            if !filled.contains(&f) {
+                return None;
+            }
             errors
                 .iter()
                 .find(|e| e.field == f)
@@ -1257,7 +1286,7 @@ impl GenerateView {
                 .gap(space::S2)
                 .child(
                     Button::new("gen-add-field")
-                        .icon(Icon::new(Lucide::Plus))
+                        .icon(IconName::Plus)
                         .label("Add Field")
                         .ghost()
                         .small()
@@ -1296,6 +1325,7 @@ impl GenerateView {
                 .child(
                     Checkbox::new(id)
                         .label(label)
+                        .small()
                         .checked(on)
                         .disabled(!enabled)
                         .on_click(move |v: &bool, _, cx| {
@@ -1337,7 +1367,7 @@ impl GenerateView {
         if ctx_based || matches!(g, Generator::Auth) {
             s = s.child(flag(
                 "gen-merge",
-                "Add to the context if it exists",
+                "Add to an existing context",
                 "--merge-with-existing-context",
                 o.merge_context,
                 has("merge_with_existing_context"),
@@ -1663,7 +1693,8 @@ impl GenerateView {
             );
         }
         let skip = self.log.len().saturating_sub(SHOWN_LINES);
-        col.child(self.log_box(skip, cx)).into_any_element()
+        col.when(!self.log.is_empty(), |d| d.child(self.log_box(skip, cx)))
+            .into_any_element()
     }
 
     fn log_box(&self, skip: usize, cx: &App) -> Div {
@@ -1867,24 +1898,6 @@ impl GenerateView {
                     }),
             );
         }
-        if let Some(a) = &r.applied {
-            col = col.child(
-                ui::banner(
-                    if a.undone {
-                        Tone::Warning
-                    } else {
-                        Tone::Success
-                    },
-                    if a.undone {
-                        Lucide::Undo2
-                    } else {
-                        Lucide::CircleCheck
-                    },
-                    cx,
-                )
-                .child(div().flex_1().min_w_0().child(a.summary.clone())),
-            );
-        }
         if r.rows.is_empty() {
             return col
                 .child(ui::empty_state(
@@ -1936,6 +1949,9 @@ impl GenerateView {
             for (j, a) in s.actions.iter().enumerate() {
                 let id = i * 16 + j;
                 actions = match a.clone() {
+                    StepAction::Routes { .. } if r.routes.is_none() => {
+                        actions.child(hint("Add them by hand:", cx))
+                    }
                     StepAction::Routes { rel, .. } => actions.child(
                         Checkbox::new(("gen-routes", id))
                             .label(format!("Add them to {rel} (in the diff)"))
@@ -1990,7 +2006,7 @@ impl GenerateView {
                         let cmd = format!("mix {}", args.join(" "));
                         actions.child(
                             Button::new(("gen-copy-cmd", id))
-                                .icon(Icon::new(Lucide::Terminal))
+                                .icon(Icon::new(Lucide::SquareTerminal))
                                 .label(format!("Copy {cmd}"))
                                 .ghost()
                                 .small()
@@ -2123,6 +2139,22 @@ impl GenerateView {
                     .flex()
                     .flex_col()
                     .child(self.render_tabs(cx))
+                    .children(r.applied.as_ref().map(|a| {
+                        ui::banner(
+                            if a.undone {
+                                Tone::Warning
+                            } else {
+                                Tone::Success
+                            },
+                            if a.undone {
+                                Lucide::Undo2
+                            } else {
+                                Lucide::CircleCheck
+                            },
+                            cx,
+                        )
+                        .child(div().flex_1().min_w_0().child(a.summary.clone()))
+                    }))
                     .child(div().flex_1().min_h_0().child(body))
                     .into_any_element()
             }
