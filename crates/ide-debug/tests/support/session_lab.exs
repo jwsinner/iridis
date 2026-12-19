@@ -1,4 +1,5 @@
-# Test support for crates/ide-debug/tests/session_elixir.rs (DBG-03), run as
+# Test support for crates/ide-debug/tests/session_elixir.rs (DBG-03) and stepping_elixir.rs
+# (DBG-04), run as
 # `mix run --no-start --no-halt --no-compile <this file>` in a copy of fixtures/phoenix whose
 # VM was started with `+D`. Starts the shop with its HTTP endpoint on PORT, then keeps
 # writing a status file (ETF, written to a temp name and renamed) and executes commands the
@@ -10,6 +11,12 @@
 #   reattach <port> <token>    kill the runtime helper's connection process (a lost
 #                              connection), wait for the debug agent to wind down, then
 #                              start a new helper connecting to <port> with <token>
+#   stepping_start             start Shop.Stepping's GenServer and Agent (DBG-04)
+#   run <scenario> <arg...>    run Shop.Stepping.run(scenario, arg) in a new process
+#                              (`Pipes.f`: Shop.Stepping.Pipes.run(f, arg)); <arg> is an
+#                              Elixir literal. `runs` counts finished runs and
+#                              `results` lists them ("scenario: inspect(result)"), newest
+#                              first; `last_pid` is the new process's pid
 
 Application.put_env(:phoenix, :serve_endpoints, true, persistent: true)
 {:ok, _} = Application.ensure_all_started(:shop)
@@ -54,7 +61,45 @@ run = fn line ->
       System.put_env("IRIDIS_RUNTIME_TOKEN", token)
       :ok = :iridis_helper.start()
       %{reattached: agent}
+
+    ["stepping_start"] ->
+      :ok = Shop.Stepping.ensure_started()
+      %{stepping: :ok}
+
+    ["run", scenario | arg] ->
+      {arg, _} = Code.eval_string(Enum.join(arg, " "))
+
+      {module, scenario} =
+        case String.split(scenario, ".") do
+          [f] -> {Shop.Stepping, f}
+          [m, f] -> {Module.concat(Shop.Stepping, m), f}
+        end
+
+      scenario = String.to_atom(scenario)
+      pid = spawn(fn -> module.run(scenario, arg) end)
+      %{last_pid: pid}
   end
+end
+
+# Shop.Stepping.run/2 reports each finished run here.
+Process.register(self(), :stepping_lab)
+
+drain = fn extra ->
+  Stream.repeatedly(fn ->
+    receive do
+      {:stepping_done, _pid, scenario, result} -> {scenario, result}
+    after
+      0 -> nil
+    end
+  end)
+  |> Enum.take_while(& &1)
+  |> Enum.reduce(extra, fn {scenario, result}, e ->
+    line = "#{scenario}: #{inspect(result)}"
+
+    e
+    |> Map.update(:runs, 1, &(&1 + 1))
+    |> Map.update(:results, [line], &[line | &1])
+  end)
 end
 
 status = System.fetch_env!("IRIDIS_STATUS")
@@ -72,6 +117,7 @@ Stream.iterate({0, 0, %{}}, fn {i, done, extra} ->
     |> Enum.drop(done)
     |> Enum.reduce({done, extra}, fn l, {d, e} -> {d + 1, Map.merge(e, run.(l))} end)
 
+  extra = drain.(extra)
   write.(status, Map.merge(extra, %{i: i, done: done}))
   Process.sleep(50)
   {i + 1, done, extra}

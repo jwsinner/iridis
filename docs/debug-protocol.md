@@ -8,7 +8,7 @@ it:
   and event numbers, ETF payloads and error codes are given in each table below.
 - **Others** (a DAP adapter, a test driver) call the same API. ADR 0526 sketches DAP.
 
-Decisions: ADRs 0491–0493, 0520–0526. Requirements: OTP 29 or later and an emulator started
+Decisions: ADRs 0491–0493, 0520–0526; steps (DBG-04) 0560–0566. Requirements: OTP 29 or later and an emulator started
 with `+D` (`iridis_dbg:available/0`). On anything else the engine does not start, the
 helper's capability bit 6 is absent and every DEBUG method is UNKNOWN_METHOD.
 
@@ -45,7 +45,8 @@ Common shapes:
 |---|---|
 | `Scope` | `any` \| `pid()` (local) \| `{name, Binary}` (registered name, matched by text at each hit) |
 | `Breakpoint` | `#{module, requested_line, line, status, reason, functions, scope, hits}`; `status` is `verified` \| `moved` \| `unverified` \| `pending` \| `unresolved`; `line` is the resolved line or `undefined`; `functions` the `[{F, A}]` that have the line; `reason` an atom when not verified (below) |
-| `Paused` | `#{pid, mfa, line, reason => breakpoint, t_hit, breakpoint => #{module, line}, registered_name, message_queue_len}`; `t_hit` is `os:system_time(nanosecond)` when the guard received the hit |
+| `Paused` | `#{pid, mfa, line, reason => breakpoint, t_hit, breakpoint => #{module, line}, registered_name, message_queue_len}`; `t_hit` is `os:system_time(nanosecond)` when the guard received the hit. A step's stop has `reason => step` and `step => #{kind, from, t_step}` instead of `breakpoint` (`from`: the stepping process whose step into continued here, else `undefined`; `t_step`: when the step started) |
+| `StepKind` | `over` \| `into` \| `out` \| `run_to` |
 | `Frame` | `#{frame, mfa, line, file}` plus `vars => [Var]` for the frame whose variables were asked for |
 | `Var` | `#{name, value, slot, rebound}`: `name` the Elixir name (binary); `value` a preview (binary, ≤ 480 bytes + `...`); `slot` `{x, N}` \| `{y, N}` \| `literal`; `rebound` how many earlier versions of the name the entry lists |
 
@@ -58,21 +59,24 @@ Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 
 | Request | Channel method | Channel params (ETF map) | Answer `{ok, Map}` |
 |---|---|---|---|
-| `info` | `0x0301` DEBUG_INFO | — | `#{schema, guard, agent, started_ms, otp_release, breakpoints => [Breakpoint], modules => [module()], pending => [#{module, op, pids, since_ms}], paused => [Paused], hits, filtered}`. Over the channel this is also the attach. |
+| `info` | `0x0301` DEBUG_INFO | — | `#{schema, guard, agent, started_ms, otp_release, breakpoints => [Breakpoint], modules => [module()], pending => [#{module, op, pids, since_ms}], paused => [Paused], stepping => [#{pid, kind, t_step}], hits, filtered}`. Over the channel this is also the attach. |
 | `{set_breakpoint, M, Line, Scope}` | `0x0302` BREAKPOINT_SET | `module` (binary), `line`, `scope` (`any` default) | `Breakpoint` plus `set_us` and `instrument_us => #{chunk, compile, load}`. Instruments the module if needed. Setting the same `{M, Line}` again replaces its scope. |
-| `{clear_breakpoint, M, Line}` | `0x0303` BREAKPOINT_CLEAR | `module`, `line` (the requested line) | `#{cleared, restored}`; `restored` is `true` (disk code back), `false` (other breakpoints remain, or not instrumented) or `pending` |
+| `{clear_breakpoint, M, Line}` | `0x0303` BREAKPOINT_CLEAR | `module`, `line` (the requested line) | `#{cleared, restored}`; `restored` is `true` (disk code back), `false` (other breakpoints remain, or not instrumented) or `pending`; with `kept => in_use \| linger` when the module stays instrumented for a paused process, a step, or a recent step (ADR 0561) |
 | `list_breakpoints` | `0x0304` BREAKPOINT_LIST | — | `#{breakpoints => [Breakpoint]}` |
-| `{continue, Pid}` | `0x0305` CONTINUE | `pid` | `#{pid}` |
+| `{continue, Pid}` | `0x0305` CONTINUE | `pid` | `#{pid}`; on a stepping process it cancels the step: `#{pid, step_cancelled => true}` and STEP_ENDED |
 | `{frames, Pid, top \| FrameNo}` | `0x0306` FRAMES | `pid`, `frame` (`top` default) | `#{frames => [Frame], omitted, approximate}`; only the asked frame has `vars` |
 | `paused` | `0x0307` PAUSED | — | `#{paused => [Paused]}` |
 | `detach` | `0x0308` DEBUG_DETACH | — | `#{resumed, restored => [module()], pending => [module()]}`; the agent then exits |
 | `{modules_changed, all \| [M]}` | `0x0309` MODULES_CHANGED | `modules` (`all` default, or names as binaries) | `#{modules}`; re-checks the named breakpoint modules now (the IDE's "compiled" notice) instead of at the next 1 s tick |
+| `{step, Pid, over \| into \| out}` | `0x030A` STEP | `pid`, `kind` | `#{pid, kind, depth, lines, follow, instrumented => [module()]}`; the paused process resumes running the step (RESUMED `reason => step`), and stops at its next line for it (ADR 0560). `lines` and `follow` count the temporary lines; `instrumented` lists modules a step into instrumented for this step (ADR 0562) |
+| `{run_to, Pid, M, Line}` | `0x030B` RUN_TO | `pid`, `module`, `line` | `#{pid, kind => run_to, module, requested_line, line, status}`; `status` `verified` \| `moved`: the process runs to that line (any depth); `unverified` (with `reason`, as for breakpoints): nothing to run to, the process stays paused |
+| `{step_options, Map}` | `0x030C` STEP_OPTIONS | `project_root` (binary ≤ 4,096 bytes; omitted: the VM's working directory), `packages` (≤ 1,024 binaries ≤ 255 bytes), `linger_ms` (0–600,000; default 30,000) | `#{root, packages, linger_ms}`; replaces the step policy: what a step into may instrument (ADR 0564) and how long modules stay instrumented after their last use (ADR 0561) |
 
 Errors:
 
 | Reason | Channel code |
 |---|---|
-| `not_paused` | `0x8008` NOT_PAUSED |
+| `not_paused` (also: STEP or RUN_TO on a process that is not paused) | `0x8008` NOT_PAUSED |
 | `bad_scope`, `too_many_breakpoints` (4,096), `bad_request` | `0x8005` BAD_REQUEST |
 | `{already_exists, Holder}` from `start/2` | `0x8007` DEBUGGER_BUSY, detail `#{holder => Pid}` |
 | module name not found (channel only) | `0x8001` NOT_FOUND |
@@ -84,10 +88,47 @@ Errors:
 | Event | Channel event | Map |
 |---|---|---|
 | `{stopped, Map}` | `0x0401` STOPPED | `Paused` plus `frames => [Frame]` (the top frame with `vars`, at most 64 frames), `frames_omitted`, `approximate`, `t_sent` |
-| `{resumed, Map}` | `0x0402` RESUMED | `#{pid, reason => continue}` |
-| `{process_exited, Map}` | `0x0403` PROCESS_EXITED | `#{pid, reason}`: a paused process died; over the channel `reason` is bounded |
+| `{resumed, Map}` | `0x0402` RESUMED | `#{pid, reason => continue}`, or `#{pid, reason => step, step => StepKind}` when it resumed to run a step |
+| `{process_exited, Map}` | `0x0403` PROCESS_EXITED | `#{pid, reason}`: a paused process died; `#{pid, reason, stepping => true}`: a stepping process died (its step ended); over the channel `reason` is bounded |
 | `{breakpoint_resolved, Map}` | `0x0404` BREAKPOINT_RESOLVED | `Breakpoint`: a pending load finished, a waiting module loaded, or a reloaded module was re-instrumented |
 | `{instrument_pending, Map}` | `0x0405` INSTRUMENT_PENDING | `#{module, op => instrument \| restore, pids}`: old code of the module still runs in those processes (at most 16 listed); retried each second, never purged |
+| `{step_continued, Map}` | `0x0406` STEP_CONTINUED | `#{pid, to, mfa, line}`: `pid`'s step into continued in process `to` (a GenServer handling its call, an Agent running its fun, a task it started), which stopped at `mfa`/`line`; a STOPPED for `to` follows with `step => #{kind => into, from => pid}`; `pid` runs on with its own step (ADR 0563) |
+| `{step_ended, Map}` | `0x0407` STEP_ENDED | `#{pid, reason => cancelled}`: a step ended without a stop (CONTINUE on the stepping process) |
+
+### Steps (DBG-04)
+
+ADRs 0560–0566.
+
+- **Only a paused process steps.** Only it resumes. Every other process keeps running, and
+  other paused processes stay paused.
+- **Temporary lines.** A step enables temporary lines and stops the process at the first
+  one it reaches, at the right depth. Depth is the `<breakpoint>` frame's number.
+
+  | Kind | Lines | Stops at |
+  |---|---|---|
+  | over | the current function's family (`def` and lifted funs) and the instrumented callers' families | depth ≤ the start depth |
+  | out | the same lines as over | depth < the start depth |
+  | into | the over lines, plus the family and the line's call targets | any depth |
+  | run to | the resolved line | any depth |
+
+- **What ends a step.**
+  - A user breakpoint hit on the way ends the step with a normal breakpoint stop.
+  - CONTINUE cancels the step, with STEP_ENDED.
+  - The process's exit gives PROCESS_EXITED with `stepping => true`.
+  - A step that never reaches one of its lines leaves the process running, still
+    stepping.
+- **Line counts.** Temporary lines are reference-counted and shared with breakpoints.
+- **Module retention.** A module stays instrumented while a breakpoint, a temporary line
+  or a paused process's frame is in it. After that it lingers for `linger_ms` (ADR 0561).
+- **Step into.**
+  - It finds its targets from the line's calls: static calls, funs held in variables (read
+    from the frame), funs passed as arguments, and `GenServer.call` servers (their
+    `handle_call/3`).
+  - It instruments their modules on the way when the step policy allows: project code, or
+    an opted-in package (ADRs 0562, 0564).
+  - Another process continues the step only if it works for the stepping process:
+    `'$callers'`, or `gen`'s `From` on its stack. This is one-shot and lasts 5 s
+    (ADR 0563).
 
 ## Variable names
 
@@ -137,3 +178,34 @@ The typed client of this protocol over the runtime helper channel. Decisions: AD
     engine resumed everyone.
 - **Not available:** no capability bit 6 gives `Unavailable`, and nothing is sent.
   DEBUGGER_BUSY gives `Busy { holder }`.
+
+### Steps (host API, DBG-04)
+
+ADR 0566. These are the calls DBG-10's step buttons use. Each takes a paused
+`ProcessHandle` and returns at once. Like `resume`, a call is refused with `NotPaused` or
+`Stale`.
+
+```rust
+session.step_over(h)?;
+session.step_into(h)?;
+session.step_out(h)?;
+session.run_to(h, &file, line)?;                 // module from the file's index spans
+session.run_to_module(h, &file, line, module)?;  // when the caller knows it
+session.set_step_packages(vec!["phoenix".into()])?; // also SessionConfig::step_packages
+session.resume(h)?;                              // on a stepping handle: cancels its step
+```
+
+- **Snapshot.** `snapshot.stepping` lists the processes running a step: `Stepping {handle,
+  kind, since_ns, continued_in}`. Look one up with `snapshot.stepping(h)`.
+  - A process is either paused or stepping, never both.
+  - A step's stop is a normal `Paused` with `stop.paused.reason == StopReason::Step` and
+    `stop.paused.step == Some(StepInfo {kind, from, t_step_ns})`. Its `breakpoint` is
+    `None`.
+  - `continued_in` is the process a step into continued in ("continued in process X").
+    That process is paused, and its `StepInfo.from` names the stepping process.
+- **Options.** STEP_OPTIONS is sent lazily before a link's first STEP or RUN_TO. It
+  carries `SessionConfig.project_root` and the step packages. An engine without it answers
+  UNKNOWN_METHOD, which is ignored.
+- **Errors.** A refused run to cursor (`unverified`) leaves the process paused and sets
+  `last_error` to `Failed { method: RUN_TO, message: "that line cannot be stopped at
+  (reason)" }`.

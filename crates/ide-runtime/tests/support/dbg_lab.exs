@@ -9,6 +9,9 @@
 #   hold_debugger        a process registers as the node's debugger and keeps the slot
 #   release_debugger     that process unregisters and exits
 #   md5 <Module>         the loaded module's MD5 and the MD5 of its .beam on disk
+#   suspend_catalog      suspend the catalog Agent (callers block inside Shop.Catalog)
+#   resume_catalog       resume it
+#   catalog_queue        the catalog Agent's mailbox length
 
 Application.put_env(:phoenix, :serve_endpoints, true, persistent: true)
 {:ok, _} = Application.ensure_all_started(:shop)
@@ -57,6 +60,18 @@ run = fn line ->
       send(Process.whereis(:dbg_lab_holder), :release)
       Process.sleep(50)
       %{holder: nil}
+
+    ["suspend_catalog"] ->
+      :ok = :sys.suspend(Shop.Catalog)
+      %{catalog: :suspended}
+
+    ["resume_catalog"] ->
+      :ok = :sys.resume(Shop.Catalog)
+      %{catalog: :running}
+
+    ["catalog_queue"] ->
+      {:message_queue_len, n} = Process.info(Process.whereis(Shop.Catalog), :message_queue_len)
+      %{catalog_queue: n}
 
     ["md5", name] ->
       mod = String.to_existing_atom(name)
