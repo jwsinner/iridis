@@ -19,9 +19,11 @@
 
 use std::fmt;
 
-use ide_runtime::helper::{NodeId, Term, TermTree};
+use std::sync::Arc;
 
-use crate::wire::StepKind;
+use ide_runtime::helper::{NodeId, Term, TermPart, TermTree};
+
+use crate::wire::{HitCount, HitMode, StepKind};
 
 /// What one decoded message may hold at most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +184,26 @@ pub struct Var {
     pub slot: Slot,
     /// How many earlier versions of the name the frame has.
     pub rebound: u32,
+    /// A macro's hygienic variable (DBG-05): the macro module that introduced it
+    /// (`Elixir.MyMacros`); two variables of one name are then different variables.
+    pub macro_module: Option<TextRef>,
+    /// Previews of the earlier versions, newest first, as
+    /// [`FrameSet::history_of`] spans (at most 8; DBG-05).
+    pub history: (u32, u32),
+}
+
+/// A function a macro defined (`use Phoenix.Controller`'s `action/2`; DBG-05): the macro
+/// and the line of its call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Generated {
+    /// The macro's module.
+    pub macro_module: TextRef,
+    /// The line of the macro call in the frame's file.
+    pub line: Option<u32>,
+    /// With `location: :keep`: the macro's own file and line.
+    pub file: Option<TextRef>,
+    /// That file's line.
+    pub file_line: Option<u32>,
 }
 
 /// One stack frame.
@@ -198,6 +220,8 @@ pub struct Frame {
     /// The frame's variables as `vars[start..end]` of its [`FrameSet`], when they were
     /// asked for (the top frame of a stop; the frame of a FRAMES answer).
     pub vars: Option<(u32, u32)>,
+    /// The function was defined by a macro (DBG-05).
+    pub generated: Option<Generated>,
 }
 
 /// Frames with their variables.
@@ -211,6 +235,8 @@ pub struct FrameSet {
     pub omitted: u64,
     /// Variables may be incomplete (line-only table, or a read failed).
     pub approximate: bool,
+    /// Previews of earlier versions of rebound variables ([`Var::history`]).
+    pub history: Vec<TextRef>,
 }
 
 impl FrameSet {
@@ -220,6 +246,12 @@ impl FrameSet {
             Some((s, e)) => self.vars.get(s as usize..e as usize).unwrap_or(&[]),
             None => &[],
         }
+    }
+
+    /// Previews of `v`'s earlier versions, newest first.
+    pub fn history_of(&self, v: &Var) -> &[TextRef] {
+        let (s, e) = v.history;
+        self.history.get(s as usize..e as usize).unwrap_or(&[])
     }
 }
 
@@ -276,6 +308,9 @@ pub struct PausedWire {
     pub message_queue_len: u64,
     /// The step this stop ended ([`StopReason::Step`]).
     pub step: Option<StepInfo>,
+    /// The breakpoint's condition failed: the process stopped with this message instead
+    /// of skipping the hit (DBG-05; ADR 0574).
+    pub condition_error: Option<TextRef>,
 }
 
 /// A STOPPED event: the paused process with its frames and the top frame's variables.
@@ -360,6 +395,29 @@ pub struct BreakpointWire {
     pub hits: u64,
     /// BREAKPOINT_SET only: the agent's time for the request (µs).
     pub set_us: Option<u64>,
+    /// Options and their counters (DBG-05).
+    pub options: OptionsWire,
+}
+
+/// A breakpoint's options as the engine holds them, with their counters (DBG-05).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OptionsWire {
+    /// The condition's source.
+    pub condition: Option<TextRef>,
+    /// The log message's source.
+    pub log: Option<TextRef>,
+    /// The hit count.
+    pub hit_count: Option<HitCount>,
+    /// Hits counted (those whose condition held).
+    pub count: u64,
+    /// Condition or log errors so far.
+    pub errors: u64,
+    /// The latest error's message.
+    pub last_error: Option<TextRef>,
+    /// Messages logged.
+    pub logged: u64,
+    /// Messages dropped by the engine's rate limit.
+    pub log_dropped: u64,
 }
 
 /// One BREAKPOINT_SET answer or BREAKPOINT_RESOLVED event.
@@ -445,6 +503,84 @@ pub struct FramesMsg {
     pub frames: FrameSet,
     /// The host's limits cut something.
     pub truncated: bool,
+}
+
+/// One expression's result in an EVALUATE answer (DBG-05).
+#[derive(Clone, Debug)]
+pub struct EvalResult {
+    /// The engine's result id (for [`ValueTarget::Result`](crate::wire::ValueTarget)); 0
+    /// when the engine kept nothing.
+    pub id: u64,
+    /// The expression, as sent.
+    pub expr: Box<str>,
+    /// Time the evaluation took in the VM (µs).
+    pub us: u64,
+    /// The value or the error.
+    pub outcome: EvalOutcome,
+}
+
+/// A value or an error.
+#[derive(Clone, Debug)]
+pub enum EvalOutcome {
+    /// The value: an `inspect` preview and a bounded, masked copy for a
+    /// [`TermView`](ide_runtime::helper::inspect::TermView).
+    Value {
+        /// Preview (masked; at most 4 KiB).
+        preview: Box<str>,
+        /// The bounded value.
+        value: TermPart,
+    },
+    /// The error: `syntax`, `compile`, `error`, `exit`, `throw`, `timeout`, `unreadable`
+    /// or `crashed`, and the message (masked).
+    Error {
+        /// Kind.
+        kind: Box<str>,
+        /// Message.
+        message: Box<str>,
+    },
+}
+
+/// An EVALUATE answer: the results in the order of the expressions.
+#[derive(Clone, Debug)]
+pub struct EvalMsg {
+    /// Results.
+    pub results: Vec<EvalResult>,
+}
+
+/// A LOG event: a log point's message (DBG-05).
+#[derive(Clone, Debug)]
+pub struct LogMsg {
+    /// Strings.
+    pub text: Text,
+    /// The breakpoint: module and requested line.
+    pub module: TextRef,
+    /// Requested line.
+    pub line: u32,
+    /// The process that hit it.
+    pub pid: WirePid,
+    /// The message (masked).
+    pub message: TextRef,
+    /// `os:system_time(nanosecond)` at the hit.
+    pub t_ns: Option<i64>,
+}
+
+/// A BREAKPOINT_ERROR event: a condition or log message failed (DBG-05).
+#[derive(Clone, Debug)]
+pub struct BpErrorMsg {
+    /// Strings.
+    pub text: Text,
+    /// The breakpoint: module and requested line.
+    pub module: TextRef,
+    /// Requested line.
+    pub line: u32,
+    /// The process that hit it.
+    pub pid: WirePid,
+    /// `condition` or `log`.
+    pub log: bool,
+    /// The message (masked).
+    pub message: TextRef,
+    /// Errors of the breakpoint so far.
+    pub errors: u64,
 }
 
 /// What restoring a module did (BREAKPOINT_CLEAR's `restored`).
@@ -788,6 +924,122 @@ pub fn detached(payload: &[u8], lim: &Limits) -> Result<Detached, DecodeError> {
     })
 }
 
+/// Decodes an EVALUATE answer.
+pub fn evaluated(payload: &[u8], lim: &Limits) -> Result<EvalMsg, DecodeError> {
+    let t = Arc::new(tree(payload, lim)?);
+    let r = t.root();
+    let l = t
+        .map_get(r, "results")
+        .ok_or(DecodeError::Shape("results"))?;
+    if !matches!(t.get(l), Term::List { .. }) {
+        return Err(DecodeError::Shape("results is not a list"));
+    }
+    let elems = t.list(l);
+    let keep = elems.len().min(lim.max_list);
+    let mut results = Vec::with_capacity(keep);
+    for &e in &elems[..keep] {
+        if !matches!(t.get(e), Term::Map { .. }) {
+            return Err(DecodeError::Shape("result is not a map"));
+        }
+        let text = |k: &str| -> Box<str> {
+            match t.map_get(e, k).map(|n| t.get(n)) {
+                Some(Term::Binary { bytes, .. }) => lossy(bytes, lim.max_text),
+                Some(Term::Atom(a)) => t.atom(a).into(),
+                _ => "".into(),
+            }
+        };
+        let int = |k: &str| {
+            t.map_get(e, k)
+                .and_then(|n| t.as_int(n))
+                .map_or(0, |i| i.max(0) as u64)
+        };
+        let ok = t.map_get(e, "ok").and_then(|n| t.as_atom(n)) == Some("true");
+        let outcome = if ok {
+            let value = TermPart::from_map(t.clone(), e).map_err(DecodeError::Etf)?;
+            EvalOutcome::Value {
+                preview: text("preview"),
+                value,
+            }
+        } else {
+            EvalOutcome::Error {
+                kind: text("kind"),
+                message: text("message"),
+            }
+        };
+        results.push(EvalResult {
+            id: if ok { int("id") } else { 0 },
+            expr: text("expr"),
+            us: int("us"),
+            outcome,
+        });
+    }
+    Ok(EvalMsg { results })
+}
+
+/// Decodes a VALUE answer: a bounded, masked part for a
+/// [`TermView`](ide_runtime::helper::inspect::TermView).
+pub fn value(payload: &[u8], lim: &Limits) -> Result<TermPart, DecodeError> {
+    let t = Arc::new(tree(payload, lim)?);
+    let r = t.root();
+    TermPart::from_map(t, r).map_err(DecodeError::Etf)
+}
+
+/// Decodes a DEBUG_OPTIONS answer: whether evaluation is on.
+pub fn options(payload: &[u8], lim: &Limits) -> Result<bool, DecodeError> {
+    let t = tree(payload, lim)?;
+    Ok(t.map_get(t.root(), "evaluate").and_then(|n| t.as_atom(n)) == Some("true"))
+}
+
+/// Decodes a LOG event.
+pub fn log(payload: &[u8], lim: &Limits) -> Result<LogMsg, DecodeError> {
+    let t = tree(payload, lim)?;
+    let r = t.root();
+    let mut d = Ctx::new(&t, lim);
+    let (module, line, pid) = d.bp_event(r)?;
+    let message = match t.map_get(r, "text") {
+        Some(n) => d.string(n),
+        None => TextRef::default(),
+    };
+    Ok(LogMsg {
+        module,
+        line,
+        pid,
+        message,
+        t_ns: d.i64_opt(r, "t"),
+        text: d.text,
+    })
+}
+
+/// Decodes a BREAKPOINT_ERROR event.
+pub fn bp_error(payload: &[u8], lim: &Limits) -> Result<BpErrorMsg, DecodeError> {
+    let t = tree(payload, lim)?;
+    let r = t.root();
+    let mut d = Ctx::new(&t, lim);
+    let (module, line, pid) = d.bp_event(r)?;
+    let message = match t.map_get(r, "message") {
+        Some(n) => d.string(n),
+        None => TextRef::default(),
+    };
+    Ok(BpErrorMsg {
+        module,
+        line,
+        pid,
+        log: t.map_get(r, "kind").and_then(|n| t.as_atom(n)) == Some("log"),
+        message,
+        errors: d.u64_or(r, "errors", 0),
+        text: d.text,
+    })
+}
+
+fn lossy(bytes: &[u8], max: usize) -> Box<str> {
+    let s = String::from_utf8_lossy(bytes);
+    let mut cut = s.len().min(max);
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s[..cut].into()
+}
+
 /// The holder pid in a DEBUGGER_BUSY error's detail, as `(node, id, serial, creation)`.
 pub fn busy_holder(detail: &[u8], lim: &Limits) -> Option<(String, u32, u32, u32)> {
     let t = tree(detail, lim).ok()?;
@@ -1023,7 +1275,27 @@ impl<'a> Ctx<'a> {
             registered_name,
             message_queue_len: self.u64_or(m, "message_queue_len", 0),
             step,
+            condition_error: match t.map_get(m, "condition_error") {
+                Some(n) if matches!(t.get(n), Term::Binary { .. }) => Some(self.string(n)),
+                _ => None,
+            },
         })
+    }
+
+    /// `module`, `line`, `pid` of a LOG or BREAKPOINT_ERROR event.
+    fn bp_event(&mut self, r: NodeId) -> Result<(TextRef, u32, WirePid), DecodeError> {
+        let t = self.t;
+        let module = t
+            .map_get(r, "module")
+            .and_then(|n| t.as_atom(n))
+            .ok_or(DecodeError::Shape("module"))?;
+        let module = self.push(module.as_bytes());
+        let line = self.line(r, "line").ok_or(DecodeError::Shape("line"))?;
+        let pid = t
+            .map_get(r, "pid")
+            .and_then(|n| self.pid(n))
+            .ok_or(DecodeError::Shape("pid"))?;
+        Ok((module, line, pid))
     }
 
     fn stepping(&mut self, m: NodeId) -> Result<SteppingWire, DecodeError> {
@@ -1070,8 +1342,31 @@ impl<'a> Ctx<'a> {
                 _ => None,
             };
             let vars = match t.map_get(f, "vars") {
-                Some(vl) => Some(self.vars(vl, &mut out.vars)?),
+                Some(vl) => Some(self.vars(vl, &mut out.vars, &mut out.history)?),
                 None => None,
+            };
+            let generated = match t.map_get(f, "generated") {
+                Some(g) if matches!(t.get(g), Term::Map { .. }) => {
+                    match t.map_get(g, "macro").and_then(|n| t.as_atom(n)) {
+                        Some(m) => {
+                            let macro_module = self.push(m.as_bytes());
+                            let file = match t.map_get(g, "file") {
+                                Some(n) if matches!(t.get(n), Term::Binary { .. }) => {
+                                    Some(self.string(n))
+                                }
+                                _ => None,
+                            };
+                            Some(Generated {
+                                macro_module,
+                                line: self.line(g, "line"),
+                                file,
+                                file_line: self.line(g, "file_line"),
+                            })
+                        }
+                        None => None,
+                    }
+                }
+                _ => None,
             };
             out.frames.push(Frame {
                 no,
@@ -1079,12 +1374,18 @@ impl<'a> Ctx<'a> {
                 line: self.line(f, "line"),
                 file,
                 vars,
+                generated,
             });
         }
         Ok(())
     }
 
-    fn vars(&mut self, l: NodeId, out: &mut Vec<Var>) -> Result<(u32, u32), DecodeError> {
+    fn vars(
+        &mut self,
+        l: NodeId,
+        out: &mut Vec<Var>,
+        hist: &mut Vec<TextRef>,
+    ) -> Result<(u32, u32), DecodeError> {
         let t = self.t;
         if !matches!(t.get(l), Term::List { .. }) {
             return Err(DecodeError::Shape("vars is not a list"));
@@ -1122,11 +1423,32 @@ impl<'a> Ctx<'a> {
                 None => Slot::Unknown,
             };
             let rebound = self.u64_or(v, "rebound", 0).min(u64::from(u32::MAX)) as u32;
+            let macro_module = t
+                .map_get(v, "macro")
+                .and_then(|n| t.as_atom(n))
+                .filter(|a| *a != "none" && *a != "nil")
+                .map(|a| self.push(a.as_bytes()));
+            let h0 = hist.len() as u32;
+            if let Some(hl) = t.map_get(v, "history")
+                && matches!(t.get(hl), Term::List { .. })
+            {
+                let hs = t.list(hl);
+                let keep = hs.len().min(MAX_HISTORY);
+                if keep < hs.len() {
+                    self.truncated = true;
+                }
+                for &h in &hs[..keep] {
+                    let r = self.string(h);
+                    hist.push(r);
+                }
+            }
             out.push(Var {
                 name,
                 value,
                 slot,
                 rebound,
+                macro_module,
+                history: (h0, hist.len() as u32),
             });
         }
         Ok((start, out.len() as u32))
@@ -1198,7 +1520,38 @@ impl<'a> Ctx<'a> {
                 .map_get(m, "set_us")
                 .and_then(|n| t.as_int(n))
                 .map(|i| i.max(0) as u64),
+            options: self.options(m),
         })
+    }
+
+    fn options(&mut self, m: NodeId) -> OptionsWire {
+        let t = self.t;
+        let src = |d: &mut Self, k: &str| match t.map_get(m, k) {
+            Some(n) if matches!(t.get(n), Term::Binary { .. }) => Some(d.string(n)),
+            _ => None,
+        };
+        let condition = src(self, "condition");
+        let log = src(self, "log");
+        let last_error = src(self, "last_error");
+        let hit_count = t.map_get(m, "hit_count").and_then(|h| {
+            let e = t.tuple(h);
+            if e.len() != 2 {
+                return None;
+            }
+            let mode = t.as_atom(e[0]).and_then(HitMode::from_name)?;
+            let n = t.as_int(e[1]).filter(|n| *n > 0)? as u64;
+            Some(HitCount { mode, n })
+        });
+        OptionsWire {
+            condition,
+            log,
+            hit_count,
+            count: self.u64_or(m, "count", 0),
+            errors: self.u64_or(m, "errors", 0),
+            last_error,
+            logged: self.u64_or(m, "logged", 0),
+            log_dropped: self.u64_or(m, "log_dropped", 0),
+        }
     }
 
     fn pending(&mut self, m: NodeId) -> Result<PendingWire, DecodeError> {
@@ -1233,6 +1586,9 @@ impl<'a> Ctx<'a> {
         })
     }
 }
+
+/// Earlier versions kept per variable (the engine sends ≤ 8).
+const MAX_HISTORY: usize = 8;
 
 /// Decimal digits of `i` into `b`; returns the length.
 fn itoa(i: i64, b: &mut [u8; 24]) -> usize {
