@@ -21,6 +21,13 @@ use crate::design::{self, Palette};
 pub enum Mark {
     /// Set, not sent yet (no debuggable VM): the plain breakpoint dot.
     Unarmed,
+    /// Armed, with a condition or a hit count (DBG-05): the dot with `=` cut out.
+    Conditional,
+    /// Armed log point (DBG-05): a diamond; it logs and never stops.
+    LogPoint,
+    /// Its condition or log message failed at the latest hit (DBG-05): the dot with `!`
+    /// cut out; the error is in the tooltip.
+    OptionsError,
     /// Armed at its own line.
     Verified,
     /// Armed at a later line (the next one with code): the requested line shows this.
@@ -62,6 +69,12 @@ pub mod icons {
     pub const EXECUTION: &str = "iridis/execution.svg";
     /// A breakpoint dot with the execution pointer cut out.
     pub const EXECUTION_AT_BREAKPOINT: &str = "iridis/execution-breakpoint.svg";
+    /// A dot with `=` cut out: a condition or hit count.
+    pub const CONDITIONAL: &str = "iridis/breakpoint-conditional.svg";
+    /// A diamond: a log point.
+    pub const LOG_POINT: &str = "iridis/breakpoint-log.svg";
+    /// A dot with `!` cut out: its condition or log message failed.
+    pub const OPTIONS_ERROR: &str = "iridis/breakpoint-error.svg";
 }
 
 impl Mark {
@@ -78,6 +91,9 @@ impl Mark {
             Mark::OtherProcess => (icons::EXECUTION, p.text_muted),
             Mark::Execution => (icons::EXECUTION, p.accent),
             Mark::ExecutionAtBreakpoint => (icons::EXECUTION_AT_BREAKPOINT, p.danger),
+            Mark::Conditional => (icons::CONDITIONAL, p.danger),
+            Mark::LogPoint => (icons::LOG_POINT, p.danger),
+            Mark::OptionsError => (icons::OPTIONS_ERROR, p.warning),
         }
     }
 
@@ -102,8 +118,25 @@ impl Mark {
     }
 }
 
-/// The mark of a breakpoint at its requested line.
+/// The mark of a breakpoint at its requested line: its state, and for an armed (or not yet
+/// sent) one at its own line, its options (DBG-05).
 pub fn breakpoint_mark(b: &Breakpoint) -> Mark {
+    let m = state_mark(b);
+    if !matches!(m, Mark::Verified | Mark::Unarmed) {
+        return m;
+    }
+    if b.report.last_error.is_some() && b.options.evaluates() {
+        Mark::OptionsError
+    } else if b.options.log_message.is_some() {
+        Mark::LogPoint
+    } else if !b.options.is_empty() {
+        Mark::Conditional
+    } else {
+        m
+    }
+}
+
+fn state_mark(b: &Breakpoint) -> Mark {
     match &b.state {
         BpState::Unarmed => Mark::Unarmed,
         BpState::Sending => Mark::Pending,
@@ -164,10 +197,17 @@ pub fn marks_for(
     for w in 0..out.len() {
         if out[w].1 == Mark::Execution {
             let row = out[w].0;
-            let on_bp = out[w + 1..]
-                .iter()
-                .take_while(|m| m.0 == row)
-                .any(|m| matches!(m.1, Mark::Verified | Mark::Moved | Mark::Unarmed));
+            let on_bp = out[w + 1..].iter().take_while(|m| m.0 == row).any(|m| {
+                matches!(
+                    m.1,
+                    Mark::Verified
+                        | Mark::Moved
+                        | Mark::Unarmed
+                        | Mark::Conditional
+                        | Mark::LogPoint
+                        | Mark::OptionsError
+                )
+            });
             if on_bp {
                 out[w].1 = Mark::ExecutionAtBreakpoint;
             }
@@ -193,9 +233,30 @@ pub fn stop_file<'a>(_snap: &DebugSnapshot, p: &'a ide_debug::model::Paused) -> 
     Some(Path::new(p.stop.text.get(r)))
 }
 
-/// The tooltip of the breakpoint at `file`:`line` (1-based).
+/// The tooltip of the breakpoint at `file`:`line` (1-based): its state, then its options
+/// and their latest error (DBG-05).
 pub fn tooltip(snap: &DebugSnapshot, file: &Path, line: u32) -> Option<String> {
     let b = snap.breakpoint_at(file, line)?;
+    let mut t = state_tooltip(snap, b);
+    if let Some(o) = super::console::describe(&b.options) {
+        t.push('\n');
+        t.push_str(&o);
+        if b.options.hit_count.is_some() && b.report.count > 0 {
+            t.push_str(&format!(" (counted {})", b.report.count));
+        }
+    }
+    if let Some(e) = &b.report.last_error {
+        let what = if b.options.condition.is_some() {
+            "Condition failed"
+        } else {
+            "Log message failed"
+        };
+        t.push_str(&format!("\n{what}: {e}"));
+    }
+    Some(t)
+}
+
+fn state_tooltip(snap: &DebugSnapshot, b: &Breakpoint) -> String {
     let func = b
         .function
         .as_ref()
@@ -210,7 +271,7 @@ pub fn tooltip(snap: &DebugSnapshot, file: &Path, line: u32) -> Option<String> {
         ide_debug::wire::Scope::Process(_) => " · one process only",
         ide_debug::wire::Scope::Name(_) => " · one registered process only",
     };
-    Some(match &b.state {
+    match &b.state {
         BpState::Unarmed => format!(
             "Breakpoint in {}{scope}. Arms when you Debug the app.",
             present::module_name(snap.module(b.module))
@@ -238,7 +299,7 @@ pub fn tooltip(snap: &DebugSnapshot, file: &Path, line: u32) -> Option<String> {
                 present::unverified_reason(reason.as_deref().unwrap_or("unknown"))
             ),
         },
-    })
+    }
 }
 
 /// The debugger's gutter glyphs, drawn for Iridis (24-unit grid like the Lucide set; only
@@ -267,6 +328,18 @@ pub const SVGS: &[(&str, &str)] = &[
     (
         icons::EXECUTION_AT_BREAKPOINT,
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="black" fill-rule="evenodd" d="M12 4.5a7.5 7.5 0 1 1 0 15a7.5 7.5 0 1 1 0-15zM8 9.2v5.6h4.3l3.4-2.8l-3.4-2.8z"/></svg>"#,
+    ),
+    (
+        icons::CONDITIONAL,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="black" fill-rule="evenodd" d="M12 5.5a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13zM8.6 9.9h6.8v1.5H8.6zM8.6 12.6h6.8v1.5H8.6z"/></svg>"#,
+    ),
+    (
+        icons::LOG_POINT,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="black" d="M12 4.8l7.2 7.2l-7.2 7.2l-7.2-7.2z"/></svg>"#,
+    ),
+    (
+        icons::OPTIONS_ERROR,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="black" fill-rule="evenodd" d="M12 5.5a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13zM11.2 8.4h1.6v4.8h-1.6zM11.2 14.4h1.6v1.6h-1.6z"/></svg>"#,
     ),
     (
         icons::EXECUTION,

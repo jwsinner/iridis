@@ -14,15 +14,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ide_mix::TrustedProject;
 use ide_runtime::helper::source::Difference;
+use ide_runtime::helper::{PathStep, TermPart};
 
 use crate::decode::{
-    self, BreakpointList, BreakpointMsg, BreakpointWire, ContinuedMsg, FramesMsg, Info, Limits,
-    PausedList, PausedWire, PendingWire, PidMsg, Status, StepMsg, SteppingWire, Stop, Text,
-    WirePid,
+    self, BpErrorMsg, BreakpointList, BreakpointMsg, BreakpointWire, ContinuedMsg, EvalMsg,
+    EvalResult, FramesMsg, Info, Limits, LogMsg, PausedList, PausedWire, PendingWire, PidMsg,
+    Status, StepMsg, SteppingWire, Stop, Text, WirePid,
 };
 use crate::features::Features;
-use crate::wire::{self, ProcId, Scope, StepKind, encode, event, method};
+use crate::wire::{
+    self, BreakpointOptions, ProcId, Scope, StepKind, ValueTarget, encode, event, method,
+};
 
 /// Most DEBUG requests the session keeps outstanding; the rest wait in its queue. The
 /// connection's limit (16) is shared with the runtime views' requests.
@@ -31,6 +35,24 @@ pub const MAX_IN_FLIGHT: usize = 8;
 pub const MAX_BREAKPOINTS: usize = 4096;
 /// Paused processes the model tracks (more are counted in [`Stats::paused_dropped`]).
 pub const MAX_PAUSED: usize = 4096;
+
+/// Evaluations kept per paused process, newest last (older ones are dropped; DBG-05).
+pub const MAX_EVALS: usize = 32;
+/// VALUE answers kept per paused process, newest last.
+pub const MAX_VALUES: usize = 32;
+/// Watch expressions (the engine evaluates at most 64 per request).
+pub const MAX_WATCHES: usize = 64;
+/// Log point messages kept, newest last.
+pub const MAX_LOGS: usize = 1000;
+/// Paused processes a new watch is evaluated in at once (later stops evaluate it anyway).
+const WATCH_FANOUT: usize = 16;
+/// Above this many queued requests, a stop's watches are not evaluated
+/// ([`EvalState::Skipped`]): a breakpoint storm must not queue thousands of evaluations.
+const WATCH_QUEUE_LIMIT: usize = 256;
+/// The engine's time limit for one expression (ms).
+const EVAL_TIMEOUT_MS: u32 = 5000;
+/// Elements per VALUE page.
+const VALUE_ELEMS: u32 = 100;
 
 /// Host timeout of BREAKPOINT_SET (instrumenting a module recompiles it).
 const SET_TIMEOUT: Duration = Duration::from_secs(30);
@@ -44,6 +66,120 @@ pub struct FileId(pub u32);
 /// Index of a module name in the snapshot's module table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleId(pub u32);
+
+/// An evaluation asked for with [`Command::Evaluate`] (host numbering, DBG-05).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EvalId(pub u64);
+
+/// A watch expression ([`Command::AddWatch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WatchId(pub u64);
+
+/// A VALUE request ([`Command::Value`]): its answer is the paused process's
+/// [`ValueAnswer`] with this token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ValueToken(pub u64);
+
+/// Where an evaluation stands.
+#[derive(Clone, Debug)]
+pub enum EvalState {
+    /// Sent (or queued); no answer yet.
+    Pending,
+    /// The engine's answer: a value or the expression's error.
+    Done(Arc<EvalResult>),
+    /// The request failed (evaluation off, the process resumed, timeout...).
+    Failed(Arc<CommandError>),
+    /// Not evaluated: too many requests were queued at the stop (a breakpoint storm).
+    Skipped,
+}
+
+/// An evaluation in a paused process's frame.
+#[derive(Clone, Debug)]
+pub struct Evaluation {
+    /// Its id.
+    pub id: EvalId,
+    /// The frame (`None`: top).
+    pub frame: Option<u32>,
+    /// The expression.
+    pub expr: Box<str>,
+    /// Where it stands.
+    pub state: EvalState,
+}
+
+/// A watch expression: evaluated in the top frame of every process at each stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Watch {
+    /// Its id.
+    pub id: WatchId,
+    /// The expression.
+    pub expr: Box<str>,
+}
+
+/// A watch's value in one paused process (this stop).
+#[derive(Clone, Debug)]
+pub struct WatchValue {
+    /// The watch.
+    pub id: WatchId,
+    /// Where it stands.
+    pub state: EvalState,
+    batch: u64,
+}
+
+/// A VALUE answer: a part for a [`TermView`](ide_runtime::helper::inspect::TermView)
+/// ([`TermView::new`](ide_runtime::helper::inspect::TermView::new) for an empty path,
+/// [`attach`](ide_runtime::helper::inspect::TermView::attach) for the request it fills).
+#[derive(Clone, Debug)]
+pub struct ValueAnswer {
+    /// The request's token.
+    pub token: ValueToken,
+    /// What was asked.
+    pub target: ValueTarget,
+    /// The path asked for.
+    pub path: Vec<PathStep>,
+    /// The page's first element.
+    pub offset: u64,
+    /// `None` while pending.
+    pub result: Option<Result<TermPart, Arc<CommandError>>>,
+}
+
+/// A log point's message (DBG-05).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    /// The breakpoint, if the store still has it.
+    pub breakpoint: Option<BreakpointId>,
+    /// The process that hit it.
+    pub pid: ProcId,
+    /// The message (masked by the engine).
+    pub message: Box<str>,
+    /// `os:system_time(nanosecond)` at the hit.
+    pub t_ns: Option<i64>,
+}
+
+/// Whether evaluation, conditions and log points can run (G9; ADR 0573).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvalGate {
+    /// The project is not trusted (or its trust was revoked): nothing is evaluated.
+    Untrusted,
+    /// Trusted; the engine has not confirmed yet, or it cannot evaluate (older engine).
+    Waiting,
+    /// On.
+    On,
+}
+
+/// A breakpoint's counters as the engine reports them (DBG-05).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BpReport {
+    /// Hits counted for the hit count (those whose condition held).
+    pub count: u64,
+    /// Condition and log errors.
+    pub errors: u64,
+    /// The latest error (shown at the breakpoint; never swallowed).
+    pub last_error: Option<Box<str>>,
+    /// Messages logged.
+    pub logged: u64,
+    /// Messages the engine's rate limit dropped.
+    pub log_dropped: u64,
+}
 
 /// A breakpoint of the store; stable for the session's life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -147,6 +283,10 @@ pub struct Breakpoint {
     pub rearm: Rearm,
     /// The E-04 source check.
     pub source: SourceCheck,
+    /// Condition, hit count, log message (DBG-05).
+    pub options: BreakpointOptions,
+    /// The engine's counters for the options.
+    pub report: BpReport,
     /// Link of the current state (0: never sent).
     pub link: u32,
     seq: u64,
@@ -182,7 +322,51 @@ pub struct Paused {
     pub frames: Option<Arc<FramesMsg>>,
     /// CONTINUE was sent; RESUMED not seen yet.
     pub resuming: bool,
+    /// Evaluations in this stop, oldest first (at most [`MAX_EVALS`]; DBG-05).
+    pub evals: Arc<Vec<Evaluation>>,
+    /// The watches' values in this stop.
+    pub watches: Arc<Vec<WatchValue>>,
+    /// VALUE answers in this stop, oldest first (at most [`MAX_VALUES`]).
+    pub values: Arc<Vec<ValueAnswer>>,
     seq: u64,
+}
+
+impl Paused {
+    /// The evaluation `id` of this stop.
+    pub fn eval(&self, id: EvalId) -> Option<&Evaluation> {
+        self.evals.iter().find(|e| e.id == id)
+    }
+
+    /// The value of watch `id` in this stop.
+    pub fn watch(&self, id: WatchId) -> Option<&EvalState> {
+        self.watches.iter().find(|w| w.id == id).map(|w| &w.state)
+    }
+
+    /// The VALUE answer `token` of this stop.
+    pub fn value(&self, token: ValueToken) -> Option<&ValueAnswer> {
+        self.values.iter().find(|v| v.token == token)
+    }
+
+    fn new(
+        handle: ProcessHandle,
+        stop: Arc<Stop>,
+        bp: Option<BreakpointId>,
+        t: StopTiming,
+        seq: u64,
+    ) -> Paused {
+        Paused {
+            handle,
+            stop,
+            breakpoint: bp,
+            timing: t,
+            frames: None,
+            resuming: false,
+            evals: Arc::new(Vec::new()),
+            watches: Arc::new(Vec::new()),
+            values: Arc::new(Vec::new()),
+            seq,
+        }
+    }
 }
 
 /// A process running a step (DBG-04): a step resumed it and it has not stopped again.
@@ -257,6 +441,8 @@ pub struct Stats {
     pub requests: u64,
     /// Paused processes not tracked (beyond [`MAX_PAUSED`]).
     pub paused_dropped: u64,
+    /// Log point messages received (DBG-05).
+    pub logs: u64,
 }
 
 /// An immutable view of the model, swapped in whole (ADR 0532).
@@ -286,6 +472,12 @@ pub struct DebugSnapshot {
     pub stats: Stats,
     /// The latest command or request failure, for the UI's status line.
     pub last_error: Option<Arc<CommandError>>,
+    /// Watch expressions (DBG-05).
+    pub watches: Arc<Vec<Watch>>,
+    /// Log point messages, newest last (at most [`MAX_LOGS`]).
+    pub logs: Arc<VecDeque<LogLine>>,
+    /// Whether evaluation, conditions and log points can run.
+    pub evaluation: EvalGate,
     /// What the attached engine can do ([`Features::NONE`] unless attached; ADR 0550).
     pub features: Features,
 }
@@ -442,6 +634,65 @@ pub enum Command {
     Refresh,
     /// The IDE compiled these modules (`None`: all breakpoint modules).
     ModulesChanged(Option<Vec<Box<str>>>),
+    /// Set (or re-scope) a breakpoint with options (DBG-05); `options: None` keeps the
+    /// breakpoint's current options ([`Command::SetBreakpoint`] is this).
+    SetBreakpointWith {
+        /// Editor file.
+        file: PathBuf,
+        /// Editor line (1-based).
+        line: u32,
+        /// VM module name.
+        module: Box<str>,
+        /// Scope.
+        scope: Scope,
+        /// Options.
+        options: Option<BreakpointOptions>,
+    },
+    /// Change the options of the breakpoint at `file`:`line` (DBG-05).
+    BreakpointOptions {
+        /// Editor file.
+        file: PathBuf,
+        /// Editor line.
+        line: u32,
+        /// Options.
+        options: BreakpointOptions,
+    },
+    /// Evaluate `expr` in a paused process's frame (DBG-05; trusted projects only).
+    Evaluate {
+        /// The paused process.
+        handle: ProcessHandle,
+        /// The frame (`None`: top).
+        frame: Option<u32>,
+        /// Elixir source.
+        expr: Box<str>,
+        /// The id its [`Evaluation`] gets.
+        id: EvalId,
+    },
+    /// Add a watch expression: evaluated in every paused process now and at each stop.
+    AddWatch {
+        /// Its id.
+        id: WatchId,
+        /// Elixir source.
+        expr: Box<str>,
+    },
+    /// Remove a watch.
+    RemoveWatch(WatchId),
+    /// A page or subterm of a variable or evaluation result (DBG-05).
+    Value {
+        /// The paused process.
+        handle: ProcessHandle,
+        /// The variable or result.
+        target: ValueTarget,
+        /// Path into it (a [`FetchRequest`](ide_runtime::helper::inspect::FetchRequest)'s).
+        path: Vec<PathStep>,
+        /// First element of the page (0 for a subterm).
+        offset: u64,
+        /// The token its [`ValueAnswer`] gets.
+        token: ValueToken,
+    },
+    /// The project's trust changed (G9; ADR 0573): granted turns evaluation on in an
+    /// attached engine, `None` or a revoked grant turns it off.
+    SetTrust(Option<TrustedProject>),
     /// Detach the engine: everyone resumes, modules are restored; the store is kept.
     Detach,
     /// Attach again after [`Command::Detach`] on the same connection, re-arming the store.
@@ -464,6 +715,10 @@ pub(crate) enum Kind {
     ModulesChanged,
     Detach,
     Source(ModuleId),
+    Evaluate(ProcId, EvalId),
+    Watches(ProcId, u64),
+    Value(ProcId, ValueToken),
+    Options,
     TestReady,
 }
 
@@ -496,6 +751,9 @@ pub(crate) enum Answer {
     Empty,
     Detached,
     Source(SourceCheck),
+    Evaluated(EvalMsg),
+    Value(TermPart),
+    Options(bool),
 }
 
 /// An answer on its way to the model.
@@ -540,6 +798,17 @@ pub(crate) struct Model {
     queue: VecDeque<Request>,
     in_flight: usize,
     dirty: bool,
+    /// The project's trust (G9): evaluation runs only while it is valid (ADR 0573).
+    trust: Option<TrustedProject>,
+    /// DEBUG_OPTIONS `evaluate => true` went out in this link.
+    eval_sent: bool,
+    /// The engine confirmed it.
+    eval_on: bool,
+    watches: Arc<Vec<Watch>>,
+    /// Watch batches in flight: batch → the watches in the order sent.
+    watch_batches: Vec<(u64, Vec<WatchId>)>,
+    next_batch: u64,
+    logs: Arc<VecDeque<LogLine>>,
 }
 
 fn now_ns() -> i64 {
@@ -575,6 +844,73 @@ impl Model {
             queue: VecDeque::new(),
             in_flight: 0,
             dirty: true,
+            trust: None,
+            eval_sent: false,
+            eval_on: false,
+            watches: Arc::new(Vec::new()),
+            watch_batches: Vec::new(),
+            next_batch: 1,
+            logs: Arc::new(VecDeque::new()),
+        }
+    }
+
+    /// The project's trust: evaluation, conditions and log points run only while it is
+    /// valid (G9; ADR 0573).
+    pub fn set_trust(&mut self, trust: Option<TrustedProject>) {
+        self.trust = trust;
+        self.check_trust();
+        // Trusted after the attach: evaluation goes on now (attach() sends it otherwise).
+        if self.trusted() && !self.eval_sent && self.connected() {
+            self.eval_sent = true;
+            self.push_req(
+                Kind::Options,
+                method::DEBUG_OPTIONS,
+                encode::debug_options(true),
+            );
+        }
+        self.dirty = true;
+    }
+
+    fn trusted(&self) -> bool {
+        self.trust.as_ref().is_some_and(TrustedProject::is_valid)
+    }
+
+    /// A revoked trust turns evaluation off in the engine at once (called by the worker on
+    /// every round, and before commands).
+    pub fn check_trust(&mut self) {
+        if self.eval_sent && !self.trusted() {
+            self.eval_sent = false;
+            self.eval_on = false;
+            if self.connected() {
+                // First: no later request may evaluate.
+                self.queue.push_front(Request {
+                    link: self.link,
+                    kind: Kind::Options,
+                    method: method::DEBUG_OPTIONS,
+                    payload: encode::debug_options(false),
+                    timeout: REQ_TIMEOUT,
+                    source_module: None,
+                });
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn gate(&self) -> EvalGate {
+        if !self.trusted() {
+            EvalGate::Untrusted
+        } else if self.eval_on {
+            EvalGate::On
+        } else {
+            EvalGate::Waiting
+        }
+    }
+
+    fn eval_off(method: u16) -> CommandError {
+        CommandError::Failed {
+            method,
+            code: Some(wire::code::EVALUATION_OFF),
+            message: "evaluation, conditions and log points run only in trusted projects".into(),
         }
     }
 
@@ -718,12 +1054,28 @@ impl Model {
         let Some(b) = self.breakpoints.iter().find(|b| b.id == id) else {
             return;
         };
+        if b.options.evaluates() && !self.trusted() {
+            // The host gate (ADR 0573): not sent, so the engine never sees the code.
+            let msg: Box<str> = Self::eval_off(method::BREAKPOINT_SET).to_string().into();
+            if let Some(b) = Arc::make_mut(&mut self.breakpoints)
+                .iter_mut()
+                .find(|b| b.id == id)
+            {
+                b.state = BpState::Failed(msg);
+            }
+            self.dirty = true;
+            return;
+        }
         let module = self.modules[b.module.0 as usize].clone();
         let node = match b.scope {
             Scope::Process(p) => self.node_name(p),
             _ => "".into(),
         };
-        let payload = encode::set_breakpoint(&module, b.line, &b.scope, &node);
+        let payload = if b.options.is_empty() {
+            encode::set_breakpoint(&module, b.line, &b.scope, &node)
+        } else {
+            encode::set_breakpoint_with(&module, b.line, &b.scope, &node, &b.options)
+        };
         // A test run's engine keeps a breakpoint whose module it cannot find yet by name,
         // and arms it once the module exists (DBG-08).
         let m = if self.test_run {
@@ -732,6 +1084,56 @@ impl Model {
             method::BREAKPOINT_SET
         };
         self.push_req(Kind::SetBp(id), m, payload);
+    }
+
+    /// EVALUATE of the watches `ids` in the top frame of `pid` (this stop's batch).
+    fn watch_request(&mut self, pid: ProcId, ids: Vec<WatchId>) {
+        let Ok(i) = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid)) else {
+            return;
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let skip = self.queue.len() > WATCH_QUEUE_LIMIT;
+        let batch = self.next_batch;
+        self.next_batch += 1;
+        {
+            let p = &mut Arc::make_mut(&mut self.paused)[i];
+            let ws = Arc::make_mut(&mut p.watches);
+            for id in &ids {
+                let state = if skip {
+                    EvalState::Skipped
+                } else {
+                    EvalState::Pending
+                };
+                match ws.iter_mut().find(|w| w.id == *id) {
+                    Some(w) => {
+                        w.state = state;
+                        w.batch = batch;
+                    }
+                    None => ws.push(WatchValue {
+                        id: *id,
+                        state,
+                        batch,
+                    }),
+                }
+            }
+        }
+        self.dirty = true;
+        if skip {
+            return;
+        }
+        let exprs: Vec<&str> = ids
+            .iter()
+            .filter_map(|id| self.watches.iter().find(|w| w.id == *id))
+            .map(|w| &*w.expr)
+            .collect();
+        let payload = encode::evaluate(&self.node_name(pid), pid, None, &exprs, EVAL_TIMEOUT_MS);
+        if self.watch_batches.len() >= 4 * MAX_PAUSED {
+            self.watch_batches.remove(0);
+        }
+        self.watch_batches.push((batch, ids));
+        self.push_req(Kind::Watches(pid, batch), method::EVALUATE, payload);
     }
 
     // -----------------------------------------------------------------------------------
@@ -765,6 +1167,18 @@ impl Model {
         self.state = LinkState::Attaching;
         self.push_req(Kind::Attach, method::DEBUG_INFO, encode::empty());
         self.step_options_sent = false;
+        // Before the breakpoints: their conditions need it (the engine handles requests in
+        // order). Only a trusted project turns evaluation on (ADR 0573).
+        self.eval_on = false;
+        self.eval_sent = self.trusted();
+        if self.eval_sent {
+            self.push_req(
+                Kind::Options,
+                method::DEBUG_OPTIONS,
+                encode::debug_options(true),
+            );
+        }
+        self.watch_batches.clear();
         let ids: Vec<BreakpointId> = self.breakpoints.iter().map(|b| b.id).collect();
         let link = self.link;
         for b in Arc::make_mut(&mut self.breakpoints).iter_mut() {
@@ -825,6 +1239,7 @@ impl Model {
     // Commands
 
     pub fn command(&mut self, cmd: Command) -> Result<(), CommandError> {
+        self.check_trust();
         let r = self.command_1(cmd);
         if let Err(e) = &r {
             self.last_error = Some(Arc::new(e.clone()));
@@ -840,7 +1255,26 @@ impl Model {
                 line,
                 module,
                 scope,
+            } => self.command_1(Command::SetBreakpointWith {
+                file,
+                line,
+                module,
+                scope,
+                options: None,
+            }),
+            Command::SetBreakpointWith {
+                file,
+                line,
+                module,
+                scope,
+                options,
             } => {
+                if let Some(o) = &options
+                    && o.evaluates()
+                    && !self.trusted()
+                {
+                    return Err(Self::eval_off(method::BREAKPOINT_SET));
+                }
                 let f = self.file_id(&file);
                 let m = self.module_id(&module);
                 let link = self.link;
@@ -867,6 +1301,9 @@ impl Model {
                         let b = &mut Arc::make_mut(&mut self.breakpoints)[i];
                         b.module = m;
                         b.scope = scope;
+                        if let Some(o) = options {
+                            b.options = o;
+                        }
                         b.id
                     }
                     Err(i) => {
@@ -888,6 +1325,8 @@ impl Model {
                                 hits: 0,
                                 rearm: Rearm::First,
                                 source: SourceCheck::Unchecked,
+                                options: options.unwrap_or_default(),
+                                report: BpReport::default(),
                                 link: 0,
                                 seq: 0,
                                 prior: None,
@@ -1056,6 +1495,134 @@ impl Model {
                 self.dirty = true;
                 Ok(())
             }
+            Command::BreakpointOptions {
+                file,
+                line,
+                options,
+            } => {
+                if options.evaluates() && !self.trusted() {
+                    return Err(Self::eval_off(method::BREAKPOINT_SET));
+                }
+                let f = self.find_file(&file).ok_or(CommandError::NoBreakpoint)?;
+                let i = self
+                    .breakpoints
+                    .binary_search_by(|b| (b.file.0, b.line).cmp(&(f.0, line)))
+                    .map_err(|_| CommandError::NoBreakpoint)?;
+                let connected = self.connected();
+                let link = self.link;
+                let b = &mut Arc::make_mut(&mut self.breakpoints)[i];
+                b.options = options;
+                let id = b.id;
+                if connected {
+                    b.state = BpState::Sending;
+                    b.link = link;
+                    self.set_request(id);
+                }
+                self.dirty = true;
+                Ok(())
+            }
+            Command::Evaluate {
+                handle,
+                frame,
+                expr,
+                id,
+            } => {
+                let i = self.paused_index(handle)?;
+                if !self.trusted() {
+                    return Err(Self::eval_off(method::EVALUATE));
+                }
+                let node = self.node_name(handle.pid);
+                let payload =
+                    encode::evaluate(&node, handle.pid, frame, &[&*expr], EVAL_TIMEOUT_MS);
+                let p = &mut Arc::make_mut(&mut self.paused)[i];
+                let evals = Arc::make_mut(&mut p.evals);
+                if evals.len() >= MAX_EVALS {
+                    evals.remove(0);
+                }
+                evals.push(Evaluation {
+                    id,
+                    frame,
+                    expr,
+                    state: EvalState::Pending,
+                });
+                self.push_req(Kind::Evaluate(handle.pid, id), method::EVALUATE, payload);
+                self.dirty = true;
+                Ok(())
+            }
+            Command::AddWatch { id, expr } => {
+                if self.watches.len() >= MAX_WATCHES {
+                    return Err(CommandError::Failed {
+                        method: method::EVALUATE,
+                        code: None,
+                        message: "too many watches".into(),
+                    });
+                }
+                Arc::make_mut(&mut self.watches).push(Watch { id, expr });
+                self.dirty = true;
+                if self.trusted() && self.connected() {
+                    let pids: Vec<ProcId> = self
+                        .paused
+                        .iter()
+                        .rev()
+                        .filter(|p| !p.resuming)
+                        .take(WATCH_FANOUT)
+                        .map(|p| p.handle.pid)
+                        .collect();
+                    for pid in pids {
+                        self.watch_request(pid, vec![id]);
+                    }
+                }
+                Ok(())
+            }
+            Command::RemoveWatch(id) => {
+                if !self.watches.iter().any(|w| w.id == id) {
+                    return Ok(());
+                }
+                Arc::make_mut(&mut self.watches).retain(|w| w.id != id);
+                if self
+                    .paused
+                    .iter()
+                    .any(|p| p.watches.iter().any(|w| w.id == id))
+                {
+                    for p in Arc::make_mut(&mut self.paused).iter_mut() {
+                        if p.watches.iter().any(|w| w.id == id) {
+                            Arc::make_mut(&mut p.watches).retain(|w| w.id != id);
+                        }
+                    }
+                }
+                self.dirty = true;
+                Ok(())
+            }
+            Command::Value {
+                handle,
+                target,
+                path,
+                offset,
+                token,
+            } => {
+                let i = self.paused_index(handle)?;
+                let node = self.node_name(handle.pid);
+                let payload = encode::value(&node, handle.pid, &target, &path, offset, VALUE_ELEMS);
+                let p = &mut Arc::make_mut(&mut self.paused)[i];
+                let vs = Arc::make_mut(&mut p.values);
+                if vs.len() >= MAX_VALUES {
+                    vs.remove(0);
+                }
+                vs.push(ValueAnswer {
+                    token,
+                    target,
+                    path,
+                    offset,
+                    result: None,
+                });
+                self.push_req(Kind::Value(handle.pid, token), method::VALUE, payload);
+                self.dirty = true;
+                Ok(())
+            }
+            Command::SetTrust(trust) => {
+                self.set_trust(trust);
+                Ok(())
+            }
             Command::Detach => {
                 if !self.connected() {
                     return Err(CommandError::NotConnected);
@@ -1139,6 +1706,8 @@ impl Model {
             event::INSTRUMENT_PENDING => {
                 decode::pending(payload, &lim).map(|m| self.pending_load(&m.text, &m.pending))
             }
+            event::LOG => decode::log(payload, &lim).map(|m| self.logged(&m)),
+            event::BREAKPOINT_ERROR => decode::bp_error(payload, &lim).map(|m| self.bp_error(&m)),
             // Additive schema: unknown events are ignored.
             _ => Ok(()),
         };
@@ -1170,10 +1739,46 @@ impl Model {
             popped_ns,
             model_ns: 0,
         };
-        self.insert_paused(pid, seq, Arc::new(stop), bp, timing);
+        let fresh = self.insert_paused(pid, seq, Arc::new(stop), bp, timing);
         // A stop ends the process's step (its own, or a breakpoint on the way).
         self.remove_stepping(pid, seq);
         self.stats.stops += 1;
+        // Watches are evaluated at every stop (DBG-05).
+        if fresh && self.eval_sent && !self.watches.is_empty() {
+            let ids = self.watches.iter().map(|w| w.id).collect();
+            self.watch_request(pid, ids);
+        }
+    }
+
+    fn logged(&mut self, m: &LogMsg) {
+        let pid = self.proc_id(&m.text, m.pid);
+        let idx = self.breakpoint_ids(m.text.get(m.module), m.line).next();
+        let bp = idx.map(|i| self.breakpoints[i].id);
+        if let Some(i) = idx {
+            Arc::make_mut(&mut self.breakpoints)[i].report.logged += 1;
+        }
+        let logs = Arc::make_mut(&mut self.logs);
+        if logs.len() >= MAX_LOGS {
+            logs.pop_front();
+        }
+        logs.push_back(LogLine {
+            breakpoint: bp,
+            pid,
+            message: m.text.get(m.message).into(),
+            t_ns: m.t_ns,
+        });
+        self.stats.logs += 1;
+        self.dirty = true;
+    }
+
+    fn bp_error(&mut self, m: &BpErrorMsg) {
+        let idx: Vec<usize> = self.breakpoint_ids(m.text.get(m.module), m.line).collect();
+        for i in idx {
+            let r = &mut Arc::make_mut(&mut self.breakpoints)[i].report;
+            r.errors = r.errors.max(m.errors);
+            r.last_error = Some(m.text.get(m.message).into());
+        }
+        self.dirty = true;
     }
 
     fn insert_paused(
@@ -1183,36 +1788,29 @@ impl Model {
         stop: Arc<Stop>,
         bp: Option<BreakpointId>,
         mut timing: StopTiming,
-    ) {
+    ) -> bool {
         let handle = ProcessHandle {
             link: self.link,
             pid,
         };
         let pos = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid));
         match pos {
-            Ok(i) if self.paused[i].seq > seq => return,
+            Ok(i) if self.paused[i].seq > seq => return false,
             Err(_) if self.paused.len() >= MAX_PAUSED => {
                 self.stats.paused_dropped += 1;
-                return;
+                return false;
             }
             _ => {}
         }
         timing.model_ns = now_ns();
-        let entry = Paused {
-            handle,
-            stop,
-            breakpoint: bp,
-            timing,
-            frames: None,
-            resuming: false,
-            seq,
-        };
+        let entry = Paused::new(handle, stop, bp, timing, seq);
         let v = Arc::make_mut(&mut self.paused);
         match pos {
             Ok(i) => v[i] = entry,
             Err(i) => v.insert(i, entry),
         }
         self.dirty = true;
+        true
     }
 
     fn resumed(&mut self, seq: u64, m: &PidMsg) {
@@ -1343,6 +1941,14 @@ impl Model {
                 reason: w.reason.map(|r| text.get(r).into()),
             };
             b.hits = b.hits.max(w.hits);
+            let o = &w.options;
+            b.report.count = b.report.count.max(o.count);
+            b.report.errors = b.report.errors.max(o.errors);
+            if let Some(e) = o.last_error {
+                b.report.last_error = Some(text.get(e).into());
+            }
+            b.report.logged = b.report.logged.max(o.logged);
+            b.report.log_dropped = b.report.log_dropped.max(o.log_dropped);
             b.function = w
                 .functions
                 .first()
@@ -1462,6 +2068,45 @@ impl Model {
                 self.queue.clear();
                 self.dirty = true;
             }
+            (Kind::Evaluate(pid, id), Answer::Evaluated(m)) => {
+                let r = m.results.into_iter().next();
+                self.with_paused(pid, |p| {
+                    if let Some(e) = Arc::make_mut(&mut p.evals).iter_mut().find(|e| e.id == id) {
+                        e.state = match r {
+                            Some(r) => EvalState::Done(Arc::new(r)),
+                            None => EvalState::Skipped,
+                        };
+                    }
+                });
+            }
+            (Kind::Watches(pid, batch), Answer::Evaluated(m)) => {
+                let Some(pos) = self.watch_batches.iter().position(|(b, _)| *b == batch) else {
+                    return;
+                };
+                let (_, ids) = self.watch_batches.remove(pos);
+                self.with_paused(pid, |p| {
+                    let ws = Arc::make_mut(&mut p.watches);
+                    for (id, r) in ids.iter().zip(m.results) {
+                        if let Some(w) = ws.iter_mut().find(|w| w.id == *id && w.batch == batch) {
+                            w.state = EvalState::Done(Arc::new(r));
+                        }
+                    }
+                });
+            }
+            (Kind::Value(pid, token), Answer::Value(part)) => {
+                self.with_paused(pid, |p| {
+                    if let Some(v) = Arc::make_mut(&mut p.values)
+                        .iter_mut()
+                        .find(|v| v.token == token)
+                    {
+                        v.result = Some(Ok(part));
+                    }
+                });
+            }
+            (Kind::Options, Answer::Options(on)) => {
+                self.eval_on = on && self.eval_sent;
+                self.dirty = true;
+            }
             (Kind::Source(m), Answer::Source(check)) => {
                 for b in Arc::make_mut(&mut self.breakpoints).iter_mut() {
                     if b.module == m {
@@ -1475,7 +2120,56 @@ impl Model {
         }
     }
 
+    /// Changes the paused entry of `pid`, if any.
+    fn with_paused(&mut self, pid: ProcId, f: impl FnOnce(&mut Paused)) {
+        if let Ok(i) = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid)) {
+            f(&mut Arc::make_mut(&mut self.paused)[i]);
+            self.dirty = true;
+        }
+    }
+
     fn failed(&mut self, kind: Kind, e: CommandError) {
+        // Shown where they were asked (the evaluation, the watch, the value), not in the
+        // status line.
+        match kind {
+            Kind::Evaluate(pid, id) => {
+                let e = Arc::new(e);
+                return self.with_paused(pid, |p| {
+                    if let Some(x) = Arc::make_mut(&mut p.evals).iter_mut().find(|x| x.id == id) {
+                        x.state = EvalState::Failed(e);
+                    }
+                });
+            }
+            Kind::Watches(pid, batch) => {
+                self.watch_batches.retain(|(b, _)| *b != batch);
+                let e = Arc::new(e);
+                return self.with_paused(pid, |p| {
+                    for w in Arc::make_mut(&mut p.watches).iter_mut() {
+                        if w.batch == batch && matches!(w.state, EvalState::Pending) {
+                            w.state = EvalState::Failed(e.clone());
+                        }
+                    }
+                });
+            }
+            Kind::Value(pid, token) => {
+                let e = Arc::new(e);
+                return self.with_paused(pid, |p| {
+                    if let Some(v) = Arc::make_mut(&mut p.values)
+                        .iter_mut()
+                        .find(|v| v.token == token)
+                    {
+                        v.result = Some(Err(e));
+                    }
+                });
+            }
+            Kind::Options => {
+                // An engine before DBG-05 has no DEBUG_OPTIONS: evaluation stays off.
+                self.eval_on = false;
+                self.dirty = true;
+                return;
+            }
+            _ => {}
+        }
         match kind {
             Kind::Attach => {
                 self.state = match &e {
@@ -1588,23 +2282,21 @@ impl Model {
                     .map(|i| self.breakpoints[i].id)
             });
             let stop = Stop::from_paused(text, w);
-            keep.push(Paused {
-                handle: ProcessHandle {
+            keep.push(Paused::new(
+                ProcessHandle {
                     link: self.link,
                     pid,
                 },
-                stop: Arc::new(stop),
-                breakpoint: bp,
-                timing: StopTiming {
+                Arc::new(stop),
+                bp,
+                StopTiming {
                     t_hit_ns: w.t_hit_ns,
                     t_sent_ns: None,
                     popped_ns: 0,
                     model_ns: now_ns(),
                 },
-                frames: None,
-                resuming: false,
                 seq,
-            });
+            ));
         }
         keep.sort_by_key(|a| a.handle.pid);
         self.paused = Arc::new(keep);
@@ -1635,6 +2327,9 @@ impl Model {
             nodes: self.nodes.clone(),
             stats: self.stats,
             last_error: self.last_error.clone(),
+            watches: self.watches.clone(),
+            logs: self.logs.clone(),
+            evaluation: self.gate(),
             features: if matches!(self.state, LinkState::Attached { .. }) {
                 self.features
             } else {
@@ -1685,6 +2380,7 @@ impl Stop {
         }
         p.breakpoint = w.breakpoint.map(|(m, l)| (out.copy(text, m), l));
         p.registered_name = w.registered_name.map(|r| out.copy(text, r));
+        p.condition_error = w.condition_error.map(|r| out.copy(text, r));
         Stop {
             text: out.finish(),
             paused: p,

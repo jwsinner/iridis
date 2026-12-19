@@ -134,11 +134,11 @@ arm(Name, M) ->
     Keys = ets:select(?TAB, [{{{pending, Name, '_'}, '_', '_'}, [], ['$_']}]),
     Agent = iridis_dbg:whereis(),
     lists:foreach(
-      fun({Key, Scope, Owner}) ->
+      fun({Key, Spec, Owner}) ->
               case ets:take(?TAB, Key) of
                   [_] when Owner =:= Agent, is_pid(Agent) ->
                       {pending, _, Line} = Key,
-                      _ = iridis_dbg:call(Agent, {arm_pending, M, Line, Scope}, ?ARM_MS),
+                      _ = iridis_dbg:call(Agent, {arm_pending, M, Line, Spec}, ?ARM_MS),
                       ok;
                   _ ->
                       %% Taken by the engine itself (it saw M first), or a stale entry.
@@ -151,10 +151,10 @@ arm(Name, M) ->
 %% Pending breakpoints (called by the engine, iridis_dbg)
 
 %% Keeps a breakpoint at Line of the module named Name (a binary: the module may not
-%% exist yet). `{captured, M}` when M is already defined: the caller sets it as usual.
+%% exist yet); Spec is the engine's (scope and options), handed back when it arms. `{captured, M}` when M is already defined: the caller sets it as usual.
 %% `pending` otherwise (also when this is not a debug test run: it then never arms).
 -spec add_pending(binary(), pos_integer(), term()) -> pending | {captured, module()}.
-add_pending(Name, Line, Scope) when is_binary(Name), is_integer(Line) ->
+add_pending(Name, Line, Spec) when is_binary(Name), is_integer(Line) ->
     case table() of
         false ->
             pending;
@@ -165,7 +165,7 @@ add_pending(Name, Line, Scope) when is_binary(Name), is_integer(Line) ->
                 true ->
                     pending;
                 false ->
-                    true = ets:insert(?TAB, {Key, Scope, self()}),
+                    true = ets:insert(?TAB, {Key, Spec, self()}),
                     %% Insert first, then look: put/2 does the reverse, so one of the two
                     %% always sees the other (and only the one that takes the key arms it).
                     case ets:lookup(?TAB, {name, Name}) of

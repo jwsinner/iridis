@@ -5,6 +5,7 @@
 //! `binary_to_term(_, [safe])`); module names and registered names travel as binaries,
 //! never as atoms.
 
+use ide_runtime::helper::PathStep;
 use ide_runtime::helper::term::EtfWriter;
 
 /// Request methods (`0x0301..=0x03FF`).
@@ -33,6 +34,12 @@ pub mod method {
     pub const RUN_TO: u16 = 0x030B;
     /// What a step into may instrument: the project root and opted-in packages (DBG-04).
     pub const STEP_OPTIONS: u16 = 0x030C;
+    /// Evaluate expressions in a paused process's frame (DBG-05).
+    pub const EVALUATE: u16 = 0x030D;
+    /// A page or subterm of a variable or an evaluation result (DBG-05).
+    pub const VALUE: u16 = 0x030E;
+    /// Engine options: `evaluate` (the trust gate, DBG-05; ADR 0573).
+    pub const DEBUG_OPTIONS: u16 = 0x030F;
     /// Set a breakpoint in a module the VM may not have yet, by name: a debug test run's
     /// breakpoints are sent while the VM boots, before Mix puts the project on the code
     /// path, and its test modules are compiled from `.exs` only when the run starts. Set
@@ -64,6 +71,10 @@ pub mod event {
     pub const STEP_CONTINUED: u16 = 0x0406;
     /// A step ended without a stop (cancelled by CONTINUE) (DBG-04).
     pub const STEP_ENDED: u16 = 0x0407;
+    /// A log point's message (DBG-05).
+    pub const LOG: u16 = 0x0408;
+    /// A breakpoint's condition or log message failed (DBG-05).
+    pub const BREAKPOINT_ERROR: u16 = 0x0409;
 }
 
 /// Application error codes of the DEBUG methods (with the channel's own codes).
@@ -78,6 +89,12 @@ pub mod code {
     pub const DEBUGGER_BUSY: u16 = 0x8007;
     /// The process is not paused.
     pub const NOT_PAUSED: u16 = 0x8008;
+    /// A value's path no longer leads anywhere (VALUE).
+    pub const STATE_CHANGED: u16 = 0x8006;
+    /// Evaluation is off: the project is not trusted (DEBUG_OPTIONS; ADR 0573).
+    pub const EVALUATION_OFF: u16 = 0x8009;
+    /// No such value: the variable or result is gone, unavailable or too large (VALUE).
+    pub const NO_VALUE: u16 = 0x800A;
 }
 
 /// The engine schema this crate decodes (`info`'s `schema`). Newer schemas are additive
@@ -146,6 +163,88 @@ pub enum Scope {
     Process(ProcId),
     /// The process registered under this name at each hit (matched by text, never an atom).
     Name(Box<str>),
+}
+
+/// When a breakpoint's hit count lets it stop (DBG-05; counted after its condition).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HitMode {
+    /// From the n-th counted hit on.
+    AtLeast,
+    /// Only the n-th counted hit.
+    Exactly,
+    /// Every n-th counted hit.
+    Every,
+}
+
+impl HitMode {
+    /// The engine's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            HitMode::AtLeast => "ge",
+            HitMode::Exactly => "eq",
+            HitMode::Every => "every",
+        }
+    }
+
+    /// The mode named `a`.
+    pub fn from_name(a: &str) -> Option<HitMode> {
+        match a {
+            "ge" => Some(HitMode::AtLeast),
+            "eq" => Some(HitMode::Exactly),
+            "every" => Some(HitMode::Every),
+            _ => None,
+        }
+    }
+}
+
+/// A breakpoint's hit count: `n` (≥ 1) with its mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HitCount {
+    /// Mode.
+    pub mode: HitMode,
+    /// Count.
+    pub n: u64,
+}
+
+/// Breakpoint options (DBG-05; ADR 0574). A condition and a log message are Elixir source
+/// the engine evaluates in a separate process at each hit, only in trusted projects; a
+/// breakpoint with a log message logs and never stops.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BreakpointOptions {
+    /// Stop only when this expression is truthy (`user.id == 42`).
+    pub condition: Option<Box<str>>,
+    /// Stop only on these counted hits.
+    pub hit_count: Option<HitCount>,
+    /// Log this message instead of stopping; `#{expr}` interpolates.
+    pub log_message: Option<Box<str>>,
+}
+
+impl BreakpointOptions {
+    /// No option set: a plain breakpoint.
+    pub fn is_empty(&self) -> bool {
+        self.condition.is_none() && self.hit_count.is_none() && self.log_message.is_none()
+    }
+
+    /// A condition or a log message: code runs at each hit (trusted projects only).
+    pub fn evaluates(&self) -> bool {
+        self.condition.is_some() || self.log_message.is_some()
+    }
+}
+
+/// Which value a VALUE request pages through (DBG-05).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ValueTarget {
+    /// An evaluation result, by the engine's result id (kept while the process is paused).
+    Result(u64),
+    /// A variable of a frame.
+    Var {
+        /// Frame (`None`: the top frame).
+        frame: Option<u32>,
+        /// The Elixir name, as the frame lists it.
+        name: Box<str>,
+        /// For a macro's hygienic variable: the macro module (`Elixir.MyMacros`).
+        macro_module: Option<Box<str>>,
+    },
 }
 
 /// ETF writers for the request parameters. `node` is the text of the pid's node (the
@@ -267,6 +366,133 @@ pub mod encode {
         if !packages.is_empty() {
             w.nil();
         }
+        w.finish()
+    }
+
+    /// BREAKPOINT_SET with options (DBG-05): `condition`, `log`, `hit_count`, `hit_mode`.
+    pub fn set_breakpoint_with(
+        module: &str,
+        line: u32,
+        scope: &Scope,
+        node: &str,
+        o: &BreakpointOptions,
+    ) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        let scoped = !matches!(scope, Scope::Any);
+        let n = 2
+            + u32::from(scoped)
+            + u32::from(o.condition.is_some())
+            + u32::from(o.log_message.is_some())
+            + 2 * u32::from(o.hit_count.is_some());
+        w.map(n);
+        w.atom("module").binary(module.as_bytes());
+        w.atom("line").int(i64::from(line));
+        match scope {
+            Scope::Any => {}
+            Scope::Process(p) => {
+                w.atom("scope");
+                pid(&mut w, node, *p);
+            }
+            Scope::Name(n) => {
+                w.atom("scope").tuple(2).atom("name").binary(n.as_bytes());
+            }
+        }
+        if let Some(c) = &o.condition {
+            w.atom("condition").binary(c.as_bytes());
+        }
+        if let Some(l) = &o.log_message {
+            w.atom("log").binary(l.as_bytes());
+        }
+        if let Some(h) = o.hit_count {
+            w.atom("hit_count").int(h.n.min(1 << 39) as i64);
+            w.atom("hit_mode").atom(h.mode.name());
+        }
+        w.finish()
+    }
+
+    /// EVALUATE: `pid`, `frame` (omitted: the top frame), `exprs`, `timeout_ms`.
+    pub fn evaluate(
+        node: &str,
+        p: ProcId,
+        frame: Option<u32>,
+        exprs: &[&str],
+        timeout_ms: u32,
+    ) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(3 + u32::from(frame.is_some()));
+        w.atom("pid");
+        pid(&mut w, node, p);
+        if let Some(f) = frame {
+            w.atom("frame").int(i64::from(f));
+        }
+        w.atom("exprs").list(exprs.len() as u32);
+        for e in exprs {
+            w.binary(e.as_bytes());
+        }
+        if !exprs.is_empty() {
+            w.nil();
+        }
+        w.atom("timeout_ms").int(i64::from(timeout_ms.max(1)));
+        w.finish()
+    }
+
+    /// VALUE: `pid`, the target (`result`, or `name` with `frame` and `macro`), `path`
+    /// (TermView steps), `offset` (a page from that element), `elems` (elements per page).
+    pub fn value(
+        node: &str,
+        p: ProcId,
+        target: &ValueTarget,
+        path: &[PathStep],
+        offset: u64,
+        elems: u32,
+    ) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        let t = match target {
+            ValueTarget::Result(_) => 1,
+            ValueTarget::Var {
+                frame,
+                macro_module,
+                ..
+            } => 1 + u32::from(frame.is_some()) + u32::from(macro_module.is_some()),
+        };
+        w.map(1 + t + 3);
+        w.atom("pid");
+        pid(&mut w, node, p);
+        match target {
+            ValueTarget::Result(id) => {
+                w.atom("result").int((*id).min(i64::MAX as u64) as i64);
+            }
+            ValueTarget::Var {
+                frame,
+                name,
+                macro_module,
+            } => {
+                w.atom("name").binary(name.as_bytes());
+                if let Some(f) = frame {
+                    w.atom("frame").int(i64::from(*f));
+                }
+                if let Some(m) = macro_module {
+                    w.atom("macro").binary(m.as_bytes());
+                }
+            }
+        }
+        w.atom("path").list(path.len() as u32);
+        for s in path {
+            s.write(&mut w);
+        }
+        if !path.is_empty() {
+            w.nil();
+        }
+        w.atom("offset").int(offset.min(i64::MAX as u64) as i64);
+        w.atom("elems").int(i64::from(elems.max(1)));
+        w.finish()
+    }
+
+    /// DEBUG_OPTIONS: `evaluate` (the trust gate).
+    pub fn debug_options(evaluate: bool) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(1);
+        w.atom("evaluate").bool(evaluate);
         w.finish()
     }
 

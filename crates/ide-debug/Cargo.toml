@@ -15,11 +15,13 @@ ide-index = { path = "../ide-index" }
 # The published snapshot: one lock-free pointer swap per change, read from the UI thread
 # without waiting (ADR 0532). MIT OR Apache-2.0; already in the tree through gix-odb.
 arc-swap = "1.9.5"
+# The project's trust (G9): evaluation, conditions and log points run only in trusted
+# projects (DBG-05; ADR 0573). Already a dependency of ide-runtime.
+ide-mix = { path = "../ide-mix" }
 
 [dev-dependencies]
 # Fuzzing the decoders against their bounds (already a dev-dependency of ide-runtime).
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-ide-mix = { path = "../ide-mix" }
 ide-proc = { path = "../ide-proc" }
 # DBG-08 acceptance: a debugged `mix test` run (tests only; ide-exunit does not depend on
 # ide-debug).

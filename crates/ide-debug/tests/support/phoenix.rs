@@ -172,6 +172,12 @@ pub fn shop() -> &'static Shop {
             dir.join("lib/shop/stepping.ex"),
         )
         .unwrap();
+        // DBG-05's variables fixture (`Shop.Stepping.Vars`).
+        std::fs::copy(
+            repo().join("crates/ide-debug/tests/support/variables.ex"),
+            dir.join("lib/shop/variables.ex"),
+        )
+        .unwrap();
         let cfg = dir.join("config/dev.exs");
         let text = std::fs::read_to_string(&cfg).unwrap();
         let start = text.find("  watchers: [").unwrap();
@@ -390,12 +396,18 @@ impl Drop for Ui {
 }
 
 pub fn start(root: &Path) -> (Arc<DebugSession>, Ui) {
+    start_with(root, None)
+}
+
+/// [`start`] with the project's trust: evaluation, conditions and log points on (DBG-05).
+pub fn start_with(root: &Path, trust: Option<TrustedProject>) -> (Arc<DebugSession>, Ui) {
     let notified = Arc::new(Mutex::new(Vec::with_capacity(1 << 16)));
     let n = notified.clone();
     let session = Arc::new(
         DebugSession::start(
             SessionConfig {
                 project_root: Some(root.to_path_buf()),
+                trust,
                 ..SessionConfig::default()
             },
             move || lock(&n).push(now_ns()),

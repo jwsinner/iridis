@@ -1,5 +1,5 @@
-# Test support for crates/ide-debug/tests/session_elixir.rs (DBG-03) and stepping_elixir.rs
-# (DBG-04), run as
+# Test support for crates/ide-debug/tests/session_elixir.rs (DBG-03), stepping_elixir.rs
+# (DBG-04) and values_elixir.rs (DBG-05), run as
 # `mix run --no-start --no-halt --no-compile <this file>` in a copy of fixtures/phoenix whose
 # VM was started with `+D`. Starts the shop with its HTTP endpoint on PORT, then keeps
 # writing a status file (ETF, written to a temp name and renamed) and executes commands the
@@ -17,6 +17,7 @@
 #                              Elixir literal. `runs` counts finished runs and
 #                              `results` lists them ("scenario: inspect(result)"), newest
 #                              first; `last_pid` is the new process's pid
+#   reductions <id> <serial>   `reductions` of the local process <0.id.serial> (DBG-05)
 
 Application.put_env(:phoenix, :serve_endpoints, true, persistent: true)
 {:ok, _} = Application.ensure_all_started(:shop)
@@ -61,6 +62,11 @@ run = fn line ->
       System.put_env("IRIDIS_RUNTIME_TOKEN", token)
       :ok = :iridis_helper.start()
       %{reattached: agent}
+
+    ["reductions", id, serial] ->
+      pid = :c.pid(0, String.to_integer(id), String.to_integer(serial))
+      {:reductions, r} = Process.info(pid, :reductions)
+      %{reductions: r}
 
     ["stepping_start"] ->
       :ok = Shop.Stepping.ensure_started()

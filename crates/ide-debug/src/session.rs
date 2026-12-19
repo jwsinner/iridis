@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -29,11 +30,13 @@ use ide_runtime::helper::{
 };
 
 use crate::decode::{self, Limits};
+use ide_runtime::helper::PathStep;
+
 use crate::model::{
-    Answer, Command, CommandError, DebugSnapshot, Kind, Model, ProcessHandle, Reply, Request,
-    SourceCheck,
+    Answer, Command, CommandError, DebugSnapshot, EvalId, Kind, Model, ProcessHandle, Reply,
+    Request, SourceCheck, ValueToken, WatchId,
 };
-use crate::wire::{self, Scope, StepKind, method};
+use crate::wire::{self, BreakpointOptions, Scope, StepKind, ValueTarget, method};
 
 /// Commands and answers the worker's input queue holds; a full queue fails commands with
 /// [`CommandError::Busy`].
@@ -58,6 +61,9 @@ pub struct SessionConfig {
     /// Dependency packages (application names, `phoenix`, `ecto`) a step into may
     /// instrument and enter besides project code (DBG-04; default none).
     pub step_packages: Vec<Box<str>>,
+    /// The project's trust (G9; ADR 0573). Evaluation, watches, conditions and log points
+    /// run only while it is valid; `None` (or a revoked grant) keeps them off in the engine.
+    pub trust: Option<ide_mix::TrustedProject>,
 }
 
 enum Input {
@@ -96,6 +102,8 @@ pub struct DebugSession {
     tx: SyncSender<Input>,
     published: Arc<ArcSwap<DebugSnapshot>>,
     worker: Option<JoinHandle<()>>,
+    /// Host ids of evaluations, watches and VALUE requests.
+    next_id: AtomicU64,
 }
 
 impl std::fmt::Debug for DebugSession {
@@ -119,6 +127,7 @@ impl DebugSession {
         let (wtx, wrx) = mpsc::sync_channel(crate::model::MAX_IN_FLIGHT * 4);
         let mut model = Model::new(config.limits);
         model.set_step_options(config.project_root.as_deref(), config.step_packages.clone());
+        model.set_trust(config.trust.clone());
         let first = model.snapshot().expect("a new model has a first snapshot");
         let published = Arc::new(ArcSwap::from_pointee(first));
         let limits = config.limits;
@@ -145,6 +154,7 @@ impl DebugSession {
             tx,
             published,
             worker: Some(worker),
+            next_id: AtomicU64::new(1),
         })
     }
 
@@ -216,6 +226,116 @@ impl DebugSession {
             module: module.into(),
             scope,
         })
+    }
+
+    /// [`set_breakpoint`](Self::set_breakpoint) with options (DBG-05): a condition, a hit
+    /// count, a log message. A condition or a log message needs a trusted project
+    /// ([`SessionConfig::trust`]); a condition that fails stops the process with the error
+    /// ([`PausedWire::condition_error`](crate::decode::PausedWire::condition_error)), and
+    /// the breakpoint's [`report`](crate::model::Breakpoint::report) counts it.
+    pub fn set_breakpoint_with(
+        &self,
+        file: impl Into<PathBuf>,
+        line: u32,
+        module: &str,
+        scope: Scope,
+        options: BreakpointOptions,
+    ) -> Result<(), CommandError> {
+        self.command(Command::SetBreakpointWith {
+            file: file.into(),
+            line,
+            module: module.into(),
+            scope,
+            options: Some(options),
+        })
+    }
+
+    /// Changes the options of the breakpoint at `file`:`line`.
+    pub fn set_breakpoint_options(
+        &self,
+        file: &Path,
+        line: u32,
+        options: BreakpointOptions,
+    ) -> Result<(), CommandError> {
+        self.command(Command::BreakpointOptions {
+            file: file.to_path_buf(),
+            line,
+            options,
+        })
+    }
+
+    fn id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Evaluates `expr` (Elixir) in frame `frame` (`None`: top) of a paused process, in a
+    /// separate short-lived process with the frame's variables and the module's aliases,
+    /// imports and requires at that line (DBG-05; ADRs 0570, 0571). The paused process
+    /// runs nothing. The answer is the paused entry's [`eval`](crate::model::Paused::eval)
+    /// with the returned id. Trusted projects only.
+    pub fn evaluate(
+        &self,
+        h: ProcessHandle,
+        frame: Option<u32>,
+        expr: &str,
+    ) -> Result<EvalId, CommandError> {
+        self.check(h)?;
+        let id = EvalId(self.id());
+        self.command(Command::Evaluate {
+            handle: h,
+            frame,
+            expr: expr.into(),
+            id,
+        })?;
+        Ok(id)
+    }
+
+    /// Adds a watch expression: evaluated in the top frame of each paused process now and
+    /// at every stop ([`Paused::watch`](crate::model::Paused::watch)).
+    pub fn add_watch(&self, expr: &str) -> Result<WatchId, CommandError> {
+        let id = WatchId(self.id());
+        self.command(Command::AddWatch {
+            id,
+            expr: expr.into(),
+        })?;
+        Ok(id)
+    }
+
+    /// Removes a watch.
+    pub fn remove_watch(&self, id: WatchId) -> Result<(), CommandError> {
+        self.command(Command::RemoveWatch(id))
+    }
+
+    /// The project's trust changed (G9; ADR 0573): a grant turns evaluation, watches,
+    /// conditions and log points on (in an attached engine at once), `None` turns them off.
+    /// [`SessionConfig::trust`] is the trust at start.
+    pub fn set_trust(&self, trust: Option<ide_mix::TrustedProject>) -> Result<(), CommandError> {
+        self.command(Command::SetTrust(trust))
+    }
+
+    /// Asks for a variable or an evaluation result as a bounded, masked
+    /// [`TermPart`](ide_runtime::helper::TermPart): the whole value (`path` empty,
+    /// `offset` 0: a [`TermView`](ide_runtime::helper::inspect::TermView)'s base) or the
+    /// part a view's [`FetchRequest`](ide_runtime::helper::inspect::FetchRequest) asks for
+    /// (its `path` and `offset`). The answer is the paused entry's
+    /// [`value`](crate::model::Paused::value) with the returned token.
+    pub fn fetch_value(
+        &self,
+        h: ProcessHandle,
+        target: ValueTarget,
+        path: Vec<PathStep>,
+        offset: u64,
+    ) -> Result<ValueToken, CommandError> {
+        self.check(h)?;
+        let token = ValueToken(self.id());
+        self.command(Command::Value {
+            handle: h,
+            target,
+            path,
+            offset,
+            token,
+        })?;
+        Ok(token)
     }
 
     /// Removes the breakpoint at `file`:`line`.
@@ -399,6 +519,8 @@ impl Worker {
                 }
             }
             self.drain_lane();
+            // A revoked trust turns evaluation off before anything else is sent.
+            self.model.check_trust();
             self.publish();
             self.pump();
             // Errors of requests that could not be sent show at once.
@@ -658,6 +780,11 @@ fn answer(kind: Kind, payload: &[u8], lim: &Limits) -> Result<Answer, CommandErr
         Kind::List => decode::breakpoint_list(payload, lim).map(Answer::List),
         Kind::Detach => decode::detached(payload, lim).map(|_| Answer::Detached),
         Kind::ModulesChanged | Kind::Source(_) => Ok(Answer::Empty),
+        Kind::Evaluate(..) | Kind::Watches(..) => {
+            decode::evaluated(payload, lim).map(Answer::Evaluated)
+        }
+        Kind::Value(..) => decode::value(payload, lim).map(Answer::Value),
+        Kind::Options => decode::options(payload, lim).map(Answer::Options),
     };
     r.map_err(|e| {
         let mut m = String::new();

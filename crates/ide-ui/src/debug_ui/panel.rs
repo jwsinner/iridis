@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,6 +30,7 @@ use ide_debug::features::Feature;
 use ide_debug::model::LinkState;
 use ide_debug::wire::StepKind;
 
+use super::console::{Entry, Outcome};
 use super::present::{self, FrameClass, StackRow};
 use super::value::Kind;
 use super::{DebugEvent, DebugService, NoticeKind, Start, Tab, gutter, process_label, stack};
@@ -43,6 +45,8 @@ const STACK_W: Pixels = px(380.);
 const INDENT: Pixels = px(14.);
 /// The chevron's column.
 const CHEVRON_W: Pixels = px(14.);
+/// Widest an expression is drawn before its value (watches, the console).
+const EXPR_W: Pixels = px(260.);
 
 /// See the module docs.
 pub struct DebugPanel {
@@ -51,22 +55,82 @@ pub struct DebugPanel {
     frames: UniformListScrollHandle,
     vars: UniformListScrollHandle,
     bps: UniformListScrollHandle,
+    watches: UniformListScrollHandle,
+    /// The console's transcript, and its version last scrolled to the bottom.
+    transcript: UniformListScrollHandle,
+    transcript_seen: u64,
+    /// The console's expression field (DBG-05).
+    eval_input: Entity<InputState>,
+    /// The Watches tab's field.
+    watch_input: Entity<InputState>,
     focus: FocusHandle,
     _sub: Subscription,
+    _inputs: Vec<Subscription>,
 }
 
 impl DebugPanel {
     /// A panel over `service`.
-    pub fn new(service: Entity<DebugService>, cx: &mut Context<Self>) -> DebugPanel {
+    pub fn new(
+        service: Entity<DebugService>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DebugPanel {
         let sub = cx.observe(&service, |_, _, cx| cx.notify());
+        let eval_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Evaluate an expression in the selected frame")
+        });
+        let watch_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Add a watch: an expression for every stop")
+        });
+        let inputs = vec![
+            cx.subscribe_in(
+                &eval_input,
+                window,
+                |this, input, ev: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = ev {
+                        let expr = input.read(cx).value();
+                        // The answer shows in the Console tab, as in a debug console.
+                        let sent = this.service.update(cx, |s, cx| {
+                            let sent = s.evaluate(&expr, cx);
+                            if sent {
+                                s.set_tab(Tab::Console, cx);
+                            }
+                            sent
+                        });
+                        if sent {
+                            input.update(cx, |i, cx| i.set_value("", window, cx));
+                        }
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &watch_input,
+                window,
+                |this, input, ev: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = ev {
+                        let expr = input.read(cx).value();
+                        let added = this.service.update(cx, |s, cx| s.add_watch(&expr, cx));
+                        if added {
+                            input.update(cx, |i, cx| i.set_value("", window, cx));
+                        }
+                    }
+                },
+            ),
+        ];
         DebugPanel {
             service,
             procs: UniformListScrollHandle::new(),
             frames: UniformListScrollHandle::new(),
             vars: UniformListScrollHandle::new(),
             bps: UniformListScrollHandle::new(),
+            watches: UniformListScrollHandle::new(),
+            transcript: UniformListScrollHandle::new(),
+            transcript_seen: 0,
+            eval_input,
+            watch_input,
             focus: cx.focus_handle(),
             _sub: sub,
+            _inputs: inputs,
         }
     }
 
@@ -756,7 +820,19 @@ impl DebugPanel {
                     let fname = text.get(f.mfa.function);
                     let (func, module) =
                         present::function_parts(text.get(f.mfa.module), fname, f.mfa.arity);
-                    let generated = present::is_generated(fname, f.line);
+                    // Compiler-generated, or defined by a macro (`use`, `plug`, DBG-05's
+                    // `generated`, with the macro and its call line).
+                    let by_macro = f.generated.map(|g| {
+                        let at = g
+                            .line
+                            .map(|l| format!(", called at line {l}"))
+                            .unwrap_or_default();
+                        format!(
+                            "\nDefined by the {} macro{at}",
+                            present::module_name(text.get(g.macro_module))
+                        )
+                    });
+                    let generated = present::is_generated(fname, f.line) || by_macro.is_some();
                     let loc = match (f.file, f.line) {
                         (Some(file), Some(l)) => format!(
                             "{}:{l}",
@@ -775,6 +851,10 @@ impl DebugPanel {
                         })
                         .unwrap_or_else(|| "no source file".to_owned())
                         .into();
+                    let path_tip: SharedString = match by_macro {
+                        Some(m) => format!("{path_tip}{m}").into(),
+                        None => path_tip,
+                    };
                     let in_group = i > 0 && library;
                     out.push(
                         div()
@@ -877,6 +957,22 @@ impl DebugPanel {
             let summary = t.summary(n);
             let more = node.more;
             let rebound = node.rebound;
+            // DBG-05: earlier values of a rebound name, and a macro's own variable.
+            let history: Vec<String> = node
+                .about
+                .as_ref()
+                .map(|a| {
+                    a.history
+                        .iter()
+                        .map(|h| h.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let from_macro: Option<SharedString> = node
+                .about
+                .as_ref()
+                .and_then(|a| a.from_macro.as_deref())
+                .map(|m| m.to_owned().into());
             let open = node.open;
             let depth = node.depth as f32;
             let full: SharedString = if super::value::is_cut(value) {
@@ -917,14 +1013,38 @@ impl DebugPanel {
                         )
                     }))
                     .child(div().flex_none().text_color(p.text).child(name))
+                    .when_some(from_macro, |d, m| {
+                        let tip: SharedString = format!(
+                            "Bound by the {m} macro. It is the macro's own variable (hygiene), \
+                             not one of yours with the same name."
+                        )
+                        .into();
+                        d.child(
+                            div()
+                                .id(("dbg-var-macro", ix))
+                                .child(ui::badge(format!("from {m}"), None, cx))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                }),
+                        )
+                    })
                     .when(rebound > 0, |d| {
-                        let tip: SharedString = match rebound {
-                            1 => "Rebound once before this line; this is the latest value".into(),
+                        let mut tip = match rebound {
+                            1 => {
+                                "Rebound once before this line; this is the latest value".to_owned()
+                            }
                             r => format!(
                                 "Rebound {r} times before this line; this is the latest value"
-                            )
-                            .into(),
+                            ),
                         };
+                        if !history.is_empty() {
+                            tip.push_str("\n\nEarlier, newest first:");
+                            for h in &history {
+                                tip.push_str("\n  ");
+                                tip.push_str(h);
+                            }
+                        }
+                        let tip: SharedString = tip.into();
                         d.child(
                             div()
                                 .id(("dbg-var-rebound", ix))
@@ -975,16 +1095,19 @@ impl DebugPanel {
         out
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+    fn tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let s = self.service.read(cx);
         let p = design::colors(cx);
         let cur = s.tab;
         let attached = s.attached();
+        // Seven tabs do not fit a narrow column: the strip scrolls sideways.
         let mut strip = div()
+            .id("dbg-tab-strip")
             .h(size::ROW + space::S1)
             .flex_none()
             .flex()
             .items_end()
+            .overflow_x_scroll()
             .gap(space::S3)
             .px(space::S2)
             .border_b_1()
@@ -996,6 +1119,9 @@ impl DebugPanel {
             let label: SharedString = match t {
                 Tab::Breakpoints if !s.snap.breakpoints.is_empty() => {
                     format!("{} {}", t.title(), s.snap.breakpoints.len()).into()
+                }
+                Tab::Watches if !s.snap.watches.is_empty() => {
+                    format!("{} {}", t.title(), s.snap.watches.len()).into()
                 }
                 _ => t.title().into(),
             };
@@ -1106,12 +1232,8 @@ impl DebugPanel {
                     )
                     .into_any_element()
             }
-            Tab::Watches => empty(
-                Icon::new(IconName::Eye),
-                "Watches",
-                "Expressions re-evaluated at every stop. The attached debug engine does not evaluate expressions yet.",
-                cx,
-            ),
+            Tab::Watches => self.watches_body(cx),
+            Tab::Console => self.console_body(cx),
             Tab::Mailbox => empty(
                 Icon::new(IconName::Inbox),
                 "Mailbox",
@@ -1162,6 +1284,15 @@ impl DebugPanel {
                 .map(|(f, a)| present::function_label(snap.module(b.module), f, *a))
                 .unwrap_or_else(|| present::module_name(snap.module(b.module)).into_owned());
             let hits = b.hits;
+            // Condition, hit count, log message (DBG-05), and the engine's latest error with
+            // them: shown at the breakpoint, never swallowed (ADR 0574).
+            let opts: Option<SharedString> = super::console::describe(&b.options).map(Into::into);
+            let err: Option<SharedString> = b
+                .report
+                .last_error
+                .as_deref()
+                .map(|e| e.lines().next().unwrap_or_default().to_owned().into());
+            let logged = b.report.logged;
             let weak = self.service.downgrade();
             let (f2, l2) = (file.clone(), line);
             out.push(
@@ -1193,6 +1324,31 @@ impl DebugPanel {
                             .text_color(p.text_muted)
                             .child(func),
                     )
+                    .children(opts.map(|o| {
+                        div()
+                            .flex_none()
+                            .max_w(EXPR_W)
+                            .truncate()
+                            .text_small()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(p.text_muted)
+                            .child(o)
+                    }))
+                    .children(err.map(|e| {
+                        div()
+                            .flex_none()
+                            .max_w(EXPR_W)
+                            .flex()
+                            .items_center()
+                            .gap(space::S1)
+                            .text_small()
+                            .text_color(p.danger)
+                            .child(Icon::new(IconName::TriangleAlert).size(icon::XS))
+                            .child(div().truncate().child(e))
+                    }))
+                    .when(logged > 0, |d| {
+                        d.child(ui::badge(format!("{logged} logged"), None, cx))
+                    })
                     .when(hits > 0, |d| {
                         d.child(ui::badge(format!("{hits} hits"), None, cx))
                     })
@@ -1214,43 +1370,387 @@ impl DebugPanel {
         out
     }
 
-    fn console(&self, cx: &mut Context<Self>) -> Div {
+    /// The evaluate line under the tabs (DBG-05): the expression field, which evaluates in
+    /// the selected frame on Enter and shows the Console tab with the answer.
+    fn console(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.service.read(cx);
-        let p = design::colors(cx);
-        let ok = s.attached() && s.has(Feature::Evaluate) && s.selected().is_some();
-        let text = if ok {
-            "Evaluate an expression in the selected frame…"
-        } else if s.attached() {
-            "Evaluate in frame: not supported by the attached debug engine yet"
-        } else {
-            "Evaluate in frame: available while paused"
+        let p = *design::colors(cx);
+        let blocked = s.eval_blocked();
+        let paused = s.selected().is_some();
+        let n = s.console.entries.len();
+        let on_console = s.tab == Tab::Console;
+        let text: Option<&'static str> = match (blocked, paused) {
+            (Some(why), _) => Some(why),
+            (None, false) => Some("Evaluate in frame: select a paused process"),
+            (None, true) => None,
         };
         div()
             .flex_none()
             .flex()
-            .items_center()
-            .gap(space::S2)
-            .px(space::S2)
-            .py(space::S1)
+            .flex_col()
             .border_t_1()
             .border_color(p.border)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(size::ROW)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .px(space::S2)
+                    .py(space::S1)
+                    .child(match text {
+                        None => div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Input::new(&self.eval_input)
+                                    .small()
+                                    .prefix(Icon::new(IconName::ChevronRight).xsmall()),
+                            )
+                            .into_any_element(),
+                        Some(why) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(size::ROW)
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .px(space::S2)
+                            .rounded(radius::MD)
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.inset)
+                            .text_color(p.text_subtle)
+                            .child(Icon::new(IconName::ChevronRight).xsmall())
+                            .child(div().truncate().child(why))
+                            .into_any_element(),
+                    })
+                    .when(on_console && n > 0, |d| {
+                        let service = self.service.downgrade();
+                        d.child(
+                            ui::icon_button(
+                                "dbg-console-clear",
+                                Lucide::Trash,
+                                "Clear the console",
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
+                                service.update(cx, |s, cx| s.clear_console(cx)).ok();
+                            }),
+                        )
+                    }),
+            )
+    }
+
+    /// The Console tab (DBG-05): every evaluation and log point message, newest last.
+    fn console_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.service.read(cx);
+        let n = s.console.entries.len();
+        let version = s.console.version;
+        if n == 0 {
+            return ui::empty_state(
+                Icon::new(IconName::SquareTerminal),
+                "Console".to_owned(),
+                "Expressions you evaluate below, with their results, and the messages of log \
+                 points (right-click a breakpoint to add one)."
+                    .to_owned(),
+                cx,
+            )
+            .into_any_element();
+        }
+        if version != self.transcript_seen {
+            self.transcript_seen = version;
+            self.transcript
+                .scroll_to_item(n - 1, ScrollStrategy::Bottom);
+        }
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                uniform_list("dbg-console", n, cx.processor(Self::render_transcript))
+                    .size_full()
+                    .p(space::S1)
+                    .track_scroll(&self.transcript),
+            )
+            .into_any_element()
+    }
+
+    fn render_transcript(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let s = self.service.read(cx);
+        let mut out = Vec::with_capacity(range.len());
+        for ix in range {
+            let Some(e) = s.console.entries.get(ix) else {
+                break;
+            };
+            out.push(self.entry_row(ix, e, cx));
+        }
+        out
+    }
+
+    /// One console entry: `expr = value  in Process`, or a log point's message.
+    fn entry_row(&self, ix: usize, e: &Entry, cx: &App) -> AnyElement {
+        let p = *design::colors(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let row = div()
+            .id(("dbg-console-row", ix))
+            .h(size::ROW)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(space::S1_5)
+            .px(space::S1)
+            .rounded(radius::SM)
+            .hover(|st| st.bg(p.hover));
+        let el = match e {
+            Entry::Eval {
+                handle,
+                expr,
+                context,
+                outcome,
+                ..
+            } => {
+                let (shown, color, tip) = outcome_text(outcome, &p);
+                // Where it ran, when that is not the selected process's top frame.
+                let other = self.service.read(cx).sel != Some(*handle) || context.contains(" · ");
+                let tip: SharedString = format!("{expr}\n\n{tip}\n\nIn {context}").into();
+                row.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(icon::XS)
+                        .flex_none()
+                        .text_color(p.text_subtle),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(EXPR_W)
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_color(p.text_muted)
+                        .child(expr.clone()),
+                )
+                .child(div().flex_none().text_color(p.text_subtle).child("="))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono)
+                        .text_color(color)
+                        .child(shown),
+                )
+                .when(other, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_small()
+                            .text_color(p.text_subtle)
+                            .child(context.clone()),
+                    )
+                })
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            }
+            Entry::Log { at, who, message } => {
+                let tip: SharedString = format!("Log point at {at}, in {who}\n\n{message}").into();
+                row.child(
+                    Icon::new(Lucide::Diamond)
+                        .size(icon::XS)
+                        .flex_none()
+                        .text_color(p.info),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono)
+                        .text_color(p.text)
+                        .child(message.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_small()
+                        .text_color(p.text_subtle)
+                        .child(at.clone()),
+                )
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            }
+        };
+        el.into_any_element()
+    }
+
+    /// The Watches tab (DBG-05): each watch's value in the selected process at this stop,
+    /// and the field that adds one.
+    fn watches_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.service.read(cx);
+        let p = *design::colors(cx);
+        let n = s.snap.watches.len();
+        let why = s.eval_blocked();
+        let list: AnyElement = if n == 0 {
+            ui::empty_state(
+                Icon::new(IconName::Eye),
+                "No Watches".to_owned(),
+                "Add an expression below: it is evaluated in the top frame of every process \
+                 that pauses, without touching the process."
+                    .to_owned(),
+                cx,
+            )
+            .into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    uniform_list("dbg-watches", n, cx.processor(Self::render_watches))
+                        .size_full()
+                        .p(space::S1)
+                        .track_scroll(&self.watches),
+                )
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().flex().flex_col().child(list))
+            .children(why.map(|w| {
+                div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(space::S1_5)
                     .px(space::S2)
-                    .rounded(radius::MD)
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.inset)
-                    .text_color(if ok { p.text_muted } else { p.text_subtle })
-                    .child(Icon::new(IconName::ChevronRight).xsmall())
-                    .child(div().truncate().child(text)),
+                    .pb(space::S1)
+                    .text_small()
+                    .text_color(p.text_muted)
+                    .child(Icon::new(IconName::Info).size(icon::XS))
+                    .child(div().flex_1().min_w_0().truncate().child(w))
+            }))
+            .child(
+                div().flex_none().px(space::S2).pb(space::S1).child(
+                    Input::new(&self.watch_input)
+                        .small()
+                        .prefix(Icon::new(IconName::Plus).xsmall()),
+                ),
             )
+            .into_any_element()
+    }
+
+    fn render_watches(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let s = self.service.read(cx);
+        let p = *design::colors(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let paused = s.selected().is_some();
+        let mut out = Vec::with_capacity(range.len());
+        for ix in range {
+            let Some(w) = s.snap.watches.get(ix) else {
+                break;
+            };
+            let id = w.id;
+            let (shown, color, tip): (SharedString, Hsla, SharedString) = match s.watch_value(id) {
+                Some(o) => outcome_text(&o, &p),
+                None if paused => (
+                    "not evaluated at this stop".into(),
+                    p.text_subtle,
+                    "Watches are evaluated in the top frame when a process pauses; this one \
+                         was added after the stop, or evaluation is off."
+                        .into(),
+                ),
+                None => (
+                    "—".into(),
+                    p.text_subtle,
+                    "Select a paused process to see its value.".into(),
+                ),
+            };
+            let expr: SharedString = w.expr.to_string().into();
+            let tip: SharedString = format!("{expr}\n\n{tip}").into();
+            let weak = self.service.downgrade();
+            out.push(
+                div()
+                    .id(("dbg-watch", ix))
+                    .group("dbg-watch")
+                    .h(size::ROW)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1)
+                    .px(space::S2)
+                    .rounded(radius::SM)
+                    .hover(|st| st.bg(p.hover))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(EXPR_W)
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_color(p.text)
+                            .child(expr),
+                    )
+                    .child(div().flex_none().text_color(p.text_muted).child("="))
+                    .child(
+                        div()
+                            .id(("dbg-watch-value", ix))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_color(color)
+                            .child(shown)
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .invisible()
+                            .group_hover("dbg-watch", |st| st.visible())
+                            .child(
+                                ui::icon_button(
+                                    ("dbg-watch-remove", ix),
+                                    IconName::Close,
+                                    "Remove the watch",
+                                    cx,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    weak.update(cx, |s, cx| s.remove_watch(id, cx)).ok();
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}
+
+/// The text, colour and tooltip of an evaluation's outcome.
+fn outcome_text(o: &Outcome, p: &design::Palette) -> (SharedString, Hsla, SharedString) {
+    match o {
+        Outcome::Pending => ("…".into(), p.text_subtle, "Evaluating…".into()),
+        Outcome::Value(v, us) => {
+            let one: SharedString = v.split_whitespace().collect::<Vec<_>>().join(" ").into();
+            (
+                one,
+                p.text,
+                format!("{v}\n\nEvaluated in {}", present::micros(*us)).into(),
+            )
+        }
+        Outcome::Error(e) => {
+            let first: SharedString = e.lines().next().unwrap_or_default().to_owned().into();
+            (first, p.danger, e.clone())
+        }
+        Outcome::Failed(e) => (e.clone(), p.warning, e.clone()),
     }
 }
 

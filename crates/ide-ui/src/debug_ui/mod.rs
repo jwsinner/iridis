@@ -21,6 +21,7 @@
 //! on their row) without taking the selection. When the selected one resumes, the most
 //! recently paused remaining process is selected.
 
+pub mod console;
 pub mod gutter;
 pub mod inline;
 pub mod launch;
@@ -96,6 +97,8 @@ pub enum Tab {
     Variables,
     /// Watches (DBG-05).
     Watches,
+    /// Evaluations and log point messages (DBG-05).
+    Console,
     /// The paused process's mailbox (DBG-07).
     Mailbox,
     /// Callers waiting on it (DBG-07).
@@ -108,9 +111,10 @@ pub enum Tab {
 
 impl Tab {
     /// All tabs, in strip order.
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::Variables,
         Tab::Watches,
+        Tab::Console,
         Tab::Mailbox,
         Tab::Callers,
         Tab::History,
@@ -122,6 +126,7 @@ impl Tab {
         match self {
             Tab::Variables => "Variables",
             Tab::Watches => "Watches",
+            Tab::Console => "Console",
             Tab::Mailbox => "Mailbox",
             Tab::Callers => "Callers",
             Tab::History => "History",
@@ -132,7 +137,7 @@ impl Tab {
     /// The engine feature the tab needs.
     pub fn feature(self) -> Option<Feature> {
         match self {
-            Tab::Variables | Tab::Breakpoints => None,
+            Tab::Variables | Tab::Breakpoints | Tab::Console => None,
             Tab::Watches => Some(Feature::Watches),
             Tab::Mailbox => Some(Feature::Mailbox),
             Tab::Callers => Some(Feature::Callers),
@@ -232,6 +237,10 @@ pub struct DebugService {
     /// The right-hand tab.
     pub tab: Tab,
     last_error: Option<usize>,
+    /// The folder's trust grant, for evaluation, conditions and log points (DBG-05).
+    trust: Option<ide_mix::TrustedProject>,
+    /// The console's transcript (DBG-05).
+    pub console: console::Console,
     _wake: Option<Task<()>>,
     tick: Option<Task<()>>,
 }
@@ -264,6 +273,8 @@ impl DebugService {
             test_run: None,
             tab: Tab::Variables,
             last_error: None,
+            trust: None,
+            console: console::Console::default(),
             _wake: None,
             tick: None,
         }
@@ -283,6 +294,8 @@ impl DebugService {
         self.start = Start::Idle;
         self.bound = None;
         self.notices.clear();
+        self.trust = None;
+        self.console = console::Console::default();
         cx.emit(DebugEvent::Marks);
         cx.notify();
     }
@@ -309,6 +322,7 @@ impl DebugService {
             let (tx, rx) = async_channel::bounded::<()>(1);
             let config = SessionConfig {
                 project_root: self.root.clone(),
+                trust: self.trust.clone(),
                 ..SessionConfig::default()
             };
             match DebugSession::start(config, move || {
@@ -350,7 +364,7 @@ impl DebugService {
     // -----------------------------------------------------------------------------------
     // Commands (each returns at once)
 
-    fn command(&mut self, r: Result<(), CommandError>, cx: &mut Context<Self>) {
+    pub(crate) fn command(&mut self, r: Result<(), CommandError>, cx: &mut Context<Self>) {
         if let Err(e) = r {
             cx.emit(DebugEvent::Notice(format!("Debugger: {e}").into()));
         }
@@ -675,7 +689,9 @@ impl DebugService {
         let snap = self.snap.clone();
         let mut marks = !Arc::ptr_eq(&old.breakpoints, &snap.breakpoints)
             || !Arc::ptr_eq(&old.paused, &snap.paused)
-            || old.link != snap.link;
+            || old.link != snap.link
+            // The breakpoint editor's Condition and Log Message fields follow it (DBG-05).
+            || old.evaluation != snap.evaluation;
 
         // Stops not seen before (a process that stopped again has a new stop).
         let mut fresh: Vec<&Paused> = snap
@@ -750,6 +766,22 @@ impl DebugService {
                 self.unseen.push(p.handle.pid);
                 self.notify_paused(p);
             }
+            // A condition that failed stops the process with its error (never swallowed;
+            // ADR 0574).
+            if let Some(e) = p.stop.paused.condition_error {
+                let at = gutter::stop_file(&snap, p)
+                    .map(|f| present::short_path(f, self.root.as_deref()))
+                    .zip(p.stop.paused.line)
+                    .map(|(f, l)| format!(" at {f}:{l}"))
+                    .unwrap_or_default();
+                cx.emit(DebugEvent::Notice(
+                    format!(
+                        "Breakpoint condition failed{at}, so it paused: {}",
+                        p.stop.text.get(e)
+                    )
+                    .into(),
+                ));
+            }
             cx.emit(DebugEvent::Stopped {
                 handle: p.handle,
                 focus,
@@ -775,6 +807,7 @@ impl DebugService {
         {
             self.unseen.clear();
         }
+        self.console.sync(&snap, self.root.as_deref());
         self.sync_tree(cx);
         self.ensure_tick(cx);
         if marks {
@@ -844,11 +877,28 @@ impl DebugService {
         };
         let vars = frame_vars(&p, f.no);
         match vars {
-            Some((vs, text)) => {
-                self.tree = VarTree::new(vs.iter().map(|v| VarIn {
-                    name: text.get(v.name),
-                    value: text.get(v.value),
-                    rebound: v.rebound,
+            Some((vs, set, text)) => {
+                self.tree = VarTree::new(vs.iter().map(|v| {
+                    let from_macro = v
+                        .macro_module
+                        .map(|m| present::module_name(text.get(m)).into());
+                    let history: Vec<Box<str>> = set
+                        .history_of(v)
+                        .iter()
+                        .map(|h| text.get(*h).into())
+                        .collect();
+                    let about = (from_macro.is_some() || !history.is_empty()).then(|| {
+                        Box::new(value::VarAbout {
+                            from_macro,
+                            history,
+                        })
+                    });
+                    VarIn {
+                        name: text.get(v.name),
+                        value: text.get(v.value),
+                        rebound: v.rebound,
+                        about,
+                    }
                 }));
                 self.tree.reopen(&open);
             }
@@ -928,7 +978,7 @@ pub fn stack(p: &Paused) -> (&FrameSet, &Text) {
 }
 
 /// The variables of frame number `no`, from the stop (the top frame) or a FRAMES answer.
-fn frame_vars(p: &Paused, no: u32) -> Option<(&[ide_debug::decode::Var], &Text)> {
+fn frame_vars(p: &Paused, no: u32) -> Option<(&[ide_debug::decode::Var], &FrameSet, &Text)> {
     let has = |set: &FrameSet| -> Option<Frame> {
         set.frames
             .iter()
@@ -938,10 +988,10 @@ fn frame_vars(p: &Paused, no: u32) -> Option<(&[ide_debug::decode::Var], &Text)>
     if let Some(f) = &p.frames
         && let Some(fr) = has(&f.frames)
     {
-        return Some((f.frames.vars_of(&fr), &f.text));
+        return Some((f.frames.vars_of(&fr), &f.frames, &f.text));
     }
     let fr = has(&p.stop.frames)?;
-    Some((p.stop.frames.vars_of(&fr), &p.stop.text))
+    Some((p.stop.frames.vars_of(&fr), &p.stop.frames, &p.stop.text))
 }
 
 /// A paused process's label and detail (its pid).
@@ -972,5 +1022,8 @@ fn empty_snapshot() -> DebugSnapshot {
         stats: Default::default(),
         last_error: None,
         features: ide_debug::features::Features::NONE,
+        watches: Arc::new(Vec::new()),
+        logs: Arc::new(std::collections::VecDeque::new()),
+        evaluation: ide_debug::model::EvalGate::Untrusted,
     }
 }

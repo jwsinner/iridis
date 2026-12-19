@@ -346,6 +346,17 @@ pub struct Node {
     pub open: bool,
     /// Rebound count (variables).
     pub rebound: u32,
+    /// What the engine says about a variable beyond its value (DBG-05).
+    pub about: Option<Box<VarAbout>>,
+}
+
+/// A variable's macro and earlier values (DBG-05; ADR 0575).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VarAbout {
+    /// A hygienic variable a macro bound (not the user's variable of the same name).
+    pub from_macro: Option<Box<str>>,
+    /// Previews of earlier versions of the name, newest first.
+    pub history: Vec<Box<str>>,
 }
 
 /// The variables of one frame as a lazily expanded tree, with its visible rows.
@@ -371,6 +382,8 @@ pub struct VarIn<'a> {
     pub value: &'a str,
     /// Earlier versions of the name.
     pub rebound: u32,
+    /// Its macro and earlier values, if any.
+    pub about: Option<Box<VarAbout>>,
 }
 
 /// Default bound on the children read from one container.
@@ -405,6 +418,7 @@ impl VarTree {
                 more: 0,
                 open: false,
                 rebound: v.rebound,
+                about: v.about,
             });
             t.roots.push(id);
         }
@@ -564,6 +578,7 @@ impl VarTree {
                 more: 0,
                 open: false,
                 rebound: 0,
+                about: None,
             });
             ix += 1;
         }
@@ -634,6 +649,7 @@ mod tests {
             name: n,
             value: v,
             rebound: 0,
+            about: None,
         }))
     }
 

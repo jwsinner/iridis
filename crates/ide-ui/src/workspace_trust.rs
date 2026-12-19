@@ -199,6 +199,7 @@ impl Workspace {
         self.refresh_trust_badge(cx);
         // Git filter drivers follow trust (C-09 step 1).
         self.git_trust_changed(cx);
+        self.debug_trust_changed(cx);
         self.hex_trust_changed(cx);
         self.warm_trust_changed(cx);
         let msg = if elsewhere {
@@ -304,6 +305,7 @@ impl Workspace {
             .update(cx, |s, cx| s.set_toolchain(Toolchain::Checking, cx));
         self.refresh_trust_badge(cx);
         self.git_trust_changed(cx);
+        self.debug_trust_changed(cx);
         self.hex_trust_changed(cx);
         self.warm_trust_changed(cx);
         let what = if stopped == 0 {

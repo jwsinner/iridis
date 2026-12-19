@@ -1,6 +1,7 @@
 //! The debugger in the editor (DBG-10; ADRs 0552, 0554): breakpoint and execution marks in
 //! the gutter's icon column, the execution line's background, the breakpoint tooltip on
-//! hover, the right-click breakpoint editor, and inline values at line ends.
+//! hover, the right-click breakpoint editor (its condition, log message and hit count are
+//! DBG-05's), and inline values at line ends.
 //!
 //! The workspace computes the marks from the debug snapshot (`debug_ui::gutter`) and hands
 //! each open file its rows; this module only stores them in the tab's gutter provider
@@ -11,14 +12,17 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::component::input::{GutterColumn, InputHitArea};
+use gpui_kit::component::input::{GutterColumn, Input, InputEvent, InputHitArea, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_debug::features::{Feature, Features};
+use ide_debug::model::EvalGate;
+use ide_debug::wire::HitMode;
 
 use super::{Editors, EditorsEvent};
+use crate::debug_ui::console::{BpEditing, HIT_MODES, options_from};
 use crate::debug_ui::gutter::Mark;
 use crate::debug_ui::inline::InlineValues;
 use crate::design::{self, TypeScale as _, radius, size, space};
@@ -44,6 +48,10 @@ pub struct EditorDebug {
     popover: Option<Popover>,
     /// Inline-value providers by file.
     inline: Vec<(PathBuf, Rc<InlineValues>)>,
+    /// Every breakpoint's options and latest error, for the editor's fields (DBG-05).
+    editing: Vec<BpEditing>,
+    /// Whether conditions and log messages can run (the folder's trust; ADR 0573).
+    evaluation: Option<EvalGate>,
 }
 
 struct Popover {
@@ -53,6 +61,16 @@ struct Popover {
     at: Point<Pixels>,
     mark: Option<Mark>,
     tip: Option<SharedString>,
+    /// The fields (DBG-05).
+    condition: Entity<InputState>,
+    log: Entity<InputState>,
+    hits: Entity<InputState>,
+    mode: HitMode,
+    /// The engine's latest error with these options.
+    error: Option<SharedString>,
+    /// Why the typed options cannot be applied (a hit count that is not a number).
+    invalid: Option<&'static str>,
+    _subs: Vec<Subscription>,
 }
 
 impl Editors {
@@ -83,6 +101,13 @@ impl Editors {
     /// The engine's features, for the breakpoint editor.
     pub fn set_debug_features(&mut self, f: Features) {
         self.debug.features = f;
+    }
+
+    /// Every breakpoint's options and the evaluation gate, for the breakpoint editor
+    /// (DBG-05).
+    pub fn set_debug_editing(&mut self, editing: Vec<BpEditing>, gate: EvalGate) {
+        self.debug.editing = editing;
+        self.debug.evaluation = Some(gate);
     }
 
     /// Inline values for `path`: the variables (name, preview) of a frame stopped at
@@ -186,6 +211,7 @@ impl Editors {
     pub(super) fn debug_gutter_menu(
         &mut self,
         ev: &MouseDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(tab) = self.active() else {
@@ -201,16 +227,122 @@ impl Editors {
             return false;
         };
         let (mark, tip) = self.mark_at(tab, row);
+        let path = tab.path.clone();
+        let line = row as u32 + 1;
+        let cur = self
+            .debug
+            .editing
+            .iter()
+            .find(|b| b.path == path && b.line == line)
+            .cloned()
+            .unwrap_or_default();
+        let field = |text: Option<&str>, ph: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let text = text.unwrap_or_default().to_owned();
+            let ph = ph.to_owned();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(ph)
+                    .default_value(text)
+            })
+        };
+        let condition = field(
+            cur.options.condition.as_deref(),
+            "user.id == 42",
+            window,
+            cx,
+        );
+        let log = field(
+            cur.options.log_message.as_deref(),
+            "id=#{id} params=#{inspect(params)}",
+            window,
+            cx,
+        );
+        let n = cur.options.hit_count.map(|h| h.n.to_string());
+        let hits = field(n.as_deref(), "3", window, cx);
+        // Enter in a field applies the options and closes the editor; typing clears the
+        // "not a number" note.
+        let subs = [&condition, &log, &hits]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                    InputEvent::PressEnter { .. } => this.apply_breakpoint_editor(cx),
+                    InputEvent::Change => {
+                        if let Some(p) = this.debug.popover.as_mut()
+                            && p.invalid.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                })
+            })
+            .collect();
+        condition.update(cx, |i, cx| i.focus(window, cx));
         self.debug.popover = Some(Popover {
-            path: tab.path.clone(),
-            line: row as u32 + 1,
+            path,
+            line,
             at: ev.position,
             mark,
             tip,
+            condition,
+            log,
+            hits,
+            mode: cur.options.hit_count.map_or(HitMode::AtLeast, |h| h.mode),
+            error: cur.error,
+            invalid: None,
+            _subs: subs,
         });
         self.debug.hover = None;
         cx.notify();
         true
+    }
+
+    /// The breakpoint editor's Done (or Enter in a field): its options go to the
+    /// breakpoint, which is set when the line has none (DBG-05).
+    fn apply_breakpoint_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(pop) = self.debug.popover.as_mut() else {
+            return;
+        };
+        let f = self.debug.features;
+        let code = self.debug.evaluation != Some(EvalGate::Untrusted);
+        let get = |e: &Entity<InputState>, ok: bool| {
+            if ok {
+                e.read(cx).value().to_string()
+            } else {
+                String::new()
+            }
+        };
+        let condition = get(&pop.condition, f.has(Feature::Conditions) && code);
+        let log = get(&pop.log, f.has(Feature::LogPoints) && code);
+        let hits = get(&pop.hits, f.has(Feature::HitCounts));
+        let options = match options_from(&condition, &log, &hits, pop.mode) {
+            Ok(o) => o,
+            Err(why) => {
+                pop.invalid = Some(why);
+                cx.notify();
+                return;
+            }
+        };
+        let (path, line) = (pop.path.clone(), pop.line);
+        let has_bp = pop.mark.is_some_and(Mark::is_breakpoint);
+        let before = self
+            .debug
+            .editing
+            .iter()
+            .find(|b| b.path == path && b.line == line)
+            .map(|b| b.options.clone())
+            .unwrap_or_default();
+        self.debug.popover = None;
+        cx.notify();
+        if (has_bp && options == before) || (!has_bp && options.is_empty()) {
+            return;
+        }
+        let module = self
+            .tabs
+            .iter()
+            .find(|t| t.path == path)
+            .and_then(|t| self.module_at(t, line));
+        cx.emit(EditorsEvent::BreakpointOptions(path, line, module, options));
     }
 
     fn mark_at(&self, tab: &super::Tab, row: usize) -> (Option<Mark>, Option<SharedString>) {
@@ -297,33 +429,73 @@ impl Editors {
         let p = *design::colors(cx);
         let f = self.debug.features;
         let has_bp = pop.mark.is_some_and(Mark::is_breakpoint);
-        let field = |id: &'static str, label: &'static str, hint: &'static str, ok: bool| {
-            let why: SharedString = if ok {
-                hint.into()
-            } else {
-                format!("{hint} — not supported by the attached debug engine yet").into()
-            };
+        let code = self.debug.evaluation != Some(EvalGate::Untrusted);
+        // A field the engine (or the folder's trust) does not allow is drawn disabled, with
+        // a tooltip saying why (ADR 0550).
+        let field = |id: &'static str,
+                     label: &'static str,
+                     input: &Entity<InputState>,
+                     why: Option<&'static str>,
+                     extra: Option<AnyElement>| {
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(space::S1)
+                .children(extra)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(input).small().disabled(why.is_some())),
+                );
             div()
                 .id(id)
                 .flex()
                 .flex_col()
                 .gap(space::S0_5)
                 .child(div().text_label().text_color(p.text_muted).child(label))
-                .child(
-                    div()
-                        .h(size::ROW)
-                        .flex()
-                        .items_center()
-                        .px(space::S2)
-                        .rounded(radius::MD)
-                        .border_1()
-                        .border_color(p.border)
-                        .bg(p.inset)
-                        .text_color(p.text_subtle)
-                        .child(div().truncate().child(hint)),
-                )
-                .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+                .child(row)
+                .when_some(why, |d, why| {
+                    d.tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+                })
         };
+        let engine = "Not supported by the attached debug engine yet";
+        let untrusted = "Runs code from this folder: trust the folder to use it";
+        let why_code = |feat: Feature| -> Option<&'static str> {
+            if !f.has(feat) {
+                Some(engine)
+            } else if !code {
+                Some(untrusted)
+            } else {
+                None
+            }
+        };
+        let mut modes = div().flex().flex_none().items_center().gap(space::S0_5);
+        for (i, (mode, label)) in HIT_MODES.into_iter().enumerate() {
+            let on = pop.mode == mode;
+            modes = modes.child(
+                div()
+                    .id(("bp-hit-mode", i))
+                    .h(size::ROW)
+                    .px(space::S1_5)
+                    .flex()
+                    .items_center()
+                    .rounded(radius::SM)
+                    .text_small()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.selected).text_color(p.text))
+                    .when(!on, |d| {
+                        d.text_color(p.text_muted).hover(|st| st.bg(p.hover))
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(pop) = this.debug.popover.as_mut() {
+                            pop.mode = mode;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         let (path, line) = (pop.path.clone(), pop.line);
         let title: SharedString = if has_bp {
             format!("Breakpoint at Line {line}").into()
@@ -368,22 +540,39 @@ impl Editors {
             )
             .child(field(
                 "bp-condition",
-                "Condition",
-                "Pause only when this Elixir expression is true",
-                f.has(Feature::Conditions),
+                "Condition: pause only when this is true",
+                &pop.condition,
+                why_code(Feature::Conditions),
+                None,
             ))
             .child(field(
                 "bp-log",
-                "Log Message",
-                "Log \"#{expr}\" and keep running",
-                f.has(Feature::LogPoints),
+                "Log Message: log it and keep running (#{expr} interpolates)",
+                &pop.log,
+                why_code(Feature::LogPoints),
+                None,
             ))
             .child(field(
                 "bp-hits",
-                "Hit Count",
-                "Pause on the Nth hit",
-                f.has(Feature::HitCounts),
+                "Hit Count: counted after the condition",
+                &pop.hits,
+                (!f.has(Feature::HitCounts)).then_some(engine),
+                Some(modes.into_any_element()),
             ))
+            .children(pop.error.clone().map(|e| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(space::S1_5)
+                    .text_small()
+                    .text_color(p.danger)
+                    .child(Icon::new(IconName::TriangleAlert).size(crate::design::icon::XS))
+                    .child(div().flex_1().min_w_0().child(e))
+            }))
+            .children(
+                pop.invalid
+                    .map(|e| div().text_small().text_color(p.danger).child(e)),
+            )
             .when(
                 !(f.has(Feature::Conditions)
                     || f.has(Feature::LogPoints)
@@ -435,8 +624,7 @@ impl Editors {
                             .when(!has_bp, |b| b.ghost())
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.debug.popover = None;
-                                cx.notify();
+                                this.apply_breakpoint_editor(cx);
                             })),
                     ),
             );
