@@ -432,7 +432,7 @@ It works as described in README-windows.md ("Debugger"), with Xcode's keys:
 - Screenshots: `docs/demo/img/dbg10-stopped-dark.png` (a stop), `dbg10-step-light.png`
   (after Step Over), `dbg10-two-paused-dark.png` (non-stop),
   `dbg10-breakpoint-editor-light.png` (right-click a breakpoint). The breakpoint editor's
-  Condition, Log Message and Hit Count, the Watches tab and the console are DBG-05's
+  Condition, Log Message and Hit Count, the Watches tab and the Console tab are DBG-05's
   (README-windows.md, "Debugger").
 - **IntelliJ keys instead:** add these lines to `keymap.txt` (*Open Keymap File*):
 
@@ -461,13 +461,13 @@ Please check on your Mac:
    then press Enter. The dot gets an `=`. Open /products: it does not stop. Open
    /products?page=2: it stops.
 6. While it is paused, type `Map.keys(conn.params)` in the line under the Debug view's
-   tabs and press Enter. The console above it shows `= ["page"]`. Hover the row for the
-   whole value and how long it took.
+   tabs and press Enter. The **Console** tab opens with `Map.keys(conn.params) = ["page"]`.
+   Hover the row for the whole value and how long it took.
 7. In the **Watches** tab, add `conn.request_path`. It shows `"/products"` now and at
    every later stop.
 8. Right-click line 9, set the **Log Message** `format #{get_format(conn)}` and press
-   Enter. The dot becomes a diamond. Reload the page: it does not wait, and the console
-   shows `format html` with a diamond.
+   Enter. The dot becomes a diamond. Reload the page: it does not wait, and the Console
+   tab shows `format html` with a diamond.
 9. Change line 7's condition to `conn.nope == 1`. At the next request it stops anyway,
    and a notice says "Breakpoint condition failed". The dot shows `!`, and its tooltip and
    the Breakpoints tab show the error.

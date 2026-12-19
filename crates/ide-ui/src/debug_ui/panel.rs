@@ -47,8 +47,6 @@ const INDENT: Pixels = px(14.);
 const CHEVRON_W: Pixels = px(14.);
 /// Widest an expression is drawn before its value (watches, the console).
 const EXPR_W: Pixels = px(260.);
-/// The least height the tab above the evaluate line keeps (about three rows).
-const BODY_MIN_H: Pixels = px(72.);
 
 /// See the module docs.
 pub struct DebugPanel {
@@ -91,7 +89,14 @@ impl DebugPanel {
                 |this, input, ev: &InputEvent, window, cx| {
                     if let InputEvent::PressEnter { .. } = ev {
                         let expr = input.read(cx).value();
-                        let sent = this.service.update(cx, |s, cx| s.evaluate(&expr, cx));
+                        // The answer shows in the Console tab, as in a debug console.
+                        let sent = this.service.update(cx, |s, cx| {
+                            let sent = s.evaluate(&expr, cx);
+                            if sent {
+                                s.set_tab(Tab::Console, cx);
+                            }
+                            sent
+                        });
                         if sent {
                             input.update(cx, |i, cx| i.set_value("", window, cx));
                         }
@@ -1021,16 +1026,19 @@ impl DebugPanel {
         out
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+    fn tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let s = self.service.read(cx);
         let p = design::colors(cx);
         let cur = s.tab;
         let attached = s.attached();
+        // Seven tabs do not fit a narrow column: the strip scrolls sideways.
         let mut strip = div()
+            .id("dbg-tab-strip")
             .h(size::ROW + space::S1)
             .flex_none()
             .flex()
             .items_end()
+            .overflow_x_scroll()
             .gap(space::S3)
             .px(space::S2)
             .border_b_1()
@@ -1294,8 +1302,7 @@ impl DebugPanel {
     }
 
     /// The evaluate line under the tabs (DBG-05): the expression field, which evaluates in
-    /// the selected frame on Enter, and above it the latest console entry (the whole
-    /// transcript is the Console tab).
+    /// the selected frame on Enter and shows the Console tab with the answer.
     fn console(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.service.read(cx);
         let p = *design::colors(cx);
@@ -1308,28 +1315,12 @@ impl DebugPanel {
             (None, false) => Some("Evaluate in frame: select a paused process"),
             (None, true) => None,
         };
-        let latest = (!on_console)
-            .then(|| s.console.entries.back())
-            .flatten()
-            .map(|e| self.entry_row(n - 1, e, cx));
-        let service = self.service.downgrade();
         div()
             .flex_none()
             .flex()
             .flex_col()
             .border_t_1()
             .border_color(p.border)
-            .children(latest.map(|row| {
-                div()
-                    .id("dbg-console-latest")
-                    .px(space::S1)
-                    .pt(space::S1)
-                    .cursor_pointer()
-                    .child(row)
-                    .on_click(move |_, _, cx| {
-                        service.update(cx, |s, cx| s.set_tab(Tab::Console, cx)).ok();
-                    })
-            }))
             .child(
                 div()
                     .flex()
@@ -1363,6 +1354,20 @@ impl DebugPanel {
                             .child(Icon::new(IconName::ChevronRight).xsmall())
                             .child(div().truncate().child(why))
                             .into_any_element(),
+                    })
+                    .when(on_console && n > 0, |d| {
+                        let service = self.service.downgrade();
+                        d.child(
+                            ui::icon_button(
+                                "dbg-console-clear",
+                                Lucide::Trash,
+                                "Clear the console",
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
+                                service.update(cx, |s, cx| s.clear_console(cx)).ok();
+                            }),
+                        )
                     }),
             )
     }
@@ -1388,7 +1393,6 @@ impl DebugPanel {
             self.transcript
                 .scroll_to_item(n - 1, ScrollStrategy::Bottom);
         }
-        let service = self.service.downgrade();
         div()
             .relative()
             .flex_1()
@@ -1398,14 +1402,6 @@ impl DebugPanel {
                     .size_full()
                     .p(space::S1)
                     .track_scroll(&self.transcript),
-            )
-            .child(
-                div().absolute().top(space::S1).right(space::S2).child(
-                    ui::icon_button("dbg-console-clear", Lucide::Trash, "Clear the console", cx)
-                        .on_click(move |_, _, cx| {
-                            service.update(cx, |s, cx| s.clear_console(cx)).ok();
-                        }),
-                ),
             )
             .into_any_element()
     }
@@ -1443,12 +1439,15 @@ impl DebugPanel {
             .hover(|st| st.bg(p.hover));
         let el = match e {
             Entry::Eval {
+                handle,
                 expr,
                 context,
                 outcome,
                 ..
             } => {
                 let (shown, color, tip) = outcome_text(outcome, &p);
+                // Where it ran, when that is not the selected process's top frame.
+                let other = self.service.read(cx).sel != Some(*handle) || context.contains(" · ");
                 let tip: SharedString = format!("{expr}\n\n{tip}\n\nIn {context}").into();
                 row.child(
                     Icon::new(IconName::ChevronRight)
@@ -1475,13 +1474,15 @@ impl DebugPanel {
                         .text_color(color)
                         .child(shown),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_small()
-                        .text_color(p.text_subtle)
-                        .child(context.clone()),
-                )
+                .when(other, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_small()
+                            .text_color(p.text_subtle)
+                            .child(context.clone()),
+                    )
+                })
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             }
             Entry::Log { at, who, message } => {
@@ -1823,14 +1824,7 @@ impl Render for DebugPanel {
             .flex()
             .flex_col()
             .child(tabs)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(BODY_MIN_H)
-                    .flex()
-                    .flex_col()
-                    .child(body),
-            )
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .child(console);
         root.child(
             div()

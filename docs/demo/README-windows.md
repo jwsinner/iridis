@@ -764,13 +764,14 @@ debugger), so it needs Elixir on **OTP 29 or newer** and a trusted folder.
   folder, so they need it trusted. Hit counts work everywhere.
   - Type an expression in the line under the Debug view's tabs and press Enter. It runs
     in the selected frame, in a separate process, so the paused process is not touched.
-    The console above keeps each result, or its error, with the process and frame it
-    ran in.
-  - **Watches** tab: expressions evaluated in the top frame at every stop.
+    The **Console** tab keeps each result or error, and the log points' messages
+    (`docs/demo/img/dbg05-console-dark.png`).
+  - **Watches** tab: expressions evaluated in the top frame at every stop
+    (`docs/demo/img/dbg05-watches-light.png`).
   - Right-click a breakpoint's dot to edit it:
     - **Condition:** stop only when it is true. The dot gets an `=`.
     - **Log Message:** log `#{expr}` and keep running. The dot becomes a diamond, and
-      the messages go to the console.
+      the messages go to the Console tab.
     - **Hit Count:** From hit, Only hit or Every N.
     - A condition that fails stops the process and says why. The dot shows `!`, and the
       error is in its tooltip and the Breakpoints tab.
@@ -804,13 +805,13 @@ Please check on your PC:
    then press Enter. The dot gets an `=`. Open /products: it does not stop. Open
    /products?page=2: it stops.
 6. While it is paused, type `Map.keys(conn.params)` in the line under the Debug view's
-   tabs and press Enter. The console above it shows `= ["page"]`. Hover the row for the
-   whole value and how long it took.
+   tabs and press Enter. The **Console** tab opens with `Map.keys(conn.params) = ["page"]`.
+   Hover the row for the whole value and how long it took.
 7. In the **Watches** tab, add `conn.request_path`. It shows `"/products"` now and at
    every later stop.
 8. Right-click line 9, set the **Log Message** `format #{get_format(conn)}` and press
-   Enter. The dot becomes a diamond. Reload the page: it does not wait, and the console
-   shows `format html` with a diamond.
+   Enter. The dot becomes a diamond. Reload the page: it does not wait, and the Console
+   tab shows `format html` with a diamond.
 9. Change line 7's condition to `conn.nope == 1`. At the next request it stops anyway,
    and a notice says "Breakpoint condition failed". The dot shows `!`, and its tooltip and
    the Breakpoints tab show the error.

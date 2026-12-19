@@ -18,13 +18,19 @@ not to add a parallel UI. Two gaps had to be closed on the way:
   `evaluate => true` at once. A revoke sends `false`, before anything else, as before. The
   workspace calls `DebugService::set_trust` when a folder opens, when it is trusted and
   when its trust is revoked, using the trust store's grant for the root.
-- **The console is a transcript.** The console holds the user's evaluations, with the
-  process and frame each ran in, and every log point message, newest last (500 kept).
-  It is a `uniform_list` of one-line rows. The tooltip shows the whole value or error,
-  and the time spent in the VM. An evaluation keeps its answer after its process
-  resumes. The field evaluates in the selected frame on Enter. When it cannot, it is
-  replaced by a line saying why: not debugging, an older engine, an untrusted folder, or
-  evaluation still turning on.
+- **The console is a transcript, in a Console tab.** It holds the user's evaluations,
+  each with the process and frame it ran in when that is not the selected process's top
+  frame, and every log point message, newest last. 500 entries are kept.
+  - It is a seventh tab after Watches. The strip scrolls sideways in a narrow column.
+  - It was first a fixed-height list above the evaluate line. Under Xvfb, at 1440×900, the
+    dock was too short for it: the Watches rows and the field fought for the same few
+    rows.
+  - Rows are one line in a `uniform_list`. The tooltip shows the whole value or error and
+    the time spent in the VM. An evaluation keeps its answer after its process resumes.
+  - The evaluate line stays under every tab, as DBG-10 drew it. On Enter it evaluates in
+    the selected frame and shows the Console tab, as VS Code's debug console does. When it
+    cannot evaluate, the line says why: not debugging, an older engine, an untrusted
+    folder, or evaluation still turning on.
 - **Watches tab.** Each watch is shown as `expr = value` for the selected process at
   its stop, or why there is none. A remove button appears on hover. A field at the
   bottom adds a watch on Enter.
