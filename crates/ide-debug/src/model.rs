@@ -23,10 +23,10 @@ use crate::decode::{
     EvalResult, FramesMsg, Info, Limits, LogMsg, PausedList, PausedWire, PendingWire, PidMsg,
     Status, StepMsg, SteppingWire, Stop, Text, WirePid,
 };
+use crate::features::Features;
 use crate::wire::{
     self, BreakpointOptions, ProcId, Scope, StepKind, ValueTarget, encode, event, method,
 };
-use crate::features::Features;
 
 /// Most DEBUG requests the session keeps outstanding; the rest wait in its queue. The
 /// connection's limit (16) is shared with the runtime views' requests.

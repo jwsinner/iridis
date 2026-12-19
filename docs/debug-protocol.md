@@ -262,6 +262,7 @@ ADR 0576. Each call returns at once; answers show in the snapshot.
 
 ```rust
 let cfg = SessionConfig { trust: Some(project.clone()), ..SessionConfig::default() };
+session.set_trust(Some(project))?;    // later grant or revoke (None); ADR 0578
 let id = session.evaluate(h, None, "Map.keys(conn.params)")?;   // EvalId; frame None = top
 let w = session.add_watch("conn.request_path")?;                 // WatchId
 session.remove_watch(w)?;

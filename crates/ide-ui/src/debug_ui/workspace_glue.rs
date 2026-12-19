@@ -29,7 +29,7 @@ pub(super) struct DebugUi {
 impl DebugUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> DebugUi {
         let service = cx.new(DebugService::new);
-        let panel = cx.new(|cx| DebugPanel::new(service.clone(), cx));
+        let panel = cx.new(|cx| DebugPanel::new(service.clone(), window, cx));
         let subs =
             vec![
                 cx.subscribe_in(&service, window, |this, _, ev: &DebugEvent, window, cx| {
@@ -60,6 +60,36 @@ impl Workspace {
     pub(super) fn debug_folder_changed(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         self.debug.service.update(cx, |s, cx| s.set_root(root, cx));
+        self.debug_trust_changed(cx);
+    }
+
+    /// The folder was trusted or its trust revoked: evaluation, watches, conditions and log
+    /// points follow (G9; ADR 0573). A revoked grant also stops them by itself.
+    pub(super) fn debug_trust_changed(&mut self, cx: &mut Context<Self>) {
+        let token = self
+            .root
+            .as_ref()
+            .and_then(|r| crate::trust::lock(&self.trust).get(r));
+        self.debug
+            .service
+            .update(cx, |s, cx| s.set_trust(token, cx));
+    }
+
+    /// The breakpoint editor's options for `path`:`line` (DBG-05).
+    pub(super) fn debug_breakpoint_options(
+        &mut self,
+        path: PathBuf,
+        line: u32,
+        module: Option<String>,
+        options: ide_debug::wire::BreakpointOptions,
+        cx: &mut Context<Self>,
+    ) {
+        if self.root.is_none() {
+            return;
+        }
+        self.debug.service.update(cx, |s, cx| {
+            s.apply_breakpoint_options(path, line, module, options, cx)
+        });
     }
 
     /// The Debug tab's badge (paused processes) and live dot (attached).
@@ -525,8 +555,13 @@ impl Workspace {
                 .collect();
             all.push((path, marks));
         }
+        let (editing, gate) = {
+            let s = self.debug.service.read(cx);
+            (s.editing(), s.snap.evaluation)
+        };
         self.editors.update(cx, |e, cx| {
             e.set_debug_features(features);
+            e.set_debug_editing(editing, gate);
             for (path, marks) in all {
                 e.set_debug_marks(&path, marks, cx);
             }

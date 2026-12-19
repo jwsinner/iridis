@@ -21,6 +21,7 @@
 //! on their row) without taking the selection. When the selected one resumes, the most
 //! recently paused remaining process is selected.
 
+pub mod console;
 pub mod gutter;
 pub mod inline;
 pub mod launch;
@@ -227,6 +228,10 @@ pub struct DebugService {
     /// The right-hand tab.
     pub tab: Tab,
     last_error: Option<usize>,
+    /// The folder's trust grant, for evaluation, conditions and log points (DBG-05).
+    trust: Option<ide_mix::TrustedProject>,
+    /// The console's transcript (DBG-05).
+    pub console: console::Console,
     _wake: Option<Task<()>>,
     tick: Option<Task<()>>,
 }
@@ -258,6 +263,8 @@ impl DebugService {
             bound: None,
             tab: Tab::Variables,
             last_error: None,
+            trust: None,
+            console: console::Console::default(),
             _wake: None,
             tick: None,
         }
@@ -277,6 +284,8 @@ impl DebugService {
         self.start = Start::Idle;
         self.bound = None;
         self.notices.clear();
+        self.trust = None;
+        self.console = console::Console::default();
         cx.emit(DebugEvent::Marks);
         cx.notify();
     }
@@ -303,6 +312,7 @@ impl DebugService {
             let (tx, rx) = async_channel::bounded::<()>(1);
             let config = SessionConfig {
                 project_root: self.root.clone(),
+                trust: self.trust.clone(),
                 ..SessionConfig::default()
             };
             match DebugSession::start(config, move || {
@@ -344,7 +354,7 @@ impl DebugService {
     // -----------------------------------------------------------------------------------
     // Commands (each returns at once)
 
-    fn command(&mut self, r: Result<(), CommandError>, cx: &mut Context<Self>) {
+    pub(crate) fn command(&mut self, r: Result<(), CommandError>, cx: &mut Context<Self>) {
         if let Err(e) = r {
             cx.emit(DebugEvent::Notice(format!("Debugger: {e}").into()));
         }
@@ -641,7 +651,9 @@ impl DebugService {
         let snap = self.snap.clone();
         let mut marks = !Arc::ptr_eq(&old.breakpoints, &snap.breakpoints)
             || !Arc::ptr_eq(&old.paused, &snap.paused)
-            || old.link != snap.link;
+            || old.link != snap.link
+            // The breakpoint editor's Condition and Log Message fields follow it (DBG-05).
+            || old.evaluation != snap.evaluation;
 
         // Stops not seen before (a process that stopped again has a new stop).
         let mut fresh: Vec<&Paused> = snap
@@ -716,6 +728,22 @@ impl DebugService {
                 self.unseen.push(p.handle.pid);
                 self.notify_paused(p);
             }
+            // A condition that failed stops the process with its error (never swallowed;
+            // ADR 0574).
+            if let Some(e) = p.stop.paused.condition_error {
+                let at = gutter::stop_file(&snap, p)
+                    .map(|f| present::short_path(f, self.root.as_deref()))
+                    .zip(p.stop.paused.line)
+                    .map(|(f, l)| format!(" at {f}:{l}"))
+                    .unwrap_or_default();
+                cx.emit(DebugEvent::Notice(
+                    format!(
+                        "Breakpoint condition failed{at}, so it paused: {}",
+                        p.stop.text.get(e)
+                    )
+                    .into(),
+                ));
+            }
             cx.emit(DebugEvent::Stopped {
                 handle: p.handle,
                 focus,
@@ -741,6 +769,7 @@ impl DebugService {
         {
             self.unseen.clear();
         }
+        self.console.sync(&snap, self.root.as_deref());
         self.sync_tree(cx);
         self.ensure_tick(cx);
         if marks {

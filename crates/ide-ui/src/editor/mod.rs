@@ -196,6 +196,14 @@ pub enum EditorsEvent {
     GutterRun(PathBuf, usize),
     /// Toggle the breakpoint at (file, 1-based line), in this module of the file (DBG-10).
     Breakpoint(PathBuf, u32, Option<String>),
+    /// Set the options of the breakpoint at (file, 1-based line), or a breakpoint with them
+    /// in this module when the line has none (DBG-05).
+    BreakpointOptions(
+        PathBuf,
+        u32,
+        Option<String>,
+        ide_debug::wire::BreakpointOptions,
+    ),
     /// A tab was opened (its git base is read next).
     TabOpened(PathBuf),
     /// A click on a git change bar: open the file's diff at this one-based line (C-09).
@@ -2176,10 +2184,10 @@ impl Render for Editors {
                 self.completion_keys(div(), cx)
                     .flex_1()
                     .min_h_0()
-                    .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                         let taken = match ev.button {
                             MouseButton::Left => this.gutter_press(ev, cx),
-                            MouseButton::Right => this.debug_gutter_menu(ev, cx),
+                            MouseButton::Right => this.debug_gutter_menu(ev, window, cx),
                             _ => false,
                         };
                         if taken {
