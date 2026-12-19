@@ -636,7 +636,8 @@ fn report(name: &str, samples: &[Sample]) {
         let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
         (p(0.5), p(0.95), *v.last().unwrap())
     };
-    let rows: [(&str, &dyn Fn(&Sample) -> u64); 8] = [
+    type Part<'a> = (&'a str, &'a dyn Fn(&Sample) -> u64);
+    let rows: [Part<'_>; 8] = [
         ("macro module compile", &|s| s.t.macro_us),
         ("caller up to the call", &|s| {
             s.t.caller_us.saturating_sub(s.t.expand_us)
@@ -732,11 +733,106 @@ fn authoring_latency_breakdown() {
         if i >= 4 {
             v.push(smp);
         }
+    }
+    // Macro-time code changes: a full compile of the module each time.
+    let mut f = Vec::new();
+    let code = web_text.replacen("def controller do\n", "def controller do\n    _ = :edited\n", 1);
+    assert_ne!(code, web_text);
+    for i in 0..runs / 2 + 2 {
+        let text = if i % 2 == 0 { &code } else { &web_text };
+        let (_, smp) = s.sample(ExpandRequest {
+            macro_module: Some(Source {
+                path: web.clone(),
+                text: Some(Arc::from(text.as_str())),
+            }),
+            target: Some("ShopWeb".into()),
+            ..request(at(controller.clone(), None, 2, 3))
+        });
+        if i >= 2 {
+            f.push(smp);
+        }
+    }
+    // Call sites (the first one restores the code path's ShopWeb).
+    for i in 0..runs + 1 {
         let (_, smp) = s.sample(request(at(controller.clone(), None, 2, 3)));
-        if i >= 4 {
+        if i >= 1 {
             c.push(smp);
         }
     }
+    report("phoenix controller/0, macro-time edits (full compile)", &f);
     report("phoenix controller/0 authoring", &v);
     report("phoenix `use ShopWeb, :controller` call site", &c);
+}
+
+/// C-18b (ADR 0582): quotes run as templates expand exactly like compiled quotes. The
+/// expected texts are what plain Elixir prints for `Macro.expand_once` of the same calls with
+/// the module compiled normally (`elixir` on `tests/data/tpl_check.ex`), except that the
+/// viewer prints an alias the quote resolved (`M`, the macro module's alias) by its full
+/// name (ADR 0503), which also shows the template kept the quote's aliases. Each call is
+/// expanded, then again after an edit to literal code of a quote (the template path: no
+/// compile), then back.
+#[test]
+#[ignore = "needs Elixir and IRIDIS_ELIXIR_TESTS=1"]
+fn templates_expand_like_compiled_quotes() {
+    if !enabled() {
+        return;
+    }
+    let (root, build) = library();
+    let mut s = Svc::start(root, Some(build), "test");
+    let path = root.join("lib/sample_bank/tpl_check.ex");
+    let text = include_str!("data/tpl_check.ex");
+    let typed = |text: &str, call: &str| ExpandRequest {
+        macro_module: Some(Source {
+            path: path.clone(),
+            text: Some(Arc::from(text)),
+        }),
+        target: Some("SampleBank.TplCheck".into()),
+        ..request(Caller::Typed {
+            call: call.into(),
+            module: "SampleBank.TplCheck".into(),
+        })
+    };
+    let cases = [
+        ("kw :f, [1, 2]", "def f() do\n  [1, 2]\nend"),
+        ("nested 3", "{3 * 2, 1 + 3}"),
+        (
+            "outer()",
+            "quote do\n  unquote(:deep) + unquote(unquote(:shallow))\nend",
+        ),
+        ("bound 5", "v = 5\nv + 1"),
+        (
+            "hygiene 7",
+            "y = 7\n\nif y > 0 do\n  SampleBank.Money.new(y)\nelse\n  var!(z)\nend",
+        ),
+    ];
+    let edited = text.replace(
+        "do: [unquote_splicing(list)]",
+        "do: [0, unquote_splicing(list)]",
+    );
+    assert_ne!(edited, text);
+    for _ in 0..2 {
+        for (call, want) in cases {
+            let (e, _) = s.expand(typed(text, call));
+            assert_eq!(e.text, want, "{call}");
+        }
+        let (e, _) = s.expand(typed(&edited, "kw :f, [1, 2]"));
+        assert_eq!(e.text, "def f() do\n  [0, 1, 2]\nend");
+    }
+    // The hygiene marks survive the template: `y` is the macro's.
+    let (e, _) = s.expand(typed(text, "hygiene 7"));
+    assert!(e.marks.iter().any(|m| matches!(&m.kind,
+        MarkKind::Var { name, context: Some(c), .. } if name == "y" && c == "SampleBank.TplCheck")));
+    // Unquotes still map to their output.
+    let (e, _) = s.expand(typed(text, "nested 3"));
+    let outs: Vec<&str> = e
+        .marks
+        .iter()
+        .filter(|m| matches!(m.kind, MarkKind::Unquote(_)))
+        .map(|m| slice(&e.text, &m.range))
+        .collect();
+    assert!(outs.contains(&"3 * 2"), "{outs:?}");
+    // A call site after authoring sees the code path again (no TplCheck there).
+    let caller = root.join("lib/sample_bank/interest_scheduler.ex");
+    let (e, _) = s.expand(request(at(caller, None, 11, 3)));
+    assert_eq!(e.text, "def max_rate_bps() do\n  500\nend");
 }

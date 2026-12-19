@@ -288,6 +288,15 @@ impl<T> PendingReply<T> {
         })
     }
 
+    /// [`poll`](Self::poll), blocking up to `wait` for the answer (a worker thread that also
+    /// watches its own queue).
+    pub fn poll_for(&mut self, wait: Duration) -> Option<Result<T, RuntimeError>> {
+        Some(match self.pending.poll_for(wait)? {
+            Ok(msg) => (self.decode)(&msg),
+            Err(e) => Err(e.into()),
+        })
+    }
+
     /// Cancels the request.
     pub fn cancel(self) {
         self.pending.cancel();
