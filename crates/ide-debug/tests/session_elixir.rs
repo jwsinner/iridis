@@ -80,7 +80,7 @@ fn debug_break_and_step_budgets_on_phoenix() {
         // Step over line 7: the command leaves the IDE -> the stop at 9 is in the model.
         let t_cmd = now_ns();
         s.step_over(p7.handle).unwrap();
-        let p9 = stepped_to(&s, p7.handle, 9);
+        let p9 = stepped_to(&s, p7.handle, 9, t_cmd);
         let step_redraw = ui.notify_after(p9.timing.model_ns);
         assert_eq!(p9.stop.paused.step.unwrap().kind, StepKind::Over);
 
@@ -106,7 +106,7 @@ fn debug_break_and_step_budgets_on_phoenix() {
         let p7 = paused_at(&s, 7, None);
         let t_cmd = now_ns();
         s.step_into(p7.handle).unwrap();
-        let pc = stepped_to(&s, p7.handle, CATALOG_FIRST);
+        let pc = stepped_to(&s, p7.handle, CATALOG_FIRST, t_cmd);
         assert_eq!(
             pc.stop.text.get(pc.stop.paused.mfa.module),
             "Elixir.Shop.Catalog"
@@ -118,7 +118,7 @@ fn debug_break_and_step_budgets_on_phoenix() {
         let into_redraw = ui.notify_after(pc.timing.model_ns);
         let t_out = now_ns();
         s.step_out(pc.handle).unwrap();
-        let p9 = stepped_to(&s, p7.handle, 9);
+        let p9 = stepped_to(&s, p7.handle, 9, t_out);
         let out_redraw = ui.notify_after(p9.timing.model_ns);
         s.resume(p9.handle).unwrap();
         assert_eq!(req.join().unwrap(), 200);
@@ -170,18 +170,28 @@ fn debug_break_and_step_budgets_on_phoenix() {
     assert!(s95 <= 15.0, "debug.step p95 {s95:.3} ms > 15 ms");
 }
 
-/// The first line of `Shop.Catalog.list_products/0` a step stops at (`__MODULE__` on the
-/// line before it is not a call and has no line of its own).
-const CATALOG_FIRST: u32 = 27;
+/// The first line of `Shop.Catalog.list_products/0` a step into stops at. The body is a
+/// pipeline (`__MODULE__ |> Agent.get(..) |> Enum.sort_by(..)`): the compiled code marks
+/// the outer call's line (28) before it evaluates the inner one on 27, so the first line
+/// event is 28 (where line events of nested calls land is DBG-06's concern).
+const CATALOG_FIRST: u32 = 28;
 
-/// The step of `h`'s process ended at `line` (the process stopped again, for the step).
-fn stepped_to(s: &ide_debug::session::DebugSession, h: ProcessHandle, line: u32) -> Paused {
-    let snap = wait_for(s, W, |snap| {
-        snap.paused.iter().any(|p| {
-            p.handle.pid == h.pid && !p.resuming && p.stop.paused.reason == StopReason::Step
-        })
-    })
-    .unwrap_or_else(|snap| {
+/// The step of `h`'s process ended at `line`: it stopped again for the step, the stop
+/// decoded into the model after `after_ns` (the step command; until the worker applies the
+/// command the previous stop is still there).
+fn stepped_to(
+    s: &ide_debug::session::DebugSession,
+    h: ProcessHandle,
+    line: u32,
+    after_ns: i64,
+) -> Paused {
+    let ours = |p: &Paused| {
+        p.handle.pid == h.pid
+            && !p.resuming
+            && p.stop.paused.reason == StopReason::Step
+            && p.timing.model_ns > after_ns
+    };
+    let snap = wait_for(s, W, |snap| snap.paused.iter().any(ours)).unwrap_or_else(|snap| {
         panic!(
             "{h:?}'s step did not stop: paused {:?}, stepping {:?}",
             snap.paused
@@ -191,13 +201,23 @@ fn stepped_to(s: &ide_debug::session::DebugSession, h: ProcessHandle, line: u32)
             snap.stepping
         )
     });
-    let p = snap
-        .paused
-        .iter()
-        .find(|p| p.handle.pid == h.pid)
-        .unwrap()
-        .clone();
-    assert_eq!(p.stop.paused.line, Some(line), "the step stopped elsewhere");
+    let p = snap.paused.iter().find(|p| ours(p)).unwrap().clone();
+    assert_eq!(
+        p.stop.paused.line,
+        Some(line),
+        "the step stopped elsewhere: {:?}",
+        p.stop
+            .frames
+            .frames
+            .iter()
+            .map(|f| (
+                f.no,
+                p.stop.text.get(f.mfa.module),
+                p.stop.text.get(f.mfa.function),
+                f.line
+            ))
+            .collect::<Vec<_>>()
+    );
     p
 }
 

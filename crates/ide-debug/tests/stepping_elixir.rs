@@ -226,6 +226,33 @@ const SCENARIOS: &[Scenario] = &[
         ],
     },
     Scenario {
+        name: "pipeline: into a function whose body is a pipeline (the outer call's line \
+               first), then over",
+        run: "Pipes.caller",
+        arg: "[3, 1, 2]",
+        bp: 148,
+        first: 148,
+        rows: &[
+            (Main, Into, &[At(Main, "Pipes.sorted", 155)]),
+            (Main, Over, &[At(Main, "Pipes.sorted", 154)]),
+            (Main, Over, &[At(Main, "Pipes.caller", 149)]),
+            (Main, Over, &[At(Main, "Pipes.run", 142)]),
+            (Main, Continue, &[Done("caller: {:sorted, [2, 4, 6], 3}")]),
+        ],
+    },
+    Scenario {
+        name: "pipeline: into, then out",
+        run: "Pipes.caller",
+        arg: "[3, 1, 2]",
+        bp: 148,
+        first: 148,
+        rows: &[
+            (Main, Into, &[At(Main, "Pipes.sorted", 155)]),
+            (Main, Out, &[At(Main, "Pipes.caller", 149)]),
+            (Main, Continue, &[Done("caller: {:sorted, [2, 4, 6], 3}")]),
+        ],
+    },
+    Scenario {
         name: "across processes: GenServer.call into a project GenServer",
         run: "via_genserver",
         arg: "2",
@@ -376,7 +403,8 @@ fn act(s: &DebugSession, h: ProcessHandle, a: Act) {
 
 fn scenario(s: &DebugSession, vm: &mut Vm, sc: &Scenario, lat: &mut Lat) {
     let file = source(STEPPING);
-    s.set_breakpoint(&file, sc.bp, MODULE, Scope::Any).unwrap();
+    let module = expected(sc.run, 0).0;
+    s.set_breakpoint(&file, sc.bp, &module, Scope::Any).unwrap();
     let (st, line) = resolved(s, STEPPING, sc.bp);
     assert!(
         matches!(st, Status::Verified | Status::Moved) && line == Some(sc.first),
@@ -418,12 +446,16 @@ fn scenario(s: &DebugSession, vm: &mut Vm, sc: &Scenario, lat: &mut Lat) {
                     let ms_ = ms(p.timing.model_ns - t_cmd);
                     if who == Other && on == Main {
                         // "continued in process X": the stop names the stepping process,
-                        // and the stepping process (still running) names this one.
+                        // and the stepping process names this one while it runs on (a
+                        // Task's caller is not blocked and may have stopped already).
                         let from = info.from.unwrap();
                         assert_eq!((from.id, from.serial), main, "{ctx}: {info:?}");
                         let snap = s.snapshot();
-                        let st = snap.stepping(handles[0].unwrap()).unwrap();
-                        assert_eq!(st.continued_in, Some(p.handle.pid), "{ctx}");
+                        let h0 = handles[0].unwrap();
+                        match snap.stepping(h0) {
+                            Some(st) => assert_eq!(st.continued_in, Some(p.handle.pid), "{ctx}"),
+                            None => assert!(snap.paused(h0).is_some(), "{ctx}: main gone"),
+                        }
                         lat.follow.push(ms_);
                         // Every other process keeps running.
                         assert_eq!(http(vm.port, "/api/products"), 200, "{ctx}");

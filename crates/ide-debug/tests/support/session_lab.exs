@@ -12,8 +12,9 @@
 #                              connection), wait for the debug agent to wind down, then
 #                              start a new helper connecting to <port> with <token>
 #   stepping_start             start Shop.Stepping's GenServer and Agent (DBG-04)
-#   run <scenario> <arg...>    run Shop.Stepping.run(scenario, arg) in a new process; <arg>
-#                              is an Elixir literal. `runs` counts finished runs and
+#   run <scenario> <arg...>    run Shop.Stepping.run(scenario, arg) in a new process
+#                              (`Pipes.f`: Shop.Stepping.Pipes.run(f, arg)); <arg> is an
+#                              Elixir literal. `runs` counts finished runs and
 #                              `results` lists them ("scenario: inspect(result)"), newest
 #                              first; `last_pid` is the new process's pid
 
@@ -67,8 +68,15 @@ run = fn line ->
 
     ["run", scenario | arg] ->
       {arg, _} = Code.eval_string(Enum.join(arg, " "))
+
+      {module, scenario} =
+        case String.split(scenario, ".") do
+          [f] -> {Shop.Stepping, f}
+          [m, f] -> {Module.concat(Shop.Stepping, m), f}
+        end
+
       scenario = String.to_atom(scenario)
-      pid = spawn(fn -> Shop.Stepping.run(scenario, arg) end)
+      pid = spawn(fn -> module.run(scenario, arg) end)
       %{last_pid: pid}
   end
 end

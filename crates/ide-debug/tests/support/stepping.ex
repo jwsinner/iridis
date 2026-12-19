@@ -132,3 +132,26 @@ defmodule Shop.Stepping.Counter do
     {:reply, total, total}
   end
 end
+
+# Appended scenarios (run by the lab as `run Pipes.<function> <arg>`).
+defmodule Shop.Stepping.Pipes do
+  @moduledoc false
+
+  def run(scenario, arg) do
+    result = apply(__MODULE__, scenario, [arg])
+    send(:stepping_lab, {:stepping_done, self(), scenario, result})
+    result
+  end
+
+  # Step into a function whose body is a pipeline, and out of it.
+  def caller(list) do
+    sorted = sorted(list)
+    {:sorted, sorted, length(sorted)}
+  end
+
+  def sorted(list) do
+    list
+    |> Enum.map(&(&1 * 2))
+    |> Enum.sort()
+  end
+end
