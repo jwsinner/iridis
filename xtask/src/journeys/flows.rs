@@ -129,10 +129,12 @@ fn go_to_file(a: &mut App, query: &str, expect_suffix: &str) -> Res<Value> {
     a.frames(2)?;
     a.key("enter")?;
     let suffix = expect_suffix.to_owned();
-    a.wait_state(&format!("{expect_suffix} active"), MIN, move |st| {
+    // Open and focused: what is typed next goes into it.
+    a.wait_state(&format!("{expect_suffix} active and focused"), MIN, move |st| {
         st["active"]["path"]
             .as_str()
             .is_some_and(|p| p.ends_with(&suffix))
+            && st["focus"] == "editor"
     })
 }
 
@@ -211,7 +213,26 @@ fn insert_after(a: &mut App, needle: &str, text: &str) -> Res<()> {
     a.key("end")?;
     a.key("enter")?;
     a.type_text(text)?;
-    a.key("escape")
+    a.key("escape")?;
+    wait_typed(a, text)
+}
+
+/// Waits until every line of `text` (indentation aside) is in the active buffer. The
+/// driver answers a key before the window has handled it; a slow frame (the debug build
+/// drawing a busy terminal under Xvfb's software renderer) leaves keys queued, and a save
+/// sent at once would save the text without them.
+fn wait_typed(a: &mut App, text: &str) -> Res<()> {
+    let lines: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    a.wait_state("the typed text is in the buffer", MIN, move |st| {
+        let t = active_text(st);
+        lines.iter().all(|l| t.contains(l.as_str()))
+    })
+    .map(drop)
 }
 
 /// Types `text` on new lines just before the module's last `end` (the file's last line
@@ -225,7 +246,8 @@ fn insert_before_last_end(a: &mut App, text: &str) -> Res<()> {
         .ok_or("no closing `end` in the active file")?;
     go_to_line(a, line as u32)?;
     a.type_text(text)?;
-    a.key("escape")
+    a.key("escape")?;
+    wait_typed(a, text)
 }
 
 /// Waits for a finished test run whose status bar text satisfies `pred`, started after
@@ -339,6 +361,7 @@ fn failure_cockpit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
         a.key("end")?;
         a.key("backspace")?;
         a.type_text("2")?;
+        wait_typed(&mut a, "x * 2")?;
         save(&mut a)?;
         let fixed = a
             .state()
@@ -351,11 +374,19 @@ fn failure_cockpit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
         wait_tests(&mut a, "the rerun passes", 3 * MIN, |t| {
             t.contains("all passed")
         })?;
-        // A cancelled run is never shown as passed (G5).
+        // A cancelled run is never shown as passed (G5). A slow test keeps the run going
+        // until Stop arrives (the suite alone takes about a second).
+        go_to_file(&mut a, "money_test", "test/sample_bank/money_test.exs")?;
+        insert_before_last_end(
+            &mut a,
+            "test \"f03a slow\" do\nProcess.sleep(30_000)\nend\n",
+        )?;
+        save(&mut a)?;
         a.palette("Run All Tests")?;
         a.wait_state("the run started", MIN, |st| {
             st["tests_running"] == Value::Bool(true)
         })?;
+        std::thread::sleep(Duration::from_secs(2));
         a.palette("Stop Test Run")?;
         let st = wait_tests(&mut a, "the run stopped", MIN, |_| true)?;
         let t = tests_text(&st).to_owned();
@@ -466,10 +497,12 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             st["runtime"]["run"]["attached"] == Value::Bool(true)
         })?;
         go_to_file(&mut a, "lib/f03a_app.ex", "lib/f03a_app.ex")?;
-        go_to_text(&mut a, ":world")?;
+        // `hello/0`'s body (the first `:world` is the doctest's).
+        go_to_text(&mut a, "def hello do")?;
+        a.key("down")?;
         a.key("end")?;
-        a.key("backspace")?;
         a.type_text("d")?;
+        wait_typed(&mut a, ":worldd")?;
         save(&mut a)?;
         let text = a
             .state()
@@ -478,10 +511,25 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
         if !text.contains(":worldd") {
             return Err(format!("the edit is not in the buffer: {text:?}"));
         }
+        // Starting is not reloading: the boot compile must not count (it did, F-03a).
+        let boots = a.log_count("loaded the change");
+        if boots > 0 {
+            return Err(format!(
+                "the IEx boot compile was reported as {boots} reload(s) before any change"
+            ));
+        }
         // IEx needs its prompt idle before `recompile` is typed.
         std::thread::sleep(Duration::from_secs(2));
         a.palette("Recompile in IEx")?;
-        a.wait_log("loaded the change", 2 * MIN)?;
+        a.wait_log_after("loaded the change", boots, 2 * MIN)?;
+        let st = a.wait_state("the console shows the reload", MIN, |st| {
+            st["runtime"]["run"]["reload"]
+                .as_str()
+                .is_some_and(|b| b.starts_with("reloaded"))
+        });
+        if let Ok(st) = st {
+            notes.push(format!("reload badge: {}", st["runtime"]["run"]["reload"]));
+        }
         a.palette("Stop App")?;
         let st = a.wait_state("the run stopped", MIN, |st| {
             st["runtime"]["run"]["alive"] != Value::Bool(true)
@@ -776,6 +824,11 @@ fn runtime_view(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
             st["aux"] == "runtime" && st["runtime"]["tree_rows"].as_u64().unwrap_or(0) > 1
         })?;
         notes.push(format!("tree rows: {}", st["runtime"]["tree_rows"]));
+        // Nothing was changed: the console must not say "reloaded" (it did, F-03a).
+        let badge = st["runtime"]["run"]["reload"].as_str().unwrap_or("");
+        if badge.starts_with("reloaded") {
+            return Err(format!("a fresh run shows {badge:?} with no change made"));
+        }
         a.step("open the PROCESSES tab");
         a.click_id("rt-tab-procs")?;
         a.wait_find("id:rt-proc-0", MIN)?;

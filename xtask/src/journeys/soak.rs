@@ -416,10 +416,11 @@ fn go_to_file(a: &mut App, rel: &str) -> Res<()> {
     a.frames(2)?;
     a.key("enter")?;
     let rel = rel.to_owned();
-    a.wait_state(&format!("{rel} active"), MIN, move |st| {
+    a.wait_state(&format!("{rel} active and focused"), MIN, move |st| {
         st["active"]["path"]
             .as_str()
             .is_some_and(|p| p.ends_with(&rel))
+            && st["focus"] == "editor"
     })
     .map(drop)
 }
@@ -439,6 +440,16 @@ fn go_to_text(a: &mut App, needle: &str) -> Res<()> {
 
 /// Saves and checks the bytes on disk equal the buffer (and hold `expect` when given).
 fn save_checked(a: &mut App, path: &PathBuf, expect: Option<&str>) -> Res<()> {
+    // The keys before it are handled (the driver answers before the window handles a
+    // key; a slow frame leaves them queued).
+    let want = expect.map(str::to_owned);
+    a.wait_state("the buffer holds the edit", MIN, move |st| {
+        let t = active_text(st);
+        match &want {
+            Some(e) => t.contains(e.as_str()),
+            None => !t.contains("# soak cycle"),
+        }
+    })?;
     a.key("secondary-s")?;
     let st = a.wait_state("saved", MIN, |st| {
         st["active"]["dirty"] == Value::Bool(false)

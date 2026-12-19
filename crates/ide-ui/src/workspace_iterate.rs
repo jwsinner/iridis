@@ -348,6 +348,15 @@ impl Workspace {
 
     /// Draws every session's state where it changed; a notice when one loaded a change or
     /// failed to compile.
+    /// The badge shown for the RUNTIME run `serial` (the journey probe; ADR 0620).
+    pub(super) fn iterate_badge(&self, serial: u64) -> Option<String> {
+        self.iterate
+            .sessions
+            .iter()
+            .find(|s| matches!(s.key, SessionKey::Runtime(k) if k == serial))
+            .map(|s| s.iter.status().badge)
+    }
+
     fn iterate_refresh(&mut self, cx: &mut Context<Self>) {
         let mut notices: Vec<SharedString> = Vec::new();
         for i in 0..self.iterate.sessions.len() {

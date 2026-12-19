@@ -294,10 +294,20 @@ impl App {
 
     /// Waits until the log has a line containing `needle`.
     pub fn wait_log(&mut self, needle: &str, timeout: Duration) -> Res<()> {
+        self.wait_log_after(needle, 0, timeout)
+    }
+
+    /// How many log lines contain `needle` so far.
+    pub fn log_count(&self, needle: &str) -> usize {
+        self.log_text().lines().filter(|l| l.contains(needle)).count()
+    }
+
+    /// Waits until more than `seen` log lines contain `needle`.
+    pub fn wait_log_after(&mut self, needle: &str, seen: usize, timeout: Duration) -> Res<()> {
         self.step(&format!("wait for log: {needle}"));
         let deadline = Instant::now() + timeout;
         loop {
-            if self.log_text().contains(needle) {
+            if self.log_count(needle) > seen {
                 return Ok(());
             }
             if let Ok(Some(st)) = self.child.try_wait() {
@@ -384,10 +394,11 @@ impl Drop for App {
 pub fn summary(s: &Value) -> String {
     let st = &s["status"];
     format!(
-        "root={} trusted={} aux={} active={} dirty={} tests={} expert={} notice={} run={} dialog={}",
+        "root={} trusted={} aux={} focus={} active={} dirty={} tests={} expert={} notice={} run={} dialog={}",
         s["root"],
         s["trusted"],
         s["aux"],
+        s["focus"],
         s["active"]["path"],
         s["active"]["dirty"],
         st["tests"]["text"],

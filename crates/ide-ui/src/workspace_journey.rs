@@ -61,6 +61,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> serde_json::Value {
         let dialog = window.has_active_dialog(cx);
+        // Where keyboard input goes (ADR 0623's bugs showed as keys going nowhere).
+        let focus = match window.focused(cx) {
+            None => "none",
+            Some(f) if !f.is_rendered(window) => "unrendered",
+            Some(f) => {
+                let editor = self
+                    .editors
+                    .read(cx)
+                    .active()
+                    .map(|t| t.state.read(cx).focus_handle(cx));
+                if editor.is_some_and(|e| e.contains_focused(window, cx)) {
+                    "editor"
+                } else if f == self.focus {
+                    "workspace"
+                } else if self.focus.contains_focused(window, cx) {
+                    "in-workspace"
+                } else {
+                    "outside-workspace"
+                }
+            }
+        };
         let editors = self.editors.read(cx);
         let tabs: Vec<serde_json::Value> = editors
             .journey_tabs()
@@ -89,10 +110,18 @@ impl Workspace {
             Aux::Generate { .. } => "generate",
             Aux::Refactor { .. } => "refactor",
         });
+        let reload = self
+            .runtime
+            .service
+            .read(cx)
+            .slot
+            .as_ref()
+            .and_then(|s| self.iterate_badge(s.serial));
         let rt = self.runtime.service.read(cx);
         let run = rt.slot.as_ref().map(|s| {
             serde_json::json!({
                 "serial": s.serial,
+                "reload": reload,
                 "command": s.command.as_ref(),
                 "state": format!("{:?}", s.status.state),
                 "alive": s.alive(),
@@ -136,6 +165,7 @@ impl Workspace {
             "tabs": tabs,
             "active": active,
             "aux": aux,
+            "focus": focus,
             "tests_ready": tests.is_ready(),
             "tests_running": tests.active_run().is_some(),
             "tests_blocked": tests.blocked().map(|b| b.to_string()),
