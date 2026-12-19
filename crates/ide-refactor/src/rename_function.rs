@@ -141,44 +141,59 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
         return plan;
     }
     let seg = last_segment(&req.module).to_owned();
+    let m = req.module.as_str();
+    // First what quotes bring in where they are `use`d (ADR 0541): aliases of M, and
+    // imports of M. Only a file with a `quote` that names M can define one.
+    let (quoted, seed_scan) = project.scan_files(&[seg.as_str()], true, |_, src| {
+        memchr::memmem::find(src.text.as_bytes(), b"quote")?;
+        let tree = syntax::parse(&src.text)?;
+        let f = facts::collect(&tree, &src.text, &Want::default());
+        let imports: Vec<(String, ())> = f
+            .imports
+            .iter()
+            .filter(|i| i.in_quote && i.module == m)
+            .filter_map(|i| Some((f.module_name(i.module_ctx)?.to_owned(), ())))
+            .collect();
+        Some((crate::uses::seeds(&f, |x| x == m), imports))
+    });
+    let (alias_seeds, import_seeds): (Vec<_>, Vec<_>) = quoted.into_iter().unzip();
+    plan.stats.phases.push(("seeds", t0.elapsed()));
+    let t1 = Instant::now();
+    let found_aliases =
+        crate::uses::injections(project, alias_seeds.into_iter().flatten().collect());
+    let import_seeds: Vec<(String, ())> = import_seeds.into_iter().flatten().collect();
+    // Modules whose `quote` imports M: a `use` of them imports M too, as does a `use` of a
+    // module whose quote `use`s one of them.
+    let via_use: BTreeSet<String> = if import_seeds.is_empty() {
+        BTreeSet::new()
+    } else {
+        crate::uses::injections(project, import_seeds)
+            .injections
+            .into_keys()
+            .collect()
+    };
+    plan.stats.phases.push(("uses", t1.elapsed()));
     let want = Want {
         function: Some(req.name.clone()),
-        ..Default::default()
+        injected: found_aliases.injections,
     };
-    let (mut files, scan) =
-        project.scan_files(&[req.name.as_str(), seg.as_str()], false, |rel, src| {
-            let facts = if is_elixir(rel) {
-                syntax::parse(&src.text).map(|t| facts::collect(&t, &src.text, &want))
-            } else {
-                None
-            };
-            Some(Parsed {
-                rel: rel.to_owned(),
-                src: src.clone(),
-                facts,
-            })
-        });
-    plan.stats.scan = scan;
-    let m = req.module.as_str();
-    // Aliases of M a `use` brings in (`use HexpmWeb, :controller` → `Organizations.get`):
-    // the files using their providers are read again with them in scope (ADR 0541).
-    let seeds: Vec<_> = files
-        .iter()
-        .filter_map(|p| p.facts.as_ref())
-        .flat_map(|f| crate::uses::seeds(f, |x| x == m))
-        .collect();
-    if !seeds.is_empty() {
-        let found = crate::uses::injections(project, seeds);
-        plan.stats.scan.read += found.scan.read;
-        plan.stats.scan.matched += found.scan.matched;
-        let want = Want {
-            function: Some(req.name.clone()),
-            injected: found.injections,
+    // A file can only change if it has the name.
+    let t1 = Instant::now();
+    let (files, scan) = project.scan_files(&[req.name.as_str()], false, |rel, src| {
+        let facts = if is_elixir(rel) {
+            syntax::parse(&src.text).map(|t| facts::collect(&t, &src.text, &want))
+        } else {
+            None
         };
-        for p in files.iter_mut().filter(|p| found.users.contains(&p.rel)) {
-            p.facts = syntax::parse(&p.src.text).map(|t| facts::collect(&t, &p.src.text, &want));
-        }
-    }
+        Some(Parsed {
+            rel: rel.to_owned(),
+            src: src.clone(),
+            facts,
+        })
+    });
+    plan.stats.phases.push(("refs", t1.elapsed()));
+    plan.stats.scan = scan;
+    plan.stats.scan.read += seed_scan.read + found_aliases.scan.read;
     let in_m = |f: &Facts, ctx: Option<u32>| f.module_name(ctx) == Some(m);
 
     // The function's arities: the chosen one and those its default arguments join.
@@ -244,28 +259,6 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
                 .any(|d| defines(f, d) && d.kind.starts_with("defmacro"))
         })
     });
-    // Modules whose `quote` imports M: a `use` of them imports M too, as does a `use` of
-    // a module whose quote `use`s one of them.
-    let mut import_seeds: Vec<(String, ())> = Vec::new();
-    for p in &files {
-        let Some(f) = &p.facts else { continue };
-        for i in &f.imports {
-            if i.in_quote
-                && i.module == m
-                && let Some(u) = f.module_name(i.module_ctx)
-            {
-                import_seeds.push((u.to_owned(), ()));
-            }
-        }
-    }
-    let via_use: BTreeSet<String> = if import_seeds.is_empty() {
-        BTreeSet::new()
-    } else {
-        crate::uses::injections(project, import_seeds)
-            .injections
-            .into_keys()
-            .collect()
-    };
     // Who defines the new name (or the old, for templates).
     let mut defines_to: BTreeMap<String, (String, BTreeSet<usize>)> = BTreeMap::new();
     let mut component_modules: BTreeSet<String> = BTreeSet::new();

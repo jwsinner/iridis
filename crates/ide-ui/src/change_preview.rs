@@ -232,7 +232,7 @@ pub fn file_row<V: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ChangeKind, PreviewFile, build};
 
     #[test]
     fn a_move_is_one_row_and_one_diff() {

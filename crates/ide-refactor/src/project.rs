@@ -24,6 +24,9 @@ pub struct Project {
     pub files: Vec<String>,
     /// Unsaved editor text by relative path (what the user sees is what is refactored).
     pub overlays: BTreeMap<String, Arc<str>>,
+    /// Each file as first read (by index in `files`): a plan reads a file once, however
+    /// many passes look at it, and re-plans of one view read nothing again.
+    cache: Arc<[std::sync::OnceLock<Option<Source>>]>,
 }
 
 /// One file's text.
@@ -48,10 +51,12 @@ impl Project {
         let mut rel = String::new();
         walk(root, &mut rel, &mut files)?;
         files.sort();
+        let cache = new_cache(files.len());
         Ok(Project {
             root: root.to_path_buf(),
             files,
             overlays: BTreeMap::new(),
+            cache,
         })
     }
 
@@ -70,11 +75,21 @@ impl Project {
                 self.overlays.insert(rel, t);
             }
         }
+        self.cache = new_cache(self.files.len());
         self
     }
 
-    /// Reads `rel` (the overlay when there is one). `None`: unreadable or not UTF-8.
+    /// Reads `rel` (the overlay when there is one), once. `None`: unreadable or not UTF-8.
     pub fn read(&self, rel: &str) -> Option<Source> {
+        match self.files.binary_search_by(|f| f.as_str().cmp(rel)) {
+            Ok(i) if self.cache.len() == self.files.len() => {
+                self.cache[i].get_or_init(|| self.read_now(rel)).clone()
+            }
+            _ => self.read_now(rel),
+        }
+    }
+
+    fn read_now(&self, rel: &str) -> Option<Source> {
         let disk = fs::read(self.root.join(rel)).ok().map(Arc::<[u8]>::from);
         if let Some(t) = self.overlays.get(rel) {
             let bom = disk.as_deref().is_some_and(|d| d.starts_with(BOM));
@@ -118,16 +133,6 @@ impl Project {
         self.par_map(files, needles, f)
     }
 
-    /// Reads the files `rels` (sorted, project files) in parallel and maps each with `f`.
-    pub fn map_files<T: Send>(
-        &self,
-        rels: &[String],
-        f: impl Fn(&str, &Source) -> Option<T> + Sync,
-    ) -> (Vec<T>, ScanStats) {
-        let files: Vec<&String> = rels.iter().collect();
-        self.par_map(files, &[], f)
-    }
-
     fn par_map<T: Send>(
         &self,
         files: Vec<&String>,
@@ -141,19 +146,23 @@ impl Project {
             .collect();
         let threads = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
-            .clamp(1, 8);
-        let chunk = files.len().div_ceil(threads).max(1);
+            .clamp(1, 8)
+            .min(files.len().max(1));
+        // Work is taken one file at a time: the files that match cluster (one folder), so
+        // fixed chunks would leave most threads idle.
+        let next = std::sync::atomic::AtomicUsize::new(0);
         let read = std::sync::atomic::AtomicUsize::new(0);
         let matched = std::sync::atomic::AtomicUsize::new(0);
         let mut out: Vec<(usize, T)> = std::thread::scope(|s| {
-            let handles: Vec<_> = files
-                .chunks(chunk)
-                .enumerate()
-                .map(|(ci, part)| {
-                    let (f, finders, read, matched) = (&f, &finders, &read, &matched);
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let (f, finders, files) = (&f, &finders, &files);
+                    let (next, read, matched) = (&next, &read, &matched);
                     s.spawn(move || {
                         let mut got = Vec::new();
-                        for (i, rel) in part.iter().enumerate() {
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(rel) = files.get(i) else { break };
                             let Some(src) = self.read(rel) else { continue };
                             read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let hit = finders.is_empty()
@@ -165,7 +174,7 @@ impl Project {
                             }
                             matched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             if let Some(t) = f(rel, &src) {
-                                got.push((ci * chunk + i, t));
+                                got.push((i, t));
                             }
                         }
                         got
@@ -185,6 +194,10 @@ impl Project {
         };
         (out.into_iter().map(|(_, t)| t).collect(), stats)
     }
+}
+
+fn new_cache(n: usize) -> Arc<[std::sync::OnceLock<Option<Source>>]> {
+    (0..n).map(|_| std::sync::OnceLock::new()).collect()
 }
 
 /// What a scan read.

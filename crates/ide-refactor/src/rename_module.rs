@@ -4,7 +4,7 @@
 //! module and the text of strings, docs and comments; the file moves to match the new name
 //! (`lib/a/b.ex` ↔ `A.B`) when it follows the convention and holds only that module.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use ide_index::SymbolTable;
@@ -80,10 +80,7 @@ struct Defined {
 /// One file's share of the plan.
 #[derive(Default)]
 struct Part {
-    rel: String,
     plan: Plan,
-    /// Aliases written in a quote that matter to the rename (`uses::seeds`).
-    seeds: Vec<(String, facts::Injected)>,
     defined: Vec<Defined>,
     /// Modules defined here that are not renamed (to check names against).
     others: Vec<(String, String)>,
@@ -120,36 +117,55 @@ pub(crate) fn plan(req: &ModuleRename, project: &Project, table: Option<&SymbolT
         return plan;
     }
     let needle = last_segment(&req.from).to_owned();
-    let plain = Want::default();
-    let (parts, scan) = project.scan_files(&[needle.as_str()], false, |rel, src| {
-        Some(file_part(req, rel, src, &plain))
+    let matters = |m: &str| {
+        req.rename_of(m).is_some()
+            || req
+                .from
+                .strip_prefix(m)
+                .is_some_and(|rest| rest.starts_with('.'))
+    };
+    // First the aliases a `use` brings in (ADR 0541): only a file with a `quote` can
+    // define one. Then every file is planned once, with them in scope.
+    let (seeds, seed_scan) = project.scan_files(&[needle.as_str()], true, |_, src| {
+        memchr::memmem::find(src.text.as_bytes(), b"quote")?;
+        let tree = syntax::parse(&src.text)?;
+        let f = facts::collect(&tree, &src.text, &Want::default());
+        Some(crate::uses::seeds(&f, matters))
     });
-    plan.stats.scan = scan;
-    // Aliases a `use` brings in: files using a module that injects one are planned again
-    // with them in scope.
-    let mut parts: BTreeMap<String, Part> = parts.into_iter().map(|p| (p.rel.clone(), p)).collect();
-    let seeds: Vec<_> = parts
-        .values_mut()
-        .flat_map(|p| std::mem::take(&mut p.seeds))
+    let seeds: Vec<_> = seeds.into_iter().flatten().collect();
+    plan.stats.phases.push(("seeds", t0.elapsed()));
+    let t1 = Instant::now();
+    let found = crate::uses::injections(project, seeds);
+    plan.stats.phases.push(("uses", t1.elapsed()));
+    let want = Want {
+        injected: found.injections,
+        ..Default::default()
+    };
+    // A file can refer to the module by its last segment, or by a short name a `use` brings
+    // in (`as:`) when it is a user.
+    let shorts: BTreeSet<&str> = want
+        .injected
+        .values()
+        .flatten()
+        .map(|i| i.short.as_str())
+        .filter(|s| *s != needle)
         .collect();
-    if !seeds.is_empty() {
-        let found = crate::uses::injections(project, seeds);
-        plan.stats.scan.read += found.scan.read;
-        plan.stats.scan.matched += found.scan.matched;
-        let want = Want {
-            injected: found.injections,
-            ..Default::default()
-        };
-        let users: Vec<String> = found.users.into_iter().collect();
-        let (again, _) =
-            project.map_files(&users, |rel, src| Some(file_part(req, rel, src, &want)));
-        for p in again {
-            parts.insert(p.rel.clone(), p);
+    let mut needles: Vec<&str> = vec![needle.as_str()];
+    needles.extend(shorts.iter().copied());
+    let t1 = Instant::now();
+    let (parts, scan) = project.scan_files(&needles, false, |rel, src| {
+        let b = src.text.as_bytes();
+        if memchr::memmem::find(b, needle.as_bytes()).is_none() && !found.users.contains(rel) {
+            return None;
         }
-    }
+        Some(file_part(req, rel, src, &want))
+    });
+    plan.stats.phases.push(("refs", t1.elapsed()));
+    plan.stats.scan = scan;
+    plan.stats.scan.read += seed_scan.read + found.scan.read;
     let mut defined: Vec<Defined> = Vec::new();
     let mut others: BTreeMap<String, String> = BTreeMap::new();
-    for p in parts.into_values() {
+    for p in parts {
         plan.files.extend(p.plan.files);
         plan.notes.extend(p.plan.notes);
         plan.conflicts.extend(p.plan.conflicts);
@@ -224,10 +240,7 @@ pub(crate) fn plan(req: &ModuleRename, project: &Project, table: Option<&SymbolT
 }
 
 fn file_part(req: &ModuleRename, rel: &str, src: &crate::project::Source, want: &Want) -> Part {
-    let mut part = Part {
-        rel: rel.to_owned(),
-        ..Part::default()
-    };
+    let mut part = Part::default();
     let text = &*src.text;
     let mut edits = Edits::default();
     if !is_elixir(rel) {
@@ -243,13 +256,6 @@ fn file_part(req: &ModuleRename, rel: &str, src: &crate::project::Source, want: 
         return part;
     };
     let facts = facts::collect(&tree, text, want);
-    part.seeds = crate::uses::seeds(&facts, |m| {
-        req.rename_of(m).is_some()
-            || req
-                .from
-                .strip_prefix(m)
-                .is_some_and(|rest| rest.starts_with('.'))
-    });
     for r in &facts.refs {
         match rewrite(req, r, &facts) {
             Ok(Some(new)) if new != r.written => {

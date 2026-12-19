@@ -17,6 +17,8 @@ memchr = "2"
 
 [dev-dependencies]
 proptest = "1.12"
+# The preview's diffs, for the request-to-preview timings (tests/mix.rs).
+ide-git = { path = "../ide-git" }
 
 [lints]
 workspace = true

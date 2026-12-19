@@ -34,6 +34,10 @@ use ide_refactor::{
     plan,
 };
 
+/// `mix test`, with fewer concurrent cases than cores: the hexpm suite shares a database
+/// pool, and a loaded machine times its checkouts out.
+const TEST: &[&str] = &["test", "--max-cases", "4"];
+
 fn enabled() -> bool {
     let on = std::env::var("IRIDIS_ELIXIR_TESTS").is_ok_and(|v| v == "1");
     if !on {
@@ -217,7 +221,7 @@ fn function(m: &str, name: &str, arity: usize, to: &str) -> Request {
 fn rename_round(root: &Path, renames: &[Request], run_tests: bool, must_pass: bool) {
     mix_ok(root, &["compile", "--warnings-as-errors"]);
     let baseline = run_tests.then(|| {
-        let (ok, out) = mix(root, &["test"]);
+        let (ok, out) = mix(root, TEST);
         assert!(ok || !must_pass, "baseline mix test failed:\n{out}");
         test_summary(&out)
     });
@@ -234,7 +238,7 @@ fn rename_round(root: &Path, renames: &[Request], run_tests: bool, must_pass: bo
     let out = mix_ok(root, &["compile", "--force", "--warnings-as-errors"]);
     assert!(!out.contains("warning:"), "{out}");
     if let Some(baseline) = baseline {
-        let (ok, out) = mix(root, &["test"]);
+        let (ok, out) = mix(root, TEST);
         assert!(ok || !must_pass, "mix test failed after renaming:\n{out}");
         assert_eq!(test_summary(&out), baseline, "{out}");
         eprintln!("mix test after renaming: {:?}", test_summary(&out));
@@ -379,4 +383,81 @@ fn library_pipes_and_extract_function_stay_formatted() {
     mix_ok(root, &["test"]);
     undo.undo(false).unwrap();
     assert!(snapshot(root) == before);
+}
+
+/// Request to preview on hexpm, as the editor does it on its worker: list the project,
+/// plan, diff every changed file. Prints the median of 7 runs of each part (the perf
+/// report's numbers; `refactor.preview` budgets the total). Needs only the fixture.
+#[test]
+#[ignore = "needs the fetched phoenix-with-deps fixture; timings"]
+fn hexpm_request_to_preview_timings() {
+    let Some(root) = fixture_paths::project_or_skip("phoenix-with-deps") else {
+        return;
+    };
+    let big = "lib/hexpm/accounts/organizations.ex";
+    let text = std::fs::read_to_string(root.join(big)).unwrap();
+    let pipe = text.find("|>").unwrap();
+    let var = text.find("organization").unwrap();
+    let cases = [
+        module("Hexpm.Accounts.Organizations", "Hexpm.Accounts.Teams"),
+        function("Hexpm.Accounts.Organizations", "get_role", 2, "role_of"),
+        function("Hexpm.Repo", "transaction", 1, "in_transaction"),
+        Request::RenameVariable(ide_refactor::VariableRename {
+            rel: big.into(),
+            offset: var,
+            to: "org".into(),
+        }),
+        Request::PipeToCall(PipeToCall {
+            rel: big.into(),
+            offset: pipe,
+        }),
+    ];
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    for req in &cases {
+        let (mut scan, mut planned, mut diff, mut total) = (vec![], vec![], vec![], vec![]);
+        let mut last = None;
+        for _ in 0..7 {
+            let t0 = Instant::now();
+            let project = Project::scan(&root).unwrap();
+            let t1 = Instant::now();
+            let p = plan(req, &project, None);
+            let t2 = Instant::now();
+            for f in &p.files {
+                let d = ide_git::FileDiff::compute(
+                    f.before.as_bytes(),
+                    f.after.as_bytes(),
+                    ide_git::DiffOptions::default(),
+                );
+                std::hint::black_box(d.to_unified("a", "b"));
+            }
+            let t3 = Instant::now();
+            scan.push((t1 - t0).as_secs_f64() * 1e3);
+            planned.push((t2 - t1).as_secs_f64() * 1e3);
+            diff.push((t3 - t2).as_secs_f64() * 1e3);
+            total.push((t3 - t0).as_secs_f64() * 1e3);
+            last = Some(p);
+        }
+        let p = last.unwrap();
+        eprintln!(
+            "{}: {} files, {} edits (read {}, parsed {}): list {:.1} ms, plan {:.1} ms, \
+             diff {:.1} ms, total {:.1} ms (median of 7); last plan's phases {:?}",
+            p.title,
+            p.files.len(),
+            p.edit_count(),
+            p.stats.scan.read,
+            p.stats.scan.matched,
+            median(scan),
+            median(planned),
+            median(diff),
+            median(total),
+            p.stats
+                .phases
+                .iter()
+                .map(|(k, d)| format!("{k} {:.1} ms", d.as_secs_f64() * 1e3))
+                .collect::<Vec<_>>(),
+        );
+    }
 }

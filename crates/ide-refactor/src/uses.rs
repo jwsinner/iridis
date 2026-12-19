@@ -24,7 +24,7 @@ pub(crate) type Injections<T> = BTreeMap<String, Vec<T>>;
 #[derive(Debug)]
 pub(crate) struct Found<T> {
     pub injections: Injections<T>,
-    /// Files with a module that `use`s a provider directly (outside a quote).
+    /// Files that may `use` a provider (they contain `use P`; facts tell for sure).
     pub users: BTreeSet<String>,
     pub scan: ScanStats,
 }
@@ -69,26 +69,31 @@ pub(crate) fn injections<T: Clone + PartialEq>(
             break;
         }
         scanned.extend(new.iter().cloned());
-        let needles: Vec<&str> = new.iter().map(String::as_str).collect();
-        type Mods = Vec<(String, Vec<String>, Vec<String>)>;
+        // `use P` textually: a user, or (with a `quote`) maybe a provider passing P on.
+        // Only the latter are parsed here; users are planned by the caller.
+        let pats: Vec<String> = new.iter().map(|p| format!("use {p}")).collect();
+        let needles: Vec<&str> = pats.iter().map(String::as_str).collect();
+        type Mods = Option<Vec<(String, Vec<String>)>>;
         let (files, st) = project.scan_files(&needles, true, |rel, src| {
-            let tree = syntax::parse(&src.text)?;
-            let f = facts::collect(&tree, &src.text, &Want::default());
-            let mods: Mods = f
-                .modules
-                .into_iter()
-                .map(|m| (m.full, m.uses, m.quote_uses))
-                .collect();
+            let mods: Mods = memchr::memmem::find(src.text.as_bytes(), b"quote").and_then(|_| {
+                let tree = syntax::parse(&src.text)?;
+                let f = facts::collect(&tree, &src.text, &Want::default());
+                Some(
+                    f.modules
+                        .into_iter()
+                        .filter(|m| !m.quote_uses.is_empty())
+                        .map(|m| (m.full, m.quote_uses))
+                        .collect(),
+                )
+            });
             Some((rel.to_owned(), mods))
         });
         found.scan.files = st.files;
         found.scan.read += st.read;
         found.scan.matched += st.matched;
         for (rel, mods) in files {
-            for (m, uses, quote_uses) in mods {
-                if uses.iter().any(|u| new.contains(u)) {
-                    found.users.insert(rel.clone());
-                }
+            found.users.insert(rel);
+            for (m, quote_uses) in mods.into_iter().flatten() {
                 let passed: Vec<T> = quote_uses
                     .iter()
                     .filter_map(|u| inj.get(u))
@@ -166,9 +171,10 @@ mod tests {
             found.injections.keys().collect::<Vec<_>>(),
             ["App.Shared", "AppWeb"]
         );
+        // Candidates by text (`use P`); the quote in lib/web.ex is told apart by its facts.
         assert_eq!(
             found.users.iter().collect::<Vec<_>>(),
-            ["lib/c.ex", "lib/d.ex"]
+            ["lib/c.ex", "lib/d.ex", "lib/web.ex"]
         );
         // In the user, `Teams` now resolves.
         let src = p.read("lib/c.ex").unwrap();

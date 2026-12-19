@@ -154,12 +154,14 @@ pub struct Focus {
 }
 
 /// What planning cost.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Stats {
     /// Files listed, read and parsed.
     pub scan: ScanStats,
     /// Planning time.
     pub elapsed: Duration,
+    /// Its phases (`refs`, `uses`, `users`, …), for the log and the perf report.
+    pub phases: Vec<(&'static str, Duration)>,
 }
 
 /// A planned refactoring.

@@ -94,59 +94,11 @@ pub enum GenerateEvent {
     Run(Vec<String>),
 }
 
-/// A changed file as the list shows it.
-#[derive(Clone, Debug)]
-pub struct FileRow {
-    /// Project-relative path.
-    pub rel: String,
-    /// New, edited or removed.
-    pub kind: ChangeKind,
-    /// Lines added and removed.
-    pub added: u32,
-    pub removed: u32,
-    /// Not text.
-    pub binary: bool,
-    /// The diff's name for it (to scroll to).
-    pub diff_path: Option<SharedString>,
-}
-
-/// The diff of a change set, made off the UI thread.
-pub struct Built {
-    /// One `Diff` file per text change.
-    pub files: Vec<DiffFile>,
-    /// The list.
-    pub rows: Vec<FileRow>,
-}
+pub use crate::change_preview::{Built, FileRow};
 
 /// Diffs every file of `changes` (blocking: run it on a worker).
 pub fn build(changes: &ChangeSet) -> Built {
-    let mut files = Vec::with_capacity(changes.files.len());
-    let mut rows = Vec::with_capacity(changes.files.len());
-    for f in &changes.files {
-        let before = f.before.as_deref().unwrap_or_default();
-        let after = f.after.as_deref().unwrap_or_default();
-        let d = ide_git::FileDiff::compute(before, after, ide_git::DiffOptions::default());
-        let old = match f.kind {
-            ChangeKind::Created => "/dev/null".to_owned(),
-            _ => format!("a/{}", f.rel),
-        };
-        let new = match f.kind {
-            ChangeKind::Deleted => "/dev/null".to_owned(),
-            _ => format!("b/{}", f.rel),
-        };
-        let c = crate::diff_view::Computed::from_diff(&d, &old, &new);
-        let diff_path = c.files.first().map(|df| df.path().clone());
-        files.extend(c.files);
-        rows.push(FileRow {
-            rel: f.rel.clone(),
-            kind: f.kind,
-            added: c.stats.0,
-            removed: c.stats.1,
-            binary: c.binary,
-            diff_path,
-        });
-    }
-    Built { files, rows }
+    crate::change_preview::build(&crate::change_preview::PreviewFile::of_change_set(changes))
 }
 
 /// The routes a post-step offers to add.
@@ -924,14 +876,6 @@ fn enter_key() -> &'static str {
         "↩"
     } else {
         "Enter"
-    }
-}
-
-fn kind_icon(k: ChangeKind) -> (Lucide, Tone) {
-    match k {
-        ChangeKind::Created => (Lucide::FilePlus, Tone::Success),
-        ChangeKind::Modified => (Lucide::FilePen, Tone::Warning),
-        ChangeKind::Deleted => (Lucide::FileMinus, Tone::Danger),
     }
 }
 
@@ -1739,95 +1683,29 @@ impl GenerateView {
         let locked = r.applied.is_some() || r.working.is_some();
         let mut list = div().flex().flex_col();
         for (i, row) in r.rows.iter().enumerate() {
-            let (ic, tone) = kind_icon(row.kind);
-            let included = !r.exclude.contains(&row.rel);
             let conflict = r.conflicts.get(&row.rel);
-            let rel = row.rel.clone();
-            let rel2 = row.rel.clone();
-            let (dir, name) = match row.rel.rsplit_once('/') {
-                Some((d, n)) => (format!("{d}/"), n.to_owned()),
-                None => (String::new(), row.rel.clone()),
-            };
-            list = list.child(
-                div()
-                    .id(("gen-file", i))
-                    .h(size::ROW)
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .px(space::S2)
-                    .rounded(radius::SM)
-                    .hover(move |s| s.bg(p.hover))
-                    .cursor_pointer()
-                    .child(
-                        Checkbox::new(("gen-inc", i))
-                            .small()
-                            .checked(included)
-                            .disabled(locked)
-                            .on_click(cx.listener(move |this, v: &bool, _, cx| {
-                                this.toggle_file(&rel, *v, cx)
-                            })),
-                    )
-                    .child(Icon::new(ic).size(icon::SM).text_color(tone.fg(cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_baseline()
-                            .gap(space::S1)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_ui()
-                                    .when(!included, |d| d.text_color(p.text_muted).line_through())
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_small()
-                                    .text_color(p.text_subtle)
-                                    .child(dir),
-                            ),
-                    )
-                    .children(conflict.map(|c| {
-                        ui::badge(
-                            match c {
-                                ConflictReason::Unsaved => "unsaved",
-                                ConflictReason::ChangedOnDisk
-                                | ConflictReason::ChangedDuringPreview => "changed",
-                                ConflictReason::Missing => "missing",
-                                ConflictReason::Exists => "exists",
-                            },
-                            Some(Tone::Danger),
-                            cx,
-                        )
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .gap(space::S1)
-                            .text_caption()
-                            .when(row.binary, |d| d.text_color(p.text_muted).child("binary"))
-                            .when(!row.binary && row.added > 0, |d| {
-                                d.child(
-                                    div().text_color(p.success).child(format!("+{}", row.added)),
-                                )
-                            })
-                            .when(!row.binary && row.removed > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(p.danger)
-                                        .child(format!("−{}", row.removed)),
-                                )
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.reveal(&rel2, cx))),
-            );
+            let (rel, rel2) = (row.rel.clone(), row.rel.clone());
+            list = list.child(crate::change_preview::file_row(
+                ("gen-file", "gen-inc"),
+                i,
+                row,
+                crate::change_preview::RowState {
+                    included: !r.exclude.contains(&row.rel),
+                    locked,
+                    badge: conflict.map(|c| match c {
+                        ConflictReason::Unsaved => "unsaved",
+                        ConflictReason::ChangedOnDisk | ConflictReason::ChangedDuringPreview => {
+                            "changed"
+                        }
+                        ConflictReason::Missing => "missing",
+                        ConflictReason::Exists => "exists",
+                    }),
+                    note: None,
+                },
+                move |this: &mut Self, v, cx| this.toggle_file(&rel, v, cx),
+                move |this: &mut Self, cx| this.reveal(&rel2, cx),
+                cx,
+            ));
         }
         let mut col = div().size_full().flex().flex_col();
         // The summary line.

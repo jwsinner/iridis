@@ -11,6 +11,7 @@
 mod actions;
 mod app_browser;
 mod assets;
+mod change_preview;
 mod design;
 mod diff_view;
 mod editor;
