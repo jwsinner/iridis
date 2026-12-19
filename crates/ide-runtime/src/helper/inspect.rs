@@ -9,16 +9,62 @@
 //! `sys:get_state`, so the GUI labels fetched parts with their own time; a path that no
 //! longer exists answers [`RuntimeError::StateChanged`].
 //!
+//! The view is generic over [`ViewPart`]: a debugger value ([`TermPart`], DBG-05, ADR
+//! 0577) pages through the same rows, with VALUE requests for its paths instead of STATE.
+//!
 //! Secrets: masking happens in the helper (best-effort, by field name, ADR 0103) and also
 //! applies to values reached by a path. Nothing here logs or persists term contents; the
 //! types' `Debug` output carries no contents.
 
 use std::time::{Duration, Instant};
 
-use super::protocol::{PathStep, RuntimeError, StateOptions, StateSnapshot, Target};
+use super::protocol::{PathStep, RuntimeError, StateOptions, StateSnapshot, Target, TermPart};
 use super::render::{SUMMARY_CHARS, is_keyword, struct_name, write_atom, write_term};
 use super::session::{PendingReply, RuntimeClient};
 use super::term::{NodeId, Term, TermTree};
+
+/// What a [`TermView`] shows: a bounded term (cut and masked by the helper's markers,
+/// ADR 0102) with its counts. The base part and every fetched part are one of these.
+pub trait ViewPart {
+    /// The term tree.
+    fn tree(&self) -> &TermTree;
+    /// The root of the shown term in [`tree`](Self::tree).
+    fn root(&self) -> NodeId;
+    /// Values masked as secrets in this part.
+    fn masked(&self) -> u32;
+    /// For a page: elements of the collection after it.
+    fn remaining(&self) -> u64;
+}
+
+impl ViewPart for StateSnapshot {
+    fn tree(&self) -> &TermTree {
+        StateSnapshot::tree(self)
+    }
+    fn root(&self) -> NodeId {
+        self.state
+    }
+    fn masked(&self) -> u32 {
+        self.masked
+    }
+    fn remaining(&self) -> u64 {
+        self.remaining
+    }
+}
+
+impl ViewPart for TermPart {
+    fn tree(&self) -> &TermTree {
+        TermPart::tree(self)
+    }
+    fn root(&self) -> NodeId {
+        TermPart::root(self)
+    }
+    fn masked(&self) -> u32 {
+        self.masked
+    }
+    fn remaining(&self) -> u64 {
+        self.remaining
+    }
+}
 
 /// A node in one of the view's snapshots (0 = the base snapshot, then fetched parts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,8 +157,8 @@ struct Page {
 
 /// A lazy view of one snapshot plus the parts fetched for it.
 #[derive(Debug)]
-pub struct TermView {
-    parts: Vec<StateSnapshot>,
+pub struct TermView<P: ViewPart = StateSnapshot> {
+    parts: Vec<P>,
     /// Cut node → part whose state replaces it.
     replaced: Vec<(TermRef, u16)>,
     pages: Vec<Page>,
@@ -120,12 +166,12 @@ pub struct TermView {
     rows: Vec<Row>,
 }
 
-impl TermView {
+impl<P: ViewPart> TermView<P> {
     /// A view of `snapshot` with the root expanded.
-    pub fn new(snapshot: StateSnapshot) -> TermView {
+    pub fn new(snapshot: P) -> TermView<P> {
         let root = TermRef {
             part: 0,
-            node: snapshot.state,
+            node: snapshot.root(),
         };
         let mut v = TermView {
             parts: vec![snapshot],
@@ -139,18 +185,18 @@ impl TermView {
     }
 
     /// The base snapshot (behaviour, module, masked count, memory, call time).
-    pub fn snapshot(&self) -> &StateSnapshot {
+    pub fn snapshot(&self) -> &P {
         &self.parts[0]
     }
 
     /// Snapshots fetched so far, base first.
-    pub fn parts(&self) -> &[StateSnapshot] {
+    pub fn parts(&self) -> &[P] {
         &self.parts
     }
 
     /// Values masked across all parts ("N values masked (best-effort)").
     pub fn masked(&self) -> u32 {
-        self.parts.iter().map(|p| p.masked).sum()
+        self.parts.iter().map(|p| p.masked()).sum()
     }
 
     /// Visible rows.
@@ -170,7 +216,7 @@ impl TermView {
                 Some((_, part)) => {
                     r = TermRef {
                         part: *part,
-                        node: self.parts[*part as usize].state,
+                        node: self.parts[*part as usize].root(),
                     }
                 }
                 None => break,
@@ -292,7 +338,7 @@ impl TermView {
 
     fn page_len(&self, p: &Page) -> u64 {
         let snap = &self.parts[p.part as usize];
-        match snap.tree().get(snap.state) {
+        match snap.tree().get(snap.root()) {
             Term::Tuple { elems, .. } | Term::List { elems, .. } => elems.len() as u64,
             Term::Map { pairs, .. } => pairs.len() as u64 / 2,
             _ => 0,
@@ -315,12 +361,12 @@ impl TermView {
     /// Adds a fetched part for `req`. A subterm replaces the Cut node (and is expanded);
     /// a page's elements follow the ones shown, and its `remaining` becomes the new
     /// "N more". The snapshot must be the answer to `req`.
-    pub fn attach(&mut self, req: &FetchRequest, part: StateSnapshot) {
+    pub fn attach(&mut self, req: &FetchRequest, part: P) {
         let idx = self.parts.len() as u16;
-        let remaining = part.remaining;
+        let remaining = part.remaining();
         let root = TermRef {
             part: idx,
-            node: part.state,
+            node: part.root(),
         };
         self.parts.push(part);
         if req.page {
@@ -342,7 +388,7 @@ impl TermView {
         rows.clear();
         let root = TermRef {
             part: 0,
-            node: self.parts[0].state,
+            node: self.parts[0].root(),
         };
         self.push(
             &mut rows,
@@ -526,7 +572,7 @@ impl TermView {
         for p in pages {
             let snap = &self.parts[p.part as usize];
             let pt = snap.tree();
-            let proot = snap.state;
+            let proot = snap.root();
             match pt.get(proot) {
                 Term::Tuple { elems, .. } | Term::List { elems, .. } => {
                     for (i, e) in elems.iter().enumerate() {
@@ -1112,5 +1158,77 @@ mod tests {
         let mut s = String::new();
         v.write_row(cut, &mut s);
         assert_eq!(s, "opts: ⋯ (map of 3, depth limit)");
+    }
+
+    fn part(value: impl FnOnce(&mut EtfWriter), masked: i64, remaining: i64) -> TermPart {
+        let mut w = EtfWriter::new();
+        w.map(4);
+        w.atom("value");
+        value(&mut w);
+        w.atom("truncated").atom("true");
+        w.atom("masked").int(masked);
+        w.atom("remaining").int(remaining);
+        TermPart::decode(&w.finish()).unwrap()
+    }
+
+    #[test]
+    fn term_parts_page_like_snapshots() {
+        // A debugger value (DBG-05): [1, 2 | 3 more] with a masked field, then its page.
+        let base = part(
+            |w| {
+                w.map(2);
+                w.atom("items")
+                    .tuple(5)
+                    .atom("$iridis")
+                    .atom("more")
+                    .atom("list")
+                    .list(2)
+                    .int(1)
+                    .int(2)
+                    .nil()
+                    .int(3);
+                w.atom("password")
+                    .tuple(3)
+                    .atom("$iridis")
+                    .atom("masked")
+                    .atom("binary");
+            },
+            1,
+            0,
+        );
+        let mut v: TermView<TermPart> = TermView::new(base);
+        assert_eq!(v.masked(), 1);
+        v.toggle(1);
+        let text = lines_of(&v).join("\n");
+        assert!(text.contains("password: **masked**"), "{text}");
+        let more = v
+            .rows()
+            .iter()
+            .position(|r| matches!(r.kind, RowKind::More { omitted: 3 }))
+            .unwrap();
+        let req = v.fetch_request(more).unwrap();
+        assert_eq!(req.path, [PathStep::AtomKey("items".into())]);
+        assert_eq!((req.offset, req.page), (2, true));
+        let page = part(
+            |w| {
+                w.list(3).int(3).int(4).int(5).nil();
+            },
+            0,
+            0,
+        );
+        v.attach(&req, page);
+        let text = lines_of(&v).join("\n");
+        assert!(text.contains("[4] 5"), "{text}");
+        assert!(!text.contains("more"), "{text}");
+    }
+
+    fn lines_of<P: ViewPart>(v: &TermView<P>) -> Vec<String> {
+        (0..v.rows().len())
+            .map(|i| {
+                let mut s = "  ".repeat(v.rows()[i].depth as usize);
+                v.write_row(i, &mut s);
+                s
+            })
+            .collect()
     }
 }

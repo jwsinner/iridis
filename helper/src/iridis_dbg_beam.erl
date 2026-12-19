@@ -164,10 +164,10 @@ to(Key, Msg, Beam) ->
         P when is_pid(P) ->
             case is_process_alive(P) of
                 true -> P ! Msg, {noreply, Beam};
-                false -> {{error, unavailable}, Beam}
+                false -> {{error, beam_unavailable}, Beam}
             end;
         _ ->
-            {{error, unavailable}, Beam}
+            {{error, beam_unavailable}, Beam}
     end.
 
 %% ---------------------------------------------------------------------------------------

@@ -195,6 +195,15 @@ pub fn stack_rows(classes: &[FrameClass], open: &[usize]) -> Vec<StackRow> {
     out
 }
 
+/// `840 µs`, `12.4 ms`, `3.2 s`: how long an evaluation took (DBG-05).
+pub fn micros(us: u64) -> String {
+    match us {
+        0..1_000 => format!("{us} µs"),
+        1_000..1_000_000 => format!("{:.1} ms", us as f64 / 1e3),
+        _ => format!("{:.1} s", us as f64 / 1e6),
+    }
+}
+
 /// `#PID<0.512.0>` for a local pid (the debugged node is the local one, ADR 0526).
 pub fn pid_text(id: u32, serial: u32) -> String {
     format!("#PID<0.{id}.{serial}>")

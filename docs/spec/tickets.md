@@ -1287,7 +1287,7 @@ The founder expects Tab to insert the selected completion, and found that an exp
 - **Budget:** `debug.step` within budget.
 
 ### DBG-05 — Variables, evaluate in frame, watches, conditional and log breakpoints
-**Status:** ready · **Depends on:** DBG-03 · **Crates:** `helper/`, `ide-debug`, `ide-runtime` (`TermView`) · **Spec:** DBG-00, G9, G12 · **Budgets:** `debug.break` must not regress
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-19; ADRs 0570–0578, `docs/perf/dbg-05-values.md`). Evaluation never runs in the paused process (reductions unchanged, checked in the gated test); per hit: false condition ~37 µs, hit count ~3.6 µs, log point ~77 µs (medians of 6 runs, load 5–21); `debug.break` p95 0.52–0.57 ms at load 7 (DBG-04: 0.53 ms). Wired into DBG-10's window: Console and Watches tabs, the breakpoint editor's fields, option gutter marks · **Depends on:** DBG-03 · **Crates:** `helper/`, `ide-debug`, `ide-runtime` (`TermView`), `ide-ui` · **Spec:** DBG-00, G9, G12 · **Budgets:** `debug.break` must not regress
 
 **Goal:** Variables read as Elixir, values open lazily, and expressions evaluate against a paused frame without touching the paused process.
 

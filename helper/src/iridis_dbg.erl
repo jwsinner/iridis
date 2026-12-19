@@ -18,18 +18,26 @@
 %%
 %%   Req ::= info | list_breakpoints | paused | detach
 %%         | {set_breakpoint, module(), Line, Scope}   Scope ::= any | pid() | {name, binary()}
+%%         | {set_breakpoint, module(), Line, Scope, BpOpts}
+%%             BpOpts ::= #{condition => binary(), log => binary(),
+%%                          hit_count => {ge | eq | every, pos_integer()}}
 %%         | {clear_breakpoint, module(), Line}
 %%         | {continue, pid()} | {frames, pid(), top | FrameNo}
 %%         | {modules_changed, all | [module()]}
 %%         | {step, pid(), over | into | out} | {run_to, pid(), module(), Line}
 %%         | {step_options, #{project_root => binary(), packages => [binary()],
 %%                            linger_ms => non_neg_integer()}}
+%%         | {evaluate, pid(), top | FrameNo, [binary()], #{timeout_ms => pos_integer()}}
+%%         | {value, pid(), {var, top | FrameNo, binary(), module() | none} | {result, Id},
+%%            #{path, offset, elems, depth, bin, budget}}
+%%         | {options, #{evaluate => boolean()}}
 %%   Result ::= {ok, map()} | {error, Reason :: atom()}
 %%
 %%   The owner receives {iridis_dbg_event, Agent, Event}:
 %%   Event ::= {stopped, map()} | {resumed, map()} | {process_exited, map()}
 %%           | {breakpoint_resolved, map()} | {instrument_pending, map()}
 %%           | {step_continued, map()} | {step_ended, map()}
+%%           | {log, map()} | {breakpoint_error, map()}
 %%
 %% Lifecycle. One agent per node (registered `iridis_dbg`), started by its owner (for the
 %% helper: the connection process, on the IDE's first DEBUG request) together with the
@@ -52,6 +60,15 @@
 %% it: the first process working for the stepping one that runs the followed lines stops
 %% there, and a `step_continued` event says so. Every other process keeps running.
 %%
+%% Values (DBG-05; ADRs 0570-0574): conditions and log points are decided by a short-lived
+%% process the agent spawns per hit (iridis_dbg_eval, with the frame's binding read by
+%% iridis_dbg_vars:binding/4), never by the paused process or the agent; a condition that
+%% fails or errs is never ignored (the process stops with the error, and a
+%% `breakpoint_error` event says so). Evaluation in a frame runs in its own process per
+%% expression, which keeps its result for value pages until the paused process resumes.
+%% Evaluation, conditions and log points are off until the IDE turns them on (`options`,
+%% only for trusted folders: ADR 0573).
+%%
 %% Gate: OTP 29 or later and `erl_debugger:supported()` (the emulator started with `+D`).
 %% On OTP 27/28 available/0 is false and no code here calls `erl_debugger`. Compiled with
 %% OTP 27 like the rest of the helper (ADR 0106).
@@ -65,7 +82,7 @@
 -define(RAISE_STOP(Pid, St), (element(1, map_get(why, map_get(Pid, St#st.paused))) =:= raise)).
 
 -export([available/0, status/0, start/2, whereis/0, request/4, call/3]).
--export([init/4, restorer/1, reader/3]).
+-export([init/4, restorer/1, reader/3, decide/3, evaluator/3, value_reader/3]).
 
 -export_type([request/0, result/0, event/0, scope/0]).
 
@@ -78,20 +95,38 @@
                  | {modules_changed, all | [module()]}
                  | {step, pid(), over | into | out}
                  | {run_to, pid(), module(), pos_integer()}
-                 | {step_options, map()}.
+                 | {step_options, map()}
+                 | {set_breakpoint, module(), pos_integer(), scope(), map()}
+                 | {evaluate, pid(), top | non_neg_integer(), [binary()], map()}
+                 | {value, pid(), tuple(), map()}
+                 | {options, map()}.
 -type result() :: {ok, map()} | {error, atom()}.
 -type event() :: {stopped | resumed | process_exited | breakpoint_resolved
-                  | instrument_pending | step_continued | step_ended, map()}.
+                  | instrument_pending | step_continued | step_ended | log
+                  | breakpoint_error, map()}.
 
 %% Version of the message schema (docs/debug-protocol.md); additive changes keep it.
 -define(SCHEMA, 1).
-%% What this engine can do, in `info` (docs/debug-protocol.md, "Features"): the IDE greys
-%% out the rest. Tickets that add a request add its name here (ADR 0550).
+%% What this engine can do, in `info` (docs/debug-protocol.md, "Features"; ADR 0550): the
+%% IDE greys out the rest. Tickets that add a request add its name here.
 -define(FEATURES, [line_breakpoints, process_scope, continue, frames, detach,
-                   modules_changed, step, run_to_cursor,
+                   modules_changed, step, run_to_cursor, evaluate, watches, conditions,
+                   log_points, hit_counts, value_pages,
                    %% DBG-07 (iridis_dbg_beam)
                    mailbox, callers, hold_callers, message_scope, break_on_raise, crash_events,
                    call_history]).
+%% A condition or log point that has not been decided by then is an error (ADR 0574).
+-define(DECIDE_MS, 1000).
+%% Evaluation in a frame: default and largest timeout.
+-define(EVAL_MS, 5000).
+-define(EVAL_MAX_MS, 60000).
+%% Value pages of variables are read within this.
+-define(VALUE_MS, 2000).
+%% Results kept per paused process (older ones are dropped), environments cached.
+-define(MAX_RESULTS, 64).
+-define(MAX_ENVS, 64).
+%% Log events sent per second at most; the rest are counted (`log_dropped`).
+-define(LOG_RATE, 1000).
 %% Retry pending loads and check breakpoint modules' MD5 this often (ADR 0492).
 -define(TICK_MS, 1000).
 %% A reader that has not rendered its previews by then is replaced by the pure fallback.
@@ -120,6 +155,8 @@
     mods = #{} :: map(),
     %% Module => iridis_dbg_table:table()
     tables = #{} :: map(),
+    %% Decider contexts by module, with the table they were made from (DBG-05).
+    dctx = #{} :: map(),
     %% Module => #{op => instrument | restore, pids => [pid()], since => ms}
     pending = #{} :: map(),
     %% Module => Reason: breakpoints wait for it to load (or to match its .beam)
@@ -141,6 +178,25 @@
     step_mods = #{} :: map(),
     %% What a step into may instrument (iridis_dbg_step:policy/1)
     policy = #{root => undefined, packages => [], linger_ms => ?STEP_LINGER_MS} :: map(),
+    %% DBG-05. Evaluation, conditions and log points allowed (`options`, ADR 0573).
+    eval = false :: boolean(),
+    %% Decider pid => #{mon, timer, pid, mfa, line, t, key, vsn}: a condition or log point
+    %% being decided for a hit
+    deciders = #{} :: map(),
+    %% Evaluator pid => #{mon, timer, pid, req, index, id, done}: one expression of an
+    %% EVALUATE; it keeps its result afterwards
+    evals = #{} :: map(),
+    %% Request ref => #{reply => {ReplyTo, Tag}, left, results => #{Index => map()}}
+    eval_reqs = #{} :: map(),
+    %% Result id => #{keeper, pid}
+    results = #{} :: map(),
+    %% Value reader pid => #{mon, timer, reply => {ReplyTo, Tag}}
+    aux = #{} :: map(),
+    %% {Module, Line} => Elixir env (iridis_dbg_eval:env/3)
+    envs = #{} :: map(),
+    next_id = 1 :: pos_integer(),
+    %% {Second, Count}: log events sent this second
+    logs = {0, 0} :: {integer(), non_neg_integer()},
     %% BEAM-only parts (DBG-07): iridis_dbg_beam:start/2
     beam = #{} :: map()
 }).
@@ -279,6 +335,7 @@ handle(Msg, St) ->
         _:_ ->
             case Msg of
                 {iridis_dbg_hit, Pid, _, _, _} -> resume_quiet(Pid, St);
+                {iridis_dbg_decided, D, _} -> decided_crash(D, St);
                 {iridis_dbg_request, _, ReplyTo, Tag} -> reply(ReplyTo, Tag, {error, internal});
                 _ -> ok
             end,
@@ -308,6 +365,18 @@ handle_1({iridis_dbg_rendered, R, Result}, St) ->
     {continue, reader_done(R, Result, St)};
 handle_1({timeout, _, {reader, R}}, St) ->
     {continue, reader_timeout(R, St)};
+handle_1({iridis_dbg_decided, D, Result}, St) ->
+    {continue, decided(D, Result, St)};
+handle_1({timeout, _, {decider, D}}, St) ->
+    {continue, decider_failed(D, <<"the breakpoint's expression did not finish within 1000 ms">>, St)};
+handle_1({iridis_dbg_evaluated, E, Result, Env}, St) ->
+    {continue, evaluated(E, Result, Env, St)};
+handle_1({timeout, _, {evaluator, E}}, St) ->
+    {continue, evaluator_failed(E, timeout, St)};
+handle_1({timeout, _, {aux, A}}, St) ->
+    {continue, aux_timeout(A, St)};
+handle_1({iridis_dbg_aux_done, A}, St) ->
+    {continue, aux_done(A, St)};
 handle_1({timeout, Ref, tick}, #st{tick = Ref} = St) ->
     St1 = arm_tick(tick(all, St#st{tick = undefined})),
     {continue, St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)}};
@@ -341,6 +410,7 @@ request(info, _From, St) ->
             started_ms => St#st.started,
             otp_release => list_to_binary(erlang:system_info(otp_release)),
             features => ?FEATURES,
+            evaluate => St#st.eval,
             breakpoints => [bp_view(K, B) || K := B <- St#st.bps],
             modules => maps:keys(St#st.mods),
             pending => [pending_view(M, P) || M := P <- St#st.pending],
@@ -349,7 +419,39 @@ request(info, _From, St) ->
             hits => St#st.hits,
             filtered => St#st.filtered}}, St};
 request({set_breakpoint, M, Line, Scope}, _From, St) when is_atom(M), is_integer(Line), Line > 0 ->
-    set_bp(M, Line, Scope, St);
+    set_bp(M, Line, Scope, #{}, St);
+request({set_breakpoint, M, Line, Scope, Opts}, _From, St)
+  when is_atom(M), is_integer(Line), Line > 0, is_map(Opts) ->
+    case bp_options(Opts, St) of
+        {ok, BpOpts} -> set_bp(M, Line, Scope, BpOpts, St);
+        {error, _} = E -> {E, St}
+    end;
+request({options, Opts}, _From, St) when is_map(Opts) ->
+    Eval = maps:get(evaluate, Opts, St#st.eval) =:= true,
+    {{ok, #{evaluate => Eval}}, St#st{eval = Eval}};
+request({evaluate, Pid, Which, Exprs, Opts}, From, St)
+  when is_pid(Pid), Which =:= top orelse (is_integer(Which) andalso Which >= 0),
+       is_list(Exprs), Exprs =/= [], length(Exprs) =< 64, is_map(Opts) ->
+    case {St#st.eval, maps:find(Pid, St#st.paused)} of
+        {false, _} -> {{error, evaluation_off}, St};
+        {true, error} -> {{error, not_paused}, St};
+        {true, {ok, P}} -> evaluate(Pid, P, Which, Exprs, Opts, From, St)
+    end;
+request({value, Pid, {result, Id}, Req}, {ReplyTo, Tag}, St) when is_pid(Pid), is_map(Req) ->
+    case maps:find(Id, St#st.results) of
+        {ok, #{keeper := K, pid := Pid}} ->
+            K ! {iridis_dbg_value, Req, ReplyTo, Tag},
+            {noreply, St};
+        _ ->
+            {{error, gone}, St}
+    end;
+request({value, Pid, {var, Which, Name, Macro}, Req}, From, St)
+  when is_pid(Pid), is_binary(Name), is_map(Req),
+       Which =:= top orelse (is_integer(Which) andalso Which >= 0) ->
+    case maps:find(Pid, St#st.paused) of
+        {ok, P} -> {noreply, spawn_value_reader(Pid, P, Which, {Name, Macro}, Req, From, St)};
+        error -> {{error, not_paused}, St}
+    end;
 request({clear_breakpoint, M, Line}, _From, St) when is_atom(M), is_integer(Line) ->
     clear_bp(M, Line, St);
 request(list_breakpoints, _From, St) ->
@@ -414,7 +516,7 @@ valid_scope(S) -> iridis_dbg_beam:valid_scope(S).
 %% ---------------------------------------------------------------------------------------
 %% Breakpoints
 
-set_bp(M, Line, Scope, St0) ->
+set_bp(M, Line, Scope, BpOpts, St0) ->
     case valid_scope(Scope) of
         false ->
             {{error, bad_scope}, St0};
@@ -424,9 +526,12 @@ set_bp(M, Line, Scope, St0) ->
         true ->
             T0 = erlang:monotonic_time(microsecond),
             Key = {M, Line},
-            Old = maps:get(Key, St0#st.bps, #{}),
-            Bp = Old#{scope => Scope, status => unresolved, line => undefined,
-                      functions => [], reason => undefined},
+            Old = maps:without([condition, log, hit_count, count, errors, last_error,
+                                compiled, logged, log_dropped],
+                               maps:get(Key, St0#st.bps, #{})),
+            Bp = maps:merge(Old#{scope => Scope, status => unresolved, line => undefined,
+                                 functions => [], reason => undefined,
+                                 vsn => maps:get(vsn, Old, 0) + 1}, BpOpts),
             St1 = St0#st{bps = (St0#st.bps)#{Key => Bp}},
             St2 = ensure_module(M, St1),
             St3 = resolve_module(M, St2, false),
@@ -686,22 +791,35 @@ hit(Pid, {M, _, _} = MFA, Line, T, St0) ->
         false ->
             case matching_bp(Pid, M, Line, St) of
                 {ok, Key} ->
-                    %% A breakpoint on the way ends a step there.
-                    pause(Pid, MFA, Line, T, {breakpoint, Key}, end_step(Pid, St));
+                    case maps:get(Key, St#st.bps) of
+                        #{condition := _} = Bp -> consider(Pid, MFA, Line, T, Key, Bp, St);
+                        #{log := _} = Bp -> consider(Pid, MFA, Line, T, Key, Bp, St);
+                        #{hit_count := _} -> counted(Pid, MFA, Line, T, Key, none, St);
+                        _ ->
+                            %% A breakpoint on the way ends a step there.
+                            pause(Pid, MFA, Line, T, {breakpoint, Key}, end_step(Pid, St))
+                    end;
                 none ->
-                    case maps:find(Pid, St#st.steps) of
-                        {ok, Step} -> step_hit(Pid, Step, MFA, Line, T, St);
-                        error -> follow_hit(Pid, MFA, Line, T, St)
-                    end
+                    continue_hit(Pid, MFA, Line, T, St)
             end
+    end.
+
+%% A hit that no breakpoint stops: a step's line, a followed line, or nothing (resumed).
+continue_hit(Pid, MFA, Line, T, St) ->
+    case maps:find(Pid, St#st.steps) of
+        {ok, Step} -> step_hit(Pid, Step, MFA, Line, T, St);
+        error -> follow_hit(Pid, MFA, Line, T, St)
     end.
 
 filtered(Pid, St) ->
     resume_quiet(Pid, St),
     St#st{filtered = St#st.filtered + 1}.
 
+%% The agent's own helpers (readers, deciders, evaluators, value readers) never stop at a
+%% breakpoint: code an evaluation calls runs through.
 is_reader(Pid, St) ->
-    maps:is_key(Pid, St#st.readers).
+    maps:is_key(Pid, St#st.readers) orelse maps:is_key(Pid, St#st.deciders)
+        orelse maps:is_key(Pid, St#st.evals) orelse maps:is_key(Pid, St#st.aux).
 
 matching_bp(Pid, M, Line, St) ->
     Cands = lists:sort([K || {{Mx, _} = K, #{line := L, status := S, scope := Sc}} <- maps:to_list(St#st.bps),
@@ -732,7 +850,11 @@ raise_hit(Pid, Line, T, St) ->
             St
     end.
 
-%% Why ::= {breakpoint, Key} | {step, Kind, From :: pid() | undefined, TStep}
+%% Why ::= {breakpoint, Key} | {breakpoint, Key, ConditionError} | {step, Kind, From, TStep}
+%%      | {raise, Info}
+pause(Pid, MFA, Line, T, {breakpoint, Key, Error}, St0) ->
+    St = pause(Pid, MFA, Line, T, {breakpoint, Key}, St0),
+    St#st{paused = maps:update_with(Pid, fun(P) -> P#{condition_error => Error} end, St#st.paused)};
 pause(Pid, {M, _, _} = MFA, Line, T, Why, St0) ->
     Mon = erlang:monitor(process, Pid),
     {Key, Bps} = case Why of
@@ -750,7 +872,8 @@ pause(Pid, {M, _, _} = MFA, Line, T, Why, St0) ->
     spawn_reader(Pid, top, stop, St1).
 
 spawn_reader(Pid, Which, Purpose, St) ->
-    Ctx = #{which => Which, tables => St#st.tables,
+    %% The reader then holds what it copied while the process stays paused (ADR 0570).
+    Ctx = #{which => Which, tables => St#st.tables, hold => true,
             secret => maps:get(secret, St#st.opts, fun iridis_dbg_vars:is_secret/1),
             analyses => maps:map(fun(_, #{analysis := A}) -> A end, St#st.mods),
             sources => maps:map(fun(_, #{source := S}) -> S end, St#st.mods)},
@@ -779,7 +902,7 @@ reader_done(R, Result, St) ->
         {#{mon := Mon, timer := Timer} = Rd, Readers} ->
             erlang:demonitor(Mon, [flush]),
             erlang:cancel_timer(Timer),
-            deliver(Rd, Result, St#st{readers = Readers});
+            deliver(Rd, Result, add_holder(R, Rd, Result, St#st{readers = Readers}));
         error ->
             St
     end.
@@ -825,6 +948,40 @@ deliver(#{purpose := stop, pid := Pid}, Result, St) ->
             St
     end.
 
+%% A reader that rendered a paused process's frame keeps the copy for evaluations and value
+%% pages of that frame (`top` and its number); one that is not needed is stopped.
+add_holder(R, #{pid := Pid, purpose := Purpose}, Result, St) ->
+    Vars = case Result of
+               #{frames := Fs} -> [No || #{frame := No, vars := _} <- Fs];
+               _ -> []
+           end,
+    case {maps:find(Pid, St#st.paused), Vars} of
+        {{ok, P}, [No | _]} ->
+            Keys = case Purpose of
+                       stop -> [top, No];
+                       _ -> [No]
+                   end,
+            Old = maps:get(holders, P, #{}),
+            New = maps:merge(Old, maps:from_keys(Keys, R)),
+            stop_holders(maps:values(Old) -- maps:values(New)),
+            St#st{paused = (St#st.paused)#{Pid := P#{holders => New}}};
+        _ ->
+            R ! stop,
+            St
+    end.
+
+holder(#{holders := H}, Which) ->
+    maps:get(case Which of
+                 {frame, N} -> N;
+                 top -> top
+             end, H, none);
+holder(_, _) ->
+    none.
+
+stop_holders(Rs) ->
+    [R ! stop || R <- lists:usort(Rs)],
+    ok.
+
 paused_view(Pid, #{mfa := MFA, line := Line, t_hit := T, bp := {M, Req}}) ->
     #{pid => Pid, mfa => MFA, line => Line, reason => breakpoint, t_hit => T,
       breakpoint => #{module => M, line => Req},
@@ -858,6 +1015,8 @@ stop_view(Pid, #{why := {step, Kind, From, TStep}} = P) ->
 stop_view(Pid, #{why := {raise, Info}} = P) ->
     V = maps:remove(breakpoint, paused_view(Pid, P)),
     V#{reason => raise, raise => maps:remove(frame, Info)};
+stop_view(Pid, #{condition_error := E} = P) ->
+    (paused_view(Pid, P))#{condition_error => E};
 stop_view(Pid, P) ->
     paused_view(Pid, P).
 
@@ -868,25 +1027,40 @@ pending_view(M, #{op := Op, pids := Pids, since := S}) ->
     #{module => M, op => Op, pids => Pids, since_ms => S}.
 
 bp_view({M, Req}, Bp) ->
-    #{module => M, requested_line => Req,
-      line => maps:get(line, Bp, undefined),
-      status => maps:get(status, Bp, unresolved),
-      reason => maps:get(reason, Bp, undefined),
-      functions => maps:get(functions, Bp, []),
-      scope => maps:get(scope, Bp, any),
-      hits => maps:get(hits, Bp, 0)}.
+    V = #{module => M, requested_line => Req,
+          line => maps:get(line, Bp, undefined),
+          status => maps:get(status, Bp, unresolved),
+          reason => maps:get(reason, Bp, undefined),
+          functions => maps:get(functions, Bp, []),
+          scope => maps:get(scope, Bp, any),
+          hits => maps:get(hits, Bp, 0)},
+    %% Options (DBG-05) only when set: `condition` and `log` are the sources as given.
+    lists:foldl(fun({K, Get}, Acc) ->
+                        case maps:find(K, Bp) of
+                            {ok, X} -> Acc#{K => Get(X)};
+                            error -> Acc
+                        end
+                end, V, [{condition, fun source_of/1}, {log, fun source_of/1},
+                         {hit_count, fun(H) -> H end}, {count, fun(C) -> C end},
+                         {errors, fun(E) -> E end}, {last_error, fun(E) -> E end},
+                         {logged, fun(L) -> L end}, {log_dropped, fun(L) -> L end}]).
+
+source_of(#{source := S}) -> S;
+source_of({error, S, _}) -> S;
+source_of(S) -> S.
 
 resume(Pid, Why, St) ->
     resume(Pid, Why, #{}, St).
 
 resume(Pid, Why, Extra, St) ->
     case maps:take(Pid, St#st.paused) of
-        {#{mon := Mon}, Paused} ->
+        {#{mon := Mon} = P, Paused} ->
             erlang:demonitor(Mon, [flush]),
+            stop_holders(maps:values(maps:get(holders, P, #{}))),
             St#st.guard ! {resume, self(), Pid},
             ok = iridis_dbg_beam:resumed(Pid),
             event(resumed, Extra#{pid => Pid, reason => Why}, St),
-            St#st{paused = Paused};
+            drop_results(Pid, St#st{paused = Paused});
         error ->
             St
     end.
@@ -897,11 +1071,18 @@ resume_quiet(Pid, St) ->
 
 down(MRef, Pid, Reason, St) ->
     case maps:find(Pid, St#st.paused) of
-        {ok, #{mon := MRef}} ->
+        {ok, #{mon := MRef} = P} ->
+            stop_holders(maps:values(maps:get(holders, P, #{}))),
             St#st.guard ! {forget, self(), Pid},
             ok = iridis_dbg_beam:resumed(Pid),
             event(process_exited, #{pid => Pid, reason => Reason}, St),
-            St#st{paused = maps:remove(Pid, St#st.paused)};
+            drop_results(Pid, St#st{paused = maps:remove(Pid, St#st.paused)});
+        _ when is_map_key(Pid, St#st.deciders) ->
+            decider_failed(Pid, iridis_dbg_eval:message(exit, Reason, []), St);
+        _ when is_map_key(Pid, St#st.evals) ->
+            evaluator_failed(Pid, {crashed, Reason}, St);
+        _ when is_map_key(Pid, St#st.aux) ->
+            aux_down(Pid, St);
         _ ->
             case {maps:find(Pid, St#st.readers), maps:find(Pid, St#st.steps)} of
                 {{ok, #{mon := MRef}}, _} ->
@@ -1264,6 +1445,570 @@ linger(St0) ->
               end, St0, St0#st.step_mods).
 
 %% ---------------------------------------------------------------------------------------
+%% Breakpoint options: conditions, hit counts, log points (DBG-05; ADRs 0572, 0574)
+
+%% The options of a BREAKPOINT_SET, checked: sources are parsed now (a syntax error is kept
+%% and shown at every hit, never dropped), hit counts are {ge | eq | every, N}.
+bp_options(Opts, St) ->
+    Cond = maps:get(condition, Opts, undefined),
+    Log = maps:get(log, Opts, undefined),
+    Hit = maps:get(hit_count, Opts, undefined),
+    NeedsEval = Cond =/= undefined orelse Log =/= undefined,
+    case {NeedsEval andalso not St#st.eval, valid_hit(Hit)} of
+        {true, _} ->
+            {error, evaluation_off};
+        {_, false} ->
+            {error, bad_request};
+        {false, true} ->
+            case {src_ok(Cond), src_ok(Log)} of
+                {true, true} ->
+                    {ok, maps:from_list(
+                           [{condition, prepared(expr, Cond)} || Cond =/= undefined]
+                           ++ [{log, prepared(log, Log)} || Log =/= undefined]
+                           ++ [{hit_count, Hit} || Hit =/= undefined]
+                           ++ [{count, 0}, {errors, 0}, {compiled, #{}}])};
+                _ ->
+                    {error, bad_request}
+            end
+    end.
+
+src_ok(undefined) -> true;
+src_ok(B) -> is_binary(B) andalso byte_size(B) > 0 andalso byte_size(B) =< 4096.
+
+valid_hit(undefined) -> true;
+valid_hit({Mode, N}) -> (Mode =:= ge orelse Mode =:= eq orelse Mode =:= every)
+                            andalso is_integer(N) andalso N > 0;
+valid_hit(_) -> false.
+
+prepared(Kind, Src) ->
+    case iridis_dbg_eval:prepare(Kind, Src) of
+        {ok, P} -> P;
+        {error, #{message := Msg}} -> {error, Src, Msg}
+    end.
+
+%% A hit on a breakpoint with a condition or a log point: a decider process reads the
+%% binding and runs them; the paused process waits at its breakpoint meanwhile.
+consider(Pid, {M, _, _} = MFA, Line, T, Key, Bp, St) ->
+    Cond = maps:get(condition, Bp, undefined),
+    Log = maps:get(log, Bp, undefined),
+    case first_error(Cond, Log) of
+        {error, Kind, Msg} ->
+            bp_error(Pid, MFA, Line, T, Key, Kind, Msg, St);
+        none ->
+            Names = lists:usort([atom_to_binary(A, utf8) || #{refs := Rs} <- [Cond, Log], A <- Rs]),
+            Compiled = maps:get(compiled, Bp, #{}),
+            %% The environment is only needed to compile (the first hit, usually).
+            Env = case map_size(Compiled) of
+                      0 -> maps:get({M, Line}, St#st.envs, undefined);
+                      _ -> undefined
+                  end,
+            {DCtx, St1} = decide_ctx(M, St),
+            Plan = #{names => Names, condition => Cond, log => Log,
+                     compiled => Compiled, env => Env,
+                     module => M, line => Line, ctx => DCtx},
+            {D, Mon} = spawn_monitor(?MODULE, decide, [self(), Pid, Plan]),
+            Timer = erlang:start_timer(?DECIDE_MS, self(), {decider, D}),
+            St1#st{deciders = (St#st.deciders)#{D => #{mon => Mon, timer => Timer, pid => Pid,
+                                                      mfa => MFA, line => Line, t => T,
+                                                      key => Key, vsn => maps:get(vsn, Bp, 0)}}}
+    end.
+
+first_error({error, _, Msg}, _) -> {error, condition, Msg};
+first_error(_, {error, _, Msg}) -> {error, log, Msg};
+first_error(_, _) -> none.
+
+%% The context a decider, an evaluator or a value reader reads frames with: only the given
+%% modules' tables, so a spawn copies little.
+eval_ctx(Mods, St) ->
+    Pick = fun(Map) -> maps:with(Mods, Map) end,
+    #{tables => Pick(St#st.tables),
+      analyses => maps:map(fun(_, #{analysis := A}) -> A end, Pick(St#st.mods)),
+      sources => maps:map(fun(_, #{source := S}) -> S end, Pick(St#st.mods)),
+      secret => maps:get(secret, St#st.opts, fun iridis_dbg_vars:is_secret/1),
+      bound => maps:get(bound, St#st.opts, undefined)}.
+
+%% A decider's context: what reading the top frame's variables needs and no more, since
+%% it is copied at every hit (a false condition's cost, docs/perf/dbg-05-values.md).
+%% Made once per module instrumentation (the table is compared by identity).
+decide_ctx(M, St) ->
+    Table = maps:get(M, St#st.tables, none),
+    case maps:find(M, St#st.dctx) of
+        {ok, {T, Ctx}} when T =:= Table ->
+            {Ctx, St};
+        _ ->
+            Ctx0 = eval_ctx([M], St),
+            Ctx = Ctx0#{lean => true,
+                        analyses => maps:map(fun(_, A) -> maps:with([captures, hygiene], A) end,
+                                             maps:get(analyses, Ctx0))},
+            {Ctx, St#st{dctx = (St#st.dctx)#{M => {Table, Ctx}}}}
+    end.
+
+%% The decider's body: {iridis_dbg_decided, self(), #{condition, log, compiled, env}} to the
+%% agent. `condition` is true | false | {error, Msg}; `log` is none | {ok, Text} | {error, Msg}.
+-spec decide(pid(), pid(), map()) -> ok.
+decide(Agent, Pid, #{names := Names, ctx := Ctx} = Plan) ->
+    _ = put(iridis_dbg_secret, maps:get(secret, Ctx)),
+    Result =
+        case iridis_dbg_vars:binding(Pid, top, Names, Ctx) of
+            {ok, Binding, Info} ->
+                Ctx1 = #{binding => Binding, info => Info, plan => Plan, env => maps:get(env, Plan)},
+                {CondR, Ctx2, C1} = run_part(maps:get(condition, Plan), condition, Ctx1, maps:get(compiled, Plan)),
+                {LogR, Ctx3, C2} = case {truthy(CondR), maps:get(log, Plan)} of
+                                       {true, LogP} when LogP =/= undefined ->
+                                           run_part(LogP, log, Ctx2, C1);
+                                       _ -> {none, Ctx2, C1}
+                                   end,
+                %% Text that may show a secret value of the binding is redacted (ADR 0572);
+                %% a false condition never pays for it.
+                Hide = fun(X) -> iridis_dbg_eval:redact(X, iridis_dbg_eval:secrets(Binding)) end,
+                #{condition => case CondR of
+                                   none -> true;
+                                   {ok, V} -> truthy(V);
+                                   E -> Hide(E)
+                               end,
+                  log => case LogR of
+                             {ok, Text} when is_binary(Text) -> {ok, Hide(Text)};
+                             {ok, Other} -> {ok, Hide(iridis_dbg_eval:log_text(Other))};
+                             none -> none;
+                             Else -> Hide(Else)
+                         end,
+                  compiled => C2, env => maps:get(env, Ctx3)};
+            {error, Why} ->
+                #{condition => {error, unreadable(Why)}, log => none,
+                  compiled => maps:get(compiled, Plan), env => undefined}
+        end,
+    Agent ! {iridis_dbg_decided, self(), Result},
+    ok.
+
+unreadable(running) -> <<"the process is not paused">>;
+unreadable(dead) -> <<"the process exited">>;
+unreadable(_) -> <<"the frame's variables could not be read">>.
+
+truthy({ok, V}) -> truthy(V);
+truthy(none) -> true;
+truthy(false) -> false;
+truthy(nil) -> false;
+truthy({error, _}) -> false;
+truthy(_) -> true.
+
+%% Runs one prepared part (condition or log) against the binding, compiling it for this
+%% set of variables first if needed (the compiled fun is cached by the agent).
+%% {none | {ok, V} | {error, Msg}, Ctx, Compiled}.
+run_part(undefined, _Kind, Ctx, Compiled) ->
+    {none, Ctx, Compiled};
+run_part(#{refs := Refs} = P, Kind, #{binding := Binding} = Ctx, Compiled) ->
+    Params = [{A, V} || A <- Refs, {N, V} <- Binding, N =:= atom_to_binary(A, utf8)],
+    Key = {Kind, [A || {A, _} <- Params]},
+    case maps:find(Key, Compiled) of
+        {ok, Fun} ->
+            {result(iridis_dbg_eval:run(Fun, [V || {_, V} <- Params]), Ctx), Ctx, Compiled};
+        error ->
+            {Env, Ctx1} = env_of(Ctx),
+            case iridis_dbg_eval:compile(P, [A || {A, _} <- Params], Env) of
+                {ok, Fun} ->
+                    {result(iridis_dbg_eval:run(Fun, [V || {_, V} <- Params]), Ctx1), Ctx1,
+                     Compiled#{Key => Fun}};
+                {error, #{message := Msg}} ->
+                    {{error, too_large_hint(Msg, Ctx1)}, Ctx1, Compiled}
+            end
+    end.
+
+result({ok, V}, _) -> {ok, V};
+result({error, #{message := M}}, _) -> {error, M}.
+
+%% "undefined variable "conn"" when the variable is only too large to copy says so.
+too_large_hint(Msg, #{info := #{too_large := [_ | _] = Big}}) ->
+    iolist_to_binary([Msg, " (too large to copy: ", lists:join(", ", Big), ")"]);
+too_large_hint(Msg, _) ->
+    Msg.
+
+env_of(#{env := Env} = Ctx) when Env =/= undefined ->
+    {Env, Ctx};
+env_of(#{plan := #{module := M, line := Line, ctx := C}} = Ctx) ->
+    File = maps:get(M, maps:get(sources, C, #{}), undefined),
+    case iridis_dbg_eval:env(File, M, Line) of
+        {ok, Env, _} -> {Env, Ctx#{env := Env}};
+        {error, _} -> {undefined_env(), Ctx}
+    end.
+
+undefined_env() ->
+    case iridis_dbg_eval:env(undefined, undefined, 1) of
+        {ok, Env, _} -> Env;
+        _ -> undefined
+    end.
+
+decided(D, Result, St0) ->
+    case maps:take(D, St0#st.deciders) of
+        {#{mon := Mon, timer := Timer, pid := Pid, mfa := {M, _, _} = MFA, line := Line, t := T,
+           key := Key, vsn := Vsn}, Ds} ->
+            erlang:demonitor(Mon, [flush]),
+            erlang:cancel_timer(Timer),
+            St1 = cache_env({M, Line}, maps:get(env, Result, undefined),
+                            cache_compiled(Key, Vsn, maps:get(compiled, Result, #{}),
+                                           St0#st{deciders = Ds})),
+            case maps:get(condition, Result) of
+                {error, Msg} ->
+                    bp_error(Pid, MFA, Line, T, Key, condition, Msg, St1);
+                false ->
+                    continue_hit(Pid, MFA, Line, T, St1);
+                true ->
+                    counted(Pid, MFA, Line, T, Key, maps:get(log, Result, none), St1)
+            end;
+        error ->
+            St0
+    end.
+
+%% A decider that crashed or timed out: the hit is a condition error.
+decider_failed(D, Msg, St0) ->
+    case maps:take(D, St0#st.deciders) of
+        {#{mon := Mon, timer := Timer, pid := Pid, mfa := MFA, line := Line, t := T, key := Key}, Ds} ->
+            exit(D, kill),
+            erlang:demonitor(Mon, [flush]),
+            erlang:cancel_timer(Timer),
+            bp_error(Pid, MFA, Line, T, Key, condition, Msg, St0#st{deciders = Ds});
+        error ->
+            St0
+    end.
+
+decided_crash(D, St) ->
+    _ = decider_failed(D, <<"internal debugger error">>, St),
+    ok.
+
+cache_compiled(Key, Vsn, Compiled, St) ->
+    case maps:find(Key, St#st.bps) of
+        {ok, #{vsn := Vsn} = Bp} -> St#st{bps = (St#st.bps)#{Key := Bp#{compiled => Compiled}}};
+        _ -> St
+    end.
+
+cache_env(_K, undefined, St) -> St;
+cache_env(K, Env, St) ->
+    Envs = case map_size(St#st.envs) >= ?MAX_ENVS of
+               true -> #{};
+               false -> St#st.envs
+           end,
+    St#st{envs = Envs#{K => Env}}.
+
+%% The condition passed (or there is none): the hit count decides, then the log point logs
+%% (and never pauses) or the process stops.
+counted(Pid, MFA, Line, T, Key, LogR, St0) ->
+    Bp = maps:get(Key, St0#st.bps),
+    N = maps:get(count, Bp, 0) + 1,
+    St1 = St0#st{bps = (St0#st.bps)#{Key := Bp#{count => N}}},
+    Pass = case maps:get(hit_count, Bp, undefined) of
+               undefined -> true;
+               {ge, H} -> N >= H;
+               {eq, H} -> N =:= H;
+               {every, H} -> N rem H =:= 0
+           end,
+    case {Pass, maps:is_key(log, Bp), LogR} of
+        {false, _, _} ->
+            continue_hit(Pid, MFA, Line, T, St1);
+        {true, false, _} ->
+            pause(Pid, MFA, Line, T, {breakpoint, Key}, end_step(Pid, St1));
+        {true, true, {ok, Text}} ->
+            continue_hit(Pid, MFA, Line, T, log(Pid, Key, Text, St1));
+        {true, true, {error, Msg}} ->
+            %% A log point never pauses; its error is reported.
+            continue_hit(Pid, MFA, Line, T, record_error(Pid, Key, log, Msg, St1));
+        {true, true, none} ->
+            continue_hit(Pid, MFA, Line, T, St1)
+    end.
+
+log(Pid, {M, Req} = Key, Text, St) ->
+    Now = erlang:monotonic_time(second),
+    {Sec, Count} = case St#st.logs of
+                       {Now, C} -> {Now, C};
+                       _ -> {Now, 0}
+                   end,
+    Bp = maps:get(Key, St#st.bps),
+    case Count < ?LOG_RATE of
+        true ->
+            event(log, #{module => M, line => Req, pid => Pid, text => Text,
+                         t => os:system_time(nanosecond)}, St),
+            St#st{logs = {Sec, Count + 1},
+                  bps = (St#st.bps)#{Key := Bp#{logged => maps:get(logged, Bp, 0) + 1}}};
+        false ->
+            St#st{logs = {Sec, Count},
+                  bps = (St#st.bps)#{Key := Bp#{log_dropped => maps:get(log_dropped, Bp, 0) + 1}}}
+    end.
+
+%% A condition that failed: the process stops there with the error (never skipped), and
+%% the breakpoint reports it.
+bp_error(Pid, MFA, Line, T, Key, Kind, Msg, St0) ->
+    St1 = record_error(Pid, Key, Kind, Msg, St0),
+    case Kind of
+        condition -> pause(Pid, MFA, Line, T, {breakpoint, Key, Msg}, end_step(Pid, St1));
+        log -> continue_hit(Pid, MFA, Line, T, St1)
+    end.
+
+record_error(Pid, {M, Req} = Key, Kind, Msg, St) ->
+    case maps:find(Key, St#st.bps) of
+        {ok, Bp} ->
+            N = maps:get(errors, Bp, 0) + 1,
+            event(breakpoint_error, #{module => M, line => Req, pid => Pid, kind => Kind,
+                                      message => Msg, errors => N}, St),
+            St#st{bps = (St#st.bps)#{Key := Bp#{errors => N, last_error => Msg}}};
+        error ->
+            St
+    end.
+
+%% ---------------------------------------------------------------------------------------
+%% Evaluate in frame (DBG-05; ADR 0570)
+
+%% One evaluator process per expression: it reads the frame's binding itself, evaluates,
+%% answers, and keeps the value for VALUE requests until the paused process resumes.
+evaluate(Pid, P, Which, Exprs, Opts, {ReplyTo, Tag}, St0) ->
+    Timeout = case maps:get(timeout_ms, Opts, ?EVAL_MS) of
+                  N when is_integer(N), N > 0 -> min(N, ?EVAL_MAX_MS);
+                  _ -> ?EVAL_MS
+              end,
+    Ref = make_ref(),
+    Mods = maps:get(mods, P, []),
+    {M, _, _} = maps:get(mfa, P),
+    Envs = maps:filter(fun({Mx, _}, _) -> lists:member(Mx, Mods) end, St0#st.envs),
+    Ctx = eval_ctx(lists:usort([M | Mods]), St0),
+    {St, _} = lists:foldl(
+                fun(Expr, {S, I}) ->
+                        Id = S#st.next_id,
+                        Prepared = case is_binary(Expr) andalso byte_size(Expr) =< 65536 of
+                                       true -> iridis_dbg_eval:prepare(expr, Expr);
+                                       false -> {error, #{kind => syntax, message => <<"expression too large">>}}
+                                   end,
+                        W = case Which of top -> top; F -> {frame, F} end,
+                        Job = #{pid => Pid, which => W, holder => holder(P, W),
+                                prepared => Prepared, expr => Expr, id => Id, ctx => Ctx,
+                                envs => Envs},
+                        {E, Mon} = spawn_monitor(?MODULE, evaluator, [self(), Job, #{}]),
+                        Timer = erlang:start_timer(Timeout, self(), {evaluator, E}),
+                        {S#st{next_id = Id + 1,
+                              evals = (S#st.evals)#{E => #{mon => Mon, timer => Timer, pid => Pid,
+                                                           req => Ref, index => I, id => Id,
+                                                           expr => Expr, done => false,
+                                                           timeout => Timeout}}},
+                         I + 1}
+                end, {St0, 0}, Exprs),
+    {noreply, St#st{eval_reqs = (St#st.eval_reqs)#{Ref => #{reply => {ReplyTo, Tag},
+                                                            left => length(Exprs),
+                                                            results => #{}}}}}.
+
+%% The evaluator's body.
+-spec evaluator(pid(), map(), map()) -> ok.
+evaluator(Agent, #{pid := Pid, which := Which, prepared := Prepared, expr := Expr, id := Id,
+                   ctx := Ctx, envs := Envs} = Job, _) ->
+    _ = put(iridis_dbg_secret, maps:get(secret, Ctx)),
+    AMon = erlang:monitor(process, Agent),
+    T0 = erlang:monotonic_time(microsecond),
+    {Answer, Value, EnvOut} =
+        case Prepared of
+            {error, #{kind := K, message := Msg}} ->
+                {#{ok => false, kind => K, message => Msg}, none, undefined};
+            {ok, #{refs := Refs} = P} ->
+                Names = [atom_to_binary(A, utf8) || A <- Refs],
+                case iridis_dbg_vars:held_binding(maps:get(holder, Job, none), Pid, Which, Names, Ctx) of
+                    {ok, Binding, #{mfa := {M, _, _}, line := Line} = Info} ->
+                        {Env, Out} = case maps:find({M, Line}, Envs) of
+                                         {ok, E} -> {E, undefined};
+                                         error ->
+                                             File = maps:get(M, maps:get(sources, Ctx, #{}), undefined),
+                                             case iridis_dbg_eval:env(File, M, Line) of
+                                                 {ok, E, _} -> {E, {{M, Line}, E}};
+                                                 _ -> {undefined_env(), undefined}
+                                             end
+                                     end,
+                        Params = [{A, V} || A <- Refs, {N, V} <- Binding, N =:= atom_to_binary(A, utf8)],
+                        Hidden = iridis_dbg_eval:secrets(Binding),
+                        case iridis_dbg_eval:compile(P, [A || {A, _} <- Params], Env) of
+                            {ok, Fun} ->
+                                case iridis_dbg_eval:run(Fun, [V || {_, V} <- Params]) of
+                                    {ok, V0} ->
+                                        %% Secret values of the binding never show as text.
+                                        V = iridis_dbg_eval:redact(V0, Hidden),
+                                        Masked = maps:get(masked, P),
+                                        {shown(V, Masked, Ctx), {V, Masked}, Out};
+                                    {error, #{kind := K, message := Msg}} ->
+                                        {#{ok => false, kind => K,
+                                           message => iridis_dbg_eval:redact(Msg, Hidden)}, none, Out}
+                                end;
+                            {error, #{kind := K, message := Msg}} ->
+                                {#{ok => false, kind => K,
+                                   message => too_large_hint(Msg, #{info => Info})}, none, Out}
+                        end;
+                    {error, Why} ->
+                        {#{ok => false, kind => unreadable, message => unreadable(Why)}, none, undefined}
+                end
+        end,
+    Us = erlang:monotonic_time(microsecond) - T0,
+    Agent ! {iridis_dbg_evaluated, self(), Answer#{expr => Expr, id => Id, us => Us}, EnvOut},
+    keep(AMon, Value, Ctx).
+
+%% A result as the IDE gets it: an `inspect` preview and a bounded copy (masked).
+shown(_V, true, _Ctx) ->
+    (iridis_dbg_vars:masked_answer())#{ok => true, preview => <<"*****">>};
+shown(V, false, Ctx) ->
+    Bounded = iridis_dbg_vars:select(V, #{}, bound_ctx(Ctx)),
+    Bounded#{ok => true, preview => iridis_dbg_vars:render_bounded(V, 4096)}.
+
+bound_ctx(#{bound := B} = Ctx) when is_function(B, 2) -> Ctx;
+bound_ctx(Ctx) -> maps:remove(bound, Ctx).
+
+%% Keeps the result for VALUE requests; ends with the agent or on `stop`.
+keep(AMon, Value, Ctx) ->
+    receive
+        {iridis_dbg_value, Req, ReplyTo, Tag} ->
+            R = case Value of
+                    none -> {error, gone};
+                    {_, true} -> {ok, iridis_dbg_vars:masked_answer()};
+                    {V, false} -> iridis_dbg_vars:answer(iridis_dbg_vars:select(V, Req, bound_ctx(Ctx)))
+                end,
+            ReplyTo ! {iridis_dbg_reply, Tag, R},
+            keep(AMon, Value, Ctx);
+        {'DOWN', AMon, process, _, _} ->
+            ok;
+        stop ->
+            ok
+    end.
+
+evaluated(E, Answer, Env, St0) ->
+    case maps:find(E, St0#st.evals) of
+        {ok, #{done := false, timer := Timer, pid := Pid, id := Id} = Ev} ->
+            erlang:cancel_timer(Timer),
+            St1 = case Env of
+                      {K, X} -> cache_env(K, X, St0);
+                      _ -> St0
+                  end,
+            St2 = case maps:get(ok, Answer, false) of
+                      true -> keep_result(Id, E, Pid, St1);
+                      false -> St1
+                  end,
+            finish_eval(Ev, Answer, St2#st{evals = (St2#st.evals)#{E := Ev#{done := true}}});
+        _ ->
+            St0
+    end.
+
+evaluator_failed(E, Why, St0) ->
+    case maps:take(E, St0#st.evals) of
+        {#{done := true, id := Id, mon := Mon}, Evals} ->
+            %% A keeper went away: its result is gone.
+            erlang:demonitor(Mon, [flush]),
+            St0#st{evals = Evals, results = maps:remove(Id, St0#st.results)};
+        {#{mon := Mon, timer := Timer, id := Id, expr := Expr, timeout := Tmo} = Ev, Evals} ->
+            exit(E, kill),
+            erlang:demonitor(Mon, [flush]),
+            erlang:cancel_timer(Timer),
+            Answer = case Why of
+                         timeout ->
+                             #{ok => false, kind => timeout,
+                               message => iolist_to_binary(io_lib:format(
+                                                             "the evaluation did not finish within ~b ms",
+                                                             [Tmo]))};
+                         {crashed, R} ->
+                             #{ok => false, kind => crashed,
+                               message => iridis_dbg_eval:message(exit, R, [])}
+                     end,
+            finish_eval(Ev, Answer#{expr => Expr, id => Id}, St0#st{evals = Evals});
+        error ->
+            St0
+    end.
+
+finish_eval(#{req := Ref, index := I}, Answer, St) ->
+    case maps:find(Ref, St#st.eval_reqs) of
+        {ok, #{reply := {ReplyTo, Tag}, left := Left, results := Rs}} ->
+            Rs1 = Rs#{I => Answer},
+            case Left - 1 of
+                0 ->
+                    reply(ReplyTo, Tag, {ok, #{results => [R || _ := R <- maps:iterator(Rs1, ordered)]}}),
+                    St#st{eval_reqs = maps:remove(Ref, St#st.eval_reqs)};
+                L ->
+                    St#st{eval_reqs = (St#st.eval_reqs)#{Ref := #{reply => {ReplyTo, Tag},
+                                                                 left => L, results => Rs1}}}
+            end;
+        error ->
+            St
+    end.
+
+%% At most ?MAX_RESULTS per paused process: the oldest keepers are stopped.
+keep_result(Id, E, Pid, St) ->
+    Results = (St#st.results)#{Id => #{keeper => E, pid => Pid}},
+    Mine = lists:sort([I || I := #{pid := P} <- Results, P =:= Pid]),
+    case length(Mine) > ?MAX_RESULTS of
+        true ->
+            [Old | _] = Mine,
+            #{keeper := K} = maps:get(Old, Results),
+            K ! stop,
+            St#st{results = maps:remove(Old, Results)};
+        false ->
+            St#st{results = Results}
+    end.
+
+%% The paused process resumed or exited: its results and pending evaluations go.
+drop_results(Pid, St) ->
+    Gone = [E || E := #{pid := P} <- St#st.evals, P =:= Pid],
+    lists:foldl(fun(E, S) ->
+                        case maps:get(E, S#st.evals) of
+                            #{done := true, mon := Mon, id := Id} ->
+                                erlang:demonitor(Mon, [flush]),
+                                E ! stop,
+                                S#st{evals = maps:remove(E, S#st.evals),
+                                     results = maps:remove(Id, S#st.results)};
+                            #{} ->
+                                evaluator_failed(E, {crashed, <<"the process resumed">>}, S)
+                        end
+                end, St, Gone).
+
+%% ---------------------------------------------------------------------------------------
+%% Value pages of variables (DBG-05; ADRs 0294, 0570)
+
+spawn_value_reader(Pid, P, Which, Var, Req, {ReplyTo, Tag}, St) ->
+    {M, _, _} = maps:get(mfa, P),
+    Ctx = eval_ctx(lists:usort([M | maps:get(mods, P, [])]), St),
+    W = case Which of top -> top; F -> {frame, F} end,
+    Job = #{pid => Pid, which => W, var => Var, holder => holder(P, W), req => Req, ctx => Ctx, reply => {ReplyTo, Tag}},
+    {A, Mon} = spawn_monitor(?MODULE, value_reader, [self(), Job, #{}]),
+    Timer = erlang:start_timer(?VALUE_MS, self(), {aux, A}),
+    St#st{aux = (St#st.aux)#{A => #{mon => Mon, timer => Timer, reply => {ReplyTo, Tag}}}}.
+
+-spec value_reader(pid(), map(), map()) -> ok.
+value_reader(Agent, #{pid := Pid, which := Which, var := Var, req := Req, ctx := Ctx,
+                      reply := {ReplyTo, Tag}} = Job, _) ->
+    _ = put(iridis_dbg_secret, maps:get(secret, Ctx)),
+    R = iridis_dbg_vars:held_value(maps:get(holder, Job, none), Pid, Which, Var, Req, bound_ctx(Ctx)),
+    ReplyTo ! {iridis_dbg_reply, Tag, R},
+    Agent ! {iridis_dbg_aux_done, self()},
+    ok.
+
+aux_done(A, St) ->
+    case maps:take(A, St#st.aux) of
+        {#{mon := Mon, timer := Timer}, Aux} ->
+            erlang:demonitor(Mon, [flush]),
+            erlang:cancel_timer(Timer),
+            St#st{aux = Aux};
+        error ->
+            St
+    end.
+
+aux_timeout(A, St) ->
+    case maps:take(A, St#st.aux) of
+        {#{mon := Mon, reply := {ReplyTo, Tag}}, Aux} ->
+            exit(A, kill),
+            erlang:demonitor(Mon, [flush]),
+            reply(ReplyTo, Tag, {error, timeout}),
+            St#st{aux = Aux};
+        error ->
+            St
+    end.
+
+aux_down(A, St) ->
+    case maps:take(A, St#st.aux) of
+        {#{timer := Timer, reply := {ReplyTo, Tag}}, Aux} ->
+            erlang:cancel_timer(Timer),
+            %% It answered before it exited, unless it crashed: then this is the answer.
+            reply(ReplyTo, Tag, {error, internal}),
+            St#st{aux = Aux};
+        error ->
+            St
+    end.
+
+%% ---------------------------------------------------------------------------------------
 %% Detach: lines off, everyone resumed, disk code back, slot freed.
 
 detach(St) ->
@@ -1277,6 +2022,9 @@ detach(St) ->
                          end
                  end, St#st.mods),
     maps:foreach(fun(R, _) -> exit(R, kill) end, St#st.readers),
+    [exit(R, kill) || _ := P <- St#st.paused, R <- maps:values(maps:get(holders, P, #{}))],
+    [exit(P, kill) || P <- maps:keys(St#st.deciders) ++ maps:keys(St#st.evals)
+                          ++ maps:keys(St#st.aux)],
     Resumed = maps:size(St#st.paused),
     Guard = St#st.guard,
     GMon = erlang:monitor(process, Guard),

@@ -319,6 +319,20 @@ Expected: `1 passed`, with 17 `ok` lines: one per step scenario, the two process
 at once, and run to an unbreakable line. Each `ok` line ends with the stops it saw. After
 them comes a small table of step latencies. Please send the whole output, pass or fail.
 
+Then variables and evaluation (DBG-05), in the same shell.
+
+```sh
+IRIDIS_ELIXIR_TESTS=1 cargo test --release -p ide-debug --test values_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `4 passed`. It checks the variables table (rebinding with earlier values, a
+macro's own `tmp` beside yours), `Map.keys(conn.params)` and `get_format(conn)` in the
+Phoenix controller while the paused process's reductions stay the same, that passwords
+and tokens stay `*****` in results, pages, watches and log lines, and conditions, hit
+counts and log points. Near the top it prints `per hit: false condition … us, hit count
+only … us, log point … us` (about 23, 2 and 79 µs here). Please send the whole output,
+pass or fail.
+
 ## Refactoring (C-19)
 
 Rename and restructure Elixir code with a preview of every file it changes, applied as one
@@ -417,7 +431,9 @@ It works as described in README-windows.md ("Debugger"), with Xcode's keys:
   offers **Open Toolchain…** (`docs/demo/img/dbg10-needs-otp29-dark.png`).
 - Screenshots: `docs/demo/img/dbg10-stopped-dark.png` (a stop), `dbg10-step-light.png`
   (after Step Over), `dbg10-two-paused-dark.png` (non-stop),
-  `dbg10-breakpoint-editor-light.png` (right-click a breakpoint).
+  `dbg10-breakpoint-editor-light.png` (right-click a breakpoint). The breakpoint editor's
+  Condition, Log Message and Hit Count, the Watches tab and the Console tab are DBG-05's
+  (README-windows.md, "Debugger").
 - **IntelliJ keys instead:** add these lines to `keymap.txt` (*Open Keymap File*):
 
   ```
@@ -441,6 +457,24 @@ Please check on your Mac:
    announced without taking your selection.
 4. Tell us how the stop, the stack and the variables read next to Xcode's debug area, in
    light and dark.
+5. Right-click the dot on line 7 and type the **Condition** `conn.params["page"] == "2"`,
+   then press Enter. The dot gets an `=`. Open /products: it does not stop. Open
+   /products?page=2: it stops.
+6. While it is paused, type `Map.keys(conn.params)` in the line under the Debug view's
+   tabs and press Enter. The **Console** tab opens with `Map.keys(conn.params) = ["page"]`.
+   Hover the row for the whole value and how long it took.
+7. In the **Watches** tab, add `conn.request_path`. It shows `"/products"` now and at
+   every later stop.
+8. Right-click line 9, set the **Log Message** `format #{get_format(conn)}` and press
+   Enter. The dot becomes a diamond. Reload the page: it does not wait, and the Console
+   tab shows `format html` with a diamond.
+9. Change line 7's condition to `conn.nope == 1`. At the next request it stops anyway,
+   and a notice says "Breakpoint condition failed". The dot shows `!`, and its tooltip and
+   the Breakpoints tab show the error.
+10. Revoke the folder's trust. The console line and the Condition and Log Message
+   fields now say the folder must be trusted. Hit Count still works.
+11. Tell us how the console, the watches and the breakpoint editor compare with Xcode's
+    (`po` in the debug console, breakpoint conditions and actions).
 
 ## Keyboard shortcuts on macOS
 

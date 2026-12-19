@@ -117,7 +117,7 @@ encode_event(_) -> error.
 -spec result(term()) -> {error, non_neg_integer(), binary(), iodata()} | none.
 result({error, noproc}) -> err(?E_NOT_FOUND, <<"no such process">>);
 result({error, too_many}) -> err(?E_BAD_REQUEST, <<"at most 16 processes are recorded at once">>);
-result({error, unavailable}) -> err(?E_FAILED, <<"this part of the debugger is not running">>);
+result({error, beam_unavailable}) -> err(?E_FAILED, <<"this part of the debugger is not running">>);
 result({error, raise_stop}) ->
     err(?E_FAILED, <<"a process stopped at a raise can only continue">>);
 result(_) -> none.
