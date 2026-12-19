@@ -26,7 +26,11 @@
 %%   * Secrets (ADR 0572): a result whose expression ends in a secret name (`password`,
 %%     `user.token`, `opts[:api_key]`, `Map.get(m, :secret)`) is masked whole; other results
 %%     are masked by key when rendered or bounded. Log templates mask such interpolations
-%%     without evaluating them. Error messages are formatted from masked copies.
+%%     without evaluating them. Error messages are formatted from masked copies. And the
+%%     values the binding holds under secret names (`password = "hunter2"`, a map's
+%%     `:api_token`) are redacted wherever they show up as text: an evaluation's preview,
+%%     its value's strings, an error message (`raise inspect(account)`), a log message
+%%     (secrets/1, redact/2).
 %%   * Diagnostics (warnings, compile errors) are captured, never printed on the VM's
 %%     standard error.
 %%
@@ -39,7 +43,7 @@
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
 -export([eval/3, prepare/2, compile/3, run/2, env/3, mask_text/2, log_text/1,
-         secret_expr/2, message/3, preview/2]).
+         secret_expr/2, message/3, preview/2, secrets/1, redact/2]).
 
 %% Directives applied at most, and `use` expansion depth.
 -define(MAX_DIRECTIVES, 256).
@@ -48,6 +52,11 @@
 -define(MESSAGE_BYTES, 2000).
 -define(LOG_BYTES, 4096).
 -define(DEFAULT_TIMEOUT, 5000).
+%% Secret values collected from a binding: at most this many, of 4 to 4,096 bytes, found
+%% within this many nodes.
+-define(MAX_SECRETS, 64).
+-define(SECRET_NODES, 20000).
+-define(REDACT_NODES, 20000).
 
 -type prepared() :: #{kind := expr | log, quoted := term(), refs := [atom()],
                       masked := boolean(), source := binary()}.
@@ -101,9 +110,11 @@ eval_here(Source, Binding, Opts) ->
                                         {Nb, V} <- Binding, Nb =:= N],
                     case compile(P, [A || {A, _} <- Params], Env) of
                         {ok, Fun} ->
+                            Hidden = secrets(Binding),
                             case run(Fun, [V || {_, V} <- Params]) of
-                                {ok, V} -> {ok, #{value => V, masked => maps:get(masked, P)}};
-                                Error -> Error
+                                {ok, V} -> {ok, #{value => redact(V, Hidden),
+                                                  masked => maps:get(masked, P)}};
+                                Error -> redact(Error, Hidden)
                             end;
                         Error ->
                             Error
@@ -236,6 +247,86 @@ refs(_, Acc) ->
 
 %% ---------------------------------------------------------------------------------------
 %% Secrets
+
+%% The strings a binding holds under secret names: the values of secret-named variables,
+%% of secret map keys and struct fields, of secret keyword keys (with everything inside
+%% them). Binaries of 4 to 4,096 bytes; at most ?MAX_SECRETS.
+-spec secrets([{binary(), term()}]) -> [binary()].
+secrets(Binding) ->
+    F = secret_fun(),
+    {Acc, _} = lists:foldl(
+                 fun({Name, V}, {A, N}) ->
+                         case secret(F, strip(Name)) of
+                             true -> all_strings(V, A, N);
+                             false -> under_secrets(V, F, A, N)
+                         end
+                 end, {[], ?SECRET_NODES}, Binding),
+    lists:sublist(lists:usort(Acc), ?MAX_SECRETS).
+
+strip(<<"_", N/binary>>) -> strip(N);
+strip(N) -> N.
+
+under_secrets(_, _, A, N) when N =< 0 -> {A, N};
+under_secrets(V, F, A, N) when is_map(V) ->
+    maps:fold(fun(K, X, {A0, N0}) ->
+                      case secret(F, K) of
+                          true -> all_strings(X, A0, N0 - 1);
+                          false -> under_secrets(X, F, A0, N0 - 1)
+                      end
+              end, {A, N}, V);
+under_secrets([{K, X} | T], F, A, N) when is_atom(K) ->
+    {A1, N1} = case secret(F, K) of
+                   true -> all_strings(X, A, N - 1);
+                   false -> under_secrets(X, F, A, N - 1)
+               end,
+    under_secrets(T, F, A1, N1);
+under_secrets([H | T], F, A, N) ->
+    {A1, N1} = under_secrets(H, F, A, N - 1),
+    under_secrets(T, F, A1, N1);
+under_secrets(V, F, A, N) when is_tuple(V) ->
+    under_secrets(tuple_to_list(V), F, A, N - 1);
+under_secrets(_, _, A, N) ->
+    {A, N - 1}.
+
+all_strings(_, A, N) when N =< 0 -> {A, N};
+all_strings(B, A, N) when is_binary(B), byte_size(B) >= 4, byte_size(B) =< 4096 -> {[B | A], N - 1};
+all_strings(V, A, N) when is_map(V) -> all_strings(maps:values(V), A, N - 1);
+all_strings([H | T], A, N) ->
+    {A1, N1} = all_strings(H, A, N - 1),
+    all_strings(T, A1, N1);
+all_strings(V, A, N) when is_tuple(V) -> all_strings(tuple_to_list(V), A, N - 1);
+all_strings(_, A, N) -> {A, N - 1}.
+
+%% Term with every occurrence of the Secrets in its binaries replaced by `*****`
+%% (bounded: at most ?REDACT_NODES nodes are visited).
+-spec redact(term(), [binary()]) -> term().
+redact(T, []) ->
+    T;
+redact(T, Secrets) ->
+    P = binary:compile_pattern(Secrets),
+    {Out, _} = redact(T, P, ?REDACT_NODES),
+    Out.
+
+redact(T, _P, N) when N =< 0 -> {T, N};
+redact(B, P, N) when is_binary(B) ->
+    case binary:match(B, P) of
+        nomatch -> {B, N - 1};
+        _ -> {binary:replace(B, P, <<"*****">>, [global]), N - 1}
+    end;
+redact([H | T], P, N) ->
+    {H1, N1} = redact(H, P, N - 1),
+    {T1, N2} = redact(T, P, N1),
+    {[H1 | T1], N2};
+redact(M, P, N) when is_map(M) ->
+    maps:fold(fun(K, V, {Acc, N0}) ->
+                      {V1, N1} = redact(V, P, N0 - 1),
+                      {Acc#{K => V1}, N1}
+              end, {#{}, N}, M);
+redact(T, P, N) when is_tuple(T) ->
+    {L, N1} = redact(tuple_to_list(T), P, N - 1),
+    {list_to_tuple(L), N1};
+redact(T, _P, N) ->
+    {T, N - 1}.
 
 secret_fun() ->
     case get(iridis_dbg_secret) of

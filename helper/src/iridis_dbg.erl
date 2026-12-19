@@ -1504,15 +1504,19 @@ decide(Agent, Pid, #{names := Names, ctx := Ctx} = Plan) ->
                                            run_part(LogP, log, Ctx2, C1);
                                        _ -> {none, Ctx2, C1}
                                    end,
+                %% Text that may show a secret value of the binding is redacted (ADR 0572);
+                %% a false condition never pays for it.
+                Hide = fun(X) -> iridis_dbg_eval:redact(X, iridis_dbg_eval:secrets(Binding)) end,
                 #{condition => case CondR of
                                    none -> true;
                                    {ok, V} -> truthy(V);
-                                   E -> E
+                                   E -> Hide(E)
                                end,
                   log => case LogR of
-                             {ok, Text} when is_binary(Text) -> {ok, Text};
-                             {ok, Other} -> {ok, iridis_dbg_eval:log_text(Other)};
-                             Else -> Else
+                             {ok, Text} when is_binary(Text) -> {ok, Hide(Text)};
+                             {ok, Other} -> {ok, Hide(iridis_dbg_eval:log_text(Other))};
+                             none -> none;
+                             Else -> Hide(Else)
                          end,
                   compiled => C2, env => maps:get(env, Ctx3)};
             {error, Why} ->
@@ -1758,14 +1762,18 @@ evaluator(Agent, #{pid := Pid, which := Which, prepared := Prepared, expr := Exp
                                              end
                                      end,
                         Params = [{A, V} || A <- Refs, {N, V} <- Binding, N =:= atom_to_binary(A, utf8)],
+                        Hidden = iridis_dbg_eval:secrets(Binding),
                         case iridis_dbg_eval:compile(P, [A || {A, _} <- Params], Env) of
                             {ok, Fun} ->
                                 case iridis_dbg_eval:run(Fun, [V || {_, V} <- Params]) of
-                                    {ok, V} ->
+                                    {ok, V0} ->
+                                        %% Secret values of the binding never show as text.
+                                        V = iridis_dbg_eval:redact(V0, Hidden),
                                         Masked = maps:get(masked, P),
                                         {shown(V, Masked, Ctx), {V, Masked}, Out};
                                     {error, #{kind := K, message := Msg}} ->
-                                        {#{ok => false, kind => K, message => Msg}, none, Out}
+                                        {#{ok => false, kind => K,
+                                           message => iridis_dbg_eval:redact(Msg, Hidden)}, none, Out}
                                 end;
                             {error, #{kind := K, message := Msg}} ->
                                 {#{ok => false, kind => K,

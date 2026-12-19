@@ -441,9 +441,9 @@ fn variables_and_evaluation_on_phoenix() {
     }
 
     // Large values page lazily, through the same TermView as the state inspector.
-    set_at(&s, VARS, 116, BreakpointOptions::default());
+    set_at(&s, VARS, 115, BreakpointOptions::default());
     vm.cmd("run Vars.large 500");
-    let p = paused_at(&s, 116, None);
+    let p = paused_at(&s, 115, None);
     let h = p.handle;
     let base = value(&s, h, var("list"), vec![], 0).unwrap();
     let mut view: TermView<TermPart> = TermView::new(base);
@@ -460,11 +460,12 @@ fn variables_and_evaluation_on_phoenix() {
     };
     assert_eq!(first, Some(req.offset as i64 + 1));
     view.attach(&req, page);
-    // A map page by key.
-    let m = value(&s, h, var("map"), vec![PathStep::IntKey(7)], 0).unwrap();
+    // A map result, by key.
+    let r = eval(&s, h, None, "Map.new(list, &{&1, &1 * &1})");
+    let m = value(&s, h, ValueTarget::Result(r.id), vec![PathStep::IntKey(7)], 0).unwrap();
     assert_eq!(m.tree().as_int(m.root()), Some(49));
     resume(&s, h);
-    clear(&s, VARS, 116);
+    clear(&s, VARS, 115);
 }
 
 #[test]
