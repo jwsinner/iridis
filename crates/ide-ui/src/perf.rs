@@ -106,10 +106,11 @@ pub fn terminal_driver() -> Option<&'static std::path::Path> {
 /// its toolchain usable and the file visible, the app fetches dependencies if `deps/` is
 /// missing (through the job queue), starts an instrumented Run (`mix phx.server` on the
 /// Phoenix fixture), waits for the server on `PORT` and for Expert to settle, types a
-/// marker at the top of the active file and saves it. It then makes the request a browser's
-/// live reload would make (`GET /products`; Phoenix's code reloader compiles on it), marks
-/// [`Phase::AppResponseOk`] when the response shows the marker, and
-/// [`Phase::AppReflected`] once the frame showing the session's "reloaded" state is drawn.
+/// marker at the top of the active file and saves it. Once the edit is on disk, a thread
+/// makes the request a browser's live reload would make (`GET /products`; Phoenix's code
+/// reloader compiles on it). It marks [`Phase::AppResponseOk`] when the response shows the
+/// marker, and [`Phase::AppReflected`] once the frame showing the session's "reloaded"
+/// state is drawn.
 pub fn app_driver() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("IRIDIS_PERF_APP").is_some_and(|v| !v.is_empty()))

@@ -48,8 +48,11 @@ A.
      ADR 0275) and 300 ms;
    - **Edit:** type the marker `c10x<pid>` and a space at the top of the opened template,
      then save;
-   - **Request:** on the editor's `Saved` event, mark `app.reload_requested` and make the
-     request from a background thread;
+   - **Request:** a driver thread watches the file. As soon as the edit is on disk it
+     marks `app.reload_requested` and makes the request. In a browser, the request follows
+     the file on disk (Phoenix's watcher, then LiveReload), not the IDE's `Saved` event. A
+     first version waited for `Saved` on the UI thread and so counted one to three frame
+     presents on Intel under Xvfb that are not on the user's path;
    - **End:** `app.compiled` comes from the session's own VM pid, and `save.app_reflected`
      from the frame.
 
@@ -61,10 +64,11 @@ A.
 # ---- Save to app reflected (C-10, ADR 0472) ---------------------------------------------
 # IRIDIS_PERF_APP=1: the app fetches deps if there are none, starts the project's run
 # (`mix phx.server`), waits for HTTP 200 on GET /products and for Expert to settle, types a
-# marker at the top of the opened template, saves it, and makes the request a browser's live
-# reload would make. Phoenix's code reloader compiles the template in the running VM and Mix
-# broadcasts the compile; the app quits when the "reloaded" badge is drawn and the response
-# has the marker. s2f.app.ide is the IDE's share; the compile is toolchain time (ADR 0111).
+# marker at the top of the opened template and saves it. Once the edit is on disk it makes
+# the request a browser's live reload would make. Phoenix's code reloader compiles the
+# template in the running VM and Mix broadcasts the compile; the app quits when the
+# "reloaded" badge is drawn and the response has the marker. s2f.app.ide is the IDE's
+# share; the compile is toolchain time (ADR 0111).
 # Warm: the copy keeps _build and deps between runs; the warm-up run compiles dev.
 [[scenario]]
 name = "s2f-app-phoenix"
