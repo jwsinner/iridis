@@ -99,6 +99,7 @@ We build **A**: our own non-stop agent on `erl_debugger`.
   ADR 0490 makes loading debug code unsafe. The gate is a version check, not a probe.
   Re-test each new OTP 28 patch with the reproducer, and lift the gate (with the 28
   `get_debug_info` shape) only if it is fixed.
+- **Upstream (2026-12-19):** related to [erlang/otp#10557](https://github.com/erlang/otp/issues/10557), which is closed and fixed for OTP 29 only (maintainer: "I only plan to fix this for OTP 29"). A standalone reproducer and a draft comment are in `docs/upstream/otp-28-beam-debug-info-literal-abort.md`. The OTP 29+ gate stands.
 - **Maintenance of the experimental API:**
   - one adapter module per OTP major for `code:get_debug_info/1` and the disassembly table
     (ADR 0492);

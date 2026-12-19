@@ -6,7 +6,11 @@
 ## Context
 The lead's constraint for DBG-02: the founder may later want other editors to use the
 debugger, or to publish it as its own package (a licensing decision, F-02). The engine
-must not be tied to the Iridis helper or its framed channel.
+must not be tied to the Iridis helper or its framed channel. The founder then decided
+(2026-12-19, DBG-00 in tickets.md) that the debugger stays Iridis-only through the alpha:
+no DAP adapter and no separate package, but the engine stays separable so that a later
+release is cheap. This ADR is that separation; the DAP notes below are for that later
+decision, not alpha work.
 
 ## Alternatives
 
