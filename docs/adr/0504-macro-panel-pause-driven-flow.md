@@ -1,6 +1,6 @@
 # 0504 — The macro panel: a side panel driven by the typing pause, with example calls for authoring
 
-**Status:** accepted
+**Status:** accepted; the typing pause is superseded by ADR 0580 (C-18b: latest wins, no pause).
 **Date:** 2026-12-19 · **Decided by:** the C-18 agent · **Tickets:** C-18
 
 ## Context

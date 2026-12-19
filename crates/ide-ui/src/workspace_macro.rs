@@ -1,13 +1,16 @@
 //! The macro viewer in the window (C-18; ADRs 0500-0504): the panel beside the editors, its
-//! scratch VM, and the debounced expansion of the call under the cursor or of an example
-//! call to the macro being edited.
+//! scratch VM, and the expansion of the call under the cursor or of an example call to the
+//! macro being edited, following every edit (C-18b; ADR 0580).
 //!
-//! **Nothing on the keystroke path.** An edit or a cursor move only stamps the time
-//! ([`Workspace::macro_edited`]); one timer per pause reads the buffer
-//! ([`Editors::macro_cursor`](crate::editor::Editors::macro_cursor)) and queues a request.
-//! The scratch VM's worker thread runs it, decodes the answer and parses its highlighting;
-//! the UI thread only swaps the result in. A request whose buffer, cursor, example and depth
-//! are those of the last one is not sent.
+//! **Latest wins, no pause.** An edit or a cursor move ([`Workspace::macro_edited`]) sends
+//! a request at the end of the current turn of the event loop, unless one is in flight: then
+//! it only marks the newest state as wanted, and the answer's arrival sends it. So at most
+//! one request is in flight and one is queued (as a flag: the queued request is built from
+//! the buffer when it is sent, so it is always the newest). The keystroke itself pays a
+//! flag and, at most once per turn, a spawned task. The scratch VM's worker thread runs the
+//! request, decodes the answer and parses its highlighting; the UI thread applies the
+//! difference to the output. A request whose buffer, cursor, example and depth are those
+//! of the last one is not sent.
 //!
 //! **Trust (G9).** The service starts only with the token and toolchain from
 //! [`ProjectServices::mix_context`](crate::services::ProjectServices::mix_context), and only
@@ -29,11 +32,15 @@ use ide_runtime::macros::{Caller, DEFAULT_TIMEOUT, ExpandMode, ExpandRequest, Ou
 
 use super::Workspace;
 use crate::editor::{Authoring, MacroCursor, MacroMarks, line_range};
-use crate::macro_ui::{Blocked, Example, Examples, MacroPanel, MacroPanelEvent, VmLine, driver};
+use crate::macro_ui::{
+    Blocked, DIFF_APPLY_MAX, Example, Examples, MacroPanel, MacroPanelEvent, VmLine, diff_span,
+    driver,
+};
 
-/// Typing pause before the expansion is redone. The editor's own pause (symbols, outline)
-/// is 150 ms; this is a little longer so a burst of keys costs one expansion.
-pub const MACRO_PAUSE: Duration = Duration::from_millis(200);
+/// A request in flight longer than this is superseded by a newer edit (the service cancels
+/// it): a macro that loops or crawls does not hold the panel until its deadline. Normal
+/// expansions take 10-100 ms, so below this an edit waits for the answer instead (ADR 0580).
+const SUPERSEDE_AFTER: Duration = Duration::from_millis(1000);
 /// How long the scratch VM may take to boot (a cold `mix run` of a large project).
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// Call sites listed for a macro.
@@ -83,7 +90,7 @@ enum ExampleKey {
 /// The request in flight.
 struct Inflight {
     serial: u64,
-    /// When the pause ended (the panel latency is measured from here).
+    /// When it was sent (the panel's latency figure is measured from here).
     fired: Instant,
     /// The buffer the request was made from, and its version.
     path: PathBuf,
@@ -112,9 +119,14 @@ pub(super) struct MacroUi {
     /// Bumped whenever the service is replaced: messages of an older one are ignored.
     generation: u64,
     drain: Option<Task<()>>,
-    timer: Option<Task<()>>,
-    changed_at: Option<Instant>,
+    /// A send at the end of this turn of the event loop (several edits in one turn send
+    /// once).
+    pending: Option<Task<()>>,
+    /// An edit arrived while a request was in flight: send the newest state on its answer.
+    queued: bool,
     serial: u64,
+    /// Requests sent while another was in flight (the driver's check of latest-wins).
+    superseded: u64,
     inflight: Option<Inflight>,
     last_key: Option<Key>,
     examples: Option<ExampleSearch>,
@@ -164,7 +176,8 @@ impl Workspace {
     fn macro_close(&mut self, cx: &mut Context<Self>) {
         self.macro_stop_service();
         self.macro_ui.panel = None;
-        self.macro_ui.timer = None;
+        self.macro_ui.pending = None;
+        self.macro_ui.queued = false;
         self.macro_ui.inflight = None;
         self.macro_ui.last_key = None;
         self.macro_ui.examples = None;
@@ -312,6 +325,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (tx, rx) = async_channel::unbounded::<Msg>();
+        // The last expansion's call and text: the panel applies a small change as a
+        // difference and reparses only that (ADR 0581), so the whole parse is skipped then.
+        let mut last: Option<(String, String, u32, String)> = None;
         let service = MacroService::start(
             cfg,
             Box::new(move |ev| {
@@ -321,7 +337,23 @@ impl Workspace {
                         // The highlighting parse, here rather than on the UI thread.
                         let parse = match &result {
                             Ok(o) => match o.as_ref() {
-                                Outcome::Expanded(e) => Some(Box::new(ParsedFile::new(&e.text))),
+                                Outcome::Expanded(e) => {
+                                    let small = last.as_ref().is_some_and(|(m, n, l, t)| {
+                                        (m, n, *l) == (&e.call.module, &e.call.name, e.call.line)
+                                            && !t.is_empty()
+                                            && {
+                                                let (r, n) = diff_span(t, &e.text);
+                                                r.len() + n.len() <= DIFF_APPLY_MAX
+                                            }
+                                    });
+                                    last = Some((
+                                        e.call.module.clone(),
+                                        e.call.name.clone(),
+                                        e.call.line,
+                                        e.text.clone(),
+                                    ));
+                                    (!small).then(|| Box::new(ParsedFile::new(&e.text)))
+                                }
                                 Outcome::Failed(_) => None,
                             },
                             Err(_) => None,
@@ -354,43 +386,40 @@ impl Workspace {
         self.macro_fire(window, cx);
     }
 
-    /// An edit, a cursor move or another tab: expand again when typing pauses.
+    /// An edit, a cursor move or another tab: expand again, latest wins (ADR 0580).
     pub(super) fn macro_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.macro_ui.panel.is_none() {
             return;
         }
-        self.macro_ui.changed_at = Some(Instant::now());
-        if self.macro_ui.timer.is_some() {
+        if self
+            .macro_ui
+            .inflight
+            .as_ref()
+            .is_some_and(|i| i.fired.elapsed() < SUPERSEDE_AFTER)
+        {
+            // Sent when the answer arrives, from the buffer as it is then.
+            self.macro_ui.queued = true;
             return;
         }
-        self.macro_ui.timer = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let wait = this
-                    .update(cx, |this, _| {
-                        let since = this
-                            .macro_ui
-                            .changed_at
-                            .map_or(MACRO_PAUSE, |t| t.elapsed());
-                        MACRO_PAUSE.saturating_sub(since)
-                    })
-                    .unwrap_or_default();
-                if wait.is_zero() {
-                    break;
-                }
-                cx.background_executor().timer(wait).await;
-            }
+        if self.macro_ui.pending.is_some() {
+            return;
+        }
+        // At the end of this turn: the keystroke's own handlers (and any further keys in
+        // the same batch of input) run first, and the request reads the buffer once.
+        self.macro_ui.pending = Some(cx.spawn_in(window, async move |this, cx| {
             let _ = this.update_in(cx, |this, window, cx| {
-                this.macro_ui.timer = None;
+                this.macro_ui.pending = None;
                 this.macro_fire(window, cx);
             });
         }));
     }
 
-    /// The pause ended: build the request for the cursor, unless it is the last one.
+    /// Builds the request for the cursor and sends it, unless it is the last one.
     fn macro_fire(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.macro_ui.panel().cloned() else {
             return;
         };
+        self.macro_ui.queued = false;
         let fired = Instant::now();
         let cursor = self.editors.read(cx).macro_cursor(cx);
         let Some(cur) = cursor else {
@@ -481,6 +510,9 @@ impl Workspace {
             // Not started (yet): the request is made again once it is.
             return;
         };
+        if self.macro_ui.inflight.is_some() {
+            self.macro_ui.superseded += 1;
+        }
         self.macro_ui.serial += 1;
         let serial = self.macro_ui.serial;
         service.expand(serial, req);
@@ -580,7 +612,7 @@ impl Workspace {
                     panel.update(cx, |p, cx| {
                         p.show(Arc::new(e), parse.map(|p| *p), latency, window, cx)
                     });
-                    log::debug!("macro.expand: pause to panel {latency:?}");
+                    log::debug!("macro.expand: send to panel {latency:?}");
                 }
                 Outcome::Failed(err) => {
                     if current && err.line > 0 && self.macro_error_file(&err.file, &inflight.path) {
@@ -608,39 +640,34 @@ impl Workspace {
         panel.update(cx, |p, cx| p.set_busy(false, cx));
         self.macro_set_marks(marks, cx);
         if driver::spec().is_some() {
-            self.macro_record_applied(inflight.fired, expanded, window, cx);
+            self.macro_record_applied(&inflight, current, expanded, window);
+        }
+        // Latest wins: the edits made while this one ran, as one request.
+        if self.macro_ui.queued {
+            self.macro_fire(window, cx);
         }
     }
 
-    /// The driver's record: the answer is in the panel now; the frame after the next one
-    /// starts once the frame showing it was drawn and presented.
+    /// The driver's record: the answer is in the panel now; the panel's next paint shows it.
     fn macro_record_applied(
         &mut self,
-        fired: Instant,
+        inflight: &Inflight,
+        current: bool,
         expanded: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
     ) {
         let count = self.macro_ui.applied.map_or(0, |a| a.count) + 1;
         self.macro_ui.applied = Some(driver::Applied {
             count,
-            fired,
+            fired: inflight.fired,
             applied: Instant::now(),
+            frame: None,
             painted: None,
             expanded,
+            current,
         });
-        let weak = cx.entity().downgrade();
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, cx| {
-                let _ = weak.update(cx, |this, _| {
-                    if let Some(a) = &mut this.macro_ui.applied
-                        && a.count == count
-                    {
-                        a.painted = Some(Instant::now());
-                    }
-                });
-            });
-        });
+        driver::expect_paint(count);
+        window.on_next_frame(move |_, _| driver::frame_started(count));
         window.refresh();
     }
 
@@ -1071,7 +1098,14 @@ async fn macro_drive(
     ws: WeakEntity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> String {
-    let get = |cx: &mut App| ws.upgrade().map(|w| w.read(cx).macro_ui.applied);
+    let get = |cx: &mut App| {
+        ws.upgrade().map(|w| {
+            w.read(cx).macro_ui.applied.map(|mut a| {
+                (a.frame, a.painted) = driver::painted_for(a.count);
+                a
+            })
+        })
+    };
     // The toolchain and the trust token (an untrusted folder: the panel says why).
     let ready = wait_until(cx, Duration::from_secs(180), |_, cx| {
         ws.upgrade().is_none_or(|w| {
@@ -1148,38 +1182,97 @@ async fn macro_drive(
         .update(|_, cx| ws.upgrade().and_then(|w| w.read(cx).macro_ui.boot))
         .ok()
         .flatten();
+    let _ = cx.update(|window, _| driver::start_pacer(window));
+    let _ = wait_until(cx, Duration::from_secs(5), |_, _| driver::pacer().is_some()).await;
+    let pacer = driver::pacer().unwrap_or_default();
     let keys = driver::keystrokes(&spec.typed);
     let back = Keystroke::parse("backspace").ok();
+    // Types the text (`forward`) or removes it.
+    let press = |forward: bool, window: &mut Window, cx: &mut App| {
+        if forward {
+            for k in &keys {
+                window.dispatch_keystroke(k.clone(), cx);
+            }
+        } else if let Some(b) = &back {
+            for _ in 0..keys.len() {
+                window.dispatch_keystroke(b.clone(), cx);
+            }
+        }
+    };
+    // The newest answer, once it is confirmed (made from the buffer as it is) and drawn.
+    let confirmed = |after: u64, cx: &mut App| {
+        get(cx)
+            .flatten()
+            .filter(|a| a.count > after && a.current && a.painted.is_some())
+    };
+    let counters = |cx: &mut App| {
+        ws.upgrade().map_or((0, 0, 0), |w| {
+            let m = &w.read(cx).macro_ui;
+            (m.serial, m.applied.map_or(0, |a| a.count), m.superseded)
+        })
+    };
     let mut edits = Vec::new();
     for i in 0..spec.edits {
         sleep(cx, Duration::from_millis(150)).await;
         let before = cx
             .update(|_, cx| get(cx).flatten().map_or(0, |a| a.count))
             .unwrap_or(0);
-        let _ = cx.update(|window, cx| {
-            if i % 2 == 0 {
-                for k in &keys {
-                    window.dispatch_keystroke(k.clone(), cx);
-                }
-            } else if let Some(b) = &back {
-                for _ in 0..keys.len() {
-                    window.dispatch_keystroke(b.clone(), cx);
-                }
-            }
-        });
+        let _ = cx.update(|window, cx| press(i % 2 == 0, window, cx));
         let last_key = Instant::now();
         let ok = wait_until(cx, Duration::from_secs(30), |_, cx| {
-            get(cx)
-                .flatten()
-                .is_some_and(|a| a.count > before && a.painted.is_some())
+            confirmed(before, cx).is_some()
         })
         .await;
         if !ok {
             log::warn!("macro driver: edit {i} got no answer in 30 s");
             continue;
         }
-        if let Some(a) = cx.update(|_, cx| get(cx).flatten()).ok().flatten() {
+        if let Some(a) = cx.update(|_, cx| confirmed(before, cx)).ok().flatten() {
             edits.push((a, last_key));
+        }
+    }
+    let mut bursts = Vec::new();
+    if let Some(rate) = spec.rate {
+        let gap = Duration::from_secs_f64(1.0 / rate);
+        for _ in 0..spec.bursts {
+            sleep(cx, Duration::from_millis(300)).await;
+            let (s0, a0, x0) = cx.update(|_, cx| counters(cx)).unwrap_or_default();
+            let t0 = Instant::now();
+            let mut last_key = t0;
+            for k in 0..spec.burst {
+                if k > 0 {
+                    // Paced from the burst's start, so a slow frame does not slow the rate.
+                    let due = t0 + gap * k as u32;
+                    sleep(cx, due.saturating_duration_since(Instant::now())).await;
+                }
+                let _ = cx.update(|window, cx| press(k % 2 == 0, window, cx));
+                last_key = Instant::now();
+            }
+            // The confirmed answer for the burst's final text.
+            let ok = wait_until(cx, Duration::from_secs(30), |_, cx| {
+                ws.upgrade().is_some_and(|w| {
+                    let w = w.read(cx);
+                    w.macro_ui.inflight.is_none()
+                        && !w.macro_ui.queued
+                        && w.macro_ui.pending.is_none()
+                }) && get(cx)
+                    .flatten()
+                    .is_some_and(|a| a.count > a0 && a.current && a.painted.is_some())
+            })
+            .await;
+            let lag = ok
+                .then(|| cx.update(|_, cx| get(cx).flatten()).ok().flatten())
+                .flatten()
+                .and_then(|a| a.painted)
+                .map(|p| p.saturating_duration_since(last_key));
+            let (s1, a1, x1) = cx.update(|_, cx| counters(cx)).unwrap_or_default();
+            bursts.push(driver::Burst {
+                lag,
+                requests: s1 - s0,
+                answers: a1 - a0,
+                superseded: x1 - x0,
+                typing: last_key - t0,
+            });
         }
     }
     if spec.hover {
@@ -1196,7 +1289,7 @@ async fn macro_drive(
             });
         });
     }
-    driver::report(first, boot, &edits)
+    driver::report(first, boot, &edits, &bursts, spec.rate, &pacer)
 }
 
 #[cfg(test)]

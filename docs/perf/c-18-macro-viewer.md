@@ -7,7 +7,7 @@ other lanes. Elixir 1.20.5 / OTP 29.2. Fixtures:
   `Shop.Catalog.Product` and compiled deps. It sits outside the repo, because the
   `phoenix-with-deps` fixture has no `_build`.
 
-Decisions: ADRs 0500–0505. The budget proposal is ADR 0505.
+Decisions: ADRs 0500–0505. The budget proposal is ADR 0505. C-18b (ADRs 0580–0584) has since removed the 200 ms pause and replaced the budget: `docs/perf/c-18b-macro-realtime.md`.
 
 ## What the editor pays
 `edit.input` is not re-measured, for two reasons:

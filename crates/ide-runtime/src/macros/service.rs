@@ -3,7 +3,8 @@
 //! - **Warm.** The VM starts when the service starts (the viewer opened in a trusted
 //!   folder) and stays up: an expansion after a pause costs the expansion, not a boot.
 //! - **Newest wins.** Requests queue on a channel; the worker runs only the newest one, and
-//!   a newer request cancels the one in flight (the helper kills its worker).
+//!   a newer request cancels the one in flight (the helper kills its worker). The GUI sends
+//!   a newer one only when the one in flight is overdue (ADR 0580), so normally it waits.
 //! - **Kill switch.** The helper kills an expansion at its deadline; the worker then stops
 //!   the whole VM tree through ide-proc and starts a fresh one (a killed compile can leave
 //!   the VM's code server half-updated). A VM that exits is restarted on the next request,
@@ -16,7 +17,7 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -393,7 +394,8 @@ impl Worker {
                 }
             };
             loop {
-                if let Some(r) = pending.poll() {
+                // Wakes on the answer; between waits, a newer request may cancel this one.
+                if let Some(r) = pending.poll_for(Duration::from_millis(2)) {
                     let vm_time = sent.elapsed();
                     let mut reboot = false;
                     let macro_text = req
@@ -431,7 +433,7 @@ impl Worker {
                     return;
                 }
                 // A newer request cancels this one.
-                match self.rx.recv_timeout(Duration::from_millis(2)) {
+                match self.rx.try_recv() {
                     Ok(Cmd::Expand {
                         serial: s,
                         req: r,
@@ -453,8 +455,8 @@ impl Worker {
                         self.handle(Cmd::Restart);
                         return;
                     }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
                         pending.cancel();
                         self.stop = true;
                         return;

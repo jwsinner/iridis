@@ -298,19 +298,22 @@ fixture = "phoenix"
 unit = "x-floor"
 threshold = 1.05
 
-# Live macro expansion (C-18, ADRs 0500-0505): from the end of the 200 ms typing pause to
-# the frame showing the new expansion, editing a macro's quote body (authoring mode) in a
-# warm scratch VM. Measured by the IRIDIS_PERF_MACRO driver (`pause_to_panel_ms`), release
-# build, with the fixture compiled:
+# Live macro expansion (C-18, C-18b; ADRs 0500-0505, 0580-0584): from a keystroke in a
+# macro's quote body (authoring mode) to the end of the paint of the frame that shows the
+# expansion of the buffer after that keystroke (confirmed, not an older answer), with no
+# typing pause, in a warm scratch VM. Measured by the IRIDIS_PERF_MACRO driver
+# (`key_to_panel_ms`; the window is uncapped as for edit.input, a 16 ms tick under Xvfb),
+# release build, with the fixture compiled:
 #   IRIDIS_TRUST_FOR_PERF=1 IRIDIS_PERF_MACRO=lib/sample_bank/macros.ex:14:32
-#   IRIDIS_PERF_MACRO_TYPE=- IRIDIS_PERF_MACRO_EDITS=21 iridis fixtures/library
-# 2026-12-19, llvmpipe under Xvfb, load ~15: p95 110.3 ms (phoenix shop_web.ex 111.4 ms).
+#   IRIDIS_PERF_MACRO_TYPE=- IRIDIS_PERF_MACRO_EDITS=41 iridis fixtures/library
+# 2026-12-19, llvmpipe under Xvfb: p95 20.5 ms at load ~3-6 and at ~15 (phoenix
+# shop_web.ex:21:22: 20.3 ms). C-18, with its 200 ms pause: 308.6 ms.
 [[budget]]
 metric = "macro.expand"
 fixture = "library"
 percentile = 95
 unit = "ms"
-threshold = 150.0
+threshold = 50.0
 
 # Refactoring (C-19; ADR 0548): request to preview on a worker, i.e. list the project's
 # files, plan the rename (facts, `use` injections, references) and diff every changed

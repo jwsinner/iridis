@@ -902,6 +902,32 @@ impl Pending {
         }
     }
 
+    /// [`poll`](Self::poll), blocking up to `wait` for the answer: a worker that also
+    /// watches its own queue wakes as soon as the answer arrives instead of on its next
+    /// poll.
+    pub fn poll_for(&mut self, wait: Duration) -> Option<Result<Message, ChannelError>> {
+        if self.done {
+            return Some(Err(ChannelError::Timeout));
+        }
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        match self.rx.recv_timeout(wait.min(left)) {
+            Ok(r) => {
+                self.done = true;
+                Some(r)
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.done = true;
+                Some(Err(self.shared.ended_error()))
+            }
+            Err(RecvTimeoutError::Timeout) if Instant::now() >= self.deadline => {
+                self.done = true;
+                self.send_cancel();
+                Some(Err(ChannelError::Timeout))
+            }
+            Err(RecvTimeoutError::Timeout) => None,
+        }
+    }
+
     /// Cancels the request (sends CANCEL; the eventual answer is discarded).
     pub fn cancel(mut self) {
         self.done = true;
