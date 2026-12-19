@@ -122,7 +122,11 @@ result({error, running}) -> err(?E_NOT_PAUSED, <<"the process is not paused">>, 
 result({error, dead}) -> err(?E_NOT_PAUSED, <<"the process exited">>, #{});
 result({error, changed}) -> err(?E_STATE_CHANGED, <<"the selected part no longer exists">>, #{});
 result({error, timeout}) -> err(?E_TIMEOUT, <<"reading the value timed out">>, #{});
-result({error, _}) -> err(?E_FAILED, <<"internal debugger error">>, #{}).
+result({error, _} = E) ->
+    case iridis_dbg_channel_beam:result(E) of
+        none -> err(?E_FAILED, <<"internal debugger error">>, #{});
+        Wire -> Wire
+    end.
 
 %% Engine event -> {ok, Method, Payload}.
 -spec encode_event(term()) -> {ok, non_neg_integer(), binary()} | error.
@@ -136,7 +140,7 @@ encode_event({step_continued, M}) -> {ok, ?EV_STEP_CONTINUED, term_to_binary(M)}
 encode_event({step_ended, M}) -> {ok, ?EV_STEP_ENDED, term_to_binary(M)};
 encode_event({log, M}) -> {ok, ?EV_LOG, term_to_binary(M)};
 encode_event({breakpoint_error, M}) -> {ok, ?EV_BREAKPOINT_ERROR, term_to_binary(M)};
-encode_event(_) -> error.
+encode_event(E) -> iridis_dbg_channel_beam:encode_event(E).
 
 %% Method + parameter map -> engine request.
 -spec decode(non_neg_integer(), map()) -> {ok, iridis_dbg:request()} | {error, non_neg_integer(), binary()}.
@@ -258,6 +262,8 @@ decode(?M_BREAKPOINT_CLEAR_PENDING, P) ->
                  end);
 decode(?M_TEST_READY, _) ->
     {ok, test_ready};
+decode(M, P) when M >= 16#0320, M =< 16#032F ->
+    iridis_dbg_channel_beam:decode(M, P);
 decode(_, _) ->
     {error, ?E_UNKNOWN_METHOD, <<"unknown method">>}.
 
@@ -360,7 +366,7 @@ with_pid(P, F) ->
 scope(any) -> {ok, any};
 scope(Pid) when is_pid(Pid), node(Pid) =:= node() -> {ok, Pid};
 scope({name, N}) when is_binary(N), byte_size(N) =< 255 -> {ok, {name, N}};
-scope(_) -> error.
+scope(S) -> iridis_dbg_channel_beam:scope(S).
 
 %% The module named B when it is loaded or its `.beam` is on the code path (no atom is made
 %% otherwise). Also used by iridis_dbg_capture.

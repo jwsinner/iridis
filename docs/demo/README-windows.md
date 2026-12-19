@@ -820,6 +820,59 @@ Please check on your PC:
 11. Tell us how the console, the watches and the breakpoint editor compare with IntelliJ's
     Evaluate Expression, Watches and breakpoint conditions and log points.
 
+## Debugger: BEAM-only (DBG-07)
+
+What only the BEAM can show, in the same Debug view (OTP 29, a trusted folder):
+- **Mailbox** tab: the selected paused process's queued messages. Each shows its kind
+  (call, cast, system, exit, down), its sender and a preview, plus the process's links
+  and monitors. Secret fields show `*****`, as in Variables.
+- **Callers** tab: the processes waiting in `GenServer.call` on the paused process,
+  soonest to time out first. Each has a live countdown and a bar against its timeout
+  (5 s by default). **Hold** pauses them too, so their calls do not time out while you
+  look. **Release** (or continuing) lets them go.
+- **Stop In** (right-click a breakpoint's dot): **Any Process**, **This Process** (the
+  one selected in the Debug view), **Named** (a registered name such as `Shop.Cart`), or
+  **Handling**: a GenServer, by name or the selected process, while it handles a message
+  that matches an Elixir pattern such as `{:add, _item}`. The dot's tooltip says the
+  scope in words.
+- **Break on Raise** (the toolbar's lightning toggle): a process pauses where an
+  exception is raised, with that line's variables, in modules that have breakpoints (or
+  a recent step). Such a stop can only continue, and its row shows the exception. A raise
+  in your other modules shows a notice instead.
+- **Crashes:** when one of your processes crashes, a notice says so. Click it for the
+  reason and the stack, and, when its history was recorded, its last calls.
+- **History** tab: **Record** keeps the last 1,000 calls, returns and exceptions of your
+  functions in the selected process. Recording costs a few microseconds per call (ADR
+  0605), only in the recorded processes. Your own `:dbg` and `:recon_trace` sessions keep
+  working beside it.
+
+Screenshots: `docs/demo/img/dbg07-callers-dark.png` (the catalog's Agent paused, two
+requests counting down), `dbg07-mailbox-light.png` (the second request's queued call),
+`dbg07-raise-dark.png` (a stop at a `raise`, the step buttons off).
+
+Please check, in `fixtures/phoenix` (trusted, OTP 29):
+1. Right-click line 33 of `lib/shop/catalog.ex`. Under **Stop In**, choose **Handling**,
+   type `Shop.Catalog` as the GenServer and `{:get, _}` as the pattern, and press
+   **Done**. Hover the dot: "… while Shop.Catalog handles {:get, _}".
+2. Start Debug, open http://localhost:4000/products and click **Keyboard**. The catalog's
+   Agent stops at line 33, not the request: the request is waiting for it.
+3. Open the **Callers** tab. The request process counts down from 5 s with a bar. Press
+   **Hold** before it runs out, wait 10 seconds, then continue: the page loads. Without
+   Hold, the same wait ends with the request crashing on its timeout. Try it.
+4. Paused again, click **Mouse** in a second browser tab. The **Mailbox** tab lists one
+   **call** from the second request, `{:get, #Function<…>}`.
+5. In the **History** tab, press **Record**, continue, and load a product page again. The
+   Agent's calls of `Shop.Catalog` functions are listed, newest last.
+6. Remove line 33's breakpoint, add a plain one on line 36, and turn on **Break on Raise**
+   in the toolbar. Open http://localhost:4000/products/12345: it stops at line 36.
+   Continue: it stops at line 33 on the `raise`, with `id = 12345` in Variables and
+   "Shop.Catalog.NotFound: product 12345 not found" on the process row. The step buttons
+   are disabled. Continue: the 404 page.
+7. Remove the breakpoints, wait half a minute (a module stays instrumented 30 s after its
+   last breakpoint), and open /products/12345 again. There is no stop, but a notice says
+   `Shop.Catalog.NotFound` was raised in `Shop.Catalog.get_product!/1`.
+8. Tell us how the Mailbox, Callers and History tabs read in light and dark, next to
+   what you would use today (`:observer`, `:sys.get_state`, `:dbg`).
 ## Debug one test (DBG-08)
 
 Every test can run under the debugger, and its breakpoints stop in the test itself as

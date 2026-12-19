@@ -161,9 +161,11 @@ recompile(M, Backend, Data, Opts) ->
     try forms(M, Backend, Data) of
         {ok, Forms, Names} ->
             Analysis = maps:merge(iridis_dbg_table:analyse(Forms), Names),
+            %% Raises pass through the break-on-raise hook (DBG-07, ADR 0602).
+            Hooked = iridis_dbg_beam:rewrite(Forms),
             Res = case Backend of
-                      elixir_erl -> elixir_compile(Forms, [no_auto_import | Opts]);
-                      _ -> compile:forms(Forms, [beam_debug_info, binary, return_errors,
+                      elixir_erl -> elixir_compile(Hooked, [no_auto_import | Opts]);
+                      _ -> compile:forms(Hooked, [beam_debug_info, binary, return_errors,
                                                  no_spawn_compiler_process | Opts])
                   end,
             case Res of

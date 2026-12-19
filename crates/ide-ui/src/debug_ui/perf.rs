@@ -19,6 +19,12 @@
 //!   driver evaluates each `;;`-separated expression of `IRIDIS_PERF_DEBUG_EVAL`, adds each
 //!   of `IRIDIS_PERF_DEBUG_WATCH` as a watch, and shows the tab `IRIDIS_PERF_DEBUG_TAB`
 //!   (`watches`, `console`, `breakpoints`) (DBG-05).
+//!   DBG-07's parts for screenshots of the Mailbox, Callers and History tabs and of a raise
+//!   stop: `IRIDIS_PERF_DEBUG_TAB` also takes `mailbox`, `callers`, `history`;
+//!   `IRIDIS_PERF_DEBUG_SCOPE=<Name>|<pattern>` scopes the breakpoint to that GenServer
+//!   handling a matching message; `IRIDIS_PERF_DEBUG_PATH` is the request path (default
+//!   `/products`), `IRIDIS_PERF_DEBUG_REQUESTS` how many requests are sent (300 ms apart),
+//!   and `IRIDIS_PERF_DEBUG_RAISE=1` turns Break on Raise on.
 //! - `debug.step` needs DBG-04's engine: when it reports `step`, the driver will step once
 //!   after the first stop ([`Phase::DebugStepSent`] → [`Phase::DebugStepShown`]).
 
@@ -81,6 +87,32 @@ pub fn exprs(name: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The request path (`IRIDIS_PERF_DEBUG_PATH`, default `/products`).
+pub fn path() -> String {
+    std::env::var("IRIDIS_PERF_DEBUG_PATH")
+        .ok()
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or_else(|| "/products".to_owned())
+}
+
+/// How many requests the hold driver sends (`IRIDIS_PERF_DEBUG_REQUESTS`, default 1).
+pub fn requests() -> usize {
+    env_num("IRIDIS_PERF_DEBUG_REQUESTS", 1).clamp(1, 16) as usize
+}
+
+/// A message scope for the breakpoint: (GenServer name, pattern), from
+/// `IRIDIS_PERF_DEBUG_SCOPE=<Name>|<pattern>` (DBG-07).
+pub fn scope() -> Option<(String, String)> {
+    let v = std::env::var("IRIDIS_PERF_DEBUG_SCOPE").ok()?;
+    let (n, p) = v.split_once('|')?;
+    Some((n.trim().to_owned(), p.trim().to_owned()))
+}
+
+/// Whether the driver turns Break on Raise on (`IRIDIS_PERF_DEBUG_RAISE=1`, DBG-07).
+pub fn break_on_raise() -> bool {
+    std::env::var("IRIDIS_PERF_DEBUG_RAISE").is_ok_and(|v| v == "1")
 }
 
 /// The server port (`PORT`, as the fixture's `config/dev.exs` reads it).

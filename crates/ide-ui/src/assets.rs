@@ -3,7 +3,7 @@
 //! Project's `folder-plus` (C-16), Generate's wand, file and question icons (C-17), the
 //! macro viewer's (C-18), Refactor's pencil, function, arrows, at-sign, replace, link, info
 //! and moved-file icons (C-19), the debugger's toolbar icons (DBG-10) and the log point
-//! diamond (DBG-05). Each extra icon is a few hundred bytes of SVG embedded at compile
+//! diamond (DBG-05), and the BEAM-only parts' raise, record and history icons (DBG-07). Each extra icon is a few hundred bytes of SVG embedded at compile
 //! time; `AllAssets` would embed all 1,830 (about 1 MiB). The debugger's gutter glyphs (`iridis/*.svg`) are drawn for Iridis
 //! (`debug_ui::gutter::SVGS`).
 
@@ -17,6 +17,7 @@ gpui_kit::assets::icon_assets!(
     [
         Activity,
         ArrowDownToLine,
+        ArrowRight,
         ArrowRightLeft,
         ArrowUpFromLine,
         AtSign,
@@ -32,7 +33,9 @@ gpui_kit::assets::icon_assets!(
         CirclePlay,
         CircleStop,
         Clock,
+        CornerDownLeft,
         Diamond,
+        Disc,
         FastForward,
         FileDiff,
         FileMinus,
@@ -67,6 +70,7 @@ gpui_kit::assets::icon_assets!(
         Unplug,
         Variable,
         WandSparkles,
+        Zap,
     ]
 );
 
@@ -105,6 +109,10 @@ mod tests {
     fn extra_and_default_icons_load() {
         for p in [
             "icons/circle-play.svg",
+            "icons/zap.svg",
+            "icons/disc.svg",
+            "icons/corner-down-left.svg",
+            "icons/arrow-right.svg",
             "icons/bug.svg",
             "icons/redo-dot.svg",
             "icons/arrow-down-to-line.svg",
