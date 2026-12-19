@@ -77,6 +77,9 @@ Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 | `{evaluate, Pid, top \| FrameNo, [Source], Opts}` (DBG-05) | `0x030D` EVALUATE | `pid`, `frame` (`top` default), `exprs` (1–64 binaries ≤ 64 KiB) or `expr`, `timeout_ms` (default 5,000, at most 60,000) | `#{results => [Result]}` in the order of `exprs`. Each runs in its own new process with the frame's binding and the module's environment at the line (ADRs 0570, 0571); the paused process runs nothing |
 | `{value, Pid, {result, Id} \| {var, Frame, Name, Macro}, Req}` (DBG-05) | `0x030E` VALUE | `pid`; `result` (an id), or `name` with `frame` and `macro` (module name binary); `path` (≤ 64 STATE path steps), `offset`, `elems`, `depth`, `bin`, `budget` | `#{value, masked, truncated, remaining}`: the subterm at `path`, or with `offset` > 0 a page of it, bounded and masked (a page into a secret pair is refused) |
 | `{step_options, Map}` | `0x030C` STEP_OPTIONS | `project_root` (binary ≤ 4,096 bytes; omitted: the VM's working directory), `packages` (≤ 1,024 binaries ≤ 255 bytes), `linger_ms` (0–600,000; default 30,000) | `#{root, packages, linger_ms}`; replaces the step policy: what a step into may instrument (ADR 0564) and how long modules stay instrumented after their last use (ADR 0561) |
+| `{set_pending, Name, Line, Scope, none \| Options}` (DBG-08) | `0x0340` BREAKPOINT_SET_PENDING | as BREAKPOINT_SET (options included) | A module that is loaded or on the code path: as BREAKPOINT_SET. Otherwise the breakpoint waits by name (no atom is made) and the answer is `Breakpoint` with `module` as a binary, `status => unverified`, `reason => not_loaded`; it is armed (BREAKPOINT_RESOLVED) when a debug test run's tracer defines the module, or at the run's barrier when the module is found (ADR 0611) |
+| `{clear_pending, Name, M \| undefined, Line}` (DBG-08) | `0x0341` BREAKPOINT_CLEAR_PENDING | `module`, `line` | Drops the waiting entry; clears as BREAKPOINT_CLEAR when the module exists |
+| `test_ready` (DBG-08) | `0x0342` TEST_READY | — | `#{ready}`: the host has sent every breakpoint; a debug test run's first test may start (ADR 0611) |
 
 Errors:
 
@@ -109,7 +112,8 @@ Errors:
 ### Values, evaluation and conditions (DBG-05)
 
 ADRs 0570–0577. Features in `info` (ADR 0550): `evaluate`, `watches`, `conditions`,
-`log_points`, `hit_counts`, `value_pages`.
+`log_points`, `hit_counts`, `value_pages`; DBG-08 adds `test_modules` (the three requests
+above, ADRs 0610–0611).
 
 - **Never in the paused process.** Each expression, condition and log message runs in a
   new short-lived process with the frame's binding, killed at its deadline (5 s for

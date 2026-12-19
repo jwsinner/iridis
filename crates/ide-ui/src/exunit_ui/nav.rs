@@ -534,7 +534,7 @@ impl TestsNav {
                                     d.invisible().group_hover("test-row", |s| s.visible())
                                 })
                                 .child(Icon::new(IconName::Bug).xsmall().text_color(if disabled {
-                                    muted.opacity(0.5)
+                                    muted.opacity(crate::design::opacity::DISABLED)
                                 } else {
                                     fg
                                 }))
