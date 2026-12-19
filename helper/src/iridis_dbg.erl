@@ -148,6 +148,8 @@
     mods = #{} :: map(),
     %% Module => iridis_dbg_table:table()
     tables = #{} :: map(),
+    %% Decider contexts by module, with the table they were made from (DBG-05).
+    dctx = #{} :: map(),
     %% Module => #{op => instrument | restore, pids => [pid()], since => ms}
     pending = #{} :: map(),
     %% Module => Reason: breakpoints wait for it to load (or to match its .beam)
@@ -1446,12 +1448,13 @@ consider(Pid, {M, _, _} = MFA, Line, T, Key, Bp, St) ->
                       0 -> maps:get({M, Line}, St#st.envs, undefined);
                       _ -> undefined
                   end,
+            {DCtx, St1} = decide_ctx(M, St),
             Plan = #{names => Names, condition => Cond, log => Log,
                      compiled => Compiled, env => Env,
-                     module => M, line => Line, ctx => eval_ctx([M], St)},
+                     module => M, line => Line, ctx => DCtx},
             {D, Mon} = spawn_monitor(?MODULE, decide, [self(), Pid, Plan]),
             Timer = erlang:start_timer(?DECIDE_MS, self(), {decider, D}),
-            St#st{deciders = (St#st.deciders)#{D => #{mon => Mon, timer => Timer, pid => Pid,
+            St1#st{deciders = (St#st.deciders)#{D => #{mon => Mon, timer => Timer, pid => Pid,
                                                       mfa => MFA, line => Line, t => T,
                                                       key => Key, vsn => maps:get(vsn, Bp, 0)}}}
     end.
@@ -1469,6 +1472,22 @@ eval_ctx(Mods, St) ->
       sources => maps:map(fun(_, #{source := S}) -> S end, Pick(St#st.mods)),
       secret => maps:get(secret, St#st.opts, fun iridis_dbg_vars:is_secret/1),
       bound => maps:get(bound, St#st.opts, undefined)}.
+
+%% A decider's context: what reading the top frame's variables needs and no more, since
+%% it is copied at every hit (a false condition's cost, docs/perf/dbg-05-values.md).
+%% Made once per module instrumentation (the table is compared by identity).
+decide_ctx(M, St) ->
+    Table = maps:get(M, St#st.tables, none),
+    case maps:find(M, St#st.dctx) of
+        {ok, {T, Ctx}} when T =:= Table ->
+            {Ctx, St};
+        _ ->
+            Ctx0 = eval_ctx([M], St),
+            Ctx = Ctx0#{lean => true,
+                        analyses => maps:map(fun(_, A) -> maps:with([captures, hygiene], A) end,
+                                             maps:get(analyses, Ctx0))},
+            {Ctx, St#st{dctx = (St#st.dctx)#{M => {Table, Ctx}}}}
+    end.
 
 %% The decider's body: {iridis_dbg_decided, self(), #{condition, log, compiled, env}} to the
 %% agent. `condition` is true | false | {error, Msg}; `log` is none | {ok, Text} | {error, Msg}.

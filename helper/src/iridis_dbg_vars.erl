@@ -138,8 +138,13 @@ frames(Pid, Stack, Which, Ctx) ->
         lists:mapfoldl(
           fun({No, #{function := {M, F, A} = MFA} = Fn, #{slots := Slots}}, Ap) ->
                   Line = maps:get(line, Fn, undefined),
-                  Base = generated(M, {F, A}, Ctx,
-                                   #{frame => No, mfa => MFA, line => Line, file => source(M, Ctx)}),
+                  %% `lean` (a decider's binding read): no labels, only the variables.
+                  Base = case maps:get(lean, Ctx, false) of
+                             true -> #{frame => No, mfa => MFA, line => Line};
+                             false -> generated(M, {F, A}, Ctx,
+                                                #{frame => No, mfa => MFA, line => Line,
+                                                  file => source(M, Ctx)})
+                         end,
                   case No =:= Want of
                       false ->
                           {Base, Ap};

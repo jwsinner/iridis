@@ -158,14 +158,22 @@ fn on(s: &DebugSession, vm: &mut Vm) {
 }
 
 fn set_at(s: &DebugSession, rel: &str, line: u32, o: BreakpointOptions) {
+    let file = source(rel);
+    let want = o.clone();
     s.set_breakpoint_with(
-        source(rel),
+        &file,
         line,
         &module_of(rel, line),
         ide_debug::wire::Scope::Any,
         o,
     )
     .unwrap();
+    // Armed with these options before the scenario runs.
+    wait_for(s, W, |snap| {
+        snap.breakpoint_at(&file, line)
+            .is_some_and(|b| b.options == want && b.state.is_armed())
+    })
+    .unwrap_or_else(|snap| panic!("{rel}:{line}: {:?}", snap.breakpoint_at(&file, line)));
 }
 
 fn clear(s: &DebugSession, rel: &str, line: u32) {
