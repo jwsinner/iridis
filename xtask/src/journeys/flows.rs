@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::app::{self, App, active_text, tests_text};
+use super::app::{App, active_text, tests_text};
 use super::{Env, Opts, Outcome, copy_tree, git, git_init, run_case};
 use crate::util::{self, Res};
 
@@ -173,6 +173,43 @@ fn go_to_text(a: &mut App, needle: &str) -> Res<u32> {
     Ok(line as u32)
 }
 
+/// The 0-based line of the active text containing `needle`.
+fn go_to_text_line(a: &App, needle: &str) -> Res<u32> {
+    let st = a.state().ok_or("no probe state")?;
+    active_text(&st)
+        .lines()
+        .position(|l| l.contains(needle))
+        .map(|l| l as u32)
+        .ok_or_else(|| format!("{needle:?} is not in the active file"))
+}
+
+/// Clicks the text input whose placeholder (label) or value satisfies `pred`, selects its
+/// text and types `text` over it.
+fn fill_input(a: &mut App, what: &str, pred: impl Fn(&str, &str) -> bool, text: &str) -> Res<()> {
+    a.step(&format!("fill {what}: {text}"));
+    let inputs = a.find("role:textinput")?;
+    let e = inputs
+        .iter()
+        .find(|e| {
+            e["visible"] == Value::Bool(true)
+                && pred(
+                    e["label"].as_str().unwrap_or(""),
+                    e["value"].as_str().unwrap_or(""),
+                )
+        })
+        .ok_or_else(|| format!("no visible text input for {what}: {inputs:?}"))?
+        .clone();
+    let b = &e["bounds"];
+    let (x, y) = (
+        b["x"].as_f64().unwrap_or(0.0) + b["width"].as_f64().unwrap_or(0.0) / 2.0,
+        b["y"].as_f64().unwrap_or(0.0) + b["height"].as_f64().unwrap_or(0.0) / 2.0,
+    );
+    a.ok(&format!("click {x:.0} {y:.0}"))?;
+    a.key("secondary-a")?;
+    a.ok(&format!("type {text}"))?;
+    a.frames(2)
+}
+
 /// Types `text` on a new line after the first line containing `needle`.
 fn insert_after(a: &mut App, needle: &str, text: &str) -> Res<()> {
     go_to_text(a, needle)?;
@@ -269,9 +306,23 @@ fn failure_cockpit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
         })?;
         a.palette("Show Test Results")?;
         a.frames(3)?;
-        // TEST RESULTS shows the failure with its frames: open the first source frame.
-        let frames = a.find("role:link")?;
-        notes.push(format!("TEST RESULTS links: {}", frames.len()));
+        // TEST RESULTS shows the failure: its location opens the test at the failing line.
+        let line = go_to_text_line(&a, "f03a_double(21) == 42")?;
+        a.wait_find("id:fail-loc", MIN)?;
+        a.step("click the failure's location");
+        a.click_id("fail-loc")?;
+        let st = a.wait_state("the failing line is shown", MIN, |st| {
+            st["active"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("test/sample_bank/money_test.exs"))
+        })?;
+        let at = st["active"]["cursor_line"].as_u64();
+        notes.push(format!("failure location: line {at:?} (assert on line {line})"));
+        if at != Some(u64::from(line)) {
+            return Err(format!(
+                "the failure's location opened line {at:?}, the failing assert is on line {line}"
+            ));
+        }
         // Fix the bug in money.ex and rerun the failed tests.
         go_to_file(&mut a, "money.ex", "lib/sample_bank/money.ex")?;
         a.step("fix the bug: * 3 -> * 2");
@@ -313,20 +364,322 @@ fn failure_cockpit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
     r
 }
 
-fn new_project(_env: &mut Env, _steps: &mut Vec<String>, _notes: &mut Vec<String>) -> Res<()> {
-    Err("not written yet".into())
+/// New project → add a dependency → test → run → reload → commit (W12, C-10, C-16).
+fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    env.hex()?;
+    let home = env.work.join("new-project").join("home");
+    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let home = std::fs::canonicalize(&home).map_err(|e| e.to_string())?;
+    let app_dir = home.join("f03a_app");
+    let spec = env.spec("new-project", vec![s(&home)], &home);
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        // An untrusted folder: the trust dialog, answered "Open in Restricted Mode".
+        a.wait_state("the trust dialog for the empty folder", MIN, |st| {
+            st["trust_dialog"] == Value::Bool(true)
+        })?;
+        a.wait_find("id:trust-keep-restricted", MIN)?;
+        a.click_id("trust-keep-restricted")?;
+        a.wait_state("restricted mode", MIN, |st| {
+            st["trust_dialog"] == Value::Bool(false) && st["trusted"] == Value::Bool(false)
+        })?;
+        // New Project: Elixir (`mix new`), name f03a_app, in the open folder.
+        a.palette("New Project…")?;
+        a.wait_state("the New Project page", MIN, |st| st["aux"] == "new_project")?;
+        a.wait_find("id:np-kind-mix", MIN)?;
+        a.click_id("np-kind-mix")?;
+        a.frames(2)?;
+        fill_input(&mut a, "the project name", |_, v| v == "my_app", "f03a_app")?;
+        let loc = s(&home);
+        let found = a
+            .find("role:textinput")?
+            .iter()
+            .any(|e| e["value"].as_str() == Some(loc.as_str()));
+        if !found {
+            fill_input(&mut a, "the location", |_, v| v.starts_with('/') || v.contains('\\'), &loc)?;
+        }
+        a.wait_find("id:np-create", MIN)?;
+        a.click_id("np-create")?;
+        let app_s = s(&app_dir);
+        a.wait_state("the new project open and trusted", 3 * MIN, move |st| {
+            st["root"].as_str() == Some(app_s.as_str()) && st["trusted"] == Value::Bool(true)
+        })?;
+        wait_trusted_ready(&mut a)?;
+        if !app_dir.join("mix.exs").is_file() {
+            return Err("mix new wrote no mix.exs".into());
+        }
+        // Add jason from the PACKAGES search (local Hex repository), fetched by Mix.
+        a.palette("Search Hex Packages")?;
+        fill_input(&mut a, "the hex.pm search", |l, _| l == "Search hex.pm", "jason")?;
+        a.wait_find("id:hex-row-0", MIN)?;
+        a.click_id("hex-row-0")?;
+        a.wait_state("the package view", MIN, |st| st["aux"] == "package")?;
+        a.wait_find("id:hex-apply", MIN)?;
+        a.click_id("hex-apply")?;
+        a.wait_state("the fetch panel", MIN, |st| st["aux"] == "fetch")?;
+        a.wait_find("id:fetch-compile", 3 * MIN)?;
+        let mix_exs = std::fs::read_to_string(app_dir.join("mix.exs")).map_err(|e| e.to_string())?;
+        let lock = std::fs::read_to_string(app_dir.join("mix.lock")).unwrap_or_default();
+        if !mix_exs.contains("{:jason, \"~> 1.4\"}") || !lock.contains("\"jason\"") {
+            return Err(format!("jason not added and locked: mix.exs {mix_exs:?}, mix.lock {lock:?}"));
+        }
+        notes.push("jason 1.4.5 added from the local Hex repository and locked".into());
+        // A test that uses the new dependency.
+        go_to_file(&mut a, "f03a_app_test", "test/f03a_app_test.exs")?;
+        insert_after(
+            &mut a,
+            "use ExUnit.Case",
+            "test \"f03a jason is there\" do\nassert Jason.version() == \"1.4.5\"\nend",
+        )?;
+        save(&mut a)?;
+        a.palette("Run All Tests")?;
+        wait_tests(&mut a, "all tests pass", 3 * MIN, |t| t.contains("all passed"))?;
+        // Run in IEx, edit, save, Recompile: the running VM loads the change (C-10).
+        a.palette("Run in IEx")?;
+        a.wait_state("the IEx run attached", 3 * MIN, |st| {
+            st["runtime"]["run"]["attached"] == Value::Bool(true)
+        })?;
+        go_to_file(&mut a, "lib/f03a_app.ex", "lib/f03a_app.ex")?;
+        go_to_text(&mut a, ":world")?;
+        a.key("end")?;
+        a.key("backspace")?;
+        a.type_text("d")?;
+        save(&mut a)?;
+        let text = a.state().map(|s| active_text(&s).to_owned()).unwrap_or_default();
+        if !text.contains(":worldd") {
+            return Err(format!("the edit is not in the buffer: {text:?}"));
+        }
+        // IEx needs its prompt idle before `recompile` is typed.
+        std::thread::sleep(Duration::from_secs(2));
+        a.palette("Recompile in IEx")?;
+        a.wait_log("loaded the change", 2 * MIN)?;
+        a.palette("Stop App")?;
+        let st = a.wait_state("the run stopped", MIN, |st| {
+            st["runtime"]["run"]["alive"] != Value::Bool(true)
+        })?;
+        let left = st["runtime"]["run"]["remaining"].clone();
+        if left.as_array().is_some_and(|l| !l.is_empty()) {
+            return Err(format!("owned processes left after Stop: {left}"));
+        }
+        // Commit from the TERMINAL, as a user would; the status bar follows the new repository.
+        a.palette("Show Terminal")?;
+        std::thread::sleep(Duration::from_secs(2));
+        a.ok("type git init -q -b main && git add -A && git -c user.name=journey -c user.email=journey@example.invalid commit -qm first && echo F03A-COMMITTED")?;
+        a.key("enter")?;
+        let deadline = std::time::Instant::now() + MIN;
+        while git(&app_dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+            if std::time::Instant::now() > deadline {
+                return Err("the commit typed in the terminal did not happen".into());
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let files = git(&app_dir, &["show", "--name-only", "--format=", "HEAD"])?;
+        for f in ["mix.exs", "mix.lock", "lib/f03a_app.ex", "test/f03a_app_test.exs"] {
+            if !files.lines().any(|l| l == f) {
+                return Err(format!("{f} is not in the commit: {files}"));
+            }
+        }
+        let st = a.wait_state("the status bar shows the new repository, clean", MIN, |st| {
+            st["status"]["git"]["changed"] == 0
+        });
+        match st {
+            Ok(st) => notes.push(format!("git item: {}", st["status"]["git"])),
+            Err(e) => return Err(format!("after the commit: {e}")),
+        }
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut a, notes));
+    if r.is_err() {
+        a.screenshot(env.display.as_deref(), &spec.dir.join("failure.png"));
+    }
+    keep_steps(&a, steps);
+    r
 }
 
-fn big_project(_env: &mut Env, _steps: &mut Vec<String>, _notes: &mut Vec<String>) -> Res<()> {
-    Err("not written yet".into())
+/// phoenix-with-deps (hex.pm's own app, 1,488 source files and 156 deps): trust from the
+/// dialog, project search, a module rename across the project, format, undo.
+fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let src = match crate::fixtures::fixture_paths::project("phoenix-with-deps") {
+        Ok(p) => p,
+        Err(e) => return Err(format!("phoenix-with-deps is not fetched ({e}): `cargo xtask fixtures fetch phoenix-with-deps`")),
+    };
+    let project = env.work.join("big-project").join("project");
+    copy_tree(&src, &project, false)?;
+    let _ = std::fs::remove_dir_all(project.join(".git"));
+    crate::perf::e2e::link_dir(&src.join("deps"), &project.join("deps"))?;
+    env.canaries.seed_project(&project)?;
+    git(&project, &["init", "-q", "-b", "main"])?;
+    std::fs::write(project.join(".git/info/exclude"), "deps/\n_build/\n.expert/\n").map_err(|e| e.to_string())?;
+    git(&project, &["add", "-A"])?;
+    git(&project, &["commit", "-q", "-m", "fixture"])?;
+    let project = std::fs::canonicalize(&project).map_err(|e| e.to_string())?;
+    let file = project.join("lib/hexpm/accounts/organizations.ex");
+    let spec = env.spec("big-project", vec![s(&project), s(&file)], &project);
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        // G1: editable before trust; the dialog; Trust Folder.
+        wait_open(&mut a, &project)?;
+        a.wait_state("the trust dialog", MIN, |st| st["trust_dialog"] == Value::Bool(true))?;
+        a.wait_find("id:trust-folder", MIN)?;
+        a.click_id("trust-folder")?;
+        a.wait_state("trusted", MIN, |st| st["trusted"] == Value::Bool(true))?;
+        // Search the project.
+        a.palette("Find in Project")?;
+        fill_input(&mut a, "the project search", |l, _| l == "Search", "Hexpm.Accounts.Organizations")?;
+        a.key("enter")?;
+        a.wait_find("id:sr-0", MIN)?;
+        let rows = a.find("role:button within=search-panel")?.len();
+        notes.push(format!("search: results shown ({rows} buttons in the panel)"));
+        let before = count_in(&project.join("lib"), "Hexpm.Accounts.Organizations")
+            + count_in(&project.join("test"), "Hexpm.Accounts.Organizations");
+        notes.push(format!("{before} occurrences of Hexpm.Accounts.Organizations in lib/ and test/"));
+        // Rename the module from its defmodule line (Shift+F6), type the new last part.
+        go_to_file(&mut a, "accounts/organizations.ex", "lib/hexpm/accounts/organizations.ex")?;
+        go_to_text(&mut a, "defmodule Hexpm.Accounts.Organizations")?;
+        a.key("end")?;
+        for _ in 0..6 {
+            a.key("left")?;
+        }
+        a.step("Rename Symbol (Shift+F6)");
+        a.key("shift-f6")?;
+        a.wait_state("the rename page", MIN, |st| st["aux"] == "refactor")?;
+        a.frames(3)?;
+        a.key("secondary-a")?;
+        a.ok("type Hexpm.Accounts.Teams")?;
+        a.wait_find("id:rf-apply", 2 * MIN)?;
+        let deadline = std::time::Instant::now() + 2 * MIN;
+        loop {
+            let e = a.find("id:rf-apply")?;
+            if e.first().is_some_and(|e| e["disabled"] != Value::Bool(true)) {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("Apply never became enabled for the rename".into());
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        a.click_id("rf-apply")?;
+        let teams = project.join("lib/hexpm/accounts/teams.ex");
+        let deadline = std::time::Instant::now() + 2 * MIN;
+        while !teams.is_file() || file.exists() {
+            if std::time::Instant::now() > deadline {
+                return Err("the rename did not move organizations.ex to teams.ex".into());
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let left = count_in(&project.join("lib"), "Hexpm.Accounts.Organizations")
+            + count_in(&project.join("test"), "Hexpm.Accounts.Organizations");
+        let now = count_in(&project.join("lib"), "Hexpm.Accounts.Teams")
+            + count_in(&project.join("test"), "Hexpm.Accounts.Teams");
+        notes.push(format!("after the rename: {left} old, {now} new references"));
+        if left > 0 || now == 0 {
+            return Err(format!("the rename left {left} references to the old name ({now} new)"));
+        }
+        a.wait_state("the tab follows the move", MIN, |st| {
+            st["tabs"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["path"].as_str().is_some_and(|p| p.ends_with("accounts/teams.ex"))))
+        })?;
+        // Undo puts every file back.
+        a.palette("Undo Last Refactoring")?;
+        let deadline = std::time::Instant::now() + MIN;
+        loop {
+            let status = git(&project, &["status", "--porcelain"])?;
+            if status.trim().is_empty() {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(format!("Undo Last Refactoring left changes: {status}"));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        // Format a badly laid out function with the project's formatter.
+        go_to_file(&mut a, "accounts/organizations.ex", "lib/hexpm/accounts/organizations.ex")?;
+        insert_after(&mut a, "defmodule Hexpm.Accounts.Organizations", "def   f03a_fmt( a ),do:   a")?;
+        a.palette("Format Document")?;
+        a.wait_state("the formatted text", 3 * MIN, |st| {
+            active_text(st).contains("def f03a_fmt(a), do: a")
+        })?;
+        save(&mut a)?;
+        let disk = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        if !disk.contains("def f03a_fmt(a), do: a") {
+            return Err("the formatted function is not on disk".into());
+        }
+        let changed = git(&project, &["status", "--porcelain"])?;
+        if changed.trim() != "M lib/hexpm/accounts/organizations.ex" {
+            return Err(format!("format touched other files: {changed}"));
+        }
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut a, notes));
+    if r.is_err() {
+        a.screenshot(env.display.as_deref(), &spec.dir.join("failure.png"));
+    }
+    keep_steps(&a, steps);
+    r
 }
 
-fn runtime_view(_env: &mut Env, _steps: &mut Vec<String>, _notes: &mut Vec<String>) -> Res<()> {
-    Err("not written yet".into())
+/// Occurrences of `needle` in the `.ex`/`.exs`/`.heex` files under `dir`.
+fn count_in(dir: &Path, needle: &str) -> usize {
+    let mut n = 0;
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            n += count_in(&p, needle);
+        } else if p
+            .extension()
+            .is_some_and(|x| x == "ex" || x == "exs" || x == "heex")
+            && let Ok(t) = std::fs::read_to_string(&p)
+        {
+            n += t.matches(needle).count();
+        }
+    }
+    n
 }
 
-#[allow(dead_code)]
-fn unused(_: &Value) -> String {
-    let _ = git;
-    app::summary(&Value::Null)
+/// The runtime view (W1, G6) on the OTP fixture: Run, the supervision tree and process
+/// table, a process's state, Stop with nothing left behind.
+fn runtime_view(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = project_copy(env, "runtime-view", "otp")?;
+    let mut spec = env.spec("runtime-view", vec![s(&project)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        let root = s(&project);
+        a.wait_state("folder open", MIN, move |st| st["root"].as_str() == Some(root.as_str()))?;
+        wait_trusted_ready(&mut a)?;
+        a.palette("Run")?;
+        a.wait_state("the run attached", 3 * MIN, |st| {
+            st["runtime"]["run"]["attached"] == Value::Bool(true)
+        })?;
+        a.palette("Show Runtime")?;
+        let st = a.wait_state("the supervision tree", MIN, |st| {
+            st["aux"] == "runtime" && st["runtime"]["tree_rows"].as_u64().unwrap_or(0) > 1
+        })?;
+        notes.push(format!("tree rows: {}", st["runtime"]["tree_rows"]));
+        a.wait_find("id:rt-proc-0", MIN)?;
+        a.step("select the first process in the table");
+        a.click_id("rt-proc-0")?;
+        a.wait_find("id:rt-ins-0", MIN)?;
+        notes.push("the inspector shows the process".into());
+        a.palette("Runtime: Refresh")?;
+        a.frames(5)?;
+        a.palette("Stop App")?;
+        let st = a.wait_state("the run stopped", MIN, |st| {
+            st["runtime"]["run"]["alive"] != Value::Bool(true)
+        })?;
+        let left = st["runtime"]["run"]["remaining"].clone();
+        if left.as_array().is_some_and(|l| !l.is_empty()) {
+            return Err(format!("owned processes left after Stop: {left}"));
+        }
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut a, notes));
+    if r.is_err() {
+        a.screenshot(env.display.as_deref(), &spec.dir.join("failure.png"));
+    }
+    keep_steps(&a, steps);
+    r
 }
+

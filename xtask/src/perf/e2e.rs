@@ -788,7 +788,7 @@ const RACY_WAIT: Duration = Duration::from_millis(2100);
 /// (`_build`, `.expert`, `.elixir_ls`) left out: files are hard links where the file system
 /// allows (fast, no space, modification times kept), else copies whose modification time
 /// is set to the source's; symlinks are recreated.
-fn link_dir(from: &Path, to: &Path) -> Res<()> {
+pub(crate) fn link_dir(from: &Path, to: &Path) -> Res<()> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let rd = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
     for e in rd {

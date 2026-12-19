@@ -653,6 +653,7 @@ impl SearchPanel {
             };
             let base = div()
                 .id(("sr", ix))
+                .role(Role::ListItem)
                 .h(px(ROW_H))
                 .w_full()
                 .px_2()

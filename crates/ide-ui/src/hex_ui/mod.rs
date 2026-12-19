@@ -343,6 +343,8 @@ impl PackagesPanel {
         let name = r.name.to_string();
         div()
             .id(("hex-row", ix))
+            .role(Role::ListItem)
+            .aria_label(r.name.clone())
             .h(size::ROW)
             .px_2()
             .flex()

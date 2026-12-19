@@ -99,6 +99,8 @@ pub fn render(
         meta = meta.child(
             div()
                 .id("fail-loc")
+                .role(Role::Link)
+                .aria_label(SharedString::from(format!("{file}:{line}")))
                 .text_color(link)
                 .cursor_pointer()
                 .font_family(mono.clone())
@@ -296,6 +298,7 @@ pub fn render(
                 let first = f.first_project_frame == Some(i);
                 let row = div()
                     .id(("frame", fi * 1000 + i))
+                    .when(target.is_some(), |d| d.role(Role::Link))
                     .flex()
                     .gap_2()
                     .text_small()

@@ -708,6 +708,7 @@ impl RuntimeView {
             let indent = px(10. + 16. * row.depth() as f32);
             let base = div()
                 .id(("rt-tree-row", i))
+                .role(Role::TreeItem)
                 .w_full()
                 .h(px(ROW_H))
                 .flex()
@@ -1013,6 +1014,7 @@ impl RuntimeView {
             out.push(
                 div()
                     .id(("rt-proc", i))
+                    .role(Role::Row)
                     .w_full()
                     .h(px(ROW_H))
                     .flex()
@@ -1533,6 +1535,7 @@ impl RuntimeView {
             out.push(
                 div()
                     .id(("rt-ins", i))
+                    .role(Role::TreeItem)
                     .w_full()
                     .h(px(ROW_H))
                     .flex()
