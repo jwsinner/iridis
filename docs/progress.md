@@ -1160,3 +1160,25 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Measured:** pause to panel p95 110 ms under Xvfb (service ~15 ms), first expansion ~0.9–1.6 s including the VM boot. `edit.input` is untouched: one `Instant` per edit, and only while the panel is open.
   - **Proposed:** the `macro.expand` budget (p95 ≤ 150 ms on `library`; exact TOML in ADR 0505).
 - **C-18 merged** (ADRs 0500–0505, `docs/perf/c-18-macro-viewer.md`). Live macro viewer (Ctrl/⇧⌘+Shift+X). Call-site expansion with the caller's real env, step in and out. Authoring mode re-expands a `defmacro` from the unsaved buffer 200 ms after typing pauses. `unquote` ↔ output hover; hygiene coloured; error cards. Runs in a warm scratch VM with a 5 s kill switch; trusted folders only. Pause to panel p95 110 ms (library) and 111 ms (phoenix). The lead applied ADR 0505: `macro.expand` p95 ≤ 150 ms on `library`. Helper scratch methods moved to 0x0501/0x0502, capability bit 7 (after DBG-02 took 0x03xx/0x04xx and bit 6).
+- **C-19 done on Linux** (ADRs 0540–0548, `docs/perf/c-19-refactor.md`, screenshots `docs/demo/img/c19-*.png`). Safe refactoring with a multi-file preview, applied as one undo.
+  - **Engine:** our own, in the new non-hot crate `ide-refactor`, on tree-sitter-elixir with the compiler's lexical rules. Expert 0.2.6 has no rename and only single-file alias code actions (ADR 0540).
+    - Aliases and imports that a `use` brings in are followed through quotes, transitively. This is how hexpm's controllers see `Organizations` through `use HexpmWeb, :controller` → `use Hexpm.Shared`.
+    - What cannot be proven is listed as "may also be affected" and never edited. Breaking names are refused as conflicts.
+  - **Refactorings:**
+    - rename a module, with file moves, the test module and nested modules;
+    - rename a function: clauses at every arity, specs, captures, `import only:`, `defdelegate` `as:`, `use`-injected imports;
+    - rename a variable in its scope;
+    - pipe ↔ nested call, extract function, inline variable, extract module attribute, introduce alias, laid out as `mix format` would.
+  - **Preview and apply:** the preview is what Apply writes, through C-17's change set; a move is one row. One undo restores every file and moves files back.
+    - Unsaved buffers are planned on. Apply saves them with the change, and Undo gives them their unsaved text back.
+    - Moved tabs follow their file. C-17's preview rows and diff building are now shared (`change_preview.rs`), and Generate is unchanged.
+  - **Entry points:** Shift+F6 and F2 (editor) rename; Ctrl/⌘+. opens "Refactor This", which lists what applies first and gives reasons for the rest; the editor's context menu has Rename…, Refactor This… and a Refactor ▸ submenu; 9 palette commands.
+  - **Gated real-Mix tests:**
+    - hexpm (phoenix-with-deps): module rename (62 files, 2 moved, 347 edits) and function rename (23 files, 123 edits), then `compile --force --warnings-as-errors` with no warnings and `mix test` 5,773 passed before and after (Postgres in `c19-pg`). Undo leaves the tree byte-identical.
+    - `umbrella`: renames across apps, same test results.
+    - `library`: pipe ↔ call round-trips, and extract function stays `mix format`-clean, compiles WAE and passes `mix test`.
+  - **Property tests:** rename and back is the identity for functions and modules (with moves), and pipeline → calls → pipeline.
+  - **Measured** (request to preview on hexpm, release, median, load ~8): module rename 99.5 ms, function 79.7 ms, variable 5.0 ms, pipe 3.9 ms. Nothing is on the keystroke or open path.
+  - **Proposed:** the `refactor.preview` budget, p95 ≤ 250 ms on phoenix-with-deps (exact `perf/budgets.toml` and `fixtures/manifest.toml` text in ADR 0548).
+  - **Checks:** fmt; workspace clippy and tests; ide-ui clippy and tests in Docker (110 passed); Windows clippy (xwin) for `ide-refactor` and `ide-ui`; check-hot; check-budgets; deny; check-macos.
+  - **Pending:** the founder's macOS and Windows check (README "Refactoring" sections).

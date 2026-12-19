@@ -331,13 +331,13 @@ impl Workspace {
             .filter(|f| {
                 let path = root.join(&f.rel);
                 let dirty = editors.is_dirty_path(&path);
-                match (f.unsaved, dirty) {
-                    // Planned on the buffer: it must hold that text still.
-                    (true, true) => editors.rope_of(&path).is_none_or(|r| r != *f.before),
-                    // Saved since (the disk check catches a different save), or edited.
-                    (true, false) => !editors.is_open(&path),
-                    (false, true) => true,
-                    (false, false) => false,
+                if f.unsaved {
+                    // Planned on the buffer: it must still hold that text (saved, reverted
+                    // or closed since, the planned text is not what the file holds now).
+                    !dirty || editors.rope_of(&path).is_none_or(|r| r != *f.before)
+                } else {
+                    // Edited since the plan read it from disk.
+                    dirty
                 }
             })
             .map(|f| f.rel.clone())
@@ -355,6 +355,8 @@ impl Workspace {
         let Some(root) = self.root.clone() else {
             return;
         };
+        // Dirty flags re-checked first (an undo back to the saved text clears one).
+        self.editors.update(cx, |e, _| e.dirty_count());
         let stale = self.refactor_stale(&root, &plan, &exclude, cx);
         if !stale.is_empty() {
             log::info!(
@@ -479,6 +481,7 @@ impl Workspace {
         };
         let (applied, title) = (last.applied.clone(), last.title.clone());
         let root = applied.root.clone();
+        self.editors.update(cx, |e, _| e.dirty_count());
         // Edited in an editor since: kept, as a file changed on disk is.
         let (unsaved, open): (Vec<String>, Vec<Back>) = {
             let editors = self.editors.read(cx);
