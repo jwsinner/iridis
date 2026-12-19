@@ -1072,7 +1072,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Not in scope:** signing and installers (F-01) and licence and name (F-02), which wait on founder decisions.
 
 ### C-18b — Macro viewer in real time
-**Status:** ready (founder feedback, 2026-12-19: "there is a delay between typing a character in a macro definition and seeing that character show up in the preview. Is there any way we can make that feel real-time?") · **Depends on:** C-18 · **Crates:** `ide-ui`, `ide-runtime`, `helper/` · **Budgets:** replaces `macro.expand` (pause → panel) with key → panel (proposed); `edit.input` must not regress
+**Status:** done on Linux (2026-12-19; ADRs 0580–0584, `docs/perf/c-18b-macro-realtime.md`; key → confirmed panel p95 ~21 ms on library and phoenix, was ~309 ms; the optimistic echo not built, ADR 0584; `macro.expand` budget proposed in ADR 0583) (founder feedback, 2026-12-19: "there is a delay between typing a character in a macro definition and seeing that character show up in the preview. Is there any way we can make that feel real-time?") · **Depends on:** C-18 · **Crates:** `ide-ui`, `ide-runtime`, `helper/` · **Budgets:** replaces `macro.expand` (pause → panel) with key → panel (proposed); `edit.input` must not regress
 
 **Why:** C-18 measured key → panel p95 at ~310 ms:
 - the 200 ms typing pause (most of it);

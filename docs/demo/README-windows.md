@@ -676,9 +676,9 @@ unsaved edits.
 - **While writing a macro.** Put the cursor inside a `defmacro`, or inside a function with
   a `quote` in a module that defines macros (Phoenix's `def controller do quote do …`). The
   panel picks a real call of that macro from the project. *Example Call* lists the calls;
-  click one, or type your own call in the box. Edit the macro's `quote` body, and about a
-  fifth of a second after you stop typing the panel shows the new expansion. You don't
-  need to save.
+  click one, or type your own call in the box. Edit the macro's `quote` body, and the
+  panel follows as you type: each key's expansion shows up a frame or two later, with no
+  wait for you to stop typing. You don't need to save.
   - Each `unquote(...)` that produced output is framed in the editor. Point at it to light
     up what it produced in the panel, or point at output in the panel to light up its
     `unquote`. The footer names the unquote and its line.

@@ -1,6 +1,6 @@
 # 0505 — `macro.expand` budget: pause to panel, p95 ≤ 150 ms on the library fixture
 
-**Status:** accepted; the lead applied the `macro.expand` budget and listed it on the `library` fixture at the C-18 merge (2026-12-19).
+**Status:** accepted; the lead applied the `macro.expand` budget and listed it on the `library` fixture at the C-18 merge (2026-12-19). Superseded by ADR 0583 (C-18b: no pause, key to confirmed panel).
 **Date:** 2026-12-19 · **Decided by:** the C-18 agent · **Tickets:** C-18
 
 ## Context

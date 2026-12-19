@@ -612,7 +612,7 @@ impl Workspace {
                     panel.update(cx, |p, cx| {
                         p.show(Arc::new(e), parse.map(|p| *p), latency, window, cx)
                     });
-                    log::debug!("macro.expand: pause to panel {latency:?}");
+                    log::debug!("macro.expand: send to panel {latency:?}");
                 }
                 Outcome::Failed(err) => {
                     if current && err.line > 0 && self.macro_error_file(&err.file, &inflight.path) {

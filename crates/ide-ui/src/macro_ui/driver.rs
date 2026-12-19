@@ -22,8 +22,10 @@
 //! Each is also split as ADR 0430 splits `edit.open`: `tick_wait` (the answer in the panel
 //! to the start of the next frame: GPUI draws only on its tick, U[0, one period]), `draw`
 //! (that frame's start to the panel's paint) and `key_to_panel_work` (`key_to_panel`
-//! without the tick wait). `pacer_ms` is the tick's period, from 31 chained frame requests:
-//! Xvfb's mode sets it (48 ms on this machine's Xvfb, 16.7 ms on a 60 Hz display).
+//! without the tick wait). `pacer_ms` is the tick's period, from 31 chained frame requests.
+//! Under this driver the window opts out of GPUI's cap for inactive windows (`main.rs`, as
+//! `edit.input` does: Xvfb without a window manager never activates it, and someone typing
+//! in a macro is looking at an active window), so the tick is the display's (16 ms here).
 //!
 //! **Bursts.** `IRIDIS_PERF_MACRO_RATE=<keys per second>` then types
 //! `IRIDIS_PERF_MACRO_BURSTS` bursts (default 5) of `IRIDIS_PERF_MACRO_BURST` keys (default

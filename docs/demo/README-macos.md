@@ -386,8 +386,8 @@ It works as described in README-windows.md ("Macro viewer"), with **⇧⌘X** to
 - Cursor inside a `defmacro`, or a `quote` helper of a `__using__` (Phoenix's
   `def controller do quote do …`): the panel expands a real call of it from your project,
   or one you type.
-  - Edit the `quote` body without saving, and the panel follows about 0.2 s after you stop
-    typing (`docs/demo/img/c18-phoenix-authoring.png`).
+  - Edit the `quote` body without saving, and the panel follows as you type, a frame or
+    two behind each key (`docs/demo/img/c18-phoenix-authoring.png`).
   - Point at an `unquote(...)` to light up what it produced, and the other way round
     (`docs/demo/img/c18-authoring-hover.png`).
 - Hygiene colours: the macro's variables blue, the caller's green, `var!` amber

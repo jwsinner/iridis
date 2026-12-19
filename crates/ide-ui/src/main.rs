@@ -143,10 +143,14 @@ fn main() {
                 app_id: Some("dev.iridis.Iridis".into()),
                 ..Default::default()
             };
-            if perf_edit::active() || perf::s2f_driver() || perf::app_driver() {
+            if perf_edit::active()
+                || perf::s2f_driver()
+                || perf::app_driver()
+                || macro_ui::driver::spec().is_some()
+            {
                 // Xvfb without a window manager never activates the window (ADR 0153); the
-                // user saving a file is looking at an active, uncapped window (ADRs 0275,
-                // 0472).
+                // user saving a file, or typing in a macro (ADR 0583), is looking at an
+                // active, uncapped window (ADRs 0275, 0472).
                 options.inactive_frame_interval = None;
             }
             gpui_kit::open_window(options, cx, move |window, cx| {
