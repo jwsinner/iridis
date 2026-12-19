@@ -83,6 +83,21 @@ Requests `0x0301`–`0x03FF` and events `0x0401`–`0x04FF`, with capability bit
 debug engine's: `docs/debug-protocol.md` (ADRs 0525, 0526). Errors `0x8007` DEBUGGER_BUSY
 and `0x8008` NOT_PAUSED are theirs.
 
+Delivery (DBG-03, ADR 0530):
+- **Helper:** before it writes an answer of 64 KiB or more, the connection process writes
+  every debug event already in its mailbox. A stop that arrives while a PROCESSES worker
+  builds a 2 MiB answer goes out first. The answer's sequence number comes after those
+  events.
+- **Host:** events `0x0401`–`0x04FF` bypass the incoming queue and its drop policy. They
+  go into a lossless lane (1024 items, 16 MiB) that `ide-debug` consumes on its own
+  thread (`RuntimeSession::take_debug_lane`).
+  - A full lane stops the reader: TCP pushes back and nothing is dropped.
+  - The lane ends when the connection ends.
+  - Until the lane is taken, `take_debug_events()` drains it, keeping at most 4,096
+    events and counting the rest (`debug_events_overflow`).
+- **Ordering:** DEBUG answers keep their sequence number (`RuntimeClient::debug_call`), so
+  the session orders them against the events (`docs/debug-protocol.md`, host side).
+
 ### Events
 
 | ID | Name | Payload |

@@ -80,7 +80,7 @@ instrument(M, Opts) ->
             case read(M, File) of
                 {ok, DiskBin, DiskMd5, Backend, Data, Source} ->
                     T1 = erlang:monotonic_time(microsecond),
-                    case recompile(M, Backend, Data, Opts) of
+                    case recompile(M, Backend, Data, source_opt(Source) ++ Opts) of
                         {ok, Bin, Analysis} ->
                             T2 = erlang:monotonic_time(microsecond),
                             case load(M, File, Bin) of
@@ -134,6 +134,11 @@ chunks(M, DiskBin, DiskMd5) ->
         _ ->
             {error, no_debug_info}
     end.
+
+%% The instrumented code keeps the disk beam's compile_info `source`, so the module's source
+%% link (E-04's SOURCE, the IDE's check of a breakpoint's file) survives instrumentation.
+source_opt(S) when is_binary(S) -> [{source, unicode:characters_to_list(S)}];
+source_opt(_) -> [].
 
 recompile(M, Backend, Data, Opts) ->
     try Backend:debug_info(erlang_v1, M, Data, []) of

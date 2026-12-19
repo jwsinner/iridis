@@ -1190,7 +1190,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Checks:** `cargo xtask helper --check` passes. The gated test passes on Linux, macOS and Windows (cross-OS).
 
 ### DBG-03 — Debug protocol and host session (`ide-debug`)
-**Status:** ready · **Depends on:** DBG-02 · **Crates:** new `ide-debug` (hot), `ide-runtime` (connection), `docs/protocol/` · **Spec:** DBG-00, G6 · **Budgets:** `debug.break`, `debug.step` (ADR 0494)
+**Status:** done on Linux, macOS and Windows runs pending (2026-12-19; ADRs 0530–0536, `docs/perf/dbg-03-session.md`; `perf/hot-crates.toml` line proposed in ADR 0536) · **Depends on:** DBG-02 · **Crates:** new `ide-debug` (hot), `ide-runtime` (connection), `docs/protocol/` · **Spec:** DBG-00, G6 · **Budgets:** `debug.break`, `debug.step` (ADR 0494)
 
 **Goal:** The IDE side of ADR 0493. Typed DEBUG requests and events over the helper's framed channel, and a session model that holds several paused processes at once. Nothing touches the UI thread.
 
@@ -1222,6 +1222,8 @@ Agents measured both on a loaded machine, so first establish how much of each is
 **Status:** ready · **Depends on:** DBG-03 · **Crates:** `helper/`, `ide-debug` · **Spec:** DBG-00 · **Budgets:** `debug.step`
 
 **Goal:** Steps that land where a JetBrains user expects, built from process-scoped temporary breakpoints plus a stack-depth check (ADR 0492), with every other process running.
+
+**Lead note (2026-12-19):** `ide-debug`'s gated `debug_break_and_step_budgets_on_phoenix` failed once with "no redraw requested after the change" (`session_elixir.rs:450`), while a GUI build ran in parallel at load ~20. It passed 4/4 runs on its own. This ticket replaces that test's step stand-in, so fix the race too: the redraw notify vs. the change timestamp, and the poisoned-mutex follow-on panic at :407.
 
 **Scope:**
 - **Basic steps:**

@@ -4732,6 +4732,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
+name = "ide-debug"
+version = "0.0.1"
+dependencies = [
+ "arc-swap",
+ "ide-index",
+ "ide-mix",
+ "ide-proc",
+ "ide-runtime",
+ "proptest",
+]
+
+[[package]]
 name = "ide-doc"
 version = "0.0.1"
 dependencies = [
