@@ -14,6 +14,7 @@
 //! ([`EditorsEvent::Outline`]) and the breadcrumbs follow. Large files open with a
 //! first-screen parse and parse whole in the background.
 
+mod adopt;
 pub mod breadcrumbs;
 mod deps;
 pub mod elixir;
