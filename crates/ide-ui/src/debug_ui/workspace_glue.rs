@@ -651,8 +651,29 @@ impl Workspace {
             "perf: debug driver: breakpoint at {}:{line} ({module}); Debug",
             file.display()
         );
+        let scope = perf::scope().and_then(|(name, pattern)| {
+            Some(ide_debug::wire::Scope::Message {
+                target: ide_debug::wire::MessageTarget::Name(
+                    crate::debug_ui::scope::atom_text(&name)?.into(),
+                ),
+                pattern: pattern.into(),
+            })
+        });
         self.debug.service.update(cx, |s, cx| {
-            s.toggle_breakpoint(file.clone(), line, Some(module), cx)
+            match scope {
+                Some(scope) => s.apply_breakpoint_options(
+                    file.clone(),
+                    line,
+                    Some(module),
+                    ide_debug::wire::BreakpointOptions::default(),
+                    scope,
+                    cx,
+                ),
+                None => s.toggle_breakpoint(file.clone(), line, Some(module), cx),
+            }
+            if perf::break_on_raise() {
+                s.toggle_break_on_raise(cx);
+            }
         });
         self.debug_app(window, cx);
         self.debug_perf_poll(file, line, false, window, cx);
@@ -681,9 +702,14 @@ impl Workspace {
         };
         let port = perf::port();
         if state.as_ref().is_some_and(|b| b.is_armed()) {
-            log::info!("perf: debug driver: armed; GET /products");
+            log::info!("perf: debug driver: armed; GET {}", perf::path());
             perf::set_stage(Stage::Requested);
-            std::thread::spawn(move || request_until_answered(port));
+            for i in 0..perf::requests() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300 * i as u64));
+                    request_until_answered(port)
+                });
+            }
             return;
         }
         let pending = matches!(
@@ -731,6 +757,9 @@ impl Workspace {
                         Ok("watches") => Some(crate::debug_ui::Tab::Watches),
                         Ok("console") => Some(crate::debug_ui::Tab::Console),
                         Ok("breakpoints") => Some(crate::debug_ui::Tab::Breakpoints),
+                        Ok("mailbox") => Some(crate::debug_ui::Tab::Mailbox),
+                        Ok("callers") => Some(crate::debug_ui::Tab::Callers),
+                        Ok("history") => Some(crate::debug_ui::Tab::History),
                         _ => None,
                     };
                     self.debug.service.update(cx, |s, cx| {
@@ -887,7 +916,7 @@ fn frame_tick(window: &mut Window, _: &mut App) {
 fn request_until_answered(port: u16) {
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(180) {
-        match perf::http_get(port, "/products", Duration::from_secs(120)) {
+        match perf::http_get(port, &perf::path(), Duration::from_secs(120)) {
             Ok(_) => return,
             Err(_) => std::thread::sleep(Duration::from_millis(200)),
         }
