@@ -149,11 +149,16 @@ decode(?M_RUN_TO, P) ->
 decode(?M_STEP_OPTIONS, P) ->
     Root = maps:get(project_root, P, undefined),
     Packages = maps:get(packages, P, []),
+    Linger = maps:get(linger_ms, P, undefined),
     case (Root =:= undefined orelse (is_binary(Root) andalso byte_size(Root) =< 4096))
          andalso is_list(Packages) andalso length(Packages) =< 1024
-         andalso lists:all(fun(B) -> is_binary(B) andalso byte_size(B) =< 255 end, Packages) of
-        true -> {ok, {step_options, #{project_root => Root, packages => Packages}}};
-        false -> {error, ?E_BAD_REQUEST, <<"project_root (binary) and packages (binaries)">>}
+         andalso lists:all(fun(B) -> is_binary(B) andalso byte_size(B) =< 255 end, Packages)
+         andalso (Linger =:= undefined orelse
+                  (is_integer(Linger) andalso Linger >= 0 andalso Linger =< 600000)) of
+        true -> {ok, {step_options, #{project_root => Root, packages => Packages,
+                                      linger_ms => Linger}}};
+        false -> {error, ?E_BAD_REQUEST,
+                  <<"project_root (binary), packages (binaries), linger_ms (0..600000)">>}
     end;
 decode(?M_MODULES_CHANGED, P) ->
     case maps:get(modules, P, all) of

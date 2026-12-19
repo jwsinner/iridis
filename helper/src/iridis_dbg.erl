@@ -22,7 +22,8 @@
 %%         | {continue, pid()} | {frames, pid(), top | FrameNo}
 %%         | {modules_changed, all | [module()]}
 %%         | {step, pid(), over | into | out} | {run_to, pid(), module(), Line}
-%%         | {step_options, #{project_root => binary(), packages => [binary()]}}
+%%         | {step_options, #{project_root => binary(), packages => [binary()],
+%%                            linger_ms => non_neg_integer()}}
 %%   Result ::= {ok, map()} | {error, Reason :: atom()}
 %%
 %%   The owner receives {iridis_dbg_event, Agent, Event}:
@@ -91,6 +92,7 @@
 %% A module instrumented for steps (no breakpoint of its own) is restored once no step has
 %% used it for this long: consecutive steps do not recompile it each time (ADR 0562).
 -define(STEP_LINGER_MS, 30000).
+-define(LINGER(St), maps:get(linger_ms, St#st.policy, ?STEP_LINGER_MS)).
 %% A followed line (step into a call that another process serves) waits this long for that
 %% process, the default `GenServer.call` timeout.
 -define(FOLLOW_MS, 5000).
@@ -127,7 +129,7 @@
     %% Module => when a step last used it (ms): candidates for the linger restore
     step_mods = #{} :: map(),
     %% What a step into may instrument (iridis_dbg_step:policy/1)
-    policy = #{root => undefined, packages => []} :: map()
+    policy = #{root => undefined, packages => [], linger_ms => ?STEP_LINGER_MS} :: map()
 }).
 
 %% ---------------------------------------------------------------------------------------
@@ -419,16 +421,26 @@ clear_bp(M, Line, St0) ->
         {Bp, Bps} ->
             St1 = St0#st{bps = Bps},
             ok = sync_line(M, maps:get(line, Bp, undefined), St1),
-            case module_in_use(M, St1) orelse is_map_key(M, St1#st.step_mods) of
+            Now = erlang:monotonic_time(millisecond),
+            Linger = ?LINGER(St1),
+            Kept = case module_in_use(M, St1) of
+                       true ->
+                           in_use;
+                       false ->
+                           case maps:find(M, St1#st.step_mods) of
+                               {ok, Used} when Now - Used < Linger -> linger;
+                               _ -> false
+                           end
+                   end,
+            case Kept of
                 false ->
                     {Restored, St2} = release_module(M, St1),
                     {{ok, #{cleared => true, restored => Restored}}, St2};
-                true ->
-                    %% A paused process or a step still uses it (or a step did recently): it
-                    %% is restored once nothing has used it for a while (linger/1).
-                    Now = erlang:monotonic_time(millisecond),
+                _ ->
+                    %% A paused process is in its code or a step uses it (or did recently):
+                    %% restored once nothing has used it for the linger (linger/1, ADR 0561).
                     StepMods = maps:put(M, Now, St1#st.step_mods),
-                    {{ok, #{cleared => true, restored => false}},
+                    {{ok, #{cleared => true, restored => false, kept => Kept}},
                      arm_tick(St1#st{step_mods = StepMods})}
             end
     end.
@@ -1176,14 +1188,16 @@ module_in_use(M, St) ->
                             (_) -> false
                          end, maps:values(St#st.paused)).
 
-%% Modules steps instrumented and no longer use: restored after ?STEP_LINGER_MS.
+%% Modules steps instrumented and no longer use: restored after the linger (`linger_ms` of
+%% the step options, ?STEP_LINGER_MS by default).
 linger(St0) ->
     Now = erlang:monotonic_time(millisecond),
+    Linger = ?LINGER(St0),
     maps:fold(fun(M, Used, St) ->
                       case module_in_use(M, St) of
                           true ->
                               St#st{step_mods = (St#st.step_mods)#{M := Now}};
-                          false when Now - Used >= ?STEP_LINGER_MS ->
+                          false when Now - Used >= Linger ->
                               {_, S} = release_module(M, St),
                               S;
                           false ->

@@ -45,9 +45,9 @@ const CONTINUE: u16 = 0x0305;
 const FRAMES: u16 = 0x0306;
 const PAUSED: u16 = 0x0307;
 const DEBUG_DETACH: u16 = 0x0308;
+const STEP_OPTIONS: u16 = 0x030C;
 const EV_STOPPED: u16 = 0x0401;
 const EV_RESUMED: u16 = 0x0402;
-const EV_BREAKPOINT_RESOLVED: u16 = 0x0404;
 const EV_INSTRUMENT_PENDING: u16 = 0x0405;
 
 const CONTROLLER: &str = "Elixir.ShopWeb.ProductController";
@@ -393,6 +393,13 @@ fn pid_params(t: &TermTree, p: Pid, frame: Option<i64>) -> Vec<u8> {
     w.finish()
 }
 
+fn linger_params(ms: i64) -> Vec<u8> {
+    let mut w = EtfWriter::new();
+    w.map(1);
+    w.atom("linger_ms").int(ms);
+    w.finish()
+}
+
 fn empty() -> Vec<u8> {
     let mut w = EtfWriter::new();
     w.map(0);
@@ -656,31 +663,68 @@ fn breakpoints_stops_and_lifecycle_on_phoenix() {
     assert_eq!(req.join().unwrap().0, 200, "continue returns the request");
     vm.ok(BREAKPOINT_CLEAR, &bp_params(CONTROLLER, 9, None));
 
-    eprintln!("== restore, and a load pending on old code");
+    eprintln!("== a module a paused process is in stays instrumented (DBG-04)");
+    // Modules are restored as soon as nothing uses them (no linger after steps, ADR 0561).
+    vm.ok(STEP_OPTIONS, &linger_params(0));
     let a = http_async(port, "/api/products");
     let (stop_a, pa) = stopped_pid(&mut vm, 7);
     let clr = vm.ok(BREAKPOINT_CLEAR, &bp_params(CONTROLLER, 7, None));
-    assert_eq!(atom_at(&clr, clr.root(), "restored"), "true");
-    assert!(
-        vm.disk_code_loaded(CONTROLLER),
-        "the disk module is back (MD5)"
+    assert_eq!(atom_at(&clr, clr.root(), "restored"), "false");
+    assert_eq!(
+        atom_at(&clr, clr.root(), "kept"),
+        "in_use",
+        "the paused process may still step through it"
     );
-    // The paused process now runs old code: the next load must wait for it.
-    let again = vm.ok(BREAKPOINT_SET, &bp_params(CONTROLLER, 7, None));
-    assert_eq!(status_of(&again).0, "pending");
-    let (pend, _) = vm.event(EV_INSTRUMENT_PENDING, |_| true);
-    let pids = pend.list(get(&pend, pend.root(), "pids"));
-    assert!(
-        pids.iter()
-            .any(|&x| same_pid(pend.as_pid(x).unwrap(), &pend, pa, &stop_a)),
-        "the pending load names the process in old code"
-    );
+    assert!(!vm.disk_code_loaded(CONTROLLER));
     vm.ok(CONTINUE, &pid_params(&stop_a, pa, None));
-    assert_eq!(a.join().unwrap().0, 200, "no process was killed");
-    let (res, _) = vm.event(EV_BREAKPOINT_RESOLVED, |t| {
-        atom_at(t, t.root(), "status") == "verified"
+    assert_eq!(a.join().unwrap().0, 200);
+    let deadline = Instant::now() + REQ;
+    while !vm.disk_code_loaded(CONTROLLER) {
+        assert!(Instant::now() < deadline, "not restored once unused");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    eprintln!("== restore, and a load pending on old code");
+    // A request blocks inside Shop.Catalog's disk code (the catalog Agent is suspended);
+    // instrumenting Catalog makes that code old, so restoring it must wait for the request.
+    vm.cmd("suspend_catalog");
+    let r = http_async(port, "/api/products");
+    let deadline = Instant::now() + REQ;
+    loop {
+        let q = vm.cmd("catalog_queue");
+        if int_at(&q, q.root(), "catalog_queue") > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the request never reached the catalog"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let set33 = vm.ok(BREAKPOINT_SET, &bp_params(CATALOG, 33, None));
+    assert_eq!(status_of(&set33), ("verified".into(), Some(33)));
+    let clr = vm.ok(BREAKPOINT_CLEAR, &bp_params(CATALOG, 33, None));
+    assert_eq!(atom_at(&clr, clr.root(), "restored"), "pending");
+    let (pend, _) = vm.event(EV_INSTRUMENT_PENDING, |t| {
+        atom_at(t, t.root(), "op") == "restore"
     });
-    assert_eq!(int_at(&res, res.root(), "line"), 7);
+    assert_eq!(
+        pend.as_atom(get(&pend, pend.root(), "module")),
+        Some(CATALOG)
+    );
+    assert!(
+        !pend.list(get(&pend, pend.root(), "pids")).is_empty(),
+        "the pending restore names the process in old code"
+    );
+    vm.cmd("resume_catalog");
+    assert_eq!(r.join().unwrap().0, 200, "no process was killed");
+    let deadline = Instant::now() + REQ;
+    while !vm.disk_code_loaded(CATALOG) {
+        assert!(Instant::now() < deadline, "the pending restore never ran");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let again = vm.ok(BREAKPOINT_SET, &bp_params(CONTROLLER, 7, None));
+    assert_eq!(status_of(&again), ("verified".into(), Some(7)));
     let b = http_async(port, "/api/products");
     let (stop_b, pb) = stopped_pid(&mut vm, 7);
     vm.ok(CONTINUE, &pid_params(&stop_b, pb, None));

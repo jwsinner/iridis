@@ -215,7 +215,11 @@ policy(Opts) ->
                _ -> undefined
            end,
     Packages = [P || P <- maps:get(packages, Opts, []), is_binary(P)],
-    #{root => Root, packages => Packages}.
+    Linger = case maps:get(linger_ms, Opts, undefined) of
+                 N when is_integer(N), N >= 0, N =< 600000 -> N;
+                 _ -> 30000
+             end,
+    #{root => Root, packages => Packages, linger_ms => Linger}.
 
 %% May a step instrument M? Already instrumented: yes. Otherwise M must be instrumentable
 %% (not OTP's, not the debugger's; ADR 0523) and be project code (compiled from a source
