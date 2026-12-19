@@ -24,7 +24,7 @@
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
 -export([read/3, finish/2, elixir_name/1, name_vars/2, name_vars/3, render/1, fallback/1,
-         is_secret/1, mask/1, render_bounded/2, binding/4, value/5, select/3, answer/1, masked_answer/0, walk/3, page/3]).
+         is_secret/1, mask/1, render_bounded/2, binding/4, value/5, held_binding/5, held_value/6, select/3, answer/1, masked_answer/0, walk/3, page/3]).
 
 %% Words copied per slot when the whole stack is read, and for a top-frame preview.
 -define(SLOT_WORDS, 512).
@@ -63,16 +63,45 @@ hold(AMon, Raw, Ctx) ->
         {iridis_dbg_binding, Want, From, Ref} ->
             From ! {Ref, binding_in(Raw, Want)},
             hold(AMon, Raw, Ctx);
-        {iridis_dbg_value_of, Var, Req, Bound, ReplyTo, Tag, Fallback} ->
-            case value_in(Raw, Var, Req, Ctx#{bound => Bound}) of
-                fallback -> Fallback ! {iridis_dbg_value_fallback, Var, Req, ReplyTo, Tag};
-                R -> ReplyTo ! {iridis_dbg_reply, Tag, R}
-            end,
+        {iridis_dbg_value_of, Var, Req, Extra, From, Ref} ->
+            From ! {Ref, value_in(Raw, Var, Req, maps:merge(Ctx, Extra))},
             hold(AMon, Raw, Ctx);
         {'DOWN', AMon, process, _, _} ->
             ok;
         stop ->
             ok
+    end.
+
+%% binding/4 and value/5 served by a holder when there is one (and it has the values),
+%% else read from the process.
+-spec held_binding(pid() | none, pid(), top | {frame, non_neg_integer()}, all | [binary()], map()) ->
+          {ok, [{binary(), term()}], map()} | {error, atom()}.
+held_binding(Holder, Pid, Which, Want, Ctx) ->
+    case ask(Holder, fun(Ref) -> {iridis_dbg_binding, Want, self(), Ref} end) of
+        {ok, _, _} = R -> R;
+        _ -> binding(Pid, Which, Want, Ctx)
+    end.
+
+held_value(Holder, Pid, Which, Var, Req, Ctx) ->
+    Extra = maps:with([bound], Ctx),
+    case ask(Holder, fun(Ref) -> {iridis_dbg_value_of, Var, Req, Extra, self(), Ref} end) of
+        R when R =:= fallback; R =:= none -> value(Pid, Which, Var, Req, Ctx);
+        {error, no_frame} -> value(Pid, Which, Var, Req, Ctx);
+        R -> R
+    end.
+
+ask(none, _) ->
+    none;
+ask(Holder, Msg) ->
+    Mon = erlang:monitor(process, Holder),
+    Ref = make_ref(),
+    Holder ! Msg(Ref),
+    receive
+        {Ref, R} -> erlang:demonitor(Mon, [flush]), R;
+        {'DOWN', Mon, process, _, _} -> none
+    after 1000 ->
+            erlang:demonitor(Mon, [flush]),
+            none
     end.
 
 raw(Pid, Which, Ctx) ->

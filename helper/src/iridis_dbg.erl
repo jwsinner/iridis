@@ -834,7 +834,8 @@ pause(Pid, {M, _, _} = MFA, Line, T, Why, St0) ->
     spawn_reader(Pid, top, stop, St1).
 
 spawn_reader(Pid, Which, Purpose, St) ->
-    Ctx = #{which => Which, tables => St#st.tables,
+    %% The reader then holds what it copied while the process stays paused (ADR 0570).
+    Ctx = #{which => Which, tables => St#st.tables, hold => true,
             secret => maps:get(secret, St#st.opts, fun iridis_dbg_vars:is_secret/1),
             analyses => maps:map(fun(_, #{analysis := A}) -> A end, St#st.mods),
             sources => maps:map(fun(_, #{source := S}) -> S end, St#st.mods)},
@@ -863,7 +864,7 @@ reader_done(R, Result, St) ->
         {#{mon := Mon, timer := Timer} = Rd, Readers} ->
             erlang:demonitor(Mon, [flush]),
             erlang:cancel_timer(Timer),
-            deliver(Rd, Result, St#st{readers = Readers});
+            deliver(Rd, Result, add_holder(R, Rd, Result, St#st{readers = Readers}));
         error ->
             St
     end.
@@ -908,6 +909,40 @@ deliver(#{purpose := stop, pid := Pid}, Result, St) ->
         _ ->
             St
     end.
+
+%% A reader that rendered a paused process's frame keeps the copy for evaluations and value
+%% pages of that frame (`top` and its number); one that is not needed is stopped.
+add_holder(R, #{pid := Pid, purpose := Purpose}, Result, St) ->
+    Vars = case Result of
+               #{frames := Fs} -> [No || #{frame := No, vars := _} <- Fs];
+               _ -> []
+           end,
+    case {maps:find(Pid, St#st.paused), Vars} of
+        {{ok, P}, [No | _]} ->
+            Keys = case Purpose of
+                       stop -> [top, No];
+                       _ -> [No]
+                   end,
+            Old = maps:get(holders, P, #{}),
+            New = maps:merge(Old, maps:from_keys(Keys, R)),
+            stop_holders(maps:values(Old) -- maps:values(New)),
+            St#st{paused = (St#st.paused)#{Pid := P#{holders => New}}};
+        _ ->
+            R ! stop,
+            St
+    end.
+
+holder(#{holders := H}, Which) ->
+    maps:get(case Which of
+                 {frame, N} -> N;
+                 top -> top
+             end, H, none);
+holder(_, _) ->
+    none.
+
+stop_holders(Rs) ->
+    [R ! stop || R <- lists:usort(Rs)],
+    ok.
 
 paused_view(Pid, #{mfa := MFA, line := Line, t_hit := T, bp := {M, Req}}) ->
     #{pid => Pid, mfa => MFA, line => Line, reason => breakpoint, t_hit => T,
@@ -965,8 +1000,9 @@ resume(Pid, Why, St) ->
 
 resume(Pid, Why, Extra, St) ->
     case maps:take(Pid, St#st.paused) of
-        {#{mon := Mon}, Paused} ->
+        {#{mon := Mon} = P, Paused} ->
             erlang:demonitor(Mon, [flush]),
+            stop_holders(maps:values(maps:get(holders, P, #{}))),
             St#st.guard ! {resume, self(), Pid},
             event(resumed, Extra#{pid => Pid, reason => Why}, St),
             drop_results(Pid, St#st{paused = Paused});
@@ -980,7 +1016,8 @@ resume_quiet(Pid, St) ->
 
 down(MRef, Pid, Reason, St) ->
     case maps:find(Pid, St#st.paused) of
-        {ok, #{mon := MRef}} ->
+        {ok, #{mon := MRef} = P} ->
+            stop_holders(maps:values(maps:get(holders, P, #{}))),
             St#st.guard ! {forget, self(), Pid},
             event(process_exited, #{pid => Pid, reason => Reason}, St),
             drop_results(Pid, St#st{paused = maps:remove(Pid, St#st.paused)});
@@ -1660,7 +1697,8 @@ evaluate(Pid, P, Which, Exprs, Opts, {ReplyTo, Tag}, St0) ->
                                        true -> iridis_dbg_eval:prepare(expr, Expr);
                                        false -> {error, #{kind => syntax, message => <<"expression too large">>}}
                                    end,
-                        Job = #{pid => Pid, which => case Which of top -> top; F -> {frame, F} end,
+                        W = case Which of top -> top; F -> {frame, F} end,
+                        Job = #{pid => Pid, which => W, holder => holder(P, W),
                                 prepared => Prepared, expr => Expr, id => Id, ctx => Ctx,
                                 envs => Envs},
                         {E, Mon} = spawn_monitor(?MODULE, evaluator, [self(), Job, #{}]),
@@ -1679,7 +1717,7 @@ evaluate(Pid, P, Which, Exprs, Opts, {ReplyTo, Tag}, St0) ->
 %% The evaluator's body.
 -spec evaluator(pid(), map(), map()) -> ok.
 evaluator(Agent, #{pid := Pid, which := Which, prepared := Prepared, expr := Expr, id := Id,
-                   ctx := Ctx, envs := Envs}, _) ->
+                   ctx := Ctx, envs := Envs} = Job, _) ->
     _ = put(iridis_dbg_secret, maps:get(secret, Ctx)),
     AMon = erlang:monitor(process, Agent),
     T0 = erlang:monotonic_time(microsecond),
@@ -1689,7 +1727,7 @@ evaluator(Agent, #{pid := Pid, which := Which, prepared := Prepared, expr := Exp
                 {#{ok => false, kind => K, message => Msg}, none, undefined};
             {ok, #{refs := Refs} = P} ->
                 Names = [atom_to_binary(A, utf8) || A <- Refs],
-                case iridis_dbg_vars:binding(Pid, Which, Names, Ctx) of
+                case iridis_dbg_vars:held_binding(maps:get(holder, Job, none), Pid, Which, Names, Ctx) of
                     {ok, Binding, #{mfa := {M, _, _}, line := Line} = Info} ->
                         {Env, Out} = case maps:find({M, Line}, Envs) of
                                          {ok, E} -> {E, undefined};
@@ -1842,17 +1880,17 @@ drop_results(Pid, St) ->
 spawn_value_reader(Pid, P, Which, Var, Req, {ReplyTo, Tag}, St) ->
     {M, _, _} = maps:get(mfa, P),
     Ctx = eval_ctx(lists:usort([M | maps:get(mods, P, [])]), St),
-    Job = #{pid => Pid, which => case Which of top -> top; F -> {frame, F} end, var => Var,
-            req => Req, ctx => Ctx, reply => {ReplyTo, Tag}},
+    W = case Which of top -> top; F -> {frame, F} end,
+    Job = #{pid => Pid, which => W, var => Var, holder => holder(P, W), req => Req, ctx => Ctx, reply => {ReplyTo, Tag}},
     {A, Mon} = spawn_monitor(?MODULE, value_reader, [self(), Job, #{}]),
     Timer = erlang:start_timer(?VALUE_MS, self(), {aux, A}),
     St#st{aux = (St#st.aux)#{A => #{mon => Mon, timer => Timer, reply => {ReplyTo, Tag}}}}.
 
 -spec value_reader(pid(), map(), map()) -> ok.
 value_reader(Agent, #{pid := Pid, which := Which, var := Var, req := Req, ctx := Ctx,
-                      reply := {ReplyTo, Tag}}, _) ->
+                      reply := {ReplyTo, Tag}} = Job, _) ->
     _ = put(iridis_dbg_secret, maps:get(secret, Ctx)),
-    R = iridis_dbg_vars:value(Pid, Which, Var, Req, bound_ctx(Ctx)),
+    R = iridis_dbg_vars:held_value(maps:get(holder, Job, none), Pid, Which, Var, Req, bound_ctx(Ctx)),
     ReplyTo ! {iridis_dbg_reply, Tag, R},
     Agent ! {iridis_dbg_aux_done, self()},
     ok.
@@ -1902,6 +1940,7 @@ detach(St) ->
                          end
                  end, St#st.mods),
     maps:foreach(fun(R, _) -> exit(R, kill) end, St#st.readers),
+    [exit(R, kill) || _ := P <- St#st.paused, R <- maps:values(maps:get(holders, P, #{}))],
     [exit(P, kill) || P <- maps:keys(St#st.deciders) ++ maps:keys(St#st.evals)
                           ++ maps:keys(St#st.aux)],
     Resumed = maps:size(St#st.paused),
