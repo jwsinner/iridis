@@ -462,7 +462,14 @@ fn variables_and_evaluation_on_phoenix() {
     view.attach(&req, page);
     // A map result, by key.
     let r = eval(&s, h, None, "Map.new(list, &{&1, &1 * &1})");
-    let m = value(&s, h, ValueTarget::Result(r.id), vec![PathStep::IntKey(7)], 0).unwrap();
+    let m = value(
+        &s,
+        h,
+        ValueTarget::Result(r.id),
+        vec![PathStep::IntKey(7)],
+        0,
+    )
+    .unwrap();
     assert_eq!(m.tree().as_int(m.root()), Some(49));
     resume(&s, h);
     clear(&s, VARS, 115);
