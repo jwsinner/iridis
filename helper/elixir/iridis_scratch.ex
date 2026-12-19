@@ -188,10 +188,29 @@ defmodule IridisScratch.Macro do
         render_reply(found, unquotes, generated_errors ++ diag_errors, %{
           macro_us: t1 - t0,
           caller_us: t2 - t1,
-          t0: t0
+          t0: t0,
+          caller_text: caller_text
         })
     end
   end
+
+  # The call as written (its first lines), from the caller's text and the call's range.
+  defp call_source(text, {l, c, el, ec}) when is_binary(text) and l > 0 and el >= l do
+    lines = text |> String.split("\n") |> Enum.slice(l - 1, min(el - l + 1, 6))
+
+    case lines do
+      [] ->
+        nil
+
+      [only] when el == l ->
+        String.slice(only, (c - 1)..(ec - 2)//1)
+
+      [first | rest] ->
+        Enum.join([String.slice(first, (c - 1)..-1//1) | rest], "\n") |> String.slice(0, 400)
+    end
+  end
+
+  defp call_source(_, _), do: nil
 
   defp mode_of(req) do
     cond do
@@ -938,7 +957,7 @@ defmodule IridisScratch.Macro do
         end_column: cec,
         module: atom_text(found.module),
         name: Atom.to_string(found.name),
-        source: Macro.to_string(found.call) |> String.slice(0, 200)
+        source: call_source(t.caller_text, found.call_range) || Macro.to_string(found.call) |> String.slice(0, 200)
       },
       levels: found.levels,
       more: found.more,

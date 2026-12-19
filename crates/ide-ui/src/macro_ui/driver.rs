@@ -149,6 +149,21 @@ pub fn report(
     s
 }
 
+/// The report when the panel is blocked (an untrusted folder runs nothing).
+pub fn blocked_report(why: &super::Blocked) -> String {
+    let name = match why {
+        super::Blocked::Idle => "idle",
+        super::Blocked::Untrusted => "untrusted",
+        super::Blocked::NoBuild => "no_build",
+        super::Blocked::Unavailable(_) => "unavailable",
+        super::Blocked::VmFailed(_) => "vm_failed",
+    };
+    let mut s = String::from("{\"blocked\": \"");
+    s.push_str(name);
+    s.push_str("\"}");
+    s
+}
+
 fn pct(v: &[f64], p: f64) -> f64 {
     if v.is_empty() {
         return -1.0;

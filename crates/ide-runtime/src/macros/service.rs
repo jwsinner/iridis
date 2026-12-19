@@ -652,8 +652,19 @@ fn start_vm(cfg: &ServiceConfig) -> Result<(Vm, String), String> {
             .map(|b| String::from_utf8_lossy(b).into_owned())
             .unwrap_or_default(),
         Err(e) => {
-            let mut m = String::from("the macro expander did not load: ");
-            let _ = std::fmt::Write::write_fmt(&mut m, format_args!("{e}"));
+            // The VM's last words say why (a Mix error while loading the project, say).
+            let until = Instant::now() + Duration::from_millis(300);
+            while let Ok(chunk) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                keep_tail(&mut tail, &chunk);
+            }
+            run.poll();
+            let m = if matches!(run.state(), RunState::Exited(_) | RunState::Stopped { .. }) {
+                String::from("the scratch VM stopped while loading the project")
+            } else {
+                let mut m = String::from("the macro expander did not load: ");
+                let _ = std::fmt::Write::write_fmt(&mut m, format_args!("{e}"));
+                m
+            };
             return Err(fail(&mut run, &tail, &m));
         }
     };

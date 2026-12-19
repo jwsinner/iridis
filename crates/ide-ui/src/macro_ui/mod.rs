@@ -735,7 +735,8 @@ impl MacroPanel {
         let p = design::colors(cx);
         let first = e.call.source.lines().next().unwrap_or("").trim();
         let mut detail = String::with_capacity(64);
-        if !e.call.module.is_empty() {
+        // `use Foo` is Kernel's: the header names Foo through the call itself.
+        if !e.call.module.is_empty() && e.call.module != "Kernel" {
             detail.push_str(&e.call.module);
             detail.push_str(" · ");
         }
@@ -1024,7 +1025,9 @@ impl MacroPanel {
                 .items_center()
                 .gap(space::S3)
                 .overflow_hidden()
-                .child(swatch("Unquoted", p.border_strong))
+                .when(self.authoring, |d| {
+                    d.child(swatch("Unquoted", p.border_strong))
+                })
                 .child(swatch("Macro var", p.info))
                 .child(swatch("Caller var", p.success))
                 .child(swatch("var!", p.warning))

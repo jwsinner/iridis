@@ -565,7 +565,11 @@ impl Workspace {
                             sites: e
                                 .unquotes
                                 .iter()
-                                .filter(|u| !u.range.is_empty())
+                                // Only the unquotes this expansion used (the module's
+                                // other macros have theirs too).
+                                .filter(|u| {
+                                    !u.range.is_empty() && e.outputs_of(u.id).next().is_some()
+                                })
                                 .map(|u| (u.id, u.range.start as usize..u.range.end as usize))
                                 .collect(),
                             hovered: None,
@@ -1068,11 +1072,11 @@ async fn macro_drive(
     cx: &mut AsyncWindowContext,
 ) -> String {
     let get = |cx: &mut App| ws.upgrade().map(|w| w.read(cx).macro_ui.applied);
-    // The toolchain and the trust token.
+    // The toolchain and the trust token (an untrusted folder: the panel says why).
     let ready = wait_until(cx, Duration::from_secs(180), |_, cx| {
         ws.upgrade().is_none_or(|w| {
             let w = w.read(cx);
-            w.root.is_some() && w.services.read(cx).mix_context().is_ok()
+            w.root.is_some() && (!w.trust_ui.trusted || w.services.read(cx).mix_context().is_ok())
         })
     })
     .await;
@@ -1116,6 +1120,21 @@ async fn macro_drive(
             w.macro_open(window, cx);
         });
     });
+    // A blocked panel (an untrusted folder, no build) never expands: report what it says.
+    let blocked = cx
+        .update(|_, cx| {
+            let w = ws.upgrade()?;
+            let panel = w.read(cx).macro_ui.panel.as_ref()?.0.clone();
+            let b = panel.read(cx).blocked_state().cloned();
+            Some(b)
+        })
+        .ok()
+        .flatten()
+        .flatten();
+    if let Some(b @ (Blocked::Untrusted | Blocked::NoBuild | Blocked::Unavailable(_))) = blocked {
+        sleep(cx, Duration::from_millis(500)).await;
+        return driver::blocked_report(&b);
+    }
     let first = wait_until(cx, Duration::from_secs(240), |_, cx| {
         get(cx).flatten().is_some_and(|a| a.painted.is_some())
     })
