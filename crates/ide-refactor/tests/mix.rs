@@ -397,7 +397,8 @@ fn hexpm_request_to_preview_timings() {
     let big = "lib/hexpm/accounts/organizations.ex";
     let text = std::fs::read_to_string(root.join(big)).unwrap();
     let pipe = text.find("|>").unwrap();
-    let var = text.find("organization").unwrap();
+    // A parameter used in its body (`def all_members(organization, preload \\ [])`).
+    let var = text.find("all_members(organization").unwrap() + "all_members(".len();
     let cases = [
         module("Hexpm.Accounts.Organizations", "Hexpm.Accounts.Teams"),
         function("Hexpm.Accounts.Organizations", "get_role", 2, "role_of"),
@@ -440,10 +441,20 @@ fn hexpm_request_to_preview_timings() {
             total.push((t3 - t0).as_secs_f64() * 1e3);
             last = Some(p);
         }
+        // Typing re-plans on the project as first read (the view keeps it): reads cached.
+        let project = Project::scan(&root).unwrap();
+        let mut warm = vec![];
+        for _ in 0..8 {
+            let t0 = Instant::now();
+            std::hint::black_box(plan(req, &project, None));
+            warm.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        warm.remove(0);
         let p = last.unwrap();
         eprintln!(
             "{}: {} files, {} edits (read {}, parsed {}): list {:.1} ms, plan {:.1} ms, \
-             diff {:.1} ms, total {:.1} ms (median of 7); last plan's phases {:?}",
+             diff {:.1} ms, total {:.1} ms (median of 7); re-plan on the read project \
+             {:.1} ms; last plan's phases {:?}; conflicts {:?}",
             p.title,
             p.files.len(),
             p.edit_count(),
@@ -453,11 +464,13 @@ fn hexpm_request_to_preview_timings() {
             median(planned),
             median(diff),
             median(total),
+            median(warm),
             p.stats
                 .phases
                 .iter()
                 .map(|(k, d)| format!("{k} {:.1} ms", d.as_secs_f64() * 1e3))
                 .collect::<Vec<_>>(),
+            p.conflicts.iter().map(|c| &c.message).collect::<Vec<_>>(),
         );
     }
 }
