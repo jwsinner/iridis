@@ -24,6 +24,8 @@
 %%         | {step, pid(), over | into | out} | {run_to, pid(), module(), Line}
 %%         | {step_options, #{project_root => binary(), packages => [binary()],
 %%                            linger_ms => non_neg_integer()}}
+%%         | {set_pending, Name :: binary(), Line, Scope} | {clear_pending, Name, module() | undefined, Line}
+%%         | {arm_pending, module(), Line, Scope} | test_ready     (test modules, DBG-08)
 %%   Result ::= {ok, map()} | {error, Reason :: atom()}
 %%
 %%   The owner receives {iridis_dbg_event, Agent, Event}:
@@ -74,7 +76,11 @@
                  | {modules_changed, all | [module()]}
                  | {step, pid(), over | into | out}
                  | {run_to, pid(), module(), pos_integer()}
-                 | {step_options, map()}.
+                 | {step_options, map()}
+                 | {set_pending, binary(), pos_integer(), scope()}
+                 | {clear_pending, binary(), module() | undefined, pos_integer()}
+                 | {arm_pending, module(), pos_integer(), scope()}
+                 | test_ready.
 -type result() :: {ok, map()} | {error, atom()}.
 -type event() :: {stopped | resumed | process_exited | breakpoint_resolved
                   | instrument_pending | step_continued | step_ended, map()}.
@@ -84,7 +90,7 @@
 %% What this engine can do, in `info` (docs/debug-protocol.md, "Features"): the IDE greys
 %% out the rest. Tickets that add a request add its name here (ADR 0550).
 -define(FEATURES, [line_breakpoints, process_scope, continue, frames, detach,
-                   modules_changed, step, run_to_cursor]).
+                   modules_changed, step, run_to_cursor, test_modules]).
 %% Retry pending loads and check breakpoint modules' MD5 this often (ADR 0492).
 -define(TICK_MS, 1000).
 %% A reader that has not rendered its previews by then is replaced by the pure fallback.
@@ -321,6 +327,35 @@ event(Kind, Map, #st{owner = Owner}) ->
 %% ---------------------------------------------------------------------------------------
 %% Requests
 
+%% Test modules (DBG-08; ADRs 0610, 0611): a breakpoint in a module that is not defined yet
+%% (an ExUnit test module, compiled from `.exs` when the run starts) waits by name in
+%% iridis_dbg_capture, which arms it (arm_pending) in the compiling process as soon as the
+%% module exists; TEST_READY tells the run's barrier the IDE has sent every breakpoint.
+request({set_pending, Name, Line, Scope}, From, St) when is_binary(Name), is_integer(Line), Line > 0 ->
+    case valid_scope(Scope) of
+        false ->
+            {{error, bad_scope}, St};
+        true ->
+            case iridis_dbg_capture:add_pending(Name, Line, Scope) of
+                {captured, M} -> request({set_breakpoint, M, Line, Scope}, From, St);
+                pending -> {{ok, iridis_dbg_capture:pending_view(Name, Line, Scope)}, St}
+            end
+    end;
+request({clear_pending, Name, M, Line}, From, St) when is_binary(Name), is_integer(Line) ->
+    Was = iridis_dbg_capture:remove_pending(Name, Line),
+    case is_atom(M) andalso M =/= undefined of
+        true -> request({clear_breakpoint, M, Line}, From, St);
+        false -> {{ok, #{cleared => Was}}, St}
+    end;
+request({arm_pending, M, Line, Scope}, From, St0) when is_atom(M), is_integer(Line) ->
+    {Reply, St} = request({set_breakpoint, M, Line, Scope}, From, St0),
+    case Reply of
+        {ok, _} -> event(breakpoint_resolved, bp_view({M, Line}, maps:get({M, Line}, St#st.bps)), St);
+        _ -> ok
+    end,
+    {Reply, St};
+request(test_ready, _From, St) ->
+    {{ok, #{ready => iridis_dbg_capture:ready()}}, St};
 request(info, _From, St) ->
     {{ok, #{schema => ?SCHEMA,
             guard => St#st.guard,

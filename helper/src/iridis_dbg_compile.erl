@@ -14,6 +14,10 @@
 %%     never killed (`code:purge/1` is never called).
 %%   * The loaded code must be the code on disk (MD5): instrumenting a stale `.beam` would
 %%     silently load different code than the one running.
+%%   * A module without a `.beam` (an ExUnit test module compiled from `.exs` in a debug
+%%     test run, DBG-08) is instrumented from the bytecode the compiler tracer captured
+%%     (iridis_dbg_capture), under the same MD5 rule, and those bytes are loaded back on
+%%     restore.
 %%
 %% Refused: OTP's own modules (the agent and the helper run them, and a breakpoint there could
 %% deadlock the debugger), the helper's modules, preloaded and cover-compiled modules.
@@ -34,8 +38,8 @@
 
 %% The record of an instrumented module, kept by the agent.
 %%   module      the module
-%%   file        the .beam path (code:which/1)
-%%   disk_bin    its bytes, loaded back on restore
+%%   file        the .beam path (code:which/1); "" for captured bytecode
+%%   disk_bin    its bytes (or the captured bytecode), loaded back on restore
 %%   disk_md5    module MD5 of the disk code (equal to the loaded code's when instrumented)
 %%   bin, md5    the instrumented binary and its module MD5
 %%   source      the source path from the disk beam's compile_info
@@ -75,9 +79,9 @@ allowed(M, File) ->
           {ok, map()} | {pending, [pid()]} | {error, atom()}.
 instrument(M, Opts) ->
     T0 = erlang:monotonic_time(microsecond),
-    case module_file(M) of
-        {ok, File} ->
-            case read(M, File) of
+    case module_code(M) of
+        {ok, File, Code} ->
+            case read(M, Code) of
                 {ok, DiskBin, DiskMd5, Backend, Data, Source} ->
                     T1 = erlang:monotonic_time(microsecond),
                     case recompile(M, Backend, Data, source_opt(Source) ++ Opts) of
@@ -106,17 +110,30 @@ instrument(M, Opts) ->
             Error
     end.
 
-read(M, File) ->
-    case file:read_file(File) of
-        {ok, DiskBin} ->
-            case beam_lib:md5(DiskBin) of
-                {ok, {M, DiskMd5}} ->
-                    case erlang:get_module_info(M, md5) of
-                        DiskMd5 -> chunks(M, DiskBin, DiskMd5);
-                        _ -> {error, stale_beam}
-                    end;
-                _ ->
-                    {error, unreadable_beam}
+%% The module's code: its `.beam` (path and bytes), or for a module loaded from memory the
+%% bytecode captured when it was compiled (path "", as Elixir loads it).
+module_code(M) ->
+    case module_file(M) of
+        {ok, File} ->
+            case file:read_file(File) of
+                {ok, Bin} -> {ok, File, Bin};
+                _ -> {error, unreadable_beam}
+            end;
+        {error, no_beam_file} = Error ->
+            case iridis_dbg_capture:lookup(M) of
+                {ok, Bin} -> {ok, "", Bin};
+                error -> Error
+            end;
+        Error ->
+            Error
+    end.
+
+read(M, DiskBin) ->
+    case beam_lib:md5(DiskBin) of
+        {ok, {M, DiskMd5}} ->
+            case erlang:get_module_info(M, md5) of
+                DiskMd5 -> chunks(M, DiskBin, DiskMd5);
+                _ -> {error, stale_beam}
             end;
         _ ->
             {error, unreadable_beam}

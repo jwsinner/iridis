@@ -26,6 +26,10 @@
 -define(M_STEP, 16#030A).
 -define(M_RUN_TO, 16#030B).
 -define(M_STEP_OPTIONS, 16#030C).
+%% Test modules (DBG-08, ADR 0611): 0x0340-0x034F.
+-define(M_BREAKPOINT_SET_PENDING, 16#0340).
+-define(M_BREAKPOINT_CLEAR_PENDING, 16#0341).
+-define(M_TEST_READY, 16#0342).
 
 -define(EV_STOPPED, 16#0401).
 -define(EV_RESUMED, 16#0402).
@@ -167,8 +171,41 @@ decode(?M_MODULES_CHANGED, P) ->
             {ok, {modules_changed, [M || B <- L, {ok, M} <- [loaded(B)]]}};
         _ -> {error, ?E_BAD_REQUEST, <<"modules must be all or a list of names">>}
     end;
+decode(?M_BREAKPOINT_SET_PENDING, P) ->
+    %% A module that is loaded is set as usual; one that is not (a test module compiled when
+    %% the run starts) waits by name: no atom is made from the host's text.
+    with_name(P, fun(B, L) ->
+                         case scope(maps:get(scope, P, any)) of
+                             {ok, S} ->
+                                 case loaded(B) of
+                                     {ok, M} -> {ok, {set_breakpoint, M, L, S}};
+                                     error -> {ok, {set_pending, B, L, S}}
+                                 end;
+                             error ->
+                                 {error, ?E_BAD_REQUEST,
+                                  <<"scope must be any, a local pid or {name, Name}">>}
+                         end
+                 end);
+decode(?M_BREAKPOINT_CLEAR_PENDING, P) ->
+    with_name(P, fun(B, L) ->
+                         case loaded(B) of
+                             {ok, M} -> {ok, {clear_pending, B, M, L}};
+                             error -> {ok, {clear_pending, B, undefined, L}}
+                         end
+                 end);
+decode(?M_TEST_READY, _) ->
+    {ok, test_ready};
 decode(_, _) ->
     {error, ?E_UNKNOWN_METHOD, <<"unknown method">>}.
+
+with_name(P, F) ->
+    case {maps:get(module, P, undefined), maps:get(line, P, undefined)} of
+        {B, L} when is_binary(B), byte_size(B) > 0, byte_size(B) =< 255,
+                    is_integer(L), L > 0, L < 16#1000000 ->
+            F(B, L);
+        _ ->
+            {error, ?E_BAD_REQUEST, <<"module (binary) and line (positive integer) are required">>}
+    end.
 
 with_module(P, F) ->
     case {maps:get(module, P, undefined), maps:get(line, P, undefined)} of
