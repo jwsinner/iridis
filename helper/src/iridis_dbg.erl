@@ -31,6 +31,9 @@
 %%         | {value, pid(), {var, top | FrameNo, binary(), module() | none} | {result, Id},
 %%            #{path, offset, elems, depth, bin, budget}}
 %%         | {options, #{evaluate => boolean()}}
+%%         | {set_pending, Name :: binary(), Line, Scope, none | BpOpts}
+%%         | {clear_pending, Name, module() | undefined, Line}
+%%         | {arm_pending, module(), Line, {Scope, none | BpOpts}} | test_ready   (DBG-08)
 %%   Result ::= {ok, map()} | {error, Reason :: atom()}
 %%
 %%   The owner receives {iridis_dbg_event, Agent, Event}:
@@ -95,7 +98,11 @@
                  | {set_breakpoint, module(), pos_integer(), scope(), map()}
                  | {evaluate, pid(), top | non_neg_integer(), [binary()], map()}
                  | {value, pid(), tuple(), map()}
-                 | {options, map()}.
+                 | {options, map()}
+                 | {set_pending, binary(), pos_integer(), scope(), none | map()}
+                 | {clear_pending, binary(), module() | undefined, pos_integer()}
+                 | {arm_pending, module(), pos_integer(), {scope(), none | map()}}
+                 | test_ready.
 -type result() :: {ok, map()} | {error, atom()}.
 -type event() :: {stopped | resumed | process_exited | breakpoint_resolved
                   | instrument_pending | step_continued | step_ended | log
@@ -107,7 +114,8 @@
 %% IDE greys out the rest. Tickets that add a request add its name here.
 -define(FEATURES, [line_breakpoints, process_scope, continue, frames, detach,
                    modules_changed, step, run_to_cursor, evaluate, watches, conditions,
-                   log_points, hit_counts, value_pages]).
+                   log_points, hit_counts, value_pages,
+                   test_modules]).
 %% A condition or log point that has not been decided by then is an error (ADR 0574).
 -define(DECIDE_MS, 1000).
 %% Evaluation in a frame: default and largest timeout.
@@ -390,6 +398,36 @@ event(Kind, Map, #st{owner = Owner}) ->
 %% ---------------------------------------------------------------------------------------
 %% Requests
 
+%% Test modules (DBG-08; ADRs 0610, 0611): a breakpoint in a module that is not defined yet
+%% (an ExUnit test module, compiled from `.exs` when the run starts) waits by name in
+%% iridis_dbg_capture, which arms it (arm_pending) in the compiling process as soon as the
+%% module exists; TEST_READY tells the run's barrier the IDE has sent every breakpoint.
+request({set_pending, Name, Line, Scope, Opts}, From, St)
+  when is_binary(Name), is_integer(Line), Line > 0, Opts =:= none orelse is_map(Opts) ->
+    case valid_scope(Scope) of
+        false ->
+            {{error, bad_scope}, St};
+        true ->
+            case iridis_dbg_capture:add_pending(Name, Line, {Scope, Opts}) of
+                {captured, M} -> request(set_request(M, Line, Scope, Opts), From, St);
+                pending -> {{ok, iridis_dbg_capture:pending_view(Name, Line, Scope)}, St}
+            end
+    end;
+request({clear_pending, Name, M, Line}, From, St) when is_binary(Name), is_integer(Line) ->
+    Was = iridis_dbg_capture:remove_pending(Name, Line),
+    case is_atom(M) andalso M =/= undefined of
+        true -> request({clear_breakpoint, M, Line}, From, St);
+        false -> {{ok, #{cleared => Was}}, St}
+    end;
+request({arm_pending, M, Line, {Scope, Opts}}, From, St0) when is_atom(M), is_integer(Line) ->
+    {Reply, St} = request(set_request(M, Line, Scope, Opts), From, St0),
+    case Reply of
+        {ok, _} -> event(breakpoint_resolved, bp_view({M, Line}, maps:get({M, Line}, St#st.bps)), St);
+        _ -> ok
+    end,
+    {Reply, St};
+request(test_ready, _From, St) ->
+    {{ok, #{ready => iridis_dbg_capture:ready()}}, St};
 request(info, _From, St) ->
     {{ok, #{schema => ?SCHEMA,
             guard => St#st.guard,
@@ -486,6 +524,10 @@ request(paused, _From, St) ->
 request({modules_changed, Which}, _From, St0) when Which =:= all; is_list(Which) ->
     St = arm_tick(tick(Which, St0)),
     {{ok, #{modules => maps:keys(St#st.mods)}}, St}.
+
+%% The SET request of a pending breakpoint (DBG-08), with its options when it has any.
+set_request(M, Line, Scope, none) -> {set_breakpoint, M, Line, Scope};
+set_request(M, Line, Scope, Opts) -> {set_breakpoint, M, Line, Scope, Opts}.
 
 valid_scope(any) -> true;
 valid_scope(Pid) when is_pid(Pid) -> node(Pid) =:= node();

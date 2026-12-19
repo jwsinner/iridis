@@ -4736,6 +4736,7 @@ name = "ide-debug"
 version = "0.0.1"
 dependencies = [
  "arc-swap",
+ "ide-exunit",
  "ide-index",
  "ide-mix",
  "ide-proc",

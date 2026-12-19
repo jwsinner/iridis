@@ -820,6 +820,43 @@ Please check on your PC:
 11. Tell us how the console, the watches and the breakpoint editor compare with IntelliJ's
     Evaluate Expression, Watches and breakpoint conditions and log points.
 
+## Debug one test (DBG-08)
+
+Every test can run under the debugger, and its breakpoints stop in the test itself as
+well as in the code it calls.
+
+- **From the gutter:** left-click a test's marker to run it, as before. **Alt+click** debugs
+  it. **Right-click** the marker for a menu with *Run Test '…'* and *Debug Test '…'*.
+  Module and `describe` lines work the same way.
+- **From the Tests view:** hover a row (or select it) for the bug button next to Run, or
+  right-click the row for *Debug …*.
+- It runs the test's own command (`mix test path:line --trace`) with the debugger. Before
+  the first test starts, it waits until your breakpoints are armed. ExUnit's timeouts are
+  off while you are paused (`--trace` also runs tests one at a time). Results still go to
+  the Tests view and the Run dock.
+- **Stop** (the Debug view, or the Tests view's Stop) resumes everything, then ends the
+  run; the VM exits.
+- It needs OTP 29 and a trusted folder. On OTP 27/28 the Debug view explains this and
+  offers **Open Toolchain…**, as the app's Debug button does.
+
+Please check on your PC:
+1. In `fixtures/phoenix` (trusted, OTP 29), open
+   `test/shop_web/controllers/product_controller_test.exs`. Click line 5's number to set
+   a breakpoint. In `lib/shop_web/controllers/product_controller.ex`, set one on line 7.
+2. Back in the test file, right-click the marker on line 4 and choose
+   *Debug Test 'GET /products lists products'*. The Debug view says *Starting the Test
+   with the Debugger*, then stops on line 5 of the test.
+3. Press **F5**: it stops on line 7 of the controller, with `conn` in Variables.
+   Press **F5** again: the test passes and turns green in the Tests view and the
+   gutter.
+4. **Alt+click** the same marker: it stops on line 5 again. Wait more than a minute and then
+   continue: the test still passes (no timeout).
+5. Debug it once more and press **Stop** (Shift+F5) while it is paused. The run ends as
+   *cancelled* within a second, and no `beam.smp` process is left (Task Manager, Details).
+6. In the Tests view, hover the test's row: a bug button appears next to Run. Right-click
+   the row: *Debug test GET /products lists products* is under *Run …*.
+7. Tell us how this compares with debugging a test in IntelliJ or Visual Studio.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |

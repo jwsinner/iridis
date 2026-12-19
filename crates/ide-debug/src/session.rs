@@ -69,7 +69,8 @@ pub struct SessionConfig {
 enum Input {
     Wake,
     Cmd(Command),
-    Bind(Box<(RuntimeClient, DebugLane)>),
+    /// The connection, its DEBUG lane, and whether it is a debug test run's.
+    Bind(Box<(RuntimeClient, DebugLane, bool)>),
     Reply(Reply),
     Shutdown,
 }
@@ -175,7 +176,20 @@ impl DebugSession {
     /// sent again; [`Breakpoint::rearm`](crate::model::Breakpoint::rearm) compares each new
     /// resolution with the previous one.
     pub fn bind(&self, client: RuntimeClient, lane: DebugLane) -> Result<(), CommandError> {
-        self.send(Input::Bind(Box::new((client, lane))))
+        self.send(Input::Bind(Box::new((client, lane, false))))
+    }
+
+    /// [`bind`](Self::bind) the connection of a debug test run (DBG-08, ADR 0611): the VM
+    /// is booting, so every breakpoint goes by name and waits in the engine until its
+    /// module exists (a project module once Mix has put it on the code path, a test module
+    /// once the run compiles it), and TEST_READY follows them. The run's first test starts
+    /// once the engine has them all armed.
+    pub fn bind_test_run(
+        &self,
+        client: RuntimeClient,
+        lane: DebugLane,
+    ) -> Result<(), CommandError> {
+        self.send(Input::Bind(Box::new((client, lane, true))))
     }
 
     /// [`bind`](Self::bind) to an attached [`RuntimeSession`] (takes its DEBUG lane).
@@ -183,6 +197,13 @@ impl DebugSession {
         let client = s.client().clone();
         let lane = s.take_debug_lane().ok_or(CommandError::NotConnected)?;
         self.bind(client, lane)
+    }
+
+    /// [`bind_test_run`](Self::bind_test_run) to an attached [`RuntimeSession`].
+    pub fn bind_test_run_session(&self, s: &mut RuntimeSession) -> Result<(), CommandError> {
+        let client = s.client().clone();
+        let lane = s.take_debug_lane().ok_or(CommandError::NotConnected)?;
+        self.bind_test_run(client, lane)
     }
 
     /// Sends a command to the worker.
@@ -517,7 +538,7 @@ impl Worker {
             }
             Input::Reply(r) => self.model.reply(r),
             Input::Bind(b) => {
-                let (client, lane) = *b;
+                let (client, lane, test_run) = *b;
                 let tx = self.tx.clone();
                 lane.set_notify(move || {
                     // A full queue already holds inputs, each followed by a lane drain.
@@ -527,7 +548,7 @@ impl Worker {
                 self.client = Some(client);
                 self.lane = Some(lane);
                 self.model
-                    .bind(caps & CAP_DEBUG != 0, caps & CAP_SOURCE != 0);
+                    .bind(caps & CAP_DEBUG != 0, caps & CAP_SOURCE != 0, test_run);
             }
             Input::Shutdown => return false,
         }
@@ -753,7 +774,7 @@ fn answer(kind: Kind, payload: &[u8], lim: &Limits) -> Result<Answer, CommandErr
         Kind::ClearBp => decode::cleared(payload, lim).map(|_| Answer::Cleared),
         Kind::Continue(_) => decode::pid_msg(payload, lim).map(|_| Answer::Continued),
         Kind::Step(_) | Kind::RunTo(_) => decode::step(payload, lim).map(Answer::Step),
-        Kind::StepOptions => Ok(Answer::Empty),
+        Kind::StepOptions | Kind::TestReady => Ok(Answer::Empty),
         Kind::Frames(_) => decode::frames(payload, lim).map(Answer::Frames),
         Kind::Paused => decode::paused_list(payload, lim).map(Answer::Paused),
         Kind::List => decode::breakpoint_list(payload, lim).map(Answer::List),

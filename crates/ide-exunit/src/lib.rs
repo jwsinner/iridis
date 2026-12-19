@@ -25,6 +25,7 @@
 
 pub mod catalog;
 pub mod cockpit;
+pub mod debug;
 pub mod discovery;
 pub mod etf;
 pub mod event;
@@ -42,6 +43,7 @@ pub use catalog::{
     NodeKind, Origin, ResultStatus, Row, RunInfo, RunReason, RunSeq,
 };
 pub use cockpit::{FailureView, FrameClass, FrameContext, Limits};
+pub use debug::DebugRun;
 pub use discovery::{Discoverer, FileTests, StaticKind};
 pub use event::{Event, TestState};
 pub use formatter::{FormatterCache, PrepareError, Prepared, default_cache_dir};

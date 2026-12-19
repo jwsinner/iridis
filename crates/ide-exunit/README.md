@@ -111,6 +111,26 @@ results, the running one becomes `Interrupted`, the rest `NotRun`. Stopping goes
 `ide_proc` (whole tree; no owned process left). OTP 27/28 VMs take ~1 s to exit on SIGTERM
 (also without the formatter); OTP 29 ~60 ms.
 
+## Debugging a run (DBG-08)
+
+```rust,ignore
+let listener = ide_runtime::helper::RuntimeListener::bind()?;
+let opts = RunOptions {
+    debug: Some(ide_exunit::DebugRun {
+        helper: helper_dist.clone(),                    // HelperDist::install(...)
+        channel_env: listener.env_vars().to_vec(),
+    }),
+    ..RunOptions::default()
+};
+let run = runner.start(&toolchain, request, &opts)?;   // `+D`, the helper, `--trace`
+let mut rs = listener.accept(timeout)?;                  // off the UI thread
+debug_session.bind_test_run_session(&mut rs)?;           // breakpoints by name, TEST_READY
+```
+
+The caller checks OTP 29+ first. The formatter's `init` holds the run until the session's
+breakpoints are armed and the run's test files compiled (ADRs 0610-0612). Stop: detach the
+session, then cancel.
+
 ## Rerun commands (TE-04)
 
 ```rust,ignore

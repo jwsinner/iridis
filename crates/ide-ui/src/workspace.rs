@@ -47,6 +47,8 @@ mod app_flow;
 pub(crate) mod chrome;
 #[path = "debug_ui/workspace_glue.rs"]
 mod debug_flow;
+#[path = "debug_ui/test_glue.rs"]
+mod debug_test_flow;
 #[path = "workspace_fetch.rs"]
 mod fetch_flow;
 #[path = "workspace_files.rs"]
@@ -370,6 +372,9 @@ impl Workspace {
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
                         this.gutter_run(path.clone(), *row, window, cx)
+                    }
+                    EditorsEvent::GutterDebug(path, row) => {
+                        this.gutter_debug(path.clone(), *row, window, cx)
                     }
                     EditorsEvent::Problems => this.problems_changed(cx),
                     EditorsEvent::References(symbol, locs) => {

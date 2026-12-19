@@ -22,6 +22,9 @@ defmodule Iridis.ExUnitFormatter do
 
   @impl true
   def init(_opts) do
+    # A "Debug test" run holds the ExUnit runner here until the IDE's breakpoints are
+    # armed, test modules included (DBG-08); a no-op otherwise.
+    Iridis.ExUnit.Debug.await()
     chan = Process.whereis(Channel.name())
 
     if chan do
