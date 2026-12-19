@@ -43,6 +43,10 @@ pub const BEAMS: [(&str, &[u8]); 11] = [
         include_bytes!("../../../../helper/ebin/iridis_dbg_compile.beam"),
     ),
     (
+        "iridis_dbg_eval.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg_eval.beam"),
+    ),
+    (
         "iridis_dbg_guard.beam",
         include_bytes!("../../../../helper/ebin/iridis_dbg_guard.beam"),
     ),
