@@ -12,7 +12,7 @@ Decisions: ADRs 0100–0106 and 0291–0295 (Phase E additions). Host implementa
 | Environment | `IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN` (unset by the helper after reading), `IRIDIS_RUNTIME_ERL_AFLAGS` (restore value, ADR 0105) |
 | HELLO protocol / version | 2 / 1 |
 | HELLO encoding | ETF (ADR 0100); the host accepts no other |
-| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63). The host uses an operation only if the bit is in both sides' sets |
+| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525). The host uses an operation only if the bit is in both sides' sets |
 | HELLO agent | `iridis_helper/<vsn> OTP-<release>` |
 | Reconnect | not allowed (a new attach is a new listener and token) |
 | Overflow policy (host → GUI) | drop newest with DROPPED markers; responses are never dropped |
@@ -36,7 +36,7 @@ helper never contacts other nodes.
 
 | ID | Name | Params (default, range) | Response |
 |---|---|---|---|
-| `0x0101` | INFO | — | `#{schema => 1, helper_vsn, node, alive, dist => #{started, name_type, name_domain}, otp_release, erts_vsn, elixir_vsn (binary or undefined), uptime_ms, system_time_ms, os_pid, process_count, process_limit, limits => #{…}}` |
+| `0x0101` | INFO | — | `#{schema => 1, helper_vsn, node, alive, dist => #{started, name_type, name_domain}, otp_release, erts_vsn, elixir_vsn (binary or undefined), uptime_ms, system_time_ms, os_pid, process_count, process_limit, debugger => native \| no_plus_d \| otp_too_old \| unavailable (DBG-02), limits => #{…}}` |
 | `0x0102` | APPLICATIONS | `timeout` (5000 ms), `limit` (500, 1–5000) | `#{apps => [{App, Desc, Vsn, TopSupervisorPid \| undefined, TopRegisteredName \| undefined}], omitted}` (0.2.0 adds the fifth element; 0.1.0 rows have four) |
 | `0x0103` | CHILDREN | `target`, `limit` (500), `max_children` (10,000), `confirm` (false), `timeout` (5000 ms), `if_unchanged` (a `stamp`; bit 3) | `#{children => [{Id, Child, Type, Modules, RegisteredName \| undefined, IsSupervisor}], total, omitted, stamp, pid}`; `Child` is a PID, `undefined`, `restarting`; with `if_unchanged` equal to the supervisor's current stamp: `#{unchanged => true, stamp, pid}` |
 | `0x0104` | PROCESSES | `pids` (`all` or a list), `limit` (2,000), `refs_limit` (8 links/monitors kept per row), `budget` (1 MiB), `delta => #{stream (0–15), base}` (bit 3) | `#{rows => [Row], total, omitted}`; with `delta`: also `delta` (true when relative to `from`), `from`, `base` (name of this answer), `same` (rows not sent), `gone => [Pid]` |
@@ -76,6 +76,12 @@ CHILDREN and STATE only call processes whose behaviour is known without contacti
   dictionary) cost the target one reduction, so a full read by another stream or tool makes
   the listed rows travel once more.
 - The cache table is deleted on DETACH and when the connection ends.
+
+### DEBUG methods and events
+
+Requests `0x0301`–`0x03FF` and events `0x0401`–`0x04FF`, with capability bit 6, are the
+debug engine's: `docs/debug-protocol.md` (ADRs 0525, 0526). Errors `0x8007` DEBUGGER_BUSY
+and `0x8008` NOT_PAUSED are theirs.
 
 ### Events
 

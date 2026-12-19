@@ -1072,3 +1072,24 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Lead applied** ADR 0494: the `debug.break`, `debug.step`, `debug.instrument` and `debug.idle_overhead` budgets on `phoenix`.
   - **Next:** DBG-02 → DBG-11 refined in tickets.md.
   - **Not yet reported upstream** (outward-facing): the OTP 28 crash.
+- **DBG-02** debug agent core (ADRs 0520–0526, `docs/debug-protocol.md`,
+  `docs/perf/dbg-02-agent.md`, gated test `crates/ide-runtime/tests/debug_elixir.rs`):
+  - **Engine** in `helper/src/` (`iridis_dbg`, `_guard`, `_compile`, `_table`, `_vars`),
+    OTP-only and separable from Iridis (ADR 0526): a plain-message API, schema version 1.
+    One adapter, `iridis_dbg_channel`, maps it to the helper's channel (DEBUG requests
+    0x0301–0x0309, events 0x0401–0x0405, capability bit 6 only on OTP 29+ with `+D`).
+  - **Never paused without an IDE:** a guard process is the node's `erl_debugger` and the
+    only holder of resume funs; detach, a lost connection or an agent crash resumes
+    everyone and frees the slot. **Never purges:** soft purge only; old code in use gives
+    INSTRUMENT_PENDING and a 1 s retry. **Never runs user code in the agent:** frames and
+    `inspect` previews are read in short-lived readers with a deadline and a pure fallback.
+  - **Breakpoints:** set/clear/list by module and line, resolved to verified, moved or
+    unverified (with the reason), scoped to a pid or a registered name; modules instrumented
+    on demand and restored to their exact disk bytes; re-instrumented after a reload.
+  - **Acceptance on `phoenix` (OTP 29.2):** the spike's scenario (`_params`, `conn`, then
+    `products`; 20 concurrent requests served while paused; continue → 200), the one-line fun
+    in the catalog Agent, detach with two paused processes, restore with MD5 equal and a
+    pending load that completes once the process moves on, a second debugger told the holder.
+  - **`debug.instrument`:** p95 42.6 ms (median of 3 runs, load 14–18; budget 100 ms).
+  - **Old OTP:** on OTP 27 and 28 no capability; the helper's gated suites unchanged.
+  - **Pending:** the gated test on macOS and Windows (founder steps added).
