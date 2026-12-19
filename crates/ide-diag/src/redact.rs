@@ -27,8 +27,8 @@
 //! What is *not* redacted (and why) is listed in the ADR. In short: IP addresses and ports
 //! (loopback ones are what Iridis logs, and they help), module names, versions, timings.
 //!
-//! Patterns compile once per [`Redactor`]. A redactor is built off the UI thread for
-//! each export and handles a few MiB of logs in milliseconds.
+//! Patterns compile once per [`Redactor`] (about 3 ms). A redactor is built off the UI
+//! thread for each export; 4 MiB of log text takes 35–45 ms (release, ADR 0632).
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
