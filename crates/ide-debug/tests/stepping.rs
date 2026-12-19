@@ -44,13 +44,17 @@ fn stopped_at_7(d: &DebugSession, f: &mut Fake) -> ProcessHandle {
     f.ok(r.id, &debug_info(vec![]));
     let r = f.expect(method::BREAKPOINT_SET);
     f.ok(r.id, &bp(CTRL, 7, Some(7), "verified"));
-    until(d, "attached", |s| matches!(s.state, LinkState::Attached { .. }));
+    until(d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
     f.event(event::STOPPED, &stopped(100, CTRL, 7, 3, 1));
     until(d, "stopped", |s| s.paused.len() == 1).paused[0].handle
 }
 
 fn atom(t: &TermTree, k: &str) -> String {
-    t.as_atom(t.map_get(t.root(), k).unwrap()).unwrap().to_owned()
+    t.as_atom(t.map_get(t.root(), k).unwrap())
+        .unwrap()
+        .to_owned()
 }
 
 fn pid_of(t: &TermTree, k: &str) -> u32 {
@@ -117,19 +121,28 @@ fn steps_track_the_stepping_set_and_follow_into_another_process() {
     f.ok(r.id, &m(vec![]));
     let r = f.expect(method::STEP);
     let t = TermTree::decode(&r.payload).unwrap();
-    assert_eq!((pid_of(&t, "pid"), atom(&t, "kind").as_str()), (100, "over"));
-    let s = until(&d, "resuming", |s| s.paused.first().is_some_and(|p| p.resuming));
+    assert_eq!(
+        (pid_of(&t, "pid"), atom(&t, "kind").as_str()),
+        (100, "over")
+    );
+    let s = until(&d, "resuming", |s| {
+        s.paused.first().is_some_and(|p| p.resuming)
+    });
     assert!(s.stepping.is_empty());
     f.ok(r.id, &step_answer(100, "over"));
     f.event(event::RESUMED, &resumed_for(100, "over"));
-    let s = until(&d, "stepping", |s| s.paused.is_empty() && s.stepping.len() == 1);
+    let s = until(&d, "stepping", |s| {
+        s.paused.is_empty() && s.stepping.len() == 1
+    });
     assert_eq!(s.stepping[0].kind, StepKind::Over);
     assert_eq!(s.stepping[0].handle, h);
     assert!(s.stepping(h).is_some());
 
     // The step stops at line 9.
     f.event(event::STOPPED, &step_stop(100, 9, "over", None));
-    let s = until(&d, "stepped", |s| s.paused.len() == 1 && s.stepping.is_empty());
+    let s = until(&d, "stepped", |s| {
+        s.paused.len() == 1 && s.stepping.is_empty()
+    });
     let p = &s.paused[0];
     assert_eq!(p.stop.paused.line, Some(9));
     assert_eq!(p.stop.paused.reason, StopReason::Step);
@@ -288,9 +301,11 @@ fn steps_on_a_process_that_is_not_paused_fail_and_an_older_engine_is_tolerated()
     // refusal is silent; the step's is shown and the process stays paused.
     d.step_out(h).unwrap();
     let r = f.expect(method::STEP_OPTIONS);
-    f.c.respond_error(r.id, ErrorCode(5), "unknown method").unwrap();
+    f.c.respond_error(r.id, ErrorCode(5), "unknown method")
+        .unwrap();
     let r = f.expect(method::STEP);
-    f.c.respond_error(r.id, ErrorCode(5), "unknown method").unwrap();
+    f.c.respond_error(r.id, ErrorCode(5), "unknown method")
+        .unwrap();
     let s = until(&d, "step refused", |s| {
         s.last_error
             .as_ref()
