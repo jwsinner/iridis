@@ -1072,3 +1072,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Lead applied** ADR 0494: the `debug.break`, `debug.step`, `debug.instrument` and `debug.idle_overhead` budgets on `phoenix`.
   - **Next:** DBG-02 → DBG-11 refined in tickets.md.
   - **Not yet reported upstream** (outward-facing): the OTP 28 crash.
+- **OTP 28 crash write-up** (`docs/upstream/otp-28-beam-debug-info-literal-abort.md`): a standalone reproducer with no Elixir needed (`spikes/dbg-01/repro/otp28_dbg_literal_abort.escript`). It aborts on OTP 28.5.0.10 under `+D`, and loads without `+D` and on OTP 29.2. Related to erlang/otp#10557, which was closed and fixed for OTP 29 only, so the draft is written as a comment there. The founder files it.
