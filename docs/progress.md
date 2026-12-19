@@ -1221,3 +1221,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Indentation:** multi-line completions take their line's indent, so `end` lines up under the line with the `do`.
   - **Checks:** GUI suite 113 pass (3 new); clippy on Linux, Windows and macOS clean.
   - **Pending:** a Mac and Windows check by the founder.
+- **`demo-local` republished from da9f977** (cross-built with `cargo xtask demo windows`):
+  - **Zip:** 20,923,833 bytes, sha256 69298c75c79468d4e7d8f20af35933a6a1fb25fd2e3bc044a336c37beba786b0.
+  - **Checks:** the same 36 DLL imports, shaders and manifest as the `demo-latest` exe. The exe is 1.66× its size.
+  - **Adds since 8305518:** C-03, C-06, C-07, C-08/C-13, C-10, C-14, C-15, C-16, C-17, C-18, C-19, C-21, U-01/B-07, and the P-07/P-08 speed-ups.
+  - **Debugger:** the engine is in, but there is no debugger UI yet (DBG-10 is running).
+  - **Status:** still untested on Windows.
