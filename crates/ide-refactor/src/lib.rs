@@ -28,6 +28,7 @@ mod scope;
 pub mod syntax;
 #[cfg(test)]
 mod testutil;
+mod uses;
 
 pub use plan::{Conflict, FileEdit, Focus, Note, Plan, Severity, Stats, Usage, UsageKind};
 pub use project::{EXTENSIONS, Project, ScanStats, Source, is_elixir};
@@ -149,6 +150,7 @@ pub fn target_at(src: &str, offset: usize, table: Option<&SymbolTable>) -> Resul
                 src,
                 &facts::Want {
                     function: Some(name.to_owned()),
+                    ..Default::default()
                 },
             );
             let hit = |r: &Range<usize>| r.start <= offset && offset <= r.end;

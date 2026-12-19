@@ -115,6 +115,25 @@ impl Project {
             .iter()
             .filter(|r| !only_elixir || is_elixir(r))
             .collect();
+        self.par_map(files, needles, f)
+    }
+
+    /// Reads the files `rels` (sorted, project files) in parallel and maps each with `f`.
+    pub fn map_files<T: Send>(
+        &self,
+        rels: &[String],
+        f: impl Fn(&str, &Source) -> Option<T> + Sync,
+    ) -> (Vec<T>, ScanStats) {
+        let files: Vec<&String> = rels.iter().collect();
+        self.par_map(files, &[], f)
+    }
+
+    fn par_map<T: Send>(
+        &self,
+        files: Vec<&String>,
+        needles: &[&str],
+        f: impl Fn(&str, &Source) -> Option<T> + Sync,
+    ) -> (Vec<T>, ScanStats) {
         let finders: Vec<memchr::memmem::Finder> = needles
             .iter()
             .filter(|n| !n.is_empty())

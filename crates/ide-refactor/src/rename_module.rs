@@ -80,7 +80,10 @@ struct Defined {
 /// One file's share of the plan.
 #[derive(Default)]
 struct Part {
+    rel: String,
     plan: Plan,
+    /// Aliases written in a quote that matter to the rename (`uses::seeds`).
+    seeds: Vec<(String, facts::Injected)>,
     defined: Vec<Defined>,
     /// Modules defined here that are not renamed (to check names against).
     others: Vec<(String, String)>,
@@ -117,13 +120,36 @@ pub(crate) fn plan(req: &ModuleRename, project: &Project, table: Option<&SymbolT
         return plan;
     }
     let needle = last_segment(&req.from).to_owned();
+    let plain = Want::default();
     let (parts, scan) = project.scan_files(&[needle.as_str()], false, |rel, src| {
-        Some(file_part(req, rel, src))
+        Some(file_part(req, rel, src, &plain))
     });
     plan.stats.scan = scan;
+    // Aliases a `use` brings in: files using a module that injects one are planned again
+    // with them in scope.
+    let mut parts: BTreeMap<String, Part> = parts.into_iter().map(|p| (p.rel.clone(), p)).collect();
+    let seeds: Vec<_> = parts
+        .values_mut()
+        .flat_map(|p| std::mem::take(&mut p.seeds))
+        .collect();
+    if !seeds.is_empty() {
+        let found = crate::uses::injections(project, seeds);
+        plan.stats.scan.read += found.scan.read;
+        plan.stats.scan.matched += found.scan.matched;
+        let want = Want {
+            injected: found.injections,
+            ..Default::default()
+        };
+        let users: Vec<String> = found.users.into_iter().collect();
+        let (again, _) =
+            project.map_files(&users, |rel, src| Some(file_part(req, rel, src, &want)));
+        for p in again {
+            parts.insert(p.rel.clone(), p);
+        }
+    }
     let mut defined: Vec<Defined> = Vec::new();
     let mut others: BTreeMap<String, String> = BTreeMap::new();
-    for p in parts {
+    for p in parts.into_values() {
         plan.files.extend(p.plan.files);
         plan.notes.extend(p.plan.notes);
         plan.conflicts.extend(p.plan.conflicts);
@@ -197,8 +223,11 @@ pub(crate) fn plan(req: &ModuleRename, project: &Project, table: Option<&SymbolT
     plan
 }
 
-fn file_part(req: &ModuleRename, rel: &str, src: &crate::project::Source) -> Part {
-    let mut part = Part::default();
+fn file_part(req: &ModuleRename, rel: &str, src: &crate::project::Source, want: &Want) -> Part {
+    let mut part = Part {
+        rel: rel.to_owned(),
+        ..Part::default()
+    };
     let text = &*src.text;
     let mut edits = Edits::default();
     if !is_elixir(rel) {
@@ -213,7 +242,14 @@ fn file_part(req: &ModuleRename, rel: &str, src: &crate::project::Source) -> Par
     let Some(tree) = syntax::parse(text) else {
         return part;
     };
-    let facts = facts::collect(&tree, text, &Want::default());
+    let facts = facts::collect(&tree, text, want);
+    part.seeds = crate::uses::seeds(&facts, |m| {
+        req.rename_of(m).is_some()
+            || req
+                .from
+                .strip_prefix(m)
+                .is_some_and(|rest| rest.starts_with('.'))
+    });
     for r in &facts.refs {
         match rewrite(req, r, &facts) {
             Ok(Some(new)) if new != r.written => {

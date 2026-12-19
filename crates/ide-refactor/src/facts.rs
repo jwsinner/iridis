@@ -28,6 +28,8 @@ pub(crate) struct ModDef {
     pub span: Range<usize>,
     /// Modules named by `use` directly in its body.
     pub uses: Vec<String>,
+    /// Modules named by `use` inside its `quote`s (what its own `use` passes on).
+    pub quote_uses: Vec<String>,
 }
 
 /// How a module reference was written.
@@ -94,6 +96,18 @@ pub(crate) struct AliasDecl {
     pub module: Option<u32>,
     /// Where its scope ends.
     pub scope_end: usize,
+    /// Written inside a `quote` (the module injects it where it is used).
+    pub in_quote: bool,
+    /// Brought in by a `use` (`stmt` is the `use`; nothing to edit there).
+    pub injected: bool,
+}
+
+/// An alias a module's `quote` defines where the module is `use`d.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Injected {
+    pub short: String,
+    pub full: String,
+    pub has_as: bool,
 }
 
 /// One entry of `only:` / `except:` (`f: 2`).
@@ -200,6 +214,8 @@ pub(crate) struct HeexCall {
 pub(crate) struct Want {
     /// Calls, specs, atoms and HEEx calls of this function name.
     pub function: Option<String>,
+    /// Aliases a `use` of these modules brings in (`uses::injections`).
+    pub injected: std::collections::BTreeMap<String, Vec<Injected>>,
 }
 
 /// Everything collected from one file.
@@ -460,13 +476,33 @@ impl<'s> Walk<'s> {
             "alias" if !self.in_type => self.alias(n),
             "import" if !self.in_type => self.import(n),
             "use" => {
+                self.visit_children(n);
                 if let Some(a) = args(n).first().copied()
                     && let Some(m) = self.module_of(a)
                     && let Some(cur) = self.cur_module()
                 {
+                    if self.in_quote() {
+                        self.out.modules[cur as usize].quote_uses.push(m);
+                        return;
+                    }
+                    // What the `use` brings in is in scope after it.
+                    let injected = self.want.injected.get(&m).cloned().unwrap_or_default();
+                    for i in injected {
+                        self.out.aliases.push(AliasDecl {
+                            short: i.short,
+                            full: i.full,
+                            has_as: i.has_as,
+                            implicit: false,
+                            stmt: n.byte_range(),
+                            module: Some(cur),
+                            scope_end: usize::MAX,
+                            in_quote: false,
+                            injected: true,
+                        });
+                        self.alias_stack.push((self.out.aliases.len() - 1) as u32);
+                    }
                     self.out.modules[cur as usize].uses.push(m);
                 }
-                self.visit_children(n);
             }
             "def" | "defp" | "defmacro" | "defmacrop" | "defguard" | "defguardp" | "defn"
             | "defnp" | "defdelegate"
@@ -571,6 +607,7 @@ impl<'s> Walk<'s> {
             parent,
             span: n.byte_range(),
             uses: Vec::new(),
+            quote_uses: Vec::new(),
         });
         self.push_ref_resolved(
             name.byte_range(),
@@ -590,6 +627,8 @@ impl<'s> Walk<'s> {
                 stmt: n.byte_range(),
                 module: Some(p),
                 scope_end: n.end_byte(),
+                in_quote: false,
+                injected: false,
             };
             self.out.aliases.push(decl);
             self.alias_stack.push((self.out.aliases.len() - 1) as u32);
@@ -695,6 +734,8 @@ impl<'s> Walk<'s> {
             stmt: stmt.byte_range(),
             module: self.cur_module(),
             scope_end: usize::MAX,
+            in_quote: self.in_quote(),
+            injected: false,
         });
         (self.out.aliases.len() - 1) as u32
     }
@@ -1090,6 +1131,7 @@ mod tests {
             src,
             &Want {
                 function: f.map(str::to_owned),
+                ..Default::default()
             },
         )
     }

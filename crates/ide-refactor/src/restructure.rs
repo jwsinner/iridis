@@ -637,9 +637,24 @@ pub(crate) fn extract_function(req: &ExtractFunction, project: &Project) -> Plan
     let insert_at = last_clause_end(def, s);
     let def_indent = syntax::indent_of(s, def.start_byte()).to_owned();
     let body_indent = format!("{def_indent}  ");
+    // A last statement `out = expr` binding the one output on one line: the function ends
+    // with `expr` (a trailing `out = …` would be an unused variable).
+    let last_binds_output = statements.last().and_then(|l| {
+        let right = field(*l, "right")?;
+        (l.kind() == "binary_operator"
+            && op(*l, s) == "="
+            && outputs.len() == 1
+            && field(*l, "left").is_some_and(|x| text(x, s) == outputs[0])
+            && !s[l.start_byte()..right.start_byte()].contains('\n'))
+        .then(|| l.start_byte()..right.start_byte())
+    });
+    let selected = match &last_binds_output {
+        Some(drop) => format!("{}{}", &s[range.start..drop.start], &s[drop.end..range.end]),
+        None => s[range.clone()].to_owned(),
+    };
     let base = syntax::indent_of(s, range.start).to_owned();
     let mut body = String::new();
-    for (i, line) in s[range.clone()].split('\n').enumerate() {
+    for (i, line) in selected.split('\n').enumerate() {
         if i > 0 {
             body.push('\n');
         }
@@ -655,19 +670,13 @@ pub(crate) fn extract_function(req: &ExtractFunction, project: &Project) -> Plan
         body.push_str(&body_indent);
         body.push_str(l);
     }
-    let last_binds_output = statements.last().is_some_and(|l| {
-        l.kind() == "binary_operator"
-            && op(*l, s) == "="
-            && outputs.len() == 1
-            && field(*l, "left").is_some_and(|x| text(x, s) == outputs[0])
-    });
     let result = match outputs.len() {
         0 => None,
         1 => Some(outputs[0].clone()),
         _ => Some(format!("{{{}}}", outputs.join(", "))),
     };
     if let Some(r) = &result
-        && !last_binds_output
+        && last_binds_output.is_none()
     {
         body.push('\n');
         body.push_str(&body_indent);
@@ -699,6 +708,7 @@ fn facts_of(tree: &Tree, s: &str, name: &str) -> Option<facts::Facts> {
         s,
         &Want {
             function: Some(name.to_owned()),
+            ..Default::default()
         },
     ))
 }
