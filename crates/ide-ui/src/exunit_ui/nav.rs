@@ -44,6 +44,8 @@ pub enum NavEvent {
     Open(PathBuf, u32),
     /// Run this target; the title names it in the run dock.
     Run(Target, SharedString),
+    /// Debug this target (DBG-08): the title names it in the run dock and the Debug view.
+    Debug(Target, SharedString),
     /// A test row was selected: show its result in the cockpit.
     Select(NodeId),
     /// Rerun every failing test.
@@ -412,6 +414,7 @@ impl TestsNav {
             };
             let el = div()
                 .id(("test-row", ix))
+                .group("test-row")
                 .h(px(ROW_H))
                 .w_full()
                 .flex()
@@ -506,6 +509,46 @@ impl TestsNav {
                             })),
                     )
                 })
+                // Debug (DBG-08): shown on the hovered or selected row, after Run.
+                .when_some(
+                    target.clone().filter(|(t, _)| super::debuggable(*t)),
+                    |d, (t, title)| {
+                        let disabled = self.blocked.is_some();
+                        let tip: SharedString = match &self.blocked {
+                            Some(why) => format!("Disabled: {why}").into(),
+                            None => {
+                                let mut s = String::from("Debug: ");
+                                s.push_str(&run_tip(&self.shared, None, t));
+                                s.push_str("\nwith +D and the debugger (OTP 29+)");
+                                s.into()
+                            }
+                        };
+                        let title = debug_title(&title);
+                        d.child(
+                            div()
+                                .id(("test-debug", ix))
+                                .flex_none()
+                                .px_1()
+                                .cursor_pointer()
+                                .when(!selected, |d| {
+                                    d.invisible().group_hover("test-row", |s| s.visible())
+                                })
+                                .child(Icon::new(IconName::Bug).xsmall().text_color(if disabled {
+                                    muted.opacity(0.5)
+                                } else {
+                                    fg
+                                }))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(NavEvent::Debug(t, title.clone()));
+                                })),
+                        )
+                    },
+                )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.click(row, ev, cx)))
                 .context_menu(move |menu, _, _| {
                     let mut menu = menu;
@@ -515,14 +558,39 @@ impl TestsNav {
                             Some(why) => format!("{title} — {why}"),
                             None => title.to_string(),
                         };
+                        let debug = super::debuggable(t).then(|| {
+                            let title = debug_title(&title);
+                            let label = match &blocked {
+                                Some(why) => format!("{title} — {why}"),
+                                None => title.to_string(),
+                            };
+                            (title, label)
+                        });
+                        let title_run = title.clone();
                         menu = menu.item(
                             PopupMenuItem::new(label)
                                 .disabled(blocked.is_some())
                                 .on_click(move |_, _, cx| {
-                                    w.update(cx, |_, cx| cx.emit(NavEvent::Run(t, title.clone())))
-                                        .ok();
+                                    w.update(cx, |_, cx| {
+                                        cx.emit(NavEvent::Run(t, title_run.clone()))
+                                    })
+                                    .ok();
                                 }),
                         );
+                        if let Some((title, label)) = debug {
+                            let w = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label)
+                                    .icon(IconName::Bug)
+                                    .disabled(blocked.is_some())
+                                    .on_click(move |_, _, cx| {
+                                        w.update(cx, |_, cx| {
+                                            cx.emit(NavEvent::Debug(t, title.clone()))
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
                     }
                     if let Some((p, l)) = open_at.clone() {
                         let w = weak.clone();
@@ -740,6 +808,18 @@ impl TestsNav {
 
 /// The exact command `target` runs (and its note), or why it cannot run. Locks `shared`:
 /// call it outside any lock (tooltips build it when shown).
+/// "Run test x" → "Debug test x".
+fn debug_title(run: &str) -> SharedString {
+    let rest = run.strip_prefix("Run").unwrap_or(run);
+    let mut s = String::with_capacity(rest.len() + 5);
+    s.push_str("Debug");
+    if !rest.starts_with(' ') {
+        s.push(' ');
+    }
+    s.push_str(rest);
+    s.into()
+}
+
 pub fn run_tip(shared: &SharedRef, blocked: Option<&SharedString>, target: Target) -> SharedString {
     if let Some(why) = blocked {
         return format!("Disabled: {why}").into();
