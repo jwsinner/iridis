@@ -4885,9 +4885,11 @@ dependencies = [
 name = "ide-refactor"
 version = "0.0.1"
 dependencies = [
+ "ide-git",
  "ide-index",
  "ide-mix",
  "memchr",
+ "proptest",
  "tree-sitter",
 ]
 
@@ -4970,6 +4972,7 @@ dependencies = [
  "ide-mix",
  "ide-perf",
  "ide-proc",
+ "ide-refactor",
  "ide-runtime",
  "ide-search",
  "ide-term",
