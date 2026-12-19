@@ -40,7 +40,7 @@ fn root(dir: &str) -> PathBuf {
     p
 }
 
-fn get<'a>(t: &'a TermTree, k: &str) -> ide_runtime::helper::NodeId {
+fn get(t: &TermTree, k: &str) -> ide_runtime::helper::NodeId {
     t.map_get(t.root(), k).unwrap_or_else(|| panic!("no {k}"))
 }
 
