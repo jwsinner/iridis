@@ -1,7 +1,7 @@
 //! The app's asset source: gpui-kit's default component icons plus the few Lucide icons
-//! the tests views use (ADR 0274) and the removal action's `package-minus` (C-15). Each
-//! extra icon is a few hundred bytes of SVG embedded at compile time; `AllAssets` would
-//! embed all 1,830 (about 1 MiB).
+//! the tests views use (ADR 0274), the removal action's `package-minus` (C-15) and the
+//! macro viewer's (C-18). Each extra icon is a few hundred bytes of SVG embedded at compile
+//! time; `AllAssets` would embed all 1,830 (about 1 MiB).
 
 use std::borrow::Cow;
 
@@ -12,6 +12,8 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         Activity,
+        Braces,
+        ChevronsRight,
         Circle,
         CircleDashed,
         CircleMinus,
@@ -22,11 +24,15 @@ gpui_kit::assets::icon_assets!(
         FlaskConical,
         GitBranch,
         GitCompare,
+        Hammer,
         Hourglass,
         Package,
         PackageMinus,
         RotateCcw,
+        ShieldAlert,
         SquareCheck,
+        StepBack,
+        StepForward,
     ]
 );
 
