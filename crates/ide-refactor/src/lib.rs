@@ -22,6 +22,8 @@ mod project;
 mod rename_function;
 mod rename_module;
 mod restructure;
+#[cfg(test)]
+mod round_trip;
 mod scope;
 pub mod syntax;
 #[cfg(test)]

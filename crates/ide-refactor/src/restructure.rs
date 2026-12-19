@@ -420,10 +420,24 @@ pub(crate) fn call_to_pipe(req: &CallToPipe, project: &Project) -> Plan {
         let a = args(cur);
         let first = a[0];
         let target = field(cur, "target").map_or("", |t| text(t, s));
-        let rest = if a.len() > 1 {
-            s[a[1].start_byte()..a[a.len() - 1].end_byte()].trim()
+        // The other arguments, joined on one line: a call `mix format` broke one argument
+        // per line becomes a stage that fits again. With comments between them, as written.
+        let commented = syntax::call_args(cur).is_some_and(|al| {
+            let mut c = al.walk();
+            al.children(&mut c).any(|ch| ch.kind() == "comment")
+        });
+        let rest = if a.len() <= 1 {
+            String::new()
+        } else if commented {
+            s[a[1].start_byte()..a[a.len() - 1].end_byte()]
+                .trim()
+                .to_owned()
         } else {
-            ""
+            a[1..]
+                .iter()
+                .map(|x| text(*x, s))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         stages.push(format!("{target}({rest})"));
         if pipeable(first, s) {

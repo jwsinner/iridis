@@ -15,5 +15,8 @@ tree-sitter = "0.27"
 ide-mix = { path = "../ide-mix" }
 memchr = "2"
 
+[dev-dependencies]
+proptest = "1.12"
+
 [lints]
 workspace = true

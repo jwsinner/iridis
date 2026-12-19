@@ -144,6 +144,8 @@ pub(crate) struct Delegate {
     pub as_: Option<(String, Range<usize>)>,
     /// Where `, as: :x` goes when there is none (the end of the options).
     pub insert_at: usize,
+    /// The text to delete to drop the `as:` option (with its comma), when it is plain.
+    pub as_pair: Option<Range<usize>>,
 }
 
 /// A clause of `def`, `defp`, `defmacro`, `defguard`, `defdelegate`, ….
@@ -838,7 +840,27 @@ impl<'s> Walk<'s> {
                 (t[1..].to_owned(), v.start_byte() + 1..v.end_byte())
             });
         let insert_at = kw.map_or_else(|| a.last().map_or(0, |l| l.end_byte()), |k| k.end_byte());
-        Delegate { to, as_, insert_at }
+        let as_pair = kw.filter(|_| as_.is_some()).and_then(|k| {
+            let pairs: Vec<Node> = syntax::named(k)
+                .into_iter()
+                .filter(|p| p.kind() == "pair")
+                .collect();
+            let i = pairs.iter().position(|p| {
+                field(*p, "key")
+                    .is_some_and(|key| self.t(key).trim_end().trim_end_matches(':') == "as")
+            })?;
+            match (i.checked_sub(1).map(|j| pairs[j]), pairs.get(i + 1)) {
+                (Some(prev), _) => Some(prev.end_byte()..pairs[i].end_byte()),
+                (None, Some(next)) => Some(pairs[i].start_byte()..next.start_byte()),
+                (None, None) => None,
+            }
+        });
+        Delegate {
+            to,
+            as_,
+            insert_at,
+            as_pair,
+        }
     }
 
     fn attribute(&mut self, n: Node) {

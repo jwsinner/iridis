@@ -328,14 +328,22 @@ enum Rewrite {
 fn rewrite(req: &ModuleRename, r: &ModRef, facts: &Facts) -> Result<Option<String>, Rewrite> {
     let full = r.full.as_str();
     let new_full = req.rename_of(full);
-    match r.via {
-        Via::Literal => Ok(new_full.map(|n| {
+    // Written in full although an alias could resolve it (`alias Aaa` then `Aaa.Item`):
+    // keep it in full, so renaming back gives the same text.
+    let literal = matches!(r.via, Via::Alias { .. })
+        && r.written.strip_prefix("Elixir.").unwrap_or(&r.written) == full;
+    let in_full = || {
+        new_full.clone().map(|n| {
             if r.written.starts_with("Elixir.") {
                 format!("Elixir.{n}")
             } else {
                 n
             }
-        })),
+        })
+    };
+    match r.via {
+        Via::Literal => Ok(in_full()),
+        _ if literal => Ok(in_full()),
         Via::Alias { decl, short_len } => {
             let d = &facts.aliases[decl as usize];
             let fnew = new_full.unwrap_or_else(|| full.to_owned());

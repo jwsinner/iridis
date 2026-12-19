@@ -238,7 +238,7 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
         }
     }
     // Who defines the new name (or the old, for templates).
-    let mut defines_to: BTreeMap<String, String> = BTreeMap::new();
+    let mut defines_to: BTreeMap<String, (String, BTreeSet<usize>)> = BTreeMap::new();
     let mut component_modules: BTreeSet<String> = BTreeSet::new();
     for p in &files {
         let Some(f) = &p.facts else { continue };
@@ -246,15 +246,21 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
             let Some(name) = f.module_name(d.module) else {
                 continue;
             };
-            if d.name == req.to && arities.iter().any(|&a| d.defines(a)) {
-                defines_to.insert(name.to_owned(), p.rel.clone());
+            if d.name == req.to {
+                let hit: Vec<usize> = arities.iter().copied().filter(|&a| d.defines(a)).collect();
+                if !hit.is_empty() {
+                    let e = defines_to
+                        .entry(name.to_owned())
+                        .or_insert_with(|| (p.rel.clone(), BTreeSet::new()));
+                    e.1.extend(hit);
+                }
             }
             if d.name == req.name && d.defines(1) && !d.kind.ends_with('p') {
                 component_modules.insert(name.to_owned());
             }
         }
     }
-    if let Some(at) = defines_to.get(m) {
+    if let Some((at, _)) = defines_to.get(m) {
         plan.conflict(
             Severity::Error,
             format!(
@@ -265,7 +271,8 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
         );
     }
     let mut local_calls = false;
-    let mut callers: BTreeSet<String> = BTreeSet::new();
+    // Modules calling it through an import, with the arities called.
+    let mut callers: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut impl_seen = false;
     let mut partial: Vec<(String, Source, Edits)> = Vec::new();
     let heex_unique = component_modules.len() <= 1;
@@ -296,14 +303,19 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
         for d in f.defs.iter().filter(|d| defines(f, d)) {
             edits.push(d.name_range.clone(), req.to.clone(), UsageKind::Definition);
             impl_seen |= d.impl_;
-            if let Some(del) = &d.delegate
-                && del.as_.is_none()
-            {
-                edits.push(
-                    del.insert_at..del.insert_at,
-                    format!(", as: :{}", req.name),
-                    UsageKind::Delegate,
-                );
+            if let Some(del) = &d.delegate {
+                match (&del.as_, &del.as_pair) {
+                    // `as: :new` would name itself: drop it (so renaming back is the identity).
+                    (Some((n, _)), Some(pair)) if *n == req.to => {
+                        edits.push(pair.clone(), "", UsageKind::Delegate);
+                    }
+                    (Some(_), _) => {}
+                    (None, _) => edits.push(
+                        del.insert_at..del.insert_at,
+                        format!(", as: :{}", req.name),
+                        UsageKind::Delegate,
+                    ),
+                }
             }
         }
         for s in &f.specs {
@@ -357,7 +369,7 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
                     if ctx != Some(m)
                         && let Some(x) = ctx
                     {
-                        callers.insert(x.to_owned());
+                        callers.entry(x.to_owned()).or_default().insert(c.arity);
                     }
                     local_calls = true;
                     edits.push(c.name_range.clone(), req.to.clone(), kind);
@@ -380,7 +392,13 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
             }
             match &del.as_ {
                 Some((n, r)) if *n == req.name => {
-                    edits.push(r.clone(), req.to.clone(), UsageKind::Delegate);
+                    match &del.as_pair {
+                        // The delegate's own name: `as:` is no longer needed.
+                        Some(pair) if d.name == req.to => {
+                            edits.push(pair.clone(), "", UsageKind::Delegate)
+                        }
+                        _ => edits.push(r.clone(), req.to.clone(), UsageKind::Delegate),
+                    }
                     delegate_atoms.push(r.start);
                 }
                 None if d.name == req.name => edits.push(
@@ -446,18 +464,22 @@ pub(crate) fn plan(req: &FunctionRename, project: &Project, table: Option<&Symbo
         }
     }
     // Callers that already have the new name.
-    for x in &callers {
-        if let Some(at) = defines_to.get(x) {
-            plan.conflict(
-                Severity::Error,
-                format!(
-                    "{x} calls {}/{} through an import and defines {}/{} itself ({at})",
-                    req.name,
-                    arities_label(&arities),
-                    req.to,
-                    arities_label(&arities)
-                ),
-            );
+    // (A local definition of another arity does not clash with the import.)
+    for (x, called) in &callers {
+        if let Some((at, defined)) = defines_to.get(x) {
+            let both: BTreeSet<usize> = called.intersection(defined).copied().collect();
+            if !both.is_empty() {
+                plan.conflict(
+                    Severity::Error,
+                    format!(
+                        "{x} calls {}/{} through an import and defines {}/{} itself ({at})",
+                        req.name,
+                        arities_label(&both),
+                        req.to,
+                        arities_label(&both)
+                    ),
+                );
+            }
         }
     }
     for &a in &arities {
