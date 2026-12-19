@@ -236,9 +236,10 @@ project_modules(H) ->
               end
       end, {[], #{}}, code:all_loaded()).
 
+%% Compiled with `beam_debug_info` (instrumented by the agent): it has breakable lines.
 instrumented(M) ->
     case ?TRY(erl_debugger:breakpoints(M)) of
-        {ok, _} -> true;
+        {ok, ByFun} -> lists:any(fun(Ls) -> map_size(Ls) > 0 end, maps:values(ByFun));
         _ -> false
     end.
 

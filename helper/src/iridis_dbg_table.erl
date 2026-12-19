@@ -288,7 +288,8 @@ def_of(FA, ByFun) ->
 %% {AllLines, FunLines} (FunLines: those in lifted funs only). `ByFun` is
 %% `erl_debugger:breakpoints(M)`'s map.
 -spec family_lines({atom(), arity()}, map()) -> {[pos_integer()], [pos_integer()]}.
-family_lines(Def, ByFun) ->
+family_lines(Def, ByFun0) ->
+    ByFun = source_lines(ByFun0),
     lists:foldl(fun({FA, Ls}, {All, Funs}) ->
                         case in_family(FA, Def) of
                             false -> {All, Funs};
@@ -324,7 +325,8 @@ next_line(Line, [Inner | Outer], ByFun) ->
 %% does; else it is unverified with the reason.
 -spec resolve(pos_integer(), #{{atom(), arity()} => #{pos_integer() => boolean()}}, map()) ->
           {verified | moved, pos_integer(), [{atom(), arity()}]} | {unverified, atom()}.
-resolve(Line, ByFun, Analysis) ->
+resolve(Line, ByFun0, Analysis) ->
+    ByFun = source_lines(ByFun0),
     Here = [FA || FA := Ls <- ByFun, maps:is_key(Line, Ls)],
     case Here of
         [_ | _] ->
@@ -342,3 +344,9 @@ resolve(Line, ByFun, Analysis) ->
                     next_line(Line, [FA || {_, FA} <- Holding], ByFun)
             end
     end.
+
+%% Without the raise points (DBG-07, iridis_dbg_beam:rewrite/1): lines past the source's,
+%% never a breakpoint's or a step's.
+source_lines(ByFun) ->
+    maps:map(fun(_, Ls) -> maps:filter(fun(L, _) -> not iridis_dbg_beam:is_raise_line(L) end, Ls)
+             end, ByFun).

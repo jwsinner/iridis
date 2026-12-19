@@ -10,14 +10,8 @@
 %% history and crash reports can hold large terms (a `Plug.Conn`), and rendering them must
 %% neither call `Inspect` nor cost more than the budget.
 %%
-%% Break on raise (ADR 0602). Instrumented modules (iridis_dbg_compile) are recompiled with
-%% every `erlang:error/1,2,3`, `erlang:raise/3`, `erlang:throw/1` and `erlang:exit/1` call
-%% passing its reason through `iridis_dbg_hook:raised(Class, Reason)`, which returns the
-%% reason and costs one remote call on the raise path only. The hook module is generated
-%% here at run time with `beam_debug_info` (the helper itself is built with OTP 27, which has
-%% no such option) and holds the one permanent line breakpoint, enabled only while break on
-%% raise is on. A hit there pauses the process at the frame below the hook: the raise site,
-%% with its variables. Hook frames never reach the IDE (strip/1).
+%% Break on raise (ADR 0602): instrumented modules get a breakable raise point before each
+%% raise call (rewrite/1), enabled only while break on raise is on.
 %%
 %% OTP 29+ with `+D` only (iridis_dbg:available/0); compiled with OTP 27 like the rest of the
 %% helper (ADR 0106). Host strings never become atoms: atoms in patterns are matched by text.
@@ -27,11 +21,10 @@
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
 -export([start/2, stop/1, request/4, policy/2, after_request/2, paused/1, resumed/1,
-         raise_site/2, raise_stopped/2, is_hook/1, strip/1, which/1, valid_scope/1,
-         in_scope/2, match/2, rewrite/1, preview/2, preview/3, message_kind/1,
-         mailbox/5, kind_of/1, exception_message/1, project_module/2, analyse/1]).
-
--define(HOOK, iridis_dbg_hook).
+         sync_raises/2, is_raise_line/1, raise_point/1, raise_site/4, raise_stopped/2,
+         frames/1, valid_scope/1, in_scope/2, match/2, rewrite/1, preview/1, preview/2,
+         preview/3, message_kind/1, mailbox/5, kind_of/1, exception_message/1,
+         project_module/2, analyse/1]).
 %% A mailbox longer than this is counted, not copied (`process_info(_, messages)` copies the
 %% whole queue: there is no bounded read).
 -define(MAX_MAILBOX_READ, 50000).
@@ -47,8 +40,8 @@
 %% ---------------------------------------------------------------------------------------
 %% Lifecycle (called by the agent)
 
-%% Beam state, kept in the agent's record: #{watch, trace, hook => Line | none,
-%% raise => boolean(), notices => boolean(), crash => boolean()}.
+%% Beam state, kept in the agent's record: #{watch, trace, raise, notices, crash (booleans),
+%% armed => #{Module => MD5}: modules whose raise points are on}.
 -spec start(pid(), map()) -> map().
 start(Owner, Opts) ->
     Secret = maps:get(secret, Opts, fun iridis_dbg_vars:is_secret/1),
@@ -60,19 +53,15 @@ start(Owner, Opts) ->
                 {ok, T} -> T;
                 _ -> undefined
             end,
-    Hook = case ?TRY(hook()) of
-               {ok, L} -> L;
-               _ -> none
-           end,
     %% Crash events are on by default: they cost nothing until a process crashes.
     _ = Trace =/= undefined andalso
         ?TRY(iridis_dbg_trace:options(Trace, #{crash_events => true})) =:= ok,
-    #{watch => Watch, trace => Trace, hook => Hook, raise => false, notices => true,
-      crash => true}.
+    #{watch => Watch, trace => Trace, raise => false, notices => true, crash => true,
+      armed => #{}}.
 
 -spec stop(map()) -> ok.
 stop(Beam) ->
-    _ = set_hook(Beam, false),
+    _ = sync_raises([], Beam#{raise := false}),
     [?TRY(P ! {stop, self()}) || K <- [watch, trace], P <- [maps:get(K, Beam, undefined)],
                                  is_pid(P)],
     ok.
@@ -150,15 +139,14 @@ request({options, Opts}, _From, Beam0, _Ctx) when is_map(Opts) ->
     Notices = Get(raise_notices, maps:get(notices, Beam0)),
     Crash = Get(crash_events, maps:get(crash, Beam0)),
     Beam = Beam0#{raise := Raise, notices := Notices, crash := Crash},
-    Hooked = set_hook(Beam, Raise),
     _ = case maps:get(trace, Beam) of
             T when is_pid(T) ->
                 iridis_dbg_trace:options(T, #{raise_notices => Raise andalso Notices,
                                               crash_events => Crash});
             _ -> ok
         end,
-    {{ok, #{break_on_raise => Raise andalso Hooked, raise_notices => Notices,
-            crash_events => Crash, hook => Hooked}}, Beam};
+    {{ok, #{break_on_raise => Raise, raise_notices => Notices, crash_events => Crash}},
+     Beam};
 request({history_start, Pids}, {ReplyTo, Tag}, Beam, _Ctx)
   when is_list(Pids), length(Pids) =< 16 ->
     to(trace, {history_start, [P || P <- Pids, is_pid(P), node(P) =:= node()], ReplyTo, Tag},
@@ -262,100 +250,130 @@ message_kind(M) ->
     #{kind => info, preview => preview(M)}.
 
 %% ---------------------------------------------------------------------------------------
-%% Break on raise
+%% Break on raise (ADR 0602)
+%%
+%% Every module the agent instruments is recompiled with each `erlang:error/1,2,3`,
+%% `erlang:throw/1`, `erlang:exit/1` and `erlang:raise/3` call, `erlang:error(R, ...)`, written
+%% as
+%%
+%%     begin '_iridis@rN' = R, '_iridis@rN', erlang:error('_iridis@rN', ...) end
+%%
+%% where the middle expression carries a line past the source's (the raise point: the site's
+%% line plus ?RAISE_OFF times the class), so `beam_debug_info` gives it a breakable line of
+%% its own with the reason bound and every variable of the site described. While break on
+%% raise is on, the agent enables those lines in its instrumented modules; a hit there is a
+%% stop at the raise site, with its variables, before the exception exists. When it is off
+%% the cost is one move on the raise path only. Raise points never take a breakpoint or a step
+%% (iridis_dbg_table) and never reach the IDE (frames/1). The variables are hidden like the
+%% compiler's (`_name@vsn` with a non-numeric version); a pool of literal names keeps atoms
+%% from being made.
 
--spec is_hook(module()) -> boolean().
-is_hook(M) -> M =:= ?HOOK.
+-define(RAISE_OFF, 16#200000).
+-define(RAISE_VARS, ['_iridis@r1', '_iridis@r2', '_iridis@r3', '_iridis@r4', '_iridis@r5', '_iridis@r6', '_iridis@r7', '_iridis@r8',
+                '_iridis@r9', '_iridis@r10', '_iridis@r11', '_iridis@r12', '_iridis@r13', '_iridis@r14', '_iridis@r15', '_iridis@r16',
+                '_iridis@r17', '_iridis@r18', '_iridis@r19', '_iridis@r20', '_iridis@r21', '_iridis@r22', '_iridis@r23', '_iridis@r24',
+                '_iridis@r25', '_iridis@r26', '_iridis@r27', '_iridis@r28', '_iridis@r29', '_iridis@r30', '_iridis@r31', '_iridis@r32',
+                '_iridis@r33', '_iridis@r34', '_iridis@r35', '_iridis@r36', '_iridis@r37', '_iridis@r38', '_iridis@r39', '_iridis@r40',
+                '_iridis@r41', '_iridis@r42', '_iridis@r43', '_iridis@r44', '_iridis@r45', '_iridis@r46', '_iridis@r47', '_iridis@r48',
+                '_iridis@r49', '_iridis@r50', '_iridis@r51', '_iridis@r52', '_iridis@r53', '_iridis@r54', '_iridis@r55', '_iridis@r56',
+                '_iridis@r57', '_iridis@r58', '_iridis@r59', '_iridis@r60', '_iridis@r61', '_iridis@r62', '_iridis@r63', '_iridis@r64']).
 
-%% The hook module, generated once per node and never unloaded: instrumented modules call
-%% it, and they may outlive an agent (restores wait for old code to finish).
-hook() ->
-    case erlang:module_loaded(?HOOK) of
-        true -> hook_line();
-        false -> load_hook()
+-spec is_raise_line(term()) -> boolean().
+is_raise_line(L) -> is_integer(L) andalso L >= ?RAISE_OFF.
+
+%% The source line and class of a raise point's line.
+-spec raise_point(pos_integer()) -> {pos_integer(), error | throw | exit}.
+raise_point(L) ->
+    {L rem ?RAISE_OFF, case L div ?RAISE_OFF of
+                           2 -> throw;
+                           3 -> exit;
+                           _ -> error
+                       end}.
+
+%% Raise points on or off in the agent's instrumented modules, as break on raise says.
+%% Called after each request and tick; a module is (re)armed when its code changed.
+-spec sync_raises([module()], map()) -> map().
+sync_raises(Mods, #{raise := true} = Beam) ->
+    Armed0 = maps:get(armed, Beam, #{}),
+    Armed = maps:from_list(
+              [{M, Md5} || M <- Mods, Md5 <- [?TRY(erlang:get_module_info(M, md5))],
+                           maps:get(M, Armed0, none) =:= Md5 orelse arm(M, true)]),
+    Beam#{armed => Armed};
+sync_raises(_Mods, Beam) ->
+    case maps:get(armed, Beam, #{}) of
+        A when map_size(A) =:= 0 ->
+            Beam;
+        A ->
+            [arm(M, false) || M := Md5 <- A, ?TRY(erlang:get_module_info(M, md5)) =:= Md5],
+            Beam#{armed => #{}}
     end.
 
-load_hook() ->
-    case compile:forms(hook_forms(), [beam_debug_info, binary, return_errors,
-                                      no_spawn_compiler_process]) of
-        {ok, ?HOOK, Bin} ->
-            case code:load_binary(?HOOK, "iridis_dbg_hook.erl", Bin) of
-                {module, ?HOOK} -> hook_line();
-                _ -> error
-            end;
+arm(M, On) ->
+    case ?TRY(erl_debugger:breakpoints(M)) of
+        {ok, ByFun} ->
+            Lines = lists:usort([L || _ := Ls <- ByFun, L := _ <- Ls, is_raise_line(L)]),
+            [?TRY(erl_debugger:breakpoint(M, L, On)) || L <- Lines],
+            true;
         _ ->
-            error
+            false
     end.
 
-%% raised(Class, Reason) -> pass(Class, Reason), Reason.   (the breakpoint: line 3)
-hook_forms() ->
-    [{attribute, 1, module, ?HOOK},
-     {attribute, 1, export, [{raised, 2}, {pass, 2}]},
-     {function, 2, raised, 2,
-      [{clause, 2, [{var, 2, 'Class'}, {var, 2, 'Reason'}], [],
-        [{call, 3, {remote, 3, {atom, 3, ?HOOK}, {atom, 3, pass}},
-          [{var, 3, 'Class'}, {var, 3, 'Reason'}]},
-         {var, 4, 'Reason'}]}]},
-     {function, 5, pass, 2, [{clause, 5, [{var, 5, '_'}, {var, 5, '_'}], [], [{atom, 5, ok}]}]}].
-
-hook_line() ->
-    case ?TRY(erl_debugger:breakpoints(?HOOK)) of
-        {ok, #{{raised, 2} := Lines}} when map_size(Lines) > 0 ->
-            {ok, lists:min(maps:keys(Lines))};
-        _ ->
-            error
-    end.
-
-%% Returns whether the hook's line is now as asked.
-set_hook(#{hook := Line}, On) when is_integer(Line) ->
-    ?TRY(erl_debugger:breakpoint(?HOOK, Line, On)) =:= ok;
-set_hook(_, _) ->
-    false.
-
-%% A process stopped at the hook: where it raised. {ok, Info} with the site's frame number,
-%% MFA and line, the class, the exception's kind and message (a struct's `message` field when
-%% it is a binary: no user code), a preview of the reason, and the handler that will catch
-%% it (the first frame below the site that holds a `catch`), or skip (break on raise is off,
-%% or the stack cannot be read: the process runs on).
--spec raise_site(pid(), map()) -> {ok, map()} | skip.
-raise_site(Pid, #{raise := true}) ->
+%% A process at a raise point: {ok, Info} with the site's MFA and source line, the class,
+%% the exception's kind and message (a struct's `message` field when it is a binary: no user
+%% code), a preview of the reason, and the handler that will catch it (the first frame below
+%% that holds a `catch`); skip when break on raise is off or the stack cannot be read (the
+%% process runs on).
+-spec raise_site(pid(), pos_integer(), map(), map()) -> {ok, map()} | skip.
+raise_site(Pid, Line, Tables, #{raise := true}) ->
     case iridis_dbg_step:stack(Pid, 64) of
         {ok, Stack} ->
-            {_Depth, _BpNo, _X, User} = Frames = iridis_dbg_step:frames(Stack),
-            case [F || {_, {M, _, _}, _, _} = F <- User, M =/= ?HOOK] of
-                [{No, MFA, Line, _} | Below] ->
-                    Class = case iridis_dbg_step:var_value(Pid, Frames, {x, 0}) of
-                                {ok, C} when is_atom(C) -> C;
-                                _ -> error
-                            end,
-                    Reason = case iridis_dbg_step:var_value(Pid, Frames, {x, 1}) of
-                                 {ok, R} -> {ok, R};
-                                 error -> error
-                             end,
-                    Base = #{frame => No, mfa => MFA, line => Line,
-                             class => class_name(Class), caught_by => caught_by(Below)},
+            case iridis_dbg_step:frames(Stack) of
+                {_, _, _, [{_No, {M, _, _} = MFA, _, _} | Below]} = Frames ->
+                    {Site, Class} = raise_point(Line),
+                    Reason = reason(Pid, Frames, maps:get(M, Tables, none)),
+                    Base = #{mfa => MFA, line => Site, class => Class,
+                             caught_by => caught_by(Below)},
                     {ok, case Reason of
-                             {ok, R1} ->
-                                 _ = raise_stopped(Pid, R1),
-                                 Base#{kind => kind_of(R1), message => exception_message(R1),
-                                       preview => preview(R1)};
+                             {ok, R} ->
+                                 _ = raise_stopped(Pid, R),
+                                 Base#{kind => kind_of(R), message => exception_message(R),
+                                       preview => preview(R)};
                              error ->
                                  Base#{kind => undefined, message => undefined,
-                                       preview => <<"(too large to read)">>}
+                                       preview => <<"(not readable)">>}
                          end};
-                [] ->
+                _ ->
                     skip
             end;
         error ->
             skip
     end;
-raise_site(_Pid, _Beam) ->
+raise_site(_Pid, _Line, _Tables, _Beam) ->
     skip.
 
-class_name(error) -> error;
-class_name(throw) -> throw;
-class_name(exit) -> exit;
-class_name(_) -> error.
+%% The reason: the raise variable of the top frame (the last one bound, if several).
+reason(_Pid, _Frames, none) ->
+    error;
+reason(Pid, Frames, Table) ->
+    case iridis_dbg_step:top_entry(Frames, Table) of
+        {ok, #{vars := Vs}} ->
+            case lists:sort([{raise_var(N), Src} || {N, Src} <- Vs, raise_var(N) > 0]) of
+                [] -> error;
+                Sorted -> iridis_dbg_step:var_value(Pid, Frames, element(2, lists:last(Sorted)))
+            end;
+        none ->
+            error
+    end.
+
+raise_var(<<"_iridis@r", N/binary>>) ->
+    case string:to_integer(N) of
+        {I, <<>>} when is_integer(I) -> I;
+        _ -> 0
+    end;
+raise_var(N) when is_atom(N) ->
+    raise_var(atom_to_binary(N, utf8));
+raise_var(_) ->
+    0.
 
 caught_by([]) ->
     undefined;
@@ -377,7 +395,6 @@ raise_stopped(Pid, Reason) ->
 %% `Elixir.ArgumentError` for an exception struct, the record-like tag of a tuple, else the
 %% term's type.
 -spec kind_of(term()) -> binary() | undefined.
-kind_of(#{'__struct__' := S, '__exception__' := true}) when is_atom(S) -> atom_to_binary(S, utf8);
 kind_of(#{'__struct__' := S}) when is_atom(S) -> atom_to_binary(S, utf8);
 kind_of(A) when is_atom(A) -> atom_to_binary(A, utf8);
 kind_of(T) when is_tuple(T), tuple_size(T) > 0, is_atom(element(1, T)) ->
@@ -390,34 +407,31 @@ exception_message(#{'__exception__' := true, message := M}) when is_binary(M) ->
 exception_message(_) ->
     undefined.
 
-%% Frames as the IDE sees them: the hook's own never.
--spec strip(list()) -> list().
-strip(Frames) ->
-    [F || F <- Frames, not is_hook_frame(F)].
+%% Frames as the IDE sees them: a raise point's line is its site's, its variables hidden.
+-spec frames(list()) -> list().
+frames(Frames) ->
+    [frame(F) || F <- Frames].
 
-is_hook_frame(#{mfa := {?HOOK, _, _}}) -> true;
-is_hook_frame(_) -> false.
+frame(#{line := L} = F) when is_integer(L), L >= ?RAISE_OFF ->
+    frame(F#{line := element(1, raise_point(L))});
+frame(#{vars := Vs} = F) when is_list(Vs) ->
+    F#{vars := [V || V <- Vs, not hidden_var(V)]};
+frame(F) ->
+    F.
 
-%% Which frame a raise stop reads as `top`: the site.
--spec which(term()) -> top | {frame, non_neg_integer()}.
-which({raise, #{frame := No}}) -> {frame, No};
-which(_) -> top.
+hidden_var(#{name := <<"_iridis@", _/binary>>}) -> true;
+hidden_var(_) -> false.
 
 %% ---------------------------------------------------------------------------------------
 %% Raise rewrite (iridis_dbg_compile, on the forms of every module it instruments)
 
 -spec rewrite(list()) -> list().
 rewrite(Forms) ->
-    case erlang:module_loaded(?HOOK) of
-        false ->
-            Forms;
-        true ->
-            Local = local_raises(Forms),
-            [case F of
-                 {function, A, N, Ar, Cs} -> {function, A, N, Ar, rw(Cs, Local)};
-                 _ -> F
-             end || F <- Forms]
-    end.
+    Local = local_raises(Forms),
+    [case F of
+         {function, A, N, Ar, Cs} -> {function, A, N, Ar, element(1, rw(Cs, {Local, ?RAISE_VARS}))};
+         _ -> F
+     end || F <- Forms].
 
 %% The auto-imported raise BIFs a module calls without `erlang:` (Erlang source only: Elixir
 %% always calls them remotely): not when it defines one itself or turns off its auto-import.
@@ -436,40 +450,53 @@ no_auto({no_auto_import, L}) when is_list(L) -> L;
 no_auto(L) when is_list(L) -> lists:append([no_auto(X) || X <- L]);
 no_auto(_) -> [].
 
-rw({call, A, {remote, _, {atom, _, erlang}, {atom, _, F}} = Fn, Args}, L) ->
-    raise_call(A, Fn, F, rw(Args, L));
-rw({call, A, {atom, _, F} = Fn, Args}, L) ->
-    case lists:member({F, length(Args)}, L) of
-        true -> raise_call(A, Fn, F, rw(Args, L));
-        false -> {call, A, Fn, rw(Args, L)}
+%% rw(Term, {Local, FreeNames}) -> {Term, {Local, FreeNames}}; names are per function.
+rw({call, A, {remote, _, {atom, _, erlang}, {atom, _, F}} = Fn, Args}, Acc0) ->
+    {Args1, Acc} = rw(Args, Acc0),
+    raise_call(A, Fn, F, Args1, Acc);
+rw({call, A, {atom, _, F} = Fn, Args}, {Local, _} = Acc0) ->
+    {Args1, Acc} = rw(Args, Acc0),
+    case lists:member({F, length(Args)}, Local) of
+        true -> raise_call(A, Fn, F, Args1, Acc);
+        false -> {{call, A, Fn, Args1}, Acc}
     end;
-rw(T, L) when is_tuple(T) ->
-    list_to_tuple(rw(tuple_to_list(T), L));
-rw([H | T], L) ->
-    [rw(H, L) | rw(T, L)];
-rw(X, _) ->
-    X.
+rw(T, Acc0) when is_tuple(T) ->
+    {L, Acc} = rw(tuple_to_list(T), Acc0),
+    {list_to_tuple(L), Acc};
+rw([H | T], Acc0) ->
+    {H1, Acc1} = rw(H, Acc0),
+    {T1, Acc} = rw(T, Acc1),
+    {[H1 | T1], Acc};
+rw(X, Acc) ->
+    {X, Acc}.
 
-raise_call(A, Fn, error, [R | Rest]) when length(Rest) =< 2 ->
-    {call, A, Fn, [hooked(A, {atom, A, error}, R) | Rest]};
-raise_call(A, Fn, throw, [R]) ->
-    {call, A, Fn, [hooked(A, {atom, A, throw}, R)]};
-raise_call(A, Fn, exit, [R]) ->
-    {call, A, Fn, [hooked(A, {atom, A, exit}, R)]};
-raise_call(A, Fn, raise, [C, R, S]) ->
-    %% The class is passed on as written when it is an atom or a variable (evaluating it
-    %% twice is then harmless), else as `error`.
-    Class = case C of
-                {atom, _, _} -> C;
-                {var, _, _} -> C;
-                _ -> {atom, A, error}
-            end,
-    {call, A, Fn, [C, hooked(A, Class, R), S]};
-raise_call(A, Fn, _F, Args) ->
-    {call, A, Fn, Args}.
+raise_call(A, Fn, error, [R | Rest], Acc) when length(Rest) =< 2 ->
+    point(A, 1, R, fun(V) -> {call, A, Fn, [V | Rest]} end, Acc);
+raise_call(A, Fn, throw, [R], Acc) ->
+    point(A, 2, R, fun(V) -> {call, A, Fn, [V]} end, Acc);
+raise_call(A, Fn, exit, [R], Acc) ->
+    point(A, 3, R, fun(V) -> {call, A, Fn, [V]} end, Acc);
+raise_call(A, Fn, raise, [C, R, S], Acc) ->
+    K = case C of
+            {atom, _, throw} -> 2;
+            {atom, _, exit} -> 3;
+            _ -> 1
+        end,
+    point(A, K, R, fun(V) -> {call, A, Fn, [C, V, S]} end, Acc);
+raise_call(A, Fn, _F, Args, Acc) ->
+    {{call, A, Fn, Args}, Acc}.
 
-hooked(A, Class, R) ->
-    {call, A, {remote, A, {atom, A, ?HOOK}, {atom, A, raised}}, [Class, R]}.
+point(A, K, R, Call, {Local, [Name | Names]} = Acc) ->
+    case erl_anno:line(A) of
+        L when is_integer(L), L > 0, L < ?RAISE_OFF ->
+            V = {var, A, Name},
+            Point = {var, erl_anno:new(L + K * ?RAISE_OFF), Name},
+            {{block, A, [{match, A, V, R}, Point, Call(V)]}, {Local, Names}};
+        _ ->
+            {Call(R), Acc}
+    end;
+point(_A, _K, R, Call, {_, []} = Acc) ->
+    {Call(R), Acc}.
 
 %% ---------------------------------------------------------------------------------------
 %% Message scope: a breakpoint that stops only the GenServer Target, and only while it
@@ -891,8 +918,10 @@ esc($\r) -> <<"\\r">>;
 esc(27) -> <<"\\e">>;
 esc(C) -> <<C>>.
 
-strip_brackets([$< | Rest]) -> list_to_binary([$< | Rest]);
-strip_brackets(L) -> list_to_binary(L).
+%% "#Ref<0.1.2.3>" -> <<"<0.1.2.3>">>
+strip_brackets([$< | _] = L) -> list_to_binary(L);
+strip_brackets([_ | Rest]) -> strip_brackets(Rest);
+strip_brackets([]) -> <<>>.
 
 %% Cut to at most N bytes without splitting a UTF-8 sequence.
 cut(B, N) when byte_size(B) =< N -> B;

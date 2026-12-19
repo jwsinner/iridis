@@ -60,6 +60,8 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 %% A process paused at a raise (DBG-07) can only continue: the raise happens next.
+%% Raise points' lines (iridis_dbg_beam:is_raise_line/1).
+-define(RAISE_OFF, 16#200000).
 -define(RAISE_STOP(Pid, St), (element(1, map_get(why, map_get(Pid, St#st.paused))) =:= raise)).
 
 -export([available/0, status/0, start/2, whereis/0, request/4, call/3]).
@@ -290,10 +292,11 @@ handle_1({iridis_dbg_request, detach, ReplyTo, Tag}, St) ->
     reply(ReplyTo, Tag, {ok, Summary}),
     stop;
 handle_1({iridis_dbg_request, Req, ReplyTo, Tag}, St0) ->
-    {Reply, St} = try request(Req, {ReplyTo, Tag}, St0)
+    {Reply, St1} = try request(Req, {ReplyTo, Tag}, St0)
                   catch error:function_clause -> {{error, bad_request}, St0}
                   end,
-    ok = iridis_dbg_beam:after_request(Req, St#st.bps),
+    ok = iridis_dbg_beam:after_request(Req, St1#st.bps),
+    St = St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)},
     case Reply of
         noreply -> ok;
         _ -> reply(ReplyTo, Tag, Reply)
@@ -306,7 +309,8 @@ handle_1({iridis_dbg_rendered, R, Result}, St) ->
 handle_1({timeout, _, {reader, R}}, St) ->
     {continue, reader_timeout(R, St)};
 handle_1({timeout, Ref, tick}, #st{tick = Ref} = St) ->
-    {continue, arm_tick(tick(all, St#st{tick = undefined}))};
+    St1 = arm_tick(tick(all, St#st{tick = undefined})),
+    {continue, St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)}};
 handle_1({'DOWN', _, process, Pid, _}, #st{owner = Pid} = St) ->
     _ = detach(St),
     stop;
@@ -389,7 +393,7 @@ request({frames, Pid, Which}, {ReplyTo, Tag}, St)
     case maps:is_key(Pid, St#st.paused) of
         true ->
             W = case Which of
-                    top -> iridis_dbg_beam:which(maps:get(why, maps:get(Pid, St#st.paused)));
+                    top -> top;
                     N -> {frame, N}
                 end,
             {noreply, spawn_reader(Pid, W, {frames, ReplyTo, Tag}, St)};
@@ -677,8 +681,8 @@ hit(Pid, {M, _, _} = MFA, Line, T, St0) ->
         true ->
             resume_quiet(Pid, St),
             St;
-        false when M =:= iridis_dbg_hook ->
-            raise_hit(Pid, T, St);
+        false when Line >= ?RAISE_OFF ->
+            raise_hit(Pid, Line, T, St);
         false ->
             case matching_bp(Pid, M, Line, St) of
                 {ok, Key} ->
@@ -718,11 +722,11 @@ in_scope({name, N}, Pid) ->
 in_scope({message, _, _, _} = Sc, Pid) -> iridis_dbg_beam:in_scope(Sc, Pid);
 in_scope(_, _) -> false.
 
-%% A hit at the raise hook (DBG-07, ADR 0602): pause at the raise site, or run on.
-raise_hit(Pid, T, St) ->
-    case iridis_dbg_beam:raise_site(Pid, St#st.beam) of
-        {ok, #{mfa := MFA, line := Line} = Info} ->
-            pause(Pid, MFA, Line, T, {raise, Info}, end_step(Pid, St));
+%% A hit at a raise point (DBG-07, ADR 0602): pause at the raise site, or run on.
+raise_hit(Pid, Line, T, St) ->
+    case iridis_dbg_beam:raise_site(Pid, Line, St#st.tables, St#st.beam) of
+        {ok, #{mfa := MFA, line := Site} = Info} ->
+            pause(Pid, MFA, Site, T, {raise, Info}, end_step(Pid, St));
         skip ->
             resume_quiet(Pid, St),
             St
@@ -743,7 +747,7 @@ pause(Pid, {M, _, _} = MFA, Line, T, Why, St0) ->
                                                     mon => Mon, bp => Key, sent => false,
                                                     why => Why, mods => [M]}}},
     ok = iridis_dbg_beam:paused(Pid),
-    spawn_reader(Pid, iridis_dbg_beam:which(Why), stop, St1).
+    spawn_reader(Pid, top, stop, St1).
 
 spawn_reader(Pid, Which, Purpose, St) ->
     Ctx = #{which => Which, tables => St#st.tables,
@@ -796,7 +800,7 @@ reader_timeout(R, St) ->
 
 deliver(#{purpose := {frames, ReplyTo, Tag}}, Result, St) ->
     case Result of
-        #{frames := Fs} -> reply(ReplyTo, Tag, {ok, Result#{frames := iridis_dbg_beam:strip(Fs)}});
+        #{frames := Fs} -> reply(ReplyTo, Tag, {ok, Result#{frames := iridis_dbg_beam:frames(Fs)}});
         _ -> reply(ReplyTo, Tag, {error, not_paused})
     end,
     St;
@@ -807,7 +811,7 @@ deliver(#{purpose := stop, pid := Pid}, Result, St) ->
                          #{frames := _} -> Result;
                          _ -> #{frames => [], omitted => 0, approximate => true}
                      end,
-            Ev = (stop_view(Pid, P))#{frames => iridis_dbg_beam:strip(maps:get(frames, Frames)),
+            Ev = (stop_view(Pid, P))#{frames => iridis_dbg_beam:frames(maps:get(frames, Frames)),
                                        frames_omitted => maps:get(omitted, Frames),
                                        approximate => maps:get(approximate, Frames),
                                        t_sent => os:system_time(nanosecond)},
