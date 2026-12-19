@@ -105,7 +105,8 @@ pub fn render(
                 .cursor_pointer()
                 .font_family(mono.clone())
                 .child(format!("{file}:{line}"))
-                .on_click(act(PanelAction::Open(path.clone(), line))),
+                .on_click(act(PanelAction::Open(path.clone(), line)))
+                .test_support(),
         );
     }
     meta = meta.child(format!("{} ", super::nav::fmt_us(v.time_us)));
@@ -314,7 +315,7 @@ pub fn render(
                             .child(loc),
                     )
                     .when_some(target, |d, (p, l)| d.on_click(act(PanelAction::Open(p, l))));
-                frames = frames.child(row);
+                frames = frames.child(row.test_support());
             }
             fb = fb.child(frames);
         }
@@ -387,6 +388,8 @@ fn button(
     let enabled = on_click.is_some();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .flex()
         .items_center()
         .gap_1()
@@ -406,6 +409,7 @@ fn button(
             })
         })
         .when_some(on_click, |d, f| d.on_click(f))
+        .test_support()
         .into_any_element()
 }
 

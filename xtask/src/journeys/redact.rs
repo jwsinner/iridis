@@ -125,3 +125,25 @@ fn scan_file(p: &Path, needle: &[u8], hits: &mut Vec<String>) {
         hits.push(format!("{}: {}", p.display(), line.trim()));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Canaries;
+
+    #[test]
+    fn the_scan_finds_a_canary_in_nested_files_only_where_it_is() {
+        let dir = std::env::temp_dir().join(format!("f03a-redact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        let c = Canaries::new();
+        let v = c.value("GITHUB_TOKEN");
+        assert!(v.contains(c.needle()));
+        std::fs::write(dir.join("clean.log"), "nothing to see").unwrap();
+        std::fs::write(dir.join("a/b/leak.log"), format!("token={v}\n")).unwrap();
+        let hits = c.scan(std::slice::from_ref(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].contains("leak.log"));
+        assert!(c.env().iter().all(|(_, v)| v.contains(c.needle())));
+    }
+}

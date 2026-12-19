@@ -916,6 +916,8 @@ impl GenerateView {
             let pick = g.clone();
             div()
                 .id(("gen-kind", i))
+                .role(Role::RadioButton)
+                .aria_label(title.clone())
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -950,6 +952,7 @@ impl GenerateView {
                         this.set_generator(pick.clone(), window, cx)
                     }
                 }))
+                .test_support()
         };
         let mut grid = div().flex().flex_col().gap(space::S2);
         let mut it = all.into_iter().enumerate();

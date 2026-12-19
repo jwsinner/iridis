@@ -1,9 +1,571 @@
-//! Crash recovery (F-03a; ADR 0623).
+//! Crash recovery (F-03a scope, third bullet; spec §9.2 "user work survives UI, host,
+//! Expert and probe crashes", G7; ADR 0626): the IDE is killed (SIGKILL, by the pid this
+//! harness started) mid-edit, mid-fetch and mid-generate, and Expert and the runtime VM
+//! (which hosts the runtime helper) are killed under it. After each:
+//!
+//! - every process the IDE owned is gone (the crash reaper, ADR 0211), `epmd` excepted;
+//! - no file is half-written (the project is byte-for-byte what it was, or exactly what an
+//!   atomic step wrote);
+//! - unsaved text is offered on the next start and Restore puts it back;
+//! - the IDE keeps working (Expert restarts, the run can start again, a fetch can be redone,
+//!   a generator can preview again).
 
-use super::Opts;
-use crate::util::Res;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::app::{App, active_text};
+use super::{Env, Opts, Outcome, check_reaped, copy_tree, git, git_init, procs, run_case};
+use crate::util::{self, Res};
+
+const MIN: Duration = Duration::from_secs(60);
+
+/// The cases, in order (the local Hex repository is built for `mid-fetch`, last, so the
+/// others run with the user's own Hex configuration).
+pub const NAMES: &[&str] = &[
+    "mid-edit",
+    "kill-expert",
+    "kill-runtime-vm",
+    "mid-generate",
+    "mid-fetch",
+];
 
 /// `cargo xtask crash`.
-pub fn run(_opts: &Opts) -> Res<()> {
-    Err("not written yet".into())
+pub fn run(opts: &Opts) -> Res<()> {
+    if !cfg!(unix) {
+        return Err("cargo xtask crash needs Unix signals (Linux, macOS)".into());
+    }
+    let mut env = Env::new(opts, "crash")?;
+    let want = |n: &str| opts.only.is_empty() || opts.only.iter().any(|o| o == n);
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    for name in NAMES.iter().copied().filter(|n| want(n)) {
+        outcomes.push(run_case(name, |steps, notes| match name {
+            "mid-edit" => mid_edit(&mut env, steps, notes),
+            "kill-expert" => kill_expert(&mut env, steps, notes),
+            "kill-runtime-vm" => kill_runtime_vm(&mut env, steps, notes),
+            "mid-generate" => mid_generate(&mut env, steps, notes),
+            "mid-fetch" => mid_fetch(&mut env, steps, notes),
+            _ => unreachable!(),
+        }));
+    }
+    outcomes.push(run_case("redaction", |_, notes| {
+        super::flows::redaction_check(&env, notes)
+    }));
+    super::report(&env, "F-03a crash recovery", &outcomes, "")?;
+    let failed = outcomes.iter().filter(|o| o.result.is_err()).count();
+    if failed > 0 {
+        return Err(format!("{failed} crash case(s) failed"));
+    }
+    if !opts.keep {
+        for name in NAMES {
+            let _ = super::remove_dir(&env.work.join(name));
+        }
+    }
+    Ok(())
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+fn copy_fixture(env: &Env, run: &str, fixture: &str) -> Res<PathBuf> {
+    let to = env.work.join(run).join("project");
+    copy_tree(&util::root().join("fixtures").join(fixture), &to, false)?;
+    env.canaries.seed_project(&to)?;
+    git_init(&to)?;
+    std::fs::canonicalize(&to).map_err(|e| e.to_string())
+}
+
+/// Every file under `dir` (but `.git`, `_build`, `deps`, `.expert`) with its bytes.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name();
+            if matches!(
+                name.to_str(),
+                Some(".git" | "_build" | "deps" | ".expert" | ".elixir_ls")
+            ) {
+                continue;
+            }
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else if let Ok(b) = std::fs::read(&p) {
+                out.push((p.strip_prefix(base).unwrap_or(&p).to_owned(), b));
+            }
+        }
+    }
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// The differences between two snapshots, as `+path`, `-path`, `~path`.
+fn diff(before: &[(PathBuf, Vec<u8>)], after: &[(PathBuf, Vec<u8>)]) -> Vec<String> {
+    let mut d = Vec::new();
+    for (p, b) in before {
+        match after.iter().find(|(q, _)| q == p) {
+            None => d.push(format!("-{}", p.display())),
+            Some((_, a)) if a != b => d.push(format!("~{}", p.display())),
+            _ => {}
+        }
+    }
+    for (p, _) in after {
+        if !before.iter().any(|(q, _)| q == p) {
+            d.push(format!("+{}", p.display()));
+        }
+    }
+    d
+}
+
+fn wait_ready(a: &mut App, root: &Path) -> Res<Value> {
+    let root = s(root);
+    a.wait_state(
+        "open, trusted, toolchain and tests ready",
+        2 * MIN,
+        move |st| {
+            st["root"].as_str() == Some(root.as_str())
+                && st["ttw_s1"] == Value::Bool(true)
+                && st["trusted"] == Value::Bool(true)
+                && st["status"]["toolchain"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Found"))
+                && st["tests_ready"] == Value::Bool(true)
+        },
+    )
+}
+
+fn go_to_line(a: &mut App, needle: &str) -> Res<()> {
+    let st = a.state().ok_or("no probe state")?;
+    let line = active_text(&st)
+        .lines()
+        .position(|l| l.contains(needle))
+        .ok_or_else(|| format!("{needle:?} not in the active file"))?;
+    a.key("secondary-home")?;
+    for _ in 0..line {
+        a.key("down")?;
+    }
+    a.key("end")
+}
+
+/// Types an unsaved line after the line containing `needle` and waits until the buffer is
+/// dirty and holds it.
+fn type_unsaved(a: &mut App, needle: &str, text: &str) -> Res<()> {
+    a.step(&format!("type unsaved text: {text}"));
+    go_to_line(a, needle)?;
+    a.key("enter")?;
+    a.ok(&format!("type {text}"))?;
+    a.key("escape")?;
+    let t = text.to_owned();
+    a.wait_state("the buffer is dirty with the text", MIN, move |st| {
+        st["active"]["dirty"] == Value::Bool(true) && active_text(st).contains(&t)
+    })?;
+    Ok(())
+}
+
+/// After a kill: everything the IDE owned is gone within the reaper's grace.
+fn reaped(a: &App, notes: &mut Vec<String>) -> Res<()> {
+    let n = a.seen.iter().filter(|p| !procs::is_epmd(&p.args)).count();
+    notes.push(format!("{n} owned process(es) were running at the kill"));
+    check_reaped(&a.seen, Duration::from_secs(15))
+}
+
+fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
+    let st = a.quit(MIN)?;
+    notes.push(format!("final exit: {st}"));
+    check_reaped(&a.seen, Duration::from_secs(10))?;
+    if !st.success() {
+        return Err(format!("the app exited with {st}"));
+    }
+    Ok(())
+}
+
+fn keep(a: &App, steps: &mut Vec<String>, tag: &str) {
+    steps.push(format!("-- {tag}"));
+    steps.extend(a.steps.iter().cloned());
+}
+
+/// Kill mid-edit: unsaved text survives through the recovery dialog (G7, ADR 0152).
+fn mid_edit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = copy_fixture(env, "mid-edit", "library")?;
+    let file = project.join("lib/sample_bank/account.ex");
+    let mut spec = env.spec("mid-edit", vec![s(&project), s(&file)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let before = snapshot(&project);
+    let marker = "# f03a unsaved line survives a crash";
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        wait_ready(&mut a, &project)?;
+        type_unsaved(&mut a, "defmodule SampleBank.Account do", marker)?;
+        // ide-doc snapshots dirty documents about once a second (ADR 0123).
+        std::thread::sleep(Duration::from_millis(2500));
+        a.kill()?;
+        reaped(&a, notes)?;
+        let d = diff(&before, &snapshot(&project));
+        if !d.is_empty() {
+            return Err(format!(
+                "the project changed under a crash with unsaved text: {d:?}"
+            ));
+        }
+        Ok(())
+    })();
+    keep(&a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        b.wait_find("id:recovery-restore", MIN)?;
+        notes.push("the recovery dialog offered the unsaved text".into());
+        b.click_id("recovery-restore")?;
+        let m = marker.to_owned();
+        b.wait_state("the text is restored, unsaved", MIN, move |st| {
+            st["active"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("account.ex"))
+                && st["active"]["dirty"] == Value::Bool(true)
+                && active_text(st).contains(&m)
+        })?;
+        b.key("secondary-s")?;
+        b.wait_state("saved", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(false)
+        })?;
+        let disk = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        if !disk.contains(marker) {
+            return Err("the restored text did not reach the disk on save".into());
+        }
+        let held = spec.data_dir().join("recovery/held");
+        let left = std::fs::read_dir(&held).map(|d| d.count()).unwrap_or(0);
+        if left > 0 {
+            return Err(format!(
+                "{left} held snapshot(s) left after Restore and save"
+            ));
+        }
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(&b, steps, "restart");
+    r
+}
+
+fn pid_of(st: &Value, pred: impl Fn(&str) -> bool) -> Option<u32> {
+    st["procs"].as_array()?.iter().find_map(|p| {
+        let argv: Vec<&str> = p["argv"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        pred(&argv.join(" "))
+            .then(|| p["pid"].as_u64().map(|v| v as u32))
+            .flatten()
+    })
+}
+
+/// Kill Expert during an edit: unsaved text intact, Expert restarts (G7).
+fn kill_expert(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = copy_fixture(env, "kill-expert", "library")?;
+    let file = project.join("lib/sample_bank/money.ex");
+    let mut spec = env.spec("kill-expert", vec![s(&project), s(&file)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        wait_ready(&mut a, &project)?;
+        let st = a.wait_state("Expert ready", 3 * MIN, |st| {
+            st["status"]["expert"] == "Expert: ready"
+        })?;
+        let pid = pid_of(&st, |a| a.contains("expert")).ok_or("no Expert process in the probe")?;
+        let marker = "# f03a typed while Expert dies";
+        type_unsaved(&mut a, "defmodule SampleBank.Money do", marker)?;
+        a.step(&format!("kill -9 Expert ({pid})"));
+        procs::kill9(pid)?;
+        let st = a.wait_state("Expert noticed the crash", MIN, |st| {
+            st["status"]["expert_state"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Crashed") || s.starts_with("Starting"))
+                || super::app::noticed(st, "Expert")
+        })?;
+        notes.push(format!("after the kill: {}", st["status"]["expert_state"]));
+        let st = a.wait_state("Expert ready again", 3 * MIN, move |st| {
+            st["status"]["expert"] == "Expert: ready"
+                && pid_of(st, |a| a.contains("expert")).is_some_and(|p| p != pid)
+        })?;
+        if !active_text(&st).contains(marker) || st["active"]["dirty"] != Value::Bool(true) {
+            return Err("the unsaved text did not survive Expert's crash".into());
+        }
+        a.key("secondary-s")?;
+        a.wait_state("saved", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(false)
+        })?;
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut a, notes));
+    keep(&a, steps, "run");
+    r
+}
+
+/// Kill the app's VM (it hosts the runtime helper) under the runtime view: the run shows
+/// it exited, the editor is untouched, a new Run attaches.
+fn kill_runtime_vm(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = copy_fixture(env, "kill-runtime-vm", "otp")?;
+    let mut spec = env.spec("kill-runtime-vm", vec![s(&project)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        let root = s(&project);
+        a.wait_state("open and trusted", 2 * MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str())
+                && st["trusted"] == Value::Bool(true)
+                && st["status"]["toolchain"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Found"))
+        })?;
+        a.palette("Run")?;
+        a.wait_state("attached", 3 * MIN, |st| {
+            st["runtime"]["run"]["attached"] == Value::Bool(true)
+        })?;
+        a.palette("Show Runtime")?;
+        a.wait_state("the tree", MIN, |st| {
+            st["runtime"]["tree_rows"].as_u64().unwrap_or(0) > 1
+        })?;
+        super::track_descendants(a.pid, &mut a.seen);
+        let vm = procs::descendants(a.pid)
+            .into_iter()
+            .find(|p| p.args.contains("beam.smp") && p.args.contains("--no-halt"))
+            .ok_or("no beam.smp of `mix run --no-halt` among the IDE's descendants")?;
+        a.step(&format!("kill -9 the app's VM ({})", vm.pid));
+        procs::kill9(vm.pid)?;
+        let st = a.wait_state("the run shows it ended", MIN, |st| {
+            st["runtime"]["run"]["alive"] == Value::Bool(false)
+        })?;
+        notes.push(format!(
+            "run state after the kill: {}",
+            st["runtime"]["run"]["state"]
+        ));
+        a.palette("Run")?;
+        a.wait_state("a new run attached", 3 * MIN, |st| {
+            st["runtime"]["run"]["attached"] == Value::Bool(true)
+                && st["runtime"]["run"]["serial"].as_u64() > Some(1)
+        })?;
+        a.palette("Stop App")?;
+        a.wait_state("stopped", MIN, |st| {
+            st["runtime"]["run"]["alive"] != Value::Bool(true)
+        })?;
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut a, notes));
+    keep(&a, steps, "run");
+    r
+}
+
+/// Kill the IDE while a generator previews in its scratch copy (C-17): the project is
+/// untouched; after a restart the generator previews again (its scratch lock is not
+/// left held).
+fn mid_generate(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = copy_fixture(env, "mid-generate", "phoenix")?;
+    // The fixture's deps from the user's Hex cache, offline (as perf-e2e's phoenix runs).
+    let mix = if cfg!(windows) { "mix.bat" } else { "mix" };
+    let out = Command::new(mix)
+        .current_dir(&project)
+        .args(["deps.get"])
+        .env("HEX_OFFLINE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "mix deps.get (HEX_OFFLINE=1) for the phoenix fixture failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    git(&project, &["add", "-A"])?;
+    let _ = git(&project, &["commit", "-q", "-m", "deps"]);
+    let mut spec = env.spec("mid-generate", vec![s(&project)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    spec.env.push(("HEX_OFFLINE".into(), "1".into()));
+    let before = snapshot(&project);
+    let start_preview = |a: &mut App| -> Res<()> {
+        a.palette("Generate Migration…")?;
+        a.wait_state("the Generate page", MIN, |st| st["aux"] == "generate")?;
+        let inputs = a.find("role:textinput")?;
+        let e = inputs
+            .iter()
+            .find(|e| e["visible"] == Value::Bool(true) && e["label"] == "add_sku_to_products")
+            .ok_or("no migration name input")?
+            .clone();
+        let b = &e["bounds"];
+        let (x, y) = (
+            b["x"].as_f64().unwrap_or(0.0) + b["width"].as_f64().unwrap_or(0.0) / 2.0,
+            b["y"].as_f64().unwrap_or(0.0) + b["height"].as_f64().unwrap_or(0.0) / 2.0,
+        );
+        a.ok(&format!("click {x:.0} {y:.0}"))?;
+        a.key("secondary-a")?;
+        a.ok("type add_f03a_to_products")?;
+        a.wait_find("id:gen-preview", MIN)?;
+        a.click_id("gen-preview")?;
+        a.wait_find("id:gen-running", MIN)?;
+        Ok(())
+    };
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        wait_ready(&mut a, &project)?;
+        start_preview(&mut a)?;
+        // Let the scratch run get going (it compiles in the scratch copy first).
+        std::thread::sleep(Duration::from_secs(3));
+        a.kill()?;
+        reaped(&a, notes)?;
+        let d = diff(&before, &snapshot(&project));
+        if !d.is_empty() {
+            return Err(format!(
+                "the project changed under a generator killed mid-run: {d:?}"
+            ));
+        }
+        Ok(())
+    })();
+    keep(&a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        wait_ready(&mut b, &project)?;
+        start_preview(&mut b)?;
+        b.wait_find("id:gen-apply", 6 * MIN)?;
+        notes.push("after the restart the generator previewed".into());
+        b.click_id("gen-apply")?;
+        let deadline = std::time::Instant::now() + MIN;
+        loop {
+            let d = diff(&before, &snapshot(&project));
+            if d.iter().any(|p| p.contains("add_f03a_to_products")) {
+                notes.push(format!("applied: {d:?}"));
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(format!("Apply wrote no migration: {d:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(&b, steps, "restart");
+    r
+}
+
+/// Kill the IDE while Mix downloads a dependency it added (C-13): `mix.exs` is whole (the
+/// edit is one atomic write), `mix.lock` untouched; after a restart the dependency is
+/// declared and Mix: Get Dependencies fetches it.
+fn mid_fetch(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    env.hex()?;
+    let project = env.work.join("mid-fetch").join("project");
+    // A small project with no dependencies (what `mix new` writes, trimmed).
+    std::fs::create_dir_all(project.join("lib")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        project.join("mix.exs"),
+        "defmodule F03aFetch.MixProject do\n  use Mix.Project\n\n  def project do\n    [app: :f03a_fetch, version: \"0.1.0\", elixir: \"~> 1.18\", deps: deps()]\n  end\n\n  def application, do: [extra_applications: [:logger]]\n\n  defp deps do\n    []\n  end\nend\n",
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        project.join("lib/f03a_fetch.ex"),
+        "defmodule F03aFetch do\n  def hello, do: :world\nend\n",
+    )
+    .map_err(|e| e.to_string())?;
+    env.canaries.seed_project(&project)?;
+    git_init(&project)?;
+    let project = std::fs::canonicalize(&project).map_err(|e| e.to_string())?;
+    let mut spec = env.spec(
+        "mid-fetch",
+        vec![s(&project), s(&project.join("mix.exs"))],
+        &project,
+    );
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let mix_exs = project.join("mix.exs");
+    let lock = project.join("mix.lock");
+    let lock_before = std::fs::read(&lock).ok();
+    let exs_before = std::fs::read_to_string(&mix_exs).map_err(|e| e.to_string())?;
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        let root = s(&project);
+        a.wait_state("open and trusted", 2 * MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str())
+                && st["trusted"] == Value::Bool(true)
+                && st["status"]["toolchain"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Found"))
+        })?;
+        env.hex()?.stall("/tarballs/jason");
+        a.palette("Search Hex Packages")?;
+        let inputs = a.find("role:textinput")?;
+        let e = inputs
+            .iter()
+            .find(|e| e["visible"] == Value::Bool(true) && e["label"] == "Search hex.pm")
+            .ok_or("no hex.pm search input")?
+            .clone();
+        let b = &e["bounds"];
+        a.ok(&format!(
+            "click {:.0} {:.0}",
+            b["x"].as_f64().unwrap_or(0.0) + 20.0,
+            b["y"].as_f64().unwrap_or(0.0) + 10.0
+        ))?;
+        a.ok("type jason")?;
+        a.wait_find("id:hex-row-0", MIN)?;
+        a.click_id("hex-row-0")?;
+        a.wait_find("id:hex-preview", MIN)?;
+        a.click_id("hex-preview")?;
+        a.wait_find("id:hex-apply", MIN)?;
+        a.click_id("hex-apply")?;
+        if !env.hex()?.wait_stalled("/tarballs/jason", 2 * MIN) {
+            return Err("Mix never requested the jason tarball".into());
+        }
+        a.step("Mix is downloading jason (stalled by the server)");
+        std::thread::sleep(Duration::from_millis(500));
+        a.kill()?;
+        env.hex()?.release();
+        reaped(&a, notes)?;
+        let exs = std::fs::read_to_string(&mix_exs).map_err(|e| e.to_string())?;
+        if !exs.contains("{:jason, \"~> 1.4\"}") {
+            return Err(format!(
+                "mix.exs after the kill is not the whole edit: {exs:?}"
+            ));
+        }
+        if exs.len() <= exs_before.len() {
+            return Err("mix.exs lost text".into());
+        }
+        if std::fs::read(&lock).ok() != lock_before {
+            return Err("mix.lock changed although Mix was killed before it wrote".into());
+        }
+        notes.push("mix.exs holds the whole edit; mix.lock untouched".into());
+        Ok(())
+    })();
+    keep(&a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        let root = s(&project);
+        b.wait_state("open and trusted", 2 * MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str())
+                && st["trusted"] == Value::Bool(true)
+                && st["status"]["toolchain"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Found"))
+        })?;
+        b.palette("Mix: Get Dependencies")?;
+        let deadline = std::time::Instant::now() + 2 * MIN;
+        loop {
+            let l = std::fs::read_to_string(&lock).unwrap_or_default();
+            if l.contains("\"jason\"") && project.join("deps/jason/mix.exs").is_file() {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("Mix: Get Dependencies did not fetch jason after the restart".into());
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        notes.push("after the restart, Mix: Get Dependencies fetched jason".into());
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(&b, steps, "restart");
+    r
 }

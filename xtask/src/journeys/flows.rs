@@ -25,15 +25,12 @@ pub fn run(opts: &Opts) -> Res<()> {
     let want = |n: &str| opts.only.is_empty() || opts.only.iter().any(|o| o == n);
     let mut outcomes: Vec<Outcome> = Vec::new();
     for name in NAMES.iter().copied().filter(|n| want(n)) {
-        let o = run_case(name, |steps, notes| {
-            let r = match name {
-                "failure-cockpit" => failure_cockpit(&mut env, steps, notes),
-                "new-project" => new_project(&mut env, steps, notes),
-                "big-project" => big_project(&mut env, steps, notes),
-                "runtime-view" => runtime_view(&mut env, steps, notes),
-                _ => unreachable!(),
-            };
-            r
+        let o = run_case(name, |steps, notes| match name {
+            "failure-cockpit" => failure_cockpit(&mut env, steps, notes),
+            "new-project" => new_project(&mut env, steps, notes),
+            "big-project" => big_project(&mut env, steps, notes),
+            "runtime-view" => runtime_view(&mut env, steps, notes),
+            _ => unreachable!(),
         });
         outcomes.push(o);
     }
@@ -55,7 +52,7 @@ pub fn run(opts: &Opts) -> Res<()> {
 
 /// Files the IDE wrote anywhere under the work dir, except the projects themselves (the
 /// canaries were seeded there) and the probe files (the harness's own).
-fn redaction_check(env: &Env, notes: &mut Vec<String>) -> Res<()> {
+pub(crate) fn redaction_check(env: &Env, notes: &mut Vec<String>) -> Res<()> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let rd = std::fs::read_dir(&env.work).map_err(|e| e.to_string())?;
     for e in rd.flatten() {
@@ -63,10 +60,8 @@ fn redaction_check(env: &Env, notes: &mut Vec<String>) -> Res<()> {
         if !run.is_dir() {
             continue;
         }
-        for sub in ["data"] {
-            if run.join(sub).is_dir() {
-                dirs.push(run.join(sub));
-            }
+        if run.join("data").is_dir() {
+            dirs.push(run.join("data"));
         }
         for f in std::fs::read_dir(&run).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
@@ -306,22 +301,36 @@ fn failure_cockpit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
         })?;
         a.palette("Show Test Results")?;
         a.frames(3)?;
-        // TEST RESULTS shows the failure: its location opens the test at the failing line.
-        let line = go_to_text_line(&a, "f03a_double(21) == 42")?;
+        // TEST RESULTS shows the failure (the first failing test, with nothing selected):
+        // its location opens the test, "Open assertion" the failing line. Lines are 1-based.
+        let assert_line = go_to_text_line(&a, "f03a_double(21) == 42")? + 1;
+        let test_line = go_to_text_line(&a, "test \"f03a doubles\" do")? + 1;
         a.wait_find("id:fail-loc", MIN)?;
-        a.step("click the failure's location");
-        a.click_id("fail-loc")?;
-        let st = a.wait_state("the failing line is shown", MIN, |st| {
-            st["active"]["path"]
-                .as_str()
-                .is_some_and(|p| p.ends_with("test/sample_bank/money_test.exs"))
-        })?;
-        let at = st["active"]["cursor_line"].as_u64();
-        notes.push(format!("failure location: line {at:?} (assert on line {line})"));
-        if at != Some(u64::from(line)) {
-            return Err(format!(
-                "the failure's location opened line {at:?}, the failing assert is on line {line}"
-            ));
+        for (id, want, what) in [
+            ("fail-loc", test_line, "the failure's location"),
+            ("fail-open-assertion", assert_line, "Open assertion"),
+        ] {
+            // Away from the target first, so a click that does nothing cannot pass.
+            a.key("secondary-home")?;
+            a.wait_state("the cursor on line 1", MIN, |st| {
+                st["active"]["cursor_line"].as_u64() == Some(1)
+            })?;
+            a.step(&format!("click {what}"));
+            a.click_id(id)?;
+            let st = a.wait_state(&format!("{what} shows line {want}"), MIN, |st| {
+                st["active"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("test/sample_bank/money_test.exs"))
+                    && st["active"]["cursor_line"].as_u64() != Some(1)
+            });
+            let at = st
+                .as_ref()
+                .ok()
+                .and_then(|st| st["active"]["cursor_line"].as_u64());
+            notes.push(format!("{what}: line {at:?} (want {want})"));
+            if at != Some(u64::from(want)) {
+                return Err(format!("{what} opened line {at:?}, want line {want}"));
+            }
         }
         // Fix the bug in money.ex and rerun the failed tests.
         go_to_file(&mut a, "money.ex", "lib/sample_bank/money.ex")?;
@@ -396,7 +405,12 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             .iter()
             .any(|e| e["value"].as_str() == Some(loc.as_str()));
         if !found {
-            fill_input(&mut a, "the location", |_, v| v.starts_with('/') || v.contains('\\'), &loc)?;
+            fill_input(
+                &mut a,
+                "the location",
+                |_, v| v.starts_with('/') || v.contains('\\'),
+                &loc,
+            )?;
         }
         a.wait_find("id:np-create", MIN)?;
         a.click_id("np-create")?;
@@ -410,18 +424,28 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
         }
         // Add jason from the PACKAGES search (local Hex repository), fetched by Mix.
         a.palette("Search Hex Packages")?;
-        fill_input(&mut a, "the hex.pm search", |l, _| l == "Search hex.pm", "jason")?;
+        fill_input(
+            &mut a,
+            "the hex.pm search",
+            |l, _| l == "Search hex.pm",
+            "jason",
+        )?;
         a.wait_find("id:hex-row-0", MIN)?;
         a.click_id("hex-row-0")?;
         a.wait_state("the package view", MIN, |st| st["aux"] == "package")?;
+        a.wait_find("id:hex-preview", MIN)?;
+        a.click_id("hex-preview")?;
         a.wait_find("id:hex-apply", MIN)?;
         a.click_id("hex-apply")?;
         a.wait_state("the fetch panel", MIN, |st| st["aux"] == "fetch")?;
         a.wait_find("id:fetch-compile", 3 * MIN)?;
-        let mix_exs = std::fs::read_to_string(app_dir.join("mix.exs")).map_err(|e| e.to_string())?;
+        let mix_exs =
+            std::fs::read_to_string(app_dir.join("mix.exs")).map_err(|e| e.to_string())?;
         let lock = std::fs::read_to_string(app_dir.join("mix.lock")).unwrap_or_default();
         if !mix_exs.contains("{:jason, \"~> 1.4\"}") || !lock.contains("\"jason\"") {
-            return Err(format!("jason not added and locked: mix.exs {mix_exs:?}, mix.lock {lock:?}"));
+            return Err(format!(
+                "jason not added and locked: mix.exs {mix_exs:?}, mix.lock {lock:?}"
+            ));
         }
         notes.push("jason 1.4.5 added from the local Hex repository and locked".into());
         // A test that uses the new dependency.
@@ -433,7 +457,9 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
         )?;
         save(&mut a)?;
         a.palette("Run All Tests")?;
-        wait_tests(&mut a, "all tests pass", 3 * MIN, |t| t.contains("all passed"))?;
+        wait_tests(&mut a, "all tests pass", 3 * MIN, |t| {
+            t.contains("all passed")
+        })?;
         // Run in IEx, edit, save, Recompile: the running VM loads the change (C-10).
         a.palette("Run in IEx")?;
         a.wait_state("the IEx run attached", 3 * MIN, |st| {
@@ -445,7 +471,10 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
         a.key("backspace")?;
         a.type_text("d")?;
         save(&mut a)?;
-        let text = a.state().map(|s| active_text(&s).to_owned()).unwrap_or_default();
+        let text = a
+            .state()
+            .map(|s| active_text(&s).to_owned())
+            .unwrap_or_default();
         if !text.contains(":worldd") {
             return Err(format!("the edit is not in the buffer: {text:?}"));
         }
@@ -474,14 +503,21 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             std::thread::sleep(Duration::from_millis(300));
         }
         let files = git(&app_dir, &["show", "--name-only", "--format=", "HEAD"])?;
-        for f in ["mix.exs", "mix.lock", "lib/f03a_app.ex", "test/f03a_app_test.exs"] {
+        for f in [
+            "mix.exs",
+            "mix.lock",
+            "lib/f03a_app.ex",
+            "test/f03a_app_test.exs",
+        ] {
             if !files.lines().any(|l| l == f) {
                 return Err(format!("{f} is not in the commit: {files}"));
             }
         }
-        let st = a.wait_state("the status bar shows the new repository, clean", MIN, |st| {
-            st["status"]["git"]["changed"] == 0
-        });
+        let st = a.wait_state(
+            "the status bar shows the new repository, clean",
+            MIN,
+            |st| st["status"]["git"]["changed"] == 0,
+        );
         match st {
             Ok(st) => notes.push(format!("git item: {}", st["status"]["git"])),
             Err(e) => return Err(format!("after the commit: {e}")),
@@ -501,7 +537,11 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
 fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
     let src = match crate::fixtures::fixture_paths::project("phoenix-with-deps") {
         Ok(p) => p,
-        Err(e) => return Err(format!("phoenix-with-deps is not fetched ({e}): `cargo xtask fixtures fetch phoenix-with-deps`")),
+        Err(e) => {
+            return Err(format!(
+                "phoenix-with-deps is not fetched ({e}): `cargo xtask fixtures fetch phoenix-with-deps`"
+            ));
+        }
     };
     let project = env.work.join("big-project").join("project");
     copy_tree(&src, &project, false)?;
@@ -509,7 +549,11 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
     crate::perf::e2e::link_dir(&src.join("deps"), &project.join("deps"))?;
     env.canaries.seed_project(&project)?;
     git(&project, &["init", "-q", "-b", "main"])?;
-    std::fs::write(project.join(".git/info/exclude"), "deps/\n_build/\n.expert/\n").map_err(|e| e.to_string())?;
+    std::fs::write(
+        project.join(".git/info/exclude"),
+        "deps/\n_build/\n.expert/\n",
+    )
+    .map_err(|e| e.to_string())?;
     git(&project, &["add", "-A"])?;
     git(&project, &["commit", "-q", "-m", "fixture"])?;
     let project = std::fs::canonicalize(&project).map_err(|e| e.to_string())?;
@@ -519,22 +563,39 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
     let r = (|| -> Res<()> {
         // G1: editable before trust; the dialog; Trust Folder.
         wait_open(&mut a, &project)?;
-        a.wait_state("the trust dialog", MIN, |st| st["trust_dialog"] == Value::Bool(true))?;
+        a.wait_state("the trust dialog", MIN, |st| {
+            st["trust_dialog"] == Value::Bool(true)
+        })?;
         a.wait_find("id:trust-folder", MIN)?;
         a.click_id("trust-folder")?;
         a.wait_state("trusted", MIN, |st| st["trusted"] == Value::Bool(true))?;
         // Search the project.
         a.palette("Find in Project")?;
-        fill_input(&mut a, "the project search", |l, _| l == "Search", "Hexpm.Accounts.Organizations")?;
+        fill_input(
+            &mut a,
+            "the project search",
+            |l, _| l == "Search",
+            "Hexpm.Accounts.Organizations",
+        )?;
         a.key("enter")?;
-        a.wait_find("id:sr-0", MIN)?;
-        let rows = a.find("role:button within=search-panel")?.len();
-        notes.push(format!("search: results shown ({rows} buttons in the panel)"));
+        let st = a.wait_state("search results", MIN, |st| {
+            st["search"]["lines"].as_u64().unwrap_or(0) > 0
+        })?;
+        notes.push(format!(
+            "search: {} lines in {} files",
+            st["search"]["lines"], st["search"]["files"]
+        ));
         let before = count_in(&project.join("lib"), "Hexpm.Accounts.Organizations")
             + count_in(&project.join("test"), "Hexpm.Accounts.Organizations");
-        notes.push(format!("{before} occurrences of Hexpm.Accounts.Organizations in lib/ and test/"));
+        notes.push(format!(
+            "{before} occurrences of Hexpm.Accounts.Organizations in lib/ and test/"
+        ));
         // Rename the module from its defmodule line (Shift+F6), type the new last part.
-        go_to_file(&mut a, "accounts/organizations.ex", "lib/hexpm/accounts/organizations.ex")?;
+        go_to_file(
+            &mut a,
+            "accounts/organizations.ex",
+            "lib/hexpm/accounts/organizations.ex",
+        )?;
         go_to_text(&mut a, "defmodule Hexpm.Accounts.Organizations")?;
         a.key("end")?;
         for _ in 0..6 {
@@ -550,7 +611,9 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
         let deadline = std::time::Instant::now() + 2 * MIN;
         loop {
             let e = a.find("id:rf-apply")?;
-            if e.first().is_some_and(|e| e["disabled"] != Value::Bool(true)) {
+            if e.first()
+                .is_some_and(|e| e["disabled"] != Value::Bool(true))
+            {
                 break;
             }
             if std::time::Instant::now() > deadline {
@@ -559,6 +622,7 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             std::thread::sleep(Duration::from_millis(300));
         }
         a.click_id("rf-apply")?;
+        a.wait_find("id:rf-undo", 2 * MIN)?;
         let teams = project.join("lib/hexpm/accounts/teams.ex");
         let deadline = std::time::Instant::now() + 2 * MIN;
         while !teams.is_file() || file.exists() {
@@ -571,14 +635,22 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             + count_in(&project.join("test"), "Hexpm.Accounts.Organizations");
         let now = count_in(&project.join("lib"), "Hexpm.Accounts.Teams")
             + count_in(&project.join("test"), "Hexpm.Accounts.Teams");
-        notes.push(format!("after the rename: {left} old, {now} new references"));
+        notes.push(format!(
+            "after the rename: {left} old, {now} new references"
+        ));
         if left > 0 || now == 0 {
-            return Err(format!("the rename left {left} references to the old name ({now} new)"));
+            return Err(format!(
+                "the rename left {left} references to the old name ({now} new)"
+            ));
         }
         a.wait_state("the tab follows the move", MIN, |st| {
-            st["tabs"]
-                .as_array()
-                .is_some_and(|t| t.iter().any(|t| t["path"].as_str().is_some_and(|p| p.ends_with("accounts/teams.ex"))))
+            st["tabs"].as_array().is_some_and(|t| {
+                t.iter().any(|t| {
+                    t["path"]
+                        .as_str()
+                        .is_some_and(|p| p.ends_with("accounts/teams.ex"))
+                })
+            })
         })?;
         // Undo puts every file back.
         a.palette("Undo Last Refactoring")?;
@@ -594,12 +666,45 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             std::thread::sleep(Duration::from_millis(300));
         }
         // Format a badly laid out function with the project's formatter.
-        go_to_file(&mut a, "accounts/organizations.ex", "lib/hexpm/accounts/organizations.ex")?;
-        insert_after(&mut a, "defmodule Hexpm.Accounts.Organizations", "def   f03a_fmt( a ),do:   a")?;
-        a.palette("Format Document")?;
-        a.wait_state("the formatted text", 3 * MIN, |st| {
-            active_text(st).contains("def f03a_fmt(a), do: a")
+        go_to_file(
+            &mut a,
+            "accounts/organizations.ex",
+            "lib/hexpm/accounts/organizations.ex",
+        )?;
+        insert_after(
+            &mut a,
+            "defmodule Hexpm.Accounts.Organizations",
+            "def   f03a_fmt( a ),do:   a",
+        )?;
+        // Expert formats with the project's plugins (Phoenix.LiveView.HTMLFormatter). The
+        // `mix format` fallback refuses a plugin that is not compiled (it never compiles,
+        // ADR 0360), and this copy has no `_build`.
+        a.wait_state("Expert ready", 10 * MIN, |st| {
+            st["status"]["expert"]
+                .as_str()
+                .is_some_and(|e| e.contains("ready"))
         })?;
+        // "Expert: ready" comes before its engine has built the project; until then
+        // Format Document says why it did not format. Retry as a user would.
+        let t0 = std::time::Instant::now();
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            a.palette("Format Document")?;
+            let done = a.wait_state("the formatted text", Duration::from_secs(20), |st| {
+                active_text(st).contains("def f03a_fmt(a), do: a")
+            });
+            if done.is_ok() {
+                break;
+            }
+            if t0.elapsed() > 10 * MIN {
+                return done.map(drop);
+            }
+        }
+        notes.push(format!(
+            "formatted after {tries} Format Document command(s), {:.0} s after Expert was ready",
+            t0.elapsed().as_secs_f64()
+        ));
         save(&mut a)?;
         let disk = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
         if !disk.contains("def f03a_fmt(a), do: a") {
@@ -622,7 +727,9 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
 /// Occurrences of `needle` in the `.ex`/`.exs`/`.heex` files under `dir`.
 fn count_in(dir: &Path, needle: &str) -> usize {
     let mut n = 0;
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -632,7 +739,16 @@ fn count_in(dir: &Path, needle: &str) -> usize {
             .is_some_and(|x| x == "ex" || x == "exs" || x == "heex")
             && let Ok(t) = std::fs::read_to_string(&p)
         {
-            n += t.matches(needle).count();
+            // Whole names only: `Organizations` in `OrganizationsTest` is another module.
+            n += t
+                .match_indices(needle)
+                .filter(|(i, _)| {
+                    t[i + needle.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+                })
+                .count();
         }
     }
     n
@@ -647,7 +763,9 @@ fn runtime_view(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
     let mut a = App::start(&spec, 0)?;
     let r = (|| -> Res<()> {
         let root = s(&project);
-        a.wait_state("folder open", MIN, move |st| st["root"].as_str() == Some(root.as_str()))?;
+        a.wait_state("folder open", MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str())
+        })?;
         wait_trusted_ready(&mut a)?;
         a.palette("Run")?;
         a.wait_state("the run attached", 3 * MIN, |st| {
@@ -658,11 +776,26 @@ fn runtime_view(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
             st["aux"] == "runtime" && st["runtime"]["tree_rows"].as_u64().unwrap_or(0) > 1
         })?;
         notes.push(format!("tree rows: {}", st["runtime"]["tree_rows"]));
+        a.step("open the PROCESSES tab");
+        a.click_id("rt-tab-procs")?;
         a.wait_find("id:rt-proc-0", MIN)?;
+        // The app's own processes (gen_servers: their state can be inspected).
+        fill_input(
+            &mut a,
+            "the process search",
+            |l, _| l == "Search name, PID or function",
+            "OtpLab.Vault",
+        )?;
+        std::thread::sleep(Duration::from_millis(500));
+        a.frames(3)?;
         a.step("select the first process in the table");
-        a.click_id("rt-proc-0")?;
+        // Its name, not its centre: the centre is the current function's source link.
+        a.click_left("rt-proc-0")?;
+        a.wait_find("id:rt-inspect", MIN)?;
+        a.step("Inspect State");
+        a.click_id("rt-inspect")?;
         a.wait_find("id:rt-ins-0", MIN)?;
-        notes.push("the inspector shows the process".into());
+        notes.push("the inspector shows the process's state".into());
         a.palette("Runtime: Refresh")?;
         a.frames(5)?;
         a.palette("Stop App")?;
@@ -682,4 +815,3 @@ fn runtime_view(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
     keep_steps(&a, steps);
     r
 }
-

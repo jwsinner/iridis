@@ -136,15 +136,6 @@ impl HexRepo {
             };
         }
     }
-
-    /// Paths requested so far.
-    pub fn log(&self) -> Vec<String> {
-        self.state
-            .0
-            .lock()
-            .map(|s| s.log.clone())
-            .unwrap_or_default()
-    }
 }
 
 impl Drop for HexRepo {

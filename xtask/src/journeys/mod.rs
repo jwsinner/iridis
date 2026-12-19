@@ -110,11 +110,6 @@ impl Env {
         Ok(self.hex.as_ref().expect("just set"))
     }
 
-    /// The local Hex repository if it was built.
-    pub fn hex_if_built(&self) -> Option<&hexrepo::HexRepo> {
-        self.hex.as_ref()
-    }
-
     /// An app spec for a run named `name` (its directory under the work dir), opening
     /// `args` with `cwd`.
     pub fn spec(&self, name: &str, args: Vec<String>, cwd: &Path) -> AppSpec {

@@ -122,6 +122,10 @@ impl Workspace {
                 serde_json::json!({ "pid": r.pid, "argv": argv })
             })
             .collect();
+        let search = self.search.as_ref().map(|(p, _)| {
+            let (files, lines) = p.read(cx).journey_counts();
+            serde_json::json!({ "files": files, "lines": lines })
+        });
         let tests = self.tests_ui.service.read(cx);
         serde_json::json!({
             "root": self.root,
@@ -136,6 +140,7 @@ impl Workspace {
             "tests_running": tests.active_run().is_some(),
             "tests_blocked": tests.blocked().map(|b| b.to_string()),
             "runtime": runtime,
+            "search": search,
             "procs": procs,
             "notices": crate::journey::notices(),
             "ttw_s1": self.ttw.s1_marked,

@@ -1120,6 +1120,8 @@ impl NewProjectView {
                 )
                 .child(div().text_small().text_color(p.text_muted).child(sub))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_kind(kind, cx)))
+                // Observed by gpui-kit's driver (with `--features driver`; else a no-op).
+                .test_support()
         };
         section("Template", cx)
             .child(

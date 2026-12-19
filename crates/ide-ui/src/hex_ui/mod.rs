@@ -376,6 +376,7 @@ impl PackagesPanel {
                     .child(r.status.clone()),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(PackagesEvent::Open(name.clone()))))
+            .test_support()
             .into_any_element()
     }
 

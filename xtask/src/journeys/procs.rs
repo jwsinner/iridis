@@ -57,27 +57,35 @@ pub fn table() -> Vec<Proc> {
         else {
             return Vec::new();
         };
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| {
-                let mut f = l.split_whitespace();
-                let pid = f.next()?.parse().ok()?;
-                let ppid = f.next()?.parse().ok()?;
-                let stat = f.next()?;
-                Some(Proc {
-                    pid,
-                    ppid,
-                    args: f.collect::<Vec<_>>().join(" "),
-                    zombie: stat.starts_with('Z'),
-                })
-            })
-            .collect()
+        parse_ps(&String::from_utf8_lossy(&out.stdout))
     }
+}
+
+/// Rows of `ps -A -o pid=,ppid=,stat=,args=`.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn parse_ps(text: &str) -> Vec<Proc> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let pid = f.next()?.parse().ok()?;
+            let ppid = f.next()?.parse().ok()?;
+            let stat = f.next()?;
+            Some(Proc {
+                pid,
+                ppid,
+                args: f.collect::<Vec<_>>().join(" "),
+                zombie: stat.starts_with('Z'),
+            })
+        })
+        .collect()
 }
 
 /// The live (non-zombie) descendants of `root`, from one table.
 pub fn descendants(root: u32) -> Vec<Proc> {
-    let t = table();
+    descendants_in(&table(), root)
+}
+
+fn descendants_in(t: &[Proc], root: u32) -> Vec<Proc> {
     let mut out: Vec<Proc> = Vec::new();
     let mut frontier = vec![root];
     while let Some(p) = frontier.pop() {
@@ -199,4 +207,25 @@ pub fn is_epmd(args: &str) -> bool {
     args.split_whitespace()
         .next()
         .is_some_and(|a| a.ends_with("epmd") || a.ends_with("epmd.exe"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ps_rows_parse_and_descendants_skip_zombies_and_strangers() {
+        let t = parse_ps(
+            "  10     1 S    /app/iridis --x\n  11    10 S    beam.smp -- mix run\n\
+             12    11 Z    [sh] <defunct>\n  13    11 S    erl_child_setup 1024\n\
+             14     1 S    epmd -daemon\n  15    13 R    sh -c make\nbad line\n",
+        );
+        assert_eq!(t.len(), 6);
+        assert_eq!(t[1].args, "beam.smp -- mix run");
+        assert!(t[2].zombie);
+        let d: Vec<u32> = descendants_in(&t, 10).iter().map(|p| p.pid).collect();
+        assert_eq!(d, vec![11, 13, 15]);
+        assert!(is_epmd(&t[4].args));
+        assert!(!is_epmd("/usr/bin/beam.smp -- epmd"));
+    }
 }

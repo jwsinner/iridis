@@ -203,6 +203,14 @@ impl SearchPanel {
     }
 
     /// The project's files changed (a new snapshot) or another folder was opened.
+    /// Files and matching lines in the results (the journey probe; ADR 0620).
+    pub fn journey_counts(&self) -> (usize, usize) {
+        (
+            self.results.len(),
+            self.results.iter().map(|f| f.lines.len()).sum(),
+        )
+    }
+
     pub fn set_tree(&mut self, tree: Arc<ProjectTree>, root: PathBuf) {
         let same_root = self.tree.as_ref().is_some_and(|(_, r)| *r == root);
         self.tree = Some((tree, root));

@@ -185,6 +185,16 @@ impl App {
         self.ok(&format!("click id:{id}")).map(drop)
     }
 
+    /// Clicks a visible element `id` 12 px in from its left edge, on its vertical centre
+    /// (a table row whose centre is a link of its own).
+    pub fn click_left(&mut self, id: &str) -> Res<()> {
+        let e = self.wait_find(&format!("id:{id}"), Duration::from_secs(60))?;
+        let b = &e["bounds"];
+        let x = b["x"].as_f64().unwrap_or(0.0) + 12.0;
+        let y = b["y"].as_f64().unwrap_or(0.0) + b["height"].as_f64().unwrap_or(0.0) / 2.0;
+        self.ok(&format!("click {x:.0} {y:.0}")).map(drop)
+    }
+
     /// The elements matching a selector (`id:x`, `role:button label:Save`).
     pub fn find(&mut self, selector: &str) -> Res<Vec<Value>> {
         let v = self.ok(&format!("find {selector}"))?;
@@ -219,6 +229,15 @@ impl App {
         self.step(&format!("palette: {name}"));
         self.key("secondary-shift-p")?;
         self.frames(2)?;
+        let open = self
+            .find("role:textinput")?
+            .iter()
+            .any(|e| e["label"] == "Type a command…" && e["visible"] == Value::Bool(true));
+        if !open {
+            return Err(format!(
+                "the command palette did not open for {name:?} (keyboard focus lost?)"
+            ));
+        }
         self.ok(&format!("type {name}"))?;
         self.frames(3)?;
         self.key("enter")?;
@@ -242,7 +261,7 @@ impl App {
         let deadline = Instant::now() + timeout;
         let mut n = 0u32;
         loop {
-            if n % 5 == 0 {
+            if n.is_multiple_of(5) {
                 super::track_descendants(self.pid, &mut self.seen);
             }
             n += 1;

@@ -1090,6 +1090,24 @@ impl ResultsPanel {
         self.build(cx);
     }
 
+    /// Opened without a selection (Show Test Results, a run ending with
+    /// failures): show the first failing test instead of an empty panel, so
+    /// the cockpit lands on the failure (ADR 0622). A node the user picked
+    /// stays shown.
+    pub fn show_first_failure(&mut self, cx: &mut Context<Self>) {
+        if self.node.is_some() {
+            return;
+        }
+        let first = {
+            let shared = self.tests.read(cx).shared();
+            let s = lock(&shared);
+            s.catalog.failures().next()
+        };
+        if let Some(node) = first {
+            self.show(node, cx);
+        }
+    }
+
     /// Nothing shown (folder changed).
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.node = None;
