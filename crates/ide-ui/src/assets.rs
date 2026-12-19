@@ -64,8 +64,15 @@ mod tests {
             "icons/circle-check.svg",
             "icons/package-minus.svg",
             "icons/folder-plus.svg",
+            "icons/folder-open.svg",
+            "icons/folder.svg",
+            "icons/file.svg",
+            "icons/square.svg",
+            "icons/search.svg",
+            "icons/triangle-alert.svg",
+            "icons/circle-x.svg",
         ] {
-            assert!(super::AppAssets.load(p).unwrap().is_some(), "{p}");
+            assert!(matches!(super::AppAssets.load(p), Ok(Some(_))), "{p}");
         }
     }
 }

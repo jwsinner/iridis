@@ -74,7 +74,7 @@ impl Database {
             Self::MySql => "MySQL",
             Self::MsSql => "SQL Server",
             Self::Sqlite3 => "SQLite",
-            Self::None => "None (no Ecto)",
+            Self::None => "None",
         }
     }
 }

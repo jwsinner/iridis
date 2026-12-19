@@ -1270,7 +1270,23 @@ impl NewProjectView {
                             .flex()
                             .flex_col()
                             .gap(space::S1)
-                            .child(div().text_ui().child("Database"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .child(div().text_ui().child("Database"))
+                                    .child(ui::spacer())
+                                    .child(
+                                        div()
+                                            .font_family(mono_font.clone())
+                                            .text_caption()
+                                            .text_color(muted)
+                                            .child(match db.flag_value() {
+                                                Some(v) => format!("--database {v}"),
+                                                None => "--no-ecto".to_owned(),
+                                            }),
+                                    ),
+                            )
                             .child(dbs),
                     )
                     .child(flag(
@@ -1403,11 +1419,13 @@ impl NewProjectView {
                                 .size(icon::MD)
                                 .text_color(p.warning),
                         )
-                        .child(div().flex_1().text_ui().child(if env.tc.elixir.is_none() {
-                            "Elixir was not found".to_owned()
-                        } else {
-                            format!("Elixir is not usable: {}", env.tc.summary())
-                        }))
+                        .child(div().flex_1().min_w_0().text_ui().child(
+                            if env.tc.elixir.is_none() {
+                                "Elixir was not found".to_owned()
+                            } else {
+                                format!("Elixir is not usable: {}", env.tc.summary())
+                            },
+                        ))
                         .child(
                             Button::new("np-setup")
                                 .label("Set Up Elixir…")
@@ -1473,7 +1491,7 @@ impl NewProjectView {
                             } else {
                                 ui::badge("Optional", None, cx)
                             })
-                            .child(div().flex_1().text_ui().child(if pr.required {
+                            .child(div().flex_1().min_w_0().text_ui().child(if pr.required {
                                 format!("{} is needed: {}", pr.what, pr.why)
                             } else {
                                 format!("Update available: {}", pr.why)
