@@ -994,7 +994,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - An untrusted folder runs nothing.
 
 ### C-19 — Safe refactoring: rename and restructure with preview
-**Status:** ready (alpha feature, 2026-12-19) · **Depends on:** C-04 (Expert), C-03 (workspace index), C-12/C-17 (multi-file preview, one undo), P-08 (bulk edits) · **Crates:** `ide-index`, `ide-ui`, `ide-lsp` · **Budgets:** proposes `refactor.preview` (request to preview); `edit.input` must not regress
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-19; ADRs 0540–0548, `docs/perf/c-19-refactor.md`). Our own engine in the new non-hot crate `ide-refactor` (Expert 0.2.6 has no rename); hexpm module rename (62 files, 2 moved) and function rename compile with `--warnings-as-errors` and pass `mix test` (5,773), undo byte-identical; request to preview 99.5 ms median (module) / 79.7 ms (function); `refactor.preview` budget text proposed in ADR 0548. `edit.input` untouched (nothing on the keystroke path) · **Depends on:** C-04 (Expert), C-03 (workspace index), C-12/C-17 (multi-file preview, one undo), P-08 (bulk edits) · **Crates:** `ide-refactor` (new), `ide-ui`, `ide-mix` (C-17's change set, unchanged) · **Budgets:** proposes `refactor.preview` (request to preview); `edit.input` must not regress
 
 **Goal:** the refactorings an IntelliJ user expects, each shown as a multi-file preview and applied as one undo.
 

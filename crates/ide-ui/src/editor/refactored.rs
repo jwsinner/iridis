@@ -1,4 +1,4 @@
-//! Tabs of files a refactoring rewrote (C-19; ADR 0546). Like a generator's files
+//! Tabs of files a refactoring rewrote (C-19; ADR 0544). Like a generator's files
 //! (`adopt.rs`), an open tab takes the new text as one editor edit and is clean against
 //! it; two things differ:
 //!

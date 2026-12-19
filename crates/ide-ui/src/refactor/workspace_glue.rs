@@ -1,4 +1,4 @@
-//! The workspace's side of Refactor (C-19; ADRs 0546, 0547): the editor's Shift+F6 / F2,
+//! The workspace's side of Refactor (C-19; ADRs 0543, 0544, 0547): the editor's Shift+F6 / F2,
 //! its context menu and Ctrl/Cmd+. "Refactor This", and the palette's commands open the
 //! view in the editor area. The workspace owns the last apply, so Undo Last Refactoring
 //! works after the view is closed.

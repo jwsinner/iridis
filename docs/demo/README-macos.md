@@ -307,6 +307,64 @@ IRIDIS_ELIXIR_TESTS=1 cargo test --release -p ide-debug --test session_elixir --
 Expected: `3 passed`, with `debug.break` and `debug.step` lines (budgets: p95 10 ms and
 15 ms), a priority line saying how many stops overlapped the PROCESSES answer, and
 `re-armed 4 breakpoints`. Please send the whole output.
+## Refactoring (C-19)
+
+Rename and restructure Elixir code with a preview of every file it changes, applied as one
+step that one Undo puts back, file moves included. It works in restricted mode too: nothing
+runs, Iridis only reads and writes your files.
+- **Rename** the module, function or variable under the cursor: **⇧F6 (or F2)**, **Rename…**
+  in the editor's right-click menu (`docs/demo/img/c19-context-menu.png`), or **Rename
+  Symbol…** in the palette.
+  - The name field starts with the current name. For a module, its last part is selected
+    (`docs/demo/img/c19-rename-start.png`).
+  - The preview follows as you type (`docs/demo/img/c19-rename-module.png`): how many files,
+    changes and moves, every file as a row (`organizations.ex → teams.ex` for a move) and
+    one diff below. Click a row to jump to its diff, and untick a row to leave the file out.
+- **What a rename covers:**
+  - **Modules:** every alias (also `as:` and `alias A.{B, C}`), struct, `import`,
+    `require`, `use` and `@behaviour`, plus tests, config, HEEx and, with the tick on,
+    strings, docs and comments. Aliases that a `use` brings in (Phoenix's
+    `use MyAppWeb, :controller`) are followed too. The file moves to match the new name,
+    and the test module and its file can follow (ticks).
+  - **Functions** (`docs/demo/img/c19-rename-function.png`): every clause and arity,
+    calls, pipes, captures, `@spec`, `import … only:` and `defdelegate`.
+  - **Variables:** within their scope.
+- **Never a silent edit.** What Iridis cannot prove is listed under **May Also Be Affected**
+  and left alone: a call inside a `quote`, an atom that may name the function
+  (`apply/3`), a template component with the same name. Click a row to go there. A rename
+  that would break code is refused with the reason (`docs/demo/img/c19-conflict.png`: a
+  name the module already defines).
+- **Unsaved edits are included** (`docs/demo/img/c19-unsaved.png`): the row says "unsaved:
+  Apply saves it". Apply writes the change with your edits, and the tab is clean. Undo gives
+  the tab its unsaved text back.
+- **Apply N Files** writes exactly the diff (`docs/demo/img/c19-applied.png`). A moved file's
+  tab follows it (`docs/demo/img/c19-moved-tab.png`). **Undo** (on the page, or **Undo Last
+  Refactoring** in the palette) restores every file and moves files back
+  (`docs/demo/img/c19-undone.png`). A file you edited after applying is never overwritten:
+  Iridis asks first.
+- **Restructure** with **⌘.** (Refactor This…, `docs/demo/img/c19-refactor-this.png`),
+  the right-click **Refactor ▸** submenu, or the palette. The list puts what applies at the
+  cursor first and says why the rest do not:
+  - **Convert Pipe to Nested Calls** (`docs/demo/img/c19-pipe-preview.png`) and **Convert to
+    Pipe**, laid out as `mix format` would;
+  - **Extract Function…** (select statements or an expression; the variables it uses
+    become parameters);
+  - **Inline Variable**;
+  - **Extract Module Attribute…** (select a literal);
+  - **Introduce Alias** (cursor on `A.B.C`).
+
+Please check on your Mac:
+1. In the `phoenix-with-deps` fixture (`cargo xtask fixtures fetch phoenix-with-deps`) or any Phoenix app, open
+   `lib/hexpm/accounts/organizations.ex`, put the cursor on `Organizations` in the
+   `defmodule` line, press **⇧F6** and type `Teams`. Look through the preview, **Apply**,
+   then check that `mix compile --warnings-as-errors` passes. Then **Undo**: `git status`
+   is clean again.
+2. Rename a function that has unsaved edits in its file: after **Apply**, the tab has no
+   unsaved dot; after **Undo**, the dot and your edits are back.
+3. **⌘.** on a `|>` line: **Convert Pipe to Nested Calls**, then **Convert to Pipe**
+   gives the original back.
+4. Tell us what IntelliJ's refactoring dialog does that this does not.
+
 ## Macro viewer
 
 It works as described in README-windows.md ("Macro viewer"), with **⇧⌘X** to toggle it.
@@ -355,6 +413,7 @@ It works as described in README-windows.md ("Macro viewer"), with **⇧⌘X** to
 | Rename / delete in Files | F2 / ⌘⌫ |
 | Show / hide terminal, new terminal | ⌃` / ⌃⇧` |
 | Macro viewer | ⇧⌘X |
+| Rename symbol / Refactor This (in the editor) | ⇧F6 or F2 / ⌘. |
 | Terminal copy / paste / select all | ⌘C / ⌘V / ⌘A |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
 | Settings file | ⌘, |

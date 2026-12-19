@@ -1,6 +1,6 @@
 //! A multi-file change as a preview: the list of changed files (include checkbox, kind,
 //! name and folder, a conflict badge, lines added and removed) above one diff of them all.
-//! Generate (C-17; ADR 0517) and Refactor (C-19; ADR 0546) both show their changes with
+//! Generate (C-17; ADR 0517) and Refactor (C-19; ADR 0543) both show their changes with
 //! it; a refactoring's file move is one row, `old → new`, and one diff from the old path to
 //! the new.
 //!
