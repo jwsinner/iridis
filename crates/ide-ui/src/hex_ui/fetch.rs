@@ -16,6 +16,7 @@
 //! buttons appear only for files the core classified `Restorable`, and the workspace
 //! re-checks at the click (G15: no silent rewrite).
 
+use crate::design::{TypeScale as _, radius, size};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,9 @@ use ide_hex::fetch::DepFile;
 /// ring bounds what arrives).
 const MAX_LINES: usize = 5_000;
 const LINE_H: f32 = 18.;
+/// Heights of a conflict's diff and of the lock file's diff.
+const CONFLICT_DIFF_H: Pixels = px(180.);
+const DIFF_H: Pixels = px(220.);
 
 /// What the panel asks the workspace for.
 pub enum FetchEvent {
@@ -313,7 +317,7 @@ impl FetchPanel {
                     .h(px(LINE_H))
                     .px_2()
                     .font_family(mono.clone())
-                    .text_xs()
+                    .text_small()
                     .whitespace_nowrap()
                     .text_color(fg)
                     .child(l)
@@ -359,19 +363,19 @@ impl FetchPanel {
                 .gap_2()
                 .child(Icon::new(icon).small().text_color(color))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(headline))
-                .child(div().text_sm().text_color(muted).child(o.status.clone())),
+                .child(div().text_ui().text_color(muted).child(o.status.clone())),
         );
-        col = col.child(div().text_xs().text_color(muted).child(o.record.clone()));
+        col = col.child(div().text_small().text_color(muted).child(o.record.clone()));
         if o.kind == OutcomeKind::Resolved && remove {
             col = col.child(
                 div()
-                    .text_sm()
+                    .text_ui()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("mix.lock"),
             );
             if o.lock_rows.is_empty() {
                 col =
-                    col.child(div().text_sm().text_color(muted).child(
+                    col.child(div().text_ui().text_color(muted).child(
                         "mix.lock is unchanged: another declared dependency still needs it.",
                     ));
             }
@@ -381,7 +385,7 @@ impl FetchPanel {
                     div()
                         .pl_2()
                         .font_family(mono.clone())
-                        .text_sm()
+                        .text_ui()
                         .child(r.clone()),
                 );
             }
@@ -394,56 +398,38 @@ impl FetchPanel {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_sm()
+                            .text_ui()
                             .child(Icon::new(IconName::LoaderCircle).small().text_color(muted))
                             .child(t.clone()),
                     )
                 }
                 Some(CleanState::Done(t)) => {
-                    col = col.child(div().text_sm().text_color(success).child(t.clone()))
+                    col = col.child(div().text_ui().text_color(success).child(t.clone()))
                 }
                 Some(CleanState::Failed(t)) => {
-                    col = col.child(div().text_sm().text_color(danger).child(t.clone()))
+                    col = col.child(div().text_ui().text_color(danger).child(t.clone()))
                 }
                 None => {
                     col = col.child(
                         div()
-                            .text_sm()
+                            .text_ui()
                             .text_color(muted)
                             .child("deps/ was left as it is."),
                     )
                 }
             }
         } else if o.kind == OutcomeKind::Resolved {
+            // Compile is in the footer (U-01's primary-action rule; ADR 0453).
             col = col.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("Compile is a separate step."),
-                    )
-                    .child(
-                        Button::new("fetch-compile")
-                            .label("Compile")
-                            .outline()
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FetchEvent::Compile))),
-                    ),
-            );
-            col = col.child(
-                div()
-                    .text_sm()
+                    .text_ui()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("mix.lock"),
             );
             if o.lock_rows.is_empty() {
                 col = col.child(
                     div()
-                        .text_sm()
+                        .text_ui()
                         .text_color(muted)
                         .child("mix.lock is unchanged (the dependency was already locked)."),
                 );
@@ -454,7 +440,7 @@ impl FetchPanel {
                     div()
                         .pl_2()
                         .font_family(mono.clone())
-                        .text_sm()
+                        .text_ui()
                         .child(r.clone()),
                 );
             }
@@ -464,7 +450,7 @@ impl FetchPanel {
             if !present.is_empty() {
                 col = col.child(
                     div()
-                        .text_sm()
+                        .text_ui()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Installed"),
                 );
@@ -483,7 +469,7 @@ impl FetchPanel {
                         .items_center()
                         .gap_2()
                         .pl_2()
-                        .child(div().font_family(mono.clone()).text_sm().child(label))
+                        .child(div().font_family(mono.clone()).text_ui().child(label))
                         .child(
                             Button::new(("fetch-src", i))
                                 .label("Open source")
@@ -511,11 +497,11 @@ impl FetchPanel {
         } else if !o.rollback.is_empty() {
             col = col.child(
                 div()
-                    .text_sm()
+                    .text_ui()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Undo the change"),
             );
-            col = col.child(div().text_xs().text_color(muted).child(
+            col = col.child(div().text_small().text_color(muted).child(
                 "Nothing is restored unless you ask. Each file is offered only if nothing but \
                  this operation changed it.",
             ));
@@ -549,35 +535,35 @@ impl FetchPanel {
                     ),
                     RowState::Unchanged => row.child(
                         div()
-                            .text_sm()
+                            .text_ui()
                             .text_color(muted)
                             .child(format!("{name} is unchanged")),
                     ),
                     RowState::Restored => row.child(
                         div()
-                            .text_sm()
+                            .text_ui()
                             .text_color(success)
                             .child(format!("Restored {name}")),
                     ),
                     RowState::Error(e) => row.child(
                         div()
-                            .text_sm()
+                            .text_ui()
                             .text_color(danger)
                             .child(format!("Could not restore {name}: {e}")),
                     ),
                     RowState::Conflict => {
                         let what = if remove { "removed" } else { "added" };
-                        let mut row = row.child(div().text_sm().text_color(warn).child(format!(
+                        let mut row = row.child(div().text_ui().text_color(warn).child(format!(
                             "{name} was changed by something else since the dependency was \
                              {what}; it was left alone."
                         )));
                         if let Some(Some(d)) = self.conflict_diffs.get(i) {
                             row = row.child(
                                 div()
-                                    .h(px(180.))
+                                    .h(CONFLICT_DIFF_H)
                                     .border_1()
                                     .border_color(border)
-                                    .rounded_md()
+                                    .rounded(radius::MD)
                                     .overflow_hidden()
                                     .child(
                                         Diff::new(d).change_indicator(DiffChangeIndicator::Bars),
@@ -593,7 +579,7 @@ impl FetchPanel {
                 col = col.child(
                     div()
                         .pt_1()
-                        .text_sm()
+                        .text_ui()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Downloaded files (kept)"),
                 );
@@ -609,7 +595,7 @@ impl FetchPanel {
                             .child(
                                 div()
                                     .font_family(mono.clone())
-                                    .text_sm()
+                                    .text_ui()
                                     .text_color(fg)
                                     .child(label),
                             )
@@ -651,10 +637,10 @@ impl FetchPanel {
             if self.show_lock_diff {
                 col = col.child(
                     div()
-                        .h(px(220.))
+                        .h(DIFF_H)
                         .border_1()
                         .border_color(border)
-                        .rounded_md()
+                        .rounded(radius::MD)
                         .overflow_hidden()
                         .child(Diff::new(d).change_indicator(DiffChangeIndicator::Bars)),
                 );
@@ -682,7 +668,7 @@ impl Render for FetchPanel {
         );
         let target = self.target.clone();
         let header = div()
-            .h(px(40.))
+            .h(size::TAB_STRIP)
             .flex_none()
             .flex()
             .items_center()
@@ -724,7 +710,7 @@ impl Render for FetchPanel {
         let mut top = div().flex().flex_col().gap_2().p_3();
         top = top.child(
             div()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(format!("$ {}  (in {})", self.command, self.cwd.display()))
                 .font_family(mono.clone()),
@@ -739,18 +725,11 @@ impl Render for FetchPanel {
                         .child(Icon::new(IconName::LoaderCircle).small().text_color(muted))
                         .child(
                             div()
-                                .text_sm()
+                                .text_ui()
                                 .text_color(if *waiting { warn } else { fg })
                                 .child(state.clone()),
                         )
-                        .child(div().text_sm().text_color(muted).child(secs(elapsed)))
-                        .child(
-                            Button::new("fetch-cancel")
-                                .label("Cancel")
-                                .outline()
-                                .small()
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(FetchEvent::Cancel))),
-                        ),
+                        .child(div().text_ui().text_color(muted).child(secs(elapsed))),
                 );
             }
             Stage::Done => {
@@ -763,7 +742,7 @@ impl Render for FetchPanel {
         let output = if count == 0 {
             div()
                 .p_2()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child(if self.outcome.is_some() {
                     "No output."
@@ -799,12 +778,59 @@ impl Render for FetchPanel {
                 div()
                     .px_3()
                     .py_1()
-                    .text_xs()
+                    .text_small()
                     .text_color(muted)
                     .border_t_1()
                     .border_color(border)
                     .child("Output"),
             )
             .child(div().flex_1().min_h_0().child(output))
+            .children(self.render_footer(cx))
+    }
+}
+
+impl FetchPanel {
+    /// The step's action in a footer that never scrolls: Cancel while it runs, Compile
+    /// once the dependencies resolved.
+    fn render_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let note = |t: &'static str| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(muted)
+                .child(t)
+        };
+        let bar = crate::design::ui::footer(cx);
+        match (&self.stage, &self.outcome) {
+            (Stage::Running { .. }, _) => Some(
+                bar.child(note("Cancel stops the command."))
+                    .child(
+                        Button::new("fetch-cancel")
+                            .label("Cancel")
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FetchEvent::Cancel))),
+                    )
+                    .into_any_element(),
+            ),
+            (Stage::Done, Some(o))
+                if o.kind == OutcomeKind::Resolved && self.kind != FetchKind::Remove =>
+            {
+                Some(
+                    bar.child(note("Compile is a separate step."))
+                        .child(
+                            Button::new("fetch-compile")
+                                .label("Compile")
+                                .primary()
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(FetchEvent::Compile))),
+                        )
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        }
     }
 }

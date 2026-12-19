@@ -3,8 +3,8 @@
 Measured 2026-12-18 on the shared Linux machine (i7-11850H, 16 threads), release builds.
 Elixir 1.20.5 / OTP 29.2, Expert 0.2.6. Decisions are in ADRs 0470–0474.
 
-- **Load:** the load average (1 min) was 1–14 during the GUI rounds, and the other lanes
-  were building at the same time. The machine was loaded and the numbers are medians of
+- **Load:** the load average (1 min) was 1.5–12 during the `s2f.app` rounds and 0.7–2.4
+  during the startup rounds. Other lanes were building at times. The machine was loaded and the numbers are medians of
   rounds; each table says which rounds.
 - **GUI runs:** they used `iridis-linux-run:spike` under Xvfb, on Intel (Mesa ANV, warm
   shader cache) and on software (llvmpipe).
@@ -99,10 +99,23 @@ C-10 adds nothing to the open path or to keystrokes:
 - **Saves:** the save handler scans the (usually empty) session list.
 - **Untouched:** the editor's input path.
 
-Startup and time to work, main vs new, software, 3 rounds × 5 runs, interleaved; medians of
-the rounds' p50 (worst round's p95):
+Startup and time to work, main vs new, software, 3 rounds × 5 runs, interleaved. Each cell
+is the median of the rounds' p50, with the worst round's p95 in brackets (ms):
 
-TTW_TABLE
+| Metric | main | new | Δ |
+|---|---:|---:|---:|
+| `launch.cold` (`launch-empty`) | 76.8 (111.7) | 77.1 (100.8) | +0.3 |
+| `ttw.s1.git` (`ttw-library-git`) | 99.9 (119.9) | 92.3 (109.2) | −7.6 |
+| `ttw.s2.git` | 125.6 (147.5) | 119.7 (142.8) | −5.9 |
+
+The load average was 0.7–2.4 during these rounds. The differences are within round-to-round
+noise: main's own rounds spread over 76–92 ms for `launch.cold` and 89–103 ms for
+`ttw.s1.git`.
+
+`ttw-library-cold` (with `lsp.expert_ready` in its `exit_after`) timed out at 300 s in the
+container on both binaries. With fresh app data, Expert never became ready there. The git
+variant opens the same project and file, and its `exit_after` ends at the syntactic stages,
+so it was used instead.
 
 `edit.input` was not re-measured, because no code on the keystroke path changed.
 
@@ -113,7 +126,7 @@ TTW_TABLE
 # (Xvfb; Intel: --device /dev/dri and the render/video groups, --gpu intel --shader-cache warm):
 cargo xtask perf-e2e --exe target/release/iridis --scenarios-file <copy with ADR 0472's text> \
   --scenario s2f-app-phoenix --runs 5
-cargo xtask perf-e2e --exe <main|new> --scenario ttw-floor,launch-empty,ttw-library-cold --runs 5
+cargo xtask perf-e2e --exe <main|new> --scenario launch-empty,ttw-library-git --runs 5
 # Gated IEx test (Elixir 1.19 and 1.20 on PATH in turn):
 IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-runtime --test reload_elixir -- --ignored --nocapture
 # In the app: the log lines "iterate: listening for Mix compile events on port N (K keys)",

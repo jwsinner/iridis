@@ -145,10 +145,8 @@ impl Workspace {
                     this.open_file(p, Some(l), window, cx);
                 }
                 PackageEvent::Url(url) => cx.open_url(url),
-                PackageEvent::Trust => {
-                    this.trust_ui.banner_hidden = false;
-                    this.trust_folder(window, cx);
-                }
+                // The trust dialog says what trusting runs (ADR 0455).
+                PackageEvent::Trust => this.open_trust_dialog(window, cx),
                 PackageEvent::Remove(name, mix_exs) => {
                     this.open_remove(name.clone(), mix_exs.clone(), window, cx)
                 }

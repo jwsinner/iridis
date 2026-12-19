@@ -7,6 +7,7 @@
 //! (U-01's rule for confirm steps, ADR 0444): the founder did not find Add Dependency below
 //! the diff. A declared package also gets Remove… in the header (C-15).
 
+use crate::design::{TypeScale as _, radius, size};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,6 +27,13 @@ use ide_hex::{Fetched, docs};
 use ide_mix::project::ProjectModel;
 
 use super::{client, provenance_lines};
+
+/// The form's label column and the indent of a note under a field.
+const LABEL_COL: Pixels = px(96.);
+const LABEL_INDENT: Pixels = px(104.);
+/// The requirement field's width and the preview diff's height.
+const REQUIREMENT_W: Pixels = px(180.);
+const DIFF_H: Pixels = px(220.);
 
 /// The planner's answer as the view shows it.
 pub enum PreviewState {
@@ -409,8 +417,8 @@ impl PackageView {
             div()
                 .flex()
                 .gap_2()
-                .text_sm()
-                .child(div().w(px(96.)).flex_none().text_color(muted).child(k))
+                .text_ui()
+                .child(div().w(LABEL_COL).flex_none().text_color(muted).child(k))
                 .child(div().flex_1().child(v))
         };
         div()
@@ -419,7 +427,7 @@ impl PackageView {
             .gap_1()
             .child(
                 div()
-                    .text_sm()
+                    .text_ui()
                     .child(p.meta.description.clone().map_or_else(none, Into::into)),
             )
             .child(field("Licences", licences))
@@ -430,10 +438,10 @@ impl PackageView {
                     .flex_wrap()
                     .items_center()
                     .gap_1()
-                    .text_sm()
+                    .text_ui()
                     .child(
                         div()
-                            .w(px(96.))
+                            .w(LABEL_COL)
                             .flex_none()
                             .text_color(muted)
                             .child("Links"),
@@ -586,12 +594,13 @@ impl PackageView {
                 }
             });
         let row = |label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_sm()
-                .child(div().w(px(96.)).flex_none().text_color(muted).child(label))
+            div().flex().items_center().gap_2().text_ui().child(
+                div()
+                    .w(LABEL_COL)
+                    .flex_none()
+                    .text_color(muted)
+                    .child(label),
+            )
         };
         div()
             .flex()
@@ -599,10 +608,10 @@ impl PackageView {
             .gap_2()
             .child(
                 div()
-                    .text_xs()
+                    .text_small()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
-                    .child("ADD TO THE PROJECT"),
+                    .child("Add to the Project"),
             )
             .child(
                 row("Release")
@@ -620,13 +629,19 @@ impl PackageView {
                     .child(docs_btn),
             )
             .when_some(retired, |d, r| {
-                d.child(div().pl(px(104.)).text_sm().text_color(warning).child(r))
+                d.child(
+                    div()
+                        .pl(LABEL_INDENT)
+                        .text_ui()
+                        .text_color(warning)
+                        .child(r),
+                )
             })
             .when(self.release.is_none() && self.package.is_some(), |d| {
                 d.child(
                     div()
-                        .pl(px(104.))
-                        .text_sm()
+                        .pl(LABEL_INDENT)
+                        .text_ui()
                         .text_color(warning)
                         .child("Every release is retired: choose one explicitly."),
                 )
@@ -635,7 +650,7 @@ impl PackageView {
                 row("Requirement")
                     .child(
                         div()
-                            .w(px(180.))
+                            .w(REQUIREMENT_W)
                             .child(Input::new(&self.requirement).small()),
                     )
                     .child(
@@ -657,7 +672,7 @@ impl PackageView {
                     ),
             )
             .when_some(self.req_error.clone(), |d, e| {
-                d.child(div().pl(px(104.)).text_sm().text_color(danger).child(e))
+                d.child(div().pl(LABEL_INDENT).text_ui().text_color(danger).child(e))
             })
             .child(
                 row("Scope").flex_wrap().children(env_boxes).child(
@@ -674,7 +689,7 @@ impl PackageView {
             .child(row("Add to").map(|r| {
                 // One mix.exs: nothing to choose, so no (disabled-looking) button.
                 if single_target {
-                    r.child(div().text_sm().child(target_text))
+                    r.child(div().text_ui().child(target_text))
                 } else {
                     r.child(target_btn)
                 }
@@ -684,18 +699,8 @@ impl PackageView {
 
     /// The footer: the step's primary action and Cancel, always visible (ADR 0444).
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, bg) = (theme.muted_foreground, theme.border, theme.background);
-        let bar = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(border)
-            .bg(bg);
+        let muted = cx.theme().muted_foreground;
+        let bar = crate::design::ui::footer(cx);
         let cancel = |id: &'static str, cx: &mut Context<Self>| {
             Button::new(id)
                 .label("Cancel")
@@ -711,13 +716,13 @@ impl PackageView {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(t)
         };
         match &self.preview {
             Some(PreviewState::Applying(msg)) => bar
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(Icon::new(IconName::LoaderCircle).small())
                 .child(msg.clone())
@@ -746,32 +751,33 @@ impl PackageView {
                 let text = format!(
                     "{command} runs next, through the job queue; compiling stays a separate step"
                 );
-                bar.child(confirm)
+                // The note leads; Cancel, then the primary action at the trailing edge.
+                bar.child(note(text.into()))
                     .child(cancel("hex-cancel", cx))
-                    .child(note(text.into()))
+                    .child(confirm)
                     .into_any_element()
             }
             _ => {
                 let blocked = self.preview_blocked();
                 let can_preview = blocked.is_none() && self.req_error.is_none();
-                bar.child(
-                    Button::new("hex-preview")
-                        .label("Preview Change")
-                        .primary()
-                        .small()
-                        .disabled(!can_preview)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.target_path() {
-                                let req = this.request(cx);
-                                this.preview = Some(PreviewState::Planning);
-                                cx.emit(PackageEvent::Preview(path, req));
-                                cx.notify();
-                            }
-                        })),
-                )
                 // Say why the button is unavailable (a bad requirement shows its own error).
-                .when_some(blocked, |d, why| d.child(note(why.into())))
-                .into_any_element()
+                bar.when_some(blocked, |d, why| d.child(note(why.into())))
+                    .child(
+                        Button::new("hex-preview")
+                            .label("Preview Change")
+                            .primary()
+                            .small()
+                            .disabled(!can_preview)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(path) = this.target_path() {
+                                    let req = this.request(cx);
+                                    this.preview = Some(PreviewState::Planning);
+                                    cx.emit(PackageEvent::Preview(path, req));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .into_any_element()
             }
         }
     }
@@ -788,12 +794,12 @@ impl PackageView {
         let el =
             match self.preview.as_ref()? {
                 PreviewState::Planning => div()
-                    .text_sm()
+                    .text_ui()
                     .text_color(muted)
                     .child("Planning…")
                     .into_any_element(),
                 PreviewState::Failed(msg) => div()
-                    .text_sm()
+                    .text_ui()
                     .text_color(danger)
                     .child(msg.clone())
                     .into_any_element(),
@@ -805,17 +811,17 @@ impl PackageView {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_small()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted)
-                            .child("CHANGE TO MIX.EXS"),
+                            .child("Change to mix.exs"),
                     )
                     .child(
                         div()
-                            .h(px(220.))
+                            .h(DIFF_H)
                             .border_1()
                             .border_color(border)
-                            .rounded_md()
+                            .rounded(radius::MD)
                             .overflow_hidden()
                             .child(Diff::new(diff).change_indicator(DiffChangeIndicator::Bars)),
                     )
@@ -837,7 +843,7 @@ impl PackageView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().font_family(mono.clone()).text_sm().child(text))
+                            .child(div().font_family(mono.clone()).text_ui().child(text))
                             .child(
                                 Button::new(("hex-goto", i))
                                     .label("Go to declaration")
@@ -854,7 +860,7 @@ impl PackageView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_sm().child("Already declared in this mix.exs:"))
+                        .child(div().text_ui().child("Already declared in this mix.exs:"))
                         .children(rows)
                         .into_any_element()
                 }
@@ -885,7 +891,7 @@ impl PackageView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_sm().child(format!(
+                    .child(div().text_ui().child(format!(
                         "Iridis will not edit this mix.exs: {reason}. Add the dependency by hand:"
                     )))
                     .child(
@@ -893,7 +899,7 @@ impl PackageView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().font_family(mono.clone()).text_sm().child(tuple.clone()))
+                            .child(div().font_family(mono.clone()).text_ui().child(tuple.clone()))
                             .child(
                                 Button::new("hex-copy")
                                     .label("Copy")
@@ -942,7 +948,7 @@ impl Render for PackageView {
             .and_then(|p| p.value.latest_stable_version.clone())
             .unwrap_or_default();
         let header = div()
-            .h(px(40.))
+            .h(size::TAB_STRIP)
             .flex_none()
             .flex()
             .items_center()
@@ -956,7 +962,7 @@ impl Render for PackageView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(self.name.clone())),
             )
-            .child(div().text_sm().text_color(muted).child(version))
+            .child(div().text_ui().text_color(muted).child(version))
             .child(div().flex_1())
             .when(self.declared.is_some(), |d| {
                 let (name, exs) = (self.name.clone(), self.declared.clone());
@@ -1002,7 +1008,7 @@ impl Render for PackageView {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().text_sm().text_color(danger).child(msg.clone()))
+                .child(div().text_ui().text_color(danger).child(msg.clone()))
                 .when(*retry, |d| {
                     d.child(
                         Button::new("hex-retry-pkg")
@@ -1014,7 +1020,7 @@ impl Render for PackageView {
                 })
                 .into_any_element(),
             (None, None) => div()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child("Loading from hex.pm…")
                 .into_any_element(),
@@ -1029,12 +1035,12 @@ impl Render for PackageView {
                     .child(self.render_detail(&p, cx))
                     .child(
                         div()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child(format!("{line} · {releases} releases"))
                             .children(warn.map(|w| div().text_color(warning).child(w))),
                     )
-                    .child(div().h(px(1.)).bg(border))
+                    .child(div().border_t_1().border_color(border))
                     .child(self.render_form(&p, cx))
                     .children(self.render_preview(cx))
                     .into_any_element()

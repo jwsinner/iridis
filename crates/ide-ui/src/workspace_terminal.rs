@@ -12,6 +12,7 @@
 //! - **Links** resolve off the UI thread; workspace files open for editing, dependency and
 //!   toolchain sources read-only (ADR 0345's rule).
 
+use crate::design::TypeScale as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -474,7 +475,7 @@ impl Workspace {
                     })
                 })
                 .unwrap_or_default();
-            let mut list = div().flex().flex_col().gap_1().text_sm();
+            let mut list = div().flex().flex_col().gap_1().text_ui();
             if configs.is_empty() {
                 list = list.child(div().text_color(muted).child(
                     "No run configurations yet. A configuration is a Mix task, an IEx session \
@@ -509,7 +510,7 @@ impl Workspace {
                                 .child(div().text_color(fg).truncate().child(name))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_small()
                                         .font_family(mono.clone())
                                         .text_color(muted)
                                         .truncate()
@@ -564,7 +565,7 @@ impl Workspace {
             let new = weak.clone();
             let mut body = div().flex().flex_col().gap_2().child(list);
             if let Some(why) = &trusted {
-                body = body.child(div().text_xs().text_color(muted).child(why.clone()));
+                body = body.child(div().text_small().text_color(muted).child(why.clone()));
             }
             dialog
                 .title("Run Configurations")
@@ -732,7 +733,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .text_sm()
+                    .text_ui()
                     .child(div().text_color(muted).child(format!(
                     "`{name}` needs these values. They are kept in memory until Iridis quits or \
                      the folder closes, and never written to disk."

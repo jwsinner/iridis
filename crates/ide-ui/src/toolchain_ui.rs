@@ -9,6 +9,8 @@
 //! Everything that touches the disk or the network runs off the UI thread: the report on the
 //! background executor, the install on its own thread reporting through a channel.
 
+use crate::design::ui::Tone;
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -488,13 +490,30 @@ fn health_color(h: Health, cx: &App) -> Hsla {
     }
 }
 
-fn section(title: &'static str, cx: &App) -> Div {
+/// A titled card of the doctor's page (ADR 0453): the section label above a raised card.
+fn section(title: &'static str, body: impl IntoElement, cx: &App) -> Div {
+    use crate::design::{space, ui};
     div()
-        .mt_2()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(cx.theme().muted_foreground)
-        .child(title)
+        .flex()
+        .flex_col()
+        .gap(space::S1_5)
+        .child(ui::section_label(title, cx))
+        .child(card(cx).child(body))
+}
+
+/// The doctor's card surface.
+fn card(cx: &App) -> Div {
+    use crate::design::{radius, space};
+    let p = crate::design::colors(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S2)
+        .p(space::S3)
+        .bg(p.panel)
+        .border_1()
+        .border_color(p.border)
+        .rounded(radius::LG)
 }
 
 fn mb(bytes: u64) -> String {
@@ -509,22 +528,19 @@ impl ToolchainView {
             theme.mono_font_family.clone(),
             theme.border,
         );
-        let mut table = div()
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(border)
-            .rounded_md()
-            .text_sm();
+        // Column widths of the table.
+        const TOOL_COL: Pixels = px(96.);
+        const VERSION_COL: Pixels = px(84.);
+        const SOURCE_COL: Pixels = px(190.);
+        let mut table = div().flex().flex_col().text_ui();
         for (i, row) in r.tools.iter().enumerate() {
             let found = row.path.is_some();
             table = table.child(
                 div()
+                    .h(crate::design::size::ROW)
                     .flex()
                     .items_center()
                     .gap_3()
-                    .px_2()
-                    .py_1()
                     .when(i > 0, |d| d.border_t_1().border_color(border))
                     .child(
                         Icon::new(if found {
@@ -532,24 +548,24 @@ impl ToolchainView {
                         } else {
                             IconName::CircleX
                         })
-                        .xsmall()
+                        .size(crate::design::icon::SM)
                         .text_color(if found {
                             theme.success
                         } else {
                             theme.danger
                         }),
                     )
-                    .child(div().w(px(84.)).flex_none().child(row.label))
+                    .child(div().w(TOOL_COL).flex_none().child(row.label))
                     .child(
                         div()
-                            .w(px(84.))
+                            .w(VERSION_COL)
                             .flex_none()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(row.version.clone().unwrap_or_else(|| "—".to_owned())),
                     )
                     .child(
                         div()
-                            .w(px(190.))
+                            .w(SOURCE_COL)
                             .flex_none()
                             .text_color(muted)
                             .truncate()
@@ -560,7 +576,7 @@ impl ToolchainView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_small()
                             .font_family(mono.clone())
                             .text_color(muted)
                             .child(
@@ -620,7 +636,7 @@ impl ToolchainView {
                                     this.confirm(sel.clone(), cx)
                                 })),
                         )
-                        .child(div().flex_1().text_xs().text_color(muted).child(note))
+                        .child(div().flex_1().text_small().text_color(muted).child(note))
                 }
                 Action::LookUpAndInstall { requested, .. } => div()
                     .flex()
@@ -636,7 +652,7 @@ impl ToolchainView {
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child("Reads the publishers' version lists (network), then shows the plan."),
                     ),
@@ -659,7 +675,7 @@ impl ToolchainView {
                         .child(
                             div()
                                 .flex_1()
-                                .text_xs()
+                                .text_small()
                                 .text_color(muted)
                                 .child("Your version manager can install the declared versions; run this in the project."),
                         )
@@ -678,7 +694,7 @@ impl ToolchainView {
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
+                            .text_small()
                             .text_color(muted)
                             .child("Iridis already uses this toolchain; this is for your terminals. Shows the lines first."),
                     ),
@@ -700,21 +716,13 @@ impl ToolchainView {
             theme.primary,
             theme.muted,
         );
-        let panel = || {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .border_1()
-                .border_color(border)
-                .rounded_md()
-        };
+        let _ = border;
+        let panel = || card(cx);
         let el = match &self.phase {
             Phase::Loading | Phase::Report => return None,
             Phase::LookingUp => panel().child(
                 div()
-                    .text_sm()
+                    .text_ui()
                     .child("Reading the publishers' version lists…"),
             ),
             Phase::Confirm(plan, hex) => {
@@ -725,24 +733,24 @@ impl ToolchainView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Install {}?", s.label())),
                     )
-                    .child(div().text_sm().text_color(muted).child(s.reason.clone()))
+                    .child(div().text_ui().text_color(muted).child(s.reason.clone()))
                     .children(plan.describe().into_iter().map(|l| {
                         div()
-                            .text_xs()
+                            .text_small()
                             .font_family(mono.clone())
                             .px_2()
                             .py_1()
                             .bg(bg2)
-                            .rounded_sm()
+                            .rounded(radius::SM)
                             .child(l)
                     }))
                     .when(*hex, |d| {
-                        d.child(div().text_sm().child(
+                        d.child(div().text_ui().child(
                             "Then Mix installs Hex and Rebar into ~/.mix (mix local.hex --force, \
                              mix local.rebar --force; Mix checks Hex's signature).",
                         ))
                     })
-                    .child(div().text_sm().child(
+                    .child(div().text_ui().child(
                         "Nothing is added to your shell files and nothing in this folder runs. \
                          Iridis uses the new toolchain for the processes it starts; the same \
                          directories work from a terminal (see \"Add to my shell profile\").",
@@ -750,40 +758,14 @@ impl ToolchainView {
                     .children(
                         s.warnings
                             .iter()
-                            .map(|w| div().text_sm().text_color(warning).child(w.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("tc-confirm")
-                                    .label(if plan.is_noop() {
-                                        "Use It"
-                                    } else {
-                                        "Download and Install"
-                                    })
-                                    .primary()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| this.start_install(cx))),
-                            )
-                            .child(
-                                Button::new("tc-confirm-cancel")
-                                    .label("Cancel")
-                                    .outline()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.phase = Phase::Report;
-                                        cx.notify();
-                                    })),
-                            ),
+                            .map(|w| div().text_ui().text_color(warning).child(w.clone())),
                     )
             }
             Phase::Installing {
                 last,
                 plan,
                 started,
-                cancel,
+                ..
             } => {
                 let what = match last.tool {
                     Some(Tool::Otp) => format!(" Erlang/OTP {}", plan.selection.otp),
@@ -812,42 +794,33 @@ impl ToolchainView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(format!("{}{what}…", last.step.label())),
                             )
-                            .child(div().text_sm().text_color(muted).child(detail))
+                            .child(div().text_ui().text_color(muted).child(detail))
                             .child(div().flex_1())
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_small()
                                     .text_color(muted)
                                     .child(format!("{:.0} s", started.elapsed().as_secs_f32())),
                             ),
                     )
                     .child(
-                        div().h(px(6.)).w_full().bg(bg2).rounded_sm().child(
-                            div()
-                                .h_full()
-                                .rounded_sm()
-                                .bg(accent)
-                                .w(relative(frac.unwrap_or(0.0).clamp(0.0, 1.0))),
-                        ),
+                        div()
+                            .h(crate::design::space::S1_5)
+                            .w_full()
+                            .bg(bg2)
+                            .rounded(radius::FULL)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded(radius::FULL)
+                                    .bg(accent)
+                                    .w(relative(frac.unwrap_or(0.0).clamp(0.0, 1.0))),
+                            ),
                     )
-                    .child(div().text_xs().text_color(muted).child(
+                    .child(div().text_small().text_color(muted).child(
                         "Cancel removes everything this install created; nothing is left half \
                          installed.",
                     ))
-                    .child(
-                        div().flex().child(
-                            Button::new("tc-cancel")
-                                .label(if cancel.is_cancelled() {
-                                    "Cancelling…"
-                                } else {
-                                    "Cancel"
-                                })
-                                .outline()
-                                .small()
-                                .disabled(cancel.is_cancelled())
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel_install(cx))),
-                        ),
-                    )
             }
             Phase::Done(o) => {
                 let secs: f64 = o.timings.iter().map(|(_, d)| d.as_secs_f64()).sum();
@@ -867,13 +840,13 @@ impl ToolchainView {
                     )
                     .children(o.installed.iter().map(|(t, dir, by)| {
                         div()
-                            .text_xs()
+                            .text_small()
                             .font_family(mono.clone())
                             .child(format!("{t}: {} — {by}", dir.display()))
                     }))
                     .children(o.reused.iter().map(|dir| {
                         div()
-                            .text_xs()
+                            .text_small()
                             .font_family(mono.clone())
                             .text_color(muted)
                             .child(format!("reused: {}", dir.display()))
@@ -881,7 +854,7 @@ impl ToolchainView {
                     .children(
                         o.notes
                             .iter()
-                            .map(|n| div().text_sm().text_color(warning).child(n.clone())),
+                            .map(|n| div().text_ui().text_color(warning).child(n.clone())),
                     )
                     .when(self.profile.is_none(), |d| {
                         d.child(
@@ -895,20 +868,7 @@ impl ToolchainView {
                         )
                     })
             }
-            Phase::Failed(e) => panel()
-                .child(div().text_sm().text_color(danger).child(e.clone()))
-                .child(
-                    div().flex().child(
-                        Button::new("tc-back")
-                            .label("Back")
-                            .outline()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.phase = Phase::Report;
-                                cx.notify();
-                            })),
-                    ),
-                ),
+            Phase::Failed(e) => panel().child(div().text_ui().text_color(danger).child(e.clone())),
         };
         Some(el.into_any_element())
     }
@@ -929,13 +889,13 @@ impl ToolchainView {
             .p_3()
             .border_1()
             .border_color(border)
-            .rounded_md()
+            .rounded(radius::MD)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Add to my shell profile"),
             )
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_ui().text_color(muted).child(
                 "Optional: Iridis already uses this toolchain. This puts it on your terminals' \
                  PATH. Exactly these lines are written; the previous file is kept as \
                  .iridis-backup, and Remove takes the block out again.",
@@ -957,13 +917,13 @@ impl ToolchainView {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_ui()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(row.edit.shell.name()),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_small()
                                     .font_family(mono.clone())
                                     .text_color(muted)
                                     .child(target),
@@ -989,18 +949,18 @@ impl ToolchainView {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_small()
                             .font_family(mono.clone())
                             .whitespace_normal()
                             .p_2()
                             .bg(bg2)
-                            .rounded_sm()
+                            .rounded(radius::SM)
                             .children(row.edit.lines.lines().map(|l| div().child(l.to_owned()))),
                     )
                     .children(
                         row.result
                             .clone()
-                            .map(|r| div().text_xs().text_color(muted).child(r)),
+                            .map(|r| div().text_small().text_color(muted).child(r)),
                     ),
             );
         }
@@ -1008,31 +968,84 @@ impl ToolchainView {
     }
 }
 
+impl ToolchainView {
+    /// The confirm step's and the install's actions, in a footer that never scrolls away
+    /// (U-01's primary-action rule; ADR 0453).
+    fn render_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::ui;
+        let p = *crate::design::colors(cx);
+        let footer = match &self.phase {
+            Phase::Confirm(plan, _) => ui::footer(cx)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_small()
+                        .text_color(p.text_muted)
+                        .child(format!("Install {}", plan.selection.label())),
+                )
+                .child(
+                    Button::new("tc-confirm-cancel")
+                        .label("Cancel")
+                        .outline()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.phase = Phase::Report;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("tc-confirm")
+                        .label(if plan.is_noop() {
+                            "Use It"
+                        } else {
+                            "Download and Install"
+                        })
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.start_install(cx))),
+                ),
+            Phase::Installing { cancel, .. } => ui::footer(cx)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_small()
+                        .text_color(p.text_muted)
+                        .child("Cancel removes everything this install created."),
+                )
+                .child(
+                    Button::new("tc-cancel")
+                        .label(if cancel.is_cancelled() {
+                            "Cancelling…"
+                        } else {
+                            "Cancel"
+                        })
+                        .outline()
+                        .disabled(cancel.is_cancelled())
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_install(cx))),
+                ),
+            Phase::Failed(_) => {
+                ui::footer(cx).child(Button::new("tc-back").label("Back").outline().on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.phase = Phase::Report;
+                        cx.notify();
+                    }),
+                ))
+            }
+            _ => return None,
+        };
+        Some(footer.into_any_element())
+    }
+}
+
 impl Render for ToolchainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (bg, border, muted, warning) = (
-            theme.background,
-            theme.border,
-            theme.muted_foreground,
-            theme.warning,
-        );
-        let header = div()
-            .h(px(40.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .border_b_1()
-            .border_color(border)
-            .child(Icon::new(IconName::SquareTerminal).small())
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Elixir Toolchain"),
-            )
-            .child(div().flex_1())
+        use crate::design::{TypeScale as _, icon, space, ui};
+        let p = *crate::design::colors(cx);
+        let (bg, muted, warning) = (p.editor, p.text_muted, p.warning);
+        let header = ui::panel_header(cx)
+            .text_ui()
+            .text_color(p.text)
+            .child(Icon::new(IconName::SquareTerminal).size(icon::SM))
+            .child(div().text_title().child("Elixir Toolchain"))
+            .child(ui::spacer())
             .child(
                 Button::new("tc-copy")
                     .label("Copy Diagnostics")
@@ -1043,16 +1056,12 @@ impl Render for ToolchainView {
                     .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx))),
             )
             .child(
-                Button::new("tc-close")
-                    .icon(IconName::Close)
-                    .ghost()
-                    .small()
-                    .tooltip("Close (Escape)")
+                ui::icon_button("tc-close", IconName::Close, "Close (Escape)", cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DoctorEvent::Close))),
             );
         let body: AnyElement = match &self.report {
             None => div()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(if self.tc.is_none() {
                     "Resolving the project's toolchain…"
@@ -1083,104 +1092,152 @@ impl Render for ToolchainView {
                     .actions
                     .iter()
                     .any(|a| *a != Action::AddToShellProfile || self.profile.is_none());
+                let tint = match r.health {
+                    Health::Ready => Tone::Success,
+                    Health::Attention => Tone::Warning,
+                    Health::Missing => Tone::Danger,
+                }
+                .tint(cx);
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .max_w(px(920.))
+                    .gap(space::S5)
+                    .w_full()
+                    .max_w(rems(52.))
                     .child(
-                        div()
-                            .flex()
+                        card(cx)
+                            .flex_row()
                             .items_center()
-                            .gap_2()
-                            .text_color(hc)
+                            .gap(space::S3)
+                            .p(space::S4)
                             .child(
-                                Icon::new(match r.health {
-                                    Health::Ready => IconName::CircleCheck,
-                                    Health::Attention => IconName::TriangleAlert,
-                                    Health::Missing => IconName::CircleX,
-                                })
-                                .small(),
+                                div()
+                                    .size(rems(2.5))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(radius::FULL)
+                                    .bg(tint)
+                                    .text_color(hc)
+                                    .child(
+                                        Icon::new(match r.health {
+                                            Health::Ready => IconName::CircleCheck,
+                                            Health::Attention => IconName::TriangleAlert,
+                                            Health::Missing => IconName::CircleX,
+                                        })
+                                        .size(icon::LG),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(r.headline.clone()),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(space::S0_5)
+                                    .child(div().text_title().child(r.headline.clone()))
+                                    .child(div().text_small().text_color(muted).child(
+                                        if r.untrusted {
+                                            "Restricted folder: versions were read from files \
+                                             and nothing was run. Installing is your own action; \
+                                             it runs nothing from this folder."
+                                        } else {
+                                            "The toolchain Iridis uses for this project's builds, \
+                                             tests, IEx and the language server."
+                                        },
+                                    )),
                             ),
                     )
-                    .when(r.untrusted, |d| {
-                        d.child(div().text_xs().text_color(muted).child(
-                            "Restricted folder: versions were read from files and nothing was run. \
-                             Installing is your own action; it runs nothing from this folder.",
-                        ))
-                    })
                     .children(self.render_phase(cx))
                     .children(self.render_profile(cx))
                     .when(!installing && has_actions, |d| {
-                        d.child(section("WHAT YOU CAN DO", cx))
-                            .child(self.render_actions(r, cx))
+                        d.child(section("What you can do", self.render_actions(r, cx), cx))
                     })
                     .when_some(r.platform_error.clone(), |d, e| {
-                        d.child(div().text_sm().text_color(warning).child(e))
+                        d.child(div().text_ui().text_color(warning).child(e))
                     })
-                    .child(section("FOUND", cx))
-                    .child(self.render_found(r, cx))
-                    .child(section("THE PROJECT ASKS FOR", cx))
-                    .child(div().text_sm().children(if r.requested.is_empty() {
-                        vec![div().text_color(muted).child(
+                    .child(section("Found", self.render_found(r, cx), cx))
+                    .child(section(
+                        "The project asks for",
+                        div()
+                            .text_ui()
+                            .children(if r.requested.is_empty() {
+                                vec![div().text_color(muted).child(
                             "No version files (.tool-versions, mise.toml, .elixir-version): any \
                              supported pair works.",
                         )]
-                    } else {
-                        r.requested.iter().map(|l| div().child(l.clone())).collect()
-                    }))
-                    .children(
-                        r.mismatches
-                            .iter()
-                            .map(|m| div().text_sm().text_color(warning).child(m.clone())),
-                    )
-                    .child(section("SUPPORT", cx))
-                    .child(div().text_sm().child(r.window.clone()))
-                    .child(div().text_sm().child(expert))
+                            } else {
+                                r.requested.iter().map(|l| div().child(l.clone())).collect()
+                            })
+                            .children(
+                                r.mismatches
+                                    .iter()
+                                    .map(|m| div().text_ui().text_color(warning).child(m.clone())),
+                            ),
+                        cx,
+                    ))
+                    .child(section(
+                        "Support",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S1)
+                            .child(div().child(r.window.clone()))
+                            .child(div().text_color(muted).child(expert)),
+                        cx,
+                    ))
                     .when(!r.problems.is_empty(), |d| {
-                        d.child(section("DETAILS", cx))
-                            .children(r.problems.iter().map(|(sev, msg, fix)| {
-                                let c = match sev {
-                                    Severity::Error => cx.theme().danger,
-                                    Severity::Warning => cx.theme().warning,
-                                    Severity::Info => cx.theme().muted_foreground,
-                                };
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .text_sm()
-                                    .child(div().text_color(c).child(msg.clone()))
-                                    .children(fix.clone().map(|f| {
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(f)
-                                    }))
-                            }))
-                    })
-                    .child(section("INSTALLED BY IRIDIS OR THE OFFICIAL INSTALLER", cx))
-                    .child(
-                        div().text_xs().text_color(muted).child(
-                            r.install_root
-                                .as_ref()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_default(),
-                        ),
-                    )
-                    .child(div().text_sm().children(if r.installs.is_empty() {
-                        vec![
+                        d.child(section(
+                            "Details",
                             div()
-                                .text_color(muted)
-                                .child("Nothing installed there yet."),
-                        ]
-                    } else {
-                        r.installs.iter().map(|l| div().child(l.clone())).collect()
-                    }))
+                                .flex()
+                                .flex_col()
+                                .gap(space::S2)
+                                .children(r.problems.iter().map(|(sev, msg, fix)| {
+                                    let c = match sev {
+                                        Severity::Error => cx.theme().danger,
+                                        Severity::Warning => cx.theme().warning,
+                                        Severity::Info => cx.theme().muted_foreground,
+                                    };
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .text_ui()
+                                        .child(div().text_color(c).child(msg.clone()))
+                                        .children(fix.clone().map(|f| {
+                                            div()
+                                                .text_small()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(f)
+                                        }))
+                                })),
+                            cx,
+                        ))
+                    })
+                    .child(section(
+                        "Installed by Iridis or the official installer",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S1)
+                            .child(
+                                div().text_small().text_color(muted).child(
+                                    r.install_root
+                                        .as_ref()
+                                        .map(|p| p.display().to_string())
+                                        .unwrap_or_default(),
+                                ),
+                            )
+                            .children(if r.installs.is_empty() {
+                                vec![
+                                    div()
+                                        .text_color(muted)
+                                        .child("Nothing installed there yet."),
+                                ]
+                            } else {
+                                r.installs.iter().map(|l| div().child(l.clone())).collect()
+                            }),
+                        cx,
+                    ))
                     .into_any_element()
             }
         };
@@ -1200,8 +1257,13 @@ impl Render for ToolchainView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .px(space::S6)
+                    .py(space::S5)
                     .child(body),
             )
+            .children(self.render_footer(cx))
     }
 }

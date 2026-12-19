@@ -10,6 +10,7 @@
 //! clickable when the file exists); captured logs and console output with their
 //! truncation markers. Everything shown is bounded by the core (`Limits`).
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
@@ -63,7 +64,7 @@ pub fn render(
         Status::NotRun => ("NOT RUN", muted),
         _ => ("?", muted),
     };
-    let mut col = div().flex().flex_col().gap_2().p_3().text_sm();
+    let mut col = div().flex().flex_col().gap_2().p_3().text_ui();
 
     // Header.
     let title = match &v.describe {
@@ -78,16 +79,21 @@ pub fn render(
             .child(
                 div()
                     .px_1()
-                    .rounded_sm()
+                    .rounded(radius::SM)
                     .bg(status_color.opacity(0.2))
                     .text_color(status_color)
                     .font_weight(FontWeight::BOLD)
-                    .text_xs()
+                    .text_small()
                     .child(status_word),
             )
             .child(div().font_semibold().text_color(fg).child(title)),
     );
-    let mut meta = div().flex().flex_wrap().gap_3().text_xs().text_color(muted);
+    let mut meta = div()
+        .flex()
+        .flex_wrap()
+        .gap_3()
+        .text_small()
+        .text_color(muted);
     if let (Some(file), Some(path)) = (&v.file, &v.path) {
         let line = v.line.unwrap_or(1);
         meta = meta.child(
@@ -188,12 +194,12 @@ pub fn render(
     }
     col = col.child(actions);
     if v.rerun_test.is_some() || v.rerun_selection.is_some() {
-        col = col.child(div().text_xs().text_color(muted).child(v.rerun_caveat));
+        col = col.child(div().text_small().text_color(muted).child(v.rerun_caveat));
     }
     if let Some(cmd) = &v.rerun_test {
         col = col.child(
             div()
-                .text_xs()
+                .text_small()
                 .font_family(mono.clone())
                 .text_color(muted)
                 .child(format!("$ {}", cmd.display())),
@@ -215,7 +221,7 @@ pub fn render(
             (None, Some(m)) => format!("{}: {m}", f.kind),
             (None, None) => f.kind.clone(),
         };
-        fb = fb.child(div().text_xs().text_color(muted).child(head));
+        fb = fb.child(div().text_small().text_color(muted).child(head));
         if let Some(a) = &f.assertion {
             if let Some(m) = &a.assertion.message {
                 fb = fb.child(div().text_color(danger).child(m.clone()));
@@ -249,7 +255,7 @@ pub fn render(
                 ),
             ] {
                 if let Some(val) = val {
-                    fb = fb.child(div().text_xs().text_color(muted).child(label));
+                    fb = fb.child(div().text_small().text_color(muted).child(label));
                     fb = fb.child(code_block(
                         &mono,
                         border,
@@ -259,15 +265,20 @@ pub fn render(
                 }
             }
             if let Some(n) = note {
-                fb = fb.child(div().text_xs().text_color(warn).child(n));
+                fb = fb.child(div().text_small().text_color(warn).child(n));
             }
         } else if let Some(text) = &v.formatted {
-            fb = fb.child(div().text_xs().text_color(muted).child("ExUnit's report:"));
+            fb = fb.child(
+                div()
+                    .text_small()
+                    .text_color(muted)
+                    .child("ExUnit's report:"),
+            );
             fb = fb.child(code_block(&mono, border, text.clone().into(), Vec::new()));
         }
         // Frames by side.
         if !f.frames.is_empty() {
-            fb = fb.child(div().text_xs().text_color(muted).child("Stack"));
+            fb = fb.child(div().text_small().text_color(muted).child("Stack"));
             let mut frames = div().flex().flex_col();
             for (i, fr) in f.frames.iter().enumerate() {
                 let (side, prominent) = match &fr.class {
@@ -287,7 +298,7 @@ pub fn render(
                     .id(("frame", fi * 1000 + i))
                     .flex()
                     .gap_2()
-                    .text_xs()
+                    .text_small()
                     .font_family(mono.clone())
                     .text_color(if prominent { fg } else { muted })
                     .when(first, |d| d.font_weight(FontWeight::BOLD))
@@ -314,9 +325,9 @@ pub fn render(
 
     // Logs and console.
     if !v.logs.text.is_empty() {
-        col = col.child(div().text_xs().text_color(muted).child("Captured log"));
+        col = col.child(div().text_small().text_color(muted).child("Captured log"));
         if let Some(m) = v.logs.marker() {
-            col = col.child(div().text_xs().text_color(warn).child(m));
+            col = col.child(div().text_small().text_color(warn).child(m));
         }
         col = col.child(code_block(
             &mono,
@@ -330,7 +341,7 @@ pub fn render(
             div()
                 .flex()
                 .gap_2()
-                .text_xs()
+                .text_small()
                 .text_color(muted)
                 .child("Console output while it ran")
                 .when(!v.console_exclusive, |d| {
@@ -342,7 +353,7 @@ pub fn render(
                 }),
         );
         if let Some(m) = c.marker() {
-            col = col.child(div().text_xs().text_color(warn).child(m));
+            col = col.child(div().text_small().text_color(warn).child(m));
         }
         col = col.child(code_block(
             &mono,
@@ -352,7 +363,7 @@ pub fn render(
         ));
     }
     if !v.truncated.is_empty() {
-        col = col.child(div().text_xs().text_color(warn).child(format!(
+        col = col.child(div().text_small().text_color(warn).child(format!(
             "Cut by the test VM's bounds: {}",
             v.truncated.join(", ")
         )));
@@ -378,10 +389,10 @@ fn button(
         .gap_1()
         .px_2()
         .py(px(2.))
-        .rounded_sm()
+        .rounded(radius::SM)
         .border_1()
         .border_color(border)
-        .text_xs()
+        .text_small()
         .text_color(if enabled { fg } else { muted })
         .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
         .child(Icon::new(icon).xsmall())
@@ -403,11 +414,11 @@ fn code_block(
 ) -> Div {
     div()
         .p_2()
-        .rounded_md()
+        .rounded(radius::MD)
         .border_1()
         .border_color(border)
         .font_family(mono.clone())
-        .text_xs()
+        .text_small()
         .whitespace_normal()
         .child(StyledText::new(text).with_highlights(hl))
 }

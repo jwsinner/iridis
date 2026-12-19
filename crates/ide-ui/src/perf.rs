@@ -215,6 +215,16 @@ pub fn get_elapsed_ms() -> f64 {
         .map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0)
 }
 
+/// Some perf driver runs the app (no one is there to answer a dialog; ADR 0455).
+pub fn any_driver() -> bool {
+    crate::perf_edit::active()
+        || s2f_driver()
+        || app_driver()
+        || runtime_driver()
+        || terminal_driver().is_some()
+        || warm_driver().is_some()
+}
+
 /// `IRIDIS_PERF_WARM`: the `warm.first_run` driver (ADR 0403). `1` (or anything but `off`)
 /// turns warm-on-open on for this run (not saved; `envs = ["dev"]`, missing dependencies
 /// fetched), waits for the warm-up to finish, then starts the first user run (`mix run -e

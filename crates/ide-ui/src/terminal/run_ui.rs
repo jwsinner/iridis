@@ -6,6 +6,7 @@
 //! like credentials ([`ide_mix::run_config::looks_secret`]) are secret until the user
 //! unticks it.
 
+use crate::design::{TypeScale as _, radius};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
@@ -293,7 +294,7 @@ impl Render for ConfigForm {
                 .id(id)
                 .px_2()
                 .py(px(2.))
-                .rounded_sm()
+                .rounded(radius::SM)
                 .border_1()
                 .border_color(if on { fg } else { border })
                 .text_color(if on { fg } else { muted })
@@ -358,7 +359,7 @@ impl Render for ConfigForm {
             .flex()
             .flex_col()
             .gap_2()
-            .text_sm()
+            .text_ui()
             .child(
                 div()
                     .flex()
@@ -371,7 +372,7 @@ impl Render for ConfigForm {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_xs()
+                    .text_small()
                     .child(label("Runs"))
                     .child(kind_btn("kind-mix", "Mix task", Kind::Mix, cx))
                     .child(kind_btn(
@@ -389,7 +390,13 @@ impl Render for ConfigForm {
                     .child(label("Command"))
                     .child(div().flex_1().child(Input::new(&self.command))),
             )
-            .child(div().pl(px(104.)).text_xs().text_color(muted).child(hint))
+            .child(
+                div()
+                    .pl(px(104.))
+                    .text_small()
+                    .text_color(muted)
+                    .child(hint),
+            )
             .child(
                 div()
                     .flex()
@@ -402,10 +409,17 @@ impl Render for ConfigForm {
                     .flex()
                     .items_center()
                     .child(label("Environment"))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(
-                        "Set on top of the toolchain's. Secret values are never saved: they \
+                    .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_small()
+                        .text_color(muted)
+                        .child(
+                            "Set on top of the toolchain's. Secret values are never saved: they \
                          are asked for once per session and kept in memory only.",
-                    )),
+                        ),
+                ),
             )
             .child(env)
             .child(
