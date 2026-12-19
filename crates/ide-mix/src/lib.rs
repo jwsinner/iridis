@@ -54,6 +54,7 @@ pub mod decl;
 pub mod doctor;
 pub mod env;
 pub mod format;
+pub mod generators;
 pub mod inspect;
 pub mod jobs;
 pub mod launch_env;
