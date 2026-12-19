@@ -371,3 +371,16 @@ fn osc52_copies_but_never_reads_the_clipboard() {
     e.take_replies(&mut out);
     assert!(out.is_empty(), "clipboard reads are refused");
 }
+
+#[test]
+fn cursor_line_is_the_live_row_at_the_cursor() {
+    let mut e = emu(4, 40);
+    e.feed(b"Compiling 1 file (.ex)\r\n\x1b[36m:ok\x1b[0m\r\niex(3)> ");
+    assert_eq!(e.cursor_line(), ("iex(3)>".to_owned(), 8));
+    e.feed(b"Enum.ma");
+    assert_eq!(e.cursor_line(), ("iex(3)> Enum.ma".to_owned(), 15));
+    // Scrolled back: still the live row.
+    e.feed(b"\r\n\r\n\r\n\r\n\r\niex(4)> ");
+    e.scroll(3);
+    assert_eq!(e.cursor_line().0, "iex(4)>");
+}

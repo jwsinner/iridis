@@ -1006,3 +1006,71 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Generation:** runs in a staging folder that is renamed into place. Cancel or failure leaves nothing behind.
   - **Opening:** the new project opens trusted, without the trust dialog.
   - **Verified:** Phoenix + Postgres + Oban passes `mix test`.
+- **C-10 ready to merge** (ADRs 0470–0474, `docs/perf/c-10-iteration.md`). Saving never
+  restarts a VM. The IDE learns that the running app loaded a change from Mix's own compile
+  pub/sub: a loopback listener in `ide-runtime::mix_events`, started with the first session
+  and matched to it by the VM's OS pid. Console output is the fallback for compile errors,
+  `:noop` and Elixir before 1.18. Nothing runs in the user's VM. "Recompile in IEx" types
+  `recompile` only at an empty `iex(N)>` prompt, in trusted folders. Phoenix reloads on the
+  next request as before. The console header and terminal tab show the state: *saved ·
+  Recompile*, *reloaded · 0.16 s*, *compile error* or *compiled elsewhere*. `s2f.app` on
+  phoenix (save → the frame showing *reloaded*): the IDE's share is p95 70 ms on software
+  and 71 ms on Intel at load 7–25. The rest is the Phoenix compile in the VM, 120–135 ms
+  at low load, so the total p50 is 164–187 ms. The perf driver makes its request once the
+  edit is on disk, as a browser's live reload would. The new
+  suite counter `vm.restart` is 0. For the lead: the `s2f-app-phoenix` scenario,
+  `s2f.app.ide` p95 ≤ 100 ms on phoenix, `vm.restart` = 0 on e2e-suite, the manifest
+  entries (ADRs 0472–0473), and a `ctrl-alt-r` Recompile binding for U-01 (ADR 0471).
+- **C-10 merged** (ADRs 0470–0474, `docs/perf/c-10-iteration.md`).
+  - **Saving never restarts a VM.** Reloaded state comes from Mix's own compile broadcast
+    (Elixir 1.18+), counted only from the session's own VM, with console output as the
+    fallback.
+  - **IEx:** "Recompile in IEx" (Ctrl/Cmd+Alt+R, binding applied by the lead) sends
+    `recompile` at an idle prompt, in trusted folders only.
+  - **Phoenix** relies on its code reloader. A badge in the run header shows saved, next
+    request, then reloaded.
+  - **`s2f.app` IDE share:** p95 70 ms on software and 71 ms on Intel, with toolchain
+    compile p50 147 and 245 ms. `vm.restart` was 0 in 44 runs.
+  - **Lead applied** ADRs 0472/0473: the `s2f-app-phoenix` scenario, the `s2f.app.ide`
+    budget (p95 ≤ 100 ms on phoenix), the `vm.restart` budget (0 on e2e-suite), and the
+    manifest entries.
+  - **Follow-ups:** a rare badge race under heavy load, and a per-file "not loaded yet"
+    marker.
+- **DBG-01 done** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, prototype in
+  `spikes/dbg-01/`).
+  - **Decision:** our own non-stop debugger agent on OTP's `erl_debugger`, for OTP 29+.
+    - Only the process that hits a breakpoint pauses; the rest of the app keeps serving.
+    - A module is recompiled with debug info only while it holds a breakpoint, then
+      restored.
+    - Variables show under their Elixir names.
+    - The protocol is our framed channel, not DAP.
+  - **Prototype** on the Phoenix fixture: a breakpoint in a controller, hit by a real
+    request, shows the stack and `conn`/`products`. Step into, out and over work.
+    20 concurrent requests are served while the process is paused. A breakpoint inside a
+    one-line fn stops the catalog Agent, and its blocked callers and queued calls are
+    listed.
+  - **Numbers:**
+    - Hit to client: p50 0.2 ms. Step: p50 0.9 ms.
+    - `+D` costs nothing measurable.
+    - Arming a breakpoint takes 5.8 ms median.
+  - **Findings:**
+    - OTP 28.5 aborts loading some debug-compiled Elixir under `+D`, so the debugger needs
+      OTP 29 (one click via C-14).
+    - WhatsApp's `edb` 1.0 freezes the whole node and has no Elixir mapping, so it is a
+      reference only.
+  - **The epic is now DBG-02…DBG-12:** agent core, protocol and session, stepping,
+    variables and eval, Elixir line fidelity (pipelines), BEAM-only features (mailboxes,
+    callers about to time out, break on raise and crash, call history), debug a test,
+    debug the running app, UI, remote nodes, and `:int` (later).
+  - **For the lead to apply:** the proposed `debug.*` budgets, as exact TOML in ADR 0494.
+- **DBG-01 merged** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, `spikes/dbg-01/`).
+  - **Engine:** our own, built on OTP's native `erl_debugger`, for OTP 29+. `edb` pauses the whole node at every stop and is kept as a reference only. The `:int` fallback is deferred to DBG-12.
+  - **Prototype, on the Phoenix fixture:** a real request stops in a controller action, with the stack and Elixir-named variables; step into, over and out and continue all work. Twenty concurrent requests are served while that process is paused.
+  - **Latency:** break-to-client p95 0.31–0.39 ms; step p95 ≤ 2.1 ms.
+  - **Overhead:** `+D` alone shows no measurable cost. Modules are instrumented on demand only while they hold a breakpoint (median 5.8 ms to arm).
+  - **OTP 28:** under `+D` it aborts the VM on some debug-compiled Elixir modules (reproducer in the spike), so debugging needs OTP 29.
+  - **Lead applied** ADR 0494: the `debug.break`, `debug.step`, `debug.instrument` and `debug.idle_overhead` budgets on `phoenix`.
+  - **Next:** DBG-02 → DBG-11 refined in tickets.md.
+  - **Not yet reported upstream** (outward-facing): the OTP 28 crash.
+- **OTP 28 crash write-up** (`docs/upstream/otp-28-beam-debug-info-literal-abort.md`): a standalone reproducer with no Elixir needed (`spikes/dbg-01/repro/otp28_dbg_literal_abort.escript`). It aborts on OTP 28.5.0.10 under `+D`, and loads without `+D` and on OTP 29.2. Related to erlang/otp#10557, which was closed and fixed for OTP 29 only, so the draft is written as a comment there. The founder files it.
+- **Debugger stays Iridis-only for now** (founder decision): no DAP adapter or separate package through the alpha. The engine is kept separable, so release can be revisited with the licence decision (F-02).

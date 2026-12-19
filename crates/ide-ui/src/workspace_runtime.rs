@@ -42,6 +42,7 @@ impl RuntimeUi {
         let service = cx.new(RuntimeService::new);
         let console = cx.new(|cx| ConsoleView::new(service.clone(), window, cx));
         let subs = vec![
+            cx.observe(&service, |this, _, cx| this.iterate_runtime_changed(cx)),
             cx.subscribe_in(
                 &service,
                 window,
@@ -58,6 +59,16 @@ impl RuntimeUi {
                     }
                     ConsoleEvent::Notice(n) => {
                         this.status.update(cx, |s, cx| s.notice(n.clone(), cx))
+                    }
+                    ConsoleEvent::Recompile => {
+                        let key = this
+                            .runtime
+                            .service
+                            .read(cx)
+                            .slot
+                            .as_ref()
+                            .map(|s| crate::iterate::SessionKey::Runtime(s.serial));
+                        this.recompile(key, cx)
                     }
                 },
             ),
@@ -149,6 +160,7 @@ impl Workspace {
         if let Some(Aux::Runtime { view, .. }) = &self.aux {
             view.update(cx, |v, cx| v.set_runnable(trusted, blocked.clone(), cx));
         }
+        self.maybe_drive_app(window, cx);
         if perf::runtime_driver()
             && self.runtime.driver == Driver::Idle
             && trusted
@@ -193,6 +205,7 @@ impl Workspace {
             }
             RuntimeEvent::Started => {
                 self.lsp_ui.bottom = Some(Bottom::Console);
+                self.iterate_runtime_started(cx);
                 cx.notify();
             }
             RuntimeEvent::Open(req) => {
@@ -251,6 +264,7 @@ impl Workspace {
                 cx.notify();
             }
             RuntimeEvent::Ready => {
+                self.iterate_runtime_ready(window, cx);
                 if self.runtime.driver == Driver::Started {
                     // The project's application (its 10,000 workers) runs: the first,
                     // full refresh.

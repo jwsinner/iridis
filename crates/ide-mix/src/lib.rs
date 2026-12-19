@@ -38,6 +38,12 @@
 //! - [`format`]: `mix format` on an unsaved buffer (stdin, the file's path for the right
 //!   `.formatter.exs`), the fallback when Expert cannot format; trusted only.
 //!
+//! Ticket C-10:
+//!
+//! - [`reload`]: the fast iteration loop: how a running session loads saved code (IEx
+//!   `recompile`, Phoenix's code reloader, nothing), its state for the UI, the console
+//!   output it reads and the IEx prompt check; nothing here restarts a VM.
+//!
 //! Ticket C-16:
 //!
 //! - [`new_project`]: the New Project wizard's core: templates and options, the exact
@@ -62,6 +68,7 @@ pub mod manager;
 pub mod new_project;
 pub mod probe;
 pub mod project;
+pub mod reload;
 mod run;
 pub mod run_config;
 pub mod search;

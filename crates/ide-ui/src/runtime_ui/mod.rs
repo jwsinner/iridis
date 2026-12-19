@@ -426,6 +426,8 @@ pub struct RuntimeService {
     ticker: Option<Task<()>>,
     term_size: PtySize,
     last_uptime_s: u64,
+    /// Where the readers send reload-relevant output (C-10; set by the workspace).
+    pub reload_tx: Option<crate::iterate::Sink>,
     _quit: Option<Subscription>,
 }
 
@@ -487,6 +489,7 @@ impl RuntimeService {
                 cols: 100,
             },
             last_uptime_s: 0,
+            reload_tx: None,
             _quit: Some(quit),
         }
     }
@@ -503,6 +506,22 @@ impl RuntimeService {
             return None;
         }
         s.run.as_ref()?.client()
+    }
+
+    /// Whether the run's process tree includes OS process `pid` (the VM that sent a Mix
+    /// compile notification; C-10): the root on Unix (`mix`/`iex` exec into the VM),
+    /// else the tree's live members.
+    pub fn owns_pid(&self, serial: u64, pid: u32) -> bool {
+        let Some(slot) = self.slot.as_ref().filter(|s| s.serial == serial) else {
+            return false;
+        };
+        if slot.status.identity.root_pid == pid {
+            return true;
+        }
+        slot.run
+            .as_ref()
+            .and_then(|r| r.process().live_processes().ok())
+            .is_some_and(|ps| ps.iter().any(|p| p.pid == pid))
     }
 
     /// The VM's own node name (for PIDs of the tree and table).
@@ -624,6 +643,11 @@ impl RuntimeService {
     ) {
         let boot = Some(boot);
         self.serial += 1;
+        let reload_key = crate::iterate::SessionKey::Runtime(self.serial);
+        let reload_tap = |tx: &Option<crate::iterate::Sink>| {
+            tx.clone()
+                .map(|tx| crate::iterate::OutputTap::new(reload_key, tx))
+        };
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
         let diag = Arc::new(Mutex::new(DiagFeed::default()));
         let wanted = Arc::new(AtomicBool::new(kind != RunKind::Plain));
@@ -642,7 +666,13 @@ impl RuntimeService {
                     view_wake();
                 });
                 let (d, wd) = (diag.clone(), wanted.clone());
-                let tap: ide_term::session::Tap = Box::new(move |chunk| feed_diag(&d, &wd, chunk));
+                let mut out_tap = reload_tap(&self.reload_tx);
+                let tap: ide_term::session::Tap = Box::new(move |chunk| {
+                    feed_diag(&d, &wd, chunk);
+                    if let Some(t) = out_tap.as_mut() {
+                        t.feed(chunk);
+                    }
+                });
                 let session = match pty.take_reader() {
                     Some(reader) => Session::start(reader, writer, emu, wake, Some(tap)),
                     // No reader: an empty screen that never fills.
@@ -664,6 +694,7 @@ impl RuntimeService {
                     let Some(r) = r else { continue };
                     let (b, d, wd, wk) =
                         (buf.clone(), diag.clone(), wanted.clone(), wake_tx.clone());
+                    let mut out_tap = reload_tap(&self.reload_tx);
                     let name = if i == 0 {
                         "iridis-run-stdout"
                     } else {
@@ -672,6 +703,9 @@ impl RuntimeService {
                     spawn_reader(name, r, move |chunk| {
                         lock(&b).push(chunk);
                         feed_diag(&d, &wd, chunk);
+                        if let Some(t) = out_tap.as_mut() {
+                            t.feed(chunk);
+                        }
                         let _ = wk.try_send(());
                     });
                 }
@@ -704,6 +738,7 @@ impl RuntimeService {
             nodes_fp: 0,
         });
         self.reset_models();
+        perf::mark(Phase::RunVmStarted);
         cx.emit(RuntimeEvent::Started);
         self.ensure_ticker(cx);
     }

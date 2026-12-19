@@ -608,6 +608,16 @@ commands** (Ctrl+P) in the middle, Run, Run All Tests and the panel toggles on t
   `<keys> <action> [context]`, for example `ctrl-e QuickOpen`, or `ctrl-p none` to free a
   key. The file lists every action. It applies when Iridis next starts.
 
+## Save and reload without restarting (C-10)
+
+1. Open `fixtures/phoenix` (trusted), start the app's run (`mix phx.server`), and open
+   http://localhost:4000/products.
+2. Edit a template or controller and save. The run's header shows *saved · next request*.
+   Reload the page: the change appears, the header shows *reloaded*, and the VM was never
+   restarted.
+3. Start IEx (from the Run dock or a terminal tab), edit a module, save, then press Ctrl+Alt+R
+   (Recompile in IEx). It sends `recompile` only at an idle `iex>` prompt.
+
 ## Known limitations
 
 - **Terminal:** no search in the terminal, no IME composition (type with a plain keyboard

@@ -102,11 +102,25 @@ pub enum Phase {
     /// The Application view (C-03, ADR 0420) shows the folder's apps, modules and
     /// functions from the workspace index for the first time.
     AppBrowserReady = 37,
+    /// The IDE asked a running app to load a saved change (C-10, ADR 0472): the Recompile
+    /// action typed `recompile` into IEx, or the perf driver sent the request that stands in
+    /// for the user's browser reload (a Phoenix code reloader recompiles on requests).
+    /// Starts the app's part of `s2f.app` (toolchain time: the VM compiles).
+    AppReloadRequested = 38,
+    /// Mix's compile notification from the running app's own VM reached the IDE (C-10, ADR
+    /// 0470; marked on the listener thread): the VM has loaded the change.
+    AppCompiled = 39,
+    /// perf driver only (`IRIDIS_PERF_APP`): the app's HTTP response shows the change.
+    AppResponseOk = 40,
+    /// A VM of the user's app started (a Run, Run in IEx, or a run configuration of IEx,
+    /// `phx.server` or a long-running Mix task). `cargo xtask perf-e2e` counts starts beyond
+    /// the first of each run across the suite as `vm.restart` (C-10, ADR 0473; budget 0).
+    RunVmStarted = 41,
 }
 
 impl Phase {
     /// Every phase, in discriminant order.
-    pub const ALL: [Phase; 38] = [
+    pub const ALL: [Phase; 42] = [
         Phase::ProcessStart,
         Phase::FirstFrame,
         Phase::WorkspaceRestored,
@@ -145,6 +159,10 @@ impl Phase {
         Phase::RuntimeRefreshFullWorkers,
         Phase::RuntimeRefreshIncrementalWorkers,
         Phase::AppBrowserReady,
+        Phase::AppReloadRequested,
+        Phase::AppCompiled,
+        Phase::AppResponseOk,
+        Phase::RunVmStarted,
     ];
 
     /// The stable name written to trace files.
@@ -188,6 +206,10 @@ impl Phase {
             Phase::RuntimeRefreshFullWorkers => "runtime.refresh.full.workers",
             Phase::RuntimeRefreshIncrementalWorkers => "runtime.refresh.incremental.workers",
             Phase::AppBrowserReady => "app.browser_ready",
+            Phase::AppReloadRequested => "app.reload_requested",
+            Phase::AppCompiled => "app.compiled",
+            Phase::AppResponseOk => "app.response_ok",
+            Phase::RunVmStarted => "run.vm_started",
         }
     }
 

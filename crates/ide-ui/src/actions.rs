@@ -55,6 +55,7 @@ actions!(
         RenameEntry,
         DeleteEntry,
         OpenIex,
+        Recompile,
         GoToDefinition,
         FindReferences,
         NavigateBack,
@@ -201,6 +202,8 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-f5", NextChange, ws),
         KeyBinding::new("shift-alt-f5", PreviousChange, ws),
         KeyBinding::new(sk!("shift-g"), ShowChanges, ws),
+        // Recompile in IEx (C-10; ADR 0471): sends `recompile` at an idle `iex>` prompt.
+        KeyBinding::new(sk!("alt-r"), Recompile, ws),
         KeyBinding::new("up", picker::SelectPrev, pk),
         KeyBinding::new("down", picker::SelectNext, pk),
         KeyBinding::new("ctrl-p", picker::SelectPrev, pk),
@@ -592,6 +595,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "iex -S mix repl console shell interactive elixir open iex terminal",
         shortcut: "",
         action: || Box::new(OpenIex),
+    },
+    CommandSpec {
+        name: "Recompile in IEx",
+        aliases: "recompile reload iex hot code reload load saved changes c-10",
+        shortcut: "",
+        action: || Box::new(Recompile),
     },
     CommandSpec {
         name: "Run Plain (without the runtime helper)",
