@@ -174,7 +174,11 @@ pub fn shop() -> &'static Shop {
         .unwrap();
         // DBG-07's lab: a GenServer, a module never instrumented, a controller that raises.
         let support = repo().join("crates/ide-debug/tests/support");
-        std::fs::copy(support.join("beam_lab.ex"), dir.join("lib/shop/beam_lab.ex")).unwrap();
+        std::fs::copy(
+            support.join("beam_lab.ex"),
+            dir.join("lib/shop/beam_lab.ex"),
+        )
+        .unwrap();
         std::fs::copy(
             support.join("beam_lab_controller.ex"),
             dir.join("lib/shop_web/controllers/beam_lab_controller.ex"),

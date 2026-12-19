@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use super::{CommandError, Kind, Model, ProcessHandle, now_ns};
 use crate::decode::beam::{
-    self as dbeam, CallersMsg, CrashedMsg, HistoryPage, HistoryStoppedMsg, HoldMsg,
-    MailboxMsg, OptionsMsg, RaisedMsg, RecordingMsg,
+    self as dbeam, CallersMsg, CrashedMsg, HistoryPage, HistoryStoppedMsg, HoldMsg, MailboxMsg,
+    OptionsMsg, RaisedMsg, RecordingMsg,
 };
 use crate::decode::{Limits, Text, WirePid};
 use crate::features::Feature;
@@ -351,7 +351,8 @@ impl Model {
     /// The engine answered DEBUG_INFO: the options go out again when it has them and the
     /// IDE asked for something else than its defaults.
     pub(super) fn beam_attached(&mut self) {
-        let has = self.features.has(Feature::BreakOnRaise) || self.features.has(Feature::CrashEvents);
+        let has =
+            self.features.has(Feature::BreakOnRaise) || self.features.has(Feature::CrashEvents);
         let o = self.beam.options;
         if has && o != BeamOptions::default() {
             self.push_req(
@@ -414,7 +415,11 @@ impl Model {
         match (k, a) {
             (BeamKind::Mailbox(pid), BeamAnswer::Mailbox(m)) => {
                 // Only while it is paused (an answer after the resume is dropped).
-                if self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid)).is_ok() {
+                if self
+                    .paused
+                    .binary_search_by(|p| p.handle.pid.cmp(&pid))
+                    .is_ok()
+                {
                     put(&mut self.beam_mut().mailboxes, pid, Arc::new(m));
                 }
             }
@@ -437,8 +442,11 @@ impl Model {
                 self.beam_mut().applied = Some(o.options);
             }
             (BeamKind::Recording, BeamAnswer::Recording(r)) => {
-                let mut pids: Vec<ProcId> =
-                    r.recording.iter().map(|p| self.proc_id(&r.text, *p)).collect();
+                let mut pids: Vec<ProcId> = r
+                    .recording
+                    .iter()
+                    .map(|p| self.proc_id(&r.text, *p))
+                    .collect();
                 pids.sort();
                 pids.dedup();
                 self.beam_mut().recording = pids;

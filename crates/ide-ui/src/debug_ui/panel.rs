@@ -51,6 +51,7 @@ pub struct DebugPanel {
     frames: UniformListScrollHandle,
     vars: UniformListScrollHandle,
     bps: UniformListScrollHandle,
+    beam: super::beam::Lists,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -65,6 +66,7 @@ impl DebugPanel {
             frames: UniformListScrollHandle::new(),
             vars: UniformListScrollHandle::new(),
             bps: UniformListScrollHandle::new(),
+            beam: super::beam::Lists::default(),
             focus: cx.focus_handle(),
             _sub: sub,
         }
@@ -73,6 +75,14 @@ impl DebugPanel {
     /// The panel's focus.
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    pub(super) fn service(&self) -> &Entity<DebugService> {
+        &self.service
+    }
+
+    pub(super) fn beam_lists(&self) -> &super::beam::Lists {
+        &self.beam
     }
 }
 
@@ -148,9 +158,12 @@ impl DebugPanel {
         let running = matches!(s.start, Start::Running(_) | Start::Starting);
         const NOT_PAUSED: &str = "select a paused process";
         const NO_ENGINE: &str = "not supported by the attached debug engine yet";
+        let raise_stop = s.step_refused();
         let need = |f: Feature| -> Result<(), &'static str> {
             if !attached || !paused {
                 Err(NOT_PAUSED)
+            } else if let Some(why) = raise_stop {
+                Err(why)
             } else if s.has(f) {
                 Ok(())
             } else {
@@ -294,6 +307,8 @@ impl DebugPanel {
                 || Box::new(DebugDetach),
                 cx,
             ))
+            .child(divider(cx))
+            .child(self.raise_toggle(cx))
             .child(ui::spacer())
             .child(
                 div()
@@ -548,12 +563,14 @@ impl DebugPanel {
                 n => format!("{n} messages waiting"),
             };
             let step = pp.stop.paused.step;
-            let why = match step.map(|st| st.kind) {
-                Some(StepKind::Over) => "after Step Over",
-                Some(StepKind::Into) => "after Step Into",
-                Some(StepKind::Out) => "after Step Out",
-                Some(StepKind::RunTo) => "at the cursor (Run to Cursor)",
-                None => "at a breakpoint",
+            let raise = super::beam::raise_text(pp);
+            let why = match (step.map(|st| st.kind), &raise) {
+                (Some(StepKind::Over), _) => "after Step Over".to_owned(),
+                (Some(StepKind::Into), _) => "after Step Into".to_owned(),
+                (Some(StepKind::Out), _) => "after Step Out".to_owned(),
+                (Some(StepKind::RunTo), _) => "at the cursor (Run to Cursor)".to_owned(),
+                (None, Some(_)) => "at a raise (Break on Raise)".to_owned(),
+                (None, None) => "at a breakpoint".to_owned(),
             };
             let continued = step.is_some_and(|st| st.from.is_some());
             let via = if continued {
@@ -561,8 +578,13 @@ impl DebugPanel {
             } else {
                 ""
             };
+            let raised = raise
+                .as_deref()
+                .map(|r| format!("\nIt is {r}; it can only continue"))
+                .unwrap_or_default();
             let tip: SharedString =
-                format!("{label} {pid}\nPaused {why} in {at}{line}{since}\n{mail}{via}").into();
+                format!("{label} {pid}\nPaused {why} in {at}{line}{since}{raised}\n{mail}{via}")
+                    .into();
             let weak = self.service.downgrade();
             out.push(
                 div()
@@ -580,6 +602,8 @@ impl DebugPanel {
                     .child(
                         Icon::new(if step.is_some() {
                             Lucide::StepForward
+                        } else if raise.is_some() {
+                            Lucide::Zap
                         } else {
                             Lucide::CirclePause
                         })
@@ -589,6 +613,8 @@ impl DebugPanel {
                             p.text_subtle
                         } else if step.is_some() {
                             p.info
+                        } else if raise.is_some() {
+                            p.danger
                         } else {
                             p.warning
                         }),
@@ -1011,8 +1037,11 @@ impl DebugPanel {
     }
 
     fn tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.service.read(cx).tab;
+        if let Some(body) = self.beam_tab_body(tab, cx) {
+            return body;
+        }
         let s = self.service.read(cx);
-        let tab = s.tab;
         let empty = |icon_name: Icon, title: &str, body: &str, cx: &App| {
             ui::empty_state(icon_name, title.to_owned(), body.to_owned(), cx).into_any_element()
         };
@@ -1086,19 +1115,19 @@ impl DebugPanel {
             Tab::Mailbox => empty(
                 Icon::new(IconName::Inbox),
                 "Mailbox",
-                "Messages waiting for the paused process, with their senders, plus its links and monitors. Not reported by the attached debug engine yet.",
+                "Messages waiting for the paused process, with their senders, plus its links and monitors. Available while debugging, when the engine reports it.",
                 cx,
             ),
             Tab::Callers => empty(
                 Icon::new(Lucide::PhoneIncoming),
                 "Waiting Callers",
-                "Processes blocked in a call to the paused process, and how long until their call times out. Not reported by the attached debug engine yet.",
+                "Processes blocked in a call to the paused process, and how long until their call times out. Available while debugging, when the engine reports it.",
                 cx,
             ),
             Tab::History => empty(
                 Icon::new(Lucide::Clock),
                 "Call History",
-                "The calls and returns that led to this stop. Not recorded by the attached debug engine yet.",
+                "The calls and returns that led to this stop. Available while debugging, when the engine records them.",
                 cx,
             ),
         }
@@ -1233,9 +1262,10 @@ impl DebugPanel {
         let n = self.service.read(cx).latest_notice()?.clone();
         let (glyph, color) = match n.kind {
             NoticeKind::Paused => (Icon::new(Lucide::CirclePause), p.info),
-            NoticeKind::Raised => (Icon::new(IconName::TriangleAlert), p.warning),
+            NoticeKind::Raised => (Icon::new(Lucide::Zap), p.warning),
             NoticeKind::Crashed => (Icon::new(IconName::CircleX), p.danger),
         };
+        let clickable = n.handle.is_some() || n.open.is_some() || n.crash.is_some();
         let service = self.service.downgrade();
         Some(
             div()
@@ -1250,15 +1280,24 @@ impl DebugPanel {
                 .border_color(p.border)
                 .text_small()
                 .text_color(p.text_muted)
-                .when(n.handle.is_some(), |d| {
-                    d.cursor_pointer().hover(|st| st.bg(p.hover))
-                })
+                .when(clickable, |d| d.cursor_pointer().hover(|st| st.bg(p.hover)))
                 .child(glyph.size(icon::XS).text_color(color))
                 .child(div().flex_1().min_w_0().truncate().child(n.text.clone()))
                 .on_click(move |_, _, cx| {
                     if let Some(h) = n.handle {
                         service.update(cx, |s, cx| s.select(h, cx)).ok();
+                        return;
                     }
+                    service
+                        .update(cx, |s, cx| {
+                            if let Some(id) = n.crash {
+                                s.show_crash(id, cx);
+                            }
+                            if let Some(src) = n.open.clone() {
+                                cx.emit(DebugEvent::Open(src));
+                            }
+                        })
+                        .ok();
                 }),
         )
     }

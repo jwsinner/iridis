@@ -189,7 +189,10 @@ fn callers_mailbox_and_hold(s: &DebugSession, vm: &mut Vm, cart: (u32, u32)) -> 
     // Another message: no stop.
     vm.cmd("beam call {\"a\", 5000}");
     assert_eq!(wait_result(vm, "a"), "ok");
-    assert!(s.snapshot().paused.is_empty(), "{{:add, \"a\"}} does not match");
+    assert!(
+        s.snapshot().paused.is_empty(),
+        "{{:add, \"a\"}} does not match"
+    );
 
     // The matching message stops the cart; a second caller queues behind it.
     let b = pid_of(&vm.cmd("beam call {\"b\", 5000}"), "caller");
@@ -239,7 +242,10 @@ fn callers_mailbox_and_hold(s: &DebugSession, vm: &mut Vm, cart: (u32, u32)) -> 
     assert!(!cb.queued, "b's call is the one being handled");
     assert!(cc.queued && cc.exact, "c called after the pause");
     // Soonest to time out first.
-    assert!(cs.windows(2).all(|w| w[0].remaining_ms <= w[1].remaining_ms));
+    assert!(
+        cs.windows(2)
+            .all(|w| w[0].remaining_ms <= w[1].remaining_ms)
+    );
     eprintln!("callers answered in {callers_ms:.1} ms");
 
     // The mailbox: c's call, with its sender; the callers monitor the cart.
@@ -340,9 +346,16 @@ fn history_beside_user_dbg_and_overhead(s: &DebugSession, vm: &mut Vm, cart: Pro
     until(s, "not recording", |snap| !snap.beam.records(cart.pid));
     vm.cmd("beam call {\"f\", 5000}");
     assert_eq!(wait_result(vm, "f"), "ok");
-    assert_eq!(dbg_reaches(vm, dbg1 + 1), dbg1 + 1, "the user's :dbg outlives ours");
+    assert_eq!(
+        dbg_reaches(vm, dbg1 + 1),
+        dbg1 + 1,
+        "the user's :dbg outlives ours"
+    );
     vm.cmd("beam dbg_stop nil");
-    eprintln!("ok  a user :dbg session alongside saw all its {} events", dbg1 + 1);
+    eprintln!(
+        "ok  a user :dbg session alongside saw all its {} events",
+        dbg1 + 1
+    );
 
     // Overhead: a GenServer call every 100 µs (≈ 16k trace events a second, under the
     // rate guard), each timed in the VM; recording off, then on.
@@ -353,7 +366,10 @@ fn history_beside_user_dbg_and_overhead(s: &DebugSession, vm: &mut Vm, cart: Pro
     until(s, "recording", |snap| snap.beam.records(cart.pid));
     let on = bench(vm, n, 100);
     let snap = s.snapshot();
-    assert!(snap.beam.records(cart.pid), "the rate guard did not stop it");
+    assert!(
+        snap.beam.records(cart.pid),
+        "the rate guard did not stop it"
+    );
     let (p50_off, p50_on) = (pct(&off, 50.0), pct(&on, 50.0));
     let (p99_off, p99_on) = (pct(&off, 99.0), pct(&on, 99.0));
     eprintln!(
@@ -406,16 +422,22 @@ fn crash_event(s: &DebugSession, vm: &mut Vm, cart: (u32, u32), h: ProcessHandle
     assert_eq!(c.kind.map(|k| t.get(k)), Some("Elixir.KeyError"));
     // An Erlang `{badkey, K}`, named as Elixir names it, with KeyError's message.
     let msg = c.message.map(|m| t.get(m)).unwrap_or("");
-    assert!(msg.starts_with("key {:missing, ") && msg.ends_with(" not found"), "{msg}");
+    assert!(
+        msg.starts_with("key {:missing, ") && msg.ends_with(" not found"),
+        "{msg}"
+    );
     assert_eq!(c.registered_name.map(|n| t.get(n)), Some(CART));
     assert!(
-        c.stack
-            .iter()
-            .any(|e| e.mfa.is_some_and(|m| t.get(m.function) == "handle_cast")
-                && e.line == Some(line_of(LAB, "crash"))),
+        c.stack.iter().any(
+            |e| e.mfa.is_some_and(|m| t.get(m.function) == "handle_cast")
+                && e.line == Some(line_of(LAB, "crash"))
+        ),
         "the stack has handle_cast at the crash line"
     );
-    assert_eq!(c.last_message.map(|m| t.get(m)), Some("{:\"$gen_cast\", :crash}"));
+    assert_eq!(
+        c.last_message.map(|m| t.get(m)),
+        Some("{:\"$gen_cast\", :crash}")
+    );
     assert!(c.history_total > 0 && !c.history.is_empty());
     let last = c.history.last().unwrap();
     eprintln!(
@@ -430,7 +452,9 @@ fn crash_event(s: &DebugSession, vm: &mut Vm, cart: (u32, u32), h: ProcessHandle
         t.get(last.mfa.function)
     );
     assert!(
-        c.history.iter().any(|e| t.get(e.mfa.function) == "handle_cast"),
+        c.history
+            .iter()
+            .any(|e| t.get(e.mfa.function) == "handle_cast"),
         "the history has the crashing handle_cast"
     );
     assert!(
@@ -440,7 +464,10 @@ fn crash_event(s: &DebugSession, vm: &mut Vm, cart: (u32, u32), h: ProcessHandle
         "generated reflection is not recorded"
     );
     let snap = s.snapshot();
-    assert!(!snap.beam.records(h.pid), "a crashed process is no longer recorded");
+    assert!(
+        !snap.beam.records(h.pid),
+        "a crashed process is no longer recorded"
+    );
 }
 
 fn same_w(p: ide_debug::decode::WirePid, b: (u32, u32)) -> bool {
@@ -456,7 +483,10 @@ fn raise_in_a_controller(s: &DebugSession, vm: &mut Vm) {
     let file = source(CTRL);
     s.set_breakpoint(&file, ok_line, &module_of(CTRL, ok_line), Scope::Any)
         .unwrap();
-    assert_eq!(resolved(s, CTRL, ok_line), (Status::Verified, Some(ok_line)));
+    assert_eq!(
+        resolved(s, CTRL, ok_line),
+        (Status::Verified, Some(ok_line))
+    );
     let opts = BeamOptions {
         break_on_raise: true,
         ..BeamOptions::default()
@@ -518,7 +548,11 @@ fn raise_in_a_controller(s: &DebugSession, vm: &mut Vm) {
     });
     assert!(snap.paused(p.handle).is_some());
     s.resume(p.handle).unwrap();
-    assert_eq!(req.join().unwrap(), 500, "the exception went on after continue");
+    assert_eq!(
+        req.join().unwrap(),
+        500,
+        "the exception went on after continue"
+    );
 
     // An uninstrumented project module: a notice.
     vm.cmd("beam load_other nil");

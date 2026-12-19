@@ -61,7 +61,9 @@ fn beam(bytes: &[u8], lim: &Limits) -> usize {
     ok += usize::from(d::callers(bytes, lim).is_ok_and(|x| {
         tl(&x.text)
             && x.servers.len() <= 64
-            && x.servers.iter().all(|s| x.callers_of(s).len() <= lim.max_list)
+            && x.servers
+                .iter()
+                .all(|s| x.callers_of(s).len() <= lim.max_list)
     }));
     ok += usize::from(d::hold(bytes, lim).is_ok_and(|x| tl(&x.text)));
     ok += usize::from(d::options(bytes, lim).is_ok());

@@ -26,8 +26,8 @@ use crate::wire::{self, MessageTarget, ProcId, Scope, StepKind, encode, event, m
 
 pub mod beam;
 
-pub use beam::{BeamCommand, BeamState, Notice, NoticeKind};
 use beam::{BeamAnswer, BeamKind};
+pub use beam::{BeamCommand, BeamState, Notice, NoticeKind};
 
 /// Most DEBUG requests the session keeps outstanding; the rest wait in its queue. The
 /// connection's limit (16) is shared with the runtime views' requests.

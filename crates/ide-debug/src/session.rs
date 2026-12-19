@@ -30,8 +30,8 @@ use ide_runtime::helper::{
 
 use crate::decode::{self, Limits};
 use crate::model::{
-    Answer, BeamCommand, Command, CommandError, DebugSnapshot, Kind, Model, ProcessHandle,
-    Reply, Request, SourceCheck,
+    Answer, BeamCommand, Command, CommandError, DebugSnapshot, Kind, Model, ProcessHandle, Reply,
+    Request, SourceCheck,
 };
 use crate::wire::{self, BeamOptions, Scope, StepKind, method};
 

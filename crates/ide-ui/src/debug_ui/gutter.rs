@@ -209,6 +209,9 @@ pub fn tooltip(snap: &DebugSnapshot, file: &Path, line: u32) -> Option<String> {
         ide_debug::wire::Scope::Any => "",
         ide_debug::wire::Scope::Process(_) => " · one process only",
         ide_debug::wire::Scope::Name(_) => " · one registered process only",
+        ide_debug::wire::Scope::Message { .. } => {
+            " · while its GenServer handles a matching message"
+        }
     };
     Some(match &b.state {
         BpState::Unarmed => format!(

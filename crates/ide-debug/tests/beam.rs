@@ -350,7 +350,10 @@ fn options_raise_stops_mailbox_callers_hold_history_and_notices() {
     assert!(c.message.is_none());
     assert_eq!(c.stack[0].line, Some(30));
     assert_eq!(c.history[0].kind, HistoryKind::Exception);
-    assert!(!s.beam.records(h.pid), "a crashed process is no longer recorded");
+    assert!(
+        !s.beam.records(h.pid),
+        "a crashed process is no longer recorded"
+    );
     let id = s.beam.notices[0].id;
     d.dismiss_notice(Some(id)).unwrap();
     until(&d, "dismissed", |s| s.beam.notices.len() == 1);
@@ -378,7 +381,10 @@ fn message_scopes_are_checked_then_encoded() {
     let s = until(&d, "refused", |s| s.last_error.is_some());
     assert!(matches!(
         s.last_error.as_deref(),
-        Some(CommandError::Failed { method: method::BREAKPOINT_SET, .. })
+        Some(CommandError::Failed {
+            method: method::BREAKPOINT_SET,
+            ..
+        })
     ));
     assert!(s.breakpoints.is_empty(), "nothing stored");
 

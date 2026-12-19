@@ -21,6 +21,7 @@
 //! on their row) without taking the selection. When the selected one resumes, the most
 //! recently paused remaining process is selected.
 
+pub mod beam;
 pub mod gutter;
 pub mod inline;
 pub mod launch;
@@ -63,16 +64,14 @@ pub enum Start {
 }
 
 /// A notification about a process (ADR 0556). `Raised` and `Crashed` come from DBG-07's
-/// events; the slot is here so the panel and status bar already show them.
+/// events (ADR 0608).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
     /// A process paused that is not the selected one.
     Paused,
-    /// An exception was raised (break on raise).
-    #[expect(dead_code, reason = "DBG-07's engine sends raise events")]
+    /// An exception left uninstrumented project code (with Break on Raise).
     Raised,
     /// A project process crashed.
-    #[expect(dead_code, reason = "DBG-07's engine sends crash events")]
     Crashed,
 }
 
@@ -87,6 +86,11 @@ pub struct Notice {
     pub text: SharedString,
     /// When.
     pub at: Instant,
+    /// Where a click goes when there is no paused process (the raise's function, the
+    /// crash's line).
+    pub open: Option<FrameSource>,
+    /// A crash notice: its id in the snapshot's notices (a click shows its report).
+    pub crash: Option<u64>,
 }
 
 /// The right-hand tabs of the panel.
@@ -226,6 +230,8 @@ pub struct DebugService {
     pub bound: Option<u64>,
     /// The right-hand tab.
     pub tab: Tab,
+    /// Mailboxes, callers, history, notices (DBG-07).
+    pub beam: beam::BeamUi,
     last_error: Option<usize>,
     _wake: Option<Task<()>>,
     tick: Option<Task<()>>,
@@ -257,6 +263,7 @@ impl DebugService {
             start: Start::Idle,
             bound: None,
             tab: Tab::Variables,
+            beam: beam::BeamUi::default(),
             last_error: None,
             _wake: None,
             tick: None,
@@ -277,6 +284,7 @@ impl DebugService {
         self.start = Start::Idle;
         self.bound = None;
         self.notices.clear();
+        self.beam = beam::BeamUi::default();
         cx.emit(DebugEvent::Marks);
         cx.notify();
     }
@@ -538,7 +546,9 @@ impl DebugService {
             self.open_groups.clear();
         }
         self.unseen.retain(|p| *p != h.pid);
+        self.beam.crash = None;
         self.sync_tree(cx);
+        self.beam_sync(cx);
         if let Some(src) = self.frame_source(0) {
             cx.emit(DebugEvent::Open(src));
         }
@@ -577,6 +587,7 @@ impl DebugService {
     /// Shows tab `t`.
     pub fn set_tab(&mut self, t: Tab, cx: &mut Context<Self>) {
         self.tab = t;
+        self.beam_sync(cx);
         cx.notify();
     }
 
@@ -741,7 +752,11 @@ impl DebugService {
         {
             self.unseen.clear();
         }
+        if !Arc::ptr_eq(&old.beam, &snap.beam) {
+            self.beam_notices();
+        }
         self.sync_tree(cx);
+        self.beam_sync(cx);
         self.ensure_tick(cx);
         if marks {
             cx.emit(DebugEvent::Marks);
@@ -756,12 +771,18 @@ impl DebugService {
             .zip(p.stop.paused.line)
             .map(|(f, l)| format!(" at {f}:{l}"))
             .unwrap_or_default();
-        self.notices.push(Notice {
+        self.push_notice(Notice {
             kind: NoticeKind::Paused,
             handle: Some(p.handle),
             text: format!("{label} paused{at}").into(),
             at: Instant::now(),
+            open: None,
+            crash: None,
         });
+    }
+
+    fn push_notice(&mut self, n: Notice) {
+        self.notices.push(n);
         if self.notices.len() > NOTICES {
             self.notices.remove(0);
         }
@@ -938,5 +959,6 @@ fn empty_snapshot() -> DebugSnapshot {
         stats: Default::default(),
         last_error: None,
         features: ide_debug::features::Features::NONE,
+        beam: Arc::new(Default::default()),
     }
 }

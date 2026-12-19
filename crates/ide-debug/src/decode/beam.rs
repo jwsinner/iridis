@@ -440,14 +440,15 @@ pub fn callers(payload: &[u8], lim: &Limits) -> Result<CallersMsg, DecodeError> 
     let t = tree(payload, lim)?;
     let r = t.root();
     let mut d = Ctx::new(&t, lim);
-    let l = t.map_get(r, "servers").ok_or(DecodeError::Shape("servers"))?;
+    let l = t
+        .map_get(r, "servers")
+        .ok_or(DecodeError::Shape("servers"))?;
     let mut all = Vec::new();
     let servers = d.page(l, 64, |d, s| {
-        let pid = d
-            .t
-            .map_get(s, "pid")
-            .and_then(|n| d.pid(n))
-            .ok_or(DecodeError::Shape("server pid"))?;
+        let pid =
+            d.t.map_get(s, "pid")
+                .and_then(|n| d.pid(n))
+                .ok_or(DecodeError::Shape("server pid"))?;
         let start = all.len() as u32;
         if let Some(cl) = d.t.map_get(s, "callers") {
             let cs = d.page(cl, d.lim.max_list, |d, c| d.caller(c))?;
@@ -636,7 +637,10 @@ impl Ctx<'_> {
         }
         let mut out = Vec::with_capacity(keep);
         for &e in &elems[..keep] {
-            if !matches!(t.get(e), Term::Map { .. } | Term::Binary { .. } | Term::Atom(_)) {
+            if !matches!(
+                t.get(e),
+                Term::Map { .. } | Term::Binary { .. } | Term::Atom(_)
+            ) {
                 return Err(DecodeError::Shape("unexpected list element"));
             }
             out.push(f(self, e)?);

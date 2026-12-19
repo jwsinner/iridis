@@ -173,7 +173,10 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn err(&self, message: &'static str) -> PatternError {
-        PatternError { at: self.i, message }
+        PatternError {
+            at: self.i,
+            message,
+        }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -545,7 +548,10 @@ mod tests {
         );
         assert_eq!(
             parse("[id: 1_000]").unwrap(),
-            Pattern::List(vec![Pattern::Tuple(vec![atom("id"), Pattern::Int(1000)])], None)
+            Pattern::List(
+                vec![Pattern::Tuple(vec![atom("id"), Pattern::Int(1000)])],
+                None
+            )
         );
         assert_eq!(
             parse("%{\"id\" => _, name: n, :k => nil}").unwrap(),
@@ -591,7 +597,9 @@ mod tests {
     #[test]
     fn encodes_the_engine_spec() {
         let mut w = EtfWriter::new();
-        parse("{:add, [k | _], %{1 => \"x\"}}").unwrap().encode(&mut w);
+        parse("{:add, [k | _], %{1 => \"x\"}}")
+            .unwrap()
+            .encode(&mut w);
         let bytes = w.finish();
         let t = ide_runtime::helper::TermTree::decode(&bytes).unwrap();
         let r = t.root();
