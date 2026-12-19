@@ -1,6 +1,6 @@
 %% DBG-01 spike client: drives iridis_dbg over its {packet,4} ETF socket from another OS
 %% process (standing in for the IDE) and runs the acceptance scenario against the Phoenix
-%% fixture. Run: escript dbgctl.erl scenario <agent port> <http port> [iterations]
+%% fixture (docs/perf/dbg-01-spike.md). Run with no arguments for the subcommands.
 -module(dbgctl).
 -mode(compile).
 -export([main/1]).
@@ -51,7 +51,10 @@ main(["instrument-only", AgentPort, App]) ->
     io:format("~b modules instrumented~n", [length([x || {_, #{recompiled := true}} <- Rs])]),
     halt(0);
 main(_) ->
-    io:format("usage: dbgctl.erl scenario <agent port> <http port> [iterations]~n"),
+    io:format("usage: dbgctl.erl scenario <agent port> <http port> [iterations]~n"
+              "       dbgctl.erl instrument-app <agent port> <app>   (time, then restore)~n"
+              "       dbgctl.erl instrument-only <agent port> <app>~n"
+              "       dbgctl.erl break <agent port> <module> <line> [dummy]~n"),
     halt(2).
 
 connect(Port) ->

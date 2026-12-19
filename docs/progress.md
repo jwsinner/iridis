@@ -946,3 +946,30 @@ Running log of ticket work, decisions and deviations, newest first.
   `packages` fixture description now lists the multi-line tuple shape.
 - **Debugger made an alpha must-have** (founder, 2026-12-18: "state of the art ... if we have to build our own, I'm okay with that"). Epic DBG-00 and spike DBG-01 queued next, ahead of C-17. OTP 28+ `erl_debugger` (native breakpoints, no interpretation) and WhatsApp's Apache-2.0 `edb` are the leads to evaluate against `:int`.
 - **C-18 queued** (founder idea): a live macro expansion viewer. Call-site expansion step by step; authoring mode re-expands a `defmacro` from the unsaved buffer against a chosen call; `unquote` ↔ output highlighting; hygiene shown; runs in a scratch VM, trusted folders only.
+- **DBG-01 done** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, prototype in
+  `spikes/dbg-01/`).
+  - **Decision:** our own non-stop debugger agent on OTP's `erl_debugger`, for OTP 29+.
+    - Only the process that hits a breakpoint pauses; the rest of the app keeps serving.
+    - A module is recompiled with debug info only while it holds a breakpoint, then
+      restored.
+    - Variables show under their Elixir names.
+    - The protocol is our framed channel, not DAP.
+  - **Prototype** on the Phoenix fixture: a breakpoint in a controller, hit by a real
+    request, shows the stack and `conn`/`products`. Step into, out and over work.
+    20 concurrent requests are served while the process is paused. A breakpoint inside a
+    one-line fn stops the catalog Agent, and its blocked callers and queued calls are
+    listed.
+  - **Numbers:**
+    - Hit to client: p50 0.2 ms. Step: p50 0.9 ms.
+    - `+D` costs nothing measurable.
+    - Arming a breakpoint takes 5.8 ms median.
+  - **Findings:**
+    - OTP 28.5 aborts loading some debug-compiled Elixir under `+D`, so the debugger needs
+      OTP 29 (one click via C-14).
+    - WhatsApp's `edb` 1.0 freezes the whole node and has no Elixir mapping, so it is a
+      reference only.
+  - **The epic is now DBG-02…DBG-12:** agent core, protocol and session, stepping,
+    variables and eval, Elixir line fidelity (pipelines), BEAM-only features (mailboxes,
+    callers about to time out, break on raise and crash, call history), debug a test,
+    debug the running app, UI, remote nodes, and `:int` (later).
+  - **For the lead to apply:** the proposed `debug.*` budgets, as exact TOML in ADR 0494.
