@@ -28,8 +28,10 @@
 -define(PROTOCOL_VSN, 1).
 %% Capability bits: 1 = node monitor events, 2 = state snapshots, 4 = process metadata,
 %% 8 = incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`; ADR 0292),
-%% 16 = SOURCE (ADR 0295), 32 = STATE `path`/`offset` (ADR 0294).
+%% 16 = SOURCE (ADR 0295), 32 = STATE `path`/`offset` (ADR 0294); 64 = DEBUG methods, set
+%% only on OTP 29+ with `+D` (iridis_dbg:available/0; ADR 0525).
 -define(CAPS, 63).
+-define(CAP_DEBUG, 64).
 %% Largest payload accepted from the host. Requests are small maps.
 -define(MAX_PAYLOAD, 65536).
 -define(ENCODING_ETF, 1).
@@ -57,6 +59,7 @@
 -define(EV_NODE_DOWN, 16#0202).
 
 -define(HDR(Kind, Flags, Method, Id, Seq), Kind:8, Flags:8, Method:16, Id:32, Seq:64).
+-define(IS_DEBUG(M), (M >= 16#0301 andalso M =< 16#03FF)).
 
 -record(st, {
     sock :: gen_tcp:socket(),
@@ -126,7 +129,15 @@ restore_erl_aflags() ->
     end,
     os:unsetenv(Var).
 
-modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term].
+modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term,
+              iridis_dbg, iridis_dbg_guard, iridis_dbg_compile, iridis_dbg_table, iridis_dbg_vars,
+              iridis_dbg_channel].
+
+caps() ->
+    case catch iridis_dbg:available() of
+        true -> ?CAPS bor ?CAP_DEBUG;
+        _ -> ?CAPS
+    end.
 
 report(Text) ->
     catch io:put_chars(standard_error, ["iridis_helper: ", Text, "\n"]),
@@ -165,7 +176,7 @@ connect(PortS, TokenS) ->
 
 handshake(S, Token) ->
     Agent = iolist_to_binary(["iridis_helper/", ?VSN, " OTP-", erlang:system_info(otp_release)]),
-    Hello = <<"IRCH", 1:16, 1:16, ?PROTOCOL:16, ?PROTOCOL_VSN:16, ?CAPS:64, ?MAX_PAYLOAD:32,
+    Hello = <<"IRCH", 1:16, 1:16, ?PROTOCOL:16, ?PROTOCOL_VSN:16, (caps()):64, ?MAX_PAYLOAD:32,
               ?ENCODING_ETF:8, 0:24, Token/binary, Agent/binary>>,
     case gen_tcp:send(S, <<?HDR(?KIND_HELLO, 0, 0, 0, 0), Hello/binary>>) of
         ok ->
@@ -238,6 +249,12 @@ handle(St = #st{sock = S}) ->
         {nodedown, Node, Info} ->
             Reason = iridis_helper_term:bound_small(proplists:get_value(nodedown_reason, Info)),
             {continue, event(?EV_NODE_DOWN, {node_down, Node, node_type(Info), Reason}, St)};
+        {iridis_dbg_event, _Agent, Event} ->
+            %% Debug engine events (iridis_dbg), framed by its channel adapter.
+            case iridis_dbg_channel:encode_event(Event) of
+                {ok, Method, Payload} -> {continue, send(?KIND_EVENT, 0, Method, 0, Payload, St)};
+                error -> {continue, St}
+            end;
         _Other ->
             {continue, St}
     end.
@@ -302,6 +319,8 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
             {ok, error_reply(Id, ?E_BUSY, <<"too many requests in flight">>, <<>>, St)};
         false ->
             case decode_params(Payload) of
+                {ok, Params} when ?IS_DEBUG(Method) ->
+                    debug_request(Method, Id, Params, St);
                 {ok, Params} ->
                     case iridis_helper_ops:inline(Method, Params) of
                         {reply, Result} ->
@@ -323,6 +342,29 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
                 error ->
                     {ok, error_reply(Id, iridis_helper_ops:bad_request(), <<"malformed request parameters">>, <<>>, St)}
             end
+    end.
+
+%% DEBUG methods (ADR 0525): the debug engine's agent holds the breakpoint state, so it
+%% answers them, in the order they arrived (iridis_dbg_channel decodes them and sends them
+%% to it from here); a worker of the usual kind waits for its answer, so deadlines, CANCEL
+%% and the in-flight limit apply unchanged. Without the capability they are unknown.
+debug_request(Method, Id, Params, St = #st{workers = W, by_mon = ByMon}) ->
+    case catch iridis_dbg:available() of
+        true ->
+            {Pid, MRef} = spawn_monitor(fun() -> exit({iridis_result, iridis_dbg_channel:await()}) end),
+            case iridis_dbg_channel:submit(self(), Pid, Method, Params) of
+                ok ->
+                    Deadline = iridis_helper_ops:deadline(Method, Params),
+                    TRef = erlang:start_timer(Deadline, self(), {deadline, Id}),
+                    {ok, St#st{workers = W#{Id => {Pid, MRef, TRef, Method}},
+                               by_mon = ByMon#{MRef => Id}}};
+                {error, Code, Msg, Detail} ->
+                    exit(Pid, kill),
+                    erlang:demonitor(MRef, [flush]),
+                    {ok, error_reply(Id, Code, Msg, Detail, St)}
+            end;
+        _ ->
+            {ok, error_reply(Id, ?E_UNKNOWN_METHOD, <<"unknown method">>, <<>>, St)}
     end.
 
 %% Request parameters are ETF maps. `safe` refuses to create atoms (or funs), so nothing

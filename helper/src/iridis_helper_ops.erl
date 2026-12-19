@@ -124,10 +124,18 @@ info() ->
        os_pid => bin(os:getpid()),
        process_count => erlang:system_info(process_count),
        process_limit => erlang:system_info(process_limit),
+       %% native | no_plus_d | otp_too_old | unavailable (DBG-02, ADR 0525; additive key)
+       debugger => debugger_status(),
        limits => #{process_rows => ?PROCESS_ROWS, children => ?CHILDREN,
                    state_timeout_ms => ?STATE_TIMEOUT, depth => 8, elements => 100,
                    binary_bytes => 4096, response_bytes => ?RESPONSE_BUDGET,
                    max_children => ?MAX_CHILDREN, max_state_memory => ?MAX_STATE_MEMORY}}}.
+
+debugger_status() ->
+    case catch iridis_dbg:status() of
+        S when is_atom(S) -> S;
+        _ -> unavailable
+    end.
 
 %% The helper starts before Elixir does (its -s runs first), so the elixir application may
 %% not be loaded yet: read the version from elixir.app on the code path instead.

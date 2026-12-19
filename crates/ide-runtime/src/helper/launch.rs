@@ -26,8 +26,33 @@ pub const HELPER_VSN: &str = "0.2.0";
 /// Variable holding the original `ERL_AFLAGS` for the helper to restore: `1<value>` or `0`.
 pub const RESTORE_VAR: &str = "IRIDIS_RUNTIME_ERL_AFLAGS";
 
-/// The committed beams (compiled by OTP 27's `erlc +deterministic`).
-pub const BEAMS: [(&str, &[u8]); 3] = [
+/// The committed beams (compiled by OTP 27's `erlc +deterministic`): the helper and the
+/// debug engine (`iridis_dbg*`, loaded at boot, started only on a DEBUG request; ADR 0525).
+pub const BEAMS: [(&str, &[u8]); 9] = [
+    (
+        "iridis_dbg.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg.beam"),
+    ),
+    (
+        "iridis_dbg_channel.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg_channel.beam"),
+    ),
+    (
+        "iridis_dbg_compile.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg_compile.beam"),
+    ),
+    (
+        "iridis_dbg_guard.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg_guard.beam"),
+    ),
+    (
+        "iridis_dbg_table.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg_table.beam"),
+    ),
+    (
+        "iridis_dbg_vars.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg_vars.beam"),
+    ),
     (
         "iridis_helper.beam",
         include_bytes!("../../../../helper/ebin/iridis_helper.beam"),

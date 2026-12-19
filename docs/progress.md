@@ -1074,3 +1074,35 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Not yet reported upstream** (outward-facing): the OTP 28 crash.
 - **OTP 28 crash write-up** (`docs/upstream/otp-28-beam-debug-info-literal-abort.md`): a standalone reproducer with no Elixir needed (`spikes/dbg-01/repro/otp28_dbg_literal_abort.escript`). It aborts on OTP 28.5.0.10 under `+D`, and loads without `+D` and on OTP 29.2. Related to erlang/otp#10557, which was closed and fixed for OTP 29 only, so the draft is written as a comment there. The founder files it.
 - **Debugger stays Iridis-only for now** (founder decision): no DAP adapter or separate package through the alpha. The engine is kept separable, so release can be revisited with the licence decision (F-02).
+- **DBG-02** debug agent core (ADRs 0520–0526, `docs/debug-protocol.md`,
+  `docs/perf/dbg-02-agent.md`, gated test `crates/ide-runtime/tests/debug_elixir.rs`):
+  - **Engine** in `helper/src/` (`iridis_dbg`, `_guard`, `_compile`, `_table`, `_vars`),
+    OTP-only and separable from Iridis (ADR 0526): a plain-message API, schema version 1.
+    One adapter, `iridis_dbg_channel`, maps it to the helper's channel (DEBUG requests
+    0x0301–0x0309, events 0x0401–0x0405, capability bit 6 only on OTP 29+ with `+D`).
+  - **Never paused without an IDE:** a guard process is the node's `erl_debugger` and the
+    only holder of resume funs; detach, a lost connection or an agent crash resumes
+    everyone and frees the slot. **Never purges:** soft purge only; old code in use gives
+    INSTRUMENT_PENDING and a 1 s retry. **Never runs user code in the agent:** frames and
+    `inspect` previews are read in short-lived readers with a deadline and a pure fallback.
+  - **Breakpoints:** set/clear/list by module and line, resolved to verified, moved or
+    unverified (with the reason), scoped to a pid or a registered name; modules instrumented
+    on demand and restored to their exact disk bytes; re-instrumented after a reload.
+  - **Acceptance on `phoenix` (OTP 29.2):** the spike's scenario (`_params`, `conn`, then
+    `products`; 20 concurrent requests served while paused; continue → 200), the one-line fun
+    in the catalog Agent, detach with two paused processes, restore with MD5 equal and a
+    pending load that completes once the process moves on, a second debugger told the holder.
+  - **`debug.instrument`:** p95 42.6 ms (median of 3 runs, load 14–18; budget 100 ms).
+  - **Old OTP:** on OTP 27 and 28 no capability; the helper's gated suites unchanged.
+  - **Pending:** the gated test on macOS and Windows (founder steps added).
+- **DBG-02 merged** (ADRs 0520–0526, `docs/debug-protocol.md`, `docs/perf/dbg-02-agent.md`).
+  - **Debug agent in the helper:** a separable engine that depends only on OTP, plus one channel adapter.
+  - **The guard process** holds every resume fun, so no process stays paused without an IDE.
+  - **Instrumentation:**
+    - on demand, with soft purge only and the exact `.beam` restored by MD5;
+    - exact line tables with verified, moved or unverified resolution;
+    - Elixir-named variables, read in throwaway reader processes with secrets masked;
+    - process-scoped breakpoints.
+  - **`debug.instrument`:** p95 42.6 ms (budget 100 ms).
+  - **Gated tests:** pass on OTP 29.2. OTP 27 and 28 get no debugger capability, and their existing suites are unchanged.
+  - **Pending:** the macOS and Windows runs, with founder steps in the demo READMEs.
