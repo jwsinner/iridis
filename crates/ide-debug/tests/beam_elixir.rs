@@ -37,7 +37,9 @@ use ide_debug::decode::{Status, StopReason};
 use ide_debug::features::Feature;
 use ide_debug::model::{CommandError, DebugSnapshot, NoticeKind, Paused, ProcessHandle};
 use ide_debug::session::{DebugSession, wait_for};
-use ide_debug::wire::{BeamOptions, MessageTarget, ProcId, Scope};
+use ide_debug::wire::{
+    BeamOptions, BreakpointOptions, HitCount, HitMode, MessageTarget, ProcId, Scope,
+};
 use ide_runtime::helper::TermTree;
 use phoenix::*;
 
@@ -172,13 +174,22 @@ fn beam_only_on_phoenix() {
 fn callers_mailbox_and_hold(s: &DebugSession, vm: &mut Vm, cart: (u32, u32)) -> ProcessHandle {
     let line = line_of(LAB, "add");
     let file = source(LAB);
-    s.set_breakpoint(
+    // Built on DBG-05's options: the scope goes with them, and a hit outside the scope is
+    // not counted (only the first matching message stops).
+    s.set_breakpoint_with(
         &file,
         line,
         &module_of(LAB, line),
         Scope::Message {
             target: MessageTarget::Name(CART.into()),
             pattern: "{:add, \"b\"}".into(),
+        },
+        BreakpointOptions {
+            hit_count: Some(HitCount {
+                mode: HitMode::Exactly,
+                n: 1,
+            }),
+            ..BreakpointOptions::default()
         },
     )
     .unwrap();
@@ -555,15 +566,27 @@ fn raise_in_a_controller(s: &DebugSession, vm: &mut Vm) {
     );
 
     // An uninstrumented project module: a notice.
+    // The recorder arms newly loaded modules on its 1 s tick (ADR 0603): a raise in the first
+    // second after the load may go unnoticed, so the call is repeated a few times.
     vm.cmd("beam load_other nil");
     std::thread::sleep(Duration::from_millis(1300));
     let before = s.snapshot().beam.notices.len();
-    vm.cmd("beam other 3");
-    let snap = until(s, "raise notice", |snap| {
+    let raised = |snap: &DebugSnapshot| {
         snap.beam.notices[before.min(snap.beam.notices.len())..]
             .iter()
             .any(|n| matches!(&n.kind, NoticeKind::Raised(_)))
-    });
+    };
+    let mut tries = 0;
+    let snap = loop {
+        tries += 1;
+        vm.cmd("beam other 3");
+        match wait_for(s, Duration::from_millis(1500), raised) {
+            Ok(snap) => break (*snap).clone(),
+            Err(_) if tries < 4 => {}
+            Err(_) => break until(s, "raise notice", raised),
+        }
+    };
+    eprintln!("raise notice after {tries} call(s)");
     let r = snap.beam.notices[before..]
         .iter()
         .find_map(|n| match &n.kind {

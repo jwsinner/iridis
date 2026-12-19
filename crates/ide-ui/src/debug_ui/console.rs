@@ -203,6 +203,8 @@ pub struct BpEditing {
     pub line: u32,
     /// Its options.
     pub options: BreakpointOptions,
+    /// Which processes it stops (DBG-07).
+    pub scope: Scope,
     /// The engine's latest condition or log error.
     pub error: Option<SharedString>,
     /// Hits counted for its hit count.
@@ -377,21 +379,24 @@ impl DebugService {
         p.watch(id).map(Outcome::of)
     }
 
-    /// Sets the options of the breakpoint at `file`:`line`, or sets a breakpoint there with
-    /// them (in `module`) when there is none.
+    /// Sets the options and scope of the breakpoint at `file`:`line`, or sets a breakpoint
+    /// there with them (in `module`) when there is none.
     pub fn apply_breakpoint_options(
         &mut self,
         file: PathBuf,
         line: u32,
         module: Option<String>,
         options: BreakpointOptions,
+        scope: Scope,
         cx: &mut Context<Self>,
     ) {
-        let exists = self.snap.breakpoint_at(&file, line).is_some();
-        if exists {
-            let r = match self.session(cx) {
-                Some(s) => s.set_breakpoint_options(&file, line, options),
-                None => return,
+        if let Some(b) = self.snap.breakpoint_at(&file, line) {
+            // A new scope re-sets the breakpoint in its own module (DBG-07).
+            let rescope = (b.scope != scope).then(|| self.snap.module(b.module).to_owned());
+            let r = match (self.session(cx), rescope) {
+                (Some(s), Some(m)) => s.set_breakpoint_with(file, line, &m, scope, options),
+                (Some(s), None) => s.set_breakpoint_options(&file, line, options),
+                (None, _) => return,
             };
             self.command(r, cx);
             return;
@@ -403,7 +408,7 @@ impl DebugService {
             return;
         };
         let r = match self.session(cx) {
-            Some(s) => s.set_breakpoint_with(file, line, &module, Scope::Any, options),
+            Some(s) => s.set_breakpoint_with(file, line, &module, scope, options),
             None => return,
         };
         self.command(r, cx);
@@ -418,6 +423,7 @@ impl DebugService {
                 path: self.snap.file(b.file).to_path_buf(),
                 line: b.line,
                 options: b.options.clone(),
+                scope: b.scope.clone(),
                 error: b.report.last_error.as_deref().map(|e| e.to_owned().into()),
                 count: b.report.count,
             })

@@ -71,7 +71,7 @@ stop(Beam) ->
 -spec policy(map(), map()) -> ok.
 policy(Policy, Beam) ->
     case maps:get(trace, Beam, undefined) of
-        T when is_pid(T) -> T ! {policy, Policy}, ok;
+        T when is_pid(T) -> iridis_dbg_trace:policy(T, Policy);
         _ -> ok
     end.
 
@@ -121,11 +121,12 @@ request({mailbox, Pid, Off, Lim}, {ReplyTo, Tag}, Beam, #{secret := Secret})
     {noreply, Beam};
 request({callers, Pids}, {ReplyTo, Tag}, Beam, _Ctx)
   when is_list(Pids), length(Pids) =< 64 ->
-    to(watch, {callers, [P || P <- Pids, is_pid(P)], ReplyTo, Tag}, Beam);
+    Ps = [P || P <- Pids, is_pid(P)],
+    to(watch, fun(W) -> W ! {callers, Ps, ReplyTo, Tag}, ok end, Beam);
 request({hold_callers, Pid, Hold}, {ReplyTo, Tag}, Beam, #{paused := Paused})
   when is_pid(Pid), is_boolean(Hold) ->
     case is_map_key(Pid, Paused) orelse not Hold of
-        true -> to(watch, {hold, Pid, Hold, ReplyTo, Tag}, Beam);
+        true -> to(watch, fun(W) -> W ! {hold, Pid, Hold, ReplyTo, Tag}, ok end, Beam);
         false -> {{error, not_paused}, Beam}
     end;
 request({options, Opts}, _From, Beam0, _Ctx) when is_map(Opts) ->
@@ -149,21 +150,23 @@ request({options, Opts}, _From, Beam0, _Ctx) when is_map(Opts) ->
      Beam};
 request({history_start, Pids}, {ReplyTo, Tag}, Beam, _Ctx)
   when is_list(Pids), length(Pids) =< 16 ->
-    to(trace, {history_start, [P || P <- Pids, is_pid(P), node(P) =:= node()], ReplyTo, Tag},
-       Beam);
+    Local = [P || P <- Pids, is_pid(P), node(P) =:= node()],
+    to(trace, fun(T) -> iridis_dbg_trace:history_start(T, Local, {ReplyTo, Tag}) end, Beam);
 request({history_stop, Which}, {ReplyTo, Tag}, Beam, _Ctx)
   when Which =:= all; is_list(Which) ->
-    to(trace, {history_stop, Which, ReplyTo, Tag}, Beam);
+    to(trace, fun(T) -> iridis_dbg_trace:history_stop(T, Which, {ReplyTo, Tag}) end, Beam);
 request({history, Pid, Before, Lim}, {ReplyTo, Tag}, Beam, _Ctx)
   when is_pid(Pid), Before =:= latest orelse is_integer(Before),
        is_integer(Lim), Lim > 0 ->
-    to(trace, {history, Pid, Before, min(Lim, ?MAX_PAGE), ReplyTo, Tag}, Beam).
+    Page = min(Lim, ?MAX_PAGE),
+    to(trace, fun(T) -> iridis_dbg_trace:history(T, Pid, Before, Page, {ReplyTo, Tag}) end,
+       Beam).
 
-to(Key, Msg, Beam) ->
+to(Key, Send, Beam) ->
     case maps:get(Key, Beam, undefined) of
         P when is_pid(P) ->
             case is_process_alive(P) of
-                true -> P ! Msg, {noreply, Beam};
+                true -> ok = Send(P), {noreply, Beam};
                 false -> {{error, beam_unavailable}, Beam}
             end;
         _ ->
@@ -388,7 +391,7 @@ caught_by([{_No, _MFA, _Line, Slots} | Rest]) ->
 -spec raise_stopped(pid(), term()) -> ok.
 raise_stopped(Pid, Reason) ->
     case erlang:whereis(iridis_dbg_trace) of
-        T when is_pid(T) -> T ! {raise_stopped, Pid, Reason}, ok;
+        T when is_pid(T) -> iridis_dbg_trace:raise_stopped(T, Pid, Reason);
         _ -> ok
     end.
 

@@ -29,6 +29,7 @@ pub mod launch;
 pub mod panel;
 pub(crate) mod perf;
 pub mod present;
+pub mod scope;
 pub mod value;
 
 use std::path::{Path, PathBuf};

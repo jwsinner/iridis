@@ -30,7 +30,13 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([start/3, init/4, options/2]).
+%% The API (ADR 0603): a trace engine with no tie to the debugger's agent beyond `Agent`, the
+%% pid whose exit ends it and that its events name. C-20 (tracing in the running app) starts
+%% one the same way. Asynchronous: `From = {ReplyTo, Tag}` gets `{iridis_dbg_reply, Tag, R}`;
+%% events go to `Owner` as `{iridis_dbg_event, Agent, {raised | crashed | history_stopped, Map}}`.
+-export([start/3, stop/2, options/2, policy/2, history_start/3, history_stop/3, history/5,
+         raise_stopped/3]).
+-export([init/4]).
 
 -define(NAME, iridis_dbg_trace).
 -define(RING, 1000).
@@ -44,7 +50,9 @@
 -define(MAX_NOTICES, 20).
 -define(DEDUPE_MS, 2000).
 -define(MERGE_MS, 100).
--define(TICK_MS, 2000).
+%% New and reloaded modules are armed on this tick: a scan of the loaded modules' MD5s
+%% (erlang:loaded/0, about 0.4 ms for 1,300 modules; code:all_loaded/0 costs 4 ms).
+-define(TICK_MS, 1000).
 %% Crash events carry the last events of the history.
 -define(CRASH_HISTORY, 200).
 -define(PREVIEW, 160).
@@ -101,10 +109,46 @@ start(Agent, Owner, Secret) ->
         {error, trace_timeout}
     end.
 
-%% Options: raise_notices, crash_events (booleans). Asynchronous.
+%% Ends the recorder started by Agent (its trace sessions are destroyed).
+-spec stop(pid(), pid()) -> ok.
+stop(T, Agent) ->
+    T ! {stop, Agent},
+    ok.
+
+%% Options: raise_notices, crash_events (booleans).
 -spec options(pid(), map()) -> ok.
 options(T, Opts) ->
     T ! {options, Opts},
+    ok.
+
+%% Which modules and processes are the project's: #{root, packages} (the step policy's).
+-spec policy(pid(), map()) -> ok.
+policy(T, Policy) ->
+    T ! {policy, Policy},
+    ok.
+
+%% Record the call history of Pids (local, at most 16 at a time): {ok, #{recording => [Pid]}}.
+-spec history_start(pid(), [pid()], {pid(), term()}) -> ok.
+history_start(T, Pids, {ReplyTo, Tag}) ->
+    T ! {history_start, Pids, ReplyTo, Tag},
+    ok.
+
+%% Stop recording Pids (or all); their rings stay readable.
+-spec history_stop(pid(), [pid()] | all, {pid(), term()}) -> ok.
+history_stop(T, Which, {ReplyTo, Tag}) ->
+    T ! {history_stop, Which, ReplyTo, Tag},
+    ok.
+
+%% A page of Pid's history: up to Lim events before sequence number Before (or latest).
+-spec history(pid(), pid(), integer() | latest, pos_integer(), {pid(), term()}) -> ok.
+history(T, Pid, Before, Lim, {ReplyTo, Tag}) ->
+    T ! {history, Pid, Before, Lim, ReplyTo, Tag},
+    ok.
+
+%% Pid stopped at a raise (a breakpoint did): skip the notice its frames would give.
+-spec raise_stopped(pid(), pid(), term()) -> ok.
+raise_stopped(T, Pid, Reason) ->
+    T ! {raise_stopped, Pid, Reason},
     ok.
 
 -spec init(pid(), pid(), fun(), {pid(), reference()}) -> ok.
@@ -223,7 +267,7 @@ second() ->
 project_modules(H) ->
     Policy = H#h.policy,
     lists:foldl(
-      fun({M, _}, {Acc, Cache}) ->
+      fun(M, {Acc, Cache}) ->
               Md5 = ?TRY(erlang:get_module_info(M, md5)),
               case maps:find(M, H#h.cache) of
                   {ok, {Md5, false, _} = E} ->
@@ -239,7 +283,7 @@ project_modules(H) ->
                               {[{M, Md5, An} | Acc], Cache#{M => {Md5, true, An}}}
                       end
               end
-      end, {[], #{}}, code:all_loaded()).
+      end, {[], #{}}, erlang:loaded()).
 
 %% Compiled with `beam_debug_info` (instrumented by the agent): it has breakable lines.
 instrumented(M) ->

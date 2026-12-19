@@ -266,14 +266,12 @@ fn state_tooltip(snap: &DebugSnapshot, b: &Breakpoint) -> String {
         1 => " · 1 hit".to_owned(),
         n => format!(" · {n} hits"),
     };
-    let scope = match &b.scope {
-        ide_debug::wire::Scope::Any => "",
-        ide_debug::wire::Scope::Process(_) => " · one process only",
-        ide_debug::wire::Scope::Name(_) => " · one registered process only",
-        ide_debug::wire::Scope::Message { .. } => {
-            " · while its GenServer handles a matching message"
-        }
-    };
+    let scope = super::scope::describe(&b.scope, |pid| {
+        snap.paused
+            .iter()
+            .find(|p| p.handle.pid == pid)
+            .map(|p| super::process_label(p).0)
+    });
     match &b.state {
         BpState::Unarmed => format!(
             "Breakpoint in {}{scope}. Arms when you Debug the app.",

@@ -75,20 +75,20 @@ impl Workspace {
             .update(cx, |s, cx| s.set_trust(token, cx));
     }
 
-    /// The breakpoint editor's options for `path`:`line` (DBG-05).
+    /// The breakpoint editor's options and scope for `path`:`line` (DBG-05, DBG-07).
     pub(super) fn debug_breakpoint_options(
         &mut self,
         path: PathBuf,
         line: u32,
         module: Option<String>,
-        options: ide_debug::wire::BreakpointOptions,
+        (options, scope): (ide_debug::wire::BreakpointOptions, ide_debug::wire::Scope),
         cx: &mut Context<Self>,
     ) {
         if self.root.is_none() {
             return;
         }
         self.debug.service.update(cx, |s, cx| {
-            s.apply_breakpoint_options(path, line, module, options, cx)
+            s.apply_breakpoint_options(path, line, module, options, scope, cx)
         });
     }
 
@@ -559,9 +559,14 @@ impl Workspace {
             let s = self.debug.service.read(cx);
             (s.editing(), s.snap.evaluation)
         };
+        // The breakpoint editor's "This Process" (DBG-07).
+        let selected = sel
+            .and_then(|h| snap.paused.iter().find(|p| p.handle.pid == h.pid))
+            .map(|p| (p.handle.pid, SharedString::from(process_label(p).0)));
         self.editors.update(cx, |e, cx| {
             e.set_debug_features(features);
             e.set_debug_editing(editing, gate);
+            e.set_debug_process(selected, &labels);
             for (path, marks) in all {
                 e.set_debug_marks(&path, marks, cx);
             }

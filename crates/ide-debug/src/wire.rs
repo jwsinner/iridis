@@ -164,9 +164,10 @@ impl StepKind {
 }
 
 /// Which processes a breakpoint stops.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Scope {
     /// Every process.
+    #[default]
     Any,
     /// One local process.
     Process(ProcId),
