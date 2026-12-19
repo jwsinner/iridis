@@ -297,3 +297,17 @@ metric = "debug.idle_overhead"
 fixture = "phoenix"
 unit = "x-floor"
 threshold = 1.05
+
+# Live macro expansion (C-18, ADRs 0500-0505): from the end of the 200 ms typing pause to
+# the frame showing the new expansion, editing a macro's quote body (authoring mode) in a
+# warm scratch VM. Measured by the IRIDIS_PERF_MACRO driver (`pause_to_panel_ms`), release
+# build, with the fixture compiled:
+#   IRIDIS_TRUST_FOR_PERF=1 IRIDIS_PERF_MACRO=lib/sample_bank/macros.ex:14:32
+#   IRIDIS_PERF_MACRO_TYPE=- IRIDIS_PERF_MACRO_EDITS=21 iridis fixtures/library
+# 2026-12-19, llvmpipe under Xvfb, load ~15: p95 110.3 ms (phoenix shop_web.ex 111.4 ms).
+[[budget]]
+metric = "macro.expand"
+fixture = "library"
+percentile = 95
+unit = "ms"
+threshold = 150.0

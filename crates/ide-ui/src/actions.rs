@@ -102,6 +102,14 @@ actions!(
         ShowTerminal,
         NewTerminal,
         RunConfigurations,
+        // The macro viewer (C-18).
+        ToggleMacroViewer,
+        MacroOneMoreLevel,
+        MacroOneLevelLess,
+        MacroExpandFully,
+        MacroOwnLayers,
+        MacroNextExample,
+        MacroRestartVm,
         Quit,
         // The macOS application menu (ADR 0372).
         HideApp,
@@ -204,6 +212,8 @@ pub fn default_bindings() -> Vec<KeyBinding> {
             ws,
         ),
         KeyBinding::new(sk!("shift-m"), ToggleProblems, ws),
+        // The macro viewer (C-18): X for eXpand.
+        KeyBinding::new(sk!("shift-x"), ToggleMacroViewer, ws),
         // Git (C-09; ADR 0322): VS Code's "Go to Next/Previous Change".
         KeyBinding::new("alt-f5", NextChange, ws),
         KeyBinding::new("shift-alt-f5", PreviousChange, ws),
@@ -667,6 +677,48 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "refresh supervision tree processes nodes runtime",
         shortcut: "",
         action: || Box::new(RefreshRuntime),
+    },
+    CommandSpec {
+        name: "Macro Viewer: Toggle",
+        aliases: "macro expansion expand quote unquote defmacro use __using__ hygiene c-18",
+        shortcut: "Ctrl+Shift+X",
+        action: || Box::new(ToggleMacroViewer),
+    },
+    CommandSpec {
+        name: "Macro Viewer: One More Level",
+        aliases: "macro expand step in deeper expand_once",
+        shortcut: "",
+        action: || Box::new(MacroOneMoreLevel),
+    },
+    CommandSpec {
+        name: "Macro Viewer: One Level Less",
+        aliases: "macro expand step out shallower",
+        shortcut: "",
+        action: || Box::new(MacroOneLevelLess),
+    },
+    CommandSpec {
+        name: "Macro Viewer: Expand Fully",
+        aliases: "macro expand all prewalk full",
+        shortcut: "",
+        action: || Box::new(MacroExpandFully),
+    },
+    CommandSpec {
+        name: "Macro Viewer: The Macro's Own Layers",
+        aliases: "macro expand auto default target",
+        shortcut: "",
+        action: || Box::new(MacroOwnLayers),
+    },
+    CommandSpec {
+        name: "Macro Viewer: Next Example Call",
+        aliases: "macro example call site authoring defmacro",
+        shortcut: "",
+        action: || Box::new(MacroNextExample),
+    },
+    CommandSpec {
+        name: "Macro Viewer: Restart the Scratch VM",
+        aliases: "macro scratch vm restart kill reset",
+        shortcut: "",
+        action: || Box::new(MacroRestartVm),
     },
     CommandSpec {
         name: "Show Console",

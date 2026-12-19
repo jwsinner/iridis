@@ -63,6 +63,9 @@ mod index_flow;
 mod iterate_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
+#[path = "workspace_macro.rs"]
+mod macro_flow;
+pub(crate) use macro_flow::MACRO_PAUSE;
 #[path = "new_project/workspace_glue.rs"]
 mod new_project_flow;
 #[path = "workspace_remove.rs"]
@@ -204,6 +207,8 @@ pub struct Workspace {
     runtime: runtime_flow::RuntimeUi,
     /// Shells and run configurations: the TERMINAL tab (C-06).
     terminal: terminal_flow::TerminalUi,
+    /// The macro viewer beside the editors and its scratch VM (C-18).
+    macro_ui: macro_flow::MacroUi,
     /// The fast iteration loop: running sessions' reload state, Recompile (C-10).
     iterate: iterate_flow::IterateUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
@@ -318,6 +323,7 @@ impl Workspace {
                 window,
                 |this, _, ev: &EditorsEvent, window, cx| match ev {
                     EditorsEvent::ActiveChanged => {
+                        this.macro_edited(window, cx);
                         this.sync_active(window, cx);
                         this.save_session(cx);
                         this.sync_keep_watching(cx);
@@ -364,7 +370,11 @@ impl Workspace {
                         cx,
                     ),
                     EditorsEvent::Compare(path) => this.open_compare(path.clone(), window, cx),
-                    EditorsEvent::SessionChanged => this.save_session(cx),
+                    EditorsEvent::SessionChanged => {
+                        this.save_session(cx);
+                        this.macro_edited(window, cx);
+                    }
+                    EditorsEvent::MacroHover(id) => this.macro_source_hover(*id, cx),
                 },
             ),
             cx.subscribe_in(
@@ -393,6 +403,7 @@ impl Workspace {
                     ServicesEvent::Runnable => {
                         this.tests_services_changed(cx);
                         this.runtime_runnable_changed(window, cx);
+                        this.macro_runnable_changed(window, cx);
                         this.warm_runnable_changed(cx);
                         this.terminal_context_changed(cx);
                     }
@@ -424,6 +435,7 @@ impl Workspace {
             // index finish writing its cache entries.
             cx.on_app_quit(|this: &mut Self, _| {
                 this.index_quit();
+                this.macro_quit();
                 let fs = this.fs.take();
                 drop(fs);
                 async {}
@@ -481,6 +493,7 @@ impl Workspace {
             tests_ui,
             runtime,
             terminal,
+            macro_ui: Default::default(),
             iterate,
             prefetch,
             ttw: TtwState::default(),
@@ -617,6 +630,7 @@ impl Workspace {
         self.root = Some(root.clone());
         self.tree = None;
         self.aux = None;
+        self.macro_folder_changed(window, cx);
         self.terminal_context_changed(cx);
         self.apply_layout(&layout, cx);
         if restore_later {
@@ -905,6 +919,7 @@ impl Workspace {
         if crate::perf_edit::active() {
             crate::perf_edit::start(self.editors.clone(), self.window, cx);
         }
+        self.macro_driver_start(cx);
     }
 
     /// Hands the restored active file to the services once the workspace index names the
@@ -1680,7 +1695,19 @@ impl Render for Workspace {
             Some(Aux::Fetch { view }) => view.clone().into_any_element(),
             Some(Aux::NewProject { view }) => view.clone().into_any_element(),
             Some(Aux::Generate { view }) => view.clone().into_any_element(),
-            None => self.editors.clone().into_any_element(),
+            None => match self.macro_ui.panel() {
+                // The macro viewer beside the editors (C-18).
+                Some(panel) => h_resizable("macro-split")
+                    .child(resizable_panel().child(self.editors.clone()))
+                    .child(
+                        resizable_panel()
+                            .size(crate::macro_ui::WIDTH)
+                            .size_range(crate::macro_ui::WIDTH_RANGE)
+                            .child(panel.clone()),
+                    )
+                    .into_any_element(),
+                None => self.editors.clone().into_any_element(),
+            },
         };
         let editors: AnyElement = match self.render_bottom(cx) {
             Some(bottom) => v_resizable("editor-bottom-split")
@@ -1945,6 +1972,30 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &ShowRuntime, window, cx| this.show_runtime(window, cx)),
+            )
+            // The macro viewer (C-18).
+            .on_action(cx.listener(|this, _: &ToggleMacroViewer, window, cx| {
+                this.toggle_macro_viewer(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MacroOneMoreLevel, window, cx| {
+                    this.macro_step(1, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MacroOneLevelLess, window, cx| {
+                this.macro_step(-1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MacroExpandFully, window, cx| {
+                this.macro_set_mode(ide_runtime::macros::ExpandMode::Full, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MacroOwnLayers, window, cx| {
+                this.macro_set_mode(ide_runtime::macros::ExpandMode::Auto, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MacroNextExample, window, cx| {
+                this.macro_next_example(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MacroRestartVm, window, cx| this.macro_restart(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowConsole, _, cx| {
                 this.lsp_ui.bottom = Some(lsp_ui::Bottom::Console);
