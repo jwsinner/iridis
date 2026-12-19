@@ -213,6 +213,18 @@ parent({F, A}) ->
 %% ---------------------------------------------------------------------------------------
 %% Breakpoint line resolution
 
+next_line(_Line, [], _ByFun) ->
+    {unverified, no_code_at_or_after_line};
+next_line(Line, [Inner | Outer], ByFun) ->
+    Family = [FA || FA <- maps:keys(ByFun), FA =:= Inner orelse parent(FA) =:= {fn, Inner}],
+    Later = lists:usort([L || FA <- Family, L <- maps:keys(maps:get(FA, ByFun)), L > Line]),
+    case Later of
+        [Next | _] ->
+            {moved, Next, lists:sort([FA || FA := Ls <- ByFun, maps:is_key(Next, Ls)])};
+        [] ->
+            next_line(Line, Outer, ByFun)
+    end.
+
 %% `ByFun` is `erl_debugger:breakpoints(M)`'s map. A breakable `Line` is verified (every
 %% function that has it, a function and its one-line fun alike, is enabled by one
 %% `erl_debugger:breakpoint/3`). Otherwise the line moves to the next breakable line of the
@@ -232,17 +244,9 @@ resolve(Line, ByFun, Analysis) ->
             case Holding of
                 [] ->
                     {unverified, not_in_function};
-                [{_, Inner} | _] ->
-                    Family = [FA || FA <- maps:keys(ByFun),
-                                    FA =:= Inner orelse parent(FA) =:= {fn, Inner}],
-                    Later = lists:usort([L || FA <- Family, L <- maps:keys(maps:get(FA, ByFun)),
-                                              L > Line]),
-                    case Later of
-                        [Next | _] ->
-                            {moved, Next, lists:sort([FA || FA := Ls <- ByFun,
-                                                            maps:is_key(Next, Ls)])};
-                        [] ->
-                            {unverified, no_code_at_or_after_line}
-                    end
+                _ ->
+                    %% Innermost first; a wrapper at the same lines (Phoenix components'
+                    %% `header/1` around `header (overridable 1)`) has nothing after them.
+                    next_line(Line, [FA || {_, FA} <- Holding], ByFun)
             end
     end.

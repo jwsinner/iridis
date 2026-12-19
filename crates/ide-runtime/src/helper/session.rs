@@ -12,11 +12,11 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SOURCE, CAP_STATE,
-    CAP_DEBUG, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, ENV_PREFIX, NodeEvent,
-    NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION, PathStep,
-    ProcessList, ProcessOptions, ProcessSelection, RuntimeError, SourceInfo, StateOptions,
-    StateSnapshot, Target, method,
+    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SOURCE,
+    CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, ENV_PREFIX,
+    NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION,
+    PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError, SourceInfo,
+    StateOptions, StateSnapshot, Target, method,
 };
 use crate::channel::{
     ChannelConfig, ChannelError, CloseReason, Connection, Encoding, ErrorCode, Incoming, Listener,
@@ -502,7 +502,9 @@ impl RuntimeClient {
         if !(method::DEBUG_FIRST..=method::DEBUG_LAST).contains(&method) {
             return Err(RuntimeError::BadRequest("not a DEBUG method".into()));
         }
-        self.send(method, payload, timeout, |m: &Message| Ok(m.payload.clone()))
+        self.send(method, payload, timeout, |m: &Message| {
+            Ok(m.payload.clone())
+        })
     }
 }
 
