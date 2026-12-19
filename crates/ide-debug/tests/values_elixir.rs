@@ -205,6 +205,7 @@ fn table(p: &Paused) -> Vec<Shown> {
 }
 
 fn eval(s: &DebugSession, h: ProcessHandle, frame: Option<u32>, expr: &str) -> Arc<EvalResult> {
+    let t0 = std::time::Instant::now();
     let id = s.evaluate(h, frame, expr).unwrap();
     let snap = wait_for(s, W, |snap| {
         snap.paused(h)
@@ -213,7 +214,15 @@ fn eval(s: &DebugSession, h: ProcessHandle, frame: Option<u32>, expr: &str) -> A
     })
     .unwrap_or_else(|_| panic!("{expr}: no answer"));
     match &snap.paused(h).unwrap().eval(id).unwrap().state {
-        EvalState::Done(r) => r.clone(),
+        EvalState::Done(r) => {
+            // Request to answer in the snapshot, and the evaluation's own time in the VM.
+            eprintln!(
+                "eval {expr:?}: {:.2} ms round trip, {} us in the VM",
+                t0.elapsed().as_secs_f64() * 1e3,
+                r.us
+            );
+            r.clone()
+        }
         other => panic!("{expr}: {other:?}"),
     }
 }

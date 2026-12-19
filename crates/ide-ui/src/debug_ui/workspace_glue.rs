@@ -719,6 +719,27 @@ impl Workspace {
                     perf::set_stage(Stage::Done);
                     self.debug.service.update(cx, |s, cx| s.resume(handle, cx));
                 }
+                // Hold: evaluations, watches and a tab for screenshots (DBG-05).
+                Some(Mode::Hold) if first => {
+                    perf::set_stage(Stage::Done);
+                    let tab = match std::env::var("IRIDIS_PERF_DEBUG_TAB").as_deref() {
+                        Ok("watches") => Some(crate::debug_ui::Tab::Watches),
+                        Ok("console") => Some(crate::debug_ui::Tab::Console),
+                        Ok("breakpoints") => Some(crate::debug_ui::Tab::Breakpoints),
+                        _ => None,
+                    };
+                    self.debug.service.update(cx, |s, cx| {
+                        for w in perf::exprs("IRIDIS_PERF_DEBUG_WATCH") {
+                            s.add_watch(&w, cx);
+                        }
+                        for e in perf::exprs("IRIDIS_PERF_DEBUG_EVAL") {
+                            s.evaluate(&e, cx);
+                        }
+                        if let Some(t) = tab {
+                            s.set_tab(t, cx);
+                        }
+                    });
+                }
                 // The first stop: step over it; `debug.step` runs from here to the shown stop.
                 Some(Mode::Step) if first => {
                     perf::set_stage(Stage::Stepped);

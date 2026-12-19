@@ -47,8 +47,8 @@ const INDENT: Pixels = px(14.);
 const CHEVRON_W: Pixels = px(14.);
 /// Widest an expression is drawn before its value (watches, the console).
 const EXPR_W: Pixels = px(260.);
-/// Tallest the console's transcript grows.
-const TRANSCRIPT_H: Pixels = px(132.);
+/// The least height the tab above the evaluate line keeps (about three rows).
+const BODY_MIN_H: Pixels = px(72.);
 
 /// See the module docs.
 pub struct DebugPanel {
@@ -1043,6 +1043,9 @@ impl DebugPanel {
                 Tab::Breakpoints if !s.snap.breakpoints.is_empty() => {
                     format!("{} {}", t.title(), s.snap.breakpoints.len()).into()
                 }
+                Tab::Watches if !s.snap.watches.is_empty() => {
+                    format!("{} {}", t.title(), s.snap.watches.len()).into()
+                }
                 _ => t.title().into(),
             };
             let tip: Option<SharedString> = (!supported).then(|| {
@@ -1153,6 +1156,7 @@ impl DebugPanel {
                     .into_any_element()
             }
             Tab::Watches => self.watches_body(cx),
+            Tab::Console => self.console_body(cx),
             Tab::Mailbox => empty(
                 Icon::new(IconName::Inbox),
                 "Mailbox",
@@ -1289,25 +1293,25 @@ impl DebugPanel {
         out
     }
 
-    /// The console under the tabs (DBG-05): the transcript of evaluations and log points,
-    /// and the expression field, which evaluates in the selected frame on Enter.
+    /// The evaluate line under the tabs (DBG-05): the expression field, which evaluates in
+    /// the selected frame on Enter, and above it the latest console entry (the whole
+    /// transcript is the Console tab).
     fn console(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.service.read(cx);
         let p = *design::colors(cx);
         let blocked = s.eval_blocked();
         let paused = s.selected().is_some();
         let n = s.console.entries.len();
-        let version = s.console.version;
+        let on_console = s.tab == Tab::Console;
         let text: Option<&'static str> = match (blocked, paused) {
             (Some(why), _) => Some(why),
             (None, false) => Some("Evaluate in frame: select a paused process"),
             (None, true) => None,
         };
-        if n > 0 && version != self.transcript_seen {
-            self.transcript_seen = version;
-            self.transcript
-                .scroll_to_item(n - 1, ScrollStrategy::Bottom);
-        }
+        let latest = (!on_console)
+            .then(|| s.console.entries.back())
+            .flatten()
+            .map(|e| self.entry_row(n - 1, e, cx));
         let service = self.service.downgrade();
         div()
             .flex_none()
@@ -1315,17 +1319,17 @@ impl DebugPanel {
             .flex_col()
             .border_t_1()
             .border_color(p.border)
-            .when(n > 0, |d| {
-                d.child(
-                    div().relative().h(TRANSCRIPT_H).flex_none().child(
-                        uniform_list("dbg-console", n, cx.processor(Self::render_transcript))
-                            .size_full()
-                            .px(space::S1)
-                            .pt(space::S1)
-                            .track_scroll(&self.transcript),
-                    ),
-                )
-            })
+            .children(latest.map(|row| {
+                div()
+                    .id("dbg-console-latest")
+                    .px(space::S1)
+                    .pt(space::S1)
+                    .cursor_pointer()
+                    .child(row)
+                    .on_click(move |_, _, cx| {
+                        service.update(cx, |s, cx| s.set_tab(Tab::Console, cx)).ok();
+                    })
+            }))
             .child(
                 div()
                     .flex()
@@ -1359,21 +1363,51 @@ impl DebugPanel {
                             .child(Icon::new(IconName::ChevronRight).xsmall())
                             .child(div().truncate().child(why))
                             .into_any_element(),
-                    })
-                    .when(n > 0, |d| {
-                        d.child(
-                            ui::icon_button(
-                                "dbg-console-clear",
-                                Lucide::Trash,
-                                "Clear the console",
-                                cx,
-                            )
-                            .on_click(move |_, _, cx| {
-                                service.update(cx, |s, cx| s.clear_console(cx)).ok();
-                            }),
-                        )
                     }),
             )
+    }
+
+    /// The Console tab (DBG-05): every evaluation and log point message, newest last.
+    fn console_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.service.read(cx);
+        let n = s.console.entries.len();
+        let version = s.console.version;
+        if n == 0 {
+            return ui::empty_state(
+                Icon::new(IconName::SquareTerminal),
+                "Console".to_owned(),
+                "Expressions you evaluate below, with their results, and the messages of log \
+                 points (right-click a breakpoint to add one)."
+                    .to_owned(),
+                cx,
+            )
+            .into_any_element();
+        }
+        if version != self.transcript_seen {
+            self.transcript_seen = version;
+            self.transcript
+                .scroll_to_item(n - 1, ScrollStrategy::Bottom);
+        }
+        let service = self.service.downgrade();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                uniform_list("dbg-console", n, cx.processor(Self::render_transcript))
+                    .size_full()
+                    .p(space::S1)
+                    .track_scroll(&self.transcript),
+            )
+            .child(
+                div().absolute().top(space::S1).right(space::S2).child(
+                    ui::icon_button("dbg-console-clear", Lucide::Trash, "Clear the console", cx)
+                        .on_click(move |_, _, cx| {
+                            service.update(cx, |s, cx| s.clear_console(cx)).ok();
+                        }),
+                ),
+            )
+            .into_any_element()
     }
 
     fn render_transcript(
@@ -1383,91 +1417,101 @@ impl DebugPanel {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let s = self.service.read(cx);
-        let p = *design::colors(cx);
-        let mono = cx.theme().mono_font_family.clone();
         let mut out = Vec::with_capacity(range.len());
         for ix in range {
             let Some(e) = s.console.entries.get(ix) else {
                 break;
             };
-            let row = div()
-                .id(("dbg-console-row", ix))
-                .h(size::ROW)
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(space::S1_5)
-                .px(space::S1)
-                .rounded(radius::SM)
-                .hover(|st| st.bg(p.hover));
-            let el = match e {
-                Entry::Eval {
-                    expr,
-                    context,
-                    outcome,
-                    ..
-                } => {
-                    let (shown, color, tip) = outcome_text(outcome, &p);
-                    let tip: SharedString = format!("{expr}\n\n{tip}\n\nIn {context}").into();
-                    row.child(
-                        div()
-                            .flex_none()
-                            .max_w(EXPR_W)
-                            .truncate()
-                            .font_family(mono.clone())
-                            .text_color(p.text_muted)
-                            .child(expr.clone()),
-                    )
-                    .child(div().flex_none().text_color(p.text_subtle).child("="))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono.clone())
-                            .text_color(color)
-                            .child(shown),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_small()
-                            .text_color(p.text_subtle)
-                            .child(context.clone()),
-                    )
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                }
-                Entry::Log { at, who, message } => {
-                    let tip: SharedString =
-                        format!("Log point at {at}, in {who}\n\n{message}").into();
-                    row.child(
-                        Icon::new(Lucide::Diamond)
-                            .size(icon::XS)
-                            .flex_none()
-                            .text_color(p.info),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono.clone())
-                            .text_color(p.text)
-                            .child(message.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_small()
-                            .text_color(p.text_subtle)
-                            .child(at.clone()),
-                    )
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                }
-            };
-            out.push(el.into_any_element());
+            out.push(self.entry_row(ix, e, cx));
         }
         out
+    }
+
+    /// One console entry: `expr = value  in Process`, or a log point's message.
+    fn entry_row(&self, ix: usize, e: &Entry, cx: &App) -> AnyElement {
+        let p = *design::colors(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let row = div()
+            .id(("dbg-console-row", ix))
+            .h(size::ROW)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(space::S1_5)
+            .px(space::S1)
+            .rounded(radius::SM)
+            .hover(|st| st.bg(p.hover));
+        let el = match e {
+            Entry::Eval {
+                expr,
+                context,
+                outcome,
+                ..
+            } => {
+                let (shown, color, tip) = outcome_text(outcome, &p);
+                let tip: SharedString = format!("{expr}\n\n{tip}\n\nIn {context}").into();
+                row.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(icon::XS)
+                        .flex_none()
+                        .text_color(p.text_subtle),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(EXPR_W)
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_color(p.text_muted)
+                        .child(expr.clone()),
+                )
+                .child(div().flex_none().text_color(p.text_subtle).child("="))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono)
+                        .text_color(color)
+                        .child(shown),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_small()
+                        .text_color(p.text_subtle)
+                        .child(context.clone()),
+                )
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            }
+            Entry::Log { at, who, message } => {
+                let tip: SharedString = format!("Log point at {at}, in {who}\n\n{message}").into();
+                row.child(
+                    Icon::new(Lucide::Diamond)
+                        .size(icon::XS)
+                        .flex_none()
+                        .text_color(p.info),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono)
+                        .text_color(p.text)
+                        .child(message.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_small()
+                        .text_color(p.text_subtle)
+                        .child(at.clone()),
+                )
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            }
+        };
+        el.into_any_element()
     }
 
     /// The Watches tab (DBG-05): each watch's value in the selected process at this stop,
@@ -1779,7 +1823,14 @@ impl Render for DebugPanel {
             .flex()
             .flex_col()
             .child(tabs)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(BODY_MIN_H)
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
             .child(console);
         root.child(
             div()

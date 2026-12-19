@@ -15,7 +15,10 @@
 //!   records frame starts. The JSON has the frame gaps (the UI thread's longest stall), the
 //!   hit-to-shown latency of every stop, and the UI thread's time per snapshot.
 //! - `IRIDIS_PERF_DEBUG=hold`: the same start and request, and the process stays paused
-//!   (screenshots and demos: the window shows a real stop to look at).
+//!   (screenshots and demos: the window shows a real stop to look at). At the stop the
+//!   driver evaluates each `;;`-separated expression of `IRIDIS_PERF_DEBUG_EVAL`, adds each
+//!   of `IRIDIS_PERF_DEBUG_WATCH` as a watch, and shows the tab `IRIDIS_PERF_DEBUG_TAB`
+//!   (`watches`, `console`, `breakpoints`) (DBG-05).
 //! - `debug.step` needs DBG-04's engine: when it reports `step`, the driver will step once
 //!   after the first stop ([`Phase::DebugStepSent`] → [`Phase::DebugStepShown`]).
 
@@ -65,6 +68,19 @@ pub fn breakpoint() -> (PathBuf, u32) {
         Some((f, l)) => (PathBuf::from(f), l.parse().unwrap_or(7)),
         None => (PathBuf::from(v), 7),
     }
+}
+
+/// `;;`-separated expressions of the environment variable `name` (DBG-05's hold mode).
+pub fn exprs(name: &str) -> Vec<String> {
+    std::env::var(name)
+        .map(|v| {
+            v.split(";;")
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The server port (`PORT`, as the fixture's `config/dev.exs` reads it).

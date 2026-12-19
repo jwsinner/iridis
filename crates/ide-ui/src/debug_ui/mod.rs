@@ -97,6 +97,8 @@ pub enum Tab {
     Variables,
     /// Watches (DBG-05).
     Watches,
+    /// Evaluations and log point messages (DBG-05).
+    Console,
     /// The paused process's mailbox (DBG-07).
     Mailbox,
     /// Callers waiting on it (DBG-07).
@@ -109,9 +111,10 @@ pub enum Tab {
 
 impl Tab {
     /// All tabs, in strip order.
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::Variables,
         Tab::Watches,
+        Tab::Console,
         Tab::Mailbox,
         Tab::Callers,
         Tab::History,
@@ -123,6 +126,7 @@ impl Tab {
         match self {
             Tab::Variables => "Variables",
             Tab::Watches => "Watches",
+            Tab::Console => "Console",
             Tab::Mailbox => "Mailbox",
             Tab::Callers => "Callers",
             Tab::History => "History",
@@ -133,7 +137,7 @@ impl Tab {
     /// The engine feature the tab needs.
     pub fn feature(self) -> Option<Feature> {
         match self {
-            Tab::Variables | Tab::Breakpoints => None,
+            Tab::Variables | Tab::Breakpoints | Tab::Console => None,
             Tab::Watches => Some(Feature::Watches),
             Tab::Mailbox => Some(Feature::Mailbox),
             Tab::Callers => Some(Feature::Callers),
