@@ -302,6 +302,50 @@ impl ChangeSet {
         self.files.iter().find(|f| f.rel == rel)
     }
 
+    /// This change set with one more edit to a text file: `edit` gets the file as the
+    /// change would leave it (the generator's version when it changed the file, else the
+    /// project's) and returns the new text, or `None` to leave it. The result is what
+    /// apply writes, so the preview shows the edit (the routes of a post-step, ADR 0515).
+    /// Reads the project file when the generator did not touch it.
+    pub fn with_edit(
+        &self,
+        rel: &str,
+        edit: impl FnOnce(&str) -> Option<String>,
+    ) -> io::Result<Option<ChangeSet>> {
+        let mut set = self.clone();
+        let (current, at) = match set.files.iter().position(|f| f.rel == rel) {
+            Some(i) => match &set.files[i].after {
+                Some(a) => (a.to_vec(), Some(i)),
+                None => return Ok(None),
+            },
+            None => match read_opt(&self.root.join(rel))? {
+                Some(b) => (b, None),
+                None => return Ok(None),
+            },
+        };
+        let Ok(text) = std::str::from_utf8(&current) else {
+            return Ok(None);
+        };
+        let Some(new) = edit(text).filter(|n| n != text) else {
+            return Ok(None);
+        };
+        let after: Arc<[u8]> = new.into_bytes().into();
+        match at {
+            Some(i) => set.files[i].after = Some(after),
+            None => {
+                set.files.push(FileChange {
+                    rel: rel.to_owned(),
+                    kind: ChangeKind::Modified,
+                    before: Some(current.into()),
+                    after: Some(after),
+                    executable: false,
+                });
+                set.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+            }
+        }
+        Ok(Some(set))
+    }
+
     /// The files that are not as the preview expects, among those not in `exclude`
     /// (reads each). Changes made while the generator ran conflict too.
     pub fn check(&self, exclude: &BTreeSet<String>) -> Vec<Conflict> {
@@ -579,6 +623,51 @@ mod tests {
         // Rewritten with the same bytes: not a change.
         fs::write(w.join("config/config.exs"), "config\n").unwrap();
         (p, s)
+    }
+
+    #[test]
+    fn an_extra_edit_joins_the_change_set() {
+        let d = TempDir::new("changes-edit");
+        let (p, s) = setup(&d);
+        let set = ChangeSet::capture(&s).unwrap();
+        // A file the generator did not touch.
+        let more = set
+            .with_edit("mix.exs", |t| Some(format!("{t}routes\n")))
+            .unwrap()
+            .unwrap();
+        let f = more.get("mix.exs").unwrap();
+        assert_eq!(f.kind, ChangeKind::Modified);
+        assert_eq!(f.before.as_deref(), Some(&b"mix\n"[..]));
+        assert_eq!(f.after.as_deref(), Some(&b"mix\nroutes\n"[..]));
+        // One it changed: the edit applies to its new text.
+        let more = more
+            .with_edit("lib/a.ex", |t| Some(t.replace("more", "most")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            more.get("lib/a.ex").unwrap().after.as_deref(),
+            Some(&b"a\nmost\n"[..])
+        );
+        // No change, a deleted file, a missing one: nothing.
+        assert!(
+            more.with_edit("mix.exs", |t| Some(t.to_owned()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            more.with_edit("lib/gone.ex", |_| Some("x".into()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            more.with_edit("nope.ex", |_| Some("x".into()))
+                .unwrap()
+                .is_none()
+        );
+        let applied = more.apply(&BTreeSet::new()).unwrap();
+        assert_eq!(fs::read(p.join("mix.exs")).unwrap(), b"mix\nroutes\n");
+        applied.undo(false).unwrap();
+        assert_eq!(fs::read(p.join("mix.exs")).unwrap(), b"mix\n");
     }
 
     #[test]

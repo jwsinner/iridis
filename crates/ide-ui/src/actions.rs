@@ -10,6 +10,12 @@ actions!(
     [
         OpenFolder,
         NewProject,
+        // Generators, previewed before they write (C-17; ADR 0517).
+        Generate,
+        GenerateLiveView,
+        GenerateAuth,
+        GenerateMigration,
+        UndoLastGenerator,
         Save,
         CloseTab,
         QuickOpen,
@@ -523,6 +529,36 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "create generate template mix new phx.new phoenix igniter initializr scaffold app",
         shortcut: "",
         action: || Box::new(NewProject),
+    },
+    CommandSpec {
+        name: "Generate…",
+        aliases: "generator phx.gen mix phx.gen.html phx.gen.json phx.gen.context phx.gen.schema igniter install scaffold preview",
+        shortcut: "",
+        action: || Box::new(Generate),
+    },
+    CommandSpec {
+        name: "Generate LiveView Resource…",
+        aliases: "phx.gen.live crud scaffold resource generator liveview new",
+        shortcut: "",
+        action: || Box::new(GenerateLiveView),
+    },
+    CommandSpec {
+        name: "Generate Authentication…",
+        aliases: "phx.gen.auth login register users accounts generator",
+        shortcut: "",
+        action: || Box::new(GenerateAuth),
+    },
+    CommandSpec {
+        name: "Generate Migration…",
+        aliases: "ecto.gen.migration ecto database table generator",
+        shortcut: "",
+        action: || Box::new(GenerateMigration),
+    },
+    CommandSpec {
+        name: "Undo Last Generator",
+        aliases: "revert generated files phx.gen rollback",
+        shortcut: "",
+        action: || Box::new(UndoLastGenerator),
     },
     CommandSpec {
         name: "Save",

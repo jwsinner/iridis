@@ -47,6 +47,8 @@ pub enum OutlineEvent {
     ProbeDetails(SharedString, SharedString),
     /// A module of this file was expanded and its clauses are not known yet: parse it.
     NeedDetail(PathBuf),
+    /// The header's Generate button (C-17).
+    Generate,
 }
 
 /// The spinner for a running probe appears only after this, so a fast probe never flashes
@@ -715,6 +717,15 @@ impl Render for OutlineView {
                     .border_color(accent_fg)
                     .text_color(accent_fg)
                     .child(adapter::ORIGIN_LABEL),
+            )
+            .child(
+                crate::design::ui::icon_button(
+                    "app-generate",
+                    gpui_kit::assets::IconName::WandSparkles,
+                    "Generate… (LiveView, context, schema, auth, migration, Igniter)",
+                    cx,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(OutlineEvent::Generate))),
             );
         let state = self.render_project_state(cx);
         let filter = div()
