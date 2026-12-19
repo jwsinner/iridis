@@ -996,6 +996,8 @@ Agents measured both on a loaded machine, so first establish how much of each is
 ### DBG-00 — Debugger: a state-of-the-art BEAM debugger (alpha must-have)
 **Status:** epic, refined (ADR 0495). DBG-01 is done; DBG-02 is `ready` and next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05
 
+**Distribution (founder decision, 2026-12-19):** "keeping it close for now". The engine and protocol are Iridis-only through the alpha: no DAP adapter and no separate package. The engine stays separable, depending only on OTP behind a thin channel adapter with a versioned, documented protocol, so that releasing it later (for example a Hex package with a DAP adapter) stays cheap. Revisit with the licence decision (F-02).
+
 **Why it can be a differentiator now:**
 - Today's Elixir debugging is ElixirLS's DAP over `:int`. `:int` interprets modules (many times slower, no NIFs, timeouts in interpreted code), so most people use `dbg`/`IO.inspect`/`IEx.pry` instead.
 - OTP 28 added a native debugger API, `erl_debugger`. It is experimental and needs the emulator started with `+D` and code compiled with `beam_debug_info`. It provides line breakpoints, stack frames, registers and resume without interpreting code.

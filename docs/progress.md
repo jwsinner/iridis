@@ -1073,3 +1073,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Next:** DBG-02 → DBG-11 refined in tickets.md.
   - **Not yet reported upstream** (outward-facing): the OTP 28 crash.
 - **OTP 28 crash write-up** (`docs/upstream/otp-28-beam-debug-info-literal-abort.md`): a standalone reproducer with no Elixir needed (`spikes/dbg-01/repro/otp28_dbg_literal_abort.escript`). It aborts on OTP 28.5.0.10 under `+D`, and loads without `+D` and on OTP 29.2. Related to erlang/otp#10557, which was closed and fixed for OTP 29 only, so the draft is written as a comment there. The founder files it.
+- **Debugger stays Iridis-only for now** (founder decision): no DAP adapter or separate package through the alpha. The engine is kept separable, so release can be revisited with the licence decision (F-02).
