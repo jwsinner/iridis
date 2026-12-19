@@ -310,7 +310,11 @@ impl MacroPanel {
         let old = self.expansion.as_ref().map_or("", |e| e.text.as_str());
         let same_call = self.expansion.as_ref().is_some_and(|e| {
             (&e.call.module, &e.call.name, e.call.line)
-                == (&expansion.call.module, &expansion.call.name, expansion.call.line)
+                == (
+                    &expansion.call.module,
+                    &expansion.call.name,
+                    expansion.call.line,
+                )
         });
         if old != expansion.text {
             // Another call starts at the top, as a new document.
@@ -345,7 +349,8 @@ impl MacroPanel {
                         // The worker skips the parse when it expects a small difference; a
                         // whole replacement without one parses here (rare: an answer the
                         // panel did not show in between).
-                        let p = parse.unwrap_or_else(|| ide_index::ParsedFile::new(&expansion.text));
+                        let p =
+                            parse.unwrap_or_else(|| ide_index::ParsedFile::new(&expansion.text));
                         let parse = crate::editor::syntax::DocParse::new(p, false);
                         s.set_highlighter_factory(crate::editor::syntax::factory(parse), cx);
                         s.set_value(SharedString::from(expansion.text.clone()), window, cx);
@@ -1152,7 +1157,10 @@ mod tests {
             assert_eq!(out, b);
             (r, n)
         };
-        assert_eq!(d("def a do\n  500\nend", "def a do\n  -500\nend"), (11..11, 11..12));
+        assert_eq!(
+            d("def a do\n  500\nend", "def a do\n  -500\nend"),
+            (11..11, 11..12)
+        );
         assert_eq!(d("abc", "abc"), (3..3, 3..3));
         assert_eq!(d("aaa", "aa"), (2..3, 2..2));
         assert_eq!(d("", "x"), (0..0, 0..1));

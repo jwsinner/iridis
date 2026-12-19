@@ -653,7 +653,10 @@ fn report(name: &str, samples: &[Sample]) {
         }),
         ("submit -> decoded", &|s| s.total.as_micros() as u64),
     ];
-    eprintln!("breakdown {name} ({} runs), us p50 / p95 / max:", samples.len());
+    eprintln!(
+        "breakdown {name} ({} runs), us p50 / p95 / max:",
+        samples.len()
+    );
     for (label, f) in rows {
         let (a, b, c) = us(f);
         eprintln!("  {label:<28} {a:>7} {b:>7} {c:>7}");
@@ -728,7 +731,11 @@ fn authoring_latency_breakdown() {
             ..request(at(controller.clone(), None, 2, 3))
         });
         if i % 2 == 0 {
-            assert!(e.text.contains("import Plug.Conn, warn: false"), "{}", e.text);
+            assert!(
+                e.text.contains("import Plug.Conn, warn: false"),
+                "{}",
+                e.text
+            );
         }
         if i >= 4 {
             v.push(smp);
@@ -736,7 +743,11 @@ fn authoring_latency_breakdown() {
     }
     // Macro-time code changes: a full compile of the module each time.
     let mut f = Vec::new();
-    let code = web_text.replacen("def controller do\n", "def controller do\n    _ = :edited\n", 1);
+    let code = web_text.replacen(
+        "def controller do\n",
+        "def controller do\n    _ = :edited\n",
+        1,
+    );
     assert_ne!(code, web_text);
     for i in 0..runs / 2 + 2 {
         let text = if i % 2 == 0 { &code } else { &web_text };
@@ -820,8 +831,10 @@ fn templates_expand_like_compiled_quotes() {
     }
     // The hygiene marks survive the template: `y` is the macro's.
     let (e, _) = s.expand(typed(text, "hygiene 7"));
-    assert!(e.marks.iter().any(|m| matches!(&m.kind,
-        MarkKind::Var { name, context: Some(c), .. } if name == "y" && c == "SampleBank.TplCheck")));
+    assert!(
+        e.marks.iter().any(|m| matches!(&m.kind,
+        MarkKind::Var { name, context: Some(c), .. } if name == "y" && c == "SampleBank.TplCheck"))
+    );
     // Unquotes still map to their output.
     let (e, _) = s.expand(typed(text, "nested 3"));
     let outs: Vec<&str> = e

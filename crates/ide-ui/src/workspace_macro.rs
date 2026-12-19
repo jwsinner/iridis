@@ -1208,11 +1208,7 @@ async fn macro_drive(
     let counters = |cx: &mut App| {
         ws.upgrade().map_or((0, 0, 0), |w| {
             let m = &w.read(cx).macro_ui;
-            (
-                m.serial,
-                m.applied.map_or(0, |a| a.count),
-                m.superseded,
-            )
+            (m.serial, m.applied.map_or(0, |a| a.count), m.superseded)
         })
     };
     let mut edits = Vec::new();
