@@ -236,6 +236,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What applies here first (Enter takes it), the rest after with why not.
+        let mut offers = offers;
+        offers.sort_by_key(|(_, why)| why.is_some());
         let mut aliases = Vec::new();
         let items: Vec<PickerItem> = offers
             .into_iter()

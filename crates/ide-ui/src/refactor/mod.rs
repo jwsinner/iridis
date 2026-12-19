@@ -174,6 +174,15 @@ impl Spec {
         }
     }
 
+    /// A rename's current name (the name field starts with it).
+    fn current_name(&self) -> Option<&str> {
+        match self {
+            Spec::Module { from } => Some(from),
+            Spec::Function { name, .. } | Spec::Variable { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
     fn is_rename(&self) -> bool {
         matches!(
             self,
@@ -537,7 +546,24 @@ impl RefactorView {
         }
         self.generation += 1;
         let generation = self.generation;
-        let req = self.spec.request(&self.name_value(cx), &self.opts);
+        let name = self.name_value(cx);
+        // A rename to the current name: nothing to plan yet. The files it will read are
+        // read meanwhile (a throwaway plan), so the first keystroke's preview is warm.
+        if self.spec.current_name().is_some_and(|n| n == name.trim()) {
+            let warm = self.ready.is_none() && self.planning.is_none();
+            self.ready = None;
+            self.planning = None;
+            if warm {
+                let req = self.spec.request(&format!("{}_", name.trim()), &self.opts);
+                let input = self.input.clone();
+                cx.background_executor()
+                    .spawn(async move { drop(plan_and_build(&input, &req)) })
+                    .detach();
+            }
+            cx.notify();
+            return;
+        }
+        let req = self.spec.request(&name, &self.opts);
         let input = self.input.clone();
         let started = Instant::now();
         self.planning = Some(started);
@@ -843,6 +869,16 @@ impl RefactorView {
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *design::colors(cx);
         let Some(r) = &self.ready else {
+            if self.planning.is_none() {
+                return ui::empty_state(
+                    Lucide::PencilLine,
+                    "Type the new name",
+                    "The preview follows as you type: every file it changes, before anything \
+                     is written.",
+                    cx,
+                )
+                .into_any_element();
+            }
             return div()
                 .size_full()
                 .flex()
@@ -1133,6 +1169,7 @@ impl RefactorView {
         }
         let status: SharedString = match (&self.working, &self.ready) {
             (Some(w), _) => w.clone(),
+            (None, None) if self.planning.is_none() => "Type a new name to see what changes".into(),
             (None, None) => "Planning…".into(),
             (None, Some(r)) => {
                 let plan = &r.plan;
