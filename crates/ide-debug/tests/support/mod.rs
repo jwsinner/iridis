@@ -136,7 +136,10 @@ pub fn stopped(pid: u32, module: &str, line: i64, nframes: usize, nvars: usize) 
                 ("frame", T::I(i as i64)),
                 ("mfa", mfa(module, "index", 2)),
                 ("line", T::I(line)),
-                ("file", b("/src/lib/shop_web/controllers/product_controller.ex")),
+                (
+                    "file",
+                    b("/src/lib/shop_web/controllers/product_controller.ex"),
+                ),
             ];
             if i == 0 {
                 kv.push(("vars", T::L(vars.clone())));

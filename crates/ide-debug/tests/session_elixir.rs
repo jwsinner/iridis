@@ -40,8 +40,8 @@ use ide_mix::toolchain::{LoginShell, MethodConfig, Request, Trust, resolve};
 use ide_mix::{ToolKind, Toolchain, TrustedProject};
 use ide_proc::{OwnedProcess, StdioMode, StopOptions, Supervisor};
 use ide_runtime::helper::{
-    CAP_DEBUG, HelperDist, ProcessOptions, ProcessSelection, RunOptions, RunState,
-    RuntimeListener, RuntimeRun, RuntimeSession, TermTree, take_reply_times,
+    CAP_DEBUG, HelperDist, ProcessOptions, ProcessSelection, RunOptions, RunState, RuntimeListener,
+    RuntimeRun, RuntimeSession, TermTree, take_reply_times,
 };
 
 const T: Duration = Duration::from_secs(90);
@@ -228,7 +228,11 @@ impl Drop for Vm {
 fn launch(tag: &str) -> Vm {
     let e = env();
     let s = shop();
-    let dir = tmp().join(format!("dbg03-run-{tag}-{}-{}", std::process::id(), now_ns()));
+    let dir = tmp().join(format!(
+        "dbg03-run-{tag}-{}-{}",
+        std::process::id(),
+        now_ns()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let status = dir.join("status.etf");
     let cmd = dir.join("cmd.txt");
@@ -491,7 +495,12 @@ fn resolved(s: &DebugSession, rel: &str, line: u32) -> (Status, Option<u32>) {
         snap.breakpoint_at(&file, line)
             .is_some_and(|b| matches!(b.state, BpState::Resolved { .. }))
     })
-    .unwrap_or_else(|snap| panic!("{rel}:{line} not resolved: {:?}", snap.breakpoint_at(&file, line)));
+    .unwrap_or_else(|snap| {
+        panic!(
+            "{rel}:{line} not resolved: {:?}",
+            snap.breakpoint_at(&file, line)
+        )
+    });
     match &snap.breakpoint_at(&file, line).unwrap().state {
         BpState::Resolved { status, line, .. } => (*status, *line),
         _ => unreachable!(),
@@ -499,16 +508,18 @@ fn resolved(s: &DebugSession, rel: &str, line: u32) -> (Status, Option<u32>) {
 }
 
 fn attached(s: &DebugSession) -> Arc<DebugSnapshot> {
-    wait_for(s, W, |snap| matches!(snap.state, LinkState::Attached { .. }))
-        .unwrap_or_else(|snap| panic!("not attached: {:?}", snap.state))
+    wait_for(s, W, |snap| {
+        matches!(snap.state, LinkState::Attached { .. })
+    })
+    .unwrap_or_else(|snap| panic!("not attached: {:?}", snap.state))
 }
 
 /// The paused process stopped at `line` that is not `not`, not being resumed.
 fn paused_at(s: &DebugSession, line: u32, not: Option<ProcessHandle>) -> Paused {
     let snap = wait_for(s, W, |snap| {
-        snap.paused.iter().any(|p| {
-            p.stop.paused.line == Some(line) && !p.resuming && Some(p.handle) != not
-        })
+        snap.paused
+            .iter()
+            .any(|p| p.stop.paused.line == Some(line) && !p.resuming && Some(p.handle) != not)
     })
     .unwrap_or_else(|snap| panic!("no stop at line {line}: {:?}", snap.state));
     snap.paused
@@ -634,8 +645,14 @@ fn debug_break_and_step_budgets_on_phoenix() {
         "debug.break  (t_hit -> model + redraw requested): {}",
         summary(&brk)
     );
-    eprintln!("  t_hit -> in the model:                         {}", summary(&brk_model));
-    eprintln!("  lane pop -> in the model (decode + apply):     {}", summary(&model_only));
+    eprintln!(
+        "  t_hit -> in the model:                         {}",
+        summary(&brk_model)
+    );
+    eprintln!(
+        "  lane pop -> in the model (decode + apply):     {}",
+        summary(&model_only)
+    );
     eprintln!(
         "debug.step   (CONTINUE 7 -> stop at 9, redraw):   {}",
         summary(&step)
@@ -648,11 +665,7 @@ fn debug_break_and_step_budgets_on_phoenix() {
         "frame-tick wait (redraw requested -> a 60 Hz tick shows it, not budgeted): {}",
         summary(&tick)
     );
-    eprintln!(
-        "stats: {:?}; load {}",
-        snap.stats,
-        load()
-    );
+    eprintln!("stats: {:?}; load {}", snap.stats, load());
     assert_eq!(snap.stats.decode_errors, 0);
     if cfg!(debug_assertions) {
         eprintln!("debug build: budgets not asserted (host release build only)");
@@ -759,7 +772,12 @@ fn reconnect_rearms_with_the_same_resolutions_on_phoenix() {
     let (s, _ui) = start(&shop().dir);
     s.bind_session(vm.session()).unwrap();
     let first = attached(&s).link;
-    let points = [(CONTROLLER, 7), (CONTROLLER, 8), (CONTROLLER, 3), (CATALOG, 33)];
+    let points = [
+        (CONTROLLER, 7),
+        (CONTROLLER, 8),
+        (CONTROLLER, 3),
+        (CATALOG, 33),
+    ];
     for (f, l) in points {
         set(&s, f, l);
     }
@@ -779,8 +797,10 @@ fn reconnect_rearms_with_the_same_resolutions_on_phoenix() {
     let t_lost = Instant::now();
     vm.cmd(&format!("reattach {port} {token}"));
     let mut s2 = listener.accept(T).expect("the new helper connects");
-    wait_for(&s, W, |snap| matches!(snap.state, LinkState::Lost(_)) || snap.link > first)
-        .unwrap();
+    wait_for(&s, W, |snap| {
+        matches!(snap.state, LinkState::Lost(_)) || snap.link > first
+    })
+    .unwrap();
     assert_eq!(req.join().unwrap(), 200, "the paused request was resumed");
     s.bind_session(&mut s2).unwrap();
     let snap = wait_for(&s, W, |snap| {

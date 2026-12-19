@@ -1001,8 +1001,10 @@ impl PriorityEvents {
     fn release(&self, m: Message) -> Message {
         let s = &self.shared;
         if let Some(lane) = &s.lane {
-            lane.queued
-                .fetch_sub(charge(m.payload.capacity() + ITEM_OVERHEAD), Ordering::SeqCst);
+            lane.queued.fetch_sub(
+                charge(m.payload.capacity() + ITEM_OVERHEAD),
+                Ordering::SeqCst,
+            );
             if s.reader_waiting.load(Ordering::SeqCst)
                 && let Some(t) = s.reader_thread.get()
             {

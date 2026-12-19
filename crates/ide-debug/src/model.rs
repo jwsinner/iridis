@@ -17,8 +17,8 @@ use std::time::Duration;
 use ide_runtime::helper::source::Difference;
 
 use crate::decode::{
-    self, BreakpointList, BreakpointMsg, BreakpointWire, FramesMsg, Info,
-    Limits, PausedList, PausedWire, PendingWire, PidMsg, Status, Stop, Text, WirePid,
+    self, BreakpointList, BreakpointMsg, BreakpointWire, FramesMsg, Info, Limits, PausedList,
+    PausedWire, PendingWire, PidMsg, Status, Stop, Text, WirePid,
 };
 use crate::wire::{self, ProcId, Scope, encode, event, method};
 
@@ -511,7 +511,10 @@ impl Model {
     }
 
     fn connected(&self) -> bool {
-        matches!(self.state, LinkState::Attaching | LinkState::Attached { .. })
+        matches!(
+            self.state,
+            LinkState::Attaching | LinkState::Attached { .. }
+        )
     }
 
     // -----------------------------------------------------------------------------------
@@ -731,7 +734,11 @@ impl Model {
                     Ok(i) => {
                         let (old, old_line, sent) = {
                             let b = &self.breakpoints[i];
-                            (b.module, b.line, b.state != BpState::Unarmed && b.link == link)
+                            (
+                                b.module,
+                                b.line,
+                                b.state != BpState::Unarmed && b.link == link,
+                            )
                         };
                         if old != m && connected && sent {
                             // The line now belongs to another module: clear the old one.
@@ -903,7 +910,9 @@ impl Model {
         }
         let lim = self.limits;
         let r = match ev_method {
-            event::STOPPED => decode::stopped(payload, &lim).map(|s| self.stopped(seq, s, popped_ns)),
+            event::STOPPED => {
+                decode::stopped(payload, &lim).map(|s| self.stopped(seq, s, popped_ns))
+            }
             event::RESUMED | event::PROCESS_EXITED => {
                 decode::pid_msg(payload, &lim).map(|m| self.resumed(seq, &m))
             }
@@ -934,7 +943,9 @@ impl Model {
         let pid = self.proc_id(&stop.text, stop.paused.pid);
         let bp = stop.paused.breakpoint.and_then(|(m, l)| {
             let m = stop.text.get(m);
-            self.breakpoint_ids(m, l).next().map(|i| self.breakpoints[i].id)
+            self.breakpoint_ids(m, l)
+                .next()
+                .map(|i| self.breakpoints[i].id)
         });
         let timing = StopTiming {
             t_hit_ns: stop.paused.t_hit_ns,
@@ -1142,9 +1153,7 @@ impl Model {
                     } => LinkState::Busy {
                         holder: Some(message.clone()),
                     },
-                    CommandError::Failed {
-                        code: Some(5), ..
-                    } => LinkState::Unavailable,
+                    CommandError::Failed { code: Some(5), .. } => LinkState::Unavailable,
                     _ => LinkState::Lost(e.to_string().into()),
                 };
                 if !self.connected() {
@@ -1197,7 +1206,11 @@ impl Model {
         let mut pend = Vec::new();
         for p in &info.pending {
             let m = self.module_id(info.text.get(p.module));
-            let pids = p.pids.iter().map(|x| self.proc_id(&info.text, *x)).collect();
+            let pids = p
+                .pids
+                .iter()
+                .map(|x| self.proc_id(&info.text, *x))
+                .collect();
             pend.push(PendingLoad {
                 module: m,
                 instrument: p.instrument,

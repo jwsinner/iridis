@@ -1106,3 +1106,28 @@ Running log of ticket work, decisions and deviations, newest first.
   - **`debug.instrument`:** p95 42.6 ms (budget 100 ms).
   - **Gated tests:** pass on OTP 29.2. OTP 27 and 28 get no debugger capability, and their existing suites are unchanged.
   - **Pending:** the macOS and Windows runs, with founder steps in the demo READMEs.
+- **DBG-03** debug protocol and host session (ADRs 0530–0536, `crates/ide-debug`,
+  `docs/perf/dbg-03-session.md`, `docs/debug-protocol.md` host side):
+  - **`ide-debug`** (new hot crate):
+    - typed DEBUG wire;
+    - bounded decoding into one text arena per message, fuzzed with proptest;
+    - a `DebugSession` per run: a worker owns the model, a waiter decodes answers, and
+      the UI reads immutable snapshots through `ArcSwap` with a redraw `notify`;
+    - a non-stop paused set (up to 4,096 processes);
+    - a breakpoint store keyed by file and line, with the module taken from the workspace
+      index and checked against the VM's source link (E-04).
+  - **Stops are never dropped or delayed:** events 0x0401–0x04FF use their own lossless
+    lane on the host, which bypasses DropNewest and the UI's poll. The helper writes queued
+    debug events before any answer of 64 KiB or more.
+  - **Links:** each bound connection is a new link. Old handles are stale. Re-arming
+    pipelines INFO and every SET, and reports `Same` or `Changed` per breakpoint.
+  - **Engine fix:** instrumented code keeps its compile-info source, so the source link
+    survives instrumentation.
+  - **On `phoenix` (release, median of 3 runs, load 14–21):**
+    - `debug.break` p95 1.06 ms (budget 10 ms);
+    - `debug.step` p95 3.05 ms (budget 15 ms; CONTINUE proxy until DBG-04);
+    - frame-tick wait p50 8.3 ms, p95 14.3 ms (not budgeted);
+    - a stop during a 13k-row ~2 MiB PROCESSES answer was always in the model first;
+    - after a helper reconnect, four breakpoints were re-armed with the same resolutions.
+  - **Proposed:** the `perf/hot-crates.toml` line in ADR 0536 (the lead applies it).
+  - **Pending:** the gated test on macOS and Windows.

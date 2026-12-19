@@ -1,5 +1,5 @@
 //! Debugger host session (ticket DBG-03): the IDE side of the BEAM debug engine's
-//! protocol (`docs/debug-protocol.md`; ADRs 0493, 0525, 0530–0535).
+//! protocol (`docs/debug-protocol.md`; ADRs 0493, 0525, 0530–0536).
 //!
 //! UI-independent core crate (tickets.md §4) and a hot crate (§3.4): nothing here runs on,
 //! or waits on behalf of, the UI thread.

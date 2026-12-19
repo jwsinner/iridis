@@ -28,7 +28,11 @@ fn session() -> DebugSession {
     DebugSession::start(SessionConfig::default(), || {}).unwrap()
 }
 
-fn until(d: &DebugSession, what: &str, pred: impl Fn(&DebugSnapshot) -> bool) -> std::sync::Arc<DebugSnapshot> {
+fn until(
+    d: &DebugSession,
+    what: &str,
+    pred: impl Fn(&DebugSnapshot) -> bool,
+) -> std::sync::Arc<DebugSnapshot> {
     match wait_for(d, T, pred) {
         Ok(s) => s,
         Err(s) => panic!("timed out waiting for {what}: {s:#?}"),
@@ -65,7 +69,9 @@ fn non_stop_paused_set_frames_and_resume() {
     let (mut rs, mut f) = attach();
     let d = session();
     d.set_breakpoint(FILE, 7, CTRL, Scope::Any).unwrap();
-    let s = until(&d, "stored", |s| s.breakpoint_at(Path::new(FILE), 7).is_some());
+    let s = until(&d, "stored", |s| {
+        s.breakpoint_at(Path::new(FILE), 7).is_some()
+    });
     assert_eq!(
         s.breakpoint_at(Path::new(FILE), 7).unwrap().state,
         BpState::Unarmed,
@@ -74,7 +80,8 @@ fn non_stop_paused_set_frames_and_resume() {
     d.bind_session(&mut rs).unwrap();
     arm(&mut f, &[(7, Some(7), "verified")]);
     let s = until(&d, "verified", |s| {
-        matches!(s.state, LinkState::Attached { .. }) && resolved(s, 7) == Some((Status::Verified, Some(7)))
+        matches!(s.state, LinkState::Attached { .. })
+            && resolved(s, 7) == Some((Status::Verified, Some(7)))
     });
     let bp_id = s.breakpoint_at(Path::new(FILE), 7).unwrap().id;
 
@@ -110,13 +117,18 @@ fn non_stop_paused_set_frames_and_resume() {
         kv.push(("approximate".into(), a("false")));
     }
     f.ok(r.id, &fr);
-    until(&d, "frames", |s| s.paused(h100).is_some_and(|p| p.frames.is_some()));
+    until(&d, "frames", |s| {
+        s.paused(h100).is_some_and(|p| p.frames.is_some())
+    });
 
     // Resume one; the other stays paused.
     d.resume(h100).unwrap();
     let r = f.expect(method::CONTINUE);
     let t = TermTree::decode(&r.payload).unwrap();
-    assert_eq!(t.as_pid(t.map_get(t.root(), "pid").unwrap()).unwrap().id, 100);
+    assert_eq!(
+        t.as_pid(t.map_get(t.root(), "pid").unwrap()).unwrap().id,
+        100
+    );
     f.ok(r.id, &m(vec![("pid", T::P(100))]));
     f.event(
         event::RESUMED,
@@ -153,7 +165,9 @@ fn stop_is_decoded_before_a_2mib_processes_answer_completes() {
     let d = session();
     d.bind_session(&mut rs).unwrap();
     arm(&mut f, &[]);
-    until(&d, "attached", |s| matches!(s.state, LinkState::Attached { .. }));
+    until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
 
     // ~2 MiB of rows, just under the host's maximum payload.
     let mut rows = Vec::new();
@@ -168,7 +182,11 @@ fn stop_is_decoded_before_a_2mib_processes_answer_completes() {
         ("total", T::I(i64::from(i - 1000))),
         ("omitted", T::I(0)),
     ]));
-    assert!(answer.len() > 1_900_000 && answer.len() <= 2_097_152, "{}", answer.len());
+    assert!(
+        answer.len() > 1_900_000 && answer.len() <= 2_097_152,
+        "{}",
+        answer.len()
+    );
     let stop = enc(&stopped(7, CTRL, 7, 64, 64));
 
     for round in 0..5 {
@@ -178,10 +196,22 @@ fn stop_is_decoded_before_a_2mib_processes_answer_completes() {
             .unwrap();
         let r = f.expect(0x0104);
         // The worst order on the wire: the bulk answer first, the stop right behind it.
-        f.c.queue(ide_runtime::channel::Kind::Response, Flags::NONE, 0, r.id, &answer)
-            .unwrap();
-        f.c.queue(ide_runtime::channel::Kind::Event, Flags::NONE, event::STOPPED, 0, &stop)
-            .unwrap();
+        f.c.queue(
+            ide_runtime::channel::Kind::Response,
+            Flags::NONE,
+            0,
+            r.id,
+            &answer,
+        )
+        .unwrap();
+        f.c.queue(
+            ide_runtime::channel::Kind::Event,
+            Flags::NONE,
+            event::STOPPED,
+            0,
+            &stop,
+        )
+        .unwrap();
         f.c.flush().unwrap();
         let list = pending.wait().unwrap();
         let done = now_ns();
@@ -212,17 +242,31 @@ fn stops_are_never_dropped_when_the_event_queue_is_full() {
     let d = session();
     d.bind_session(&mut rs).unwrap();
     arm(&mut f, &[]);
-    until(&d, "attached", |s| matches!(s.state, LinkState::Attached { .. }));
+    until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
     // Nobody polls the session's own queue: 3,000 node events overflow its 1,024 items.
     let up = enc(&T::Tu(vec![a("node_up"), a("peer@host"), a("visible")]));
     for _ in 0..3000 {
-        f.c.queue(ide_runtime::channel::Kind::Event, Flags::NONE, 0x0201, 0, &up)
-            .unwrap();
+        f.c.queue(
+            ide_runtime::channel::Kind::Event,
+            Flags::NONE,
+            0x0201,
+            0,
+            &up,
+        )
+        .unwrap();
     }
     for pid in 0..300u32 {
         let st = enc(&stopped(10_000 + pid, CTRL, 7, 4, 4));
-        f.c.queue(ide_runtime::channel::Kind::Event, Flags::NONE, event::STOPPED, 0, &st)
-            .unwrap();
+        f.c.queue(
+            ide_runtime::channel::Kind::Event,
+            Flags::NONE,
+            event::STOPPED,
+            0,
+            &st,
+        )
+        .unwrap();
     }
     f.c.flush().unwrap();
     let s = until(&d, "300 paused", |s| s.paused.len() == 300);
@@ -261,7 +305,9 @@ fn an_overtaken_answer_never_undoes_a_newer_event() {
     )
     .unwrap();
     f.c.flush().unwrap();
-    until(&d, "verified", |s| resolved(s, 7) == Some((Status::Verified, Some(7))));
+    until(&d, "verified", |s| {
+        resolved(s, 7) == Some((Status::Verified, Some(7)))
+    });
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(
         resolved(&d.snapshot(), 7),
@@ -286,7 +332,9 @@ fn reconnect_rearms_the_store_and_old_handles_are_stale() {
         (8, Some(9), "moved"),
     ];
     assert_eq!(arm(&mut f, &first), [3, 7, 8], "sent in store order");
-    until(&d, "armed", |s| resolved(s, 8) == Some((Status::Moved, Some(9))));
+    until(&d, "armed", |s| {
+        resolved(s, 8) == Some((Status::Moved, Some(9)))
+    });
     f.event(event::STOPPED, &stopped(100, CTRL, 7, 2, 1));
     let s = until(&d, "paused", |s| s.paused.len() == 1);
     let old = s.paused[0].handle;
@@ -310,7 +358,10 @@ fn reconnect_rearms_the_store_and_old_handles_are_stale() {
     ];
     arm(&mut f2, &again);
     let s = until(&d, "re-armed", |s| {
-        s.link == 2 && s.breakpoints.iter().all(|b| matches!(b.state, BpState::Resolved { .. }))
+        s.link == 2
+            && s.breakpoints
+                .iter()
+                .all(|b| matches!(b.state, BpState::Resolved { .. }))
     });
     let rearm = |l| s.breakpoint_at(Path::new(FILE), l).unwrap().rearm;
     assert_eq!(rearm(3), Rearm::Same);
@@ -342,7 +393,9 @@ fn clearing_a_breakpoint_in_flight_clears_it_in_the_engine() {
     let d = session();
     d.bind_session(&mut rs).unwrap();
     arm(&mut f, &[]);
-    until(&d, "attached", |s| matches!(s.state, LinkState::Attached { .. }));
+    until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
     d.set_breakpoint(FILE, 7, CTRL, Scope::Any).unwrap();
     d.clear_breakpoint(Path::new(FILE), 7).unwrap();
     let set = f.expect(method::BREAKPOINT_SET);
@@ -369,10 +422,7 @@ fn a_vm_without_the_debugger_is_unavailable_and_gets_no_debug_request() {
         f.c.recv_timeout(Duration::from_millis(200)).is_err(),
         "nothing sent"
     );
-    assert_eq!(
-        d.snapshot().breakpoints[0].state,
-        BpState::Unarmed
-    );
+    assert_eq!(d.snapshot().breakpoints[0].state, BpState::Unarmed);
     drop(rs);
 }
 
@@ -389,8 +439,14 @@ fn another_debugger_holding_the_slot_is_reported() {
         &enc(&m(vec![("holder", T::P(77))])),
         &mut detail,
     );
-    f.c.send(ide_runtime::channel::Kind::Error, Flags::NONE, 0, r.id, &detail)
-        .unwrap();
+    f.c.send(
+        ide_runtime::channel::Kind::Error,
+        Flags::NONE,
+        0,
+        r.id,
+        &detail,
+    )
+    .unwrap();
     let s = until(&d, "busy", |s| matches!(s.state, LinkState::Busy { .. }));
     let LinkState::Busy { holder: Some(h) } = &s.state else {
         panic!()
@@ -405,7 +461,9 @@ fn malformed_events_are_counted_and_the_session_goes_on() {
     let d = session();
     d.bind_session(&mut rs).unwrap();
     arm(&mut f, &[]);
-    until(&d, "attached", |s| matches!(s.state, LinkState::Attached { .. }));
+    until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
     let garbage: [&[u8]; 5] = [
         b"",
         b"\x83",
@@ -440,7 +498,10 @@ fn source_check_uses_the_vms_compiled_path() {
     ]);
     f.ok(
         r.id,
-        &m(vec![("modules", T::L(vec![row])), ("functions", T::L(vec![]))]),
+        &m(vec![
+            ("modules", T::L(vec![row])),
+            ("functions", T::L(vec![])),
+        ]),
     );
     let s = until(&d, "checked", |s| {
         s.breakpoints[0].source != SourceCheck::Unchecked

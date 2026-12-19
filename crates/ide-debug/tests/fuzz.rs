@@ -19,22 +19,27 @@ fn all(bytes: &[u8], lim: &Limits) -> usize {
     ok += usize::from(decode::frames(bytes, lim).is_ok_and(|f| {
         f.frames.frames.len() <= lim.max_frames && f.text.len() <= lim.max_total_text
     }));
-    ok += usize::from(decode::breakpoint(bytes, lim).is_ok_and(|b| {
-        b.text.len() <= lim.max_total_text && b.bp.functions.len() <= lim.max_list
-    }));
-    ok += usize::from(decode::breakpoint_list(bytes, lim).is_ok_and(|l| {
-        l.breakpoints.len() <= lim.max_list && l.text.len() <= lim.max_total_text
-    }));
-    ok += usize::from(decode::paused_list(bytes, lim).is_ok_and(|l| {
-        l.paused.len() <= lim.max_list && l.text.len() <= lim.max_total_text
-    }));
+    ok +=
+        usize::from(decode::breakpoint(bytes, lim).is_ok_and(|b| {
+            b.text.len() <= lim.max_total_text && b.bp.functions.len() <= lim.max_list
+        }));
+    ok +=
+        usize::from(decode::breakpoint_list(bytes, lim).is_ok_and(|l| {
+            l.breakpoints.len() <= lim.max_list && l.text.len() <= lim.max_total_text
+        }));
+    ok += usize::from(
+        decode::paused_list(bytes, lim)
+            .is_ok_and(|l| l.paused.len() <= lim.max_list && l.text.len() <= lim.max_total_text),
+    );
     ok += usize::from(decode::info(bytes, lim).is_ok_and(|i| {
         i.paused.len() <= lim.max_list
             && i.breakpoints.len() <= lim.max_list
             && i.text.len() <= lim.max_total_text
     }));
     ok += usize::from(decode::pid_msg(bytes, lim).is_ok());
-    ok += usize::from(decode::pending(bytes, lim).is_ok_and(|p| p.pending.pids.len() <= lim.max_list));
+    ok += usize::from(
+        decode::pending(bytes, lim).is_ok_and(|p| p.pending.pids.len() <= lim.max_list),
+    );
     ok += usize::from(decode::cleared(bytes, lim).is_ok());
     ok += usize::from(decode::detached(bytes, lim).is_ok());
     let _ = decode::busy_holder(bytes, lim);
@@ -43,7 +48,11 @@ fn all(bytes: &[u8], lim: &Limits) -> usize {
 
 fn check_stop(s: &decode::Stop, lim: &Limits) -> bool {
     let f = &s.frames;
-    assert!(f.frames.len() <= lim.max_frames, "frames {}", f.frames.len());
+    assert!(
+        f.frames.len() <= lim.max_frames,
+        "frames {}",
+        f.frames.len()
+    );
     assert!(
         f.vars.len() <= lim.max_frames * lim.max_vars,
         "vars {}",
@@ -77,7 +86,10 @@ fn valid_payloads() -> Vec<Vec<u8>> {
         enc(&stopped(42, "Elixir.ShopWeb.ProductController", 7, 6, 4)),
         enc(&bp("Elixir.Shop.Catalog", 33, Some(33), "verified")),
         enc(&debug_info(vec![stopped(9, "Elixir.A", 3, 0, 0)])),
-        enc(&m(vec![("pid", T::P(3)), ("reason", T::Tu(vec![a("shutdown"), T::I(1)]))])),
+        enc(&m(vec![
+            ("pid", T::P(3)),
+            ("reason", T::Tu(vec![a("shutdown"), T::I(1)])),
+        ])),
         enc(&m(vec![
             ("module", a("Elixir.A")),
             ("op", a("instrument")),
@@ -209,7 +221,10 @@ fn deep_nesting_and_impossible_lengths_fail_cleanly() {
         vec![131u8, 109, 255, 255, 255, 255, 1, 2],
         vec![131u8, 108, 255, 255, 255, 255, 106],
     ] {
-        assert!(matches!(decode::stopped(&p, &lim), Err(DecodeError::Etf(_))));
+        assert!(matches!(
+            decode::stopped(&p, &lim),
+            Err(DecodeError::Etf(_))
+        ));
         assert_eq!(all(&p, &lim), 0);
     }
 }

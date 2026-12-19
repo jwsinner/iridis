@@ -73,7 +73,10 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DecodeError::TooLarge { len, max } => {
-                write!(f, "debug payload of {len} bytes exceeds the {max}-byte limit")
+                write!(
+                    f,
+                    "debug payload of {len} bytes exceeds the {max}-byte limit"
+                )
             }
             DecodeError::Etf(e) => e.fmt(f),
             DecodeError::Shape(what) => write!(f, "unexpected debug payload: {what}"),

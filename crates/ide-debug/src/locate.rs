@@ -109,10 +109,7 @@ end
             at(src, 9).as_deref(),
             Some("Elixir.String.Chars.Shop.Catalog")
         );
-        assert_eq!(
-            at(src, 14).as_deref(),
-            Some("Elixir.Inspect.Shop.Product")
-        );
+        assert_eq!(at(src, 14).as_deref(), Some("Elixir.Inspect.Shop.Product"));
         assert_eq!(at(src, 12), None, "between modules");
         assert_eq!(at(src, 0), None);
     }

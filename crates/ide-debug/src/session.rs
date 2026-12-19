@@ -112,9 +112,7 @@ impl DebugSession {
         let (tx, rx) = mpsc::sync_channel(INPUT_QUEUE);
         let (wtx, wrx) = mpsc::sync_channel(crate::model::MAX_IN_FLIGHT * 4);
         let mut model = Model::new(config.limits);
-        let first = model
-            .snapshot()
-            .expect("a new model has a first snapshot");
+        let first = model.snapshot().expect("a new model has a first snapshot");
         let published = Arc::new(ArcSwap::from_pointee(first));
         let limits = config.limits;
         let root = config.project_root.clone().unwrap_or_default();
@@ -380,20 +378,18 @@ impl Worker {
                 continue;
             };
             let sent = match &req.source_module {
-                Some(m) => client
-                    .source(&[&**m], &[])
-                    .map(|pending| {
-                        let files = match req.kind {
-                            Kind::Source(id) => self.model.files_of(id),
-                            _ => Vec::new(),
-                        };
-                        Waiting::Source {
-                            link: req.link,
-                            kind: req.kind,
-                            files,
-                            pending,
-                        }
-                    }),
+                Some(m) => client.source(&[&**m], &[]).map(|pending| {
+                    let files = match req.kind {
+                        Kind::Source(id) => self.model.files_of(id),
+                        _ => Vec::new(),
+                    };
+                    Waiting::Source {
+                        link: req.link,
+                        kind: req.kind,
+                        files,
+                        pending,
+                    }
+                }),
                 None => client
                     .debug_call(req.method, &req.payload, req.timeout)
                     .map(|pending| Waiting::Debug {

@@ -29,6 +29,12 @@ E-04's source link".
   compile, the VM runs other code…), `OtherFile(path)` (the index's module is not the
   VM's), `Unknown`. The path is compared after canonicalising both sides, relative to the
   project root.
+- **Engine fix (found by the phoenix test).** Instrumented code was compiled without the
+  disk beam's compile-info `source`, so SOURCE said `Unknown` for every armed module.
+  `iridis_dbg_compile` now passes `{source, Path}`, so the link survives instrumentation.
+- SOURCE's `code:module_status/1` reports every instrumented module as `modified`, because
+  the loaded code is not the disk beam. The check therefore drops `VmRunsOlderCode`. Real
+  staleness is the engine's to report (`stale_beam`, MODULES_CHANGED; ADR 0523).
 
 ## Reasoning
 1. **Performance.** Setting a breakpoint costs the IDE nothing on the UI thread; the

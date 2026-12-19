@@ -925,7 +925,10 @@ fn priority_lane_is_lossless_under_drop_newest_and_keeps_order() {
     sync(&mut c, 1);
     for i in 0..200u16 {
         let m = lane.recv_timeout(T).unwrap();
-        assert_eq!((m.method, &m.payload[..]), (0x0401 + i % 5, &i.to_be_bytes()[..]));
+        assert_eq!(
+            (m.method, &m.payload[..]),
+            (0x0401 + i % 5, &i.to_be_bytes()[..])
+        );
     }
     assert_eq!(lane.try_recv().unwrap(), None);
     assert_eq!(lane.delivered(), 200);
@@ -978,7 +981,10 @@ fn notify_runs_per_item_and_once_at_the_end() {
     assert!(lane.set_notify(move || {
         n2.fetch_add(1, Ordering::SeqCst);
     }));
-    assert!(!lane.set_notify(|| {}), "only the first registration takes effect");
+    assert!(
+        !lane.set_notify(|| {}),
+        "only the first registration takes effect"
+    );
     for i in 0..10u8 {
         c.event(0x0403, &[i]).unwrap();
     }
@@ -993,7 +999,10 @@ fn notify_runs_per_item_and_once_at_the_end() {
     for _ in 0..10 {
         lane.try_recv().unwrap().unwrap();
     }
-    assert!(lane.try_recv().is_err(), "the lane ends with the connection");
+    assert!(
+        lane.try_recv().is_err(),
+        "the lane ends with the connection"
+    );
 }
 
 #[test]

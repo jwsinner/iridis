@@ -1112,7 +1112,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Checks:** `cargo xtask helper --check` passes. The gated test passes on Linux, macOS and Windows (cross-OS).
 
 ### DBG-03 — Debug protocol and host session (`ide-debug`)
-**Status:** ready · **Depends on:** DBG-02 · **Crates:** new `ide-debug` (hot), `ide-runtime` (connection), `docs/protocol/` · **Spec:** DBG-00, G6 · **Budgets:** `debug.break`, `debug.step` (ADR 0494)
+**Status:** done on Linux, macOS and Windows runs pending (2026-12-19; ADRs 0530–0536, `docs/perf/dbg-03-session.md`; `perf/hot-crates.toml` line proposed in ADR 0536) · **Depends on:** DBG-02 · **Crates:** new `ide-debug` (hot), `ide-runtime` (connection), `docs/protocol/` · **Spec:** DBG-00, G6 · **Budgets:** `debug.break`, `debug.step` (ADR 0494)
 
 **Goal:** The IDE side of ADR 0493. Typed DEBUG requests and events over the helper's framed channel, and a session model that holds several paused processes at once. Nothing touches the UI thread.
 
