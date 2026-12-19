@@ -61,7 +61,7 @@ Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 
 | Request | Channel method | Channel params (ETF map) | Answer `{ok, Map}` |
 |---|---|---|---|
-| `info` | `0x0301` DEBUG_INFO | — | `#{schema, guard, agent, started_ms, otp_release, breakpoints => [Breakpoint], modules => [module()], pending => [#{module, op, pids, since_ms}], paused => [Paused], stepping => [#{pid, kind, t_step}], hits, filtered, features => [atom()]}`. Over the channel this is also the attach. `features` lists what the engine can do (ADR 0550): `line_breakpoints`, `process_scope`, `continue`, `frames`, `detach`, `modules_changed`, `step`, `run_to_cursor` now; later engines add `pause`, `evaluate`, `watches`, `conditions`, `log_points`, `hit_counts`, `value_pages`, `pipeline_stages`, `mailbox`, `callers`, `break_on_raise`, `crash_events`, `call_history`. Hosts ignore names they do not know; an answer without the key is treated as the first six. |
+| `info` | `0x0301` DEBUG_INFO | — | `#{schema, guard, agent, started_ms, otp_release, breakpoints => [Breakpoint], modules => [module()], pending => [#{module, op, pids, since_ms}], paused => [Paused], stepping => [#{pid, kind, t_step}], hits, filtered, features => [atom()]}`. Over the channel this is also the attach. `features` lists what the engine can do (ADR 0550): `line_breakpoints`, `process_scope`, `continue`, `frames`, `detach`, `modules_changed`, `step`, `run_to_cursor` now; later engines add `pause`, `evaluate`, `watches`, `conditions`, `log_points`, `hit_counts`, `value_pages`, `pipeline_stages`, `mailbox`, `callers`, `hold_callers`, `message_scope`, `break_on_raise`, `crash_events`, `call_history`. Hosts ignore names they do not know; an answer without the key is treated as the first six. |
 | `{set_breakpoint, M, Line, Scope}` | `0x0302` BREAKPOINT_SET | `module` (binary), `line`, `scope` (`any` default) | `Breakpoint` plus `set_us` and `instrument_us => #{chunk, compile, load}`. Instruments the module if needed. Setting the same `{M, Line}` again replaces its scope. |
 | `{clear_breakpoint, M, Line}` | `0x0303` BREAKPOINT_CLEAR | `module`, `line` (the requested line) | `#{cleared, restored}`; `restored` is `true` (disk code back), `false` (other breakpoints remain, or not instrumented) or `pending`; with `kept => in_use \| linger` when the module stays instrumented for a paused process, a step, or a recent step (ADR 0561) |
 | `list_breakpoints` | `0x0304` BREAKPOINT_LIST | — | `#{breakpoints => [Breakpoint]}` |
@@ -77,6 +77,14 @@ Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 | `{evaluate, Pid, top \| FrameNo, [Source], Opts}` (DBG-05) | `0x030D` EVALUATE | `pid`, `frame` (`top` default), `exprs` (1–64 binaries ≤ 64 KiB) or `expr`, `timeout_ms` (default 5,000, at most 60,000) | `#{results => [Result]}` in the order of `exprs`. Each runs in its own new process with the frame's binding and the module's environment at the line (ADRs 0570, 0571); the paused process runs nothing |
 | `{value, Pid, {result, Id} \| {var, Frame, Name, Macro}, Req}` (DBG-05) | `0x030E` VALUE | `pid`; `result` (an id), or `name` with `frame` and `macro` (module name binary); `path` (≤ 64 STATE path steps), `offset`, `elems`, `depth`, `bin`, `budget` | `#{value, masked, truncated, remaining}`: the subterm at `path`, or with `offset` > 0 a page of it, bounded and masked (a page into a secret pair is refused) |
 | `{step_options, Map}` | `0x030C` STEP_OPTIONS | `project_root` (binary ≤ 4,096 bytes; omitted: the VM's working directory), `packages` (≤ 1,024 binaries ≤ 255 bytes), `linger_ms` (0–600,000; default 30,000) | `#{root, packages, linger_ms}`; replaces the step policy: what a step into may instrument (ADR 0564) and how long modules stay instrumented after their last use (ADR 0561) |
+| `{set_breakpoint, M, Line, {message, Target, Spec, Source}}` (DBG-07) | `0x0302` BREAKPOINT_SET | `scope` = `{message, Target, Spec, Source}`: `Target` a local pid or `{name, Binary}`, `Spec` the pattern encoded by `ide-debug::pattern` (`any`, `{atom, B}`, `{int, I}`, `{bin, B}`, `{tuple, [Spec]}`, `{list, [Spec], Tail}`, `{map, [{Key, Spec}]}`, `{struct, B, [{Key, Spec}]}`), `Source` the pattern's text | as BREAKPOINT_SET. Stops only the target, and only while it handles (in `handle_call/3`, `handle_cast/2` or `handle_info/2`) a message matching `Spec`; atoms are compared by text. With options, the hit count counts in-scope hits only (ADR 0601) |
+| `{beam, {mailbox, Pid, Offset, Limit}}` (DBG-07) | `0x0320` MAILBOX | `pid`, `offset` (0), `limit` (100, at most 500) | `#{pid, total, messages => [#{index, kind, from, preview}], registered_name, links, monitors, monitored_by, monitor_names, status}`; `kind` is `call \| cast \| system \| exit \| down \| io \| timer \| info`; previews are bounded and masked (ADR 0604). Any local process, paused or not; never runs it |
+| `{beam, {callers, [Pid]}}` (DBG-07) | `0x0321` CALLERS | `pids` (≤ 64 local pids) | `#{servers => [#{pid, paused_ms, callers => [Caller]}]}`; `Caller` = `#{pid, registered_name, initial_call, timeout_ms \| infinity, waited_ms, exact, queued, request, remaining_ms, held}`, soonest to time out first (ADR 0607) |
+| `{beam, {hold_callers, Pid, Bool}}` (DBG-07) | `0x0322` HOLD_CALLERS | `pid` (paused, for `true`), `hold` | `#{pid, hold, held => [Pid]}`: the callers waiting on `pid` are suspended (they cannot time out) until it answers them, the hold is off, or 30 s after it resumed |
+| `{beam, {options, Map}}` (DBG-07) | `0x0323` BEAM_OPTIONS | `break_on_raise` (false), `raise_notices` (true), `crash_events` (true) | `#{break_on_raise, raise_notices, crash_events}` (ADRs 0602, 0603, 0606) |
+| `{beam, {history_start, [Pid]}}` (DBG-07) | `0x0324` HISTORY_START | `pids` (≤ 16 at a time) | `#{recording => [Pid], modules, setup_us}`: calls, returns and exceptions of project functions in those processes, the last 1,000 per process (ADR 0605) |
+| `{beam, {history_stop, all \| [Pid]}}` (DBG-07) | `0x0325` HISTORY_STOP | `pids` (omitted: all) | `#{stopped => [Pid], recording => [Pid]}` (what is still recorded); the rings stay readable |
+| `{beam, {history, Pid, Before, Limit}}` (DBG-07) | `0x0326` HISTORY | `pid`, `before` (a sequence number; omitted: the latest), `limit` (200, at most 500) | `#{pid, total, kept, recording, more, events => [#{seq, t, kind => call \| return \| exception, mfa, depth, preview}]}`, oldest first |
 
 Errors:
 
@@ -90,6 +98,9 @@ Errors:
 | `evaluation_off` (DBG-05: EVALUATE, or a condition or log message, while evaluation is off) | `0x8009` EVALUATION_OFF |
 | `gone`, `no_variable`, `unavailable`, `too_large`, `no_frame` (VALUE) | `0x800A` NO_VALUE |
 | `changed` (VALUE: the path no longer leads anywhere) | `0x8006` STATE_CHANGED |
+| `raise_stop` (DBG-07: STEP or RUN_TO on a process stopped at a raise) | `9` FAILED, message "a process stopped at a raise can only continue" |
+| `too_many` (HISTORY_START past 16 recorded processes) | `0x8005` BAD_REQUEST |
+| `beam_unavailable` (DBG-07: the watcher or the recorder is not running) | `9` FAILED |
 | `internal`, `agent_down`, `timeout` | `9` FAILED |
 
 ## Events
@@ -105,6 +116,9 @@ Errors:
 | `{step_ended, Map}` | `0x0407` STEP_ENDED | `#{pid, reason => cancelled}`: a step ended without a stop (CONTINUE on the stepping process) |
 | `{log, Map}` (DBG-05) | `0x0408` LOG | `#{module, line, pid, text, t}`: a log point's message (masked); at most 1,000 a second, the rest counted in the breakpoint's `log_dropped` |
 | `{breakpoint_error, Map}` (DBG-05) | `0x0409` BREAKPOINT_ERROR | `#{module, line, pid, kind => condition \| log, message, errors}`: a condition or log message failed. A failed condition also stops the process: its `Paused` has `condition_error => Message` |
+| `{raised, Map}` (DBG-07) | `0x0420` RAISED | `#{pid, mfa, class, kind, message, preview, registered_name, t}`: an exception left an uninstrumented project function (a raise notice; at most 20 a second, one per exception and process) |
+| `{crashed, Map}` (DBG-07) | `0x0421` CRASHED | `#{pid, registered_name, initial_call, class, kind, message, reason, stack => [#{mfa, file, line}], last_message, history => [Event], t}`: a project process died of an exception; `history` is the last 200 events when it was recorded |
+| `{history_stopped, Map}` (DBG-07) | `0x0422` HISTORY_STOPPED | `#{pids, reason => overload, rate}`: recording stopped on its own (more than 50,000 events a second, or a backlog over 20,000 messages) |
 
 ### Values, evaluation and conditions (DBG-05)
 
@@ -132,6 +146,42 @@ ADRs 0570–0577. Features in `info` (ADR 0550): `evaluate`, `watches`, `conditi
   message) logs and never stops.
 - **Trust (ADR 0573).** Evaluation is off until DEBUG_OPTIONS turns it on. The host does
   that only for a trusted project and turns it off when the trust is revoked.
+
+### BEAM-only (DBG-07)
+
+ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_callers`,
+`message_scope`, `break_on_raise`, `crash_events`, `call_history`. Methods
+`0x0320`–`0x032F` and events `0x0420`–`0x042F` belong to these parts
+(`iridis_dbg_channel_beam`).
+
+- **Mailbox (ADR 0604).** Read with `process_info/2` by a short-lived worker; the process
+  never runs. `$gen_call` and `$gen_cast` show their request and sender, `system`
+  messages theirs, `EXIT` and `DOWN` their reason. A queue over 50,000 messages is
+  counted, not copied.
+- **Callers (ADR 0607).** Processes in `gen:do_call/4` that monitor the paused server.
+  The watcher traces `receive` of `$gen_call` on paused servers (its own trace session),
+  so a call made after the pause has its exact arrival (`exact => true`); for a call made
+  before the pause, `waited_ms` is a lower bound (the time since the pause). Holding
+  suspends the callers; they are resumed when their reply arrives, when the hold is
+  turned off, 30 s after the server resumed, or when the watcher exits.
+- **Message scope (ADR 0601).** The watcher traces the target's `handle_call/3`,
+  `handle_cast/2` and `handle_info/2` with a match spec that sends only the message
+  (never the state); at a hit the agent asks which message is being handled
+  (`trace:delivered/2` first, so the answer is exact, at most 250 ms).
+- **Break on raise (ADR 0602).** Instrumented modules get a raise point before each
+  `raise`, `throw` and `exit` call (lines `Line + K * 0x200000`, enabled only while break on
+  raise is on). The stop has `reason => raise` and `raise => #{class, kind, message,
+  preview, caught_by}`; its frames show the site's line and hide the raise point's own
+  variable (`_iridis@rN`). STEP and RUN_TO are refused there (`raise_stop`).
+- **Raise notices, crash events, history (ADRs 0603, 0605, 0606).** The recorder
+  (`iridis_dbg_trace`) has one OTP 27+ trace session per feature, so they never see each
+  other's patterns or the user's `:dbg`. New and reloaded modules are armed on a 1 s
+  tick: a raise in a module loaded less than a second earlier can go unnoticed. Crash
+  events come from a logger handler (`iridis_dbg_crash`) and, for recorded processes, a
+  monitor, merged for 100 ms.
+- **Masking.** Mailbox, caller, history and crash previews use the agent's secret
+  predicate (the helper's `is_secret/1`, as in DBG-05): secret map keys, struct fields
+  and keyword keys show `"*****"`.
 
 ### Steps (DBG-04)
 
@@ -299,3 +349,31 @@ let t = session.fetch_value(h, ValueTarget::Var { frame: None, name: "conn".into
   `Failed { code: Some(EVALUATION_OFF) }`; hit counts and value pages of variables still
   work (no user code runs). The session sends DEBUG_OPTIONS `evaluate => true` at each
   attach, before the breakpoints, and `false` as soon as it sees the trust revoked.
+
+### BEAM-only (host API, DBG-07)
+
+ADR 0608. Each call returns at once; answers show in `snapshot.beam` (`BeamState`).
+
+```rust
+session.set_breakpoint_with(file, line, module, Scope::Message {
+    target: MessageTarget::Name("Elixir.Shop.Cart".into()),
+    pattern: "{:add, _item}".into(),            // ide_debug::pattern; refused when it does not parse
+}, BreakpointOptions::default())?;
+session.mailbox(h, 0, 100)?;                    // snapshot.beam.mailbox(h.pid)
+session.callers(vec![h])?;                      // snapshot.beam.callers: (CallersMsg, received_ns)
+session.hold_callers(h, true)?;                 // snapshot.beam.holds(h.pid)
+session.set_beam_options(BeamOptions { break_on_raise: true, ..BeamOptions::default() })?;
+session.history_start(vec![h])?;                // snapshot.beam.records(h.pid)
+session.history(h, None, 200)?;                 // snapshot.beam.history(h.pid)
+session.history_stop(None)?;
+session.dismiss_notice(Some(id))?;              // None: all
+```
+
+- **Notices.** `snapshot.beam.notices` (at most 64, newest last): `Notice {id, link,
+  received_ns, kind}` with `NoticeKind::{Raised, Crashed, HistoryStopped}`.
+- **Stops at a raise.** `stop.paused.reason == StopReason::Raise` and
+  `stop.paused.raise: Option<RaiseInfo>`; `step_*` and `run_to` fail with
+  `Failed { message: "a process stopped at a raise can only continue" }`.
+- **Options** are kept across attaches: the session sends BEAM_OPTIONS after each attach
+  when they differ from the defaults.
+

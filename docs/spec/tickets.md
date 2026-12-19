@@ -1338,7 +1338,7 @@ The founder expects Tab to insert the selected completion, and found that an exp
 - **Budget:** `debug.instrument` within budget.
 
 ### DBG-07 — BEAM-only: mailboxes, waiting callers, scoped breakpoints, raise and crash, call history
-**Status:** ready · **Depends on:** DBG-04 · **Crates:** `helper/`, `ide-debug` · **Spec:** DBG-00, G6 · **Budgets:** none new; overheads measured
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-19; ADRs 0600–0609). Callers listed with their time left (exact arrival), mailbox with the queued call, message-scoped breakpoints on DBG-05's options, a controller raise pausing at the raise line with its variables, crash events with reason, stack and history, a user `:dbg` alongside unaffected; history overhead +3.9 to +9.1 µs per call at p50 (load 3–25), budgets proposed in ADR 0609. Wired into the Debug view (Mailbox, Callers, History tabs, Break on Raise, notices, Stop In) · **Depends on:** DBG-04 · **Crates:** `helper/`, `ide-debug`, `ide-ui` · **Spec:** DBG-00, G6 · **Budgets:** none new; overheads measured
 
 **Goal:** The debugger features only the BEAM can offer, on top of non-stop pausing.
 
