@@ -177,6 +177,7 @@ impl Workspace {
             view.update(cx, |v, cx| v.set_trusted(trusted, cx));
         }
         self.remove_trust_changed(cx);
+        self.generators_trust_changed(cx);
     }
 
     /// Plans `req` against `path`: the open document's text if it is open, else the file

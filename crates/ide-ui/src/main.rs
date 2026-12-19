@@ -20,6 +20,7 @@ mod floor;
 mod fsws;
 #[cfg(test)]
 mod g9;
+mod generators;
 mod git_ui;
 mod hex_ui;
 mod iterate;

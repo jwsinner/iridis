@@ -197,6 +197,52 @@ Please check on your Mac:
 3. Press **Cancel** while a Phoenix project is generating: nothing is left in the folder.
 4. Tell us if anything you expected from IntelliJ or start.spring.io is missing.
 
+## Generators: preview before they write (C-17)
+
+**Generate…** in the palette (⇧⌘P), **New ▸ LiveView Resource… / Migration… / Other
+Generator…** on a folder in Files (`docs/demo/img/c17-files-new.png`), or the wand button in
+the Application view's header (`docs/demo/img/c17-app-view.png`) opens the Generate page in
+the editor area. Right-clicking `lib/shop/catalog` fills in the `Catalog` context.
+- **The form** (`docs/demo/img/c17-form.png`): pick LiveView, HTML, JSON, Context, Schema,
+  Authentication, Migration or an Igniter/other task. Fill in the context, schema and table
+  (the table follows the schema until you edit it), then the fields. Each field gets a type
+  from a list (`references`, `array` and `enum` ask for their extra part). The options are
+  checkboxes, each showing the flag it sets. The command box shows exactly what will run,
+  and a mistake is shown next to its field once you type.
+- **Preview** (or Return in a field) runs the generator in a scratch copy of the project.
+  Your folder is not touched (`docs/demo/img/c17-running.png`). If the generator asks a
+  question, it appears as a card with Yes / No / an answer box
+  (`docs/demo/img/c17-prompt.png`).
+- **Changes** (`docs/demo/img/c17-preview.png`): every new and edited file with +/− counts,
+  and one diff below. Click a file to jump to it, and untick a file to leave it out. The
+  routes Phoenix tells you to paste are added to `router.ex` for you and shown in the diff
+  (`docs/demo/img/c17-router-diff.png`). Untick **Routes** in Next Steps to add them by
+  hand instead.
+- **Apply N Files** writes exactly the bytes in the diff, as one step. Open tabs update in
+  place and stay clean (`docs/demo/img/c17-router-editor.png`). **Next Steps** lists what
+  the generator said to do: migrate, add routes, run `deps.get`
+  (`docs/demo/img/c17-steps.png`, `docs/demo/img/c17-applied.png`).
+- **Undo** (on the page, or **Undo Last Generator** in the palette) restores the edited
+  files and deletes the new ones and their empty folders (`docs/demo/img/c17-undone.png`).
+  A file you changed after applying is never overwritten. Iridis lists such files and asks
+  first. **Redo** writes the same bytes again.
+- **Authentication** (`phx.gen.auth`): `docs/demo/img/c17-auth-form.png`,
+  `docs/demo/img/c17-auth-preview.png` (20 new files, 6 edited),
+  `docs/demo/img/c17-auth-applied.png`.
+- **Unsaved edits and trust.** A file with unsaved edits that the generator would change is
+  marked, and **Save All** is offered before applying. In a folder you have not trusted,
+  nothing runs: the button says **Trust Folder…**.
+
+Please check on your Mac:
+1. In `fixtures/phoenix` (trusted), **Generate LiveView Resource…** with `Catalog`, `Item`,
+   `items`, fields `name:string` and `price:decimal`. **Preview**, then look at the diff,
+   **Apply**, read Next Steps, then **Undo**. `git status` is clean again.
+2. **Generate Authentication…**, **Preview**, **Apply** with `router.ex` open in a tab: the
+   tab updates and has no unsaved dot.
+3. Edit a generated file after applying, then **Undo**: Iridis asks before leaving that file
+   alone.
+4. Tell us if anything is missing compared with IntelliJ's or RubyMine's generator dialogs.
+
 ## Application view
 
 It works as described in README-windows.md ("Application view"): apps → modules →

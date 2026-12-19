@@ -967,7 +967,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 **Acceptance:** from a machine with the toolchain, a Phoenix + Postgres + Oban project and a plain `--sup` library generate, open and pass `mix test`. The command shown equals the one run. Cancelling leaves no partial directory.
 
 ### C-17 — Preview generators before they write
-**Status:** ready · **Depends on:** C-12 (preview diff), C-05 (job queue) · **Crates:** `ide-mix`, `ide-ui`
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-19; ADRs 0510–0517, `docs/perf/c-17-generator-preview.md`) · **Depends on:** C-12 (preview diff), C-05 (job queue) · **Crates:** `ide-mix`, `ide-ui` · **Budgets:** none on the open path; the Generate view is built on first use
 
 **Goal:** `mix phx.gen.*`, `ecto.gen.migration` and Igniter tasks run against a scratch copy first, appear as a reviewable diff (new files and edits), and apply in one undoable step. A form builds the arguments, for example the fields of `phx.gen.live`.
 
@@ -992,6 +992,84 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - Editing a fixture macro's `quote` body updates the panel within the proposed budget after a pause.
 - An `unquote` hover maps to the right output range.
 - An untrusted folder runs nothing.
+
+### C-19 — Safe refactoring: rename and restructure with preview
+**Status:** ready (alpha feature, 2026-12-19) · **Depends on:** C-04 (Expert), C-03 (workspace index), C-12/C-17 (multi-file preview, one undo), P-08 (bulk edits) · **Crates:** `ide-index`, `ide-ui`, `ide-lsp` · **Budgets:** proposes `refactor.preview` (request to preview); `edit.input` must not regress
+
+**Goal:** the refactorings an IntelliJ user expects, each shown as a multi-file preview and applied as one undo.
+
+**Scope:**
+- **Rename a module:** every alias, `alias … as:`, `import`, `require`, `use`, `@behaviour`, struct literal `%Mod{}`, and references in tests, config and docs. It moves the file to match (`lib/a/b.ex` ↔ `A.B`) and offers to rename its test file.
+- **Rename a function:** all `def`/`defp` clauses, local and remote calls, captures `&f/2`, `@spec`/`@doc`/`@impl` lines, `defdelegate`, and `import … only:`.
+- **Rename a variable** within its scope, including pinned `^x` and binding in patterns.
+- **Restructure:**
+  - pipe ↔ nested call;
+  - extract function (free variables become parameters);
+  - inline variable;
+  - extract module attribute;
+  - introduce `alias` for a fully qualified name.
+- **Engine:**
+  - Research Expert's rename and code actions against our own index-based engine, and record the choice in an ADR.
+  - Macro-generated references are reported as "may also be affected", never silently edited.
+  - Conflicts are detected: the name already exists, or a module name is taken.
+- **Preview:** the C-12/C-17 diff view, with the file move shown. Unsaved buffers are included, and one undo covers all files and the move.
+
+**Acceptance:**
+- On `phoenix-with-deps` and `umbrella`, renaming a context module and a widely called function produces a preview equal to what is applied, and `mix compile --warnings-as-errors` plus `mix test` pass afterwards.
+- One undo restores the tree byte for byte, including the file move.
+- Pipe ↔ call and extract function round-trip on the B-02 fixtures and stay `mix format`-clean.
+
+### C-20 — Evaluate and trace in the running app
+**Status:** ready (alpha feature, 2026-12-19) · **Depends on:** E-01 (runtime helper), C-08/C-10 (warm VM and running app) · **Coordinates with:** DBG-05 (evaluate in frame) and DBG-07 (call history), which should reuse its evaluation and trace engines · **Crates:** `ide-runtime`, `helper/`, `ide-ui` · **Budgets:** proposes `eval.inline` (request to result) and `trace.overhead`
+
+**Goal:** select an expression and see its value inline, evaluated in the running app or the IEx session; turn on "Trace calls" for a function and watch live calls next to the code.
+
+**Scope:**
+- **Evaluate selection:**
+  - The expression is evaluated in a chosen target: the running app's node, the IEx session, or a scratch VM.
+  - It uses the file's aliases and imports, from the env at that position.
+  - The result is shown inline, with a pretty-printed, lazily expandable value. Errors appear at the expression.
+  - Trusted folders only.
+  - A confirmation precedes the first evaluation on a node that isn't the user's dev VM.
+- **Trace calls:**
+  - Rate-limited, bounded tracing of one function (or a module) on the running node, using `:erlang.trace` / `trace_pattern` with match specs.
+  - Arguments, return values or exceptions, the caller process and timing are shown in a gutter popover and a Calls panel.
+  - It stops automatically after N calls or T seconds.
+  - It never affects the VM beyond a measured overhead budget.
+  - It coexists with the debugger's guard (DBG-02) and with E-phase tracing.
+- **Secrets:** values pass through the DBG-02 masking predicate.
+
+**Acceptance:**
+- On the Phoenix fixture, evaluating `Shop.Catalog.list_products() |> length()` in the running app shows the count.
+- Tracing `ProductController.index/2` during 50 requests shows bounded entries with args and returns, then stops by itself.
+- The request p50 overhead while tracing is within the proposed budget.
+- An untrusted folder runs nothing.
+
+### F-03a — End-to-end journeys, soak and crash recovery
+**Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
+
+**Scope:**
+- **Scripted GUI journeys** through the existing driver, covering:
+  - new project → add dep → test → debug-free run → reload → commit;
+  - open a big project → search → rename → format;
+  - a failure cockpit;
+  - the runtime view.
+- **A soak run** (hours) on `phoenix-with-deps` with periodic edits, test runs and reloads, tracking memory and handle growth, with a leak threshold.
+- **Crash recovery:**
+  - kill the IDE mid-edit, mid-fetch and mid-generate;
+  - kill the helper and Expert;
+  - check that owned processes are reaped and state and unsaved text are restored.
+- **Redaction:** logs and diagnostics contain no secrets (seeded canaries).
+- **Results** feed the F-05 known-limitations list.
+
+### F-05a — Alpha readiness: diagnostics export, issue template, known limitations
+**Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `ide-ui`, `ide-perf`, docs
+
+**Scope:**
+- **Help → Export Diagnostics:** a zip of the version, OS, GPU, toolchain doctor output, recent trace, logs (redacted) and settings with secrets removed. It is shown to the user before saving and never uploaded.
+- **Documents:** an issue template, a known-limitations page generated from open tickets and F-03a results, and alpha release notes.
+- **First-run:** a short what's-new and shortcuts sheet.
+- **Not in scope:** signing and installers (F-01) and licence and name (F-02), which wait on founder decisions.
 
 ### DBG-00 — Debugger: a state-of-the-art BEAM debugger (alpha must-have)
 **Status:** epic, refined (ADR 0495). DBG-01 is done; DBG-02 is `ready` and next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05

@@ -51,6 +51,8 @@ mod fetch_flow;
 mod file_ops;
 #[path = "workspace_format.rs"]
 mod format_flow;
+#[path = "generators/workspace_glue.rs"]
+mod generators_flow;
 #[path = "workspace_git.rs"]
 mod git_flow;
 #[path = "workspace_hex.rs"]
@@ -133,6 +135,11 @@ pub(crate) enum Aux {
     NewProject {
         view: Entity<crate::new_project::NewProjectView>,
     },
+    /// Generate (C-17; ADR 0517). Shown only: the workspace owns it
+    /// (`generators_flow::GeneratorsUi`), so a preview continues when it is hidden.
+    Generate {
+        view: Entity<crate::generators::GenerateView>,
+    },
 }
 
 /// The main window's root view.
@@ -187,6 +194,8 @@ pub struct Workspace {
     toolchain_ui: toolchain_flow::ToolchainUi,
     /// New Project (C-16).
     new_project_ui: new_project_flow::NewProjectUi,
+    /// Generators previewed before they write (C-17).
+    generators_ui: generators_flow::GeneratorsUi,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
@@ -301,6 +310,7 @@ impl Workspace {
                         this.show_probe_details(message.clone(), detail.clone(), window, cx)
                     }
                     OutlineEvent::NeedDetail(path) => this.app_need_detail(path.clone(), cx),
+                    OutlineEvent::Generate => this.open_generate(None, None, window, cx),
                 },
             ),
             cx.subscribe_in(
@@ -466,6 +476,7 @@ impl Workspace {
             trust_ui: TrustUi::default(),
             toolchain_ui: Default::default(),
             new_project_ui: Default::default(),
+            generators_ui: Default::default(),
             lsp_ui,
             tests_ui,
             runtime,
@@ -545,6 +556,7 @@ impl Workspace {
         self.iterate_folder_closed(cx);
         self.warm_open(cx);
         self.fetch_reset();
+        self.generators_folder_closed();
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -1180,6 +1192,19 @@ impl Workspace {
                 window,
                 cx,
             ),
+            M::GenerateLiveView => self.open_generate(
+                Some(ide_mix::generators::Generator::Live),
+                Some(path),
+                window,
+                cx,
+            ),
+            M::GenerateMigration => self.open_generate(
+                Some(ide_mix::generators::Generator::Migration),
+                Some(path),
+                window,
+                cx,
+            ),
+            M::Generate => self.open_generate(None, Some(path), window, cx),
         }
     }
 
@@ -1654,6 +1679,7 @@ impl Render for Workspace {
             Some(Aux::Toolchain { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Fetch { view }) => view.clone().into_any_element(),
             Some(Aux::NewProject { view }) => view.clone().into_any_element(),
+            Some(Aux::Generate { view }) => view.clone().into_any_element(),
             None => self.editors.clone().into_any_element(),
         };
         let editors: AnyElement = match self.render_bottom(cx) {
@@ -1700,6 +1726,28 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &NewProject, window, cx| this.open_new_project(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Generate, window, cx| {
+                this.open_generate(None, None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GenerateLiveView, window, cx| {
+                this.open_generate(Some(ide_mix::generators::Generator::Live), None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GenerateAuth, window, cx| {
+                this.open_generate(Some(ide_mix::generators::Generator::Auth), None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GenerateMigration, window, cx| {
+                this.open_generate(
+                    Some(ide_mix::generators::Generator::Migration),
+                    None,
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(
+                cx.listener(|this, _: &UndoLastGenerator, window, cx| {
+                    this.generate_undo(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
             // Formatting commands, like the editor commands below, give the editor its

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -58,6 +58,12 @@ pub enum MenuCommand {
     CopyRelativePath,
     /// Open the git diff of the file.
     OpenChanges,
+    /// New ▸ LiveView Resource… (`mix phx.gen.live`, previewed; C-17).
+    GenerateLiveView,
+    /// New ▸ Migration… (`mix ecto.gen.migration`).
+    GenerateMigration,
+    /// New ▸ Other Generator… (the Generate view).
+    Generate,
 }
 
 /// A row that stands for "the contents of entry `ix` are loading".
@@ -569,19 +575,30 @@ impl FileTree {
                     .context_menu({
                         let (weak, path) = (weak.clone(), tree.path(ix));
                         let changed = state.is_some() && !e.is_dir;
-                        move |menu, _, _| {
+                        move |menu, window, cx| {
                             let item = |label: &'static str, cmd: MenuCommand| {
-                                let (w, p) = (weak.clone(), path.clone());
-                                PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                    w.update(cx, |_, cx| {
-                                        cx.emit(FileTreeEvent::Menu(cmd, p.clone()))
-                                    })
-                                    .ok();
-                                })
+                                menu_item(weak.clone(), path.clone(), label, cmd)
+                            };
+                            // New ▸ files, folders, and generated code (C-17).
+                            let sub = {
+                                let (weak, path) = (weak.clone(), path.clone());
+                                move |m: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                                    let item = |label: &'static str, cmd: MenuCommand| {
+                                        menu_item(weak.clone(), path.clone(), label, cmd)
+                                    };
+                                    m.item(item("File…", MenuCommand::NewFile))
+                                        .item(item("Folder…", MenuCommand::NewFolder))
+                                        .separator()
+                                        .item(item(
+                                            "LiveView Resource…",
+                                            MenuCommand::GenerateLiveView,
+                                        ))
+                                        .item(item("Migration…", MenuCommand::GenerateMigration))
+                                        .item(item("Other Generator…", MenuCommand::Generate))
+                                }
                             };
                             let menu = menu
-                                .item(item("New File…", MenuCommand::NewFile))
-                                .item(item("New Folder…", MenuCommand::NewFolder))
+                                .submenu("New", window, cx, sub)
                                 .separator()
                                 .item(item("Rename…", MenuCommand::Rename))
                                 .item(item("Delete…", MenuCommand::Delete))
@@ -605,6 +622,19 @@ impl FileTree {
         }
         out
     }
+}
+
+/// A Files context menu item: emits `cmd` for `path`.
+fn menu_item(
+    weak: WeakEntity<FileTree>,
+    path: PathBuf,
+    label: &'static str,
+    cmd: MenuCommand,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        weak.update(cx, |_, cx| cx.emit(FileTreeEvent::Menu(cmd, path.clone())))
+            .ok();
+    })
 }
 
 impl Render for FileTree {
