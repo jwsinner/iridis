@@ -27,6 +27,12 @@ pub mod method {
     pub const DEBUG_DETACH: u16 = 0x0308;
     /// The IDE's "compiled" notice: re-check breakpoint modules now.
     pub const MODULES_CHANGED: u16 = 0x0309;
+    /// Step a paused process over, into or out of its line (DBG-04).
+    pub const STEP: u16 = 0x030A;
+    /// Resume a paused process until it reaches a line (run to cursor, DBG-04).
+    pub const RUN_TO: u16 = 0x030B;
+    /// What a step into may instrument: the project root and opted-in packages (DBG-04).
+    pub const STEP_OPTIONS: u16 = 0x030C;
 }
 
 /// Event types (`0x0401..=0x04FF`).
@@ -42,6 +48,11 @@ pub mod event {
     pub const BREAKPOINT_RESOLVED: u16 = 0x0404;
     /// Old code of a module still runs, so a load or restore waits.
     pub const INSTRUMENT_PENDING: u16 = 0x0405;
+    /// A step into went on in another process (a GenServer handling the call, an Agent or
+    /// Task running the fun), which stopped there (DBG-04).
+    pub const STEP_CONTINUED: u16 = 0x0406;
+    /// A step ended without a stop (cancelled by CONTINUE) (DBG-04).
+    pub const STEP_ENDED: u16 = 0x0407;
 }
 
 /// Application error codes of the DEBUG methods (with the channel's own codes).
@@ -74,6 +85,45 @@ pub struct ProcId {
     pub serial: u32,
     /// Node incarnation.
     pub creation: u32,
+}
+
+/// A step (DBG-04): what the process runs until it stops again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StepKind {
+    /// To the next line of the current function or a caller; deeper calls (recursion
+    /// included) run on.
+    Over,
+    /// Into the line's calls (project code, instrumented on the way; dependencies of
+    /// opted-in packages), else as over; follows a GenServer call or a fun run by an Agent
+    /// or a Task into that process.
+    Into,
+    /// To the next line of a caller.
+    Out,
+    /// To one line, at any depth.
+    RunTo,
+}
+
+impl StepKind {
+    /// The engine's name (an atom on the wire).
+    pub fn name(self) -> &'static str {
+        match self {
+            StepKind::Over => "over",
+            StepKind::Into => "into",
+            StepKind::Out => "out",
+            StepKind::RunTo => "run_to",
+        }
+    }
+
+    /// The kind named `a`.
+    pub fn from_name(a: &str) -> Option<StepKind> {
+        match a {
+            "over" => Some(StepKind::Over),
+            "into" => Some(StepKind::Into),
+            "out" => Some(StepKind::Out),
+            "run_to" => Some(StepKind::RunTo),
+            _ => None,
+        }
+    }
 }
 
 /// Which processes a breakpoint stops.
@@ -166,6 +216,45 @@ pub mod encode {
                     w.nil();
                 }
             }
+        }
+        w.finish()
+    }
+
+    /// STEP: `pid`, `kind` (`over`, `into`, `out`; [`StepKind::RunTo`] is [`run_to`]).
+    pub fn step(node: &str, p: ProcId, kind: StepKind) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(2);
+        w.atom("pid");
+        pid(&mut w, node, p);
+        w.atom("kind").atom(kind.name());
+        w.finish()
+    }
+
+    /// RUN_TO: `pid`, `module`, `line`.
+    pub fn run_to(node: &str, p: ProcId, module: &str, line: u32) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(3);
+        w.atom("pid");
+        pid(&mut w, node, p);
+        w.atom("module").binary(module.as_bytes());
+        w.atom("line").int(i64::from(line));
+        w.finish()
+    }
+
+    /// STEP_OPTIONS: `project_root` (omitted: the VM's working directory) and `packages`
+    /// (dependency application names a step into may enter).
+    pub fn step_options(project_root: Option<&str>, packages: &[&str]) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(if project_root.is_some() { 2 } else { 1 });
+        if let Some(r) = project_root {
+            w.atom("project_root").binary(r.as_bytes());
+        }
+        w.atom("packages").list(packages.len() as u32);
+        for p in packages {
+            w.binary(p.as_bytes());
+        }
+        if !packages.is_empty() {
+            w.nil();
         }
         w.finish()
     }

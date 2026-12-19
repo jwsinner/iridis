@@ -811,6 +811,17 @@ Expected: `3 passed`, with `debug.break` and `debug.step` lines (budgets: p95 10
 15 ms), a priority line saying how many stops overlapped the PROCESSES answer, and
 `re-armed 4 breakpoints`. Please send the whole output.
 
+Then stepping (DBG-04), in the same shell. The `debug.step` line above is now a real step
+over.
+
+```powershell
+cargo test --release -p ide-debug --test stepping_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `1 passed`, with 17 `ok` lines: one per step scenario, the two processes stepping
+at once, and run to an unbreakable line. Each `ok` line ends with the stops it saw. After
+them comes a small table of step latencies. Please send the whole output, pass or fail.
+
 ## Known limitations
 
 - **Terminal:** no search in the terminal, no IME composition (type with a plain keyboard

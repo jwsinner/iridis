@@ -21,6 +21,8 @@ use std::fmt;
 
 use ide_runtime::helper::{NodeId, Term, TermTree};
 
+use crate::wire::StepKind;
+
 /// What one decoded message may hold at most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -226,8 +228,31 @@ impl FrameSet {
 pub enum StopReason {
     /// A line breakpoint.
     Breakpoint,
-    /// A reason this version does not know (DBG-04 adds steps, DBG-07 raises).
+    /// A step ended here ([`PausedWire::step`] says which; DBG-04).
+    Step,
+    /// A reason this version does not know (DBG-07 adds raises).
     Other(TextRef),
+}
+
+/// The step a stop ended (DBG-04).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepInfo {
+    /// Over, into, out or run to.
+    pub kind: StepKind,
+    /// The process whose step into continued in this one ("continued in process X"):
+    /// this process works for it (handles its GenServer call, runs its Agent or Task fun).
+    pub from: Option<WirePid>,
+    /// `os:system_time(nanosecond)` when the engine took the step request.
+    pub t_step_ns: Option<i64>,
+}
+
+/// A process running a step, as INFO lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SteppingWire {
+    /// The process.
+    pub pid: WirePid,
+    /// The step.
+    pub kind: StepKind,
 }
 
 /// A paused process as INFO, PAUSED and STOPPED describe it.
@@ -249,6 +274,8 @@ pub struct PausedWire {
     pub registered_name: Option<TextRef>,
     /// Its mailbox length at the stop.
     pub message_queue_len: u64,
+    /// The step this stop ended ([`StopReason::Step`]).
+    pub step: Option<StepInfo>,
 }
 
 /// A STOPPED event: the paused process with its frames and the top frame's variables.
@@ -381,6 +408,8 @@ pub struct Info {
     pub pending: Vec<PendingWire>,
     /// Paused processes.
     pub paused: Vec<PausedWire>,
+    /// Processes running a step (DBG-04; empty from older engines).
+    pub stepping: Vec<SteppingWire>,
     /// Breakpoint hits that stopped a process.
     pub hits: u64,
     /// Hits that did not match a breakpoint's scope.
@@ -438,15 +467,57 @@ pub struct Cleared {
     pub restored: Restored,
 }
 
-/// A RESUMED event, or a CONTINUE answer.
+/// A RESUMED, PROCESS_EXITED or STEP_ENDED event, or a CONTINUE answer.
 #[derive(Clone, Debug)]
 pub struct PidMsg {
     /// Strings.
     pub text: Text,
     /// The process.
     pub pid: WirePid,
-    /// RESUMED's reason (`continue`), or PROCESS_EXITED's (bounded, rendered short).
+    /// RESUMED's reason (`continue`, `step`), PROCESS_EXITED's (bounded, rendered short) or
+    /// STEP_ENDED's (`cancelled`).
     pub reason: Option<TextRef>,
+    /// RESUMED for a step: which one.
+    pub step: Option<StepKind>,
+}
+
+/// A STEP or RUN_TO answer (DBG-04).
+#[derive(Clone, Debug)]
+pub struct StepMsg {
+    /// Strings.
+    pub text: Text,
+    /// The process.
+    pub pid: WirePid,
+    /// The step.
+    pub kind: StepKind,
+    /// RUN_TO: the target line's resolution ([`Status::Unverified`]: nothing to run to,
+    /// the process stays paused).
+    pub status: Option<Status>,
+    /// RUN_TO: the line it runs to.
+    pub line: Option<u32>,
+    /// RUN_TO: why the line is not breakable.
+    pub reason: Option<TextRef>,
+    /// Temporary lines the step armed.
+    pub lines: u64,
+    /// Lines it follows into other processes.
+    pub follow: u64,
+    /// Modules instrumented on the way.
+    pub instrumented: Vec<TextRef>,
+}
+
+/// A STEP_CONTINUED event (DBG-04): `pid`'s step into went on in `to`, which stopped.
+#[derive(Clone, Debug)]
+pub struct ContinuedMsg {
+    /// Strings.
+    pub text: Text,
+    /// The stepping process.
+    pub pid: WirePid,
+    /// The process the step continued in.
+    pub to: WirePid,
+    /// Where `to` stopped.
+    pub mfa: Option<Mfa>,
+    /// Line.
+    pub line: Option<u32>,
 }
 
 /// A DEBUG_DETACH answer.
@@ -564,6 +635,10 @@ pub fn info(payload: &[u8], lim: &Limits) -> Result<Info, DecodeError> {
         Some(l) => d.list(l, |d, n| d.paused(n))?,
         None => Vec::new(),
     };
+    let stepping = match t.map_get(r, "stepping") {
+        Some(l) => d.list(l, |d, n| d.stepping(n))?,
+        None => Vec::new(),
+    };
     Ok(Info {
         schema,
         otp_release,
@@ -571,6 +646,7 @@ pub fn info(payload: &[u8], lim: &Limits) -> Result<Info, DecodeError> {
         breakpoints,
         pending,
         paused,
+        stepping,
         hits: d.u64_or(r, "hits", 0),
         filtered: d.u64_or(r, "filtered", 0),
         truncated: d.truncated,
@@ -588,9 +664,87 @@ pub fn pid_msg(payload: &[u8], lim: &Limits) -> Result<PidMsg, DecodeError> {
         .and_then(|n| d.pid(n))
         .ok_or(DecodeError::Shape("pid"))?;
     let reason = t.map_get(r, "reason").map(|n| d.short(n));
+    let step = t
+        .map_get(r, "step")
+        .and_then(|n| t.as_atom(n))
+        .and_then(StepKind::from_name);
     Ok(PidMsg {
         pid,
         reason,
+        step,
+        text: d.text,
+    })
+}
+
+/// Decodes a STEP or RUN_TO answer.
+pub fn step(payload: &[u8], lim: &Limits) -> Result<StepMsg, DecodeError> {
+    let t = tree(payload, lim)?;
+    let r = t.root();
+    let mut d = Ctx::new(&t, lim);
+    let pid = t
+        .map_get(r, "pid")
+        .and_then(|n| d.pid(n))
+        .ok_or(DecodeError::Shape("pid"))?;
+    let kind = t
+        .map_get(r, "kind")
+        .and_then(|n| t.as_atom(n))
+        .and_then(StepKind::from_name)
+        .ok_or(DecodeError::Shape("kind"))?;
+    let status = t
+        .map_get(r, "status")
+        .and_then(|n| t.as_atom(n))
+        .map(Status::from_atom);
+    let reason = t
+        .map_get(r, "reason")
+        .and_then(|n| t.as_atom(n))
+        .filter(|a| *a != "undefined")
+        .map(|a| d.push(a.as_bytes()));
+    let instrumented = match t.map_get(r, "instrumented") {
+        Some(l) if matches!(t.get(l), Term::List { .. }) => {
+            let elems = t.list(l);
+            let keep = elems.len().min(lim.max_list);
+            let mut v = Vec::with_capacity(keep.min(16));
+            for &e in &elems[..keep] {
+                if let Some(a) = t.as_atom(e) {
+                    v.push(d.push(a.as_bytes()));
+                }
+            }
+            v
+        }
+        _ => Vec::new(),
+    };
+    Ok(StepMsg {
+        pid,
+        kind,
+        status,
+        line: d.line(r, "line"),
+        reason,
+        lines: d.u64_or(r, "lines", 0),
+        follow: d.u64_or(r, "follow", 0),
+        instrumented,
+        text: d.text,
+    })
+}
+
+/// Decodes a STEP_CONTINUED event.
+pub fn continued(payload: &[u8], lim: &Limits) -> Result<ContinuedMsg, DecodeError> {
+    let t = tree(payload, lim)?;
+    let r = t.root();
+    let mut d = Ctx::new(&t, lim);
+    let pid = t
+        .map_get(r, "pid")
+        .and_then(|n| d.pid(n))
+        .ok_or(DecodeError::Shape("pid"))?;
+    let to = t
+        .map_get(r, "to")
+        .and_then(|n| d.pid(n))
+        .ok_or(DecodeError::Shape("to"))?;
+    let mfa = t.map_get(r, "mfa").and_then(|n| d.mfa(n));
+    Ok(ContinuedMsg {
+        pid,
+        to,
+        mfa,
+        line: d.line(r, "line"),
         text: d.text,
     })
 }
@@ -829,7 +983,20 @@ impl<'a> Ctx<'a> {
             .ok_or(DecodeError::Shape("mfa"))?;
         let reason = match t.map_get(m, "reason").and_then(|n| t.as_atom(n)) {
             Some("breakpoint") | None => StopReason::Breakpoint,
+            Some("step") => StopReason::Step,
             Some(other) => StopReason::Other(self.push(other.as_bytes())),
+        };
+        let step = match t.map_get(m, "step") {
+            Some(s) if matches!(t.get(s), Term::Map { .. }) => t
+                .map_get(s, "kind")
+                .and_then(|n| t.as_atom(n))
+                .and_then(StepKind::from_name)
+                .map(|kind| StepInfo {
+                    kind,
+                    from: t.map_get(s, "from").and_then(|n| self.pid(n)),
+                    t_step_ns: self.i64_opt(s, "t_step"),
+                }),
+            _ => None,
         };
         let breakpoint = match t.map_get(m, "breakpoint") {
             Some(b) => match (
@@ -855,7 +1022,22 @@ impl<'a> Ctx<'a> {
             breakpoint,
             registered_name,
             message_queue_len: self.u64_or(m, "message_queue_len", 0),
+            step,
         })
+    }
+
+    fn stepping(&mut self, m: NodeId) -> Result<SteppingWire, DecodeError> {
+        let t = self.t;
+        let pid = t
+            .map_get(m, "pid")
+            .and_then(|n| self.pid(n))
+            .ok_or(DecodeError::Shape("stepping pid"))?;
+        let kind = t
+            .map_get(m, "kind")
+            .and_then(|n| t.as_atom(n))
+            .and_then(StepKind::from_name)
+            .ok_or(DecodeError::Shape("stepping kind"))?;
+        Ok(SteppingWire { pid, kind })
     }
 
     fn frames(&mut self, l: NodeId, out: &mut FrameSet) -> Result<(), DecodeError> {

@@ -1,8 +1,9 @@
 //! DBG-03 acceptance on a real Phoenix app: the typed [`DebugSession`] against the runtime
 //! helper's debug engine (DBG-02), over the real channel.
 //!
-//! - `debug.break` and `debug.step` (ADR 0494, `perf/budgets.toml`), with the wait for a
-//!   simulated 60 Hz frame tick reported beside them (not budgeted, ADR 0430);
+//! - `debug.break` and `debug.step` (ADR 0494, `perf/budgets.toml`; a real step over since
+//!   DBG-04, with step into and out reported), with the wait for a simulated 60 Hz frame
+//!   tick reported beside them (not budgeted, ADR 0430);
 //! - a STOPPED sent while the helper answers a ~2 MiB PROCESSES request reaches the model
 //!   before that answer is decoded;
 //! - after the helper's connection is lost and a new helper connects, the breakpoint store
@@ -22,527 +23,24 @@
 
 #![allow(clippy::disallowed_types, clippy::disallowed_macros, missing_docs)] // HOT-OK: tests
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+#[path = "support/phoenix.rs"]
+mod phoenix;
 
-use ide_debug::decode::Status;
-use ide_debug::model::{
-    BpState, DebugSnapshot, LinkState, Paused, ProcessHandle, Rearm, SourceCheck,
-};
-use ide_debug::session::{DebugSession, SessionConfig, wait_for};
-use ide_debug::wire::Scope;
-use ide_index::ParsedFile;
-use ide_mix::toolchain::{LoginShell, MethodConfig, Request, Trust, resolve};
-use ide_mix::{ToolKind, Toolchain, TrustedProject};
-use ide_proc::{OwnedProcess, StdioMode, StopOptions, Supervisor};
-use ide_runtime::helper::{
-    CAP_DEBUG, HelperDist, ProcessOptions, ProcessSelection, RunOptions, RunState, RuntimeListener,
-    RuntimeRun, RuntimeSession, TermTree, take_reply_times,
-};
+use std::time::{Duration, Instant};
 
-const T: Duration = Duration::from_secs(90);
-const W: Duration = Duration::from_secs(10);
-const CONTROLLER: &str = "lib/shop_web/controllers/product_controller.ex";
-const CATALOG: &str = "lib/shop/catalog.ex";
-
-fn enabled() -> bool {
-    let on = std::env::var("IRIDIS_ELIXIR_TESTS").is_ok_and(|v| v == "1")
-        || std::env::var("IRIDIS_CELL").is_ok_and(|v| !v.is_empty());
-    if !on {
-        eprintln!("skipped: set IRIDIS_ELIXIR_TESTS=1 (or IRIDIS_CELL) with Elixir on PATH");
-    }
-    on
-}
-
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn tmp() -> &'static Path {
-    Path::new(env!("CARGO_TARGET_TMPDIR"))
-}
-
-fn now_ns() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as i64
-}
-
-fn load() -> String {
-    std::fs::read_to_string("/proc/loadavg")
-        .map(|s| s.split(' ').take(3).collect::<Vec<_>>().join(" "))
-        .unwrap_or_default()
-}
-
-struct Env {
-    sup: Supervisor,
-    tc: Toolchain,
-    dist: HelperDist,
-    otp_major: u32,
-}
-
-fn env() -> &'static Env {
-    static ENV: OnceLock<Env> = OnceLock::new();
-    ENV.get_or_init(|| {
-        let sup = Supervisor::new();
-        let mut req = Request::new(None, Trust::NoProject);
-        req.method = MethodConfig::Inherited;
-        req.login_shell = LoginShell::Never;
-        let tc = resolve(&sup, &req);
-        assert!(tc.is_usable(), "{}", tc.diagnostic_text());
-        let otp = tc.versions.otp.clone().unwrap();
-        eprintln!(
-            "cell: Elixir {} / OTP {}; {} build",
-            tc.versions.elixir.as_ref().unwrap(),
-            otp.full,
-            if cfg!(debug_assertions) {
-                "debug"
-            } else {
-                "release"
-            }
-        );
-        let otp_major = otp
-            .full
-            .split('.')
-            .next()
-            .and_then(|m| m.parse().ok())
-            .unwrap();
-        let dist = HelperDist::install(&tmp().join("dbg03-helper-cache")).unwrap();
-        Env {
-            sup,
-            tc,
-            dist,
-            otp_major,
-        }
-    })
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let name = e.file_name();
-        if name == "_build" || name == "deps" {
-            continue;
-        }
-        let dst = to.join(&name);
-        if e.file_type().unwrap().is_dir() {
-            copy_dir(&e.path(), &dst);
-        } else {
-            std::fs::copy(e.path(), dst).unwrap();
-        }
-    }
-}
-
-fn read_all(p: &mut OwnedProcess) -> String {
-    let mut out = String::new();
-    if let Some(mut s) = p.take_stdout() {
-        let _ = s.read_to_string(&mut out);
-    }
-    if let Some(mut s) = p.take_stderr() {
-        let _ = s.read_to_string(&mut out);
-    }
-    out
-}
-
-fn mix(e: &Env, dir: &Path, args: &[&str]) {
-    let spec =
-        e.tc.command(ToolKind::Mix)
-            .unwrap()
-            .args(args.iter().copied())
-            .cwd(dir)
-            .env("MIX_ENV", "dev")
-            // Dependencies come from the local Hex cache only (never hex.pm).
-            .env("HEX_OFFLINE", "1");
-    let mut p = e.sup.spawn(&spec).unwrap();
-    let out = read_all(&mut p);
-    let exit = p.wait().unwrap();
-    assert_eq!(
-        exit,
-        ide_proc::ExitInfo::Code(0),
-        "mix {args:?} failed (with HEX_OFFLINE=1 the packages must be in the local Hex \
-         cache: run `mix deps.get` once in a copy of fixtures/phoenix): {out}"
-    );
-}
-
-/// A compiled copy of `fixtures/phoenix` (the fixture is protected; the copy's dev config
-/// has no esbuild/tailwind watchers, which would download binaries).
-struct Shop {
-    dir: PathBuf,
-    project: TrustedProject,
-}
-
-fn shop() -> &'static Shop {
-    static SHOP: OnceLock<Shop> = OnceLock::new();
-    SHOP.get_or_init(|| {
-        let e = env();
-        let dir = tmp().join(format!("dbg03-shop-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        copy_dir(&repo().join("fixtures/phoenix"), &dir);
-        let cfg = dir.join("config/dev.exs");
-        let text = std::fs::read_to_string(&cfg).unwrap();
-        let start = text.find("  watchers: [").unwrap();
-        let end = start + text[start..].find("\n  ],").unwrap() + "\n  ],".len();
-        std::fs::write(
-            &cfg,
-            format!("{}  watchers: [],{}", &text[..start], &text[end..]),
-        )
-        .unwrap();
-        mix(e, &dir, &["deps.get"]);
-        mix(e, &dir, &["compile"]);
-        let project = ide_mix::TrustStore::in_memory()
-            .trust(&dir, None)
-            .expect("trust the copy");
-        Shop { dir, project }
-    })
-}
-
-fn free_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
-}
-
-/// A running shop VM with `+D`; `Drop` stops it.
-struct Vm {
-    run: RuntimeRun,
-    status: PathBuf,
-    cmd: PathBuf,
-    sent: i64,
-    port: u16,
-    stderr: std::sync::mpsc::Receiver<String>,
-}
-
-impl Drop for Vm {
-    fn drop(&mut self) {
-        let _ = self
-            .run
-            .stop(StopOptions::with_grace(Duration::from_secs(3)));
-    }
-}
-
-fn launch(tag: &str) -> Vm {
-    let e = env();
-    let s = shop();
-    let dir = tmp().join(format!(
-        "dbg03-run-{tag}-{}-{}",
-        std::process::id(),
-        now_ns()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let status = dir.join("status.etf");
-    let cmd = dir.join("cmd.txt");
-    std::fs::write(&cmd, "").unwrap();
-    let port = free_port();
-    let script = repo().join("crates/ide-debug/tests/support/session_lab.exs");
-    let spec =
-        e.tc.command(ToolKind::Mix)
-            .unwrap()
-            .args(["run", "--no-start", "--no-halt", "--no-compile"])
-            .arg(&script)
-            .env("MIX_ENV", "dev")
-            .env("PORT", port.to_string())
-            .env("IRIDIS_STATUS", &status)
-            .env("IRIDIS_CMD", &cmd)
-            .env("ERL_AFLAGS", "+D")
-            .stdout(StdioMode::Null)
-            .stderr(StdioMode::Piped);
-    let mut run = RuntimeRun::start(
-        &e.sup,
-        &s.project,
-        &s.dir,
-        spec,
-        &e.dist,
-        RunOptions {
-            attach_timeout: T,
-            ..RunOptions::default()
-        },
-    )
-    .unwrap();
-    let (tx, stderr) = std::sync::mpsc::channel();
-    let mut err = run.process_mut().take_stderr().unwrap();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        while let Ok(n) = err.read(&mut buf) {
-            if n == 0
-                || tx
-                    .send(String::from_utf8_lossy(&buf[..n]).into_owned())
-                    .is_err()
-            {
-                break;
-            }
-        }
-    });
-    let mut vm = Vm {
-        run,
-        status,
-        cmd,
-        sent: 0,
-        port,
-        stderr,
-    };
-    if *vm.run.state() == RunState::Starting {
-        let state = vm.run.wait_attached(T).clone();
-        if state != RunState::Attached {
-            let out: String = vm.stderr.try_iter().collect();
-            panic!("helper did not attach: {state:?}\n{out}");
-        }
-    }
-    let deadline = Instant::now() + T;
-    while !vm.status.exists() {
-        if Instant::now() >= deadline {
-            let out: String = vm.stderr.try_iter().collect();
-            panic!("the shop did not start\n{out}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        vm.run.client().unwrap().capabilities() & CAP_DEBUG != 0,
-        "OTP 29 + +D offers the debugger"
-    );
-    vm
-}
-
-impl Vm {
-    fn session(&mut self) -> &mut RuntimeSession {
-        self.run.session_mut().expect("attached")
-    }
-
-    fn cmd(&mut self, line: &str) -> TermTree {
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&self.cmd)
-            .unwrap();
-        writeln!(f, "{line}").unwrap();
-        drop(f);
-        self.sent += 1;
-        let deadline = Instant::now() + T;
-        loop {
-            if let Ok(b) = std::fs::read(&self.status)
-                && let Ok(s) = TermTree::decode(&b)
-                && s.as_int(s.map_get(s.root(), "done").unwrap()).unwrap() >= self.sent
-            {
-                return s;
-            }
-            assert!(Instant::now() < deadline, "command {line:?} never ran");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-/// A plain HTTP/1.1 GET on its own connection: the status code.
-fn http(port: u16, path: &str) -> u16 {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    write!(
-        s,
-        "GET {path} HTTP/1.1\r\nhost: localhost\r\naccept: application/json\r\nconnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut out = Vec::new();
-    let _ = s.read_to_end(&mut out);
-    String::from_utf8_lossy(&out)
-        .split(' ')
-        .nth(1)
-        .and_then(|c| c.parse().ok())
-        .unwrap_or(0)
-}
-
-fn http_async(port: u16) -> std::thread::JoinHandle<u16> {
-    std::thread::spawn(move || http(port, "/api/products"))
-}
-
-fn pct(v: &[f64], p: f64) -> f64 {
-    let mut v = v.to_vec();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    v[((v.len() as f64 - 1.0) * p / 100.0).round() as usize]
-}
-
-fn summary(v: &[f64]) -> String {
-    format!(
-        "n={} p50={:.3} p95={:.3} max={:.3} ms",
-        v.len(),
-        pct(v, 50.0),
-        pct(v, 95.0),
-        pct(v, 100.0)
-    )
-}
-
-// ---------------------------------------------------------------------------------------
-// The session under test, with the UI's side simulated: `notify` (the redraw request) is
-// timestamped, and a 60 Hz "frame tick" thread reads the snapshot as a GPUI frame would.
-
-/// Frame ticks: (tick time, paused processes (link, pid id) visible in the snapshot then).
-type Ticks = Arc<Mutex<Vec<(i64, Vec<(u32, u32)>)>>>;
-
-struct Ui {
-    notified: Arc<Mutex<Vec<i64>>>,
-    ticks: Ticks,
-    stop: Arc<AtomicBool>,
-    ticker: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for Ui {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.ticker.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-fn start(root: &Path) -> (Arc<DebugSession>, Ui) {
-    let notified = Arc::new(Mutex::new(Vec::with_capacity(1 << 16)));
-    let n = notified.clone();
-    let session = Arc::new(
-        DebugSession::start(
-            SessionConfig {
-                project_root: Some(root.to_path_buf()),
-                ..SessionConfig::default()
-            },
-            move || n.lock().unwrap().push(now_ns()),
-        )
-        .unwrap(),
-    );
-    let ticks = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
-    let ticker = {
-        let (s, ticks, stop) = (session.clone(), ticks.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let period = Duration::from_nanos(16_666_667);
-            let mut next = Instant::now() + period;
-            while !stop.load(Ordering::SeqCst) {
-                let now = Instant::now();
-                if next > now {
-                    std::thread::sleep(next - now);
-                }
-                next += period;
-                let snap = s.snapshot();
-                let seen = snap
-                    .paused
-                    .iter()
-                    .map(|p| (p.handle.link, p.handle.pid.id))
-                    .collect();
-                ticks.lock().unwrap().push((now_ns(), seen));
-            }
-        })
-    };
-    (
-        session,
-        Ui {
-            notified,
-            ticks,
-            stop,
-            ticker: Some(ticker),
-        },
-    )
-}
-
-impl Ui {
-    /// The first redraw request at or after `t`.
-    fn notify_after(&self, t: i64) -> i64 {
-        let n = self.notified.lock().unwrap();
-        let i = n.partition_point(|&x| x < t);
-        assert!(i < n.len(), "no redraw requested after the change");
-        n[i]
-    }
-
-    /// The first frame tick at or after `t` whose snapshot shows `h` paused.
-    fn tick_showing(&self, h: ProcessHandle, t: i64) -> Option<i64> {
-        let deadline = Instant::now() + Duration::from_millis(200);
-        loop {
-            {
-                let ticks = self.ticks.lock().unwrap();
-                let i = ticks.partition_point(|(x, _)| *x < t);
-                if let Some((at, _)) = ticks[i..]
-                    .iter()
-                    .find(|(_, seen)| seen.contains(&(h.link, h.pid.id)))
-                {
-                    return Some(*at);
-                }
-            }
-            if Instant::now() >= deadline {
-                return None; // resumed before a tick saw it
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-}
-
-fn source(rel: &str) -> PathBuf {
-    shop().dir.join(rel)
-}
-
-/// The VM module for `rel`:`line`, from the workspace index's module spans.
-fn module_of(rel: &str, line: u32) -> String {
-    let text = std::fs::read_to_string(source(rel)).unwrap();
-    let p = ParsedFile::new(text.clone());
-    ide_debug::locate::module_at_line(text.as_bytes(), p.symbols(), line).unwrap()
-}
-
-fn set(s: &DebugSession, rel: &str, line: u32) {
-    s.set_breakpoint(source(rel), line, &module_of(rel, line), Scope::Any)
-        .unwrap();
-}
-
-fn resolved(s: &DebugSession, rel: &str, line: u32) -> (Status, Option<u32>) {
-    let file = source(rel);
-    let snap = wait_for(s, W, |snap| {
-        snap.breakpoint_at(&file, line)
-            .is_some_and(|b| matches!(b.state, BpState::Resolved { .. }))
-    })
-    .unwrap_or_else(|snap| {
-        panic!(
-            "{rel}:{line} not resolved: {:?}",
-            snap.breakpoint_at(&file, line)
-        )
-    });
-    match &snap.breakpoint_at(&file, line).unwrap().state {
-        BpState::Resolved { status, line, .. } => (*status, *line),
-        _ => unreachable!(),
-    }
-}
-
-fn attached(s: &DebugSession) -> Arc<DebugSnapshot> {
-    wait_for(s, W, |snap| {
-        matches!(snap.state, LinkState::Attached { .. })
-    })
-    .unwrap_or_else(|snap| panic!("not attached: {:?}", snap.state))
-}
-
-/// The paused process stopped at `line` that is not `not`, not being resumed.
-fn paused_at(s: &DebugSession, line: u32, not: Option<ProcessHandle>) -> Paused {
-    let snap = wait_for(s, W, |snap| {
-        snap.paused
-            .iter()
-            .any(|p| p.stop.paused.line == Some(line) && !p.resuming && Some(p.handle) != not)
-    })
-    .unwrap_or_else(|snap| panic!("no stop at line {line}: {:?}", snap.state));
-    snap.paused
-        .iter()
-        .find(|p| p.stop.paused.line == Some(line) && !p.resuming && Some(p.handle) != not)
-        .unwrap()
-        .clone()
-}
-
-fn gone(s: &DebugSession, h: ProcessHandle) {
-    wait_for(s, W, |snap| snap.paused(h).is_none())
-        .unwrap_or_else(|_| panic!("{h:?} still paused"));
-}
-
-fn ms(ns: i64) -> f64 {
-    ns as f64 / 1e6
-}
+use ide_debug::decode::{Status, StopReason};
+use ide_debug::model::{BpState, LinkState, Paused, ProcessHandle, Rearm, SourceCheck};
+use ide_debug::session::wait_for;
+use ide_debug::wire::StepKind;
+use ide_runtime::helper::{ProcessOptions, ProcessSelection, RuntimeListener, take_reply_times};
+use phoenix::*;
 
 // ---------------------------------------------------------------------------------------
 
-/// `debug.break` (hit -> decoded in the model, redraw requested) and `debug.step` (the
-/// command leaves the IDE -> the next stop decoded, redraw requested) on phoenix; ADR 0494
-/// budgets, asserted in a release build.
+/// `debug.break` (hit -> decoded in the model, redraw requested) and `debug.step` (a real
+/// step over, DBG-04: the command leaves the IDE -> the next stop decoded, redraw
+/// requested) on phoenix; ADR 0494 budgets, asserted in a release build. Step into and step
+/// out are measured the same way and reported.
 #[test]
 #[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
 fn debug_break_and_step_budgets_on_phoenix() {
@@ -556,21 +54,12 @@ fn debug_break_and_step_budgets_on_phoenix() {
     eprintln!("attached: {:?}", snap.state);
     assert_eq!(module_of(CONTROLLER, 7), "Elixir.ShopWeb.ProductController");
     set(&s, CONTROLLER, 7);
-    set(&s, CONTROLLER, 9);
     assert_eq!(resolved(&s, CONTROLLER, 7), (Status::Verified, Some(7)));
-    assert_eq!(resolved(&s, CONTROLLER, 9), (Status::Verified, Some(9)));
-    // The step variant's temporary breakpoint goes in Catalog.list_products/0; a breakpoint
-    // the requests never reach keeps Catalog instrumented, so clearing the temporary one
-    // does not restore the module each round.
-    let catalog_line = 27;
-    assert_eq!(module_of(CATALOG, catalog_line), "Elixir.Shop.Catalog");
-    set(&s, CATALOG, 33);
-    assert_eq!(resolved(&s, CATALOG, 33), (Status::Verified, Some(33)));
 
     const WARMUP: usize = 5;
     const ROUNDS: usize = 60;
-    let (mut brk, mut brk_model, mut step, mut step_scoped, mut tick) =
-        (vec![], vec![], vec![], vec![], vec![]);
+    let (mut brk, mut brk_model, mut step, mut tick) = (vec![], vec![], vec![], vec![]);
+    let (mut into, mut out) = (vec![], vec![]);
     let mut model_only = vec![];
     for round in 0..WARMUP + ROUNDS {
         let req = http_async(vm.port);
@@ -588,13 +77,12 @@ fn debug_break_and_step_budgets_on_phoenix() {
             "the top frame's Elixir variables are decoded"
         );
 
-        // Step over line 7 (a CONTINUE to the next line's breakpoint; DBG-04 adds real
-        // steps): the command leaves the IDE -> the stop at 9 is in the model.
+        // Step over line 7: the command leaves the IDE -> the stop at 9 is in the model.
         let t_cmd = now_ns();
-        s.resume(p7.handle).unwrap();
-        let p9 = paused_at(&s, 9, None);
-        assert_eq!(p9.handle.pid, p7.handle.pid);
+        s.step_over(p7.handle).unwrap();
+        let p9 = stepped_to(&s, p7.handle, 9, t_cmd);
         let step_redraw = ui.notify_after(p9.timing.model_ns);
+        assert_eq!(p9.stop.paused.step.unwrap().kind, StepKind::Over);
 
         s.resume(p9.handle).unwrap();
         assert_eq!(req.join().unwrap(), 200);
@@ -611,32 +99,33 @@ fn debug_break_and_step_budgets_on_phoenix() {
         }
     }
 
-    // Step variant, closer to DBG-04's steps: stopped at 7, set a breakpoint at Catalog:27
-    // scoped to this process and resume at once (two requests pipelined); the stop inside
-    // list_products/0 is a "step into". Reported, not budgeted here.
-    s.clear_breakpoint(&source(CONTROLLER), 9).unwrap();
+    // Step into Catalog.list_products/0 from line 7 (the first round instruments Catalog for
+    // the step), then step out of it back to the controller's next line.
     for round in 0..WARMUP + ROUNDS / 2 {
         let req = http_async(vm.port);
         let p7 = paused_at(&s, 7, None);
-        let scope = Scope::Process(p7.handle.pid);
         let t_cmd = now_ns();
-        s.set_breakpoint(
-            source(CATALOG),
-            catalog_line,
-            &module_of(CATALOG, catalog_line),
-            scope,
-        )
-        .unwrap();
-        s.resume(p7.handle).unwrap();
-        let p27 = paused_at(&s, catalog_line, None);
-        assert_eq!(p27.handle.pid, p7.handle.pid);
-        let redraw = ui.notify_after(p27.timing.model_ns);
-        s.clear_breakpoint(&source(CATALOG), catalog_line).unwrap();
-        s.resume(p27.handle).unwrap();
+        s.step_into(p7.handle).unwrap();
+        let pc = stepped_to(&s, p7.handle, CATALOG_FIRST, t_cmd);
+        assert_eq!(
+            pc.stop.text.get(pc.stop.paused.mfa.module),
+            "Elixir.Shop.Catalog"
+        );
+        assert_eq!(
+            pc.stop.text.get(pc.stop.paused.mfa.function),
+            "list_products"
+        );
+        let into_redraw = ui.notify_after(pc.timing.model_ns);
+        let t_out = now_ns();
+        s.step_out(pc.handle).unwrap();
+        let p9 = stepped_to(&s, p7.handle, 9, t_out);
+        let out_redraw = ui.notify_after(p9.timing.model_ns);
+        s.resume(p9.handle).unwrap();
         assert_eq!(req.join().unwrap(), 200);
-        gone(&s, p27.handle);
+        gone(&s, p9.handle);
         if round >= WARMUP {
-            step_scoped.push(ms(redraw - t_cmd));
+            into.push(ms(into_redraw - t_cmd));
+            out.push(ms(out_redraw - t_out));
         }
     }
 
@@ -654,12 +143,16 @@ fn debug_break_and_step_budgets_on_phoenix() {
         summary(&model_only)
     );
     eprintln!(
-        "debug.step   (CONTINUE 7 -> stop at 9, redraw):   {}",
+        "debug.step   (step over 7 -> stop at 9, redraw): {}",
         summary(&step)
     );
     eprintln!(
-        "  scoped breakpoint + CONTINUE pipelined (7 -> Catalog:27): {}",
-        summary(&step_scoped)
+        "  step into (7 -> Catalog:{CATALOG_FIRST}), not budgeted: {}",
+        summary(&into)
+    );
+    eprintln!(
+        "  step out (Catalog -> controller:9), not budgeted: {}",
+        summary(&out)
     );
     eprintln!(
         "frame-tick wait (redraw requested -> a 60 Hz tick shows it, not budgeted): {}",
@@ -667,6 +160,7 @@ fn debug_break_and_step_budgets_on_phoenix() {
     );
     eprintln!("stats: {:?}; load {}", snap.stats, load());
     assert_eq!(snap.stats.decode_errors, 0);
+    assert!(snap.stepping.is_empty(), "{:?}", snap.stepping);
     if cfg!(debug_assertions) {
         eprintln!("debug build: budgets not asserted (host release build only)");
         return;
@@ -674,6 +168,57 @@ fn debug_break_and_step_budgets_on_phoenix() {
     let (b95, s95) = (pct(&brk, 95.0), pct(&step, 95.0));
     assert!(b95 <= 10.0, "debug.break p95 {b95:.3} ms > 10 ms");
     assert!(s95 <= 15.0, "debug.step p95 {s95:.3} ms > 15 ms");
+}
+
+/// The first line of `Shop.Catalog.list_products/0` a step into stops at. The body is a
+/// pipeline (`__MODULE__ |> Agent.get(..) |> Enum.sort_by(..)`): the compiled code marks
+/// the outer call's line (28) before it evaluates the inner one on 27, so the first line
+/// event is 28 (where line events of nested calls land is DBG-06's concern).
+const CATALOG_FIRST: u32 = 28;
+
+/// The step of `h`'s process ended at `line`: it stopped again for the step, the stop
+/// decoded into the model after `after_ns` (the step command; until the worker applies the
+/// command the previous stop is still there).
+fn stepped_to(
+    s: &ide_debug::session::DebugSession,
+    h: ProcessHandle,
+    line: u32,
+    after_ns: i64,
+) -> Paused {
+    let ours = |p: &Paused| {
+        p.handle.pid == h.pid
+            && !p.resuming
+            && p.stop.paused.reason == StopReason::Step
+            && p.timing.model_ns > after_ns
+    };
+    let snap = wait_for(s, W, |snap| snap.paused.iter().any(ours)).unwrap_or_else(|snap| {
+        panic!(
+            "{h:?}'s step did not stop: paused {:?}, stepping {:?}",
+            snap.paused
+                .iter()
+                .map(|p| (p.handle, p.stop.paused.line))
+                .collect::<Vec<_>>(),
+            snap.stepping
+        )
+    });
+    let p = snap.paused.iter().find(|p| ours(p)).unwrap().clone();
+    assert_eq!(
+        p.stop.paused.line,
+        Some(line),
+        "the step stopped elsewhere: {:?}",
+        p.stop
+            .frames
+            .frames
+            .iter()
+            .map(|f| (
+                f.no,
+                p.stop.text.get(f.mfa.module),
+                p.stop.text.get(f.mfa.function),
+                f.line
+            ))
+            .collect::<Vec<_>>()
+    );
+    p
 }
 
 /// A STOPPED sent while the helper builds or sends a ~2 MiB PROCESSES answer reaches the

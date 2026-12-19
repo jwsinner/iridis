@@ -19,7 +19,8 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([build/2, lookup/4, analyse/1, resolve/3, parent/1, in_family/2, capture_line/3]).
+-export([build/2, lookup/4, analyse/1, resolve/3, parent/1, in_family/2, capture_line/3,
+         def_of/2, family_lines/2, refs_at/2]).
 
 -type entry() :: #{vars := [{binary(), term()}], frame_size := non_neg_integer() | none,
                    calls := list()}.
@@ -107,11 +108,19 @@ fits(#{frame_size := FS, vars := Vs}, Slots, XCount) ->
 %% ---------------------------------------------------------------------------------------
 %% Function extents and capture funs, from the abstract forms
 
-%% #{extents => #{{F, A} => {Lo, Hi}}, captures => #{{F, A} => [{Lo, Hi}]}}
+%% #{extents => #{{F, A} => {Lo, Hi}}, captures => #{{F, A} => [{Lo, Hi}]},
+%%   refs => #{Line => [Ref]}}
+%%
+%% `refs` are what a step into a line may enter besides the calls the debug info lists
+%% (DBG-04, ADR 0561): funs named on the line (`&helper/1`, `&Mod.f/1`), variables passed to
+%% calls (their runtime value may be a fun another process runs), and GenServer calls with
+%% their server argument.
+%%   Ref ::= {local_fun, F, A} | {remote_fun, M, F, A} | {var, Name :: binary()}
+%%         | {gen_call, {atom, atom()} | {var, binary()} | other}
 -spec analyse([erl_parse:abstract_form()]) -> map().
 analyse(Forms) ->
     lists:foldl(
-      fun({function, Anno, F, A, Clauses}, #{extents := E, captures := C} = Acc) ->
+      fun({function, Anno, F, A, Clauses}, #{extents := E, captures := C, refs := R} = Acc) ->
               Lo = line(Anno),
               Hi = max_line(Clauses, Lo),
               Caps = captures(Clauses, []),
@@ -119,10 +128,59 @@ analyse(Forms) ->
                    captures := case Caps of
                                    [] -> C;
                                    _ -> C#{{F, A} => Caps}
-                               end};
+                               end,
+                   refs := refs(Clauses, R)};
          (_, Acc) ->
               Acc
-      end, #{extents => #{}, captures => #{}}, Forms).
+      end, #{extents => #{}, captures => #{}, refs => #{}}, Forms).
+
+refs({call, Anno, Callee, Args} = T, Acc0) when is_list(Args) ->
+    Acc = case own_line(Anno) of
+              0 ->
+                  Acc0;
+              L ->
+                  Acc1 = case gen_call(Callee, Args) of
+                             {ok, Server} -> add_ref(L, {gen_call, Server}, Acc0);
+                             none -> Acc0
+                         end,
+                  lists:foldl(fun({var, _, V}, A) when is_atom(V), V =/= '_' ->
+                                      add_ref(L, {var, atom_to_binary(V, utf8)}, A);
+                                 (_, A) -> A
+                              end, Acc1, Args)
+          end,
+    refs(tuple_to_list(T), Acc);
+refs({'fun', Anno, {function, F, A}}, Acc) when is_atom(F), is_integer(A) ->
+    add_ref(own_line(Anno), {local_fun, F, A}, Acc);
+refs({'fun', Anno, {function, {atom, _, M}, {atom, _, F}, {integer, _, A}}}, Acc) ->
+    add_ref(own_line(Anno), {remote_fun, M, F, A}, Acc);
+refs(T, Acc) when is_tuple(T) -> refs(tuple_to_list(T), Acc);
+refs([H | T], Acc) -> refs(T, refs(H, Acc));
+refs(_, Acc) -> Acc.
+
+gen_call({remote, _, {atom, _, M}, {atom, _, call}}, [Server | Rest])
+  when (M =:= 'Elixir.GenServer' orelse M =:= gen_server), length(Rest) =< 2 ->
+    {ok, case Server of
+             {atom, _, Name} -> {atom, Name};
+             {var, _, V} when is_atom(V) -> {var, atom_to_binary(V, utf8)};
+             _ -> other
+         end};
+gen_call(_, _) ->
+    none.
+
+%% This file's line of an annotation (0 for code a macro brought from another file).
+own_line(Anno) ->
+    case is_anno(Anno) andalso ?TRY(erl_anno:file(Anno)) =:= undefined of
+        true -> line(Anno);
+        false -> 0
+    end.
+
+add_ref(0, _, Acc) -> Acc;
+add_ref(L, Ref, Acc) ->
+    maps:update_with(L, fun(Rs) -> case lists:member(Ref, Rs) of
+                                       true -> Rs;
+                                       false -> [Ref | Rs]
+                                   end
+                        end, [Ref], Acc).
 
 line(Anno) ->
     case ?TRY(erl_anno:line(Anno)) of
@@ -211,6 +269,38 @@ parent({F, _A}) ->
 -spec in_family({atom(), arity()}, {atom(), arity()}) -> boolean().
 in_family(FA, FA) -> true;
 in_family(FA, {OfF, OfA}) -> parent(FA) =:= {fn, {atom_to_list(OfF), OfA}}.
+
+%% The source function a function belongs to: itself, or the function a fun was lifted out
+%% of (when `ByFun` has it).
+-spec def_of({atom(), arity()}, map()) -> {atom(), arity()}.
+def_of(FA, ByFun) ->
+    case parent(FA) of
+        {fn, {Name, Ar}} ->
+            case [D || {F, A} = D <- maps:keys(ByFun), A =:= Ar, atom_to_list(F) =:= Name] of
+                [D | _] -> D;
+                [] -> FA
+            end;
+        def ->
+            FA
+    end.
+
+%% The breakable lines of source function `Def` and of every fun lifted out of it, as
+%% {AllLines, FunLines} (FunLines: those in lifted funs only). `ByFun` is
+%% `erl_debugger:breakpoints(M)`'s map.
+-spec family_lines({atom(), arity()}, map()) -> {[pos_integer()], [pos_integer()]}.
+family_lines(Def, ByFun) ->
+    lists:foldl(fun({FA, Ls}, {All, Funs}) ->
+                        case in_family(FA, Def) of
+                            false -> {All, Funs};
+                            true when FA =:= Def -> {maps:keys(Ls) ++ All, Funs};
+                            true -> {maps:keys(Ls) ++ All, maps:keys(Ls) ++ Funs}
+                        end
+                end, {[], []}, maps:to_list(ByFun)).
+
+%% The step-into references the forms name on `Line` (see analyse/1).
+-spec refs_at(map(), pos_integer()) -> list().
+refs_at(#{refs := R}, Line) -> maps:get(Line, R, []);
+refs_at(_, _) -> [].
 
 %% ---------------------------------------------------------------------------------------
 %% Breakpoint line resolution

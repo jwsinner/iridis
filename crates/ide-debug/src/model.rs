@@ -17,10 +17,11 @@ use std::time::Duration;
 use ide_runtime::helper::source::Difference;
 
 use crate::decode::{
-    self, BreakpointList, BreakpointMsg, BreakpointWire, FramesMsg, Info, Limits, PausedList,
-    PausedWire, PendingWire, PidMsg, Status, Stop, Text, WirePid,
+    self, BreakpointList, BreakpointMsg, BreakpointWire, ContinuedMsg, FramesMsg, Info, Limits,
+    PausedList, PausedWire, PendingWire, PidMsg, Status, StepMsg, SteppingWire, Stop, Text,
+    WirePid,
 };
-use crate::wire::{self, ProcId, Scope, encode, event, method};
+use crate::wire::{self, ProcId, Scope, StepKind, encode, event, method};
 
 /// Most DEBUG requests the session keeps outstanding; the rest wait in its queue. The
 /// connection's limit (16) is shared with the runtime views' requests.
@@ -183,6 +184,23 @@ pub struct Paused {
     seq: u64,
 }
 
+/// A process running a step (DBG-04): a step resumed it and it has not stopped again.
+/// Every other process keeps running; this one stops at the step's next line (or a
+/// breakpoint on the way), or its step ends with STEP_ENDED (cancelled) or its exit.
+#[derive(Clone, Debug)]
+pub struct Stepping {
+    /// Its handle.
+    pub handle: ProcessHandle,
+    /// The step.
+    pub kind: StepKind,
+    /// When the session saw it resume for the step (ns since the Unix epoch).
+    pub since_ns: i64,
+    /// The process its step into continued in ("continued in process X"), which stopped
+    /// there; this one runs on and stops at its own next line.
+    pub continued_in: Option<ProcId>,
+    seq: u64,
+}
+
 /// A module whose instrumentation or restore waits for old code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingLoad {
@@ -253,6 +271,8 @@ pub struct DebugSnapshot {
     pub breakpoints: Arc<Vec<Breakpoint>>,
     /// Paused processes by pid.
     pub paused: Arc<Vec<Paused>>,
+    /// Processes running a step, by pid (DBG-04).
+    pub stepping: Arc<Vec<Stepping>>,
     /// Pending loads.
     pub pending: Arc<Vec<PendingLoad>>,
     /// File table ([`FileId`] → path).
@@ -295,6 +315,17 @@ impl DebugSnapshot {
     /// The breakpoint `id`.
     pub fn breakpoint(&self, id: BreakpointId) -> Option<&Breakpoint> {
         self.breakpoints.iter().find(|b| b.id == id)
+    }
+
+    /// The process `h` (of the current link) if it is running a step.
+    pub fn stepping(&self, h: ProcessHandle) -> Option<&Stepping> {
+        if h.link != self.link {
+            return None;
+        }
+        self.stepping
+            .binary_search_by(|p| p.handle.pid.cmp(&h.pid))
+            .ok()
+            .map(|i| &self.stepping[i])
     }
 
     /// The paused process `h` (of the current link).
@@ -382,8 +413,26 @@ pub enum Command {
         /// Editor line.
         line: u32,
     },
-    /// Resume a paused process.
+    /// Resume a paused process (or cancel the step of a stepping one: it runs on).
     Continue(ProcessHandle),
+    /// Step a paused process over, into or out of its line (DBG-04). [`StepKind::RunTo`]
+    /// is [`Command::RunTo`].
+    Step(ProcessHandle, StepKind),
+    /// Resume a paused process until it reaches `file`:`line` (run to cursor, DBG-04).
+    RunTo {
+        /// The paused process.
+        handle: ProcessHandle,
+        /// Editor file.
+        file: PathBuf,
+        /// Editor line (1-based).
+        line: u32,
+        /// VM module name ([`crate::locate::module_at_line`]); `None`: the session reads
+        /// it from the file.
+        module: Option<Box<str>>,
+    },
+    /// Dependency packages (application names) a step into may instrument and enter,
+    /// besides project code (DBG-04). Sent now and at every attach.
+    StepPackages(Vec<Box<str>>),
     /// Frames of a paused process with the variables of one frame (`None`: the top).
     Frames(ProcessHandle, Option<u32>),
     /// Re-read the paused set and the breakpoints from the engine.
@@ -403,6 +452,9 @@ pub(crate) enum Kind {
     SetBp(BreakpointId),
     ClearBp,
     Continue(ProcId),
+    Step(ProcId),
+    RunTo(ProcId),
+    StepOptions,
     Frames(ProcId),
     Paused,
     List,
@@ -432,6 +484,8 @@ pub(crate) enum Answer {
     Cleared,
     /// CONTINUE: RESUMED follows.
     Continued,
+    /// STEP, RUN_TO: RESUMED follows, then STOPPED.
+    Step(StepMsg),
     Frames(FramesMsg),
     Paused(PausedList),
     List(BreakpointList),
@@ -461,7 +515,13 @@ pub(crate) struct Model {
     nodes: Arc<Vec<Box<str>>>,
     breakpoints: Arc<Vec<Breakpoint>>,
     paused: Arc<Vec<Paused>>,
+    stepping: Arc<Vec<Stepping>>,
     pending: Arc<Vec<PendingLoad>>,
+    /// STEP_OPTIONS: the project root and opted-in packages.
+    step_root: Option<Box<str>>,
+    step_packages: Vec<Box<str>>,
+    /// STEP_OPTIONS went out in this link (sent before its first step).
+    step_options_sent: bool,
     next_bp: u32,
     stats: Stats,
     last_error: Option<Arc<CommandError>>,
@@ -491,7 +551,11 @@ impl Model {
             nodes: Arc::new(Vec::new()),
             breakpoints: Arc::new(Vec::new()),
             paused: Arc::new(Vec::new()),
+            stepping: Arc::new(Vec::new()),
             pending: Arc::new(Vec::new()),
+            step_root: None,
+            step_packages: Vec::new(),
+            step_options_sent: false,
             next_bp: 1,
             stats: Stats::default(),
             last_error: None,
@@ -504,6 +568,29 @@ impl Model {
 
     pub fn link(&self) -> u32 {
         self.link
+    }
+
+    /// What a step into may instrument (STEP_OPTIONS, sent before a link's first step):
+    /// code under `project_root` (the VM's working directory when `None`) and these
+    /// packages.
+    pub fn set_step_options(&mut self, project_root: Option<&Path>, packages: Vec<Box<str>>) {
+        self.step_root = project_root.map(|p| p.to_string_lossy().into());
+        self.step_packages = packages;
+    }
+
+    /// Before the first step of a link: the engine handles requests in order, so the
+    /// options apply to that step.
+    fn ensure_step_options(&mut self) {
+        if !self.step_options_sent {
+            self.push_step_options();
+        }
+    }
+
+    fn push_step_options(&mut self) {
+        self.step_options_sent = true;
+        let names: Vec<&str> = self.step_packages.iter().map(|s| &**s).collect();
+        let payload = encode::step_options(self.step_root.as_deref(), &names);
+        self.push_req(Kind::StepOptions, method::STEP_OPTIONS, payload);
     }
 
     pub fn limits(&self) -> &Limits {
@@ -655,6 +742,7 @@ impl Model {
     fn attach(&mut self) {
         self.state = LinkState::Attaching;
         self.push_req(Kind::Attach, method::DEBUG_INFO, encode::empty());
+        self.step_options_sent = false;
         let ids: Vec<BreakpointId> = self.breakpoints.iter().map(|b| b.id).collect();
         let link = self.link;
         for b in Arc::make_mut(&mut self.breakpoints).iter_mut() {
@@ -684,9 +772,13 @@ impl Model {
         }
     }
 
+    /// Also clears the stepping set: both live in the engine of one link.
     fn clear_paused(&mut self) {
         if !self.paused.is_empty() {
             self.paused = Arc::new(Vec::new());
+        }
+        if !self.stepping.is_empty() {
+            self.stepping = Arc::new(Vec::new());
         }
     }
 
@@ -813,15 +905,72 @@ impl Model {
                 Ok(())
             }
             Command::Continue(h) => {
-                let i = self.paused_index(h)?;
+                let i = match self.paused_index(h) {
+                    Ok(i) => Some(i),
+                    // A stepping process: CONTINUE cancels its step.
+                    Err(CommandError::NotPaused) if self.stepping_index(h).is_some() => None,
+                    Err(e) => return Err(e),
+                };
                 let node = self.node_name(h.pid);
-                Arc::make_mut(&mut self.paused)[i].resuming = true;
+                if let Some(i) = i {
+                    Arc::make_mut(&mut self.paused)[i].resuming = true;
+                }
                 self.push_req(
                     Kind::Continue(h.pid),
                     method::CONTINUE,
                     encode::continue_process(&node, h.pid),
                 );
                 self.dirty = true;
+                Ok(())
+            }
+            Command::Step(h, kind) => {
+                if kind == StepKind::RunTo {
+                    return Err(CommandError::Failed {
+                        method: method::STEP,
+                        code: None,
+                        message: "run to cursor needs a line (Command::RunTo)".into(),
+                    });
+                }
+                let i = self.paused_index(h)?;
+                let node = self.node_name(h.pid);
+                Arc::make_mut(&mut self.paused)[i].resuming = true;
+                self.ensure_step_options();
+                self.push_req(
+                    Kind::Step(h.pid),
+                    method::STEP,
+                    encode::step(&node, h.pid, kind),
+                );
+                self.dirty = true;
+                Ok(())
+            }
+            Command::RunTo {
+                handle,
+                line,
+                module,
+                ..
+            } => {
+                let i = self.paused_index(handle)?;
+                let module = module.ok_or_else(|| CommandError::Failed {
+                    method: method::RUN_TO,
+                    code: None,
+                    message: "no module at that line".into(),
+                })?;
+                let node = self.node_name(handle.pid);
+                Arc::make_mut(&mut self.paused)[i].resuming = true;
+                self.ensure_step_options();
+                self.push_req(
+                    Kind::RunTo(handle.pid),
+                    method::RUN_TO,
+                    encode::run_to(&node, handle.pid, &module, line),
+                );
+                self.dirty = true;
+                Ok(())
+            }
+            Command::StepPackages(packages) => {
+                self.step_packages = packages;
+                if self.connected() && self.step_options_sent {
+                    self.push_step_options();
+                }
                 Ok(())
             }
             Command::Frames(h, frame) => {
@@ -883,6 +1032,15 @@ impl Model {
         }
     }
 
+    fn stepping_index(&self, h: ProcessHandle) -> Option<usize> {
+        if h.link != self.link {
+            return None;
+        }
+        self.stepping
+            .binary_search_by(|p| p.handle.pid.cmp(&h.pid))
+            .ok()
+    }
+
     fn paused_index(&self, h: ProcessHandle) -> Result<usize, CommandError> {
         if h.link != self.link {
             return Err(CommandError::Stale {
@@ -913,8 +1071,16 @@ impl Model {
             event::STOPPED => {
                 decode::stopped(payload, &lim).map(|s| self.stopped(seq, s, popped_ns))
             }
-            event::RESUMED | event::PROCESS_EXITED => {
-                decode::pid_msg(payload, &lim).map(|m| self.resumed(seq, &m))
+            event::RESUMED => decode::pid_msg(payload, &lim).map(|m| self.resumed(seq, &m)),
+            event::PROCESS_EXITED => decode::pid_msg(payload, &lim).map(|m| {
+                self.resumed(seq, &m);
+                self.step_over(seq, &m.text, m.pid);
+            }),
+            event::STEP_ENDED => {
+                decode::pid_msg(payload, &lim).map(|m| self.step_over(seq, &m.text, m.pid))
+            }
+            event::STEP_CONTINUED => {
+                decode::continued(payload, &lim).map(|m| self.continued(seq, &m))
             }
             event::BREAKPOINT_RESOLVED => {
                 decode::breakpoint(payload, &lim).map(|m| self.resolved(seq, &m.text, &m.bp))
@@ -954,6 +1120,8 @@ impl Model {
             model_ns: 0,
         };
         self.insert_paused(pid, seq, Arc::new(stop), bp, timing);
+        // A stop ends the process's step (its own, or a breakpoint on the way).
+        self.remove_stepping(pid, seq);
         self.stats.stops += 1;
     }
 
@@ -1004,6 +1172,102 @@ impl Model {
             Arc::make_mut(&mut self.paused).remove(i);
             self.dirty = true;
         }
+        if let Some(kind) = m.step {
+            self.insert_stepping(pid, seq, kind);
+        }
+    }
+
+    fn insert_stepping(&mut self, pid: ProcId, seq: u64, kind: StepKind) {
+        let pos = self.stepping.binary_search_by(|p| p.handle.pid.cmp(&pid));
+        match pos {
+            Ok(i) if self.stepping[i].seq > seq => return,
+            Err(_) if self.stepping.len() >= MAX_PAUSED => {
+                self.stats.paused_dropped += 1;
+                return;
+            }
+            _ => {}
+        }
+        // Stopped again since (a newer STOPPED): the step is over already.
+        if let Ok(i) = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid))
+            && self.paused[i].seq > seq
+        {
+            return;
+        }
+        let entry = Stepping {
+            handle: ProcessHandle {
+                link: self.link,
+                pid,
+            },
+            kind,
+            since_ns: now_ns(),
+            continued_in: None,
+            seq,
+        };
+        let v = Arc::make_mut(&mut self.stepping);
+        match pos {
+            Ok(i) => v[i] = entry,
+            Err(i) => v.insert(i, entry),
+        }
+        self.dirty = true;
+    }
+
+    fn remove_stepping(&mut self, pid: ProcId, seq: u64) {
+        if let Ok(i) = self.stepping.binary_search_by(|p| p.handle.pid.cmp(&pid))
+            && self.stepping[i].seq < seq
+        {
+            Arc::make_mut(&mut self.stepping).remove(i);
+            self.dirty = true;
+        }
+    }
+
+    /// The step of `p` ended without a stop (cancelled, or the process exited).
+    fn step_over(&mut self, seq: u64, text: &Text, p: WirePid) {
+        let pid = self.proc_id(text, p);
+        self.remove_stepping(pid, seq);
+    }
+
+    fn continued(&mut self, seq: u64, m: &ContinuedMsg) {
+        let from = self.proc_id(&m.text, m.pid);
+        let to = self.proc_id(&m.text, m.to);
+        if let Ok(i) = self.stepping.binary_search_by(|p| p.handle.pid.cmp(&from))
+            && self.stepping[i].seq < seq
+        {
+            Arc::make_mut(&mut self.stepping)[i].continued_in = Some(to);
+            self.dirty = true;
+        }
+    }
+
+    /// The engine's stepping list at `seq` (INFO): entries newer than it stay.
+    fn reconcile_stepping(&mut self, seq: u64, text: &Text, list: &[SteppingWire]) {
+        let mut keep: Vec<Stepping> = self
+            .stepping
+            .iter()
+            .filter(|p| p.seq > seq)
+            .cloned()
+            .collect();
+        for w in list {
+            let pid = self.proc_id(text, w.pid);
+            if keep.iter().any(|p| p.handle.pid == pid) || keep.len() >= MAX_PAUSED {
+                continue;
+            }
+            if let Ok(i) = self.stepping.binary_search_by(|p| p.handle.pid.cmp(&pid)) {
+                keep.push(self.stepping[i].clone());
+                continue;
+            }
+            keep.push(Stepping {
+                handle: ProcessHandle {
+                    link: self.link,
+                    pid,
+                },
+                kind: w.kind,
+                since_ns: now_ns(),
+                continued_in: None,
+                seq,
+            });
+        }
+        keep.sort_by_key(|a| a.handle.pid);
+        self.stepping = Arc::new(keep);
+        self.dirty = true;
     }
 
     fn resolved(&mut self, seq: u64, text: &Text, w: &BreakpointWire) {
@@ -1108,6 +1372,24 @@ impl Model {
                     self.resolved(seq, &m.text, &m.bp);
                 }
             }
+            (Kind::RunTo(pid), Answer::Step(m)) if m.status == Some(Status::Unverified) => {
+                // Nothing to run to: the engine left the process paused.
+                if let Ok(i) = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid)) {
+                    Arc::make_mut(&mut self.paused)[i].resuming = false;
+                }
+                let mut message = String::from("that line cannot be stopped at");
+                if let Some(r) = m.reason {
+                    message.push_str(" (");
+                    message.push_str(m.text.get(r));
+                    message.push(')');
+                }
+                self.last_error = Some(Arc::new(CommandError::Failed {
+                    method: method::RUN_TO,
+                    code: None,
+                    message: message.into(),
+                }));
+                self.dirty = true;
+            }
             (Kind::Frames(pid), Answer::Frames(f)) => {
                 if let Ok(i) = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid))
                     && self.paused[i].seq < seq
@@ -1174,7 +1456,9 @@ impl Model {
                     };
                 }
             }
-            Kind::Continue(pid) => {
+            // An engine before DBG-04 has no STEP_OPTIONS (UNKNOWN_METHOD): nothing to show.
+            Kind::StepOptions => return,
+            Kind::Continue(pid) | Kind::Step(pid) | Kind::RunTo(pid) => {
                 if let Ok(i) = self.paused.binary_search_by(|p| p.handle.pid.cmp(&pid)) {
                     if e == CommandError::NotPaused {
                         // Gone already (detached, exited): the engine no longer has it.
@@ -1203,6 +1487,7 @@ impl Model {
             otp: info.text.get(info.otp_release).into(),
         };
         self.reconcile_paused(seq, &info.text, &info.paused);
+        self.reconcile_stepping(seq, &info.text, &info.stepping);
         let mut pend = Vec::new();
         for p in &info.pending {
             let m = self.module_id(info.text.get(p.module));
@@ -1289,6 +1574,7 @@ impl Model {
             state: self.state.clone(),
             breakpoints: self.breakpoints.clone(),
             paused: self.paused.clone(),
+            stepping: self.stepping.clone(),
             pending: self.pending.clone(),
             files: self.files.clone(),
             modules: self.modules.clone(),

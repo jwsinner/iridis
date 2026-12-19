@@ -2,7 +2,8 @@
 %% `erl_debugger`, as plain Erlang messages and functions.
 %%
 %% Separable from Iridis (ADR 0526): the engine modules (`iridis_dbg`, `iridis_dbg_guard`,
-%% `iridis_dbg_compile`, `iridis_dbg_table`, `iridis_dbg_vars`) depend only on OTP (kernel,
+%% `iridis_dbg_compile`, `iridis_dbg_table`, `iridis_dbg_vars`, `iridis_dbg_step`) depend only
+%% on OTP (kernel,
 %% stdlib, compiler) and never encode bytes or know a transport. The runtime helper's
 %% framed channel reaches them through one adapter, `iridis_dbg_channel`; a DAP adapter or
 %% another transport would sit beside it. The message schema is `docs/debug-protocol.md`.
@@ -20,11 +21,15 @@
 %%         | {clear_breakpoint, module(), Line}
 %%         | {continue, pid()} | {frames, pid(), top | FrameNo}
 %%         | {modules_changed, all | [module()]}
+%%         | {step, pid(), over | into | out} | {run_to, pid(), module(), Line}
+%%         | {step_options, #{project_root => binary(), packages => [binary()],
+%%                            linger_ms => non_neg_integer()}}
 %%   Result ::= {ok, map()} | {error, Reason :: atom()}
 %%
 %%   The owner receives {iridis_dbg_event, Agent, Event}:
 %%   Event ::= {stopped, map()} | {resumed, map()} | {process_exited, map()}
 %%           | {breakpoint_resolved, map()} | {instrument_pending, map()}
+%%           | {step_continued, map()} | {step_ended, map()}
 %%
 %% Lifecycle. One agent per node (registered `iridis_dbg`), started by its owner (for the
 %% helper: the connection process, on the IDE's first DEBUG request) together with the
@@ -37,6 +42,15 @@
 %%
 %% Only modules holding breakpoints are instrumented (iridis_dbg_compile). A hit by a process
 %% that no breakpoint on that line scopes in is resumed at once; the others stop, alone.
+%%
+%% Steps (DBG-04; ADRs 0492, 0560-0563) resume one paused process with reference-counted
+%% temporary lines that only it stops at, plus a stack-depth check: step over stops on a
+%% line of the current function or an instrumented caller at the same depth or less (deeper
+%% recursion runs on), step out only at less, step into also at any line of the call
+%% targets (project code instrumented on the way), run-to-cursor at one line. A step into a
+%% line that hands work to another process (a GenServer call, an Agent or Task fun) follows
+%% it: the first process working for the stepping one that runs the followed lines stops
+%% there, and a `step_continued` event says so. Every other process keeps running.
 %%
 %% Gate: OTP 29 or later and `erl_debugger:supported()` (the emulator started with `+D`).
 %% On OTP 27/28 available/0 is false and no code here calls `erl_debugger`. Compiled with
@@ -57,10 +71,13 @@
                  | {clear_breakpoint, module(), pos_integer()}
                  | {continue, pid()}
                  | {frames, pid(), top | non_neg_integer()}
-                 | {modules_changed, all | [module()]}.
+                 | {modules_changed, all | [module()]}
+                 | {step, pid(), over | into | out}
+                 | {run_to, pid(), module(), pos_integer()}
+                 | {step_options, map()}.
 -type result() :: {ok, map()} | {error, atom()}.
 -type event() :: {stopped | resumed | process_exited | breakpoint_resolved
-                  | instrument_pending, map()}.
+                  | instrument_pending | step_continued | step_ended, map()}.
 
 %% Version of the message schema (docs/debug-protocol.md); additive changes keep it.
 -define(SCHEMA, 1).
@@ -72,6 +89,13 @@
 -define(MAX_BREAKPOINTS, 4096).
 %% How long modules left instrumented after a detach are retried.
 -define(RESTORE_RETRY_MS, 30000).
+%% A module instrumented for steps (no breakpoint of its own) is restored once no step has
+%% used it for this long: consecutive steps do not recompile it each time (ADR 0562).
+-define(STEP_LINGER_MS, 30000).
+-define(LINGER(St), maps:get(linger_ms, St#st.policy, ?STEP_LINGER_MS)).
+%% A followed line (step into a call that another process serves) waits this long for that
+%% process, the default `GenServer.call` timeout.
+-define(FOLLOW_MS, 5000).
 
 -record(st, {
     owner :: pid(),
@@ -95,7 +119,17 @@
     readers = #{} :: map(),
     hits = 0 :: non_neg_integer(),
     filtered = 0 :: non_neg_integer(),
-    tick = undefined :: reference() | undefined
+    tick = undefined :: reference() | undefined,
+    %% Pid => step (see step/3): #{kind, depth, over, into, lines, mon, t_step}
+    steps = #{} :: map(),
+    %% Pid => #{lines, until, t_step}: lines another process may continue Pid's step in
+    follows = #{} :: map(),
+    %% {Module, Line} => references from steps and follows (temporary lines)
+    temp = #{} :: map(),
+    %% Module => when a step last used it (ms): candidates for the linger restore
+    step_mods = #{} :: map(),
+    %% What a step into may instrument (iridis_dbg_step:policy/1)
+    policy = #{root => undefined, packages => [], linger_ms => ?STEP_LINGER_MS} :: map()
 }).
 
 %% ---------------------------------------------------------------------------------------
@@ -292,7 +326,8 @@ request(info, _From, St) ->
             breakpoints => [bp_view(K, B) || K := B <- St#st.bps],
             modules => maps:keys(St#st.mods),
             pending => [pending_view(M, P) || M := P <- St#st.pending],
-            paused => [paused_view(Pid, P) || Pid := P <- St#st.paused],
+            paused => [stop_view(Pid, P) || Pid := P <- St#st.paused],
+            stepping => [step_view(Pid, S) || Pid := S <- St#st.steps],
             hits => St#st.hits,
             filtered => St#st.filtered}}, St};
 request({set_breakpoint, M, Line, Scope}, _From, St) when is_atom(M), is_integer(Line), Line > 0 ->
@@ -303,9 +338,30 @@ request(list_breakpoints, _From, St) ->
     {{ok, #{breakpoints => [bp_view(K, B) || K := B <- St#st.bps]}}, St};
 request({continue, Pid}, _From, St) when is_pid(Pid) ->
     case maps:is_key(Pid, St#st.paused) of
-        true -> {{ok, #{pid => Pid}}, resume(Pid, continue, St)};
+        true ->
+            {{ok, #{pid => Pid}}, resume(Pid, continue, St)};
+        false when is_map_key(Pid, St#st.steps) ->
+            %% Continue while stepping: the step is cancelled and the process runs on.
+            event(step_ended, #{pid => Pid, reason => cancelled}, St),
+            {{ok, #{pid => Pid, step_cancelled => true}}, end_step(Pid, St)};
+        false ->
+            {{error, not_paused}, St}
+    end;
+request({step, Pid, Kind}, _From, St)
+  when is_pid(Pid), Kind =:= over orelse Kind =:= into orelse Kind =:= out ->
+    case maps:is_key(Pid, St#st.paused) of
+        true -> step(Pid, Kind, St);
         false -> {{error, not_paused}, St}
     end;
+request({run_to, Pid, M, Line}, _From, St)
+  when is_pid(Pid), is_atom(M), is_integer(Line), Line > 0 ->
+    case maps:is_key(Pid, St#st.paused) of
+        true -> run_to(Pid, M, Line, St);
+        false -> {{error, not_paused}, St}
+    end;
+request({step_options, Opts}, _From, St) when is_map(Opts) ->
+    Policy = iridis_dbg_step:policy(Opts),
+    {{ok, Policy}, St#st{policy = Policy}};
 request({frames, Pid, Which}, {ReplyTo, Tag}, St)
   when is_pid(Pid), Which =:= top orelse (is_integer(Which) andalso Which >= 0) ->
     case maps:is_key(Pid, St#st.paused) of
@@ -319,7 +375,7 @@ request({frames, Pid, Which}, {ReplyTo, Tag}, St)
             {{error, not_paused}, St}
     end;
 request(paused, _From, St) ->
-    {{ok, #{paused => [paused_view(Pid, P) || Pid := P <- St#st.paused]}}, St};
+    {{ok, #{paused => [stop_view(Pid, P) || Pid := P <- St#st.paused]}}, St};
 request({modules_changed, Which}, _From, St0) when Which =:= all; is_list(Which) ->
     St = arm_tick(tick(Which, St0)),
     {{ok, #{modules => maps:keys(St#st.mods)}}, St}.
@@ -365,21 +421,38 @@ clear_bp(M, Line, St0) ->
         {Bp, Bps} ->
             St1 = St0#st{bps = Bps},
             ok = sync_line(M, maps:get(line, Bp, undefined), St1),
-            case [K || {Mx, _} = K <- maps:keys(Bps), Mx =:= M] of
-                [] ->
+            Now = erlang:monotonic_time(millisecond),
+            Linger = ?LINGER(St1),
+            Kept = case module_in_use(M, St1) of
+                       true ->
+                           in_use;
+                       false ->
+                           case maps:find(M, St1#st.step_mods) of
+                               {ok, Used} when Now - Used < Linger -> linger;
+                               _ -> false
+                           end
+                   end,
+            case Kept of
+                false ->
                     {Restored, St2} = release_module(M, St1),
                     {{ok, #{cleared => true, restored => Restored}}, St2};
                 _ ->
-                    {{ok, #{cleared => true, restored => false}}, St1}
+                    %% A paused process is in its code or a step uses it (or did recently):
+                    %% restored once nothing has used it for the linger (linger/1, ADR 0561).
+                    StepMods = maps:put(M, Now, St1#st.step_mods),
+                    {{ok, #{cleared => true, restored => false, kept => Kept}},
+                     arm_tick(St1#st{step_mods = StepMods})}
             end
     end.
 
-%% A resolved line stays enabled while some breakpoint resolves to it.
+%% A resolved line stays enabled while some breakpoint resolves to it, or a step or a
+%% follow holds a reference to it (temporary lines, ADR 0560).
 sync_line(_M, undefined, _St) -> ok;
 sync_line(M, L, St) ->
-    Want = lists:any(fun({{Mx, _}, #{line := Lx, status := S}}) ->
-                             Mx =:= M andalso Lx =:= L andalso (S =:= verified orelse S =:= moved)
-                     end, maps:to_list(St#st.bps)),
+    Want = is_map_key({M, L}, St#st.temp) orelse
+        lists:any(fun({{Mx, _}, #{line := Lx, status := S}}) ->
+                          Mx =:= M andalso Lx =:= L andalso (S =:= verified orelse S =:= moved)
+                  end, maps:to_list(St#st.bps)),
     case maps:is_key(M, St#st.mods) of
         true -> _ = ?TRY(erl_debugger:breakpoint(M, L, Want)), ok;
         false -> ok
@@ -458,7 +531,12 @@ resolve_module(M, St0, Notify, Force) ->
               _ = Notify andalso Changed andalso
                   event(breakpoint_resolved, bp_view(Key, New), St1),
               St1
-      end, St0, Keys).
+      end, resync_temp(M, St0), Keys).
+
+%% Temporary lines of M on again (M was instrumented anew: its lines start disabled).
+resync_temp(M, St) ->
+    _ = [sync_line(M, L, St) || {Mx, L} := _ <- St#st.temp, Mx =:= M],
+    St.
 
 resolve_one(M, Line, Bp, ByFun, Analysis, St) ->
     case ByFun of
@@ -480,7 +558,8 @@ resolve_one(M, Line, Bp, ByFun, Analysis, St) ->
     end.
 
 %% No breakpoint left in M: back to the disk code (zero cost again).
-release_module(M, St) ->
+release_module(M, St0) ->
+    St = St0#st{step_mods = maps:remove(M, St0#st.step_mods)},
     Pending = maps:remove(M, St#st.pending),
     Waiting = maps:remove(M, St#st.waiting),
     case maps:find(M, St#st.mods) of
@@ -505,8 +584,14 @@ release_module(M, St) ->
     end.
 
 %% Once a second while there is something to watch (and on MODULES_CHANGED): retry pending
-%% loads and waiting modules, and re-instrument breakpoint modules that someone reloaded.
+%% loads and waiting modules, re-instrument breakpoint modules that someone reloaded, and
+%% restore modules steps no longer use.
+tick(all, St0) ->
+    tick_1(all, linger(expire_follows(St0)));
 tick(Which, St0) ->
+    tick_1(Which, St0).
+
+tick_1(Which, St0) ->
     In = fun(M) -> Which =:= all orelse lists:member(M, Which) end,
     St1 = maps:fold(
             fun(M, #{op := restore}, St) when is_map_key(M, St#st.mods) ->
@@ -553,7 +638,8 @@ tick(Which, St0) ->
       end, St2, St2#st.mods).
 
 arm_tick(#st{tick = undefined} = St) ->
-    case map_size(St#st.mods) + map_size(St#st.pending) + map_size(St#st.waiting) of
+    case map_size(St#st.mods) + map_size(St#st.pending) + map_size(St#st.waiting)
+        + map_size(St#st.follows) of
         0 -> St;
         _ -> St#st{tick = erlang:start_timer(?TICK_MS, self(), tick)}
     end;
@@ -571,12 +657,20 @@ hit(Pid, {M, _, _} = MFA, Line, T, St0) ->
             St;
         false ->
             case matching_bp(Pid, M, Line, St) of
-                {ok, Key} -> pause(Pid, MFA, Line, T, Key, St);
+                {ok, Key} ->
+                    %% A breakpoint on the way ends a step there.
+                    pause(Pid, MFA, Line, T, {breakpoint, Key}, end_step(Pid, St));
                 none ->
-                    resume_quiet(Pid, St),
-                    St#st{filtered = St#st.filtered + 1}
+                    case maps:find(Pid, St#st.steps) of
+                        {ok, Step} -> step_hit(Pid, Step, MFA, Line, T, St);
+                        error -> follow_hit(Pid, MFA, Line, T, St)
+                    end
             end
     end.
+
+filtered(Pid, St) ->
+    resume_quiet(Pid, St),
+    St#st{filtered = St#st.filtered + 1}.
 
 is_reader(Pid, St) ->
     maps:is_key(Pid, St#st.readers).
@@ -599,12 +693,20 @@ in_scope({name, N}, Pid) ->
     end;
 in_scope(_, _) -> false.
 
-pause(Pid, MFA, Line, T, Key, St0) ->
+%% Why ::= {breakpoint, Key} | {step, Kind, From :: pid() | undefined, TStep}
+pause(Pid, {M, _, _} = MFA, Line, T, Why, St0) ->
     Mon = erlang:monitor(process, Pid),
-    Bps = maps:update_with(Key, fun(B) -> B#{hits => maps:get(hits, B, 0) + 1} end, St0#st.bps),
+    {Key, Bps} = case Why of
+                     {breakpoint, K} ->
+                         {K, maps:update_with(K, fun(B) -> B#{hits => maps:get(hits, B, 0) + 1} end,
+                                              St0#st.bps)};
+                     _ ->
+                         {{M, Line}, St0#st.bps}
+                 end,
     St1 = St0#st{bps = Bps,
                  paused = (St0#st.paused)#{Pid => #{mfa => MFA, line => Line, t_hit => T,
-                                                    mon => Mon, bp => Key, sent => false}}},
+                                                    mon => Mon, bp => Key, sent => false,
+                                                    why => Why, mods => [M]}}},
     spawn_reader(Pid, top, stop, St1).
 
 spawn_reader(Pid, Which, Purpose, St) ->
@@ -669,12 +771,16 @@ deliver(#{purpose := stop, pid := Pid}, Result, St) ->
                          #{frames := _} -> Result;
                          _ -> #{frames => [], omitted => 0, approximate => true}
                      end,
-            Ev = (paused_view(Pid, P))#{frames => maps:get(frames, Frames),
+            Ev = (stop_view(Pid, P))#{frames => maps:get(frames, Frames),
                                        frames_omitted => maps:get(omitted, Frames),
                                        approximate => maps:get(approximate, Frames),
                                        t_sent => os:system_time(nanosecond)},
             event(stopped, Ev, St),
-            St#st{paused = (St#st.paused)#{Pid := P#{sent := true}}};
+            %% The modules on its stack stay instrumented while it is paused, so a step from
+            %% here finds its lines even if their breakpoints are cleared meanwhile.
+            Mods = lists:usort([Mx || #{mfa := {Mx, _, _}} <- maps:get(frames, Frames)]
+                               ++ maps:get(mods, P, [])),
+            St#st{paused = (St#st.paused)#{Pid := P#{sent := true, mods => Mods}}};
         _ ->
             St
     end.
@@ -691,6 +797,17 @@ paused_view(Pid, #{mfa := MFA, line := Line, t_hit := T, bp := {M, Req}}) ->
                                _ -> 0
                            end}.
 
+%% A stop as the protocol shows it: a step's stop has `reason => step` and a `step` map
+%% instead of a `breakpoint`.
+stop_view(Pid, #{why := {step, Kind, From, TStep}} = P) ->
+    V = maps:remove(breakpoint, paused_view(Pid, P)),
+    V#{reason => step, step => #{kind => Kind, from => From, t_step => TStep}};
+stop_view(Pid, P) ->
+    paused_view(Pid, P).
+
+step_view(Pid, #{kind := Kind, t_step := T}) ->
+    #{pid => Pid, kind => Kind, t_step => T}.
+
 pending_view(M, #{op := Op, pids := Pids, since := S}) ->
     #{module => M, op => Op, pids => Pids, since_ms => S}.
 
@@ -704,11 +821,14 @@ bp_view({M, Req}, Bp) ->
       hits => maps:get(hits, Bp, 0)}.
 
 resume(Pid, Why, St) ->
+    resume(Pid, Why, #{}, St).
+
+resume(Pid, Why, Extra, St) ->
     case maps:take(Pid, St#st.paused) of
         {#{mon := Mon}, Paused} ->
             erlang:demonitor(Mon, [flush]),
             St#st.guard ! {resume, self(), Pid},
-            event(resumed, #{pid => Pid, reason => Why}, St),
+            event(resumed, Extra#{pid => Pid, reason => Why}, St),
             St#st{paused = Paused};
         error ->
             St
@@ -725,14 +845,365 @@ down(MRef, Pid, Reason, St) ->
             event(process_exited, #{pid => Pid, reason => Reason}, St),
             St#st{paused = maps:remove(Pid, St#st.paused)};
         _ ->
-            case maps:find(Pid, St#st.readers) of
-                {ok, #{mon := MRef}} ->
+            case {maps:find(Pid, St#st.readers), maps:find(Pid, St#st.steps)} of
+                {{ok, #{mon := MRef}}, _} ->
                     %% The reader crashed: report what we have, never lose the stop.
                     reader_timeout(Pid, St);
+                {_, {ok, #{mon := MRef}}} ->
+                    %% It exited while stepping.
+                    event(process_exited, #{pid => Pid, reason => Reason, stepping => true}, St),
+                    end_step(Pid, St);
                 _ ->
                     St
             end
     end.
+
+%% ---------------------------------------------------------------------------------------
+%% Steps (DBG-04; ADRs 0492, 0560-0563)
+%%
+%% A step resumes one paused process with temporary lines only it stops at:
+%%   over   the current source function (its lifted funs included) and every instrumented
+%%          caller frame's, at a depth =< the start depth;
+%%   out    the same lines, at a depth < the start depth;
+%%   into   the step over's caller lines (=< depth), plus at any depth: the current function
+%%          and every call target of the line (instrumented on the way when it is project
+%%          code or an opted-in package); funs handed to other processes and the
+%%          `handle_call/3` of a GenServer the line calls are followed (follow_hit/5);
+%%   run_to one line, at any depth.
+%% A breakpoint hit on the way ends the step there. Lines are reference-counted across
+%% steps and follows and stay enabled while a user breakpoint resolves to them.
+
+step(Pid, Kind, St0) ->
+    TStep = os:system_time(nanosecond),
+    case iridis_dbg_step:stack(Pid, default) of
+        {ok, Stack} ->
+            {D0, _, _, User} = Frames = iridis_dbg_step:frames(Stack),
+            case User of
+                [{_, {M, F, A}, Line, _} | Callers] ->
+                    {Family, FamilyFuns} = family(M, {F, A}),
+                    CallerLines = lists:append([element(1, family(Mc, {Fc, Ac}))
+                                                || {_, {Mc, Fc, Ac}, _, _} <- Callers,
+                                                   is_map_key(Mc, St0#st.mods)]),
+                    {Over, Into, Follow, Instrumented, St1} =
+                        case Kind of
+                            into ->
+                                {Targets, TFollow, Ins, S} =
+                                    into_targets(Pid, Frames, M, Line, St0),
+                                {CallerLines, Family ++ Targets, FamilyFuns ++ TFollow, Ins, S};
+                            _ ->
+                                {Family ++ CallerLines, [], [], [], St0}
+                        end,
+                    Step = #{kind => Kind, depth => D0, over => set(Over), into => set(Into),
+                             t_step => TStep},
+                    St2 = start_follow(Pid, set(Follow), TStep, St1),
+                    St3 = start_step(Pid, Step, St2),
+                    {{ok, #{pid => Pid, kind => Kind, depth => D0,
+                            lines => map_size(maps:merge(set(Over), set(Into))),
+                            follow => length(lists:usort(Follow)),
+                            instrumented => Instrumented}}, St3};
+                [] ->
+                    {{error, not_paused}, St0}
+            end;
+        error ->
+            {{error, not_paused}, St0}
+    end.
+
+run_to(Pid, M, Line, St0) ->
+    TStep = os:system_time(nanosecond),
+    {St1, Why} = case maps:is_key(M, St0#st.mods) of
+                     true -> {St0, undefined};
+                     false -> step_instrument(M, St0)
+                 end,
+    Resolution = case maps:find(M, St1#st.mods) of
+                     {ok, #{analysis := Analysis}} ->
+                         case ?TRY(erl_debugger:breakpoints(M)) of
+                             {ok, ByFun} -> iridis_dbg_table:resolve(Line, ByFun, Analysis);
+                             _ -> {unverified, not_loaded}
+                         end;
+                     error ->
+                         {unverified, case Why of
+                                          undefined -> not_loaded;
+                                          _ -> Why
+                                      end}
+                 end,
+    case Resolution of
+        {S, L, _} when S =:= verified; S =:= moved ->
+            Step = #{kind => run_to, depth => 0, over => #{}, into => #{{M, L} => true},
+                     t_step => TStep},
+            {{ok, #{pid => Pid, kind => run_to, module => M, requested_line => Line,
+                    line => L, status => S}}, start_step(Pid, Step, St1)};
+        {unverified, Reason} ->
+            %% Nothing to run to: the process stays paused.
+            {{ok, #{pid => Pid, kind => run_to, module => M, requested_line => Line,
+                    line => undefined, status => unverified, reason => Reason}}, St1}
+    end.
+
+set(Lines) ->
+    maps:from_list([{K, true} || K <- Lines]).
+
+%% The lines of the source function FA of M belongs to (its lifted funs included), as
+%% {AllLines, FunLines} of {M, Line}.
+family(M, FA) ->
+    case ?TRY(erl_debugger:breakpoints(M)) of
+        {ok, ByFun} when is_map(ByFun) ->
+            {All, Funs} = iridis_dbg_table:family_lines(iridis_dbg_table:def_of(FA, ByFun), ByFun),
+            {[{M, L} || L <- All], [{M, L} || L <- Funs]};
+        _ ->
+            {[], []}
+    end.
+
+%% What a step into the top frame's line may enter: {IntoLines, FollowLines, Instrumented,
+%% St}. Static calls from the line's debug entry; a variable's fun from its value;
+%% funs the forms name or pass on the line; the server of a GenServer call.
+into_targets(Pid, Frames, M, Line, St0) ->
+    {_, _, _, [{_, MFA, _, _} | _]} = Frames,
+    Entry = case maps:find(M, St0#st.tables) of
+                {ok, Table} ->
+                    case iridis_dbg_step:top_entry(Frames, Table) of
+                        {ok, E} -> E;
+                        none -> #{}
+                    end;
+                error ->
+                    #{}
+            end,
+    Vars = maps:get(vars, Entry, []),
+    Value = fun(Name) ->
+                    case lists:keyfind(Name, 1, Vars) of
+                        {_, Src} -> iridis_dbg_step:var_value(Pid, Frames, Src);
+                        false -> error
+                    end
+            end,
+    FromFun = fun(V) ->
+                      case iridis_dbg_step:fun_target(V) of
+                          none -> [];
+                          Target -> [{follow, Target}]
+                      end
+              end,
+    Calls = lists:append(
+              [case C of
+                   {Mod, F, A} when is_atom(Mod), is_atom(F), is_integer(A) -> [{call, {Mod, F, A}}];
+                   {F, A} when is_atom(F), is_integer(A) -> [{call, {M, F, A}}];
+                   Name when is_binary(Name) ->
+                       case Value(Name) of
+                           {ok, V} -> FromFun(V);
+                           error -> []
+                       end;
+                   _ -> []
+               end || C <- maps:get(calls, Entry, [])]),
+    Analysis = case maps:find(M, St0#st.mods) of
+                   {ok, #{analysis := An}} -> An;
+                   error -> #{}
+               end,
+    Refs = lists:append(
+             [case R of
+                  {local_fun, F, A} -> [{follow, {M, F, A}}];
+                  {remote_fun, Mod, F, A} -> [{follow, {Mod, F, A}}];
+                  {var, Name} ->
+                      case Value(Name) of
+                          {ok, V} -> FromFun(V);
+                          error -> []
+                      end;
+                  {gen_call, Server} ->
+                      S = case Server of
+                              {atom, Name} -> {ok, Name};
+                              {var, Name} -> Value(Name);
+                              other -> error
+                          end,
+                      case S of
+                          {ok, SV} ->
+                              case iridis_dbg_step:server_module(SV, node()) of
+                                  {ok, _SPid, Mod} -> [{server, {Mod, handle_call, 3}}];
+                                  none -> []
+                              end;
+                          error -> []
+                      end
+              end || R <- iridis_dbg_table:refs_at(Analysis, Line)]),
+    _ = MFA,
+    lists:foldl(
+      fun({How, {Mod, F, A}}, {Into, Follow, Ins, St}) ->
+              {Ok, St1, New} = case maps:is_key(Mod, St#st.mods) of
+                                   true ->
+                                       {true, St, []};
+                                   false ->
+                                       case iridis_dbg_step:allowed(Mod, St#st.policy, St#st.mods) of
+                                           true ->
+                                               {S1, _} = step_instrument(Mod, St),
+                                               {maps:is_key(Mod, S1#st.mods), S1, [Mod]};
+                                           false ->
+                                               {false, St, []}
+                                       end
+                               end,
+              case Ok of
+                  false ->
+                      {Into, Follow, Ins, St1};
+                  true ->
+                      Lines = target_lines(Mod, F, A),
+                      Ins1 = [X || X <- New, maps:is_key(X, St1#st.mods)] ++ Ins,
+                      case How of
+                          call -> {Lines ++ Into, Follow, Ins1, St1};
+                          follow -> {Lines ++ Into, Lines ++ Follow, Ins1, St1};
+                          server -> {Into, Lines ++ Follow, Ins1, St1}
+                      end
+              end
+      end, {[], [], [], St0}, lists:usort(Calls ++ Refs)).
+
+%% The lines a call to M:F/A runs first: the function's family (`any` arity: every
+%% function named F, a lifted fun whose arity includes its captured variables).
+target_lines(M, F, any) ->
+    case ?TRY(erl_debugger:breakpoints(M)) of
+        {ok, ByFun} when is_map(ByFun) ->
+            lists:append([element(1, family(M, FA)) || {Fx, _} = FA <- maps:keys(ByFun), Fx =:= F]);
+        _ ->
+            []
+    end;
+target_lines(M, F, A) ->
+    element(1, family(M, {F, A})).
+
+%% Instrument M for a step (no breakpoint of its own): a failure or a pending load means
+%% the step does not enter it, and nothing waits or retries. Returns {St, Reason}.
+step_instrument(M, St) ->
+    case iridis_dbg_compile:instrument(M, [beam_debug_stack]) of
+        {ok, Info} ->
+            Table = iridis_dbg_table:build(M, maps:get(bin, Info)),
+            Now = erlang:monotonic_time(millisecond),
+            {arm_tick(St#st{mods = (St#st.mods)#{M => Info}, tables = (St#st.tables)#{M => Table},
+                            step_mods = (St#st.step_mods)#{M => Now}}), undefined};
+        {pending, _} ->
+            {St, old_code_in_use};
+        {error, Reason} ->
+            {St, Reason}
+    end.
+
+start_step(Pid, #{over := Over, into := Into} = Step0, St0) ->
+    Lines = maps:keys(maps:merge(Over, Into)),
+    St1 = temp_add(Lines, St0),
+    Mon = erlang:monitor(process, Pid),
+    Step = Step0#{lines => Lines, mon => Mon},
+    St2 = St1#st{steps = (St1#st.steps)#{Pid => Step}},
+    resume(Pid, step, #{step => maps:get(kind, Step)}, St2).
+
+%% The step of Pid is over (it stopped, was cancelled, or the process exited).
+end_step(Pid, St) ->
+    case maps:take(Pid, St#st.steps) of
+        {#{lines := Lines, mon := Mon}, Steps} ->
+            erlang:demonitor(Mon, [flush]),
+            temp_del(Lines, St#st{steps = Steps});
+        error ->
+            St
+    end.
+
+%% A stepping process hit a line: stop if it is one of its step's lines at the right depth.
+step_hit(Pid, #{kind := Kind, depth := D0, into := Into, over := Over, t_step := TStep},
+         {M, _, _} = MFA, Line, T, St) ->
+    K = {M, Line},
+    Stop = is_map_key(K, Into) orelse
+        (is_map_key(K, Over) andalso
+         case iridis_dbg_step:depth_of(Pid) of
+             D when is_integer(D), Kind =:= out -> D < D0;
+             D when is_integer(D) -> D =< D0;
+             _ -> false
+         end),
+    case Stop of
+        true -> pause(Pid, MFA, Line, T, {step, Kind, undefined, TStep}, end_step(Pid, St));
+        false -> filtered(Pid, St)
+    end.
+
+%% A process that is not stepping hit a line no breakpoint stops it at: is it continuing a
+%% step into (a GenServer handling the stepping process's call, an Agent running its fun,
+%% a task it started)? One-shot: the first such process stops, with `step_continued`.
+follow_hit(Pid, {M, _, _} = MFA, Line, T, St0) ->
+    K = {M, Line},
+    Now = erlang:monotonic_time(millisecond),
+    Cands = lists:sort([From || From := #{lines := Ls, until := U} <- St0#st.follows,
+                                U >= Now, is_map_key(K, Ls), From =/= Pid]),
+    case [From || From <- Cands, iridis_dbg_step:works_for(Pid, From)] of
+        [From | _] ->
+            #{t_step := TStep} = maps:get(From, St0#st.follows),
+            St1 = end_follow(From, St0),
+            event(step_continued, #{pid => From, to => Pid, mfa => MFA, line => Line}, St1),
+            pause(Pid, MFA, Line, T, {step, into, From, TStep}, St1);
+        [] ->
+            filtered(Pid, St0)
+    end.
+
+start_follow(_Pid, Lines, _TStep, St) when map_size(Lines) =:= 0 ->
+    St;
+start_follow(Pid, Lines, TStep, St0) ->
+    St1 = end_follow(Pid, St0),
+    Keys = maps:keys(Lines),
+    St2 = temp_add(Keys, St1),
+    Until = erlang:monotonic_time(millisecond) + ?FOLLOW_MS,
+    arm_tick(St2#st{follows = (St2#st.follows)#{Pid => #{lines => Lines, until => Until,
+                                                         t_step => TStep}}}).
+
+end_follow(Pid, St) ->
+    case maps:take(Pid, St#st.follows) of
+        {#{lines := Lines}, Follows} -> temp_del(maps:keys(Lines), St#st{follows = Follows});
+        error -> St
+    end.
+
+expire_follows(St) ->
+    Now = erlang:monotonic_time(millisecond),
+    lists:foldl(fun end_follow/2, St, [P || P := #{until := U} <- St#st.follows, U < Now]).
+
+%% Reference counts of temporary lines; a line goes on with its first reference and off
+%% with its last, unless a user breakpoint resolves to it (sync_line/3).
+temp_add(Lines, St0) ->
+    lists:foldl(fun({M, L} = K, St) ->
+                        case maps:find(K, St#st.temp) of
+                            {ok, N} ->
+                                St#st{temp = (St#st.temp)#{K := N + 1}};
+                            error ->
+                                St1 = St#st{temp = (St#st.temp)#{K => 1}},
+                                ok = sync_line(M, L, St1),
+                                St1
+                        end
+                end, St0, Lines).
+
+temp_del(Lines, St0) ->
+    Now = erlang:monotonic_time(millisecond),
+    lists:foldl(fun({M, L} = K, St) ->
+                        StepMods = case maps:is_key(M, St#st.step_mods) of
+                                       true -> (St#st.step_mods)#{M := Now};
+                                       false -> St#st.step_mods
+                                   end,
+                        case maps:find(K, St#st.temp) of
+                            {ok, 1} ->
+                                St1 = St#st{temp = maps:remove(K, St#st.temp), step_mods = StepMods},
+                                ok = sync_line(M, L, St1),
+                                St1;
+                            {ok, N} ->
+                                St#st{temp = (St#st.temp)#{K := N - 1}, step_mods = StepMods};
+                            error ->
+                                St
+                        end
+                end, St0, Lines).
+
+%% Does a breakpoint, a step or a paused process (a frame on its stack) still need M
+%% instrumented?
+module_in_use(M, St) ->
+    lists:any(fun({Mx, _}) -> Mx =:= M end, maps:keys(St#st.bps))
+        orelse lists:any(fun({Mx, _}) -> Mx =:= M end, maps:keys(St#st.temp))
+        orelse lists:any(fun(#{mods := Ms}) -> lists:member(M, Ms);
+                            (_) -> false
+                         end, maps:values(St#st.paused)).
+
+%% Modules steps instrumented and no longer use: restored after the linger (`linger_ms` of
+%% the step options, ?STEP_LINGER_MS by default).
+linger(St0) ->
+    Now = erlang:monotonic_time(millisecond),
+    Linger = ?LINGER(St0),
+    maps:fold(fun(M, Used, St) ->
+                      case module_in_use(M, St) of
+                          true ->
+                              St#st{step_mods = (St#st.step_mods)#{M := Now}};
+                          false when Now - Used >= Linger ->
+                              {_, S} = release_module(M, St),
+                              S;
+                          false ->
+                              St
+                      end
+              end, St0, St0#st.step_mods).
 
 %% ---------------------------------------------------------------------------------------
 %% Detach: lines off, everyone resumed, disk code back, slot freed.
