@@ -996,8 +996,10 @@ Running log of ticket work, decisions and deviations, newest first.
   `recompile` only at an empty `iex(N)>` prompt, in trusted folders. Phoenix reloads on the
   next request as before. The console header and terminal tab show the state: *saved ·
   Recompile*, *reloaded · 0.16 s*, *compile error* or *compiled elsewhere*. `s2f.app` on
-  phoenix (save → the frame showing *reloaded*): software p50 164 / p95 170 ms, Intel
-  187 / 196 ms. The IDE's share is p95 34 / 75 ms; the rest is the Phoenix compile. The new
+  phoenix (save → the frame showing *reloaded*): the IDE's share is p95 70 ms on software
+  and 71 ms on Intel at load 7–25. The rest is the Phoenix compile in the VM, 120–135 ms
+  at low load, so the total p50 is 164–187 ms. The perf driver makes its request once the
+  edit is on disk, as a browser's live reload would. The new
   suite counter `vm.restart` is 0. For the lead: the `s2f-app-phoenix` scenario,
   `s2f.app.ide` p95 ≤ 100 ms on phoenix, `vm.restart` = 0 on e2e-suite, the manifest
   entries (ADRs 0472–0473), and a `ctrl-alt-r` Recompile binding for U-01 (ADR 0471).

@@ -99,11 +99,11 @@ requires_toolchain = true
    provisional, like the other S2F budgets, until A-03 measures comparators on this metric:
 
 ```toml
-# Save → the running app reflects the change, IDE overhead (C-10, ADR 0472): the save's
-# completion and the request a browser's live reload makes, then the Mix compile event's hop
-# to the UI thread, the session's state and the frame that draws "reloaded"; the Phoenix
-# compile in the running VM is toolchain time (ADR 0111). Measured by the perf-e2e scenario
-# `s2f-app-phoenix` (Intel p95 75 ms, software 34 ms on the shared machine).
+# Save → the running app reflects the change, IDE overhead (C-10, ADR 0472): the save until
+# the edit is on disk, then the Mix compile event's hop to the UI thread, the session's state
+# and the frame that draws "reloaded"; the Phoenix compile in the running VM (after the
+# request a browser's live reload makes) is toolchain time (ADR 0111). Measured by the
+# perf-e2e scenario `s2f-app-phoenix`: p95 71 ms on Intel, 70 ms on software (load 7–25).
 [[budget]]
 metric = "s2f.app.ide"
 fixture = "phoenix"
@@ -119,10 +119,12 @@ budgets = ["warm.first_run", "warm.yield.handover", "s2f.app.ide"]
 ```
 
 ## Consequences
-- **Measured** (`docs/perf/c-10-iteration.md`, 10 runs per renderer):
-  - **Software:** `s2f.app` p50 164 / p95 170 ms, IDE p50 30 / p95 34 ms.
-  - **Intel:** p50 187 / p95 196 ms, IDE p50 67 / p95 75 ms.
-  - **Toolchain:** about 120–135 ms, the Phoenix compile in the VM.
+- **Measured** (`docs/perf/c-10-iteration.md`; final binary, 10 runs per renderer, load
+  7–25):
+  - **Software:** `s2f.app` p50 173 ms, IDE p50 26 / p95 70 ms.
+  - **Intel:** `s2f.app` p50 300 ms, IDE p50 60 / p95 71 ms.
+  - **Toolchain:** the rest, the Phoenix compile in the VM: p50 147–245 ms under that load,
+    120–134 ms at load 1–12.
   - **Restarts:** `vm.restart` was 0 in every run.
 - **Network:** the scenario's warm-up needs `deps/`, which it fetches offline from the
   local Hex cache, plus the esbuild and tailwind binaries in `_build/`. The Phoenix
