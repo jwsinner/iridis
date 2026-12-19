@@ -40,6 +40,17 @@ pub mod method {
     pub const VALUE: u16 = 0x030E;
     /// Engine options: `evaluate` (the trust gate, DBG-05; ADR 0573).
     pub const DEBUG_OPTIONS: u16 = 0x030F;
+    /// Set a breakpoint in a module the VM may not have yet, by name: a debug test run's
+    /// breakpoints are sent while the VM boots, before Mix puts the project on the code
+    /// path, and its test modules are compiled from `.exs` only when the run starts. Set
+    /// at once when the module is found, else armed as soon as it is defined or the run's
+    /// barrier finds it; answered like BREAKPOINT_SET (DBG-08, ADR 0611).
+    pub const BREAKPOINT_SET_PENDING: u16 = 0x0340;
+    /// Clear a breakpoint set with [`BREAKPOINT_SET_PENDING`], armed or not (DBG-08).
+    pub const BREAKPOINT_CLEAR_PENDING: u16 = 0x0341;
+    /// The IDE has sent every breakpoint it holds: a debug test run's first test may start
+    /// (DBG-08, ADR 0611).
+    pub const TEST_READY: u16 = 0x0342;
 }
 
 /// Event types (`0x0401..=0x04FF`).

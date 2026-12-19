@@ -28,6 +28,7 @@ use ide_runtime::channel::{
     ChannelConfig, ChannelError, Encoding, ErrorCode, Incoming, Listener, Overflow,
 };
 
+use crate::debug::{self, DebugRun};
 use crate::event::{ENV_PREFIX, Event, PROTOCOL_ID, PROTOCOL_VERSION};
 use crate::formatter::{self, FORMATTER_MODULE, FormatterCache, PrepareError, Prepared};
 use crate::model::{Outcome, RunRequest, TestRun};
@@ -83,6 +84,9 @@ pub struct RunOptions {
     /// Console bytes (stdout and stderr interleaved) the run keeps for [`Run::console`];
     /// older output is dropped and counted (default 1 MiB).
     pub console_capacity: usize,
+    /// A "Debug test" run (DBG-08): `+D`, the runtime helper, the test-module capture and
+    /// `--trace` ([`crate::debug`]). `None` for a plain run.
+    pub debug: Option<DebugRun>,
 }
 
 impl Default for RunOptions {
@@ -94,6 +98,7 @@ impl Default for RunOptions {
             cancel_grace: Duration::from_secs(2),
             connect_grace: Duration::from_millis(500),
             console_capacity: 1 << 20,
+            debug: None,
         }
     }
 }
@@ -186,9 +191,12 @@ impl ExUnitRunner {
             .formatters
             .clone()
             .unwrap_or_else(|| detect_formatters(&request));
-        let mut args: Vec<String> = Vec::with_capacity(request.args.len() + 8);
+        let mut args: Vec<String> = Vec::with_capacity(request.args.len() + 9);
         args.push("test".to_owned());
         args.extend(request.args.iter().cloned());
+        if opts.debug.is_some() {
+            debug::with_trace(&mut args);
+        }
         args.push("--formatter".to_owned());
         args.push(FORMATTER_MODULE.to_owned());
         if formatters.source != project::FormatterSource::Arguments {
@@ -201,8 +209,16 @@ impl ExUnitRunner {
             .erl_aflags
             .clone()
             .or_else(|| std::env::var_os("ERL_AFLAGS"));
-        let inject = formatter::injection_env(&prepared.ebin, existing.as_deref())
-            .map_err(StartError::Inject)?;
+        let inject = match &opts.debug {
+            None => formatter::injection_env(&prepared.ebin, existing.as_deref()),
+            Some(d) => debug::injection_env(
+                &d.helper,
+                &prepared.ebin,
+                existing.as_deref(),
+                &debug::test_files(&request.args),
+            ),
+        }
+        .map_err(StartError::Inject)?;
         let mut spec = toolchain
             .command(ToolKind::Mix)
             .ok_or(StartError::NoMix)?
@@ -217,6 +233,11 @@ impl ExUnitRunner {
         }
         for (k, v) in listener.env_vars() {
             spec = spec.env(k, v);
+        }
+        if let Some(d) = &opts.debug {
+            for (k, v) in &d.channel_env {
+                spec = spec.env(k, v);
+            }
         }
         let run_id = listener.session_id();
         let process = project.spawn(&self.sup, &spec)?;

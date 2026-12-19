@@ -1318,3 +1318,22 @@ Running log of ticket work, decisions and deviations, newest first.
   - **UI:** a new Console tab and Watches tab; Condition, Log Message and Hit Count fields; gutter marks for each.
   - **Cost per hit:** a false condition 37 µs, a hit count 3.6 µs, a log point 77 µs. No `debug.break` regression (p95 0.52–0.57 ms).
   - **Open:** opening a result or watch as a tree in the UI (the engine already serves it).
+- **DBG-08 done on Linux** (ADRs 0610–0613). "Debug" on a test: it stops in the test body and in the code it calls.
+  - **Test modules** (ADR 0610): an Elixir compiler tracer installed by the formatter's boot hook turns `debug_info` on for the run's `.exs` files and hands each module's bytecode to the engine (`on_module`), which instruments from it as from a `.beam` (`helper/src/iridis_dbg_capture.erl`). The parse-transform route was rejected: `@compile {:parse_transform, …}` is deprecated with a warning in Elixir 1.20, and `ERL_COMPILER_OPTIONS` would instrument every module the VM compiles, deps included, and write them to `_build/test`.
+  - **Breakpoints before the first test** (ADR 0611): new methods BREAKPOINT_SET_PENDING 0x0340, BREAKPOINT_CLEAR_PENDING 0x0341, TEST_READY 0x0342 (feature `test_modules`; no new events). Breakpoints wait by name (no atoms) and arm when the module is defined; the formatter's `init` waits for TEST_READY and the run's files, then arms project code and re-checks. `DebugSession::bind_test_run`; DBG-05's conditions, log messages and hit counts go through the pending path too.
+  - **Run** (ADR 0612): `ide_exunit::DebugRun` in `RunOptions.debug` adds `+D`, the runtime helper (both restore variables keep the user's `ERL_AFLAGS`), `IRIDIS_EXUNIT_DEBUG` and `--trace` (ExUnit timeouts off, tests one at a time). Results reach the Tests view as for Run. Stop detaches, then cancels.
+  - **UI** (ADR 0613): gutter test markers get a right-click Run/Debug menu and Alt+click (⌥-click) debugs; Tests view rows get a hover bug button and "Debug …" in the context menu; the Debug view says "Starting the Test with the Debugger" and "The Test Run Ended" with Debug Again; trust, OTP 29 and "one debug session at a time" are explained.
+  - **Measured** (gated `ide-debug/tests/test_run_elixir.rs`, phoenix, release, 3 rounds, load 6–10 on 16 threads): plain `mix test file:4` p50 517–578 ms; debug run with two stops resumed at once p50 545–659 ms; start → first stop p50 501–610 ms; cancel while paused → `Finished(Cancelled)` in 44–55 ms with or without detaching, VM gone.
+  - **Checks:** fmt, workspace clippy and tests, check-hot, `perf check-budgets`, `cargo deny`, xtask tests, check-macos, `helper --check` (OTP 27), gated `ide-debug` (incl. the 3 new acceptance tests) and `ide-exunit`, ide-ui clippy and tests in Docker, `cargo xwin clippy` for ide-ui, ide-debug and ide-exunit. `ide-exunit` `phase_d::stale_run_after_editing_one_module` is flaky on main too (2 of 4 runs fail there; Mix's `--stale` sees no change when the edit lands within the first run's second).
+  - **Not done:** `assert_receive` timeouts still apply while paused; Debug is not offered for the whole suite or an umbrella app (directories); the founder's macOS and Windows checks (README "Debug one test").
+- **DBG-08 merged** (ADRs 0610–0613): debug one test.
+  - **Where:** in the gutter (right-click → Debug, or Alt/⌥-click) and from the Tests view's bug button or context menu.
+  - **How it works:**
+    - Test modules compiled in memory get breakable lines through an Elixir compiler tracer that captures bytecode. The parse transform was rejected: it is deprecated in 1.20.
+    - Pending breakpoints are armed before the first test.
+    - `--trace` turns ExUnit timeouts off while debugging.
+  - **Speed:** about 30–80 ms on top of a ~0.5 s `mix test file:line`. Cancel while paused ends the run in 44–55 ms with no VM left.
+  - **Open:**
+    - `assert_receive` timeouts still apply while paused.
+    - There is no Debug for the whole suite or an umbrella.
+  - **Lead note:** gated ide-exunit `phase_d::stale_run_after_editing_one_module` is flaky on main as well (2 of 4 runs fail; it passes alone). The likely cause is `--stale` mtime resolution when the edit lands in the same second. Q-02 below.

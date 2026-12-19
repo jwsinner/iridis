@@ -29,6 +29,7 @@ mod refactored;
 mod session_view;
 mod syntactic;
 pub mod syntax;
+mod test_menu;
 
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
 
@@ -194,6 +195,9 @@ pub enum EditorsEvent {
     TestFileEdited(PathBuf),
     /// A click on a test marker in the gutter: the file and the zero-based row (D-02).
     GutterRun(PathBuf, usize),
+    /// Debug on a test marker (its menu, or Alt+click): the file and the zero-based row
+    /// (DBG-08).
+    GutterDebug(PathBuf, usize),
     /// Toggle the breakpoint at (file, 1-based line), in this module of the file (DBG-10).
     Breakpoint(PathBuf, u32, Option<String>),
     /// Set the options of the breakpoint at (file, 1-based line), or a breakpoint with them
@@ -261,6 +265,8 @@ pub struct Editors {
     read_only_next: Vec<PathBuf>,
     /// The debugger's marks, tooltip, breakpoint editor and inline values (DBG-10).
     debug: debug_marks::EditorDebug,
+    /// The gutter's open Run/Debug menu of a test marker (DBG-08).
+    test_menu: Option<test_menu::TestMenu>,
     /// The macro viewer's marks and hover, while it watches a file (C-18).
     macro_watch: Option<macro_marks::MacroWatch>,
     /// The keys that insert a completion (ADR 0590; `completion_keys`).
@@ -330,6 +336,7 @@ impl Editors {
             index: crate::windex::Handle::default(),
             read_only_next: Vec::new(),
             debug: Default::default(),
+            test_menu: None,
             macro_watch: None,
             completion_accept: Default::default(),
         }
@@ -1064,7 +1071,13 @@ impl Editors {
             .as_ref()
             .is_some_and(|(_, g)| g.debug.borrow().binary_search_by_key(&row, |m| m.0).is_ok());
         if marked && !debug {
-            cx.emit(EditorsEvent::GutterRun(tab.path.clone(), row));
+            let path = tab.path.clone();
+            self.test_menu = None;
+            cx.emit(if ev.modifiers.alt {
+                EditorsEvent::GutterDebug(path, row)
+            } else {
+                EditorsEvent::GutterRun(path, row)
+            });
             return true;
         }
         self.debug_gutter_press(row, Some(GutterColumn::Icons), cx)
@@ -2187,7 +2200,10 @@ impl Render for Editors {
                     .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                         let taken = match ev.button {
                             MouseButton::Left => this.gutter_press(ev, cx),
-                            MouseButton::Right => this.debug_gutter_menu(ev, window, cx),
+                            MouseButton::Right => {
+                                this.test_menu_press(ev, cx)
+                                    || this.debug_gutter_menu(ev, window, cx)
+                            }
                             _ => false,
                         };
                         if taken {
@@ -2203,7 +2219,8 @@ impl Render for Editors {
                         }
                     }))
                     .child(editor)
-                    .children(self.debug_overlay(cx)),
+                    .children(self.debug_overlay(cx))
+                    .children(self.test_menu_overlay(cx)),
             )
             .when(crate::perf_edit::active(), |d| {
                 // Painted after the editor: the end of the frame's editor paint (ADR 0153).

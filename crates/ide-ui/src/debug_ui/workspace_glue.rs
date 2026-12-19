@@ -23,6 +23,8 @@ pub(super) struct DebugUi {
     pub panel: Entity<DebugPanel>,
     /// Stop the plain run, then Debug (the panel's Restart with Debugger).
     restart: bool,
+    /// Debug test runs (DBG-08).
+    pub(super) test: super::debug_test_flow::TestDebugState,
     _subs: Vec<Subscription>,
 }
 
@@ -40,6 +42,7 @@ impl DebugUi {
             service,
             panel,
             restart: false,
+            test: Default::default(),
             _subs: subs,
         }
     }
@@ -163,6 +166,14 @@ impl Workspace {
         let Some(root) = self.root.clone() else {
             return;
         };
+        if self.debug.test.active() {
+            // One debug session at a time: the test run's.
+            self.show_debug(window, cx);
+            self.status.update(cx, |s, cx| {
+                s.notice("A test is being debugged: stop it first".into(), cx)
+            });
+            return;
+        }
         let (active, debugging) = {
             let r = self.runtime.service.read(cx);
             (r.active(), r.slot.as_ref().is_some_and(|s| s.debug))
@@ -224,6 +235,9 @@ impl Workspace {
 
     /// Stop: ends the debug run's VM (Stop App).
     pub(super) fn debug_stop(&mut self, cx: &mut Context<Self>) {
+        if self.debug_tests_stop(cx) {
+            return;
+        }
         let debugging = self
             .runtime
             .service
@@ -364,8 +378,10 @@ impl Workspace {
                     .slot
                     .as_ref()
                     .map(|s| s.serial);
+                let test = self.debug.test.serial();
                 self.debug.service.update(cx, |s, cx| {
-                    if let Some(serial) = serial.or(s.bound) {
+                    // A debug test run's session ends with its test run, not the app's.
+                    if let Some(serial) = serial.or(s.bound).filter(|x| Some(*x) != test) {
                         s.run_ended(serial, cx)
                     }
                 });
@@ -432,6 +448,7 @@ impl Workspace {
             DebugEvent::Toolchain => self.open_toolchain(window, cx),
             DebugEvent::Start => self.debug_app(window, cx),
             DebugEvent::Trust => self.open_trust_dialog(window, cx),
+            DebugEvent::DebugTestAgain => self.debug_tests_again(window, cx),
             DebugEvent::Restart => {
                 self.debug.restart = true;
                 self.runtime.service.update(cx, |s, cx| s.stop(cx));
