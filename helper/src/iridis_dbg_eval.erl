@@ -521,6 +521,7 @@ run(Fun, Values) ->
 -spec message(atom(), term(), list()) -> binary().
 message(C, R, S) ->
     Masked = iridis_dbg_vars:mask(R),
+    _ = code:ensure_loaded('Elixir.Exception'),
     Text = case erlang:function_exported('Elixir.Exception', format_banner, 3) of
                true ->
                    try 'Elixir.Exception':format_banner(C, Masked, prune(S))

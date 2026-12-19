@@ -48,7 +48,32 @@ read(Agent, Pid, #{which := Which} = Ctx) ->
     Raw = raw(Pid, Which, Ctx),
     Agent ! {iridis_dbg_raw, self(), Raw},
     Agent ! {iridis_dbg_rendered, self(), finish(Raw, fun render/1)},
-    ok.
+    case maps:get(hold, Ctx, false) of
+        true -> hold(erlang:monitor(process, Agent), Raw, Ctx);
+        false -> ok
+    end.
+
+%% A reader the agent keeps (DBG-05, ADR 0570): it holds the frame it copied while the
+%% process stays paused, and serves evaluation bindings and value pages from that copy, so
+%% evaluating in the frame does not suspend the paused process again (a suspension costs
+%% it a reduction). Values above the copy's bound are answered `fallback`: the caller reads
+%% them from the process.
+hold(AMon, Raw, Ctx) ->
+    receive
+        {iridis_dbg_binding, Want, From, Ref} ->
+            From ! {Ref, binding_in(Raw, Want)},
+            hold(AMon, Raw, Ctx);
+        {iridis_dbg_value_of, Var, Req, Bound, ReplyTo, Tag, Fallback} ->
+            case value_in(Raw, Var, Req, Ctx#{bound => Bound}) of
+                fallback -> Fallback ! {iridis_dbg_value_fallback, Var, Req, ReplyTo, Tag};
+                R -> ReplyTo ! {iridis_dbg_reply, Tag, R}
+            end,
+            hold(AMon, Raw, Ctx);
+        {'DOWN', AMon, process, _, _} ->
+            ok;
+        stop ->
+            ok
+    end.
 
 raw(Pid, Which, Ctx) ->
     case ?TRY(erlang:suspend_process(Pid)) of
@@ -451,19 +476,34 @@ source(M, _) ->
 binding(Pid, Which, Want, Ctx) ->
     Ctx1 = Ctx#{slot_words => 0, peek_words => ?EVAL_WORDS, want => Want},
     case raw(Pid, Which, Ctx1) of
-        #{frames := Frames} ->
-            case [F || #{vars := _} = F <- Frames] of
-                [#{vars := Vs, mfa := MFA, line := Line} | _] ->
-                    Plain = [V || #{} = V <- Vs, not is_map_key(macro, V)],
-                    {ok, [{N, X} || #{name := N, value := {value, X}} <- Plain],
-                     #{mfa => MFA, line => Line,
-                       too_large => [N || #{name := N, value := {too_large, _}} <- Plain]}};
-                [] ->
-                    {error, no_frame}
+        #{frames := _} = Raw ->
+            case binding_in(Raw, all) of
+                fallback -> {error, no_frame};
+                R -> R
             end;
         running -> {error, running};
         _ -> {error, dead}
     end.
+
+%% The binding from a copied frame; `fallback` when a wanted value was too large for it.
+binding_in(#{frames := Frames}, Want) ->
+    case [F || #{vars := _} = F <- Frames] of
+        [#{vars := Vs, mfa := MFA, line := Line} | _] ->
+            Plain = [V || #{name := N} = V <- Vs, not is_map_key(macro, V),
+                          Want =:= all orelse lists:member(N, Want)],
+            Big = [N || #{name := N, value := {too_large, _}} <- Plain],
+            case Big =/= [] andalso Want =/= all of
+                true ->
+                    fallback;
+                false ->
+                    {ok, [{N, X} || #{name := N, value := {value, X}} <- Plain],
+                     #{mfa => MFA, line => Line, too_large => Big}}
+            end;
+        [] ->
+            {error, no_frame}
+    end;
+binding_in(_, _) ->
+    {error, no_frame}.
 
 %% One variable's value at Path (ADR 0294's steps), a page from Offset when Offset > 0,
 %% bounded by Bound (`fun(Term, Opts) -> {Bounded, #{truncated, masked}}`, the transport's;
@@ -476,23 +516,30 @@ value(Pid, Which, {Name, Macro}, Req, Ctx) ->
     Ctx1 = Ctx#{slot_words => 0, peek_words => ?EVAL_WORDS,
                 want => case Macro of none -> [Name]; _ -> all end},
     case raw(Pid, Which, Ctx1) of
-        #{frames := Frames} ->
-            Vs = lists:append([Vs0 || #{vars := Vs0} <- Frames]),
-            Match = [V || #{name := N} = V <- Vs, N =:= Name,
-                          maps:get(macro, V, none) =:= Macro],
-            case Match of
-                [#{value := {value, X}} | _] ->
-                    case secret(strip(Name)) of
-                        true -> {ok, masked_answer()};
-                        false -> answer(select(X, Req, Ctx))
-                    end;
-                [#{value := {too_large, _}} | _] -> {error, too_large};
-                [_ | _] -> {error, unavailable};
-                [] -> {error, no_variable}
+        #{frames := _} = Raw ->
+            case value_in(Raw, {Name, Macro}, Req, Ctx) of
+                fallback -> {error, too_large};
+                R -> R
             end;
         running -> {error, running};
         _ -> {error, dead}
     end.
+
+value_in(#{frames := Frames}, {Name, Macro}, Req, Ctx) ->
+    Vs = lists:append([Vs0 || #{vars := Vs0} <- Frames]),
+    Match = [V || #{name := N} = V <- Vs, N =:= Name, maps:get(macro, V, none) =:= Macro],
+    case Match of
+        [#{value := {value, X}} | _] ->
+            case secret(strip(Name)) of
+                true -> {ok, masked_answer()};
+                false -> answer(select(X, Req, Ctx))
+            end;
+        [#{value := {too_large, _}} | _] -> fallback;
+        [_ | _] -> {error, unavailable};
+        [] -> {error, no_variable}
+    end;
+value_in(_, _, _, _) ->
+    {error, no_frame}.
 
 %% #{error => changed}: the path or page no longer exists in the value.
 -spec answer(map()) -> {ok, map()} | {error, atom()}.
