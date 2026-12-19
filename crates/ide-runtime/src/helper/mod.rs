@@ -55,7 +55,8 @@ pub use run::{
     Uninstrumented, plain_spec,
 };
 pub use session::{
-    AttachError, DebugEvent, LaunchError, PendingReply, ReplyTimes, RuntimeClient, RuntimeListener,
-    RuntimeSession, channel_config, take_reply_times,
+    AttachError, DEBUG_LANE_BYTES, DEBUG_LANE_ITEMS, DebugEvent, DebugLane, DebugReply,
+    LaunchError, PendingReply, ReplyTimes, RuntimeClient, RuntimeListener, RuntimeSession,
+    channel_config, take_reply_times,
 };
 pub use term::{AtomId, CutReason, DecodeError, NodeId, Pid, Port, Term, TermKind, TermTree};

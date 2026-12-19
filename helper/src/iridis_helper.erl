@@ -55,6 +55,9 @@
 -define(E_FAILED, 9).
 -define(E_RESPONSE_TOO_LARGE, 10).
 
+%% Answers at least this large are bulk: queued debug events are sent before them (ADR 0530).
+-define(BULK_BYTES, 65536).
+
 -define(EV_NODE_UP, 16#0201).
 -define(EV_NODE_DOWN, 16#0202).
 
@@ -250,13 +253,35 @@ handle(St = #st{sock = S}) ->
             Reason = iridis_helper_term:bound_small(proplists:get_value(nodedown_reason, Info)),
             {continue, event(?EV_NODE_DOWN, {node_down, Node, node_type(Info), Reason}, St)};
         {iridis_dbg_event, _Agent, Event} ->
-            %% Debug engine events (iridis_dbg), framed by its channel adapter.
-            case iridis_dbg_channel:encode_event(Event) of
-                {ok, Method, Payload} -> {continue, send(?KIND_EVENT, 0, Method, 0, Payload, St)};
-                error -> {continue, St}
-            end;
+            {continue, debug_event(Event, St)};
         _Other ->
             {continue, St}
+    end.
+
+%% A debug engine event (iridis_dbg), framed by its channel adapter.
+debug_event(Event, St) ->
+    case iridis_dbg_channel:encode_event(Event) of
+        {ok, Method, Payload} -> send(?KIND_EVENT, 0, Method, 0, Payload, St);
+        error -> St
+    end.
+
+%% Debug events go ahead of bulk answers (ADR 0530): before a large answer is written, the
+%% debug events already in the mailbox are sent, so a stop never waits behind a
+%% PROCESSES or STATE answer that was ready at the same time. Frames are atomic on the
+%% wire: an event that arrives while a bulk answer is being written follows it.
+debug_first({ok, _Truncated, Payload}, St) ->
+    case iolist_size(Payload) >= ?BULK_BYTES of
+        true -> flush_debug_events(St);
+        false -> St
+    end;
+debug_first(_, St) ->
+    St.
+
+flush_debug_events(St) ->
+    receive
+        {iridis_dbg_event, _Agent, Event} -> flush_debug_events(debug_event(Event, St))
+    after 0 ->
+        St
     end.
 
 node_type(Info) ->
@@ -412,7 +437,7 @@ worker_done(MRef, Reason, St = #st{by_mon = ByMon, workers = W}) ->
             St1 = St#st{workers = W1, by_mon = ByMon1},
             case Reason of
                 {iridis_result, Result} ->
-                    reply(Id, Result, St1);
+                    reply(Id, Result, debug_first(Result, St1));
                 _ ->
                     %% Never echo the crash reason: it may contain process state.
                     Msg = iolist_to_binary(io_lib:format("internal helper error in method 0x~4.16.0b", [Method])),
