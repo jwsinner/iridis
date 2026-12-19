@@ -1,0 +1,186 @@
+%% DEBUG methods on the runtime helper's framed channel (DBG-02; ADRs 0493, 0525, 0526).
+%%
+%% The only module that knows both the debug engine (`iridis_dbg`, OTP-only) and the helper.
+%% It turns a DEBUG request's method and ETF parameter map into an engine request, the
+%% engine's results and events into ETF payloads, method numbers and error codes, and gives
+%% the engine the helper's secret-name predicate. A DAP adapter or another transport would
+%% be a module like this one, beside it; the engine does not change.
+%%
+%% Host strings never become atoms, except a module name whose .beam is on the code path:
+%% the atom then names real code, and loading it would create it anyway (ADR 0525).
+%% Message schema: docs/debug-protocol.md (version 1).
+-module(iridis_dbg_channel).
+
+-export([submit/4, await/0, encode_event/1, decode/2]).
+
+-define(M_DEBUG_INFO, 16#0301).
+-define(M_BREAKPOINT_SET, 16#0302).
+-define(M_BREAKPOINT_CLEAR, 16#0303).
+-define(M_BREAKPOINT_LIST, 16#0304).
+-define(M_CONTINUE, 16#0305).
+-define(M_FRAMES, 16#0306).
+-define(M_PAUSED, 16#0307).
+-define(M_DEBUG_DETACH, 16#0308).
+-define(M_MODULES_CHANGED, 16#0309).
+
+-define(EV_STOPPED, 16#0401).
+-define(EV_RESUMED, 16#0402).
+-define(EV_PROCESS_EXITED, 16#0403).
+-define(EV_BREAKPOINT_RESOLVED, 16#0404).
+-define(EV_INSTRUMENT_PENDING, 16#0405).
+
+-define(E_UNKNOWN_METHOD, 5).
+-define(E_FAILED, 9).
+-define(E_NOT_FOUND, 16#8001).
+-define(E_NOT_LOCAL, 16#8004).
+-define(E_BAD_REQUEST, 16#8005).
+-define(E_DEBUGGER_BUSY, 16#8007).
+-define(E_NOT_PAUSED, 16#8008).
+
+-type wire_error() :: {error, non_neg_integer(), binary(), iodata()}.
+
+%% Called by the connection process (`Conn`, the engine's owner): decodes the request,
+%% starts the engine if needed and hands it the request; the engine answers `Worker`, which
+%% runs await/0. Never raises.
+-spec submit(pid(), pid(), non_neg_integer(), map()) -> ok | wire_error().
+submit(Conn, Worker, Method, Params) ->
+    try decode(Method, Params) of
+        {ok, Req} ->
+            case iridis_dbg:start(Conn, #{secret => fun iridis_helper_term:is_secret/1}) of
+                {ok, Agent} ->
+                    ok = iridis_dbg:request(Agent, Req, Worker, Method),
+                    Worker ! {iridis_dbg_agent, Agent},
+                    ok;
+                {error, {already_exists, Holder}} ->
+                    err(?E_DEBUGGER_BUSY, <<"another debugger is registered on this node">>,
+                        #{holder => Holder});
+                {error, unavailable} ->
+                    err(?E_UNKNOWN_METHOD, <<"unknown method">>, #{});
+                {error, _} ->
+                    err(?E_FAILED, <<"the debugger could not start">>, #{})
+            end;
+        {error, Code, Msg} ->
+            err(Code, Msg, #{})
+    catch
+        _:_ -> err(?E_FAILED, <<"the debugger could not start">>, #{})
+    end.
+
+err(Code, Msg, Detail) -> {error, Code, Msg, term_to_binary(Detail)}.
+
+%% The body of a DEBUG request's worker.
+-spec await() -> {ok, boolean(), binary()} | wire_error().
+await() ->
+    receive
+        {iridis_dbg_agent, Agent} ->
+            MRef = erlang:monitor(process, Agent),
+            receive
+                {iridis_dbg_reply, _Tag, Result} ->
+                    result(Result);
+                {'DOWN', MRef, process, Agent, _} ->
+                    receive
+                        {iridis_dbg_reply, _Tag, Result} -> result(Result)
+                    after 0 ->
+                        err(?E_FAILED, <<"the debugger stopped">>, #{})
+                    end
+            end
+    end.
+
+result({ok, Map}) -> {ok, false, term_to_binary(Map)};
+result({error, not_paused}) -> err(?E_NOT_PAUSED, <<"the process is not paused">>, #{});
+result({error, bad_scope}) ->
+    err(?E_BAD_REQUEST, <<"scope must be any, a local pid or {name, Name}">>, #{});
+result({error, too_many_breakpoints}) -> err(?E_BAD_REQUEST, <<"too many breakpoints">>, #{});
+result({error, bad_request}) -> err(?E_BAD_REQUEST, <<"malformed debug request">>, #{});
+result({error, _}) -> err(?E_FAILED, <<"internal debugger error">>, #{}).
+
+%% Engine event -> {ok, Method, Payload}.
+-spec encode_event(term()) -> {ok, non_neg_integer(), binary()} | error.
+encode_event({stopped, M}) -> {ok, ?EV_STOPPED, term_to_binary(M)};
+encode_event({resumed, M}) -> {ok, ?EV_RESUMED, term_to_binary(M)};
+encode_event({process_exited, #{reason := R} = M}) ->
+    {ok, ?EV_PROCESS_EXITED, term_to_binary(M#{reason := iridis_helper_term:bound_small(R)})};
+encode_event({breakpoint_resolved, M}) -> {ok, ?EV_BREAKPOINT_RESOLVED, term_to_binary(M)};
+encode_event({instrument_pending, M}) -> {ok, ?EV_INSTRUMENT_PENDING, term_to_binary(M)};
+encode_event(_) -> error.
+
+%% Method + parameter map -> engine request.
+-spec decode(non_neg_integer(), map()) -> {ok, iridis_dbg:request()} | {error, non_neg_integer(), binary()}.
+decode(?M_DEBUG_INFO, _) -> {ok, info};
+decode(?M_BREAKPOINT_LIST, _) -> {ok, list_breakpoints};
+decode(?M_PAUSED, _) -> {ok, paused};
+decode(?M_DEBUG_DETACH, _) -> {ok, detach};
+decode(?M_BREAKPOINT_SET, P) ->
+    with_module(P, fun(M, L) ->
+                           case scope(maps:get(scope, P, any)) of
+                               {ok, S} -> {ok, {set_breakpoint, M, L, S}};
+                               error -> {error, ?E_BAD_REQUEST,
+                                         <<"scope must be any, a local pid or {name, Name}">>}
+                           end
+                   end);
+decode(?M_BREAKPOINT_CLEAR, P) ->
+    with_module(P, fun(M, L) -> {ok, {clear_breakpoint, M, L}} end);
+decode(?M_CONTINUE, P) ->
+    with_pid(P, fun(Pid) -> {ok, {continue, Pid}} end);
+decode(?M_FRAMES, P) ->
+    with_pid(P, fun(Pid) ->
+                        case maps:get(frame, P, top) of
+                            top -> {ok, {frames, Pid, top}};
+                            N when is_integer(N), N >= 0 -> {ok, {frames, Pid, N}};
+                            _ -> {error, ?E_BAD_REQUEST, <<"frame must be top or an integer">>}
+                        end
+                end);
+decode(?M_MODULES_CHANGED, P) ->
+    case maps:get(modules, P, all) of
+        all -> {ok, {modules_changed, all}};
+        L when is_list(L), length(L) =< 1024 ->
+            {ok, {modules_changed, [M || B <- L, {ok, M} <- [existing(B)]]}};
+        _ -> {error, ?E_BAD_REQUEST, <<"modules must be all or a list of names">>}
+    end;
+decode(_, _) ->
+    {error, ?E_UNKNOWN_METHOD, <<"unknown method">>}.
+
+with_module(P, F) ->
+    case {maps:get(module, P, undefined), maps:get(line, P, undefined)} of
+        {B, L} when is_binary(B), byte_size(B) > 0, byte_size(B) =< 255,
+                    is_integer(L), L > 0, L < 16#1000000 ->
+            case module_atom(B) of
+                {ok, M} -> F(M, L);
+                error -> {error, ?E_NOT_FOUND, <<"no such module on the code path">>}
+            end;
+        _ ->
+            {error, ?E_BAD_REQUEST, <<"module (binary) and line (positive integer) are required">>}
+    end.
+
+with_pid(P, F) ->
+    case maps:get(pid, P, undefined) of
+        Pid when is_pid(Pid), node(Pid) =:= node() -> F(Pid);
+        Pid when is_pid(Pid) -> {error, ?E_NOT_LOCAL, <<"the process is on another node">>};
+        _ -> {error, ?E_BAD_REQUEST, <<"pid is required">>}
+    end.
+
+scope(any) -> {ok, any};
+scope(Pid) when is_pid(Pid), node(Pid) =:= node() -> {ok, Pid};
+scope({name, N}) when is_binary(N), byte_size(N) =< 255 -> {ok, {name, N}};
+scope(_) -> error.
+
+module_atom(B) ->
+    case existing(B) of
+        {ok, M} -> {ok, M};
+        error ->
+            case binary:match(B, [<<"/">>, <<"\\">>, <<0>>]) of
+                nomatch ->
+                    case code:where_is_file(binary_to_list(B) ++ ".beam") of
+                        non_existing -> error;
+                        _ -> {ok, binary_to_atom(B, utf8)}
+                    end;
+                _ ->
+                    error
+            end
+    end.
+
+existing(B) when is_binary(B) ->
+    try {ok, binary_to_existing_atom(B, utf8)}
+    catch _:_ -> error
+    end;
+existing(_) ->
+    error.

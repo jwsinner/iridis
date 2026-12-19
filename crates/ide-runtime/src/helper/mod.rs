@@ -42,7 +42,7 @@ pub use launch::{
 };
 pub use nodes::{NodeTable, OwnNode, Peer};
 pub use protocol::{
-    Application, Applications, Behaviour, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES,
+    Application, Applications, Behaviour, CAP_DEBUG, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES,
     CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, ChildProcess, ChildRow, ChildType, Children,
     ChildrenOptions, ChildrenUpdate, DeltaBase, Distribution, ENV_PREFIX, FunctionSource,
     LoadStatus, Mfa, ModuleSource, NodeEvent, NodeInfo, NodeSnapshot, ObjectCode, OwnedPid,
@@ -55,7 +55,7 @@ pub use run::{
     Uninstrumented, plain_spec,
 };
 pub use session::{
-    AttachError, LaunchError, PendingReply, ReplyTimes, RuntimeClient, RuntimeListener,
+    AttachError, DebugEvent, LaunchError, PendingReply, ReplyTimes, RuntimeClient, RuntimeListener,
     RuntimeSession, channel_config, take_reply_times,
 };
 pub use term::{AtomId, CutReason, DecodeError, NodeId, Pid, Port, Term, TermKind, TermTree};
