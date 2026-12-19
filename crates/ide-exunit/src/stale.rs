@@ -12,6 +12,13 @@
 //!   user's run is not queued behind it. The cancelled stale set runs again afterwards.
 //! - **Trust.** Nothing runs without a live [`TrustedProject`]; saves in an untrusted
 //!   project are dropped (no run is remembered for later).
+//! - **Mtime settle (Q-02, ADR 0630).** Mix decides staleness by comparing whole-second
+//!   mtimes with a strict `>`: a module compiled, or a test file saved, in the same second
+//!   as the previous stale run wrote its manifest looks unchanged, and that run then records
+//!   the edit as seen, so it is lost for good. A follow-up therefore starts no earlier than
+//!   [`MTIME_SETTLE`] after the previous stale run ended, and files saved while a run was
+//!   active or within that window get their mtime set to "now" just before the follow-up
+//!   starts (content untouched), so Mix sees them as newer than its manifest.
 //!
 //! [`StaleScheduler`] is the policy, a pure state machine with the clock passed in (tests use
 //! a fake clock). [`StaleRunner`] drives it with a real [`TestJob`].
@@ -28,6 +35,16 @@ use crate::runner::{ExUnitRunner, RunOptions};
 
 /// Default debounce after the last save (ADR 0255).
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// The least time between the end of one stale run and the start of the next (ADR 0630).
+/// Mix compares mtimes in whole seconds; one second plus a margin for coarse file-system
+/// clocks (Linux stamps files from a jiffy-old clock, Windows from a ~16 ms tick) puts the
+/// next run's compile in a later second than the manifest the previous run wrote.
+pub const MTIME_SETTLE: Duration = Duration::from_millis(1100);
+
+/// At most this many saved files are re-stamped before a follow-up (a bulk save beyond it
+/// re-stamps the first ones; the rest keep Mix's own behaviour).
+const MAX_RESTAMP: usize = 256;
 
 /// The user's stale-run setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +92,11 @@ pub struct StaleScheduler {
     /// The active run is being cancelled for a user run: re-arm when it ends.
     cancelled_for_user: bool,
     runs: u64,
+    /// When the last stale run ended (the mtime settle counts from here).
+    finished_at: Option<Instant>,
+    /// Files saved while a run was active or within [`MTIME_SETTLE`] after it ended: their
+    /// mtime may not be newer than Mix's manifest in whole seconds.
+    restamp: Vec<PathBuf>,
 }
 
 impl StaleScheduler {
@@ -87,6 +109,8 @@ impl StaleScheduler {
             active: false,
             cancelled_for_user: false,
             runs: 0,
+            finished_at: None,
+            restamp: Vec::new(),
         }
     }
 
@@ -106,6 +130,7 @@ impl StaleScheduler {
         self.settings = settings;
         if !settings.enabled {
             self.pending = None;
+            self.restamp.clear();
             return self.active;
         }
         false
@@ -156,17 +181,38 @@ impl StaleScheduler {
         if !self.settings.enabled || !self.is_relevant(path) {
             return false;
         }
+        let ambiguous = self.active || self.finished_at.is_some_and(|f| now < f + MTIME_SETTLE);
+        if ambiguous && self.restamp.len() < MAX_RESTAMP && !self.restamp.iter().any(|p| p == path)
+        {
+            self.restamp.push(path.to_owned());
+        }
         self.pending = Some(now);
         true
     }
 
-    /// When the scheduler next wants a [`poll`](Self::poll) (the end of the debounce window),
-    /// if saves are pending and no stale run is active.
+    /// When the scheduler next wants a [`poll`](Self::poll) (the end of the debounce window,
+    /// or of the mtime settle after the previous run), if saves are pending and no stale run
+    /// is active.
     pub fn next_deadline(&self) -> Option<Instant> {
         if self.active || !self.settings.enabled {
             return None;
         }
-        self.pending.map(|t| t + self.settings.debounce)
+        self.pending.map(|t| self.due(t))
+    }
+
+    /// When saves pending since `last` may start a run: the debounce, and the mtime settle.
+    fn due(&self, last: Instant) -> Instant {
+        let debounced = last + self.settings.debounce;
+        match self.finished_at {
+            Some(f) => debounced.max(f + MTIME_SETTLE),
+            None => debounced,
+        }
+    }
+
+    /// The files to re-stamp (mtime set to now) before the run [`poll`](Self::poll) just
+    /// started; see the module documentation. Empty unless a save was ambiguous.
+    pub fn take_restamp(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.restamp)
     }
 
     /// Decides at `now`. `trusted`: a live [`TrustedProject`] exists for the root.
@@ -184,9 +230,10 @@ impl StaleScheduler {
         };
         if !trusted {
             self.pending = None;
+            self.restamp.clear();
             return StaleDecision::Idle;
         }
-        let until = last + self.settings.debounce;
+        let until = self.due(last);
         if now < until {
             return StaleDecision::Waiting { until };
         }
@@ -213,6 +260,7 @@ impl StaleScheduler {
     /// The started run ended (any outcome, including a failed start).
     pub fn finished(&mut self, outcome: &Outcome, now: Instant) {
         self.active = false;
+        self.finished_at = Some(now);
         let again = self.cancelled_for_user && *outcome == Outcome::Cancelled;
         self.cancelled_for_user = false;
         if again && self.settings.enabled && self.pending.is_none() {
@@ -312,6 +360,10 @@ impl StaleRunner {
                 self.scheduler.start_rejected();
                 return Ok(StaleDecision::Idle);
             };
+            let opts = RunOptions {
+                restamp: self.scheduler.take_restamp(),
+                ..cx.opts
+            };
             match TestJob::start(
                 cx.queue,
                 cx.runner,
@@ -319,7 +371,7 @@ impl StaleRunner {
                 cx.toolchain,
                 self.scheduler.root(),
                 req.clone(),
-                cx.opts,
+                opts,
                 cx.job,
             ) {
                 Ok(j) => self.job = Some(j),
@@ -361,6 +413,22 @@ impl StaleRunner {
     /// Takes the active or finished job (e.g. to read its model after the end).
     pub fn take_job(&mut self) -> Option<TestJob> {
         self.job.take()
+    }
+}
+
+/// Sets each file's mtime to now (content untouched), so Mix's whole-second comparison
+/// sees it as newer than the manifest of the previous stale run (ADR 0630). A file that
+/// is gone or read-only is skipped: Mix then behaves as it would without Iridis.
+pub(crate) fn restamp(paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    let now = std::time::SystemTime::now();
+    for p in paths {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(p)
+            .and_then(|f| f.set_modified(now));
     }
 }
 
@@ -456,12 +524,17 @@ mod tests {
         assert_eq!(s.poll(ms(t0, 1000), true, false), StaleDecision::Idle);
         assert_eq!(s.next_deadline(), None);
         s.finished(&Outcome::Failed, ms(t0, 1100));
+        // The follow-up waits out the mtime settle (ADR 0630).
         assert!(matches!(
             s.poll(ms(t0, 1100), true, false),
+            StaleDecision::Waiting { .. }
+        ));
+        assert!(matches!(
+            s.poll(ms(t0, 2200), true, false),
             StaleDecision::Start(_)
         ));
-        s.finished(&Outcome::Passed, ms(t0, 2000));
-        assert_eq!(s.poll(ms(t0, 3000), true, false), StaleDecision::Idle);
+        s.finished(&Outcome::Passed, ms(t0, 3000));
+        assert_eq!(s.poll(ms(t0, 5000), true, false), StaleDecision::Idle);
         assert_eq!(s.runs_started(), 2);
     }
 
@@ -483,7 +556,7 @@ mod tests {
         assert!(!s.user_run_requested());
         s.finished(&Outcome::Cancelled, ms(t0, 1000));
         // Re-armed, but deferred while the user's run is busy.
-        assert_eq!(s.poll(ms(t0, 1200), true, true), StaleDecision::Deferred);
+        assert_eq!(s.poll(ms(t0, 2200), true, true), StaleDecision::Deferred);
         assert!(matches!(
             s.poll(ms(t0, 3000), true, false),
             StaleDecision::Start(_)
@@ -516,5 +589,73 @@ mod tests {
         assert!(s.set_settings(StaleSettings::default()));
         s.finished(&Outcome::Cancelled, ms(t0, 200));
         assert_eq!(s.poll(ms(t0, 900), true, false), StaleDecision::Idle);
+    }
+
+    /// Q-02 (ADR 0630): a follow-up waits out the mtime settle after the previous run, and
+    /// files saved during a run or inside the settle are handed back for re-stamping.
+    #[test]
+    fn follow_ups_wait_for_the_mtime_settle_and_restamp_ambiguous_saves() {
+        let t0 = Instant::now();
+        let mut s = StaleScheduler::new("/p", on());
+        // The first run: no previous run, so only the debounce applies; nothing to re-stamp.
+        s.note_save(Path::new("/p/lib/a.ex"), t0);
+        assert!(matches!(
+            s.poll(ms(t0, 150), true, false),
+            StaleDecision::Start(_)
+        ));
+        assert!(s.take_restamp().is_empty());
+        // A test file saved during the run (twice), then the run ends at 1000.
+        s.note_save(Path::new("/p/test/a_test.exs"), ms(t0, 400));
+        s.note_save(Path::new("/p/test/a_test.exs"), ms(t0, 500));
+        s.finished(&Outcome::Passed, ms(t0, 1000));
+        // A lib file saved 100 ms after the end: inside the settle.
+        s.note_save(Path::new("/p/lib/b.ex"), ms(t0, 1100));
+        let due = ms(t0, 1000) + MTIME_SETTLE;
+        assert_eq!(s.next_deadline(), Some(due));
+        assert_eq!(
+            s.poll(ms(t0, 1250), true, false),
+            StaleDecision::Waiting { until: due }
+        );
+        assert!(matches!(s.poll(due, true, false), StaleDecision::Start(_)));
+        assert_eq!(
+            s.take_restamp(),
+            vec![
+                PathBuf::from("/p/test/a_test.exs"),
+                PathBuf::from("/p/lib/b.ex")
+            ]
+        );
+        assert!(s.take_restamp().is_empty());
+        // Long after the end, a save is unambiguous: only the debounce applies.
+        s.finished(&Outcome::Passed, ms(t0, 3000));
+        s.note_save(Path::new("/p/lib/a.ex"), ms(t0, 9000));
+        assert_eq!(s.next_deadline(), Some(ms(t0, 9150)));
+        assert!(matches!(
+            s.poll(ms(t0, 9150), true, false),
+            StaleDecision::Start(_)
+        ));
+        assert!(s.take_restamp().is_empty());
+    }
+
+    #[test]
+    fn restamp_sets_the_mtime_and_keeps_the_content() {
+        let dir = std::env::temp_dir().join(format!("iridis-restamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a_test.exs");
+        std::fs::write(&f, "defmodule ATest do end\n").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        restamp(&[f.clone(), dir.join("gone.exs")]);
+        let m = std::fs::metadata(&f).unwrap().modified().unwrap();
+        assert!(m > old + Duration::from_secs(1_000_000));
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "defmodule ATest do end\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

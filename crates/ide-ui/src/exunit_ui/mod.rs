@@ -719,12 +719,18 @@ impl TestsService {
         let user_busy = lock(&self.shared).user_busy();
         match self.stale.poll(Instant::now(), trusted, user_busy) {
             StaleDecision::Start(req) => {
+                // Saves Mix's whole-second mtimes could miss are re-stamped by the run's
+                // driver thread before `mix test` starts (Q-02, ADR 0630).
+                let opts = RunOptions {
+                    restamp: self.stale.take_restamp(),
+                    ..RunOptions::default()
+                };
                 if let Err(why) = self.start(
                     req,
                     None,
                     RunReason::Stale,
                     "Stale tests (on save)".into(),
-                    RunOptions::default(),
+                    opts,
                     cx,
                 ) {
                     log::info!("stale run not started: {why}");
