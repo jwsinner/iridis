@@ -174,7 +174,11 @@ impl DebugSession {
     /// module exists (a project module once Mix has put it on the code path, a test module
     /// once the run compiles it), and TEST_READY follows them. The run's first test starts
     /// once the engine has them all armed.
-    pub fn bind_test_run(&self, client: RuntimeClient, lane: DebugLane) -> Result<(), CommandError> {
+    pub fn bind_test_run(
+        &self,
+        client: RuntimeClient,
+        lane: DebugLane,
+    ) -> Result<(), CommandError> {
         self.send(Input::Bind(Box::new((client, lane, true))))
     }
 
@@ -183,6 +187,13 @@ impl DebugSession {
         let client = s.client().clone();
         let lane = s.take_debug_lane().ok_or(CommandError::NotConnected)?;
         self.bind(client, lane)
+    }
+
+    /// [`bind_test_run`](Self::bind_test_run) to an attached [`RuntimeSession`].
+    pub fn bind_test_run_session(&self, s: &mut RuntimeSession) -> Result<(), CommandError> {
+        let client = s.client().clone();
+        let lane = s.take_debug_lane().ok_or(CommandError::NotConnected)?;
+        self.bind_test_run(client, lane)
     }
 
     /// Sends a command to the worker.

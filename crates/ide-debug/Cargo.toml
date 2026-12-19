@@ -21,6 +21,9 @@ arc-swap = "1.9.5"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 ide-mix = { path = "../ide-mix" }
 ide-proc = { path = "../ide-proc" }
+# DBG-08 acceptance: a debugged `mix test` run (tests only; ide-exunit does not depend on
+# ide-debug).
+ide-exunit = { path = "../ide-exunit" }
 
 [lints]
 workspace = true

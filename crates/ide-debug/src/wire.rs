@@ -46,7 +46,6 @@ pub mod method {
     pub const TEST_READY: u16 = 0x0342;
 }
 
-
 /// Event types (`0x0401..=0x04FF`).
 pub mod event {
     /// A process stopped at a breakpoint.

@@ -12,7 +12,7 @@
 %% Message schema: docs/debug-protocol.md (version 1).
 -module(iridis_dbg_channel).
 
--export([submit/4, await/0, encode_event/1, decode/2]).
+-export([submit/4, await/0, encode_event/1, decode/2, module_atom/1]).
 
 -define(M_DEBUG_INFO, 16#0301).
 -define(M_BREAKPOINT_SET, 16#0302).
@@ -172,12 +172,13 @@ decode(?M_MODULES_CHANGED, P) ->
         _ -> {error, ?E_BAD_REQUEST, <<"modules must be all or a list of names">>}
     end;
 decode(?M_BREAKPOINT_SET_PENDING, P) ->
-    %% A module that is loaded is set as usual; one that is not (a test module compiled when
-    %% the run starts) waits by name: no atom is made from the host's text.
+    %% A module that is loaded or on the code path is set as usual; one that is not (a test
+    %% module compiled when the run starts, or project code before Mix has put it on the
+    %% path) waits by name: no atom is made from the host's text.
     with_name(P, fun(B, L) ->
                          case scope(maps:get(scope, P, any)) of
                              {ok, S} ->
-                                 case loaded(B) of
+                                 case module_atom(B) of
                                      {ok, M} -> {ok, {set_breakpoint, M, L, S}};
                                      error -> {ok, {set_pending, B, L, S}}
                                  end;
@@ -188,7 +189,7 @@ decode(?M_BREAKPOINT_SET_PENDING, P) ->
                  end);
 decode(?M_BREAKPOINT_CLEAR_PENDING, P) ->
     with_name(P, fun(B, L) ->
-                         case loaded(B) of
+                         case module_atom(B) of
                              {ok, M} -> {ok, {clear_pending, B, M, L}};
                              error -> {ok, {clear_pending, B, undefined, L}}
                          end
@@ -231,6 +232,9 @@ scope(Pid) when is_pid(Pid), node(Pid) =:= node() -> {ok, Pid};
 scope({name, N}) when is_binary(N), byte_size(N) =< 255 -> {ok, {name, N}};
 scope(_) -> error.
 
+%% The module named B when it is loaded or its `.beam` is on the code path (no atom is made
+%% otherwise). Also used by iridis_dbg_capture.
+-spec module_atom(binary()) -> {ok, module()} | error.
 module_atom(B) ->
     case loaded(B) of
         {ok, M} -> {ok, M};

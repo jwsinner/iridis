@@ -246,12 +246,26 @@ await(Files, Timeout) ->
                      end,
             case iridis_dbg:whereis() of
                 Agent when is_pid(Agent) ->
+                    arm_findable(),
                     _ = iridis_dbg:call(Agent, {modules_changed, all}, ?ARM_MS),
                     Result;
                 _ ->
                     Result
             end
     end.
+
+%% Arms each pending breakpoint whose module can be found now: the IDE sent it while the VM
+%% booted, before Mix put the project's code on the path.
+arm_findable() ->
+    Names = lists:usort([N || {{pending, N, _}, _, _} <-
+                                  ets:select(?TAB, [{{{pending, '_', '_'}, '_', '_'}, [], ['$_']}])]),
+    lists:foreach(
+      fun(Name) ->
+              case iridis_dbg_channel:module_atom(Name) of
+                  {ok, M} -> arm(Name, M);
+                  error -> ok
+              end
+      end, Names).
 
 await_1(Want, Deadline) ->
     Ready = ets:member(?TAB, ready),

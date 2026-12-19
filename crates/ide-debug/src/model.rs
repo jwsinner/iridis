@@ -680,11 +680,12 @@ impl Model {
     // Requests
 
     fn push_req(&mut self, kind: Kind, method: u16, payload: Vec<u8>) {
-        let timeout = if method == method::BREAKPOINT_SET || method == method::BREAKPOINT_SET_PENDING {
-            SET_TIMEOUT
-        } else {
-            REQ_TIMEOUT
-        };
+        let timeout =
+            if method == method::BREAKPOINT_SET || method == method::BREAKPOINT_SET_PENDING {
+                SET_TIMEOUT
+            } else {
+                REQ_TIMEOUT
+            };
         self.queue.push_back(Request {
             link: self.link,
             kind,
