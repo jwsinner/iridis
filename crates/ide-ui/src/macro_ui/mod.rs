@@ -10,6 +10,8 @@
 //! variable, `var!` or a resolved alias. Errors are a card with their location above the
 //! last good expansion, never an empty panel.
 
+pub mod driver;
+
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -61,6 +61,7 @@ mod index_flow;
 mod lsp_ui;
 #[path = "workspace_macro.rs"]
 mod macro_flow;
+pub(crate) use macro_flow::MACRO_PAUSE;
 #[path = "workspace_remove.rs"]
 mod remove_flow;
 #[path = "workspace_runtime.rs"]
@@ -881,6 +882,7 @@ impl Workspace {
         if crate::perf_edit::active() {
             crate::perf_edit::start(self.editors.clone(), self.window, cx);
         }
+        self.macro_driver_start(cx);
     }
 
     /// Hands the restored active file to the services once the workspace index names the

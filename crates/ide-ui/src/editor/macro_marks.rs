@@ -102,6 +102,24 @@ impl Editors {
         })
     }
 
+    /// The macro driver: the cursor at a one-based line and character column.
+    pub fn perf_set_cursor(
+        &mut self,
+        line: u32,
+        column: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active() {
+            let position = gpui_kit::component::input::Position {
+                line: line.saturating_sub(1),
+                character: column.saturating_sub(1),
+            };
+            tab.state
+                .update(cx, |s, cx| s.set_cursor_position(position, window, cx));
+        }
+    }
+
     /// The version of the open document at `path`.
     pub fn doc_version(&self, path: &Path) -> Option<ide_doc::Version> {
         let tab = self.tabs.iter().find(|t| t.path == path)?;

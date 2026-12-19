@@ -29,7 +29,7 @@ use ide_runtime::macros::{Caller, DEFAULT_TIMEOUT, ExpandMode, ExpandRequest, Ou
 
 use super::Workspace;
 use crate::editor::{Authoring, MacroCursor, MacroMarks, line_range};
-use crate::macro_ui::{Blocked, Example, Examples, MacroPanel, MacroPanelEvent, VmLine};
+use crate::macro_ui::{Blocked, Example, Examples, MacroPanel, MacroPanelEvent, VmLine, driver};
 
 /// Typing pause before the expansion is redone. The editor's own pause (symbols, outline)
 /// is 150 ms; this is a little longer so a burst of keys costs one expansion.
@@ -120,6 +120,9 @@ pub(super) struct MacroUi {
     examples: Option<ExampleSearch>,
     /// The marks drawn in the source (authoring sites, an error).
     marks: Option<MacroMarks>,
+    /// The `macro.expand` driver's record of the last applied answer, and the VM's boot.
+    applied: Option<driver::Applied>,
+    boot: Option<Duration>,
 }
 
 impl MacroUi {
@@ -139,7 +142,7 @@ impl Workspace {
         }
     }
 
-    fn macro_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn macro_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.aux.is_some() {
             // The panel sits beside the editors.
             self.close_aux(window, cx);
@@ -508,6 +511,7 @@ impl Workspace {
             Msg::Vm(VmState::Starting) => panel.update(cx, |p, cx| p.set_vm(VmLine::Starting, cx)),
             Msg::Vm(VmState::Ready { elixir, boot }) => {
                 log::info!("macro viewer: scratch VM ready in {boot:?} (Elixir {elixir})");
+                self.macro_ui.boot = Some(boot);
                 panel.update(cx, |p, cx| {
                     p.set_vm(VmLine::Ready(elixir.into()), cx);
                     if matches!(p.blocked_state(), Some(Blocked::VmFailed(_))) {
@@ -551,6 +555,7 @@ impl Workspace {
         };
         let current = self.editors.read(cx).doc_version(&inflight.path) == Some(inflight.version);
         let mut marks: Option<MacroMarks> = None;
+        let expanded = matches!(&result, Ok(o) if matches!(o.as_ref(), Outcome::Expanded(_)));
         match result {
             Ok(outcome) => match *outcome {
                 Outcome::Expanded(e) => {
@@ -598,6 +603,68 @@ impl Workspace {
         }
         panel.update(cx, |p, cx| p.set_busy(false, cx));
         self.macro_set_marks(marks, cx);
+        if driver::spec().is_some() {
+            self.macro_record_applied(inflight.fired, expanded, window, cx);
+        }
+    }
+
+    /// The driver's record: the answer is in the panel now; the frame after the next one
+    /// starts once the frame showing it was drawn and presented.
+    fn macro_record_applied(
+        &mut self,
+        fired: Instant,
+        expanded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.macro_ui.applied.map_or(0, |a| a.count) + 1;
+        self.macro_ui.applied = Some(driver::Applied {
+            count,
+            fired,
+            applied: Instant::now(),
+            painted: None,
+            expanded,
+        });
+        let weak = cx.entity().downgrade();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |this, _| {
+                    if let Some(a) = &mut this.macro_ui.applied
+                        && a.count == count
+                    {
+                        a.painted = Some(Instant::now());
+                    }
+                });
+            });
+        });
+        window.refresh();
+    }
+
+    /// The `macro.expand` driver ([`driver`]): after the first screen.
+    pub(super) fn macro_driver_start(&mut self, cx: &mut Context<Self>) {
+        let Some(spec) = driver::spec() else {
+            return;
+        };
+        let window = self.window;
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                window
+                    .spawn(cx, async move |cx| {
+                        let report = macro_drive(spec, weak.clone(), cx).await;
+                        log::info!("macro driver: done\n{report}");
+                        if let Some(out) = &spec.out
+                            && let Err(e) = std::fs::write(out, &report)
+                        {
+                            log::error!("macro driver: write {}: {e}", out.display());
+                        }
+                        if !spec.hold {
+                            let _ = cx.update(|_, cx| cx.quit());
+                        }
+                    })
+                    .detach();
+            });
+        });
     }
 
     /// The error's file is the buffer the request was made from.
@@ -972,6 +1039,145 @@ fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(e.path());
         }
     }
+}
+
+async fn sleep(cx: &mut AsyncWindowContext, d: Duration) {
+    cx.background_executor().timer(d).await;
+}
+
+/// Polls `done` every 5 ms up to `limit`.
+async fn wait_until(
+    cx: &mut AsyncWindowContext,
+    limit: Duration,
+    mut done: impl FnMut(&mut Window, &mut App) -> bool,
+) -> bool {
+    let t0 = Instant::now();
+    while t0.elapsed() < limit {
+        if cx.update(|w, cx| done(w, cx)).unwrap_or(true) {
+            return true;
+        }
+        sleep(cx, Duration::from_millis(5)).await;
+    }
+    false
+}
+
+/// The driver's steps (see [`driver`]).
+async fn macro_drive(
+    spec: &driver::Spec,
+    ws: WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> String {
+    let get = |cx: &mut App| ws.upgrade().map(|w| w.read(cx).macro_ui.applied);
+    // The toolchain and the trust token.
+    let ready = wait_until(cx, Duration::from_secs(180), |_, cx| {
+        ws.upgrade().is_none_or(|w| {
+            let w = w.read(cx);
+            w.root.is_some() && w.services.read(cx).mix_context().is_ok()
+        })
+    })
+    .await;
+    if !ready {
+        return "{\"error\": \"the toolchain never got ready\"}".into();
+    }
+    let Some(root) = cx
+        .update(|_, cx| ws.upgrade().and_then(|w| w.read(cx).root.clone()))
+        .ok()
+        .flatten()
+    else {
+        return "{}".into();
+    };
+    let path = root.join(&spec.file);
+    let p2 = path.clone();
+    let _ = cx.update(|window, cx| {
+        let _ = ws.update(cx, |w, cx| {
+            w.open_file(p2, Some(spec.line.saturating_sub(1)), window, cx)
+        });
+    });
+    let opened = wait_until(cx, Duration::from_secs(30), |_, cx| {
+        ws.upgrade().is_none_or(|w| {
+            w.read(cx)
+                .editors
+                .read(cx)
+                .active()
+                .is_some_and(|t| t.path == path)
+        })
+    })
+    .await;
+    if !opened {
+        return "{\"error\": \"the file did not open\"}".into();
+    }
+    let t_open = Instant::now();
+    let _ = cx.update(|window, cx| {
+        let _ = ws.update(cx, |w, cx| {
+            w.editors.update(cx, |e, cx| {
+                e.perf_set_cursor(spec.line, spec.column, window, cx);
+                e.focus_active(window, cx);
+            });
+            w.macro_open(window, cx);
+        });
+    });
+    let first = wait_until(cx, Duration::from_secs(240), |_, cx| {
+        get(cx).flatten().is_some_and(|a| a.painted.is_some())
+    })
+    .await;
+    let first = first
+        .then(|| cx.update(|_, cx| get(cx).flatten()).ok().flatten())
+        .flatten()
+        .and_then(|a| a.painted)
+        .map(|p| p - t_open);
+    let boot = cx
+        .update(|_, cx| ws.upgrade().and_then(|w| w.read(cx).macro_ui.boot))
+        .ok()
+        .flatten();
+    let keys = driver::keystrokes(&spec.typed);
+    let back = Keystroke::parse("backspace").ok();
+    let mut edits = Vec::new();
+    for i in 0..spec.edits {
+        sleep(cx, Duration::from_millis(150)).await;
+        let before = cx
+            .update(|_, cx| get(cx).flatten().map_or(0, |a| a.count))
+            .unwrap_or(0);
+        let _ = cx.update(|window, cx| {
+            if i % 2 == 0 {
+                for k in &keys {
+                    window.dispatch_keystroke(k.clone(), cx);
+                }
+            } else if let Some(b) = &back {
+                for _ in 0..keys.len() {
+                    window.dispatch_keystroke(b.clone(), cx);
+                }
+            }
+        });
+        let last_key = Instant::now();
+        let ok = wait_until(cx, Duration::from_secs(30), |_, cx| {
+            get(cx)
+                .flatten()
+                .is_some_and(|a| a.count > before && a.painted.is_some())
+        })
+        .await;
+        if !ok {
+            log::warn!("macro driver: edit {i} got no answer in 30 s");
+            continue;
+        }
+        if let Some(a) = cx.update(|_, cx| get(cx).flatten()).ok().flatten() {
+            edits.push((a, last_key));
+        }
+    }
+    if spec.hover {
+        let _ = cx.update(|_, cx| {
+            let _ = ws.update(cx, |w, cx| {
+                let id = w.macro_ui.panel().and_then(|p| {
+                    let e = p.read(cx).expansion()?.clone();
+                    e.unquotes
+                        .iter()
+                        .find(|u| e.outputs_of(u.id).next().is_some())
+                        .map(|u| u.id)
+                });
+                w.macro_source_hover(id, cx);
+            });
+        });
+    }
+    driver::report(first, boot, &edits)
 }
 
 #[cfg(test)]
