@@ -1214,3 +1214,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Speed on hexpm:** module rename (62 files, 347 edits) 99.5 ms to preview; function rename 79.7 ms.
   - **Verified on hexpm:** compiles with `--warnings-as-errors` and `mix test` passes 5,773 tests after rename.
   - **Budget:** the lead applied ADR 0548, `refactor.preview` p95 ≤ 250 ms on `phoenix-with-deps`.
+- **C-18b queued** (founder feedback: macro preview lags typing). Key → panel was ~310 ms, of which the 200 ms pause is most. Plan: no fixed pause (latest wins), optimistic same-frame echo for literal edits in the `quote` body, a diff-based apply in the output editor, and a cheaper VM step.

@@ -1071,6 +1071,29 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **First-run:** a short what's-new and shortcuts sheet.
 - **Not in scope:** signing and installers (F-01) and licence and name (F-02), which wait on founder decisions.
 
+### C-18b — Macro viewer in real time
+**Status:** ready (founder feedback, 2026-12-19: "there is a delay between typing a character in a macro definition and seeing that character show up in the preview. Is there any way we can make that feel real-time?") · **Depends on:** C-18 · **Crates:** `ide-ui`, `ide-runtime`, `helper/` · **Budgets:** replaces `macro.expand` (pause → panel) with key → panel (proposed); `edit.input` must not regress
+
+**Why:** C-18 measured key → panel p95 at ~310 ms:
+- the 200 ms typing pause (most of it);
+- the expansion (VM 11–19 ms on a quiet machine);
+- the UI applying the result (10–30 ms: `set_value` and re-highlighting the whole output);
+- the frame wait.
+
+**Scope:**
+- **No fixed pause:** send on every edit, latest wins. At most one request in flight and one queued, and stale results are dropped by generation.
+- **Optimistic echo:** an edit to literal code inside the `quote` body, outside any `unquote`, maps to known output ranges (ADR 0503's marks). Patch the output text in the same frame and show it as provisional, then reconcile when the real expansion arrives.
+  - Edits inside `unquote(...)` or other macro-time code wait for the real result.
+  - A provisional patch that turns out wrong is replaced without flicker.
+- **A cheaper UI apply:** apply a minimal diff to the output editor and re-highlight only the changed region, through the P-08 bulk-edit path, instead of `set_value` on the whole output.
+- **A cheaper VM step:** recompile only what changed where possible (the macro's own function or module), and keep the compiled module warm. Measure each part.
+
+**Acceptance:**
+- An echoed keystroke appears in the panel in the next frame (≤ 16.7 ms after the key, on the UI thread).
+- The confirmed expansion reaches the panel within the proposed key → panel budget (target p95 ≤ 50 ms on a quiet machine) on library and phoenix.
+- A burst of 20 fast keystrokes leaves the panel matching the final text, with no extra VM requests beyond the latest-wins policy.
+- `edit.input` is unchanged (paired runs).
+
 ### DBG-00 — Debugger: a state-of-the-art BEAM debugger (alpha must-have)
 **Status:** epic, refined (ADR 0495). DBG-01 is done; DBG-02 is `ready` and next in the queue, ahead of C-17. · **Owner:** founder decision (2026-12-18): "A debugger is an absolute must and it needs to be state of the art to be a differentiator. If we have to build our own, I'm okay with that." · **Crates:** new `ide-debug` (hot), `helper/`, `ide-runtime`, `ide-ui` · **Spec:** W1, W2, E-01–E-05
 
