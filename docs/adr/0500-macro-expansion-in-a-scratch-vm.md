@@ -40,8 +40,9 @@ Options considered:
 - **Helper scratch mode.** The same helper beams, with a new module
   `iridis_helper_scratch` (additive: the existing modules' behaviour is unchanged). At boot
   the helper reads and unsets `IRIDIS_RUNTIME_SCRATCH`; only then does it advertise
-  capability bit 64 (`CAP_SCRATCH`) and accept methods `0x0301 MACRO_PREPARE` and
-  `0x0302 MACRO_EXPAND` (range `0x0300–0x03FF` routed to the scratch module). In every
+  capability value 128 (bit 7, `CAP_SCRATCH`) and accept methods `0x0501 MACRO_PREPARE` and
+  `0x0502 MACRO_EXPAND` (range `0x0500–0x05FF` routed to the scratch module; `0x03xx`
+  requests, `0x04xx` events and bit 6 are DBG-02's DEBUG, ADR 0525). In every
   other VM, the user's runs included, the methods are UNKNOWN_METHOD and the bit is not
   sent. The host refuses to send them unless the bit was negotiated.
 - **The expander** is Elixir source (`helper/elixir/iridis_scratch.ex`) embedded in the IDE
@@ -72,4 +73,4 @@ Options considered:
 - Expansions follow the code as compiled plus the open buffers: a macro module changed on
   disk but not recompiled is seen as compiled, unless it is the buffer being authored.
 - One extra BEAM (~60–90 MB RSS for a Phoenix project) while the panel is open.
-- `docs/protocol/runtime-helper.md` documents bit 64 and the two methods.
+- `docs/protocol/runtime-helper.md` documents bit 7 (value 128) and the two methods.

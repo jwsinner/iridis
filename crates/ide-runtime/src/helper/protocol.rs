@@ -30,9 +30,14 @@ pub const CAP_INCREMENTAL: u64 = 8;
 pub const CAP_SOURCE: u64 = 16;
 /// Capability bits: STATE `path` and `offset` (lazy expansion; ADR 0294).
 pub const CAP_STATE_PATH: u64 = 32;
+/// Capability bits: DEBUG methods and events (the debug agent; OTP 29+ with `+D` only;
+/// ADR 0525). The typed debug protocol is `ide-debug`'s (DBG-03); this crate only carries
+/// the raw payloads ([`RuntimeClient::debug_request`](super::RuntimeClient::debug_request),
+/// [`RuntimeSession::take_debug_events`](super::RuntimeSession::take_debug_events)).
+pub const CAP_DEBUG: u64 = 64;
 /// Capability bit: scratch-VM methods for the macro viewer (`MACRO_PREPARE`, `MACRO_EXPAND`;
 /// ADR 0500). Only a VM started as a scratch VM sends it.
-pub const CAP_SCRATCH: u64 = 64;
+pub const CAP_SCRATCH: u64 = 128;
 /// Incremental PROCESSES streams per session (`0..STREAMS`).
 pub const STREAMS: u8 = 16;
 /// How long the helper may take for a process-list refresh before it gives up itself.
@@ -56,14 +61,23 @@ pub mod method {
     pub const NODES: u16 = 0x0106;
     /// Source association of modules and functions (spec §8.8.3).
     pub const SOURCE: u16 = 0x0107;
-    /// Compile the macro viewer's expander into a scratch VM (ADR 0500).
-    pub const MACRO_PREPARE: u16 = 0x0301;
+    /// Compile the macro viewer's expander into a scratch VM (`0x05xx`: scratch methods,
+    /// capability bit 7; ADR 0500).
+    pub const MACRO_PREPARE: u16 = 0x0501;
     /// One macro expansion in a scratch VM (ADR 0500).
-    pub const MACRO_EXPAND: u16 = 0x0302;
+    pub const MACRO_EXPAND: u16 = 0x0502;
     /// Event: a node connected.
     pub const EV_NODE_UP: u16 = 0x0201;
     /// Event: a node disconnected.
     pub const EV_NODE_DOWN: u16 = 0x0202;
+    /// DEBUG request methods (ADR 0525): `DEBUG_FIRST..=DEBUG_LAST`.
+    pub const DEBUG_FIRST: u16 = 0x0301;
+    /// Last DEBUG request method.
+    pub const DEBUG_LAST: u16 = 0x03FF;
+    /// DEBUG events (STOPPED, RESUMED, ...): `EV_DEBUG_FIRST..=EV_DEBUG_LAST`.
+    pub const EV_DEBUG_FIRST: u16 = 0x0401;
+    /// Last DEBUG event.
+    pub const EV_DEBUG_LAST: u16 = 0x04FF;
 }
 
 /// Application error codes (ERROR frames).
@@ -81,6 +95,10 @@ pub mod code {
     pub const BAD_REQUEST: ErrorCode = ErrorCode(0x8005);
     /// A STATE `path`/`offset` no longer exists in the fresh snapshot.
     pub const STATE_CHANGED: ErrorCode = ErrorCode(0x8006);
+    /// DEBUG: another debugger holds the node's `erl_debugger` slot (detail: `holder`).
+    pub const DEBUGGER_BUSY: ErrorCode = ErrorCode(0x8007);
+    /// DEBUG: the process is not paused.
+    pub const NOT_PAUSED: ErrorCode = ErrorCode(0x8008);
 }
 
 // ---------------------------------------------------------------------------------------

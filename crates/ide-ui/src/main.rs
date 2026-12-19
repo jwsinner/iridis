@@ -20,8 +20,10 @@ mod floor;
 mod fsws;
 #[cfg(test)]
 mod g9;
+mod generators;
 mod git_ui;
 mod hex_ui;
+mod iterate;
 mod keymap;
 mod languages;
 mod logging;
@@ -29,6 +31,7 @@ mod lsp;
 #[cfg(target_os = "macos")]
 mod macos;
 mod macro_ui;
+mod new_project;
 mod outline;
 mod paths;
 mod perf;
@@ -138,9 +141,10 @@ fn main() {
                 app_id: Some("dev.iridis.Iridis".into()),
                 ..Default::default()
             };
-            if perf_edit::active() || perf::s2f_driver() {
+            if perf_edit::active() || perf::s2f_driver() || perf::app_driver() {
                 // Xvfb without a window manager never activates the window (ADR 0153); the
-                // user saving a file is looking at an active, uncapped window (ADR 0275).
+                // user saving a file is looking at an active, uncapped window (ADRs 0275,
+                // 0472).
                 options.inactive_frame_interval = None;
             }
             gpui_kit::open_window(options, cx, move |window, cx| {

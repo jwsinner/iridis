@@ -166,6 +166,83 @@ Dependency" and "Removing a dependency").
   the menu is hard to find.
 - All of these need Elixir and Erlang on the `PATH` that Iridis sees (ADR 0370).
 
+## Creating a new project
+
+**File → New Project…**, the **New Project…** button on the welcome screen, or **New
+Project…** in the palette (⇧⌘P) opens one page in the editor area, laid out like
+start.spring.io (`docs/demo/img/c16-wizard-phoenix.png`):
+- **Template:** Phoenix (`mix phx.new`) or Elixir (`mix new`). **Project:** name, module
+  and location; mistakes are shown under the field as you type, and **Create** says why it
+  is disabled. **Options:** each checkbox shows the generator flag it sets.
+- **Packages:** search hex.pm or pick from the suggestions. A package that ships an Igniter
+  installer (Oban, for one) gets a green **Igniter installer** badge and is set up by it
+  (config, supervision tree, migration) through `mix igniter.new`
+  (`docs/demo/img/c16-packages.png`). Others are added to `mix.exs`.
+- **Preview:** the exact command that will run, then "Trust and open", then `mix deps.get`
+  if needed, and the files the generator will write.
+- **Toolchain:** if Hex, Rebar3 or the `phx_new` / `igniter_new` generator is missing, a
+  **Required** row shows the exact command; nothing installs until you click its button
+  (`docs/demo/img/c16-prerequisites.png`). Without Elixir, **Set Up Elixir…** opens the
+  toolchain doctor.
+- **Create** (or Return in a field) runs the command, with its output on the page
+  (`docs/demo/img/c16-running.png`). The project is built in a hidden folder next to the
+  target and moved into place at the end, so **Cancel** or a failure leaves nothing behind.
+  The new project then opens trusted: no trust dialog (`docs/demo/img/c16-created.png`).
+
+Please check on your Mac:
+1. A Phoenix project with PostgreSQL and Oban (needs the network; about a minute). Start
+   Postgres (`brew services start postgresql`, user `postgres` / password `postgres`, or edit
+   `config/test.exs`), then **Run All Tests** in the new project.
+2. An Elixir library with "Supervision tree" ticked: **Run All Tests** passes.
+3. Press **Cancel** while a Phoenix project is generating: nothing is left in the folder.
+4. Tell us if anything you expected from IntelliJ or start.spring.io is missing.
+
+## Generators: preview before they write (C-17)
+
+**Generate…** in the palette (⇧⌘P), **New ▸ LiveView Resource… / Migration… / Other
+Generator…** on a folder in Files (`docs/demo/img/c17-files-new.png`), or the wand button in
+the Application view's header (`docs/demo/img/c17-app-view.png`) opens the Generate page in
+the editor area. Right-clicking `lib/shop/catalog` fills in the `Catalog` context.
+- **The form** (`docs/demo/img/c17-form.png`): pick LiveView, HTML, JSON, Context, Schema,
+  Authentication, Migration or an Igniter/other task. Fill in the context, schema and table
+  (the table follows the schema until you edit it), then the fields. Each field gets a type
+  from a list (`references`, `array` and `enum` ask for their extra part). The options are
+  checkboxes, each showing the flag it sets. The command box shows exactly what will run,
+  and a mistake is shown next to its field once you type.
+- **Preview** (or Return in a field) runs the generator in a scratch copy of the project.
+  Your folder is not touched (`docs/demo/img/c17-running.png`). If the generator asks a
+  question, it appears as a card with Yes / No / an answer box
+  (`docs/demo/img/c17-prompt.png`).
+- **Changes** (`docs/demo/img/c17-preview.png`): every new and edited file with +/− counts,
+  and one diff below. Click a file to jump to it, and untick a file to leave it out. The
+  routes Phoenix tells you to paste are added to `router.ex` for you and shown in the diff
+  (`docs/demo/img/c17-router-diff.png`). Untick **Routes** in Next Steps to add them by
+  hand instead.
+- **Apply N Files** writes exactly the bytes in the diff, as one step. Open tabs update in
+  place and stay clean (`docs/demo/img/c17-router-editor.png`). **Next Steps** lists what
+  the generator said to do: migrate, add routes, run `deps.get`
+  (`docs/demo/img/c17-steps.png`, `docs/demo/img/c17-applied.png`).
+- **Undo** (on the page, or **Undo Last Generator** in the palette) restores the edited
+  files and deletes the new ones and their empty folders (`docs/demo/img/c17-undone.png`).
+  A file you changed after applying is never overwritten. Iridis lists such files and asks
+  first. **Redo** writes the same bytes again.
+- **Authentication** (`phx.gen.auth`): `docs/demo/img/c17-auth-form.png`,
+  `docs/demo/img/c17-auth-preview.png` (20 new files, 6 edited),
+  `docs/demo/img/c17-auth-applied.png`.
+- **Unsaved edits and trust.** A file with unsaved edits that the generator would change is
+  marked, and **Save All** is offered before applying. In a folder you have not trusted,
+  nothing runs: the button says **Trust Folder…**.
+
+Please check on your Mac:
+1. In `fixtures/phoenix` (trusted), **Generate LiveView Resource…** with `Catalog`, `Item`,
+   `items`, fields `name:string` and `price:decimal`. **Preview**, then look at the diff,
+   **Apply**, read Next Steps, then **Undo**. `git status` is clean again.
+2. **Generate Authentication…**, **Preview**, **Apply** with `router.ex` open in a tab: the
+   tab updates and has no unsaved dot.
+3. Edit a generated file after applying, then **Undo**: Iridis asks before leaving that file
+   alone.
+4. Tell us if anything is missing compared with IntelliJ's or RubyMine's generator dialogs.
+
 ## Application view
 
 It works as described in README-windows.md ("Application view"): apps → modules →
@@ -193,6 +270,33 @@ links"), with Mac keys:
   `brew shellenv` in `~/.zprofile`) moved it ahead of the project's: tell us (ADR 0411
   defers the fix). Also try `vim`, `htop` (if installed) and `less` on a long file, a
   selection with the mouse and ⌘C/⌘V, and a run configuration with a secret variable.
+
+## Save and reload without restarting (C-10)
+
+1. Open `fixtures/phoenix` (trusted), start the app's run (`mix phx.server`), and open
+   http://localhost:4000/products.
+2. Edit a template or controller and save. The run's header shows *saved · next request*.
+   Reload the page: the change appears, the header shows *reloaded*, and the VM was never
+   restarted.
+3. Start IEx (from the Run dock or a terminal tab), edit a module, save, then press ⌘⌥R
+   (Recompile in IEx). It sends `recompile` only at an idle `iex>` prompt.
+
+## Debugger engine check (DBG-02, pending on macOS)
+
+There is no debugger UI yet (DBG-10). This checks the engine underneath it on your Mac, with
+the same gated test as on Linux. You need a checkout with Rust (as in
+`build-macos-locally.md`), Elixir 1.20.5 on OTP 29 first on `PATH` (the C-14 install, or
+your own), and Hex packages in your local cache (run `mix deps.get` once in a copy of
+`fixtures/phoenix`; the test itself never contacts hex.pm).
+
+```sh
+elixir --version                     # must say "compiled with Erlang/OTP 29"
+IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-runtime --test debug_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `3 passed`, and a `PERF debug.instrument … p95=… ms` line (the budget is 100 ms).
+Please send the whole output, pass or fail. On OTP 27/28 the same command passes with only
+the "no debugger" checks.
 
 ## Macro viewer
 

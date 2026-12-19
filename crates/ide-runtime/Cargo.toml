@@ -14,6 +14,9 @@ getrandom = "0.4.4"
 ide-proc = { path = "../ide-proc" }
 # TrustedProject: a runtime session launches only in a trusted project (spec §9.2, ADR 0191).
 ide-mix = { path = "../ide-mix" }
+# MD5 of the build path, the key of Mix's compile-event pub/sub (C-10, ADR 0470); already in
+# the tree through gix.
+md-5 = "0.11"
 
 [dev-dependencies]
 # JSON side of the payload-encoding benchmark (examples/payload_bench.rs, ADR 0100).

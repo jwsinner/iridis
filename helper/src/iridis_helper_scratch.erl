@@ -15,10 +15,10 @@
 -export([enable/0, enabled/0, loaded/0, caps/0, inline/1, deadline/2, run/2]).
 
 -define(VAR, "IRIDIS_RUNTIME_SCRATCH").
--define(CAP_SCRATCH, 64).
+-define(CAP_SCRATCH, 128).
 
--define(M_MACRO_PREPARE, 16#0301).
--define(M_MACRO_EXPAND, 16#0302).
+-define(M_MACRO_PREPARE, 16#0501).
+-define(M_MACRO_EXPAND, 16#0502).
 
 -define(E_FAILED, 9).
 -define(E_NOT_SUPPORTED, 16#8002).

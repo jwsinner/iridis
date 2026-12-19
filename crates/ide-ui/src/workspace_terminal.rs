@@ -87,6 +87,17 @@ impl Workspace {
             PanelEvent::Notice(n) => self.status.update(cx, |s, cx| s.notice(n.clone(), cx)),
             PanelEvent::ShowConfigs => self.show_run_configs(window, cx),
             PanelEvent::Restart(name) => self.run_named(name.clone(), window, cx),
+            PanelEvent::RunStarted {
+                tab,
+                reloader,
+                mix_env,
+            } => self.iterate_terminal_started(*tab, *reloader, mix_env.clone(), cx),
+            PanelEvent::RunEnded(tab) => {
+                self.iterate_untrack(crate::iterate::SessionKey::Terminal(*tab), cx)
+            }
+            PanelEvent::Recompile(tab) => {
+                self.recompile(Some(crate::iterate::SessionKey::Terminal(*tab)), cx)
+            }
             PanelEvent::TabAdded => {
                 if self.lsp_ui.bottom == Some(Bottom::Terminal) {
                     let f = self.terminal.panel.read(cx).focus_target(cx);

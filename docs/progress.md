@@ -988,9 +988,141 @@ Running log of ticket work, decisions and deviations, newest first.
   - **B-07:** themes (light, dark, follow system), UI zoom, settings.txt applied live, a user keymap, and per-OS default bindings.
   - **Cost:** first frame +0.9 / +1.6 ms paired median (llvmpipe / Intel, 50 pairs each), `edit.input` unchanged, binary +0.37 %.
   - **Awaiting:** the founder's macOS judgement.
+- **C-16 New Project wizard** (ADRs 0480–0487, `docs/perf/c-16-new-project.md`): an Initializr for Elixir.
+  - **Where:** File → New Project… (macOS menu), the welcome screen's New Project… button, and the palette. One page in the editor area, built on the U-01 design system (token lint clean with no allowlist entry; Cancel then Create in a footer that never scrolls; Enter in a field creates).
+  - **Templates:** Phoenix (`mix phx.new`: database or none, HTML, LiveView, Tailwind, esbuild, mailer, dashboard, gettext, binary IDs, AGENTS.md, Cowboy, umbrella) and Elixir (`mix new`, `--sup`, `--umbrella`). Flags are kept only if the installed generator's `mix help` lists them, so new generator releases need no code.
+  - **Packages:** Hex search plus a curated catalog. A package whose release requires `igniter` gets an "Igniter installer" badge and goes through `mix igniter.new --install`; others are added to `mix.exs` by the dependency planner. Dev and test tools get `only` and `runtime: false`.
+  - **Preview:** the exact command (the one that runs), the steps, and the predicted file tree, which gated tests check against real `mix new` and five `mix phx.new` option sets.
+  - **Prerequisites:** Hex, Rebar3 and the `phx_new` / `igniter_new` archives as Required rows with the exact command, installed only on click; missing Elixir opens the C-14 doctor.
+  - **Safety:** the project is built in a hidden staging folder beside the target and renamed into place; Cancel or a failure leaves nothing. Create is the consent: the new folder is trusted, then opened, so the trust modal (ADR 0455) does not appear; `mix deps.get` runs as a job.
+  - **Verified:** Phoenix + PostgreSQL + Oban through the page (58 s with network; Oban's installer added config, supervision child and migration) passes `mix test` (5 passed, PostgreSQL 17 in a throwaway container); `mix new --sup` generates, opens trusted and passes `mix test`. Wizard opens in 50–82 ms to its first frame (debug build, llvmpipe).
+  - Screenshots: `docs/demo/img/c16-*.png`. Nothing on the open path; no budgets added; `perf check-budgets` valid.
+- **C-16 merged** (ADRs 0480–0487, `docs/perf/c-16-new-project.md`). File → New Project, the
+  welcome screen and the palette open a wizard modelled on Spring Initializr.
+  - **Templates:** Phoenix (`mix phx.new`) and Elixir (`mix new`). Options come from the installed generator's `mix help`.
+  - **Packages:** Hex search and a curated catalog, through Igniter installers where they exist and the dependency planner otherwise.
+  - **Preview:** the exact argv and the predicted file tree.
+  - **Prerequisites:** Hex, Rebar3 and the generator archives install after a click.
+  - **Generation:** runs in a staging folder that is renamed into place. Cancel or failure leaves nothing behind.
+  - **Opening:** the new project opens trusted, without the trust dialog.
+  - **Verified:** Phoenix + Postgres + Oban passes `mix test`.
+- **C-10 ready to merge** (ADRs 0470–0474, `docs/perf/c-10-iteration.md`). Saving never
+  restarts a VM. The IDE learns that the running app loaded a change from Mix's own compile
+  pub/sub: a loopback listener in `ide-runtime::mix_events`, started with the first session
+  and matched to it by the VM's OS pid. Console output is the fallback for compile errors,
+  `:noop` and Elixir before 1.18. Nothing runs in the user's VM. "Recompile in IEx" types
+  `recompile` only at an empty `iex(N)>` prompt, in trusted folders. Phoenix reloads on the
+  next request as before. The console header and terminal tab show the state: *saved ·
+  Recompile*, *reloaded · 0.16 s*, *compile error* or *compiled elsewhere*. `s2f.app` on
+  phoenix (save → the frame showing *reloaded*): the IDE's share is p95 70 ms on software
+  and 71 ms on Intel at load 7–25. The rest is the Phoenix compile in the VM, 120–135 ms
+  at low load, so the total p50 is 164–187 ms. The perf driver makes its request once the
+  edit is on disk, as a browser's live reload would. The new
+  suite counter `vm.restart` is 0. For the lead: the `s2f-app-phoenix` scenario,
+  `s2f.app.ide` p95 ≤ 100 ms on phoenix, `vm.restart` = 0 on e2e-suite, the manifest
+  entries (ADRs 0472–0473), and a `ctrl-alt-r` Recompile binding for U-01 (ADR 0471).
+- **C-10 merged** (ADRs 0470–0474, `docs/perf/c-10-iteration.md`).
+  - **Saving never restarts a VM.** Reloaded state comes from Mix's own compile broadcast
+    (Elixir 1.18+), counted only from the session's own VM, with console output as the
+    fallback.
+  - **IEx:** "Recompile in IEx" (Ctrl/Cmd+Alt+R, binding applied by the lead) sends
+    `recompile` at an idle prompt, in trusted folders only.
+  - **Phoenix** relies on its code reloader. A badge in the run header shows saved, next
+    request, then reloaded.
+  - **`s2f.app` IDE share:** p95 70 ms on software and 71 ms on Intel, with toolchain
+    compile p50 147 and 245 ms. `vm.restart` was 0 in 44 runs.
+  - **Lead applied** ADRs 0472/0473: the `s2f-app-phoenix` scenario, the `s2f.app.ide`
+    budget (p95 ≤ 100 ms on phoenix), the `vm.restart` budget (0 on e2e-suite), and the
+    manifest entries.
+  - **Follow-ups:** a rare badge race under heavy load, and a per-file "not loaded yet"
+    marker.
+- **DBG-01 done** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, prototype in
+  `spikes/dbg-01/`).
+  - **Decision:** our own non-stop debugger agent on OTP's `erl_debugger`, for OTP 29+.
+    - Only the process that hits a breakpoint pauses; the rest of the app keeps serving.
+    - A module is recompiled with debug info only while it holds a breakpoint, then
+      restored.
+    - Variables show under their Elixir names.
+    - The protocol is our framed channel, not DAP.
+  - **Prototype** on the Phoenix fixture: a breakpoint in a controller, hit by a real
+    request, shows the stack and `conn`/`products`. Step into, out and over work.
+    20 concurrent requests are served while the process is paused. A breakpoint inside a
+    one-line fn stops the catalog Agent, and its blocked callers and queued calls are
+    listed.
+  - **Numbers:**
+    - Hit to client: p50 0.2 ms. Step: p50 0.9 ms.
+    - `+D` costs nothing measurable.
+    - Arming a breakpoint takes 5.8 ms median.
+  - **Findings:**
+    - OTP 28.5 aborts loading some debug-compiled Elixir under `+D`, so the debugger needs
+      OTP 29 (one click via C-14).
+    - WhatsApp's `edb` 1.0 freezes the whole node and has no Elixir mapping, so it is a
+      reference only.
+  - **The epic is now DBG-02…DBG-12:** agent core, protocol and session, stepping,
+    variables and eval, Elixir line fidelity (pipelines), BEAM-only features (mailboxes,
+    callers about to time out, break on raise and crash, call history), debug a test,
+    debug the running app, UI, remote nodes, and `:int` (later).
+  - **For the lead to apply:** the proposed `debug.*` budgets, as exact TOML in ADR 0494.
+- **DBG-01 merged** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, `spikes/dbg-01/`).
+  - **Engine:** our own, built on OTP's native `erl_debugger`, for OTP 29+. `edb` pauses the whole node at every stop and is kept as a reference only. The `:int` fallback is deferred to DBG-12.
+  - **Prototype, on the Phoenix fixture:** a real request stops in a controller action, with the stack and Elixir-named variables; step into, over and out and continue all work. Twenty concurrent requests are served while that process is paused.
+  - **Latency:** break-to-client p95 0.31–0.39 ms; step p95 ≤ 2.1 ms.
+  - **Overhead:** `+D` alone shows no measurable cost. Modules are instrumented on demand only while they hold a breakpoint (median 5.8 ms to arm).
+  - **OTP 28:** under `+D` it aborts the VM on some debug-compiled Elixir modules (reproducer in the spike), so debugging needs OTP 29.
+  - **Lead applied** ADR 0494: the `debug.break`, `debug.step`, `debug.instrument` and `debug.idle_overhead` budgets on `phoenix`.
+  - **Next:** DBG-02 → DBG-11 refined in tickets.md.
+  - **Not yet reported upstream** (outward-facing): the OTP 28 crash.
+- **OTP 28 crash write-up** (`docs/upstream/otp-28-beam-debug-info-literal-abort.md`): a standalone reproducer with no Elixir needed (`spikes/dbg-01/repro/otp28_dbg_literal_abort.escript`). It aborts on OTP 28.5.0.10 under `+D`, and loads without `+D` and on OTP 29.2. Related to erlang/otp#10557, which was closed and fixed for OTP 29 only, so the draft is written as a comment there. The founder files it.
+- **Debugger stays Iridis-only for now** (founder decision): no DAP adapter or separate package through the alpha. The engine is kept separable, so release can be revisited with the licence decision (F-02).
+- **DBG-02** debug agent core (ADRs 0520–0526, `docs/debug-protocol.md`,
+  `docs/perf/dbg-02-agent.md`, gated test `crates/ide-runtime/tests/debug_elixir.rs`):
+  - **Engine** in `helper/src/` (`iridis_dbg`, `_guard`, `_compile`, `_table`, `_vars`),
+    OTP-only and separable from Iridis (ADR 0526): a plain-message API, schema version 1.
+    One adapter, `iridis_dbg_channel`, maps it to the helper's channel (DEBUG requests
+    0x0301–0x0309, events 0x0401–0x0405, capability bit 6 only on OTP 29+ with `+D`).
+  - **Never paused without an IDE:** a guard process is the node's `erl_debugger` and the
+    only holder of resume funs; detach, a lost connection or an agent crash resumes
+    everyone and frees the slot. **Never purges:** soft purge only; old code in use gives
+    INSTRUMENT_PENDING and a 1 s retry. **Never runs user code in the agent:** frames and
+    `inspect` previews are read in short-lived readers with a deadline and a pure fallback.
+  - **Breakpoints:** set/clear/list by module and line, resolved to verified, moved or
+    unverified (with the reason), scoped to a pid or a registered name; modules instrumented
+    on demand and restored to their exact disk bytes; re-instrumented after a reload.
+  - **Acceptance on `phoenix` (OTP 29.2):** the spike's scenario (`_params`, `conn`, then
+    `products`; 20 concurrent requests served while paused; continue → 200), the one-line fun
+    in the catalog Agent, detach with two paused processes, restore with MD5 equal and a
+    pending load that completes once the process moves on, a second debugger told the holder.
+  - **`debug.instrument`:** p95 42.6 ms (median of 3 runs, load 14–18; budget 100 ms).
+  - **Old OTP:** on OTP 27 and 28 no capability; the helper's gated suites unchanged.
+  - **Pending:** the gated test on macOS and Windows (founder steps added).
+- **DBG-02 merged** (ADRs 0520–0526, `docs/debug-protocol.md`, `docs/perf/dbg-02-agent.md`).
+  - **Debug agent in the helper:** a separable engine that depends only on OTP, plus one channel adapter.
+  - **The guard process** holds every resume fun, so no process stays paused without an IDE.
+  - **Instrumentation:**
+    - on demand, with soft purge only and the exact `.beam` restored by MD5;
+    - exact line tables with verified, moved or unverified resolution;
+    - Elixir-named variables, read in throwaway reader processes with secrets masked;
+    - process-scoped breakpoints.
+  - **`debug.instrument`:** p95 42.6 ms (budget 100 ms).
+  - **Gated tests:** pass on OTP 29.2. OTP 27 and 28 get no debugger capability, and their existing suites are unchanged.
+  - **Pending:** the macOS and Windows runs, with founder steps in the demo READMEs.
+- **C-17 Generator preview** (ADRs 0510–0517, `docs/perf/c-17-generator-preview.md`): generators run against a scratch copy first, show a diff, and apply as one undoable step.
+  - **Where:** the palette (Generate…, Generate LiveView Resource…, Generate Authentication…, Generate Migration…, Undo Last Generator), Files' **New ▸** submenu on a folder (LiveView Resource…, Migration…, Other Generator…; `lib/shop/catalog` suggests the `Catalog` context), and a wand button in the Application view. One Generate view in the editor area, on the U-01 design system (token lint clean with no allowlist entry; footers never scroll).
+  - **Form:** `phx.gen.live/html/json/context/schema/auth`, `ecto.gen.migration` and Igniter tasks (installed `*.install` tasks are listed). Context, schema and table (follows the schema until edited); fields with Phoenix 1.8 types (`references`, `array`, `enum` take their extra part), unique and redact. Options show the flag they set and are offered only if the installed Phoenix accepts them. The command box is the exact argv that runs.
+  - **Scratch copy:** a persistent per-project mirror in the cache, updated by stat (0.46 ms up to date on `phoenix`, 12.1 ms on `phoenix-with-deps`); `deps/` and dependency builds symlinked (Windows falls back to a copy); locked per project.
+  - **Run:** through the job queue in its own lane, trusted folders only (untrusted spawns nothing; the button says Trust Folder…). Known prompts are avoided by flags; others appear as a Yes / No / answer card. Cancel stops the process tree.
+  - **Diff:** the scratch compared with its mirror; every new and edited file with +/− and one diff. Files can be unticked. Phoenix's "add these routes" are added to `router.ex` as part of the change and shown in the diff. Unsaved buffers and files changed on disk are conflicts that stop the apply, with Save All offered.
+  - **Apply and undo:** writes the previewed bytes (no re-run, so migration timestamps match), atomically, rolling back on failure. Open clean tabs take the new text as one editor edit and stay clean. Undo restores edited files and deletes created files and folders, and asks before leaving files changed since; Redo writes the same bytes. Next Steps lists migrate, routes and `deps.get` (only `deps.get` runs from the page; database commands are copy-only).
+  - **Verified:** the gated real-Mix tests run `phx.gen.live` and `phx.gen.auth` on `fixtures/phoenix`. Applying writes exactly the previewed bytes, and undo leaves the tree byte-identical. In the GUI, `phx.gen.live` ran in 452 ms and applied 10 files in 21 ms; `phx.gen.auth` ran in 934 ms and applied 26 files in 55 ms, with the open `router.ex` adopted. The view opens in 35–53 ms to its first frame.
+  - **Checks:** fmt, workspace clippy and tests, check-hot, `perf check-budgets` (30 budgets, valid), `cargo deny`, check-macos, the gated tests, ide-ui clippy and tests in Docker, and `cargo xwin clippy` for ide-mix and ide-ui all pass.
+  - **Fixed on the way:** a flaky scratch-lock unit test. `flock` is shared with a child between fork and exec, so `prepare` now retries a held lock for 250 ms (ADR 0510).
+  - Screenshots: `docs/demo/img/c17-*.png`. Nothing on the open path; no budgets added; no protected files touched.
+  - **Pending:** the founder's macOS and Windows runs (steps in the demo READMEs).
+- **Alpha tickets added:** C-19 (safe refactoring: rename module, function and variable with file move; pipe ↔ call; extract function; preview and one undo), C-20 (evaluate selection inline in the running app; bounded call tracing), F-03a (journeys, soak, crash recovery, redaction) and F-05a (diagnostics export, issue template, known limitations). F-01 and F-02 still wait on founder decisions.
+- **C-17 merged** (ADRs 0510–0517, `docs/perf/c-17-generator-preview.md`). `phx.gen.*`, `ecto.gen.migration` and Igniter tasks run in a per-project scratch mirror; the changes are shown as a diff. Apply writes the previewed bytes (identical migration timestamps), and routes are added to `router.ex` within the diff. One undo covers all files. Untrusted projects run nothing. `phx.gen.live` takes 0.43 s to run and 20 ms to apply; `phx.gen.auth` 0.89 s and 55 ms.
 - **C-18 done on Linux** (ADRs 0500–0505, `docs/perf/c-18-macro-viewer.md`, screenshots `docs/demo/img/c18-*.png`). A live macro expansion panel (Ctrl+Shift+X / ⇧⌘X).
   - **Call site:** the expansion of the call under the cursor with the module's real `__ENV__`, from a compile tracer over the unsaved text. Levels step by `expand_once`; the default shows the macro's own layers.
   - **Authoring:** inside a `defmacro` or a `__using__` helper, the macro is recompiled from the unsaved buffer against a real call site from the project, or a typed call, 200 ms after typing pauses. Hovering an `unquote` lights up its output and the other way round. Hygiene colours mark macro and caller variables and `var!`; aliases resolve on hover. Errors show as a card and an underline at their location.
-  - **Isolation:** a warm scratch VM (`mix run --no-start`, the helper's new scratch methods 0x0301/0x0302) with a deadline kill switch and automatic reboot, trusted folders only.
+  - **Isolation:** a warm scratch VM (`mix run --no-start`, the helper's new scratch methods 0x0501/0x0502, capability bit 7) with a deadline kill switch and automatic reboot, trusted folders only.
   - **Measured:** pause to panel p95 110 ms under Xvfb (service ~15 ms), first expansion ~0.9–1.6 s including the VM boot. `edit.input` is untouched: one `Instant` per edit, and only while the panel is open.
   - **Proposed:** the `macro.expand` budget (p95 ≤ 150 ms on `library`; exact TOML in ADR 0505).

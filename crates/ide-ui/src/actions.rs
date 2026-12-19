@@ -9,6 +9,13 @@ actions!(
     iridis,
     [
         OpenFolder,
+        NewProject,
+        // Generators, previewed before they write (C-17; ADR 0517).
+        Generate,
+        GenerateLiveView,
+        GenerateAuth,
+        GenerateMigration,
+        UndoLastGenerator,
         Save,
         CloseTab,
         QuickOpen,
@@ -54,6 +61,7 @@ actions!(
         RenameEntry,
         DeleteEntry,
         OpenIex,
+        Recompile,
         GoToDefinition,
         FindReferences,
         NavigateBack,
@@ -210,6 +218,8 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-f5", NextChange, ws),
         KeyBinding::new("shift-alt-f5", PreviousChange, ws),
         KeyBinding::new(sk!("shift-g"), ShowChanges, ws),
+        // Recompile in IEx (C-10; ADR 0471): sends `recompile` at an idle `iex>` prompt.
+        KeyBinding::new(sk!("alt-r"), Recompile, ws),
         KeyBinding::new("up", picker::SelectPrev, pk),
         KeyBinding::new("down", picker::SelectNext, pk),
         KeyBinding::new("ctrl-p", picker::SelectPrev, pk),
@@ -525,6 +535,42 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(OpenFolder),
     },
     CommandSpec {
+        name: "New Project…",
+        aliases: "create generate template mix new phx.new phoenix igniter initializr scaffold app",
+        shortcut: "",
+        action: || Box::new(NewProject),
+    },
+    CommandSpec {
+        name: "Generate…",
+        aliases: "generator phx.gen mix phx.gen.html phx.gen.json phx.gen.context phx.gen.schema igniter install scaffold preview",
+        shortcut: "",
+        action: || Box::new(Generate),
+    },
+    CommandSpec {
+        name: "Generate LiveView Resource…",
+        aliases: "phx.gen.live crud scaffold resource generator liveview new",
+        shortcut: "",
+        action: || Box::new(GenerateLiveView),
+    },
+    CommandSpec {
+        name: "Generate Authentication…",
+        aliases: "phx.gen.auth login register users accounts generator",
+        shortcut: "",
+        action: || Box::new(GenerateAuth),
+    },
+    CommandSpec {
+        name: "Generate Migration…",
+        aliases: "ecto.gen.migration ecto database table generator",
+        shortcut: "",
+        action: || Box::new(GenerateMigration),
+    },
+    CommandSpec {
+        name: "Undo Last Generator",
+        aliases: "revert generated files phx.gen rollback",
+        shortcut: "",
+        action: || Box::new(UndoLastGenerator),
+    },
+    CommandSpec {
         name: "Save",
         aliases: "write file",
         shortcut: "Ctrl+S",
@@ -595,6 +641,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "iex -S mix repl console shell interactive elixir open iex terminal",
         shortcut: "",
         action: || Box::new(OpenIex),
+    },
+    CommandSpec {
+        name: "Recompile in IEx",
+        aliases: "recompile reload iex hot code reload load saved changes c-10",
+        shortcut: "",
+        action: || Box::new(Recompile),
     },
     CommandSpec {
         name: "Run Plain (without the runtime helper)",

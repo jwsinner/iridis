@@ -174,6 +174,13 @@ impl Vm {
         }
     }
 
+    fn process_ref(&self) -> &OwnedProcess {
+        match self {
+            Vm::Pipe(p) => p,
+            Vm::Pty(p) => p.process(),
+        }
+    }
+
     fn stop(&mut self, opts: StopOptions) -> io::Result<StopReport> {
         match self {
             Vm::Pipe(p) => p.stop(opts),
@@ -335,6 +342,12 @@ impl RuntimeRun {
     /// The VM process (to read its output, or the PTY via [`pty_mut`](Self::pty_mut)).
     pub fn process_mut(&mut self) -> &mut OwnedProcess {
         self.vm.process()
+    }
+
+    /// The VM process, read-only (its live process tree; C-10 matches Mix's compile
+    /// notifications to the run by OS pid).
+    pub fn process(&self) -> &OwnedProcess {
+        self.vm.process_ref()
     }
 
     /// The PTY, for [`Stdio::Pty`] runs.

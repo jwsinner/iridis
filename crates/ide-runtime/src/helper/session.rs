@@ -12,11 +12,11 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SCRATCH, CAP_SOURCE,
-    CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, ENV_PREFIX,
-    NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION,
-    PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError, SourceInfo,
-    StateOptions, StateSnapshot, Target, method,
+    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SCRATCH,
+    CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase,
+    ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
+    PROTOCOL_VERSION, PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError,
+    SourceInfo, StateOptions, StateSnapshot, Target, method,
 };
 use super::term::TermTree;
 use crate::channel::{
@@ -40,6 +40,7 @@ pub fn channel_config() -> ChannelConfig {
             | CAP_INCREMENTAL
             | CAP_SOURCE
             | CAP_STATE_PATH
+            | CAP_DEBUG
             | CAP_SCRATCH,
         // A dev VM's helper sends few events; never let them stall responses.
         overflow: crate::channel::Overflow::DropNewest,
@@ -197,6 +198,7 @@ impl RuntimeListener {
             nodes: NodeTable::new(),
             ended: None,
             events: Vec::new(),
+            debug_events: Vec::new(),
         })
     }
 }
@@ -502,6 +504,36 @@ impl RuntimeClient {
     pub fn is_connected(&self) -> bool {
         self.req.is_current()
     }
+
+    /// A DEBUG request (ADR 0525): `method` in
+    /// [`DEBUG_FIRST..=DEBUG_LAST`](method::DEBUG_FIRST), `payload` an ETF map; the answer is
+    /// the response's raw ETF payload. Only when [`CAP_DEBUG`] is in
+    /// [`capabilities`](Self::capabilities); the typed debug session is `ide-debug`'s.
+    pub fn debug_request(
+        &self,
+        method: u16,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> Result<PendingReply<Vec<u8>>, RuntimeError> {
+        if !(method::DEBUG_FIRST..=method::DEBUG_LAST).contains(&method) {
+            return Err(RuntimeError::BadRequest("not a DEBUG method".into()));
+        }
+        self.send(method, payload, timeout, |m: &Message| {
+            Ok(m.payload.clone())
+        })
+    }
+}
+
+/// A DEBUG event as received: method (`EV_DEBUG_FIRST..=EV_DEBUG_LAST`), the helper's
+/// sequence number and the raw ETF payload (decoded by `ide-debug`, DBG-03).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugEvent {
+    /// Event type.
+    pub method: u16,
+    /// The helper's sequence number of the frame.
+    pub seq: u64,
+    /// ETF payload.
+    pub payload: Vec<u8>,
 }
 
 /// One attached VM.
@@ -519,6 +551,8 @@ pub struct RuntimeSession {
     ended: Option<CloseReason>,
     /// Node events received but not yet applied, with their sequence numbers.
     events: Vec<(u64, NodeEvent)>,
+    /// DEBUG events received and not yet taken.
+    debug_events: Vec<DebugEvent>,
 }
 
 impl RuntimeSession {
@@ -553,6 +587,14 @@ impl RuntimeSession {
         while self.ended.is_none() {
             match self.conn.try_recv() {
                 Ok(Some(Incoming::Event(m))) => {
+                    if (method::EV_DEBUG_FIRST..=method::EV_DEBUG_LAST).contains(&m.method) {
+                        self.debug_events.push(DebugEvent {
+                            method: m.method,
+                            seq: m.seq,
+                            payload: m.payload,
+                        });
+                        continue;
+                    }
                     if (m.method == method::EV_NODE_UP || m.method == method::EV_NODE_DOWN)
                         && let Ok(e) = protocol::decode_node_event(&m.payload)
                     {
@@ -576,6 +618,13 @@ impl RuntimeSession {
                 Err(_) => break,
             }
         }
+    }
+
+    /// Drains incoming items without blocking and returns the DEBUG events received so far,
+    /// in arrival order.
+    pub fn take_debug_events(&mut self) -> Vec<DebugEvent> {
+        self.drain();
+        std::mem::take(&mut self.debug_events)
     }
 
     fn apply_events(&mut self, before_seq: u64) -> usize {

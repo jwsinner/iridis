@@ -51,17 +51,23 @@ mod fetch_flow;
 mod file_ops;
 #[path = "workspace_format.rs"]
 mod format_flow;
+#[path = "generators/workspace_glue.rs"]
+mod generators_flow;
 #[path = "workspace_git.rs"]
 mod git_flow;
 #[path = "workspace_hex.rs"]
 mod hex_flow;
 #[path = "workspace_index.rs"]
 mod index_flow;
+#[path = "workspace_iterate.rs"]
+mod iterate_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
 #[path = "workspace_macro.rs"]
 mod macro_flow;
 pub(crate) use macro_flow::MACRO_PAUSE;
+#[path = "new_project/workspace_glue.rs"]
+mod new_project_flow;
 #[path = "workspace_remove.rs"]
 mod remove_flow;
 #[path = "workspace_runtime.rs"]
@@ -127,6 +133,16 @@ pub(crate) enum Aux {
     Fetch {
         view: Entity<crate::hex_ui::fetch::FetchPanel>,
     },
+    /// New Project (C-16; ADR 0487). Shown only: the workspace owns it
+    /// (`new_project_flow::NewProjectUi`), so a run continues when it is hidden.
+    NewProject {
+        view: Entity<crate::new_project::NewProjectView>,
+    },
+    /// Generate (C-17; ADR 0517). Shown only: the workspace owns it
+    /// (`generators_flow::GeneratorsUi`), so a preview continues when it is hidden.
+    Generate {
+        view: Entity<crate::generators::GenerateView>,
+    },
 }
 
 /// The main window's root view.
@@ -179,6 +195,10 @@ pub struct Workspace {
     trust_ui: TrustUi,
     /// The toolchain doctor's banner and demo state (C-14).
     toolchain_ui: toolchain_flow::ToolchainUi,
+    /// New Project (C-16).
+    new_project_ui: new_project_flow::NewProjectUi,
+    /// Generators previewed before they write (C-17).
+    generators_ui: generators_flow::GeneratorsUi,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
@@ -189,6 +209,8 @@ pub struct Workspace {
     terminal: terminal_flow::TerminalUi,
     /// The macro viewer beside the editors and its scratch VM (C-18).
     macro_ui: macro_flow::MacroUi,
+    /// The fast iteration loop: running sessions' reload state, Recompile (C-10).
+    iterate: iterate_flow::IterateUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -255,6 +277,13 @@ impl Workspace {
         let hex = hex_flow::HexUi::new(window, cx);
         let runtime = runtime_flow::RuntimeUi::new(window, cx);
         let terminal = terminal_flow::TerminalUi::new(window, cx);
+        let iterate = iterate_flow::IterateUi::new(window, cx);
+        runtime
+            .service
+            .update(cx, |s, _| s.reload_tx = Some(iterate.tx.clone()));
+        terminal
+            .panel
+            .update(cx, |p, _| p.reload_tx = Some(iterate.tx.clone()));
 
         let subs = vec![
             cx.subscribe_in(
@@ -286,6 +315,7 @@ impl Workspace {
                         this.show_probe_details(message.clone(), detail.clone(), window, cx)
                     }
                     OutlineEvent::NeedDetail(path) => this.app_need_detail(path.clone(), cx),
+                    OutlineEvent::Generate => this.open_generate(None, None, window, cx),
                 },
             ),
             cx.subscribe_in(
@@ -321,6 +351,7 @@ impl Workspace {
                         this.tests_saved(path, cx);
                         this.hex_file_changed(path, cx);
                         this.fetch_saved(path, window, cx);
+                        this.iterate_saved(path, cx);
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -355,6 +386,7 @@ impl Workspace {
                             .update(cx, |s, cx| s.set_toolchain(t.clone(), cx));
                         this.toolchain_services_changed(window, cx);
                         this.terminal_context_changed(cx);
+                        this.new_project_toolchain_ready(window, cx);
                     }
                     ServicesEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
@@ -455,11 +487,14 @@ impl Workspace {
             trust,
             trust_ui: TrustUi::default(),
             toolchain_ui: Default::default(),
+            new_project_ui: Default::default(),
+            generators_ui: Default::default(),
             lsp_ui,
             tests_ui,
             runtime,
             terminal,
             macro_ui: Default::default(),
+            iterate,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -531,8 +566,10 @@ impl Workspace {
         // The previous folder's run ends with it, and so do its warm-up and fetch panel.
         self.runtime_shutdown(cx);
         self.terminal_folder_closed(cx);
+        self.iterate_folder_closed(cx);
         self.warm_open(cx);
         self.fetch_reset();
+        self.generators_folder_closed();
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -1170,6 +1207,19 @@ impl Workspace {
                 window,
                 cx,
             ),
+            M::GenerateLiveView => self.open_generate(
+                Some(ide_mix::generators::Generator::Live),
+                Some(path),
+                window,
+                cx,
+            ),
+            M::GenerateMigration => self.open_generate(
+                Some(ide_mix::generators::Generator::Migration),
+                Some(path),
+                window,
+                cx,
+            ),
+            M::Generate => self.open_generate(None, Some(path), window, cx),
         }
     }
 
@@ -1643,6 +1693,8 @@ impl Render for Workspace {
             Some(Aux::Runtime { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Toolchain { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Fetch { view }) => view.clone().into_any_element(),
+            Some(Aux::NewProject { view }) => view.clone().into_any_element(),
+            Some(Aux::Generate { view }) => view.clone().into_any_element(),
             None => match self.macro_ui.panel() {
                 // The macro viewer beside the editors (C-18).
                 Some(panel) => h_resizable("macro-split")
@@ -1698,6 +1750,31 @@ impl Render for Workspace {
             .text_ui()
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_open_folder(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NewProject, window, cx| this.open_new_project(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Generate, window, cx| {
+                this.open_generate(None, None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GenerateLiveView, window, cx| {
+                this.open_generate(Some(ide_mix::generators::Generator::Live), None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GenerateAuth, window, cx| {
+                this.open_generate(Some(ide_mix::generators::Generator::Auth), None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GenerateMigration, window, cx| {
+                this.open_generate(
+                    Some(ide_mix::generators::Generator::Migration),
+                    None,
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(
+                cx.listener(|this, _: &UndoLastGenerator, window, cx| {
+                    this.generate_undo(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
             // Formatting commands, like the editor commands below, give the editor its
@@ -1883,6 +1960,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RunAppPlain, window, cx| {
                 this.run_app(crate::runtime_ui::RunKind::Plain, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &Recompile, _, cx| this.recompile(None, cx)))
             .on_action(cx.listener(|this, _: &StopApp, _, cx| {
                 this.runtime.service.update(cx, |s, cx| s.stop(cx))
             }))
@@ -2089,11 +2167,18 @@ impl Render for Workspace {
             }))
             .child(self.render_toolbar(window, cx))
             .children(self.render_toolchain_banner(cx))
-            .child(div().flex_1().min_h_0().child(if no_project {
-                welcome(cx).into_any_element()
-            } else {
-                main
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(match (&self.aux, no_project) {
+                        // New Project and the doctor it opens also work with no folder open.
+                        (Some(Aux::NewProject { view }), true) => view.clone().into_any_element(),
+                        (Some(Aux::Toolchain { view }), true) => view.clone().into_any_element(),
+                        (_, true) => welcome(cx).into_any_element(),
+                        (_, false) => main,
+                    }),
+            )
             .child(self.status.clone())
             .children(self.picker.as_ref().map(|(p, _)| p.clone()))
             .when(perf::diag(), |d| {
@@ -2147,14 +2232,27 @@ fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
                 .child("A folder with a mix.exs. Iridis asks before it runs anything in it."),
         )
         .child(
-            div().pt(space::S2).child(
-                Button::new("welcome-open")
-                    .primary()
-                    .label("Open Folder…")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx)),
-                    ),
-            ),
+            div()
+                .pt(space::S2)
+                .flex()
+                .gap(space::S2)
+                .child(
+                    // C-16: start from a template (ADR 0487).
+                    Button::new("welcome-new")
+                        .outline()
+                        .label("New Project…")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_new_project(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("welcome-open")
+                        .primary()
+                        .label("Open Folder…")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.prompt_open_folder(window, cx)),
+                        ),
+                ),
         )
         .child(
             div()
@@ -2215,6 +2313,7 @@ fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
                 | "Mix: Run Task…"
                 | "Run"
                 | "Run in IEx"
+                | "Recompile in IEx"
                 | "Run Plain (without the runtime helper)"
                 | "Run Configurations…"
                     if !trusted =>
