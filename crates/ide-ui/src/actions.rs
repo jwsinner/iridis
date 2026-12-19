@@ -9,6 +9,7 @@ actions!(
     iridis,
     [
         OpenFolder,
+        NewProject,
         Save,
         CloseTab,
         QuickOpen,
@@ -514,6 +515,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "open project directory workspace",
         shortcut: "Ctrl+O",
         action: || Box::new(OpenFolder),
+    },
+    CommandSpec {
+        name: "New Project…",
+        aliases: "create generate template mix new phx.new phoenix igniter initializr scaffold app",
+        shortcut: "",
+        action: || Box::new(NewProject),
     },
     CommandSpec {
         name: "Save",

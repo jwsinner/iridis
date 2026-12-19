@@ -953,7 +953,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - `edit.input` not worse.
 
 ### C-16 — New Project wizard (an Initializr for Elixir)
-**Status:** ready (founder request, 2026-12-18: "something similar to IntelliJ's Spring Boot builder that mirrors spring.io") · **Depends on:** C-14 (toolchain), C-11/C-12 (Hex search) · **Crates:** `ide-mix`, `ide-hex`, `ide-ui` · **Budgets:** none on the open path; the wizard opens instantly from cached data
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-19; ADRs 0480–0487, `docs/perf/c-16-new-project.md`; founder request, 2026-12-18: "something similar to IntelliJ's Spring Boot builder that mirrors spring.io") · **Depends on:** C-14 (toolchain), C-11/C-12 (Hex search) · **Crates:** `ide-mix`, `ide-hex`, `ide-ui` · **Budgets:** none on the open path; the wizard opens instantly from cached data
 
 **Goal:** File → New Project builds a working Elixir or Phoenix project from choices, as start.spring.io does for Spring.
 

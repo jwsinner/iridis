@@ -8,10 +8,10 @@
 use gpui_kit::component::input;
 use gpui_kit::*;
 
-use crate::actions::{HideApp, HideOtherApps, Quit, ShowAllApps};
+use crate::actions::{HideApp, HideOtherApps, NewProject, OpenFolder, Quit, ShowAllApps};
 use crate::workspace::Workspace;
 
-/// Installs the application and Edit menus and their global handlers.
+/// Installs the application, File and Edit menus and their global handlers.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-h", HideApp, None),
@@ -31,6 +31,11 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Show All", ShowAllApps),
             MenuItem::separator(),
             MenuItem::action("Quit Iridis", Quit),
+        ]),
+        // C-16: File → New Project (ADR 0487).
+        Menu::new("File").items([
+            MenuItem::action("New Project…", NewProject),
+            MenuItem::action("Open Folder…", OpenFolder),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", input::Undo, OsAction::Undo),

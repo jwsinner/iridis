@@ -39,6 +39,61 @@ for spec <- specs do
     {~c"mix.exs", "defmodule #{mod}.MixProject do\n  use Mix.Project\n\n  def project, do: [app: :#{name}, version: \"#{version}\", deps: [#{dep_list}]]\nend\n"}
   ]
 
+  # `phx_new`: a stand-in for the Phoenix installer archive (C-16's tests install it with
+  # `mix archive.install hex phx_new …`): `mix phx.new PATH …` writes a minimal project
+  # and the arguments it was given to PATH/.argv; its help lists a few real flags.
+  files =
+    if name == "phx_new" do
+      task = ~S'''
+      defmodule Mix.Tasks.Phx.New do
+        @moduledoc """
+        Creates a new Phoenix project (Iridis test stand-in).
+
+          * `--umbrella` - umbrella
+          * `--database` - database
+          * `--no-ecto` - no Ecto
+          * `--no-mailer` - no mailer
+          * `--no-install` - do not fetch
+          * `--no-version-check` - skip the version check
+        """
+        use Mix.Task
+
+        def run(argv) do
+          [path | _] = Enum.reject(argv, &String.starts_with?(&1, "-"))
+          File.mkdir_p!(path)
+          app = Path.basename(path)
+          mod = Macro.camelize(app)
+
+          File.write!(Path.join(path, "mix.exs"), """
+          defmodule #{mod}.MixProject do
+            use Mix.Project
+
+            def project do
+              [
+                app: :#{app},
+                version: "0.1.0",
+                deps: deps()
+              ]
+            end
+
+            defp deps do
+              []
+            end
+          end
+          """)
+
+          File.write!(Path.join(path, ".argv"), Enum.join(argv, "\n"))
+          if System.get_env("IRIDIS_FAKE_PHX_SLEEP"), do: Process.sleep(60_000)
+          Mix.shell().info("* creating #{path}")
+        end
+      end
+      '''
+
+      [{~c"lib/mix/tasks/phx.new.ex", task} | files]
+    else
+      files
+    end
+
   meta = %{
     "name" => name,
     "version" => version,
