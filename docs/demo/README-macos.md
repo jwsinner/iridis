@@ -252,6 +252,16 @@ Expected: `3 passed`, and a `PERF debug.instrument … p95=… ms` line (the bud
 Please send the whole output, pass or fail. On OTP 27/28 the same command passes with only
 the "no debugger" checks.
 
+Then the debug session (DBG-03), in the same shell, with a release build:
+
+```sh
+IRIDIS_ELIXIR_TESTS=1 cargo test --release -p ide-debug --test session_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `3 passed`, with `debug.break` and `debug.step` lines (budgets: p95 10 ms and
+15 ms), a priority line saying how many stops overlapped the PROCESSES answer, and
+`re-armed 4 breakpoints`. Please send the whole output.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |
