@@ -1258,3 +1258,16 @@ Running log of ticket work, decisions and deviations, newest first.
     - An inline value is lost after a click (gpui-base inlay refresh).
     - No UI for step packages.
     - Breakpoints don't follow edits.
+- **C-18b done on Linux** (ADRs 0580–0584, `docs/perf/c-18b-macro-realtime.md`). The macro panel now follows typing: key → confirmed panel p95 ~21 ms on library and phoenix (`use ShopWeb, :controller`), down from ~309 ms.
+  - **No pause:** latest wins, with one request in flight and one queued, coalesced at the end of the turn; a request overdue by 1 s is superseded (ADR 0580).
+  - **Diff apply:** the output takes one difference with an incremental re-highlight (up to 16 KiB), and the worker skips its whole parse then. The scroll is kept (ADR 0581).
+  - **Cheaper VM step:** the edited module stays loaded. Its quotes run as templates, so a quote-body edit compiles nothing. Lighter compile flags otherwise, and the host wakes on the reply (ADR 0582). Library edit 14.6 → 2.4 ms; macro-time edit 12.5 → 6.2 ms.
+  - **Fixed:** nested `quote`s in a quote body had their unquotes tagged (found by the new template oracle test).
+  - **Bursts:** 20 keys at 8 and 15 keys/s: every key answered, none queued, final panel 10–24 ms after the last key.
+  - **No echo:** the confirmed path already meets the 50 ms target, so the optimistic echo was not built (ADR 0584). The panel looks the same.
+  - **Unchanged:** `edit.input` (paired runs: p95 work 3.78 vs 3.81 ms, painted 15.33 vs 15.29 ms).
+  - **Proposed:** `macro.expand` becomes key → confirmed panel, p95 ≤ 50 ms on `library` (exact TOML in ADR 0583). The driver's window is now uncapped as for `edit.input`.
+- **C-18b merged** (ADRs 0580–0584). The macro preview now follows typing.
+  - **Speed:** the 200 ms pause is gone (latest wins), the panel applies a difference, and the VM step is cheaper (quotes run as templates, no compile for a quote-body edit). Confirmed key → panel p95 on library 308.6 → 20.5 ms; on phoenix 20.3 ms; at load ~25 it is 42–44 ms.
+  - **Echo:** not built, per the founder's ≤ 50 ms rule (ADR 0584).
+  - **Budget:** the lead applied ADR 0583, `macro.expand` p95 ≤ 50 ms on library, replacing ADR 0505's 150 ms pause-to-panel budget.

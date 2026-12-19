@@ -22,7 +22,10 @@
 # 4. The result is printed twice, once clean and once with marker calls around unquoted
 #    fragments, variables and resolved aliases; the host aligns the two (ADR 0503).
 # 5. Modules defined by the request are restored from the code path, so every request sees
-#    the project's compiled code plus its own buffers only.
+#    the project's compiled code plus its own buffers only. The edited macro module is the
+#    exception (C-18b, ADR 0582): it stays loaded ("warm") until a request needs the code
+#    path's version, and each of its quotes runs as a template, so an edit to a quote's
+#    literal code changes data, not code, and costs no compile at all.
 
 defmodule IridisScratch.Mark do
   @moduledoc false
@@ -45,6 +48,95 @@ defmodule IridisScratch.Mark do
       node ->
         node
     end)
+  end
+end
+
+defmodule IridisScratch.State do
+  @moduledoc false
+
+  # State kept between requests (each request runs in its own short-lived worker): the warm
+  # macro module and the quote templates, in a public ETS table owned by a process started
+  # once per VM by `prepare/0`.
+
+  @table :iridis_scratch_state
+
+  def start do
+    case :ets.whereis(@table) do
+      :undefined ->
+        parent = self()
+
+        pid =
+          spawn(fn ->
+            :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
+            send(parent, {:iridis_state, self()})
+
+            receive do
+              :stop -> :ok
+            end
+          end)
+
+        receive do
+          {:iridis_state, ^pid} -> :ok
+        after
+          5000 -> :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  def get(key) do
+    case :ets.whereis(@table) do
+      :undefined -> nil
+      _ ->
+        case :ets.lookup(@table, key) do
+          [{_, v}] -> v
+          [] -> nil
+        end
+    end
+  end
+
+  def put(key, value) do
+    if :ets.whereis(@table) != :undefined, do: :ets.insert(@table, {key, value})
+    :ok
+  end
+
+  def delete(key) do
+    if :ets.whereis(@table) != :undefined, do: :ets.delete(@table, key)
+    :ok
+  end
+end
+
+defmodule IridisScratch.Tpl do
+  @moduledoc false
+
+  # A quote of the edited macro module, run as a template (ADR 0582). The module is
+  # compiled with `build(qid, values)` where the source had `quote do ... end`; `values` are
+  # its unquotes' values (computed by the compiled code, in source order) and the template
+  # is the quote itself with each unquote replaced by a variable. Evaluating that quote in
+  # the quote's own environment gives the same AST the compiled quote gives (aliases,
+  # imports and hygiene come from the same env), so the template can change without a
+  # compile. The environment is kept here at compile time rather than compiled in as a
+  # `__ENV__` literal (that costs ~0.7 ms of compile per quote).
+  defmacro build(qid, values) do
+    env = %{__CALLER__ | tracers: [], lexical_tracker: nil, function: nil}
+    IridisScratch.State.put({:env, qid}, env)
+
+    quote do
+      IridisScratch.Tpl.run(unquote(qid), unquote(values))
+    end
+  end
+
+  def run(qid, values) when is_integer(qid) and is_list(values) do
+    case {IridisScratch.State.get({:tpl, qid}), IridisScratch.State.get({:env, qid})} do
+      {{tpl, names}, %Macro.Env{} = env} ->
+        {ast, _} = Code.eval_quoted(tpl, Enum.zip(names, values), env)
+        ast
+
+      _ ->
+        raise "Iridis: the macro viewer lost a quote template (#{qid}); edit again"
+    end
   end
 end
 
@@ -90,6 +182,14 @@ defmodule IridisScratch.Macro do
 
   def prepare do
     Code.compiler_options(ignore_module_conflict: true)
+
+    # The edited module's definition (its body, not its functions) is evaluated rather than
+    # compiled to BEAM where Elixir offers it (1.18+): ~1 ms less per compile (ADR 0582).
+    if Map.has_key?(Code.compiler_options(), :module_definition) do
+      Code.put_compiler_option(:module_definition, :interpreted)
+    end
+
+    IridisScratch.State.start()
     %{schema: @schema, elixir: System.version()}
   end
 
@@ -297,7 +397,11 @@ defmodule IridisScratch.Macro do
   # ---------------------------------------------------------------------------------------
   # Authoring mode: compile the edited macro module with tagged unquotes
 
-  defp compile_macro_module(nil), do: {[], nil, now()}
+  # A call-site request sees the code path's modules: a warm edited module goes back first.
+  defp compile_macro_module(nil) do
+    cool_down()
+    {[], nil, now()}
+  end
 
   defp compile_macro_module(%{} = m) do
     file = Map.get(m, :path, "nofile")
@@ -307,33 +411,191 @@ defmodule IridisScratch.Macro do
     Process.put(:iridis_uid, 0)
     marked = mark_quotes(ast, 0)
     unquotes = Process.get(:iridis_unquotes) |> Enum.reverse()
-    env = %{Code.env_for_eval(file: file, line: 1) | tracers: [IridisScratch.Tracer]}
+    Process.put(:iridis_qid, 0)
+    Process.put(:iridis_tpls, [])
+    forms = marked |> module_forms() |> Enum.map(&templates/1)
+    tpls = Process.get(:iridis_tpls)
+    # The templates are data: in place before any code that may run a quote (a module body
+    # can, while it compiles).
+    for {qid, tpl} <- tpls, do: IridisScratch.State.put({:tpl, qid}, tpl)
+    key = {file, skeleton_hash(forms)}
 
-    {res, diags} =
-      Code.with_diagnostics([log: false], fn ->
-        try do
-          Enum.each(module_forms(marked), &Code.eval_quoted_with_env(&1, [], env))
-          :ok
-        catch
-          kind, reason -> {:raised, kind, reason, __STACKTRACE__}
-        end
-      end)
-
-    case res do
-      :ok ->
+    case warm() do
+      %{key: ^key} ->
+        # Same code, other templates: nothing to compile.
         {unquotes, first_module(ast), now()}
 
-      {:raised, kind, reason, stack} ->
-        throw({:iridis_error, raised(:macro_compile, kind, reason, stack, file, diags)})
+      old ->
+        IridisScratch.State.delete(:warm)
+        old_mods = if old, do: old.modules, else: []
+        Process.put(:iridis_defined, [])
+        env = %{Code.env_for_eval(file: file, line: 1) | tracers: [IridisScratch.Tracer]}
+
+        {res, diags} =
+          Code.with_diagnostics([log: false], fn ->
+            try do
+              Enum.each(forms, &Code.eval_quoted_with_env(fast(&1), [], env))
+              :ok
+            catch
+              kind, reason -> {:raised, kind, reason, __STACKTRACE__}
+            end
+          end)
+
+        defined = Process.get(:iridis_defined, []) |> Enum.uniq()
+
+        case res do
+          :ok ->
+            md5s = for mod <- defined, do: {mod, md5(mod)}
+            IridisScratch.State.put(:warm, %{key: key, modules: defined, md5: md5s})
+            # A module the old text defined and this one does not: the code path's again.
+            restore(old_mods -- defined)
+            Process.put(:iridis_defined, [])
+            {unquotes, first_module(ast), now()}
+
+          {:raised, kind, reason, stack} ->
+            # Restored at the end of the request (`restore_defined/0`).
+            Process.put(:iridis_defined, Enum.uniq(old_mods ++ defined))
+            throw({:iridis_error, raised(:macro_compile, kind, reason, stack, file, diags)})
+        end
     end
   end
+
+  # The warm module, if it is still the one loaded (a caller compile can have replaced it).
+  defp warm do
+    case IridisScratch.State.get(:warm) do
+      %{md5: md5s} = w ->
+        if Enum.all?(md5s, fn {mod, h} -> md5(mod) == h end), do: w, else: nil
+
+      _ ->
+        nil
+    end
+  end
+
+  defp cool_down do
+    case IridisScratch.State.get(:warm) do
+      %{modules: mods} ->
+        IridisScratch.State.delete(:warm)
+        restore(mods)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp md5(mod) do
+    if :code.is_loaded(mod) != false, do: mod.module_info(:md5), else: nil
+  end
+
+  # The Erlang compiler's SSA optimisations cost ~2 ms per compile and buy nothing for code
+  # that only expands macros (ADR 0582). The templates' macro needs its module required.
+  defp fast({:defmodule, meta, [name, [{:do, body} | rest]]}) do
+    attr = {:@, [], [{:compile, [], [[:no_ssa_opt]]}]}
+    req = {:require, [], [IridisScratch.Tpl]}
+
+    body =
+      case body do
+        {:__block__, bm, exprs} -> {:__block__, bm, [attr, req | exprs]}
+        other -> {:__block__, [], [attr, req, other]}
+      end
+
+    {:defmodule, meta, [name, [{:do, body} | rest]]}
+  end
+
+  defp fast(other), do: other
+
+  # Quotes as templates (ADR 0582). Walks code; a quote whose options do not change how its
+  # body is read becomes `IridisScratch.Tpl.build(qid, __ENV__, [values])`, its body (with
+  # each depth-1 unquote replaced by a variable) the template. The unquotes' own
+  # expressions are code again, so their quotes are templates too.
+  defp templates({:quote, meta, args} = q) when is_list(args) do
+    case quote_parts(args) do
+      {opts, body} when is_list(opts) ->
+        if Enum.all?(opts, fn {k, _} -> k in [:location, :line, :generated, :context] end) do
+          # An unquote's expression can hold a quote of its own: keep the outer list.
+          outer = Process.get(:iridis_tvals)
+          Process.put(:iridis_tvals, [])
+          body = tpl_body(body, 1)
+          values = Process.get(:iridis_tvals) |> Enum.reverse()
+          Process.put(:iridis_tvals, outer)
+          qid = Process.get(:iridis_qid)
+          Process.put(:iridis_qid, qid + 1)
+          names = for i <- 0..(length(values) - 1)//1, do: tvar(i)
+          tpl = {:quote, meta, if(opts == [], do: [[do: body]], else: [opts, [do: body]])}
+          Process.put(:iridis_tpls, [{qid, {tpl, names}} | Process.get(:iridis_tpls)])
+          {{:., [], [IridisScratch.Tpl, :build]}, [line: Keyword.get(meta, :line, 0)],
+           [qid, values]}
+        else
+          q
+        end
+
+      _ ->
+        q
+    end
+  end
+
+  defp templates({a, meta, args}) when is_list(args),
+    do: {templates(a), meta, Enum.map(args, &templates/1)}
+
+  defp templates({a, b}), do: {templates(a), templates(b)}
+  defp templates(list) when is_list(list), do: Enum.map(list, &templates/1)
+  defp templates(other), do: other
+
+  defp quote_parts(args) do
+    case args do
+      [[do: b]] -> {[], b}
+      [o, [do: b]] when is_list(o) -> {o, b}
+      _ -> nil
+    end
+  end
+
+  # A quote body (`depth` 1). Its unquotes become variables; their expressions are
+  # collected (templated themselves) in source order.
+  defp tpl_body({kind, meta, [expr]}, 1) when kind in [:unquote, :unquote_splicing] do
+    value = templates(expr)
+    vals = Process.get(:iridis_tvals)
+    Process.put(:iridis_tvals, [value | vals])
+    {kind, meta, [{tvar(length(vals)), [], nil}]}
+  end
+
+  # A quote inside the body: literal, unquoting off (as in `mark_quotes/2`).
+  defp tpl_body({:quote, _meta, args} = q, _depth) when is_list(args), do: q
+
+  defp tpl_body({a, meta, args}, depth) when is_list(args),
+    do: {tpl_body(a, depth), meta, Enum.map(args, &tpl_body(&1, depth))}
+
+  defp tpl_body({a, b}, depth), do: {tpl_body(a, depth), tpl_body(b, depth)}
+  defp tpl_body(list, depth) when is_list(list), do: Enum.map(list, &tpl_body(&1, depth))
+  defp tpl_body(other, _depth), do: other
+
+  defp tvar(i), do: String.to_atom("iridis_u" <> Integer.to_string(i))
+
+  # The compiled code's identity: the forms with the templates' bodies left out and without
+  # the metadata that only records where tokens were (columns, closing brackets, `do`/`end`
+  # positions). Lines stay (stack traces and `__ENV__` carry them), and so does every other
+  # key: `no_parens` tells `map.field` from `mod.fun()`.
+  @positions [:column, :closing, :do, :end, :end_of_expression, :newlines, :last, :parens]
+
+  defp skeleton_hash(forms) do
+    skel = strip(forms)
+    {:erlang.phash2(skel, 4_294_967_296), :erlang.phash2({:iridis, skel}, 4_294_967_296)}
+  end
+
+  defp strip({a, meta, args}) when is_list(meta),
+    do: {strip(a), Keyword.drop(meta, @positions), strip(args)}
+
+  defp strip({a, b}), do: {strip(a), strip(b)}
+  defp strip(list) when is_list(list), do: Enum.map(list, &strip/1)
+  defp strip(other), do: other
 
   defp first_module({:__block__, _, [h | _]}), do: first_module(h)
   defp first_module({:defmodule, _, [name | _]}), do: module_atom(name)
   defp first_module(_), do: nil
 
-  # Walks code (depth 0) and quote bodies (depth >= 1). Only unquotes that belong to the
-  # quote being evaluated by the macro (depth 1) are tagged; their argument is code again.
+  # Walks code (depth 0) and quote bodies (depth 1). Only unquotes that belong to the quote
+  # being evaluated by the macro are tagged; their argument is code again. A quote inside a
+  # quote body is literal code with unquoting off (Elixir's own rule), so it is left alone.
+  defp mark_quotes({:quote, _meta, args} = q, depth) when is_list(args) and depth >= 1, do: q
+
   defp mark_quotes({:quote, meta, args}, depth) when is_list(args) do
     {opts, body} =
       case args do
@@ -370,10 +632,6 @@ defmodule IridisScratch.Macro do
     fun = if kind == :unquote, do: :tag, else: :tag_list
     inner = mark_quotes(expr, 0)
     {kind, meta, [{{:., [], [IridisScratch.Mark, fun]}, [], [id, inner]}]}
-  end
-
-  defp mark_quotes({kind, meta, [expr]}, depth) when kind in [:unquote, :unquote_splicing] and depth > 1 do
-    {kind, meta, [mark_quotes(expr, depth - 1)]}
   end
 
   defp mark_quotes({a, meta, args}, depth) when is_list(args) do
@@ -1422,8 +1680,12 @@ defmodule IridisScratch.Macro do
   # Restoring the code path's modules
 
   defp restore_defined do
-    mods = Process.get(:iridis_defined, [])
+    restore(Process.get(:iridis_defined, []))
+    Process.put(:iridis_defined, [])
+    :ok
+  end
 
+  defp restore(mods) do
     for m <- Enum.uniq(mods), is_atom(m) do
       :code.purge(m)
       :code.delete(m)
@@ -1435,7 +1697,6 @@ defmodule IridisScratch.Macro do
       end
     end
 
-    Process.put(:iridis_defined, [])
     :ok
   end
 

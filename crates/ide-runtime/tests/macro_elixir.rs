@@ -582,3 +582,270 @@ fn phoenix_use_and_schema() {
         lat.iter().max().unwrap()
     );
 }
+
+/// One measured expansion: the VM's own timings, the channel round trip and the host's
+/// decode (C-18b's breakdown, `docs/perf/c-18b-macro-realtime.md`).
+#[derive(Clone, Copy)]
+struct Sample {
+    t: ide_runtime::macros::Timings,
+    /// Send to reply (the VM's work plus the channel).
+    vm: Duration,
+    /// Submit to decoded.
+    total: Duration,
+}
+
+impl Svc {
+    fn sample(&mut self, req: ExpandRequest) -> (Expansion, Sample) {
+        self.serial += 1;
+        let serial = self.serial;
+        self.svc.as_ref().unwrap().expand(serial, req);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(ServiceEvent::Done {
+                    serial: s,
+                    result,
+                    latency,
+                    vm,
+                }) if s == serial => match *result.expect("service error") {
+                    Outcome::Expanded(e) => {
+                        let t = e.timings;
+                        return (
+                            e,
+                            Sample {
+                                t,
+                                vm,
+                                total: latency,
+                            },
+                        );
+                    }
+                    Outcome::Failed(err) => panic!("expansion failed: {err:?}"),
+                },
+                Ok(_) => {}
+                Err(_) => panic!("no answer in 60 s"),
+            }
+        }
+    }
+}
+
+fn report(name: &str, samples: &[Sample]) {
+    let us = |f: &dyn Fn(&Sample) -> u64| -> (u64, u64, u64) {
+        let mut v: Vec<u64> = samples.iter().map(f).collect();
+        v.sort_unstable();
+        let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
+        (p(0.5), p(0.95), *v.last().unwrap())
+    };
+    type Part<'a> = (&'a str, &'a dyn Fn(&Sample) -> u64);
+    let rows: [Part<'_>; 8] = [
+        ("macro module compile", &|s| s.t.macro_us),
+        ("caller up to the call", &|s| {
+            s.t.caller_us.saturating_sub(s.t.expand_us)
+        }),
+        ("expansion levels", &|s| s.t.expand_us),
+        ("two prints + markers", &|s| s.t.format_us),
+        ("VM total", &|s| s.t.total_us),
+        ("channel (send->reply - VM)", &|s| {
+            (s.vm.as_micros() as u64).saturating_sub(s.t.total_us)
+        }),
+        ("host decode + map", &|s| {
+            (s.total.as_micros() as u64).saturating_sub(s.vm.as_micros() as u64)
+        }),
+        ("submit -> decoded", &|s| s.total.as_micros() as u64),
+    ];
+    eprintln!(
+        "breakdown {name} ({} runs), us p50 / p95 / max:",
+        samples.len()
+    );
+    for (label, f) in rows {
+        let (a, b, c) = us(f);
+        eprintln!("  {label:<28} {a:>7} {b:>7} {c:>7}");
+    }
+}
+
+/// C-18b: where an authoring edit's time goes, part by part, on both fixtures.
+#[test]
+#[ignore = "needs Elixir and IRIDIS_ELIXIR_TESTS=1 (phoenix also IRIDIS_PHOENIX_FIXTURE)"]
+fn authoring_latency_breakdown() {
+    if !enabled() {
+        return;
+    }
+    let runs: usize = std::env::var("IRIDIS_MACRO_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let (root, build) = library();
+    let caller = root.join("lib/sample_bank/interest_scheduler.ex");
+    let macros_path = root.join("lib/sample_bank/macros.ex");
+    let macros = std::fs::read_to_string(&macros_path).unwrap();
+    let edited = macros.replace("do: unquote(value)", "do: -unquote(value)");
+    assert_ne!(edited, macros);
+    {
+        let mut s = Svc::start(root, Some(build), "test");
+        let mut v = Vec::new();
+        for i in 0..runs + 4 {
+            let text = if i % 2 == 0 { &edited } else { &macros };
+            let (e, smp) = s.sample(ExpandRequest {
+                macro_module: Some(Source {
+                    path: macros_path.clone(),
+                    text: Some(Arc::from(text.as_str())),
+                }),
+                target: Some("SampleBank.Macros".into()),
+                ..request(at(caller.clone(), None, 11, 3))
+            });
+            if i % 2 == 0 {
+                assert_eq!(e.text, "def max_rate_bps() do\n  -500\nend");
+            }
+            // The first few warm the VM's code paths.
+            if i >= 4 {
+                v.push(smp);
+            }
+        }
+        report("library defconst authoring", &v);
+    }
+    let Some(dir) = std::env::var_os("IRIDIS_PHOENIX_FIXTURE") else {
+        eprintln!("phoenix skipped: set IRIDIS_PHOENIX_FIXTURE");
+        return;
+    };
+    let root = PathBuf::from(dir).canonicalize().unwrap();
+    let controller = root.join("lib/shop_web/controllers/product_controller.ex");
+    let web = root.join("lib/shop_web.ex");
+    let web_text = std::fs::read_to_string(&web).unwrap();
+    let edited = web_text.replacen(
+        "      import Plug.Conn\n      unquote(verified_routes())",
+        "      import Plug.Conn, warn: false\n      unquote(verified_routes())",
+        1,
+    );
+    assert_ne!(edited, web_text);
+    let mut s = Svc::start(&root, None, "dev");
+    let mut v = Vec::new();
+    let mut c = Vec::new();
+    for i in 0..runs + 4 {
+        let text = if i % 2 == 0 { &edited } else { &web_text };
+        let (e, smp) = s.sample(ExpandRequest {
+            macro_module: Some(Source {
+                path: web.clone(),
+                text: Some(Arc::from(text.as_str())),
+            }),
+            target: Some("ShopWeb".into()),
+            ..request(at(controller.clone(), None, 2, 3))
+        });
+        if i % 2 == 0 {
+            assert!(
+                e.text.contains("import Plug.Conn, warn: false"),
+                "{}",
+                e.text
+            );
+        }
+        if i >= 4 {
+            v.push(smp);
+        }
+    }
+    // Macro-time code changes: a full compile of the module each time.
+    let mut f = Vec::new();
+    let code = web_text.replacen(
+        "def controller do\n",
+        "def controller do\n    _ = :edited\n",
+        1,
+    );
+    assert_ne!(code, web_text);
+    for i in 0..runs / 2 + 2 {
+        let text = if i % 2 == 0 { &code } else { &web_text };
+        let (_, smp) = s.sample(ExpandRequest {
+            macro_module: Some(Source {
+                path: web.clone(),
+                text: Some(Arc::from(text.as_str())),
+            }),
+            target: Some("ShopWeb".into()),
+            ..request(at(controller.clone(), None, 2, 3))
+        });
+        if i >= 2 {
+            f.push(smp);
+        }
+    }
+    // Call sites (the first one restores the code path's ShopWeb).
+    for i in 0..runs + 1 {
+        let (_, smp) = s.sample(request(at(controller.clone(), None, 2, 3)));
+        if i >= 1 {
+            c.push(smp);
+        }
+    }
+    report("phoenix controller/0, macro-time edits (full compile)", &f);
+    report("phoenix controller/0 authoring", &v);
+    report("phoenix `use ShopWeb, :controller` call site", &c);
+}
+
+/// C-18b (ADR 0582): quotes run as templates expand exactly like compiled quotes. The
+/// expected texts are what plain Elixir prints for `Macro.expand_once` of the same calls with
+/// the module compiled normally (`elixir` on `tests/data/tpl_check.ex`), except that the
+/// viewer prints an alias the quote resolved (`M`, the macro module's alias) by its full
+/// name (ADR 0503), which also shows the template kept the quote's aliases. Each call is
+/// expanded, then again after an edit to literal code of a quote (the template path: no
+/// compile), then back.
+#[test]
+#[ignore = "needs Elixir and IRIDIS_ELIXIR_TESTS=1"]
+fn templates_expand_like_compiled_quotes() {
+    if !enabled() {
+        return;
+    }
+    let (root, build) = library();
+    let mut s = Svc::start(root, Some(build), "test");
+    let path = root.join("lib/sample_bank/tpl_check.ex");
+    let text = include_str!("data/tpl_check.ex");
+    let typed = |text: &str, call: &str| ExpandRequest {
+        macro_module: Some(Source {
+            path: path.clone(),
+            text: Some(Arc::from(text)),
+        }),
+        target: Some("SampleBank.TplCheck".into()),
+        ..request(Caller::Typed {
+            call: call.into(),
+            module: "SampleBank.TplCheck".into(),
+        })
+    };
+    let cases = [
+        ("kw :f, [1, 2]", "def f() do\n  [1, 2]\nend"),
+        ("nested 3", "{3 * 2, 1 + 3}"),
+        (
+            "outer()",
+            "quote do\n  unquote(:deep) + unquote(unquote(:shallow))\nend",
+        ),
+        ("bound 5", "v = 5\nv + 1"),
+        (
+            "hygiene 7",
+            "y = 7\n\nif y > 0 do\n  SampleBank.Money.new(y)\nelse\n  var!(z)\nend",
+        ),
+    ];
+    let edited = text.replace(
+        "do: [unquote_splicing(list)]",
+        "do: [0, unquote_splicing(list)]",
+    );
+    assert_ne!(edited, text);
+    for _ in 0..2 {
+        for (call, want) in cases {
+            let (e, _) = s.expand(typed(text, call));
+            assert_eq!(e.text, want, "{call}");
+        }
+        let (e, _) = s.expand(typed(&edited, "kw :f, [1, 2]"));
+        assert_eq!(e.text, "def f() do\n  [0, 1, 2]\nend");
+    }
+    // The hygiene marks survive the template: `y` is the macro's.
+    let (e, _) = s.expand(typed(text, "hygiene 7"));
+    assert!(
+        e.marks.iter().any(|m| matches!(&m.kind,
+        MarkKind::Var { name, context: Some(c), .. } if name == "y" && c == "SampleBank.TplCheck"))
+    );
+    // Unquotes still map to their output.
+    let (e, _) = s.expand(typed(text, "nested 3"));
+    let outs: Vec<&str> = e
+        .marks
+        .iter()
+        .filter(|m| matches!(m.kind, MarkKind::Unquote(_)))
+        .map(|m| slice(&e.text, &m.range))
+        .collect();
+    assert!(outs.contains(&"3 * 2"), "{outs:?}");
+    // A call site after authoring sees the code path again (no TplCheck there).
+    let caller = root.join("lib/sample_bank/interest_scheduler.ex");
+    let (e, _) = s.expand(request(at(caller, None, 11, 3)));
+    assert_eq!(e.text, "def max_rate_bps() do\n  500\nend");
+}
