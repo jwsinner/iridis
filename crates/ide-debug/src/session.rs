@@ -33,7 +33,7 @@ use crate::model::{
     Answer, Command, CommandError, DebugSnapshot, Kind, Model, ProcessHandle, Reply, Request,
     SourceCheck,
 };
-use crate::wire::{self, Scope, method};
+use crate::wire::{self, Scope, StepKind, method};
 
 /// Commands and answers the worker's input queue holds; a full queue fails commands with
 /// [`CommandError::Busy`].
@@ -51,8 +51,13 @@ const DETACH_WAIT: Duration = Duration::from_secs(2);
 pub struct SessionConfig {
     /// Decoding bounds.
     pub limits: Limits,
-    /// The project root, for the E-04 source check (origin of the compiled path).
+    /// The project root, for the E-04 source check (origin of the compiled path), and the
+    /// code a step into may enter (code compiled from under it, outside `deps/` and
+    /// `_build/`; the VM's working directory when `None`).
     pub project_root: Option<PathBuf>,
+    /// Dependency packages (application names, `phoenix`, `ecto`) a step into may
+    /// instrument and enter besides project code (DBG-04; default none).
+    pub step_packages: Vec<Box<str>>,
 }
 
 enum Input {
@@ -112,6 +117,7 @@ impl DebugSession {
         let (tx, rx) = mpsc::sync_channel(INPUT_QUEUE);
         let (wtx, wrx) = mpsc::sync_channel(crate::model::MAX_IN_FLIGHT * 4);
         let mut model = Model::new(config.limits);
+        model.set_step_options(config.project_root.as_deref(), config.step_packages.clone());
         let first = model.snapshot().expect("a new model has a first snapshot");
         let published = Arc::new(ArcSwap::from_pointee(first));
         let limits = config.limits;
@@ -214,6 +220,71 @@ impl DebugSession {
     pub fn resume(&self, h: ProcessHandle) -> Result<(), CommandError> {
         self.check(h)?;
         self.command(Command::Continue(h))
+    }
+
+    /// Steps a paused process over its line: it stops at the next line of the current
+    /// function, or of the caller it returns to; deeper calls (recursion included) run on
+    /// (DBG-04). Every other process keeps running. The snapshot's `stepping` table lists
+    /// it until it stops again.
+    pub fn step_over(&self, h: ProcessHandle) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::Step(h, StepKind::Over))
+    }
+
+    /// Steps a paused process into its line's call: project code is instrumented on the
+    /// way, dependencies only for [`set_step_packages`](Self::set_step_packages). A
+    /// GenServer call to a project GenServer, or a fun an Agent or a Task runs, is followed
+    /// into that process, which stops (the stepping process's
+    /// [`Stepping::continued_in`](crate::model::Stepping::continued_in) names it), while
+    /// this one stops at its own next line. Without a call to enter it is a step over.
+    pub fn step_into(&self, h: ProcessHandle) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::Step(h, StepKind::Into))
+    }
+
+    /// Steps a paused process out: it stops at the next line of the caller it returns to.
+    pub fn step_out(&self, h: ProcessHandle) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::Step(h, StepKind::Out))
+    }
+
+    /// Resumes a paused process until it reaches `file`:`line` (run to cursor), at any
+    /// depth; a breakpoint on the way stops it first. The module is read from the file on
+    /// the session's worker; [`run_to_module`](Self::run_to_module) when the caller knows
+    /// it. A line that cannot be stopped at leaves the process paused and sets
+    /// [`last_error`](DebugSnapshot::last_error).
+    pub fn run_to(&self, h: ProcessHandle, file: &Path, line: u32) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::RunTo {
+            handle: h,
+            file: file.to_path_buf(),
+            line,
+            module: None,
+        })
+    }
+
+    /// [`run_to`](Self::run_to) in a known module
+    /// ([`crate::locate::module_at_line`]).
+    pub fn run_to_module(
+        &self,
+        h: ProcessHandle,
+        file: &Path,
+        line: u32,
+        module: &str,
+    ) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::RunTo {
+            handle: h,
+            file: file.to_path_buf(),
+            line,
+            module: Some(module.into()),
+        })
+    }
+
+    /// Dependency packages (application names) a step into may instrument and enter,
+    /// besides project code; kept for later attaches.
+    pub fn set_step_packages(&self, packages: Vec<Box<str>>) -> Result<(), CommandError> {
+        self.command(Command::StepPackages(packages))
     }
 
     /// Asks for a paused process's frames, with the variables of `frame` (`None`: top).
@@ -320,7 +391,7 @@ impl Worker {
         match i {
             Input::Wake => {}
             Input::Cmd(c) => {
-                let _ = self.model.command(c);
+                let _ = self.model.command(resolve_module(c));
             }
             Input::Reply(r) => self.model.reply(r),
             Input::Bind(b) => {
@@ -437,6 +508,32 @@ impl Worker {
     }
 }
 
+/// RUN_TO without a module: the innermost module of the file at that line, from the file
+/// on disk (parsed here, on the worker; the caller that has the editor's buffer passes it).
+fn resolve_module(c: Command) -> Command {
+    match c {
+        Command::RunTo {
+            handle,
+            file,
+            line,
+            module: None,
+        } => {
+            let module = std::fs::read_to_string(&file).ok().and_then(|text| {
+                let parsed = ide_index::ParsedFile::new(text);
+                crate::locate::module_at_line(parsed.text().as_bytes(), parsed.symbols(), line)
+                    .map(Box::<str>::from)
+            });
+            Command::RunTo {
+                handle,
+                file,
+                line,
+                module,
+            }
+        }
+        other => other,
+    }
+}
+
 fn failed(req: &Request, e: CommandError) -> Reply {
     Reply {
         link: req.link,
@@ -533,6 +630,8 @@ fn answer(kind: Kind, payload: &[u8], lim: &Limits) -> Result<Answer, CommandErr
         Kind::SetBp(_) => decode::breakpoint(payload, lim).map(Answer::Breakpoint),
         Kind::ClearBp => decode::cleared(payload, lim).map(|_| Answer::Cleared),
         Kind::Continue(_) => decode::pid_msg(payload, lim).map(|_| Answer::Continued),
+        Kind::Step(_) | Kind::RunTo(_) => decode::step(payload, lim).map(Answer::Step),
+        Kind::StepOptions => Ok(Answer::Empty),
         Kind::Frames(_) => decode::frames(payload, lim).map(Answer::Frames),
         Kind::Paused => decode::paused_list(payload, lim).map(Answer::Paused),
         Kind::List => decode::breakpoint_list(payload, lim).map(Answer::List),

@@ -23,12 +23,17 @@
 -define(M_PAUSED, 16#0307).
 -define(M_DEBUG_DETACH, 16#0308).
 -define(M_MODULES_CHANGED, 16#0309).
+-define(M_STEP, 16#030A).
+-define(M_RUN_TO, 16#030B).
+-define(M_STEP_OPTIONS, 16#030C).
 
 -define(EV_STOPPED, 16#0401).
 -define(EV_RESUMED, 16#0402).
 -define(EV_PROCESS_EXITED, 16#0403).
 -define(EV_BREAKPOINT_RESOLVED, 16#0404).
 -define(EV_INSTRUMENT_PENDING, 16#0405).
+-define(EV_STEP_CONTINUED, 16#0406).
+-define(EV_STEP_ENDED, 16#0407).
 
 -define(E_UNKNOWN_METHOD, 5).
 -define(E_FAILED, 9).
@@ -102,6 +107,8 @@ encode_event({process_exited, #{reason := R} = M}) ->
     {ok, ?EV_PROCESS_EXITED, term_to_binary(M#{reason := iridis_helper_term:bound_small(R)})};
 encode_event({breakpoint_resolved, M}) -> {ok, ?EV_BREAKPOINT_RESOLVED, term_to_binary(M)};
 encode_event({instrument_pending, M}) -> {ok, ?EV_INSTRUMENT_PENDING, term_to_binary(M)};
+encode_event({step_continued, M}) -> {ok, ?EV_STEP_CONTINUED, term_to_binary(M)};
+encode_event({step_ended, M}) -> {ok, ?EV_STEP_ENDED, term_to_binary(M)};
 encode_event(_) -> error.
 
 %% Method + parameter map -> engine request.
@@ -130,6 +137,24 @@ decode(?M_FRAMES, P) ->
                             _ -> {error, ?E_BAD_REQUEST, <<"frame must be top or an integer">>}
                         end
                 end);
+decode(?M_STEP, P) ->
+    with_pid(P, fun(Pid) ->
+                        case maps:get(kind, P, undefined) of
+                            K when K =:= over; K =:= into; K =:= out -> {ok, {step, Pid, K}};
+                            _ -> {error, ?E_BAD_REQUEST, <<"kind must be over, into or out">>}
+                        end
+                end);
+decode(?M_RUN_TO, P) ->
+    with_pid(P, fun(Pid) -> with_module(P, fun(M, L) -> {ok, {run_to, Pid, M, L}} end) end);
+decode(?M_STEP_OPTIONS, P) ->
+    Root = maps:get(project_root, P, undefined),
+    Packages = maps:get(packages, P, []),
+    case (Root =:= undefined orelse (is_binary(Root) andalso byte_size(Root) =< 4096))
+         andalso is_list(Packages) andalso length(Packages) =< 1024
+         andalso lists:all(fun(B) -> is_binary(B) andalso byte_size(B) =< 255 end, Packages) of
+        true -> {ok, {step_options, #{project_root => Root, packages => Packages}}};
+        false -> {error, ?E_BAD_REQUEST, <<"project_root (binary) and packages (binaries)">>}
+    end;
 decode(?M_MODULES_CHANGED, P) ->
     case maps:get(modules, P, all) of
         all -> {ok, {modules_changed, all}};
