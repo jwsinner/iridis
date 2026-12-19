@@ -4,7 +4,7 @@
 //! install so every process the IDE spawns uses the new toolchain.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::*;
 
 use super::{Aux, Workspace};
@@ -128,58 +128,52 @@ impl Workspace {
             (false, true) => "Elixir was not found",
             _ => "Erlang/OTP was not found",
         };
-        let theme = cx.theme();
-        let (fg, muted, warn) = (theme.foreground, theme.muted_foreground, theme.warning);
+        let p = *crate::design::colors(cx);
+        let (fg, muted) = (p.text, p.text_muted);
         Some(
-            div()
-                .id("toolchain-banner")
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_4()
-                .py_2()
-                .bg(warn.opacity(0.08))
-                .border_b_1()
-                .border_color(warn.opacity(0.5))
-                .child(Icon::new(IconName::TriangleAlert).small().text_color(warn))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(
-                            div()
-                                .text_color(fg)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(what),
-                        )
-                        .child(div().text_color(muted).truncate().child(
-                            "Building, testing, running and the language server need them.",
-                        )),
-                )
-                .child(
-                    Button::new("toolchain-setup")
-                        .label("Set Up Elixir…")
-                        .primary()
-                        .small()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_toolchain(window, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("toolchain-banner-hide")
-                        .label("Not Now")
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toolchain_ui.banner_hidden = true;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
+            crate::design::ui::banner(
+                crate::design::ui::Tone::Warning,
+                IconName::TriangleAlert,
+                cx,
+            )
+            .id("toolchain-banner")
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap(crate::design::space::S2)
+                    .child(
+                        div()
+                            .text_color(fg)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(what),
+                    )
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .truncate()
+                            .child("Building, testing, running and the language server need them."),
+                    ),
+            )
+            .child(
+                Button::new("toolchain-setup")
+                    .label("Set Up Elixir…")
+                    .primary()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.open_toolchain(window, cx))),
+            )
+            .child(
+                Button::new("toolchain-banner-hide")
+                    .label("Not Now")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toolchain_ui.banner_hidden = true;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element(),
         )
     }
 }

@@ -16,6 +16,7 @@
 
 pub mod adapter;
 
+use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -583,7 +584,7 @@ impl OutlineView {
                         .gap_1()
                         .pl(px(6. + depth as f32 * INDENT))
                         .pr_2()
-                        .text_sm()
+                        .text_ui()
                         .text_color(fg)
                         .when(selected, |d| d.bg(sel_bg))
                         .when(selected && focused, |d| d.border_1().border_color(ring))
@@ -602,7 +603,7 @@ impl OutlineView {
                                 div()
                                     .w(px(16.))
                                     .flex_none()
-                                    .text_xs()
+                                    .text_small()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(badge_color)
                                     .child(badge),
@@ -616,7 +617,7 @@ impl OutlineView {
                                 .min_w_0()
                                 .truncate()
                                 .when(mono_label, |d| {
-                                    d.font_family(mono.clone()).text_xs().text_color(muted)
+                                    d.font_family(mono.clone()).text_small().text_color(muted)
                                 })
                                 .when(generated, |d| d.italic())
                                 .when(matches!(row, Row::Group(..) | Row::Slot(_)), |d| {
@@ -628,7 +629,7 @@ impl OutlineView {
                             d.child(
                                 div()
                                     .flex_none()
-                                    .text_xs()
+                                    .text_small()
                                     .text_color(muted)
                                     .child("guessed"),
                             )
@@ -638,10 +639,10 @@ impl OutlineView {
                                 div()
                                     .flex_none()
                                     .px_1()
-                                    .rounded_sm()
+                                    .rounded(radius::SM)
                                     .border_1()
                                     .border_color(c_gen)
-                                    .text_xs()
+                                    .text_small()
                                     .text_color(c_gen)
                                     .child("macro"),
                             )
@@ -658,7 +659,7 @@ impl OutlineView {
                                     // Enough for a few letters, never a lone "…".
                                     .min_w(px(56.))
                                     .pl_2()
-                                    .text_xs()
+                                    .text_small()
                                     .text_color(muted)
                                     .text_right()
                                     .truncate()
@@ -686,7 +687,7 @@ impl Render for OutlineView {
             .gap_2()
             .px_3()
             .py_1()
-            .text_xs()
+            .text_small()
             .text_color(muted)
             .border_b_1()
             .border_color(border)
@@ -709,7 +710,7 @@ impl Render for OutlineView {
                 div()
                     .flex_none()
                     .px_1()
-                    .rounded_sm()
+                    .rounded(radius::SM)
                     .border_1()
                     .border_color(accent_fg)
                     .text_color(accent_fg)
@@ -728,7 +729,7 @@ impl Render for OutlineView {
         let body = if self.loaded && self.rows.is_empty() {
             div()
                 .p_3()
-                .text_sm()
+                .text_ui()
                 .text_color(muted)
                 .child(if self.filter.is_empty() {
                     "No Elixir modules found"
@@ -788,7 +789,7 @@ impl OutlineView {
             .gap_2()
             .px_3()
             .py_1()
-            .text_xs()
+            .text_small()
             .text_color(muted)
             .border_b_1()
             .border_color(border);

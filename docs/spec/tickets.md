@@ -499,7 +499,7 @@ All B tickets: **Status** `ready` since Gate A passed on 2026-12-18 (ADR 0004; f
 **Acceptance:** `ttw.s1` warm within budget and at most the A-13 floor plus the budget's allowance; G8 passes; a watcher storm (10k files changed by `git checkout`) doesn't stall the UI.
 
 ### B-07 — Themes, fonts, keybindings
-**Depends on:** B-02 · **Crates:** `ide-ui` · **Spec:** C0, UX-03 · **Budgets:** none
+**Status:** done (2026-12-18, with U-01; ADRs 0451, 0452, 0454): light/dark/system themes with a WCAG AA test, OS fonts with family/size settings applied live, zoom, `keymap.txt` rebinding, per-OS defaults, a keyboard-reachability test · **Depends on:** B-02 · **Crates:** `ide-ui` · **Spec:** C0, UX-03 · **Budgets:** none
 
 **Goal:** Light/dark themes, configurable font family/size, rebindable keys, per-OS default shortcuts, visible focus, contrast checks.
 
@@ -1326,7 +1326,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 **Goal:** Interpreted-module debugging behind the same DEBUG protocol, clearly labelled slow. Only if users on OTP 27/28 need it before the toolchain window leaves them.
 
 ### U-01 — Visual design pass: a polished native feel
-**Status:** ready (founder feedback, 2026-12-18) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress
+**Status:** done on Linux, awaiting the founder's macOS judgement (2026-12-18; ADRs 0450–0455, `docs/design/README.md`, `docs/perf/u-01-design.md`) · **Depends on:** B-07 (themes, fonts; do them together) · **Crates:** `ide-ui` · **Spec:** C0, UX-01–UX-03 · **Budgets:** `launch.cold`, `ttw.s1`, `edit.input` must not regress
 
 **Why (founder, after the first macOS run):** "The UI could use some work (it's a bit utilitarian and Linux looking rather than something more polished like IntelliJ or Xcode). The Elixir install worked and felt snappy but could use UI updates." Speed and behaviour were judged good: "snappy, fast, and seems to be doing what I'd expect."
 

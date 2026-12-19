@@ -1,6 +1,7 @@
 # 0190 — GUI trust flow: store opened before the UI, nothing resolved without a folder, banner + status item, revoke, Expert download consent
 
 **Status:** accepted  
+**Superseded in part:** the banner prompt is replaced by a modal dialog ([ADR 0455](0455-trust-prompt-as-a-modal-dialog.md), founder decision, 2026-12-18); the trust model is unchanged.  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for the C-01 GUI lane, under spec §13.0 (lead agent reviews) · **Tickets:** C-01 (GUI part), G9
 
 ## Context

@@ -21,6 +21,7 @@
 //! - **Perf driver** (`IRIDIS_PERF_WARM`, ADR 0403): marks `run.first_run_start` and
 //!   `run.first_run_done` around the first user `mix run` after the warm-up.
 
+use crate::design::TypeScale as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -506,14 +507,14 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .text_sm()
+                .text_ui()
                 .child(
                     Checkbox::new("warm-on")
                         .label("Warm up on open (fetch dependencies and compile in the background)")
                         .checked(s.on_open)
                         .on_click(set(weak.clone(), |s, v| s.on_open = v)),
                 )
-                .child(div().pl_6().text_xs().text_color(muted).child(
+                .child(div().pl_6().text_small().text_color(muted).child(
                     "Runs `mix deps.get` (only when dependencies are missing) and `mix compile` \
                      at low priority when a trusted project opens. Your own builds always go \
                      first.",
@@ -564,7 +565,7 @@ impl Workspace {
                             .child(choice("warm-folder-off", "Never warm up", Some(false))),
                     );
             }
-            body = body.child(div().pt_2().text_xs().text_color(muted).child(if trusted {
+            body = body.child(div().pt_2().text_small().text_color(muted).child(if trusted {
                 "Only trusted folders are warmed up. Progress shows in the status bar and the RUN dock."
             } else {
                 "This folder is not trusted: nothing in it runs, so it is never warmed up."

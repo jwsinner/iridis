@@ -4,6 +4,7 @@
 //! Its own entity so a cursor move re-renders only this strip, and only when the crumbs
 //! changed ([`Breadcrumbs::set`] compares first).
 
+use crate::design::{TypeScale as _, size};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -88,13 +89,13 @@ impl Render for Breadcrumbs {
         };
         let mut row = div()
             .id("breadcrumbs")
-            .h(px(24.))
+            .h(size::ROW)
             .flex_none()
             .flex()
             .items_center()
             .gap_1()
             .px_3()
-            .text_xs()
+            .text_small()
             .text_color(muted)
             .bg(bg)
             .border_b_1()

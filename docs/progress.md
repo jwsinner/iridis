@@ -4,6 +4,41 @@ Running log of ticket work, decisions and deviations, newest first.
 
 ## 2026-12-18
 
+- **U-01 + B-07** visual design pass, themes, fonts and keys (ADRs 0450–0455,
+  `docs/design/README.md`, `docs/perf/u-01-design.md`, screenshots `docs/demo/img/u01-*.png`):
+  - Research ADR (IntelliJ New UI / Int UI, Xcode / HIG, Fluent 2, Nova, Zed): 4 px grid,
+    13 px system UI text, a 40 px unified toolbar, flat panels with hairlines, one accent,
+    inset rounded selections, Lucide icons; no bundled fonts, blur or Mica.
+  - `crates/ide-ui/src/design/`: tokens (space, size, radius, icon, opacity), a type scale
+    with explicit line heights, light and dark palettes that fill every gpui-kit theme
+    colour, shared chrome (panel header, icon button, sticky footer, banner, kbd, badge,
+    empty state). Tests: WCAG AA for both palettes (text 4.5:1 on every surface and
+    composite, focus and controls 3:1) and a token lint with a shrink-only allowlist
+    (27 files / 86 uses left; the Hex views are clean).
+  - Fonts per OS, probed not bundled (SF / SF Mono / Menlo; Segoe UI Variable / Cascadia
+    Mono / Consolas; Linux unchanged). Settings `ui.theme system|light|dark`,
+    `ui.font_family`, `ui.font_size`, `editor.font_family`, `editor.font_size`, applied on
+    save; Theme: Light / Dark / Follow System, Zoom In / Out / Reset (Ctrl/Cmd = - 0), Open
+    Settings File (Ctrl/Cmd ,); the window follows the OS appearance.
+  - Keys: `keymap.txt` (`<keys> <action> [context]`, `none` unbinds) over the defaults at
+    startup; palette shortcut chips from the live keymap; tests that every `iridis::`
+    action is reachable by keyboard and that palette shortcuts are the default bindings.
+  - Restyled: unified toolbar (macOS title bar with traffic lights; native caption on
+    Windows/Linux), navigator header and icon tabs, file and test trees, editor tabs, bottom
+    dock, status bar, toolchain doctor and installer, palette and quick open, banners,
+    welcome and empty states, runtime header; phase 2: Hex package, remove and fetch views.
+    Primary actions sit in sticky footers, the primary button trailing: toolchain install,
+    Replace in Project, Hex add/remove, fetch panel (Cancel, Compile).
+  - Founder decision: the trust prompt is a modal dialog (ADR 0455), opened after the first
+    frame, focus on Open in Restricted Mode, Escape = restricted; the status item and every
+    action that needs trust reopen it; no dialog under perf drivers.
+  - Perf (paired, 50 pairs per renderer, load 4–9): first-frame work +0.5 ms on both
+    renderers; `launch.cold`/`ttw.s1` median +0.9 ms (llvmpipe) / +1.6 ms (Intel) with equal
+    p25s; `edit.input` unchanged. Stripped binary +260 KB (+0.37 %). Nothing proposed for
+    protected files.
+  - Not done: screenshots of the Hex add/remove/fetch footers and of the replace footer
+    (the driver could not reach them), macOS shots (founder), Mica/vibrancy (rejected).
+
 - **C-15** remove a dependency, core and GUI (ADRs 0440–0445, `docs/perf/c-15-remove-dep.md`;
   founder request "being able to remove dependencies from that panel would be helpful"):
   - Planner (`ide_hex::plan_remove`): deletes the one `deps` element with exactly one
@@ -946,6 +981,13 @@ Running log of ticket work, decisions and deviations, newest first.
   `packages` fixture description now lists the multi-line tuple shape.
 - **Debugger made an alpha must-have** (founder, 2026-12-18: "state of the art ... if we have to build our own, I'm okay with that"). Epic DBG-00 and spike DBG-01 queued next, ahead of C-17. OTP 28+ `erl_debugger` (native breakpoints, no interpretation) and WhatsApp's Apache-2.0 `edb` are the leads to evaluate against `:int`.
 - **C-18 queued** (founder idea): a live macro expansion viewer. Call-site expansion step by step; authoring mode re-expands a `defmacro` from the unsaved buffer against a chosen call; `unquote` ↔ output highlighting; hygiene shown; runs in a scratch VM, trusted folders only.
+- **U-01 and B-07 merged** (ADRs 0450–0455, `docs/design/README.md`, `docs/perf/u-01-design.md`).
+  - **Design system** (`crates/ide-ui/src/design/`): tokens, light and dark palettes that pass a WCAG AA contrast test, OS fonts, and Lucide icons. A token lint backs it with an allowlist that can only shrink.
+  - **Restyle:** a 40 px main toolbar that becomes the unified title bar on macOS. Title Case panels, a palette with key chips, and primary actions in footers that never scroll.
+  - **Trust:** a modal dialog replaces the banner (founder decision, ADR 0455). Focus starts on Restricted Mode, and any action that needs trust reopens the dialog.
+  - **B-07:** themes (light, dark, follow system), UI zoom, settings.txt applied live, a user keymap, and per-OS default bindings.
+  - **Cost:** first frame +0.9 / +1.6 ms paired median (llvmpipe / Intel, 50 pairs each), `edit.input` unchanged, binary +0.37 %.
+  - **Awaiting:** the founder's macOS judgement.
 - **DBG-01 done** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, prototype in
   `spikes/dbg-01/`).
   - **Decision:** our own non-stop debugger agent on OTP's `erl_debugger`, for OTP 29+.
