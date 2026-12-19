@@ -25,7 +25,7 @@
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
 -export([stack/2, depth/1, depth_of/1, frames/1, top_entry/2, var_value/3, fun_target/1,
-         server_module/2, works_for/2, allowed/3, policy/1]).
+         server_module/2, works_for/2, allowed/3, policy/1, project/2]).
 
 %% Slot values copied with the stack when a step is prepared (funs and pids fit).
 -define(WORDS, 64).

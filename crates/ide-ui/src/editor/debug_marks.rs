@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_debug::features::{Feature, Features};
 use ide_debug::model::EvalGate;
-use ide_debug::wire::HitMode;
+use ide_debug::wire::{HitMode, ProcId};
 
 use super::{Editors, EditorsEvent};
 use crate::debug_ui::console::{BpEditing, HIT_MODES, options_from};
@@ -45,16 +45,30 @@ pub struct EditorDebug {
     /// The gutter row under the mouse with a mark: (path, row, where to show the tooltip).
     hover: Option<(PathBuf, usize, Point<Pixels>)>,
     /// The open breakpoint editor.
-    popover: Option<Popover>,
+    pub(super) popover: Option<Popover>,
     /// Inline-value providers by file.
     inline: Vec<(PathBuf, Rc<InlineValues>)>,
     /// Every breakpoint's options and latest error, for the editor's fields (DBG-05).
     editing: Vec<BpEditing>,
     /// Whether conditions and log messages can run (the folder's trust; ADR 0573).
     evaluation: Option<EvalGate>,
+    /// The process selected in the Debug view, for "Stop In: This Process" (DBG-07).
+    pub(super) process: Option<(ProcId, SharedString)>,
+    /// Labels of the paused processes, for a scope's pid.
+    labels: Vec<(ProcId, String)>,
 }
 
-struct Popover {
+impl EditorDebug {
+    /// A paused process's label, else its pid.
+    pub(super) fn process_label(&self, p: ProcId) -> SharedString {
+        match self.labels.iter().find(|(q, _)| *q == p) {
+            Some((_, l)) => l.clone().into(),
+            None => crate::debug_ui::present::pid_text(p.id, p.serial).into(),
+        }
+    }
+}
+
+pub(super) struct Popover {
     path: PathBuf,
     /// 1-based line.
     line: u32,
@@ -70,6 +84,8 @@ struct Popover {
     error: Option<SharedString>,
     /// Why the typed options cannot be applied (a hit count that is not a number).
     invalid: Option<&'static str>,
+    /// "Stop In" (DBG-07).
+    pub(super) scope: super::debug_scope::ScopeFields,
     _subs: Vec<Subscription>,
 }
 
@@ -108,6 +124,19 @@ impl Editors {
     pub fn set_debug_editing(&mut self, editing: Vec<BpEditing>, gate: EvalGate) {
         self.debug.editing = editing;
         self.debug.evaluation = Some(gate);
+    }
+
+    /// The process selected in the Debug view and the paused processes' labels, for the
+    /// breakpoint editor's scope (DBG-07).
+    pub fn set_debug_process(
+        &mut self,
+        selected: Option<(ProcId, SharedString)>,
+        labels: &[(ProcId, String)],
+    ) {
+        self.debug.process = selected;
+        if self.debug.labels != labels {
+            self.debug.labels = labels.to_vec();
+        }
     }
 
     /// Inline values for `path`: the variables (name, preview) of a frame stopped at
@@ -261,6 +290,7 @@ impl Editors {
         let hits = field(n.as_deref(), "3", window, cx);
         // Enter in a field applies the options and closes the editor; typing clears the
         // "not a number" note.
+        let (scope, scope_subs) = self.scope_fields(&cur.scope, window, cx);
         let subs = [&condition, &log, &hits]
             .into_iter()
             .map(|input| {
@@ -276,6 +306,7 @@ impl Editors {
                     _ => {}
                 })
             })
+            .chain(scope_subs)
             .collect();
         condition.update(cx, |i, cx| i.focus(window, cx));
         self.debug.popover = Some(Popover {
@@ -290,6 +321,7 @@ impl Editors {
             mode: cur.options.hit_count.map_or(HitMode::AtLeast, |h| h.mode),
             error: cur.error,
             invalid: None,
+            scope,
             _subs: subs,
         });
         self.debug.hover = None;
@@ -297,9 +329,9 @@ impl Editors {
         true
     }
 
-    /// The breakpoint editor's Done (or Enter in a field): its options go to the
-    /// breakpoint, which is set when the line has none (DBG-05).
-    fn apply_breakpoint_editor(&mut self, cx: &mut Context<Self>) {
+    /// The breakpoint editor's Done (or Enter in a field): its options and scope go to the
+    /// breakpoint, which is set when the line has none (DBG-05, DBG-07).
+    pub(super) fn apply_breakpoint_editor(&mut self, cx: &mut Context<Self>) {
         let Some(pop) = self.debug.popover.as_mut() else {
             return;
         };
@@ -323,18 +355,29 @@ impl Editors {
                 return;
             }
         };
+        let scope = match pop.scope.scope(cx) {
+            Ok(s) => s,
+            Err(why) => {
+                pop.scope.invalid = Some(why.into());
+                cx.notify();
+                return;
+            }
+        };
         let (path, line) = (pop.path.clone(), pop.line);
         let has_bp = pop.mark.is_some_and(Mark::is_breakpoint);
-        let before = self
+        let (before, before_scope) = self
             .debug
             .editing
             .iter()
             .find(|b| b.path == path && b.line == line)
-            .map(|b| b.options.clone())
+            .map(|b| (b.options.clone(), b.scope.clone()))
             .unwrap_or_default();
         self.debug.popover = None;
         cx.notify();
-        if (has_bp && options == before) || (!has_bp && options.is_empty()) {
+        let unscoped = scope == ide_debug::wire::Scope::Any;
+        if (has_bp && options == before && scope == before_scope)
+            || (!has_bp && options.is_empty() && unscoped)
+        {
             return;
         }
         let module = self
@@ -342,7 +385,9 @@ impl Editors {
             .iter()
             .find(|t| t.path == path)
             .and_then(|t| self.module_at(t, line));
-        cx.emit(EditorsEvent::BreakpointOptions(path, line, module, options));
+        cx.emit(EditorsEvent::BreakpointOptions(
+            path, line, module, options, scope,
+        ));
     }
 
     fn mark_at(&self, tab: &super::Tab, row: usize) -> (Option<Mark>, Option<SharedString>) {
@@ -559,6 +604,7 @@ impl Editors {
                 (!f.has(Feature::HitCounts)).then_some(engine),
                 Some(modes.into_any_element()),
             ))
+            .children(self.render_scope(&pop.scope, cx))
             .children(pop.error.clone().map(|e| {
                 div()
                     .flex()

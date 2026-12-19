@@ -18,6 +18,8 @@
 #                              `results` lists them ("scenario: inspect(result)"), newest
 #                              first; `last_pid` is the new process's pid
 #   reductions <id> <serial>   `reductions` of the local process <0.id.serial> (DBG-05)
+#   beam <command> <arg...>    Shop.BeamLab.cmd(command, arg) (DBG-07, beam_elixir.rs);
+#                              <arg> is an Elixir literal
 
 Application.put_env(:phoenix, :serve_endpoints, true, persistent: true)
 {:ok, _} = Application.ensure_all_started(:shop)
@@ -71,6 +73,10 @@ run = fn line ->
     ["stepping_start"] ->
       :ok = Shop.Stepping.ensure_started()
       %{stepping: :ok}
+
+    ["beam", command | arg] ->
+      {arg, _} = Code.eval_string(Enum.join(arg, " "))
+      Shop.BeamLab.cmd(String.to_atom(command), arg)
 
     ["run", scenario | arg] ->
       {arg, _} = Code.eval_string(Enum.join(arg, " "))

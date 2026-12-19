@@ -51,6 +51,39 @@ fn all(bytes: &[u8], lim: &Limits) -> usize {
     ok += usize::from(decode::options(bytes, lim).is_ok());
     ok += usize::from(decode::log(bytes, lim).is_ok_and(|l| l.text.len() <= lim.max_total_text));
     ok += usize::from(decode::bp_error(bytes, lim).is_ok());
+    ok += beam(bytes, lim);
+    ok
+}
+
+/// The BEAM-only decoders (DBG-07): bounded like the rest.
+fn beam(bytes: &[u8], lim: &Limits) -> usize {
+    use ide_debug::decode::beam as d;
+    let tl = |t: &decode::Text| t.len() <= lim.max_total_text;
+    let mut ok = 0;
+    ok += usize::from(d::mailbox(bytes, lim).is_ok_and(|x| {
+        tl(&x.text)
+            && x.messages.len() <= lim.max_list
+            && x.links.len() <= lim.max_list
+            && x.monitors.len() <= lim.max_list
+    }));
+    ok += usize::from(d::callers(bytes, lim).is_ok_and(|x| {
+        tl(&x.text)
+            && x.servers.len() <= 64
+            && x.servers
+                .iter()
+                .all(|s| x.callers_of(s).len() <= lim.max_list)
+    }));
+    ok += usize::from(d::hold(bytes, lim).is_ok_and(|x| tl(&x.text)));
+    ok += usize::from(d::options(bytes, lim).is_ok());
+    ok += usize::from(d::recording(bytes, lim).is_ok_and(|x| tl(&x.text)));
+    ok += usize::from(
+        d::history(bytes, lim).is_ok_and(|x| tl(&x.text) && x.events.len() <= lim.max_list),
+    );
+    ok += usize::from(d::raised(bytes, lim).is_ok_and(|x| tl(&x.text)));
+    ok += usize::from(d::crashed(bytes, lim).is_ok_and(|x| {
+        tl(&x.text) && x.stack.len() <= lim.max_list && x.history.len() <= lim.max_list
+    }));
+    ok += usize::from(d::history_stopped(bytes, lim).is_ok_and(|x| tl(&x.text)));
     ok
 }
 
@@ -135,6 +168,58 @@ fn valid_payloads() -> Vec<Vec<u8>> {
             ("pid", T::P(5)),
             ("text", b("hello")),
         ])),
+        enc(&m(vec![
+            ("pid", T::P(7)),
+            ("total", T::I(2)),
+            (
+                "messages",
+                T::L(vec![m(vec![
+                    ("index", T::I(0)),
+                    ("kind", a("call")),
+                    ("from", T::P(9)),
+                    ("preview", b("{:add, 1}")),
+                ])]),
+            ),
+            ("links", T::L(vec![T::P(1)])),
+            ("monitor_names", T::L(vec![b("Elixir.A")])),
+            ("status", a("waiting")),
+        ])),
+        enc(&m(vec![(
+            "servers",
+            T::L(vec![m(vec![
+                ("pid", T::P(7)),
+                ("paused_ms", T::I(10)),
+                (
+                    "callers",
+                    T::L(vec![m(vec![
+                        ("pid", T::P(9)),
+                        ("timeout_ms", T::I(5000)),
+                        ("request", b("{:add, 1}")),
+                        ("remaining_ms", T::I(-3)),
+                    ])]),
+                ),
+            ])]),
+        )])),
+        enc(&m(vec![
+            ("pid", T::P(7)),
+            (
+                "stack",
+                T::L(vec![m(vec![
+                    ("mfa", mfa("Elixir.A", "f", 1)),
+                    ("line", T::I(3)),
+                ])]),
+            ),
+            (
+                "history",
+                T::L(vec![m(vec![
+                    ("seq", T::I(1)),
+                    ("kind", a("call")),
+                    ("mfa", mfa("Elixir.A", "f", 1)),
+                    ("preview", b("(1)")),
+                ])]),
+            ),
+            ("reason", b("boom")),
+        ])),
     ]
 }
 
@@ -157,7 +242,7 @@ proptest! {
 
     #[test]
     fn mutated_valid_payloads_fail_cleanly(
-        which in 0usize..5,
+        which in 0usize..11,
         flips in vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
         cut in any::<prop::sample::Index>(),
         truncate in any::<bool>(),
@@ -303,4 +388,30 @@ fn unknown_keys_are_ignored() {
     let s = decode::stopped(&enc(&st), &lim).unwrap();
     assert_eq!(s.frames.frames.len(), 2);
     assert!(!s.truncated);
+}
+
+#[test]
+fn beam_payloads_decode_and_beyond_the_bounds_are_cut() {
+    let lim = small();
+    let p = valid_payloads();
+    let d = ide_debug::decode::beam::mailbox(&p[8], &lim).unwrap();
+    assert_eq!(d.messages.len(), 1);
+    assert!(ide_debug::decode::beam::callers(&p[9], &lim).is_ok());
+    let c = ide_debug::decode::beam::crashed(&p[10], &lim).unwrap();
+    assert_eq!((c.stack.len(), c.history.len()), (1, 1));
+    // 100 messages against a list limit of 16.
+    let many: Vec<T> = (0..100)
+        .map(|i| {
+            m(vec![
+                ("index", T::I(i)),
+                ("kind", a("info")),
+                ("preview", b(&"x".repeat(100))),
+            ])
+        })
+        .collect();
+    let big = enc(&m(vec![("pid", T::P(1)), ("messages", T::L(many))]));
+    let d = ide_debug::decode::beam::mailbox(&big, &lim).unwrap();
+    assert_eq!(d.messages.len(), lim.max_list);
+    assert!(d.truncated);
+    assert!(d.text.len() <= lim.max_total_text);
 }

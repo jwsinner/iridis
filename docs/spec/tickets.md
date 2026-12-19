@@ -1072,6 +1072,29 @@ The gated `phase_d::stale_run_after_editing_one_module` fails about half the tim
 
 **Acceptance:** 20 consecutive gated runs pass with the full ide-exunit gated suite.
 
+### P-09 — Debugger BEAM-only budgets: drivers for `debug.history_overhead` and `debug.raise_stop`
+**Status:** ready (lead, 2026-12-19) · **Crates:** `ide-debug` (gated tests), `ide-perf` · **Budgets:** applies ADR 0609's two proposed budgets
+
+DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs) and the time to stop at a raise (7–33 ms) in its gated tests, but no harness emits them as metrics. Do these three things, in order:
+1. Emit both as perf metrics on the phoenix fixture, the way `debug.break` and `debug.step` are emitted.
+2. Propose ADR 0609's TOML with the measured numbers.
+3. Have the lead apply it.
+
+### DBG-13 — Debugger polish from DBG-05/07/10
+**Status:** ready (lead, 2026-12-19) · **Crates:** `ide-debug`, `helper/`, `ide-ui`
+
+1. **Startup message:** at Debug start, the status bar briefly shows "Debugger: no such module on the code path", seen with a message-scoped breakpoint. The breakpoint request arrives before the project is on the code path. DBG-10 made such breakpoints retry once the app is up. The early refusal should be silent: show it as pending, not as an error.
+2. **Missed raise:** a raise in a module loaded less than 1 s earlier can go unnoticed, because new modules are only picked up on DBG-07's 1 s re-arm tick. Arm a module when it is loaded, for example through the code-server or loader events available in OTP 29, or say why it can't be done.
+3. **Inline values:** after a left click in the editor, the next stop can drop the first line's inline value (DBG-10).
+   - Reproduce: stop at line 9, click line 11, press Ctrl+F10; line 6's `_params` value is missing.
+   - The provider returns the right hints, so the suspect is gpui-base's inlay refresh. Shim it, don't fork it.
+4. **Flaky test:** the gated `values_elixir` failed once at load 17 with "still paused" and passed on rerun. Make it deterministic.
+5. **Expandable values:** results and watches open as a lazy tree (`Children::Remote`). The engine already serves this (DBG-05).
+
+**Acceptance:**
+- There is a test for each item, gated where needed.
+- `values_elixir` passes 20 times in a row in the full gated suite.
+
 ### F-03a — End-to-end journeys, soak and crash recovery
 **Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 
@@ -1347,7 +1370,7 @@ The gated `phase_d::stale_run_after_editing_one_module` fails about half the tim
 - **Budget:** `debug.instrument` within budget.
 
 ### DBG-07 — BEAM-only: mailboxes, waiting callers, scoped breakpoints, raise and crash, call history
-**Status:** ready · **Depends on:** DBG-04 · **Crates:** `helper/`, `ide-debug` · **Spec:** DBG-00, G6 · **Budgets:** none new; overheads measured
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-19; ADRs 0600–0609). Callers listed with their time left (exact arrival), mailbox with the queued call, message-scoped breakpoints on DBG-05's options, a controller raise pausing at the raise line with its variables, crash events with reason, stack and history, a user `:dbg` alongside unaffected; history overhead +3.9 to +9.1 µs per call at p50 (load 3–25), budgets proposed in ADR 0609. Wired into the Debug view (Mailbox, Callers, History tabs, Break on Raise, notices, Stop In) · **Depends on:** DBG-04 · **Crates:** `helper/`, `ide-debug`, `ide-ui` · **Spec:** DBG-00, G6 · **Budgets:** none new; overheads measured
 
 **Goal:** The debugger features only the BEAM can offer, on top of non-stop pausing.
 

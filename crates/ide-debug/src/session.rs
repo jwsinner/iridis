@@ -33,10 +33,10 @@ use crate::decode::{self, Limits};
 use ide_runtime::helper::PathStep;
 
 use crate::model::{
-    Answer, Command, CommandError, DebugSnapshot, EvalId, Kind, Model, ProcessHandle, Reply,
-    Request, SourceCheck, ValueToken, WatchId,
+    Answer, BeamCommand, Command, CommandError, DebugSnapshot, EvalId, Kind, Model, ProcessHandle,
+    Reply, Request, SourceCheck, ValueToken, WatchId,
 };
-use crate::wire::{self, BreakpointOptions, Scope, StepKind, ValueTarget, method};
+use crate::wire::{self, BeamOptions, BreakpointOptions, Scope, StepKind, ValueTarget, method};
 
 /// Commands and answers the worker's input queue holds; a full queue fails commands with
 /// [`CommandError::Busy`].
@@ -453,6 +453,76 @@ impl DebugSession {
     pub fn attach(&self) -> Result<(), CommandError> {
         self.command(Command::Attach)
     }
+
+    // -----------------------------------------------------------------------------------
+    // BEAM-only (DBG-07); each needs its feature ([`crate::features::Feature`]).
+
+    /// Asks for a page of a paused process's mailbox (`limit` ≤ 500), with its links and
+    /// monitors; the answer shows in [`BeamState::mailbox`](crate::model::BeamState::mailbox).
+    pub fn mailbox(&self, h: ProcessHandle, offset: u32, limit: u32) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::Beam(BeamCommand::Mailbox {
+            handle: h,
+            offset,
+            limit,
+        }))
+    }
+
+    /// Asks for the processes waiting in `GenServer.call` on these paused ones (≤ 64), with
+    /// the time each has waited against its timeout.
+    pub fn callers(&self, hs: Vec<ProcessHandle>) -> Result<(), CommandError> {
+        if let Some(h) = hs.first() {
+            self.check(*h)?;
+        }
+        self.command(Command::Beam(BeamCommand::Callers(hs)))
+    }
+
+    /// Holds (suspends) a paused process's callers, so their calls do not time out while it
+    /// is paused, or releases them; held callers are released when it resumes.
+    pub fn hold_callers(&self, h: ProcessHandle, hold: bool) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::Beam(BeamCommand::HoldCallers(h, hold)))
+    }
+
+    /// Break on raise, raise notices and crash events; kept for later attaches.
+    pub fn set_beam_options(&self, o: BeamOptions) -> Result<(), CommandError> {
+        self.command(Command::Beam(BeamCommand::Options(o)))
+    }
+
+    /// Records the call history of these processes (≤ 16 at once; a ring of 1,000 events
+    /// each, isolated from the user's `:dbg`).
+    pub fn history_start(&self, hs: Vec<ProcessHandle>) -> Result<(), CommandError> {
+        if let Some(h) = hs.first() {
+            self.check(*h)?;
+        }
+        self.command(Command::Beam(BeamCommand::HistoryStart(hs)))
+    }
+
+    /// Stops recording these processes (`None`: all).
+    pub fn history_stop(&self, hs: Option<Vec<ProcessHandle>>) -> Result<(), CommandError> {
+        self.command(Command::Beam(BeamCommand::HistoryStop(hs)))
+    }
+
+    /// Asks for a page of a process's history: up to `limit` events before the sequence
+    /// number `before` (`None`: the latest).
+    pub fn history(
+        &self,
+        h: ProcessHandle,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<(), CommandError> {
+        self.check(h)?;
+        self.command(Command::Beam(BeamCommand::History {
+            handle: h,
+            before,
+            limit,
+        }))
+    }
+
+    /// Removes a notice (`None`: all).
+    pub fn dismiss_notice(&self, id: Option<u64>) -> Result<(), CommandError> {
+        self.command(Command::Beam(BeamCommand::Dismiss(id)))
+    }
 }
 
 impl Drop for DebugSession {
@@ -785,6 +855,7 @@ fn answer(kind: Kind, payload: &[u8], lim: &Limits) -> Result<Answer, CommandErr
         }
         Kind::Value(..) => decode::value(payload, lim).map(Answer::Value),
         Kind::Options => decode::options(payload, lim).map(Answer::Options),
+        Kind::Beam(k) => crate::model::beam::decode_answer(k, payload, lim).map(Answer::Beam),
     };
     r.map_err(|e| {
         let mut m = String::new();
