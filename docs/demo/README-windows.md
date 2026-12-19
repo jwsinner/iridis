@@ -763,6 +763,20 @@ Expected: `1 passed`, with 17 `ok` lines: one per step scenario, the two process
 at once, and run to an unbreakable line. Each `ok` line ends with the stops it saw. After
 them comes a small table of step latencies. Please send the whole output, pass or fail.
 
+Then variables and evaluation (DBG-05), in the same shell.
+
+```powershell
+cargo test --release -p ide-debug --test values_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `4 passed`. It checks the variables table (rebinding with earlier values, a
+macro's own `tmp` beside yours), `Map.keys(conn.params)` and `get_format(conn)` in the
+Phoenix controller while the paused process's reductions stay the same, that passwords
+and tokens stay `*****` in results, pages, watches and log lines, and conditions, hit
+counts and log points. Near the top it prints `per hit: false condition … us, hit count
+only … us, log point … us` (about 23, 2 and 79 µs here). Please send the whole output,
+pass or fail.
+
 ## Known limitations
 
 - **Terminal:** no search in the terminal, no IME composition (type with a plain keyboard

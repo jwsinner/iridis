@@ -47,8 +47,10 @@ Common shapes:
 | `Breakpoint` | `#{module, requested_line, line, status, reason, functions, scope, hits}`; `status` is `verified` \| `moved` \| `unverified` \| `pending` \| `unresolved`; `line` is the resolved line or `undefined`; `functions` the `[{F, A}]` that have the line; `reason` an atom when not verified (below) |
 | `Paused` | `#{pid, mfa, line, reason => breakpoint, t_hit, breakpoint => #{module, line}, registered_name, message_queue_len}`; `t_hit` is `os:system_time(nanosecond)` when the guard received the hit. A step's stop has `reason => step` and `step => #{kind, from, t_step}` instead of `breakpoint` (`from`: the stepping process whose step into continued here, else `undefined`; `t_step`: when the step started) |
 | `StepKind` | `over` \| `into` \| `out` \| `run_to` |
-| `Frame` | `#{frame, mfa, line, file}` plus `vars => [Var]` for the frame whose variables were asked for |
-| `Var` | `#{name, value, slot, rebound}`: `name` the Elixir name (binary); `value` a preview (binary, ≤ 480 bytes + `...`); `slot` `{x, N}` \| `{y, N}` \| `literal`; `rebound` how many earlier versions of the name the entry lists |
+| `Frame` | `#{frame, mfa, line, file}` plus `vars => [Var]` for the frame whose variables were asked for; `generated => #{macro, line, file, file_line}` when a macro defined the function (DBG-05: `macro` the module whose `quote` defined it, `line` the macro call's line; `file`, `file_line` with `location: :keep`) |
+| `Var` | `#{name, value, slot, rebound}`: `name` the Elixir name (binary); `value` a preview (binary, ≤ 480 bytes + `...`); `slot` `{x, N}` \| `{y, N}` \| `literal`; `rebound` how many earlier versions of the name the entry lists. DBG-05: `history => [Preview]` the earlier versions' previews, newest first (≤ 8); `macro => Module` for a macro's hygienic variable (two `tmp`s are then different variables) |
+| `Options` (DBG-05) | in `Breakpoint` when set: `condition`, `log` (the sources), `hit_count => {ge \| eq \| every, N}`, `count` (hits counted for the hit count), `errors`, `last_error`, `logged`, `log_dropped` |
+| `Result` (DBG-05) | `#{id, ok => true, expr, us, preview, value, masked, truncated, remaining}` (`value` bounded and masked as STATE's, ADR 0102; `id` names it for VALUE) or `#{ok => false, expr, us, kind, message}`; `kind` `syntax` \| `compile` \| `error` \| `exit` \| `throw` \| `timeout` \| `unreadable` \| `crashed` |
 
 Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 `stale_beam` (the loaded code is not the `.beam` on disk), `otp_module`, `debugger_module`,
@@ -70,6 +72,10 @@ Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
 | `{modules_changed, all \| [M]}` | `0x0309` MODULES_CHANGED | `modules` (`all` default, or names as binaries) | `#{modules}`; re-checks the named breakpoint modules now (the IDE's "compiled" notice) instead of at the next 1 s tick |
 | `{step, Pid, over \| into \| out}` | `0x030A` STEP | `pid`, `kind` | `#{pid, kind, depth, lines, follow, instrumented => [module()]}`; the paused process resumes running the step (RESUMED `reason => step`), and stops at its next line for it (ADR 0560). `lines` and `follow` count the temporary lines; `instrumented` lists modules a step into instrumented for this step (ADR 0562) |
 | `{run_to, Pid, M, Line}` | `0x030B` RUN_TO | `pid`, `module`, `line` | `#{pid, kind => run_to, module, requested_line, line, status}`; `status` `verified` \| `moved`: the process runs to that line (any depth); `unverified` (with `reason`, as for breakpoints): nothing to run to, the process stays paused |
+| `{set_breakpoint, M, Line, Scope, Options}` (DBG-05) | `0x0302` BREAKPOINT_SET | also `condition`, `log` (binaries ≤ 4,096 bytes), `hit_count` (> 0), `hit_mode` (`ge` default, `eq`, `every`) | `Breakpoint` with its options. A condition or a log message needs evaluation on (`evaluation_off` otherwise); a syntax error is kept and reported at the first hit |
+| `{options, #{evaluate}}` (DBG-05) | `0x030F` DEBUG_OPTIONS | `evaluate` (boolean) | `#{evaluate}`. Off at attach: the host turns it on for a trusted project only (ADR 0573) |
+| `{evaluate, Pid, top \| FrameNo, [Source], Opts}` (DBG-05) | `0x030D` EVALUATE | `pid`, `frame` (`top` default), `exprs` (1–64 binaries ≤ 64 KiB) or `expr`, `timeout_ms` (default 5,000, at most 60,000) | `#{results => [Result]}` in the order of `exprs`. Each runs in its own new process with the frame's binding and the module's environment at the line (ADRs 0570, 0571); the paused process runs nothing |
+| `{value, Pid, {result, Id} \| {var, Frame, Name, Macro}, Req}` (DBG-05) | `0x030E` VALUE | `pid`; `result` (an id), or `name` with `frame` and `macro` (module name binary); `path` (≤ 64 STATE path steps), `offset`, `elems`, `depth`, `bin`, `budget` | `#{value, masked, truncated, remaining}`: the subterm at `path`, or with `offset` > 0 a page of it, bounded and masked (a page into a secret pair is refused) |
 | `{step_options, Map}` | `0x030C` STEP_OPTIONS | `project_root` (binary ≤ 4,096 bytes; omitted: the VM's working directory), `packages` (≤ 1,024 binaries ≤ 255 bytes), `linger_ms` (0–600,000; default 30,000) | `#{root, packages, linger_ms}`; replaces the step policy: what a step into may instrument (ADR 0564) and how long modules stay instrumented after their last use (ADR 0561) |
 
 Errors:
@@ -81,6 +87,9 @@ Errors:
 | `{already_exists, Holder}` from `start/2` | `0x8007` DEBUGGER_BUSY, detail `#{holder => Pid}` |
 | module name not found (channel only) | `0x8001` NOT_FOUND |
 | pid of another node (channel only) | `0x8004` NOT_LOCAL |
+| `evaluation_off` (DBG-05: EVALUATE, or a condition or log message, while evaluation is off) | `0x8009` EVALUATION_OFF |
+| `gone`, `no_variable`, `unavailable`, `too_large`, `no_frame` (VALUE) | `0x800A` NO_VALUE |
+| `changed` (VALUE: the path no longer leads anywhere) | `0x8006` STATE_CHANGED |
 | `internal`, `agent_down`, `timeout` | `9` FAILED |
 
 ## Events
@@ -94,6 +103,35 @@ Errors:
 | `{instrument_pending, Map}` | `0x0405` INSTRUMENT_PENDING | `#{module, op => instrument \| restore, pids}`: old code of the module still runs in those processes (at most 16 listed); retried each second, never purged |
 | `{step_continued, Map}` | `0x0406` STEP_CONTINUED | `#{pid, to, mfa, line}`: `pid`'s step into continued in process `to` (a GenServer handling its call, an Agent running its fun, a task it started), which stopped at `mfa`/`line`; a STOPPED for `to` follows with `step => #{kind => into, from => pid}`; `pid` runs on with its own step (ADR 0563) |
 | `{step_ended, Map}` | `0x0407` STEP_ENDED | `#{pid, reason => cancelled}`: a step ended without a stop (CONTINUE on the stepping process) |
+| `{log, Map}` (DBG-05) | `0x0408` LOG | `#{module, line, pid, text, t}`: a log point's message (masked); at most 1,000 a second, the rest counted in the breakpoint's `log_dropped` |
+| `{breakpoint_error, Map}` (DBG-05) | `0x0409` BREAKPOINT_ERROR | `#{module, line, pid, kind => condition \| log, message, errors}`: a condition or log message failed. A failed condition also stops the process: its `Paused` has `condition_error => Message` |
+
+### Values, evaluation and conditions (DBG-05)
+
+ADRs 0570–0577. Features in `info` (ADR 0550): `evaluate`, `watches`, `conditions`,
+`log_points`, `hit_counts`, `value_pages`.
+
+- **Never in the paused process.** Each expression, condition and log message runs in a
+  new short-lived process with the frame's binding, killed at its deadline (5 s for
+  EVALUATE; 1 s for a condition, which then counts as a condition error). The reader that
+  copied the paused frame at the stop keeps the copy while the process stays paused, and
+  evaluations and value pages read from it, so the paused process is not suspended again:
+  its reductions do not change (ADR 0570).
+- **The environment at the line.** `__MODULE__`, and the file's `alias`, `import`,
+  `require` and `use` directives in scope at the line, `use` expanded (ADR 0571). Private
+  functions are not callable.
+- **Masking (ADR 0572).** A result whose expression ends in a secret name is masked
+  whole; other results, value pages and watch values are masked by key; error and log
+  messages are built from masked copies, and strings the binding holds under secret names
+  are redacted wherever they appear in a result, a message or a log line.
+- **Conditions, hit counts, log points (ADR 0574).** A condition is compiled once per
+  breakpoint (a fun of the variables it reads) and run per hit in a new process; false
+  resumes the process. A condition that fails stops the process with the error and emits
+  BREAKPOINT_ERROR. The hit count counts the hits whose condition held: `ge` stops from
+  the N-th on, `eq` at the N-th only, `every` at every N-th. A log point (with a `log`
+  message) logs and never stops.
+- **Trust (ADR 0573).** Evaluation is off until DEBUG_OPTIONS turns it on. The host does
+  that only for a trusted project and turns it off when the trust is revoked.
 
 ### Steps (DBG-04)
 
@@ -209,3 +247,46 @@ session.resume(h)?;                              // on a stepping handle: cancel
 - **Errors.** A refused run to cursor (`unverified`) leaves the process paused and sets
   `last_error` to `Failed { method: RUN_TO, message: "that line cannot be stopped at
   (reason)" }`.
+
+### Values (host API, DBG-05)
+
+ADR 0576. Each call returns at once; answers show in the snapshot.
+
+```rust
+let cfg = SessionConfig { trust: Some(project.clone()), ..SessionConfig::default() };
+let id = session.evaluate(h, None, "Map.keys(conn.params)")?;   // EvalId; frame None = top
+let w = session.add_watch("conn.request_path")?;                 // WatchId
+session.remove_watch(w)?;
+session.set_breakpoint_with(file, line, module, Scope::Any, BreakpointOptions {
+    condition: Some("user.id == 42".into()),
+    hit_count: Some(HitCount { mode: HitMode::AtLeast, n: 3 }),
+    log_message: None,                                           // Some(..): log, never stop
+})?;
+session.set_breakpoint_options(&file, line, options)?;
+let t = session.fetch_value(h, ValueTarget::Var { frame: None, name: "conn".into(),
+                                                  macro_module: None }, req.path, req.offset)?;
+```
+
+- **Snapshot.** `snapshot.evaluation` is `EvalGate::{Untrusted, Waiting, On}`.
+  `snapshot.watches` lists the watch expressions; `snapshot.logs` the latest 1,000 log
+  lines (`LogLine {breakpoint, pid, message, t_ns}`).
+  - Per paused process: `p.eval(id)` (`Evaluation {id, frame, expr, state}`),
+    `p.watch(w)` and `p.value(t)` (`ValueAnswer {token, target, path, offset, result}`).
+    They belong to that stop: a new stop of the process starts empty, and its watches are
+    evaluated again in its top frame.
+  - `EvalState` is `Pending`, `Done(EvalResult)`, `Failed(CommandError)` or `Skipped` (a
+    stop's watches are not evaluated while more than 256 requests are queued).
+  - `EvalOutcome::Value {preview, value: TermPart}` pages in a
+    `TermView<TermPart>` like a process state: `TermView::new(value)`, then for a Cut or
+    More row `fetch_value(h, ValueTarget::Result(result.id), req.path, req.offset)` and
+    `view.attach(&req, part)`.
+  - Breakpoints have `options: BreakpointOptions` and `report: BpReport {count, errors,
+    last_error, logged, log_dropped}`. A stop whose condition failed has
+    `stop.paused.condition_error`.
+  - Variables have `macro_module` and `FrameSet::history_of(var)`; frames have
+    `generated: Option<Generated {macro_module, line, file, file_line}>`.
+- **Trust.** `SessionConfig::trust` (an `ide_mix::TrustedProject`). Without it, or once it
+  is revoked, `evaluate`, and options with a condition or a log message, fail with
+  `Failed { code: Some(EVALUATION_OFF) }`; hit counts and value pages of variables still
+  work (no user code runs). The session sends DEBUG_OPTIONS `evaluate => true` at each
+  attach, before the breakpoints, and `false` as soon as it sees the trust revoked.
