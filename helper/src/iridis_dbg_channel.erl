@@ -6,8 +6,9 @@
 %% the engine the helper's secret-name predicate. A DAP adapter or another transport would
 %% be a module like this one, beside it; the engine does not change.
 %%
-%% Host strings never become atoms, except a module name whose .beam is on the code path:
-%% the atom then names real code, and loading it would create it anyway (ADR 0525).
+%% Host strings never become atoms (the helper imports no atom-making BIF): a module name is
+%% matched by text against the loaded modules, else taken from the .beam of that name on
+%% the code path (`beam_lib:info/1` reads the module's own atom from the file; ADR 0525).
 %% Message schema: docs/debug-protocol.md (version 1).
 -module(iridis_dbg_channel).
 
@@ -133,7 +134,7 @@ decode(?M_MODULES_CHANGED, P) ->
     case maps:get(modules, P, all) of
         all -> {ok, {modules_changed, all}};
         L when is_list(L), length(L) =< 1024 ->
-            {ok, {modules_changed, [M || B <- L, {ok, M} <- [existing(B)]]}};
+            {ok, {modules_changed, [M || B <- L, {ok, M} <- [loaded(B)]]}};
         _ -> {error, ?E_BAD_REQUEST, <<"modules must be all or a list of names">>}
     end;
 decode(_, _) ->
@@ -164,23 +165,40 @@ scope({name, N}) when is_binary(N), byte_size(N) =< 255 -> {ok, {name, N}};
 scope(_) -> error.
 
 module_atom(B) ->
-    case existing(B) of
+    case loaded(B) of
         {ok, M} -> {ok, M};
         error ->
             case binary:match(B, [<<"/">>, <<"\\">>, <<0>>]) of
                 nomatch ->
                     case code:where_is_file(binary_to_list(B) ++ ".beam") of
                         non_existing -> error;
-                        _ -> {ok, binary_to_atom(B, utf8)}
+                        Path -> from_beam(B, Path)
                     end;
                 _ ->
                     error
             end
     end.
 
-existing(B) when is_binary(B) ->
-    try {ok, binary_to_existing_atom(B, utf8)}
-    catch _:_ -> error
+from_beam(B, Path) ->
+    case beam_lib:info(Path) of
+        Info when is_list(Info) ->
+            case lists:keyfind(module, 1, Info) of
+                {module, M} ->
+                    case atom_to_binary(M, utf8) =:= B of
+                        true -> {ok, M};
+                        false -> error
+                    end;
+                false -> error
+            end;
+        _ ->
+            error
+    end.
+
+%% A loaded module whose name is B.
+loaded(B) when is_binary(B) ->
+    case [M || {M, _} <- code:all_loaded(), atom_to_binary(M, utf8) =:= B] of
+        [M | _] -> {ok, M};
+        [] -> error
     end;
-existing(_) ->
+loaded(_) ->
     error.

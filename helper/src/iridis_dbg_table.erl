@@ -19,7 +19,7 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([build/2, lookup/4, analyse/1, resolve/3, parent/1, capture_line/3]).
+-export([build/2, lookup/4, analyse/1, resolve/3, parent/1, in_family/2, capture_line/3]).
 
 -type entry() :: #{vars := [{binary(), term()}], frame_size := non_neg_integer() | none,
                    calls := list()}.
@@ -175,40 +175,42 @@ is_capture(_, _) -> false.
 -spec capture_line(map(), {atom(), arity()}, pos_integer()) -> boolean().
 capture_line(#{captures := C}, FA, Line) ->
     case parent(FA) of
-        {fn, Parent} ->
+        {fn, {Name, Arity}} ->
             lists:any(fun({Lo, Hi}) -> Line >= Lo andalso Line =< Hi end,
-                      maps:get(Parent, C, []));
+                      lists:append([Rs || {F, A} := Rs <- C, A =:= Arity,
+                                          atom_to_list(F) =:= Name]));
         _ ->
             false
     end;
 capture_line(_, _, _) ->
     false.
 
-%% '-get_product!/1-fun-0-' -> {fn, {'get_product!', 1}}; other names -> {def, FA}.
--spec parent({atom(), arity()}) -> {fn | def, {atom(), arity()}}.
-parent({F, A}) ->
-    S = atom_to_list(F),
-    case S of
+%% '-get_product!/1-fun-0-' -> {fn, {"get_product!", 1}} (the parent's name as text: the
+%% helper never creates or looks up atoms from strings); other names -> def.
+-spec parent({atom(), arity()}) -> {fn, {string(), arity()}} | def.
+parent({F, _A}) ->
+    case atom_to_list(F) of
         [$- | Rest] ->
             case string:split(Rest, "-fun-", trailing) of
                 [Head, _N] ->
                     case string:split(Head, "/", trailing) of
                         [Name, Ar] ->
                             case ?TRY(list_to_integer(Ar)) of
-                                Arity when is_integer(Arity) ->
-                                    case ?TRY(list_to_existing_atom(Name)) of
-                                        P when is_atom(P) -> {fn, {P, Arity}};
-                                        _ -> {def, {F, A}}
-                                    end;
-                                _ -> {def, {F, A}}
+                                Arity when is_integer(Arity) -> {fn, {Name, Arity}};
+                                _ -> def
                             end;
-                        _ -> {def, {F, A}}
+                        _ -> def
                     end;
-                _ -> {def, {F, A}}
+                _ -> def
             end;
         _ ->
-            {def, {F, A}}
+            def
     end.
+
+%% Is FA the function Of itself, or a fun lifted out of it?
+-spec in_family({atom(), arity()}, {atom(), arity()}) -> boolean().
+in_family(FA, FA) -> true;
+in_family(FA, {OfF, OfA}) -> parent(FA) =:= {fn, {atom_to_list(OfF), OfA}}.
 
 %% ---------------------------------------------------------------------------------------
 %% Breakpoint line resolution
@@ -216,7 +218,7 @@ parent({F, A}) ->
 next_line(_Line, [], _ByFun) ->
     {unverified, no_code_at_or_after_line};
 next_line(Line, [Inner | Outer], ByFun) ->
-    Family = [FA || FA <- maps:keys(ByFun), FA =:= Inner orelse parent(FA) =:= {fn, Inner}],
+    Family = [FA || FA <- maps:keys(ByFun), in_family(FA, Inner)],
     Later = lists:usort([L || FA <- Family, L <- maps:keys(maps:get(FA, ByFun)), L > Line]),
     case Later of
         [Next | _] ->
