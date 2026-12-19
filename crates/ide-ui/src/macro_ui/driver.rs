@@ -1,5 +1,5 @@
-//! The `macro.expand` driver (C-18; `docs/perf/c-18-macro-viewer.md`): measures the macro
-//! viewer end to end in the app, and leaves it on screen for screenshots.
+//! The `macro.expand` driver (C-18, C-18b; `docs/perf/c-18b-macro-realtime.md`): measures
+//! the macro viewer end to end in the app, and leaves it on screen for screenshots.
 //!
 //! `IRIDIS_PERF_MACRO=<file>:<line>:<column>` (file relative to the opened folder, which
 //! must be trusted: `IRIDIS_TRUST_FOR_PERF=1`). Once the toolchain is ready the app opens
@@ -7,17 +7,24 @@
 //! scratch VM's boot). Then it types `IRIDIS_PERF_MACRO_TYPE` (default a space) at the
 //! cursor through `Window::dispatch_keystroke`, the same path as a key press, waits for the
 //! panel, removes it with Backspace, waits again, `IRIDIS_PERF_MACRO_EDITS` times (default
-//! 20). For each edit it records, from the moment the debounce fired (typing paused for
-//! [`MACRO_PAUSE`](crate::workspace::MACRO_PAUSE)):
+//! 20). For each edit it records:
 //!
-//! - `applied`: the answer swapped into the panel (VM, decode, highlighting parse, the
-//!   panel's update);
-//! - `painted`: the end of the frame that shows it (`pause_to_panel`, the `macro.expand`
-//!   metric);
+//! - `applied`: from the request's send to the answer swapped into the panel (VM, decode,
+//!   highlighting parse, the panel's update);
+//! - `send_to_panel`: from the send to the end of the frame that shows it;
+//! - `key_to_panel`: from the last keystroke to the end of the frame that shows the
+//!   expansion of the buffer as it is after that keystroke (a *confirmed* answer: one for an
+//!   older buffer does not count). This is the `macro.expand` metric (ADR 0583).
 //!
-//! and the time from the last keystroke to that frame (`key_to_panel`, which includes the
-//! pause). `IRIDIS_PERF_MACRO_HOVER=1` then highlights the first `unquote` that produced
-//! output, as a hover would. `IRIDIS_PERF_MACRO_OUT=<file>` writes the JSON there;
+//! **Bursts.** `IRIDIS_PERF_MACRO_RATE=<keys per second>` then types
+//! `IRIDIS_PERF_MACRO_BURSTS` bursts (default 5) of `IRIDIS_PERF_MACRO_BURST` keys (default
+//! 20) at that rate, alternating the typed text and Backspace, and records per burst the
+//! lag from its last key to the frame showing the confirmed expansion, the requests sent,
+//! the answers applied, and requests sent while another was in flight (`superseded`,
+//! expected 0: latest wins, ADR 0580).
+//!
+//! `IRIDIS_PERF_MACRO_HOVER=1` then highlights the first `unquote` that produced output, as
+//! a hover would. `IRIDIS_PERF_MACRO_OUT=<file>` writes the JSON there;
 //! `IRIDIS_PERF_MACRO_HOLD=1` keeps the app open afterwards (screenshots), else it quits.
 
 use std::fmt::Write as _;
@@ -37,6 +44,10 @@ pub struct Spec {
     pub hover: bool,
     pub out: Option<std::path::PathBuf>,
     pub hold: bool,
+    /// Bursts: keys per second, keys per burst, bursts.
+    pub rate: Option<f64>,
+    pub burst: usize,
+    pub bursts: usize,
 }
 
 /// The driver's spec, if `IRIDIS_PERF_MACRO` is set.
@@ -60,6 +71,15 @@ pub fn spec() -> Option<&'static Spec> {
             hover: var("IRIDIS_PERF_MACRO_HOVER").is_some(),
             out: var("IRIDIS_PERF_MACRO_OUT").map(Into::into),
             hold: var("IRIDIS_PERF_MACRO_HOLD").is_some(),
+            rate: var("IRIDIS_PERF_MACRO_RATE")
+                .and_then(|n| n.parse().ok())
+                .filter(|r: &f64| *r > 0.0),
+            burst: var("IRIDIS_PERF_MACRO_BURST")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(20),
+            bursts: var("IRIDIS_PERF_MACRO_BURSTS")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(5),
         })
     })
     .as_ref()
@@ -70,7 +90,7 @@ pub fn spec() -> Option<&'static Spec> {
 pub struct Applied {
     /// Answers applied so far (this one included).
     pub count: u64,
-    /// The debounce fired.
+    /// The request was sent.
     pub fired: Instant,
     /// Swapped into the panel.
     pub applied: Instant,
@@ -78,6 +98,23 @@ pub struct Applied {
     pub painted: Option<Instant>,
     /// It was an expansion (not an error).
     pub expanded: bool,
+    /// It was made from the buffer as it is now (a confirmed answer).
+    pub current: bool,
+}
+
+/// One burst of keys at a fixed rate.
+#[derive(Clone, Copy, Debug)]
+pub struct Burst {
+    /// Last key to the frame showing the confirmed expansion.
+    pub lag: Option<Duration>,
+    /// Requests sent from the first key to the confirmed answer.
+    pub requests: u64,
+    /// Answers applied in that time.
+    pub answers: u64,
+    /// Requests sent while another was in flight (superseded).
+    pub superseded: u64,
+    /// The keys were typed over this long.
+    pub typing: Duration,
 }
 
 /// The keystrokes that type `text` (`\n` is Enter).
@@ -113,6 +150,8 @@ pub fn report(
     first: Option<Duration>,
     boot: Option<Duration>,
     edits: &[(Applied, Instant)],
+    bursts: &[Burst],
+    rate: Option<f64>,
 ) -> String {
     let pick = |f: &dyn Fn(&(Applied, Instant)) -> Option<f64>| -> Vec<f64> {
         let mut v: Vec<f64> = edits.iter().filter_map(f).collect();
@@ -133,19 +172,44 @@ pub fn report(
     );
     for (name, v) in [
         ("applied", &applied),
-        ("pause_to_panel", &painted),
+        ("send_to_panel", &painted),
         ("key_to_panel", &key),
     ] {
-        let _ = writeln!(
+        let _ = writeln!(s, "  \"{name}_ms\": {},", stats(v));
+    }
+    let mut lags: Vec<f64> = bursts.iter().filter_map(|b| b.lag.map(ms)).collect();
+    lags.sort_by(f64::total_cmp);
+    let _ = writeln!(s, "  \"burst_rate\": {},", rate.unwrap_or(0.0));
+    let _ = writeln!(s, "  \"burst_lag_ms\": {},", stats(&lags));
+    s.push_str("  \"bursts\": [");
+    for (i, b) in bursts.iter().enumerate() {
+        if i > 0 {
+            s.push_str(", ");
+        }
+        let _ = write!(
             s,
-            "  \"{name}_ms\": {{\"p50\": {}, \"p95\": {}, \"max\": {}}},",
-            pct(v, 0.5),
-            pct(v, 0.95),
-            v.last().copied().unwrap_or(-1.0)
+            "{{\"lag_ms\": {}, \"typing_ms\": {}, \"requests\": {}, \"answers\": {}, \"superseded\": {}}}",
+            b.lag.map_or(-1.0, ms),
+            ms(b.typing),
+            b.requests,
+            b.answers,
+            b.superseded
         );
     }
-    let _ = writeln!(s, "  \"pause_ms\": {}", ms(crate::workspace::MACRO_PAUSE));
-    s.push('}');
+    s.push_str("]\n}");
+    s
+}
+
+fn stats(v: &[f64]) -> String {
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        "{{\"p50\": {}, \"p95\": {}, \"max\": {}, \"n\": {}}}",
+        pct(v, 0.5),
+        pct(v, 0.95),
+        v.last().copied().unwrap_or(-1.0),
+        v.len()
+    );
     s
 }
 

@@ -40,6 +40,32 @@ const EXAMPLE_ROWS_MAX: Rems = rems(8.25);
 const ERROR_MAX: Rems = rems(16.);
 /// Underlines of hygiene marks.
 const HAIRLINE: Pixels = px(1.);
+/// The largest change (bytes removed plus added) applied to the output as a difference;
+/// larger ones replace the text with the worker's parse (the incremental reparse of a span
+/// this size costs about a frame on this thread, ADR 0431's `DETACH_BYTES`).
+const DIFF_APPLY_MAX: usize = 16 * 1024;
+
+/// The span of `old` that differs from `new` and the span of `new` that replaces it: the
+/// common prefix and suffix are left out, on character boundaries.
+fn diff_span(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    while !old.is_char_boundary(pre) || !new.is_char_boundary(pre) {
+        pre -= 1;
+    }
+    let max_suf = a.len().min(b.len()) - pre;
+    let mut suf = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_suf)
+        .take_while(|(x, y)| x == y)
+        .count();
+    while !old.is_char_boundary(a.len() - suf) || !new.is_char_boundary(b.len() - suf) {
+        suf -= 1;
+    }
+    (pre..a.len() - suf, pre..b.len() - suf)
+}
 
 /// What the user did in the panel.
 pub enum MacroPanelEvent {
@@ -266,9 +292,13 @@ impl MacroPanel {
         }
     }
 
-    /// Shows an expansion. `parse` is its highlighting parse (made off the UI thread). The
-    /// text is replaced only when it changed, so the scroll position survives re-expansions
-    /// that give the same code.
+    /// Shows an expansion. `parse` is its highlighting parse (made off the UI thread).
+    ///
+    /// Only the difference to the text shown is applied (ADR 0581): one `replace` of the
+    /// span from the first changed byte to the last, which the output's highlighter reparses
+    /// incrementally, so only that region is highlighted again and the scroll position and
+    /// selection stay. A first expansion, or a change too large for an incremental reparse
+    /// on this thread, replaces the whole text with the worker's parse instead.
     pub fn show(
         &mut self,
         expansion: Arc<Expansion>,
@@ -277,18 +307,52 @@ impl MacroPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let same_text = self
-            .expansion
-            .as_ref()
-            .is_some_and(|e| e.text == expansion.text);
-        if !same_text {
-            let text = SharedString::from(expansion.text.clone());
+        let old = self.expansion.as_ref().map_or("", |e| e.text.as_str());
+        let same_call = self.expansion.as_ref().is_some_and(|e| {
+            (&e.call.module, &e.call.name, e.call.line)
+                == (&expansion.call.module, &expansion.call.name, expansion.call.line)
+        });
+        if old != expansion.text {
+            // Another call starts at the top, as a new document.
+            let span = (same_call && !old.is_empty())
+                .then(|| diff_span(old, &expansion.text))
+                .filter(|(r, n)| r.len() + n.len() <= DIFF_APPLY_MAX);
             self.output.update(cx, |s, cx| {
-                if let Some(p) = parse {
-                    let parse = crate::editor::syntax::DocParse::new(p, false);
-                    s.set_highlighter_factory(crate::editor::syntax::factory(parse), cx);
+                let y = s.scroll_y_f64();
+                match span {
+                    Some((range, new)) => {
+                        let text = &expansion.text[new.clone()];
+                        let (at, removed, added) = (range.start, range.len(), new.len());
+                        let map = |o: usize| {
+                            if o <= at {
+                                o
+                            } else if o >= at + removed {
+                                o - removed + added
+                            } else {
+                                at + added
+                            }
+                        };
+                        let selections: Vec<(Range<usize>, bool)> = s
+                            .selections()
+                            .into_iter()
+                            .map(|(r, rev)| (map(r.start)..map(r.end), rev))
+                            .collect();
+                        s.set_selected_range(range, cx);
+                        s.replace(text.to_owned(), window, cx);
+                        s.set_selections(selections, cx);
+                    }
+                    None => {
+                        if let Some(p) = parse {
+                            let parse = crate::editor::syntax::DocParse::new(p, false);
+                            s.set_highlighter_factory(crate::editor::syntax::factory(parse), cx);
+                        }
+                        s.set_value(SharedString::from(expansion.text.clone()), window, cx);
+                    }
                 }
-                s.set_value(text, window, cx);
+                // The same call's code stays where it was on screen.
+                if same_call {
+                    s.set_scroll_y_f64(y, cx);
+                }
             });
         }
         self.expansion = Some(expansion);
@@ -1066,7 +1130,27 @@ impl MacroPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{WIDTH, WIDTH_RANGE};
+    use super::{WIDTH, WIDTH_RANGE, diff_span};
+
+    #[test]
+    fn the_difference_is_one_span() {
+        let d = |a: &str, b: &str| {
+            let (r, n) = diff_span(a, b);
+            let mut out = a[..r.start].to_owned();
+            out.push_str(&b[n.clone()]);
+            out.push_str(&a[r.end..]);
+            assert_eq!(out, b);
+            (r, n)
+        };
+        assert_eq!(d("def a do\n  500\nend", "def a do\n  -500\nend"), (11..11, 11..12));
+        assert_eq!(d("abc", "abc"), (3..3, 3..3));
+        assert_eq!(d("aaa", "aa"), (2..3, 2..2));
+        assert_eq!(d("", "x"), (0..0, 0..1));
+        // Never inside a character.
+        let (r, n) = d("x\u{e9}y", "x\u{e8}y");
+        assert_eq!((r, n), (1..3, 1..3));
+        d("\u{1F600}\u{1F600}", "\u{1F600}\u{1F601}\u{1F600}");
+    }
 
     #[test]
     fn widths_are_ordered() {

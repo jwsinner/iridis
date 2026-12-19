@@ -65,7 +65,6 @@ mod iterate_flow;
 mod lsp_ui;
 #[path = "workspace_macro.rs"]
 mod macro_flow;
-pub(crate) use macro_flow::MACRO_PAUSE;
 #[path = "new_project/workspace_glue.rs"]
 mod new_project_flow;
 #[path = "refactor/workspace_glue.rs"]

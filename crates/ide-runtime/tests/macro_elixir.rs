@@ -582,3 +582,161 @@ fn phoenix_use_and_schema() {
         lat.iter().max().unwrap()
     );
 }
+
+/// One measured expansion: the VM's own timings, the channel round trip and the host's
+/// decode (C-18b's breakdown, `docs/perf/c-18b-macro-realtime.md`).
+#[derive(Clone, Copy)]
+struct Sample {
+    t: ide_runtime::macros::Timings,
+    /// Send to reply (the VM's work plus the channel).
+    vm: Duration,
+    /// Submit to decoded.
+    total: Duration,
+}
+
+impl Svc {
+    fn sample(&mut self, req: ExpandRequest) -> (Expansion, Sample) {
+        self.serial += 1;
+        let serial = self.serial;
+        self.svc.as_ref().unwrap().expand(serial, req);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(ServiceEvent::Done {
+                    serial: s,
+                    result,
+                    latency,
+                    vm,
+                }) if s == serial => match *result.expect("service error") {
+                    Outcome::Expanded(e) => {
+                        let t = e.timings;
+                        return (
+                            e,
+                            Sample {
+                                t,
+                                vm,
+                                total: latency,
+                            },
+                        );
+                    }
+                    Outcome::Failed(err) => panic!("expansion failed: {err:?}"),
+                },
+                Ok(_) => {}
+                Err(_) => panic!("no answer in 60 s"),
+            }
+        }
+    }
+}
+
+fn report(name: &str, samples: &[Sample]) {
+    let us = |f: &dyn Fn(&Sample) -> u64| -> (u64, u64, u64) {
+        let mut v: Vec<u64> = samples.iter().map(f).collect();
+        v.sort_unstable();
+        let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
+        (p(0.5), p(0.95), *v.last().unwrap())
+    };
+    let rows: [(&str, &dyn Fn(&Sample) -> u64); 8] = [
+        ("macro module compile", &|s| s.t.macro_us),
+        ("caller up to the call", &|s| {
+            s.t.caller_us.saturating_sub(s.t.expand_us)
+        }),
+        ("expansion levels", &|s| s.t.expand_us),
+        ("two prints + markers", &|s| s.t.format_us),
+        ("VM total", &|s| s.t.total_us),
+        ("channel (send->reply - VM)", &|s| {
+            (s.vm.as_micros() as u64).saturating_sub(s.t.total_us)
+        }),
+        ("host decode + map", &|s| {
+            (s.total.as_micros() as u64).saturating_sub(s.vm.as_micros() as u64)
+        }),
+        ("submit -> decoded", &|s| s.total.as_micros() as u64),
+    ];
+    eprintln!("breakdown {name} ({} runs), us p50 / p95 / max:", samples.len());
+    for (label, f) in rows {
+        let (a, b, c) = us(f);
+        eprintln!("  {label:<28} {a:>7} {b:>7} {c:>7}");
+    }
+}
+
+/// C-18b: where an authoring edit's time goes, part by part, on both fixtures.
+#[test]
+#[ignore = "needs Elixir and IRIDIS_ELIXIR_TESTS=1 (phoenix also IRIDIS_PHOENIX_FIXTURE)"]
+fn authoring_latency_breakdown() {
+    if !enabled() {
+        return;
+    }
+    let runs: usize = std::env::var("IRIDIS_MACRO_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let (root, build) = library();
+    let caller = root.join("lib/sample_bank/interest_scheduler.ex");
+    let macros_path = root.join("lib/sample_bank/macros.ex");
+    let macros = std::fs::read_to_string(&macros_path).unwrap();
+    let edited = macros.replace("do: unquote(value)", "do: -unquote(value)");
+    assert_ne!(edited, macros);
+    {
+        let mut s = Svc::start(root, Some(build), "test");
+        let mut v = Vec::new();
+        for i in 0..runs + 4 {
+            let text = if i % 2 == 0 { &edited } else { &macros };
+            let (e, smp) = s.sample(ExpandRequest {
+                macro_module: Some(Source {
+                    path: macros_path.clone(),
+                    text: Some(Arc::from(text.as_str())),
+                }),
+                target: Some("SampleBank.Macros".into()),
+                ..request(at(caller.clone(), None, 11, 3))
+            });
+            if i % 2 == 0 {
+                assert_eq!(e.text, "def max_rate_bps() do\n  -500\nend");
+            }
+            // The first few warm the VM's code paths.
+            if i >= 4 {
+                v.push(smp);
+            }
+        }
+        report("library defconst authoring", &v);
+    }
+    let Some(dir) = std::env::var_os("IRIDIS_PHOENIX_FIXTURE") else {
+        eprintln!("phoenix skipped: set IRIDIS_PHOENIX_FIXTURE");
+        return;
+    };
+    let root = PathBuf::from(dir).canonicalize().unwrap();
+    let controller = root.join("lib/shop_web/controllers/product_controller.ex");
+    let web = root.join("lib/shop_web.ex");
+    let web_text = std::fs::read_to_string(&web).unwrap();
+    let edited = web_text.replacen(
+        "      import Plug.Conn\n      unquote(verified_routes())",
+        "      import Plug.Conn, warn: false\n      unquote(verified_routes())",
+        1,
+    );
+    assert_ne!(edited, web_text);
+    let mut s = Svc::start(&root, None, "dev");
+    let mut v = Vec::new();
+    let mut c = Vec::new();
+    for i in 0..runs + 4 {
+        let text = if i % 2 == 0 { &edited } else { &web_text };
+        let (e, smp) = s.sample(ExpandRequest {
+            macro_module: Some(Source {
+                path: web.clone(),
+                text: Some(Arc::from(text.as_str())),
+            }),
+            target: Some("ShopWeb".into()),
+            ..request(at(controller.clone(), None, 2, 3))
+        });
+        if i % 2 == 0 {
+            assert!(e.text.contains("import Plug.Conn, warn: false"), "{}", e.text);
+        }
+        if i >= 4 {
+            v.push(smp);
+        }
+        let (_, smp) = s.sample(request(at(controller.clone(), None, 2, 3)));
+        if i >= 4 {
+            c.push(smp);
+        }
+    }
+    report("phoenix controller/0 authoring", &v);
+    report("phoenix `use ShopWeb, :controller` call site", &c);
+}
