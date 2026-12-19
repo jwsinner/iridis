@@ -1067,7 +1067,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - **Decisions:** ADRs 0490–0495. Exact budget TOML is in ADR 0494, for the lead.
 
 ### DBG-02 — Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables
-**Status:** ready · **Depends on:** DBG-01, E-01, A-11a · **Crates:** `helper/` (new `iridis_dbg*` modules only; existing helper behaviour unchanged), `ide-runtime` (gated test) · **Spec:** DBG-00 · **Budgets:** `debug.instrument` (ADR 0494)
+**Status:** done on Linux, macOS and Windows runs pending (2026-12-19; ADRs 0520–0526, `docs/debug-protocol.md`, `docs/perf/dbg-02-agent.md`; founder steps in `docs/demo/README-macos.md` and `README-windows.md`) · **Depends on:** DBG-01, E-01, A-11a · **Crates:** `helper/` (new `iridis_dbg*` modules only; existing helper behaviour unchanged), `ide-runtime` (gated test) · **Spec:** DBG-00 · **Budgets:** `debug.instrument` (ADR 0494)
 
 **Goal:** The spike's agent (`spikes/dbg-01/agent/iridis_dbg.erl`) made production-grade inside the helper. Breakpoints stop only the process that hits them. Only modules that hold breakpoints are recompiled, and they go back to their `.beam` when the last breakpoint is gone.
 

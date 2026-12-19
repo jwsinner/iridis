@@ -235,6 +235,23 @@ links"), with Mac keys:
 3. Start IEx (from the Run dock or a terminal tab), edit a module, save, then press ⌘⌥R
    (Recompile in IEx). It sends `recompile` only at an idle `iex>` prompt.
 
+## Debugger engine check (DBG-02, pending on macOS)
+
+There is no debugger UI yet (DBG-10). This checks the engine underneath it on your Mac, with
+the same gated test as on Linux. You need a checkout with Rust (as in
+`build-macos-locally.md`), Elixir 1.20.5 on OTP 29 first on `PATH` (the C-14 install, or
+your own), and Hex packages in your local cache (run `mix deps.get` once in a copy of
+`fixtures/phoenix`; the test itself never contacts hex.pm).
+
+```sh
+elixir --version                     # must say "compiled with Erlang/OTP 29"
+IRIDIS_ELIXIR_TESTS=1 cargo test -p ide-runtime --test debug_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `3 passed`, and a `PERF debug.instrument … p95=… ms` line (the budget is 100 ms).
+Please send the whole output, pass or fail. On OTP 27/28 the same command passes with only
+the "no debugger" checks.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |
