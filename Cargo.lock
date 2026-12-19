@@ -4891,6 +4891,7 @@ dependencies = [
  "ide-mix",
  "ide-perf",
  "ide-proc",
+ "md-5",
  "proptest",
  "serde_json",
 ]

@@ -1006,3 +1006,33 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Generation:** runs in a staging folder that is renamed into place. Cancel or failure leaves nothing behind.
   - **Opening:** the new project opens trusted, without the trust dialog.
   - **Verified:** Phoenix + Postgres + Oban passes `mix test`.
+- **C-10 ready to merge** (ADRs 0470–0474, `docs/perf/c-10-iteration.md`). Saving never
+  restarts a VM. The IDE learns that the running app loaded a change from Mix's own compile
+  pub/sub: a loopback listener in `ide-runtime::mix_events`, started with the first session
+  and matched to it by the VM's OS pid. Console output is the fallback for compile errors,
+  `:noop` and Elixir before 1.18. Nothing runs in the user's VM. "Recompile in IEx" types
+  `recompile` only at an empty `iex(N)>` prompt, in trusted folders. Phoenix reloads on the
+  next request as before. The console header and terminal tab show the state: *saved ·
+  Recompile*, *reloaded · 0.16 s*, *compile error* or *compiled elsewhere*. `s2f.app` on
+  phoenix (save → the frame showing *reloaded*): the IDE's share is p95 70 ms on software
+  and 71 ms on Intel at load 7–25. The rest is the Phoenix compile in the VM, 120–135 ms
+  at low load, so the total p50 is 164–187 ms. The perf driver makes its request once the
+  edit is on disk, as a browser's live reload would. The new
+  suite counter `vm.restart` is 0. For the lead: the `s2f-app-phoenix` scenario,
+  `s2f.app.ide` p95 ≤ 100 ms on phoenix, `vm.restart` = 0 on e2e-suite, the manifest
+  entries (ADRs 0472–0473), and a `ctrl-alt-r` Recompile binding for U-01 (ADR 0471).
+- **C-10 merged** (ADRs 0470–0474, `docs/perf/c-10-iteration.md`).
+  - **Saving never restarts a VM.** Reloaded state comes from Mix's own compile broadcast
+    (Elixir 1.18+), counted only from the session's own VM, with console output as the
+    fallback.
+  - **IEx:** "Recompile in IEx" (Ctrl/Cmd+Alt+R, binding applied by the lead) sends
+    `recompile` at an idle prompt, in trusted folders only.
+  - **Phoenix** relies on its code reloader. A badge in the run header shows saved, next
+    request, then reloaded.
+  - **`s2f.app` IDE share:** p95 70 ms on software and 71 ms on Intel, with toolchain
+    compile p50 147 and 245 ms. `vm.restart` was 0 in 44 runs.
+  - **Lead applied** ADRs 0472/0473: the `s2f-app-phoenix` scenario, the `s2f.app.ide`
+    budget (p95 ≤ 100 ms on phoenix), the `vm.restart` budget (0 on e2e-suite), and the
+    manifest entries.
+  - **Follow-ups:** a rare badge race under heavy load, and a per-file "not loaded yet"
+    marker.

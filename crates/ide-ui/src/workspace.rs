@@ -57,6 +57,8 @@ mod git_flow;
 mod hex_flow;
 #[path = "workspace_index.rs"]
 mod index_flow;
+#[path = "workspace_iterate.rs"]
+mod iterate_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
 #[path = "new_project/workspace_glue.rs"]
@@ -193,6 +195,8 @@ pub struct Workspace {
     runtime: runtime_flow::RuntimeUi,
     /// Shells and run configurations: the TERMINAL tab (C-06).
     terminal: terminal_flow::TerminalUi,
+    /// The fast iteration loop: running sessions' reload state, Recompile (C-10).
+    iterate: iterate_flow::IterateUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -259,6 +263,13 @@ impl Workspace {
         let hex = hex_flow::HexUi::new(window, cx);
         let runtime = runtime_flow::RuntimeUi::new(window, cx);
         let terminal = terminal_flow::TerminalUi::new(window, cx);
+        let iterate = iterate_flow::IterateUi::new(window, cx);
+        runtime
+            .service
+            .update(cx, |s, _| s.reload_tx = Some(iterate.tx.clone()));
+        terminal
+            .panel
+            .update(cx, |p, _| p.reload_tx = Some(iterate.tx.clone()));
 
         let subs = vec![
             cx.subscribe_in(
@@ -324,6 +335,7 @@ impl Workspace {
                         this.tests_saved(path, cx);
                         this.hex_file_changed(path, cx);
                         this.fetch_saved(path, window, cx);
+                        this.iterate_saved(path, cx);
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -458,6 +470,7 @@ impl Workspace {
             tests_ui,
             runtime,
             terminal,
+            iterate,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -529,6 +542,7 @@ impl Workspace {
         // The previous folder's run ends with it, and so do its warm-up and fetch panel.
         self.runtime_shutdown(cx);
         self.terminal_folder_closed(cx);
+        self.iterate_folder_closed(cx);
         self.warm_open(cx);
         self.fetch_reset();
         // First: `open` resets the services, and restoring below hands them the probe file.
@@ -1871,6 +1885,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RunAppPlain, window, cx| {
                 this.run_app(crate::runtime_ui::RunKind::Plain, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &Recompile, _, cx| this.recompile(None, cx)))
             .on_action(cx.listener(|this, _: &StopApp, _, cx| {
                 this.runtime.service.update(cx, |s, cx| s.stop(cx))
             }))
@@ -2199,6 +2214,7 @@ fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
                 | "Mix: Run Task…"
                 | "Run"
                 | "Run in IEx"
+                | "Recompile in IEx"
                 | "Run Plain (without the runtime helper)"
                 | "Run Configurations…"
                     if !trusted =>

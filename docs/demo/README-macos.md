@@ -225,6 +225,16 @@ links"), with Mac keys:
   defers the fix). Also try `vim`, `htop` (if installed) and `less` on a long file, a
   selection with the mouse and ⌘C/⌘V, and a run configuration with a secret variable.
 
+## Save and reload without restarting (C-10)
+
+1. Open `fixtures/phoenix` (trusted), start the app's run (`mix phx.server`), and open
+   http://localhost:4000/products.
+2. Edit a template or controller and save. The run's header shows *saved · next request*.
+   Reload the page: the change appears, the header shows *reloaded*, and the VM was never
+   restarted.
+3. Start IEx (from the Run dock or a terminal tab), edit a module, save, then press ⌘⌥R
+   (Recompile in IEx). It sends `recompile` only at an idle `iex>` prompt.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |

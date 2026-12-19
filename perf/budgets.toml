@@ -230,3 +230,23 @@ fixture = "library"
 percentile = 99
 unit = "ms"
 threshold = 33.0
+
+# Save → the running app reflects the change, IDE overhead (C-10, ADR 0472): the save until
+# the edit is on disk, then the Mix compile event's hop to the UI thread, the session's state
+# and the frame that draws "reloaded"; the Phoenix compile in the running VM (after the
+# request a browser's live reload makes) is toolchain time (ADR 0111). Measured by the
+# perf-e2e scenario `s2f-app-phoenix`: p95 71 ms on Intel, 70 ms on software (load 7–25).
+[[budget]]
+metric = "s2f.app.ide"
+fixture = "phoenix"
+percentile = 95
+unit = "ms"
+threshold = 100.0
+
+# A VM start beyond the first in one perf-e2e run (C-10, ADR 0473): saving, recompiling and
+# the code reloader never restart the user's VM. Counted from `run.vm_started` over the suite.
+[[budget]]
+metric = "vm.restart"
+fixture = "e2e-suite"
+unit = "count"
+threshold = 0.0

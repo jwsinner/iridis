@@ -46,7 +46,7 @@ spec = "§11.1 item 3"
 description = "Small Phoenix app: router, controller, context, schema, HEEx and LiveView component with attr/slot, verified routes, tests, formatter plugin, esbuild/tailwind watchers; DB-free subset. Its deps are not committed (mix.lock is)"
 licence = "LicenseRef-Proprietary (Iridis)"
 size = "see fixtures/phoenix/README.md"
-budgets = ["warm.first_run", "warm.yield.handover"]
+budgets = ["warm.first_run", "warm.yield.handover", "s2f.app.ide"]
 produced_by = "committed"
 
 [[fixture]]
@@ -234,10 +234,10 @@ produced_by = "cargo xtask perf-e2e --scenario launch-empty"
 [[fixture]]
 name = "e2e-suite"
 kind = "harness"
-spec = "§3.2 compile.redundant"
+spec = "§3.2 compile.redundant; C-10 vm.restart"
 description = "All perf/e2e.toml scenarios together"
 licence = "n/a"
-budgets = ["compile.redundant"]
+budgets = ["compile.redundant", "vm.restart"]
 produced_by = "cargo xtask perf-e2e"
 
 [[fixture]]

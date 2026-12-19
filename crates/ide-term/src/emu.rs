@@ -654,6 +654,29 @@ impl Emu {
         r.text
     }
 
+    /// The text of the row the cursor is on in the live screen (not the scrolled view),
+    /// trailing blanks dropped, and the cursor's column: what an IEx prompt check reads
+    /// (C-10, `ide_mix::reload::prompt_state`).
+    pub fn cursor_line(&self) -> (String, u16) {
+        let grid = self.term.grid();
+        let p = grid.cursor.point;
+        let row = &grid[p.line];
+        let mut s = String::new();
+        for c in 0..grid.columns() {
+            let cell: &Cell = &row[Column(c)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            s.push(if cell.c == '\t' { ' ' } else { cell.c });
+        }
+        let len = s.trim_end().len();
+        s.truncate(len);
+        (s, p.column.0.min(u16::MAX as usize) as u16)
+    }
+
     /// Copies what changed since the last snapshot into `frame`. Returns true if anything
     /// visible changed.
     pub fn snapshot(&mut self, frame: &mut Frame) -> bool {
