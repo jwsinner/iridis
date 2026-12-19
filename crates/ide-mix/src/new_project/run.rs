@@ -223,9 +223,15 @@ impl NeutralDir {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        let b = {
+            let mut b = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b
+        };
+        // Windows: the user's temp folder is already private to the user.
+        #[cfg(not(unix))]
+        let b = std::fs::DirBuilder::new();
         // `create` (not `create_all`) fails if it exists: nobody else's folder is used.
         b.create(&p)?;
         Ok(Self(p))

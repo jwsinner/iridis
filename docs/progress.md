@@ -988,3 +988,12 @@ Running log of ticket work, decisions and deviations, newest first.
   - **B-07:** themes (light, dark, follow system), UI zoom, settings.txt applied live, a user keymap, and per-OS default bindings.
   - **Cost:** first frame +0.9 / +1.6 ms paired median (llvmpipe / Intel, 50 pairs each), `edit.input` unchanged, binary +0.37 %.
   - **Awaiting:** the founder's macOS judgement.
+- **C-16 New Project wizard** (ADRs 0480–0487, `docs/perf/c-16-new-project.md`): an Initializr for Elixir.
+  - **Where:** File → New Project… (macOS menu), the welcome screen's New Project… button, and the palette. One page in the editor area, built on the U-01 design system (token lint clean with no allowlist entry; Cancel then Create in a footer that never scrolls; Enter in a field creates).
+  - **Templates:** Phoenix (`mix phx.new`: database or none, HTML, LiveView, Tailwind, esbuild, mailer, dashboard, gettext, binary IDs, AGENTS.md, Cowboy, umbrella) and Elixir (`mix new`, `--sup`, `--umbrella`). Flags are kept only if the installed generator's `mix help` lists them, so new generator releases need no code.
+  - **Packages:** Hex search plus a curated catalog. A package whose release requires `igniter` gets an "Igniter installer" badge and goes through `mix igniter.new --install`; others are added to `mix.exs` by the dependency planner. Dev and test tools get `only` and `runtime: false`.
+  - **Preview:** the exact command (the one that runs), the steps, and the predicted file tree, which gated tests check against real `mix new` and five `mix phx.new` option sets.
+  - **Prerequisites:** Hex, Rebar3 and the `phx_new` / `igniter_new` archives as Required rows with the exact command, installed only on click; missing Elixir opens the C-14 doctor.
+  - **Safety:** the project is built in a hidden staging folder beside the target and renamed into place; Cancel or a failure leaves nothing. Create is the consent: the new folder is trusted, then opened, so the trust modal (ADR 0455) does not appear; `mix deps.get` runs as a job.
+  - **Verified:** Phoenix + PostgreSQL + Oban through the page (58 s with network; Oban's installer added config, supervision child and migration) passes `mix test` (5 passed, PostgreSQL 17 in a throwaway container); `mix new --sup` generates, opens trusted and passes `mix test`. Wizard opens in 50–82 ms to its first frame (debug build, llvmpipe).
+  - Screenshots: `docs/demo/img/c16-*.png`. Nothing on the open path; no budgets added; `perf check-budgets` valid.

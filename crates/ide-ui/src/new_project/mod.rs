@@ -1042,6 +1042,8 @@ fn package_facts(name: &str) -> (String, Result<(String, String, bool), String>)
 const SETTINGS_WIDTH: Pixels = px(460.);
 /// The width of a field label in the Project section ("Location").
 const FIELD_LABEL: Rems = rems(4.5);
+/// Output lines shown on the page (the newest).
+const SHOWN_LINES: usize = 32;
 /// One level of indentation in the predicted file tree.
 const TREE_INDENT: f32 = 0.875;
 
@@ -2018,8 +2020,8 @@ impl NewProjectView {
             .bg(p.inset)
             .border_1()
             .border_color(p.border);
-        // The last lines (the view scrolls; older ones are in the IDE log).
-        let skip = self.log.len().saturating_sub(120);
+        // The newest lines, few enough to stay in view while it runs.
+        let skip = self.log.len().saturating_sub(SHOWN_LINES);
         for l in self.log.iter().skip(skip) {
             log = log.child(div().child(l.clone()));
         }
