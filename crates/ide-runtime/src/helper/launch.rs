@@ -27,7 +27,7 @@ pub const HELPER_VSN: &str = "0.2.0";
 pub const RESTORE_VAR: &str = "IRIDIS_RUNTIME_ERL_AFLAGS";
 
 /// The committed beams (compiled by OTP 27's `erlc +deterministic`).
-pub const BEAMS: [(&str, &[u8]); 3] = [
+pub const BEAMS: [(&str, &[u8]); 4] = [
     (
         "iridis_helper.beam",
         include_bytes!("../../../../helper/ebin/iridis_helper.beam"),
@@ -39,6 +39,10 @@ pub const BEAMS: [(&str, &[u8]); 3] = [
     (
         "iridis_helper_term.beam",
         include_bytes!("../../../../helper/ebin/iridis_helper_term.beam"),
+    ),
+    (
+        "iridis_helper_scratch.beam",
+        include_bytes!("../../../../helper/ebin/iridis_helper_scratch.beam"),
     ),
 ];
 

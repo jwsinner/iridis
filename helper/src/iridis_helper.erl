@@ -28,7 +28,8 @@
 -define(PROTOCOL_VSN, 1).
 %% Capability bits: 1 = node monitor events, 2 = state snapshots, 4 = process metadata,
 %% 8 = incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`; ADR 0292),
-%% 16 = SOURCE (ADR 0295), 32 = STATE `path`/`offset` (ADR 0294).
+%% 16 = SOURCE (ADR 0295), 32 = STATE `path`/`offset` (ADR 0294). Scratch VMs add 64
+%% (macro viewer, iridis_helper_scratch, ADR 0500).
 -define(CAPS, 63).
 %% Largest payload accepted from the host. Requests are small maps.
 -define(MAX_PAYLOAD, 65536).
@@ -101,6 +102,7 @@ start_1() ->
                     %% Load every helper module now: Mix may later prune code paths it
                     %% does not know about, and the helper must keep working.
                     [{module, _} = code:ensure_loaded(M) || M <- modules()],
+                    ok = iridis_helper_scratch:enable(),
                     Pid = spawn(?MODULE, init, [{Port, Token}]),
                     %% Registration can only fail if another helper raced us.
                     catch register(?MODULE, Pid),
@@ -126,7 +128,7 @@ restore_erl_aflags() ->
     end,
     os:unsetenv(Var).
 
-modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term].
+modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term, iridis_helper_scratch].
 
 report(Text) ->
     catch io:put_chars(standard_error, ["iridis_helper: ", Text, "\n"]),
@@ -165,7 +167,8 @@ connect(PortS, TokenS) ->
 
 handshake(S, Token) ->
     Agent = iolist_to_binary(["iridis_helper/", ?VSN, " OTP-", erlang:system_info(otp_release)]),
-    Hello = <<"IRCH", 1:16, 1:16, ?PROTOCOL:16, ?PROTOCOL_VSN:16, ?CAPS:64, ?MAX_PAYLOAD:32,
+    Caps = ?CAPS bor iridis_helper_scratch:caps(),
+    Hello = <<"IRCH", 1:16, 1:16, ?PROTOCOL:16, ?PROTOCOL_VSN:16, Caps:64, ?MAX_PAYLOAD:32,
               ?ENCODING_ETF:8, 0:24, Token/binary, Agent/binary>>,
     case gen_tcp:send(S, <<?HDR(?KIND_HELLO, 0, 0, 0, 0), Hello/binary>>) of
         ok ->
@@ -303,7 +306,7 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
         false ->
             case decode_params(Payload) of
                 {ok, Params} ->
-                    case iridis_helper_ops:inline(Method, Params) of
+                    case inline(Method, Params) of
                         {reply, Result} ->
                             {ok, reply(Id, Result, St)};
                         worker ->
@@ -311,9 +314,9 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
                             Cache = St#st.cache,
                             {Pid, MRef} =
                                 spawn_monitor(fun() ->
-                                    exit({iridis_result, iridis_helper_ops:run(Method, Params, HostMax, Cache)})
+                                    exit({iridis_result, run(Method, Params, HostMax, Cache)})
                                 end),
-                            Deadline = iridis_helper_ops:deadline(Method, Params),
+                            Deadline = deadline(Method, Params),
                             TRef = erlang:start_timer(Deadline, self(), {deadline, Id}),
                             {ok, St#st{workers = W#{Id => {Pid, MRef, TRef, Method}},
                                        by_mon = ByMon#{MRef => Id}}};
@@ -324,6 +327,23 @@ request(Method, Id, Payload, St = #st{workers = W, by_mon = ByMon}) ->
                     {ok, error_reply(Id, iridis_helper_ops:bad_request(), <<"malformed request parameters">>, <<>>, St)}
             end
     end.
+
+%% Scratch methods (0x03xx) exist only in a scratch VM (iridis_helper_scratch); everything
+%% else is iridis_helper_ops, unchanged.
+inline(Method, _Params) when Method >= 16#0300, Method < 16#0400 ->
+    iridis_helper_scratch:inline(Method);
+inline(Method, Params) ->
+    iridis_helper_ops:inline(Method, Params).
+
+run(Method, Params, _HostMax, _Cache) when Method >= 16#0300, Method < 16#0400 ->
+    iridis_helper_scratch:run(Method, Params);
+run(Method, Params, HostMax, Cache) ->
+    iridis_helper_ops:run(Method, Params, HostMax, Cache).
+
+deadline(Method, Params) when Method >= 16#0300, Method < 16#0400 ->
+    iridis_helper_scratch:deadline(Method, Params);
+deadline(Method, Params) ->
+    iridis_helper_ops:deadline(Method, Params).
 
 %% Request parameters are ETF maps. `safe` refuses to create atoms (or funs), so nothing
 %% the host sends can grow the atom table; host-supplied names are matched against

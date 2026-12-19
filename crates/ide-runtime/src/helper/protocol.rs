@@ -30,6 +30,9 @@ pub const CAP_INCREMENTAL: u64 = 8;
 pub const CAP_SOURCE: u64 = 16;
 /// Capability bits: STATE `path` and `offset` (lazy expansion; ADR 0294).
 pub const CAP_STATE_PATH: u64 = 32;
+/// Capability bit: scratch-VM methods for the macro viewer (`MACRO_PREPARE`, `MACRO_EXPAND`;
+/// ADR 0500). Only a VM started as a scratch VM sends it.
+pub const CAP_SCRATCH: u64 = 64;
 /// Incremental PROCESSES streams per session (`0..STREAMS`).
 pub const STREAMS: u8 = 16;
 /// How long the helper may take for a process-list refresh before it gives up itself.
@@ -53,6 +56,10 @@ pub mod method {
     pub const NODES: u16 = 0x0106;
     /// Source association of modules and functions (spec §8.8.3).
     pub const SOURCE: u16 = 0x0107;
+    /// Compile the macro viewer's expander into a scratch VM (ADR 0500).
+    pub const MACRO_PREPARE: u16 = 0x0301;
+    /// One macro expansion in a scratch VM (ADR 0500).
+    pub const MACRO_EXPAND: u16 = 0x0302;
     /// Event: a node connected.
     pub const EV_NODE_UP: u16 = 0x0201;
     /// Event: a node disconnected.

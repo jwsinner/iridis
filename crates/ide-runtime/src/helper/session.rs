@@ -12,12 +12,13 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SOURCE, CAP_STATE,
-    CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, ENV_PREFIX, NodeEvent,
-    NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION, PathStep,
-    ProcessList, ProcessOptions, ProcessSelection, RuntimeError, SourceInfo, StateOptions,
-    StateSnapshot, Target, method,
+    self, Applications, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SCRATCH, CAP_SOURCE,
+    CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, ENV_PREFIX,
+    NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION,
+    PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError, SourceInfo,
+    StateOptions, StateSnapshot, Target, method,
 };
+use super::term::TermTree;
 use crate::channel::{
     ChannelConfig, ChannelError, CloseReason, Connection, Encoding, ErrorCode, Incoming, Listener,
     Message, Pending, Requester,
@@ -38,7 +39,8 @@ pub fn channel_config() -> ChannelConfig {
             | CAP_PROCESSES
             | CAP_INCREMENTAL
             | CAP_SOURCE
-            | CAP_STATE_PATH,
+            | CAP_STATE_PATH
+            | CAP_SCRATCH,
         // A dev VM's helper sends few events; never let them stall responses.
         overflow: crate::channel::Overflow::DropNewest,
         allow_reconnect: false,
@@ -470,6 +472,20 @@ impl RuntimeClient {
             Duration::from_secs(5) + MARGIN,
             decoder!(protocol::decode_source),
         )
+    }
+
+    /// A scratch-VM request (macro viewer, ADR 0500): `payload` is an ETF map, the answer
+    /// the decoded term. Needs [`CAP_SCRATCH`]: only a VM started as a scratch VM has it.
+    pub(crate) fn scratch(
+        &self,
+        method: u16,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> Result<PendingReply<TermTree>, RuntimeError> {
+        self.require(CAP_SCRATCH, "the macro viewer's scratch methods")?;
+        self.send(method, payload, timeout + MARGIN, |m: &Message| {
+            Ok(TermTree::decode(&m.payload)?)
+        })
     }
 
     fn nodes(&self) -> Result<PendingReply<NodeSnapshot>, RuntimeError> {
