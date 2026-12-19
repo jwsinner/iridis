@@ -453,7 +453,9 @@ pub enum PathStep {
 }
 
 impl PathStep {
-    fn write(&self, w: &mut EtfWriter) {
+    /// Writes the step as the helper reads it (`{elem, I}` or `{key, {Type, K}}`); the
+    /// debugger's VALUE request uses the same steps (DBG-05).
+    pub fn write(&self, w: &mut EtfWriter) {
         match self {
             PathStep::Elem(i) => {
                 w.tuple(2).atom("elem").int(i64::from(*i));
@@ -1200,6 +1202,63 @@ impl StateSnapshot {
     /// Text of an atom of this snapshot.
     pub fn atom(&self, a: AtomId) -> &str {
         self.tree.atom(a)
+    }
+}
+
+/// A bounded value that is not a process state: a debugger variable or evaluation result
+/// (DBG-05, ADR 0577), shown with the same [`TermView`](super::inspect::TermView). It
+/// shares the tree it was decoded with (an EVALUATE answer holds several results).
+#[derive(Clone, Debug)]
+pub struct TermPart {
+    tree: std::sync::Arc<TermTree>,
+    root: NodeId,
+    /// Some part was cut by the bounds.
+    pub truncated: bool,
+    /// Values masked as secrets.
+    pub masked: u32,
+    /// For a page: elements of the collection after it.
+    pub remaining: u64,
+}
+
+impl TermPart {
+    /// The part of `tree` that a `#{value, truncated, masked, remaining}` map at `map`
+    /// describes (`remaining` and `truncated` may be absent).
+    pub fn from_map(tree: std::sync::Arc<TermTree>, map: NodeId) -> Result<TermPart, DecodeError> {
+        let t = &*tree;
+        let root = field(t, map, "value")?;
+        let truncated = t.map_get(map, "truncated").is_some_and(|n| boolean(t, n));
+        let masked = match t.map_get(map, "masked") {
+            Some(n) => uint(t, n, "masked")?.min(u64::from(u32::MAX)) as u32,
+            None => 0,
+        };
+        let remaining = match t.map_get(map, "remaining") {
+            Some(n) => uint(t, n, "remaining")?,
+            None => 0,
+        };
+        Ok(TermPart {
+            tree,
+            root,
+            truncated,
+            masked,
+            remaining,
+        })
+    }
+
+    /// Decodes a payload whose root is such a map (a VALUE answer).
+    pub fn decode(payload: &[u8]) -> Result<TermPart, DecodeError> {
+        let tree = std::sync::Arc::new(TermTree::decode(payload)?);
+        let root = tree.root();
+        TermPart::from_map(tree, root)
+    }
+
+    /// The term tree; the value is at [`TermPart::root`].
+    pub fn tree(&self) -> &TermTree {
+        &self.tree
+    }
+
+    /// The value's node.
+    pub fn root(&self) -> NodeId {
+        self.root
     }
 }
 
