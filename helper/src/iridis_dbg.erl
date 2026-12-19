@@ -59,6 +59,8 @@
 
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
+%% A process paused at a raise (DBG-07) can only continue: the raise happens next.
+-define(RAISE_STOP(Pid, St), (element(1, map_get(why, map_get(Pid, St#st.paused))) =:= raise)).
 
 -export([available/0, status/0, start/2, whereis/0, request/4, call/3]).
 -export([init/4, restorer/1, reader/3]).
@@ -84,7 +86,10 @@
 %% What this engine can do, in `info` (docs/debug-protocol.md, "Features"): the IDE greys
 %% out the rest. Tickets that add a request add its name here (ADR 0550).
 -define(FEATURES, [line_breakpoints, process_scope, continue, frames, detach,
-                   modules_changed, step, run_to_cursor]).
+                   modules_changed, step, run_to_cursor,
+                   %% DBG-07 (iridis_dbg_beam)
+                   mailbox, callers, hold_callers, message_scope, break_on_raise, crash_events,
+                   call_history]).
 %% Retry pending loads and check breakpoint modules' MD5 this often (ADR 0492).
 -define(TICK_MS, 1000).
 %% A reader that has not rendered its previews by then is replaced by the pure fallback.
@@ -133,7 +138,9 @@
     %% Module => when a step last used it (ms): candidates for the linger restore
     step_mods = #{} :: map(),
     %% What a step into may instrument (iridis_dbg_step:policy/1)
-    policy = #{root => undefined, packages => [], linger_ms => ?STEP_LINGER_MS} :: map()
+    policy = #{root => undefined, packages => [], linger_ms => ?STEP_LINGER_MS} :: map(),
+    %% BEAM-only parts (DBG-07): iridis_dbg_beam:start/2
+    beam = #{} :: map()
 }).
 
 %% ---------------------------------------------------------------------------------------
@@ -241,7 +248,8 @@ init(Owner, Opts, Parent, Ref) ->
                     erlang:monitor(process, Guard),
                     Parent ! {Ref, {ok, self()}},
                     loop(#st{owner = Owner, guard = Guard, opts = Opts,
-                             started = erlang:system_time(millisecond)});
+                             started = erlang:system_time(millisecond),
+                             beam = iridis_dbg_beam:start(Owner, Opts)});
                 _ ->
                     Guard ! {stop, self(), self()},
                     Parent ! {Ref, {error, race}},
@@ -285,6 +293,7 @@ handle_1({iridis_dbg_request, Req, ReplyTo, Tag}, St0) ->
     {Reply, St} = try request(Req, {ReplyTo, Tag}, St0)
                   catch error:function_clause -> {{error, bad_request}, St0}
                   end,
+    ok = iridis_dbg_beam:after_request(Req, St#st.bps),
     case Reply of
         noreply -> ok;
         _ -> reply(ReplyTo, Tag, Reply)
@@ -352,27 +361,35 @@ request({continue, Pid}, _From, St) when is_pid(Pid) ->
         false ->
             {{error, not_paused}, St}
     end;
+request({beam, Req}, From, St) ->
+    Ctx = #{paused => St#st.paused,
+            secret => maps:get(secret, St#st.opts, fun iridis_dbg_vars:is_secret/1)},
+    {Reply, Beam} = iridis_dbg_beam:request(Req, From, St#st.beam, Ctx),
+    {Reply, St#st{beam = Beam}};
 request({step, Pid, Kind}, _From, St)
   when is_pid(Pid), Kind =:= over orelse Kind =:= into orelse Kind =:= out ->
     case maps:is_key(Pid, St#st.paused) of
+        true when ?RAISE_STOP(Pid, St) -> {{error, raise_stop}, St};
         true -> step(Pid, Kind, St);
         false -> {{error, not_paused}, St}
     end;
 request({run_to, Pid, M, Line}, _From, St)
   when is_pid(Pid), is_atom(M), is_integer(Line), Line > 0 ->
     case maps:is_key(Pid, St#st.paused) of
+        true when ?RAISE_STOP(Pid, St) -> {{error, raise_stop}, St};
         true -> run_to(Pid, M, Line, St);
         false -> {{error, not_paused}, St}
     end;
 request({step_options, Opts}, _From, St) when is_map(Opts) ->
     Policy = iridis_dbg_step:policy(Opts),
+    ok = iridis_dbg_beam:policy(Policy, St#st.beam),
     {{ok, Policy}, St#st{policy = Policy}};
 request({frames, Pid, Which}, {ReplyTo, Tag}, St)
   when is_pid(Pid), Which =:= top orelse (is_integer(Which) andalso Which >= 0) ->
     case maps:is_key(Pid, St#st.paused) of
         true ->
             W = case Which of
-                    top -> top;
+                    top -> iridis_dbg_beam:which(maps:get(why, maps:get(Pid, St#st.paused)));
                     N -> {frame, N}
                 end,
             {noreply, spawn_reader(Pid, W, {frames, ReplyTo, Tag}, St)};
@@ -388,7 +405,7 @@ request({modules_changed, Which}, _From, St0) when Which =:= all; is_list(Which)
 valid_scope(any) -> true;
 valid_scope(Pid) when is_pid(Pid) -> node(Pid) =:= node();
 valid_scope({name, N}) when is_binary(N) -> byte_size(N) =< 255;
-valid_scope(_) -> false.
+valid_scope(S) -> iridis_dbg_beam:valid_scope(S).
 
 %% ---------------------------------------------------------------------------------------
 %% Breakpoints
@@ -660,6 +677,8 @@ hit(Pid, {M, _, _} = MFA, Line, T, St0) ->
         true ->
             resume_quiet(Pid, St),
             St;
+        false when M =:= iridis_dbg_hook ->
+            raise_hit(Pid, T, St);
         false ->
             case matching_bp(Pid, M, Line, St) of
                 {ok, Key} ->
@@ -696,7 +715,18 @@ in_scope({name, N}, Pid) ->
         {registered_name, A} -> atom_to_binary(A, utf8) =:= N;
         _ -> false
     end;
+in_scope({message, _, _, _} = Sc, Pid) -> iridis_dbg_beam:in_scope(Sc, Pid);
 in_scope(_, _) -> false.
+
+%% A hit at the raise hook (DBG-07, ADR 0602): pause at the raise site, or run on.
+raise_hit(Pid, T, St) ->
+    case iridis_dbg_beam:raise_site(Pid, St#st.beam) of
+        {ok, #{mfa := MFA, line := Line} = Info} ->
+            pause(Pid, MFA, Line, T, {raise, Info}, end_step(Pid, St));
+        skip ->
+            resume_quiet(Pid, St),
+            St
+    end.
 
 %% Why ::= {breakpoint, Key} | {step, Kind, From :: pid() | undefined, TStep}
 pause(Pid, {M, _, _} = MFA, Line, T, Why, St0) ->
@@ -712,7 +742,8 @@ pause(Pid, {M, _, _} = MFA, Line, T, Why, St0) ->
                  paused = (St0#st.paused)#{Pid => #{mfa => MFA, line => Line, t_hit => T,
                                                     mon => Mon, bp => Key, sent => false,
                                                     why => Why, mods => [M]}}},
-    spawn_reader(Pid, top, stop, St1).
+    ok = iridis_dbg_beam:paused(Pid),
+    spawn_reader(Pid, iridis_dbg_beam:which(Why), stop, St1).
 
 spawn_reader(Pid, Which, Purpose, St) ->
     Ctx = #{which => Which, tables => St#st.tables,
@@ -765,7 +796,7 @@ reader_timeout(R, St) ->
 
 deliver(#{purpose := {frames, ReplyTo, Tag}}, Result, St) ->
     case Result of
-        #{frames := _} -> reply(ReplyTo, Tag, {ok, Result});
+        #{frames := Fs} -> reply(ReplyTo, Tag, {ok, Result#{frames := iridis_dbg_beam:strip(Fs)}});
         _ -> reply(ReplyTo, Tag, {error, not_paused})
     end,
     St;
@@ -776,7 +807,7 @@ deliver(#{purpose := stop, pid := Pid}, Result, St) ->
                          #{frames := _} -> Result;
                          _ -> #{frames => [], omitted => 0, approximate => true}
                      end,
-            Ev = (stop_view(Pid, P))#{frames => maps:get(frames, Frames),
+            Ev = (stop_view(Pid, P))#{frames => iridis_dbg_beam:strip(maps:get(frames, Frames)),
                                        frames_omitted => maps:get(omitted, Frames),
                                        approximate => maps:get(approximate, Frames),
                                        t_sent => os:system_time(nanosecond)},
@@ -820,6 +851,9 @@ initial_call(Pid) ->
 stop_view(Pid, #{why := {step, Kind, From, TStep}} = P) ->
     V = maps:remove(breakpoint, paused_view(Pid, P)),
     V#{reason => step, step => #{kind => Kind, from => From, t_step => TStep}};
+stop_view(Pid, #{why := {raise, Info}} = P) ->
+    V = maps:remove(breakpoint, paused_view(Pid, P)),
+    V#{reason => raise, raise => maps:remove(frame, Info)};
 stop_view(Pid, P) ->
     paused_view(Pid, P).
 
@@ -846,6 +880,7 @@ resume(Pid, Why, Extra, St) ->
         {#{mon := Mon}, Paused} ->
             erlang:demonitor(Mon, [flush]),
             St#st.guard ! {resume, self(), Pid},
+            ok = iridis_dbg_beam:resumed(Pid),
             event(resumed, Extra#{pid => Pid, reason => Why}, St),
             St#st{paused = Paused};
         error ->
@@ -860,6 +895,7 @@ down(MRef, Pid, Reason, St) ->
     case maps:find(Pid, St#st.paused) of
         {ok, #{mon := MRef}} ->
             St#st.guard ! {forget, self(), Pid},
+            ok = iridis_dbg_beam:resumed(Pid),
             event(process_exited, #{pid => Pid, reason => Reason}, St),
             St#st{paused = maps:remove(Pid, St#st.paused)};
         _ ->
@@ -1227,6 +1263,7 @@ linger(St0) ->
 %% Detach: lines off, everyone resumed, disk code back, slot freed.
 
 detach(St) ->
+    ok = iridis_dbg_beam:stop(St#st.beam),
     maps:foreach(fun(M, _) ->
                          case ?TRY(erl_debugger:breakpoints(M)) of
                              {ok, ByFun} ->

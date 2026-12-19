@@ -97,7 +97,11 @@ result({error, bad_scope}) ->
     err(?E_BAD_REQUEST, <<"scope must be any, a local pid or {name, Name}">>, #{});
 result({error, too_many_breakpoints}) -> err(?E_BAD_REQUEST, <<"too many breakpoints">>, #{});
 result({error, bad_request}) -> err(?E_BAD_REQUEST, <<"malformed debug request">>, #{});
-result({error, _}) -> err(?E_FAILED, <<"internal debugger error">>, #{}).
+result({error, _} = E) ->
+    case iridis_dbg_channel_beam:result(E) of
+        none -> err(?E_FAILED, <<"internal debugger error">>, #{});
+        Wire -> Wire
+    end.
 
 %% Engine event -> {ok, Method, Payload}.
 -spec encode_event(term()) -> {ok, non_neg_integer(), binary()} | error.
@@ -109,7 +113,7 @@ encode_event({breakpoint_resolved, M}) -> {ok, ?EV_BREAKPOINT_RESOLVED, term_to_
 encode_event({instrument_pending, M}) -> {ok, ?EV_INSTRUMENT_PENDING, term_to_binary(M)};
 encode_event({step_continued, M}) -> {ok, ?EV_STEP_CONTINUED, term_to_binary(M)};
 encode_event({step_ended, M}) -> {ok, ?EV_STEP_ENDED, term_to_binary(M)};
-encode_event(_) -> error.
+encode_event(E) -> iridis_dbg_channel_beam:encode_event(E).
 
 %% Method + parameter map -> engine request.
 -spec decode(non_neg_integer(), map()) -> {ok, iridis_dbg:request()} | {error, non_neg_integer(), binary()}.
@@ -167,6 +171,8 @@ decode(?M_MODULES_CHANGED, P) ->
             {ok, {modules_changed, [M || B <- L, {ok, M} <- [loaded(B)]]}};
         _ -> {error, ?E_BAD_REQUEST, <<"modules must be all or a list of names">>}
     end;
+decode(M, P) when M >= 16#0320, M =< 16#032F ->
+    iridis_dbg_channel_beam:decode(M, P);
 decode(_, _) ->
     {error, ?E_UNKNOWN_METHOD, <<"unknown method">>}.
 
@@ -192,7 +198,7 @@ with_pid(P, F) ->
 scope(any) -> {ok, any};
 scope(Pid) when is_pid(Pid), node(Pid) =:= node() -> {ok, Pid};
 scope({name, N}) when is_binary(N), byte_size(N) =< 255 -> {ok, {name, N}};
-scope(_) -> error.
+scope(S) -> iridis_dbg_channel_beam:scope(S).
 
 module_atom(B) ->
     case loaded(B) of

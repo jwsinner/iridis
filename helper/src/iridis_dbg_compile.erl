@@ -144,9 +144,11 @@ recompile(M, Backend, Data, Opts) ->
     try Backend:debug_info(erlang_v1, M, Data, []) of
         {ok, Forms} ->
             Analysis = iridis_dbg_table:analyse(Forms),
+            %% Raises pass through the break-on-raise hook (DBG-07, ADR 0602).
+            Hooked = iridis_dbg_beam:rewrite(Forms),
             Res = case Backend of
-                      elixir_erl -> elixir_compile(Forms, [no_auto_import | Opts]);
-                      _ -> compile:forms(Forms, [beam_debug_info, binary, return_errors,
+                      elixir_erl -> elixir_compile(Hooked, [no_auto_import | Opts]);
+                      _ -> compile:forms(Hooked, [beam_debug_info, binary, return_errors,
                                                  no_spawn_compiler_process | Opts])
                   end,
             case Res of
