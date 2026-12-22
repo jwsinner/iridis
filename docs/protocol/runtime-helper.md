@@ -12,7 +12,7 @@ Decisions: ADRs 0100–0106 and 0291–0295 (Phase E additions). Host implementa
 | Environment | `IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN` (unset by the helper after reading), `IRIDIS_RUNTIME_ERL_AFLAGS` (restore value, ADR 0105) |
 | HELLO protocol / version | 2 / 1 |
 | HELLO encoding | ETF (ADR 0100); the host accepts no other |
-| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525); bit 7 scratch methods (C-18, ADR 0500), sent only by a helper started with `IRIDIS_RUNTIME_SCRATCH=1` (the macro viewer's scratch VM), never in the user's own runs. The host uses an operation only if the bit is in both sides' sets |
+| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525); bit 7 scratch methods (C-18, ADR 0500), sent only by a helper started with `IRIDIS_RUNTIME_SCRATCH=1` (the macro viewer's scratch VM), never in the user's own runs; bit 8 live methods (evaluate and trace, C-20, ADR 0640), sent on OTP 27+ (trace sessions) in every VM the IDE starts, without `+D`. The host uses an operation only if the bit is in both sides' sets |
 | HELLO agent | `iridis_helper/<vsn> OTP-<release>` |
 | Reconnect | not allowed (a new attach is a new listener and token) |
 | Overflow policy (host → GUI) | drop newest with DROPPED markers; responses are never dropped |
@@ -91,10 +91,31 @@ request worker that the connection process kills at its deadline.
 
 `text_file` names a file the host wrote in its scratch directory for buffers over 48 KiB.
 
+### Live methods (bit 8, ADRs 0640–0648)
+
+Evaluate and trace in the VM the IDE started (the running app, an IEx session, the macro
+viewer's scratch VM; C-20). OTP 27+ (trace sessions), no `+D` needed. Each runs in a
+request worker, so deadlines and CANCEL apply. The host sends them only for a trusted
+folder (ADR 0641); the helper has no way to check that.
+
+| ID | Name | Params | Response |
+|---|---|---|---|
+| `0x0360` | EVAL | `source` (≤ 64 KiB), `file`, `module`, `line`, `text` (the unsaved buffer, ≤ 4 MiB), `timeout` (5000 ms, 1–60000; deadline + 2 s), bounds `depth`, `elems`, `bin`, `budget` | `#{ok => true, handle, preview, masked, us, total_us, …}` plus the value's first page (DBG-04's variable shape), or `#{ok => false, kind => syntax \| compile \| error \| throw \| exit \| timeout \| crashed \| no_elixir \| failed, message, line, column}`. The value stays in a keeper process (≤ 32 per connection, oldest dropped; ADR 0648) |
+| `0x0361` | EVAL_VALUE | `handle`, `path` (≤ 64 steps), `offset`, `elems` (100), bounds | A page of the kept value at `path`, bounded and masked. NOT_FOUND when the value is no longer kept |
+| `0x0362` | EVAL_RELEASE | `handles` (a list, or `all`) | `#{released => N}` |
+| `0x0363` | TRACE_START | `module`, `function` (absent: all), `arity` (absent: all), `max_calls` (100, ≤ 1000), `max_ms` (30000, 100–300000), `max_rate` (1000/s, ≤ 5000), `preview` (480 bytes, 64–4096) | `#{id, functions => [{Name, Arity}], loops => [{Name, Arity}] (tail loops: calls only, no return), max_calls, max_ms, setup_us}`. NOT_FOUND for no such module or function; NOT_SUPPORTED beyond 4 running traces (ADR 0642) |
+| `0x0364` | TRACE_STOP | `id` | The trace's summary (below) |
+| `0x0365` | TRACE_READ | `id`, `after` (a revision), `limit` (200, ≤ 1000), `wait` (0, ≤ 10000 ms; deadline + 3 s) | `#{id, module, function, arity, state => running \| stopped, reason => calls \| time \| rate \| overload \| stopped, calls, seen, max_calls, max_ms, pending, elapsed_ms, rev, more, entries => [#{seq, pid, mfa, t, args, caller, result, us}]}`: the entries changed after `after`, oldest change first. With none and the trace running, the read waits for a change (answered at most once per 20 ms burst) or for `wait` (ADR 0644) |
+
+Call traces use meta patterns in a trace session of their own, with no process flags (ADR
+0643): an untraced request pays nothing. A call's entry is written at the call (args, the
+caller's pid and line) and updated by its return or exception (`result`, `us`).
+
 ### DEBUG methods and events
 
-Requests `0x0301`–`0x03FF` and events `0x0401`–`0x04FF`, with capability bit 6, are the
-debug engine's: `docs/debug-protocol.md` (ADRs 0525, 0526). Errors `0x8007` DEBUGGER_BUSY
+Requests `0x0301`–`0x03FF` (except `0x0360`–`0x036F`, the live methods above) and events
+`0x0401`–`0x04FF` (except `0x0460`–`0x046F`, reserved for live events), with capability bit
+6, are the debug engine's: `docs/debug-protocol.md` (ADRs 0525, 0526). Errors `0x8007` DEBUGGER_BUSY
 and `0x8008` NOT_PAUSED are theirs.
 
 Delivery (DBG-03, ADR 0530):
