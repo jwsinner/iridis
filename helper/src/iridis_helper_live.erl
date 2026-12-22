@@ -198,7 +198,7 @@ op(?M_EVAL_RELEASE, P, Cache) ->
 op(?M_TRACE_START, P, _Cache) ->
     M = case module_atom(bin(module, P, 1024), true) of
             undefined -> fail(?E_NOT_FOUND, "no such module on the code path", []);
-            A -> A
+            Mod -> Mod
         end,
     case code:ensure_loaded(M) of
         {module, M} -> ok;
