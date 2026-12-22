@@ -9,8 +9,10 @@
 //! [`VarTree`] keeps the nodes in an arena and the visible rows as a flat list of node
 //! indices, rebuilt only on expand and collapse; the panel draws it with a `uniform_list`, so
 //! a value with 10,000 elements lays out only the rows on screen. When the engine can page
-//! values itself (`Feature::ValuePages`, DBG-05), a node's children come from the engine
-//! instead ([`Children::Remote`]) and the tree, rows and drawing stay the same.
+//! a frame's variables itself, a node's children would come from the engine instead
+//! ([`Children::Remote`]) and the tree, rows and drawing stay the same. Console results and
+//! watch values do not come through here: their answers carry a term, which opens as the
+//! inspector's lazy tree ([`super::result_tree`], DBG-13; ADR 0652).
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -315,9 +317,9 @@ pub enum Children {
     None,
     /// Read from the preview's text when expanded.
     Parsed,
-    /// Asked from the engine by path when expanded (DBG-05's value pages; not sent by the
-    /// current engine).
-    #[expect(dead_code, reason = "DBG-05's engine pages values")]
+    /// Asked from the engine by path when expanded (not sent by the current engine for a
+    /// frame's variables; results and watches use [`super::result_tree`], ADR 0652).
+    #[expect(dead_code, reason = "the engine does not page a frame's variables yet")]
     Remote,
 }
 
