@@ -566,6 +566,40 @@ Please check on your Mac:
    the row: *Debug test GET /products lists products* is under *Run …*.
 7. Tell us how this compares with debugging a test in Xcode (the diamond's context menu).
 
+## Help, Export Diagnostics and the first-run sheet (F-05a)
+
+- **First launch:** once the project (or the welcome page) is on screen, a sheet titled
+  *Welcome to the Iridis alpha* lists the headline features and the keys worth knowing.
+  Keys come from the live keymap in macOS notation (⌘, ⇧, ⌥, ⌃); a line in `keymap.txt`
+  changes what the sheet shows. **Get Started** or Escape closes it, and it doesn't come
+  back on the next launch. Help → **What's New and Shortcuts** opens it again.
+- **Help menu:** after Edit. *What's New and Shortcuts*, *Export Diagnostics…*, *Open Log
+  Folder*, *Elixir Toolchain…*, *About / Performance*. Typing in the Help menu's search
+  field finds the other menus' items too (AppKit's own).
+- **Export Diagnostics…** opens a page in the editor area. It lists every file the archive
+  will hold, with its size and what was redacted, and shows the exact text of the
+  selected file. **Save Archive…** asks where to save
+  `iridis-diagnostics-YYYYMMDD-HHMM.zip` (Downloads by default), then offers **Show in
+  Finder**. Nothing is uploaded.
+
+Please check on your Mac:
+1. Start with a fresh data folder: quit Iridis, move
+   `~/Library/Application Support/Iridis/settings.txt` aside (or remove its
+   `ui.whats_new_seen` line), and open a project. The sheet appears after the project
+   and your last file are shown, never before. The shortcuts read ⇧⌘P, ⌘P, ⌘T, F12, ⌘.
+   and so on, with no "Ctrl".
+2. Close it, quit and relaunch: no sheet. Help → What's New and Shortcuts: it opens.
+3. Help → Export Diagnostics…. The list shows README.txt, about.txt, system.txt,
+   toolchain.txt, trace.json, logs/iridis.log (and iridis.previous.log after a second
+   launch), settings.txt. In about.txt, *Commit* is the build's short hash and *GPU* names
+   your Mac's GPU (Apple M-series). In system.txt, *OS* reads like "macOS 15.2 (24C101)".
+4. Look through toolchain.txt and the logs: your user name, your Mac's name and your
+   project's path must not appear. You should see `~`, `<project>`, `<host>` instead.
+   Tell us about anything personal that remains.
+5. **Save Archive…** to the Desktop, then **Show in Finder**. Open the zip: it holds the
+   same files with the same text as the preview.
+6. Escape closes the page. ↑ and ↓ move through the files.
+
 ## Keyboard shortcuts on macOS
 
 | Action | Shortcut |
@@ -686,7 +720,10 @@ Iridis is built on open-source components. Their licences and notices are in
 
 ## Reporting issues
 
-Open an issue on the private repository (`jwsinner/iridis`) with:
+Open an issue on the private repository (`jwsinner/iridis`), using the fields in
+`docs/alpha/issue-template.md`. **Help → Export Diagnostics…** collects the version, OS,
+GPU, toolchain report, trace, logs and settings into one zip you can review first (see
+above). Otherwise, include:
 
 - what you did, what you expected and what happened (a screenshot helps: ⇧⌘4);
 - your macOS version and Mac model (Apple menu → About This Mac);
