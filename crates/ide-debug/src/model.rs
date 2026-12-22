@@ -65,6 +65,11 @@ const SET_TIMEOUT: Duration = Duration::from_secs(30);
 /// Host timeout of the other DEBUG requests (above the helper's own 6 s limit).
 const REQ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The reason of a breakpoint the engine refused because its module is not on the code path
+/// yet, before the host said the app is up (DBG-13, ADR 0650): shown as pending, sent again on
+/// MODULES_CHANGED.
+pub const NOT_ON_CODE_PATH: &str = "not_on_code_path";
+
 /// Index of a file path in the snapshot's file table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(pub u32);
@@ -225,6 +230,16 @@ impl BpState {
     /// Resolved to a line the engine stops at (verified or moved).
     pub fn is_armed(&self) -> bool {
         matches!(self, BpState::Resolved { status, .. } if status.is_armed())
+    }
+
+    /// Refused while the app was starting (its module not on the code path yet): pending,
+    /// sent again when the host says the app is up (ADR 0650).
+    pub fn waits_for_code_path(&self) -> bool {
+        matches!(
+            self,
+            BpState::Resolved { status: Status::Pending, reason: Some(r), .. }
+                if &**r == NOT_ON_CODE_PATH
+        )
     }
 
     fn resolution(&self) -> Option<(Status, Option<u32>)> {
@@ -802,6 +817,9 @@ pub(crate) struct Model {
     /// and test modules are defined only when the run compiles them), and TEST_READY
     /// follows the attach's breakpoints.
     test_run: bool,
+    /// The host said the app is up in this link (MODULES_CHANGED went out): from then on a
+    /// module not on the code path is an error, not a module Mix has yet to add (ADR 0650).
+    app_up: bool,
     next_bp: u32,
     stats: Stats,
     last_error: Option<Arc<CommandError>>,
@@ -852,6 +870,7 @@ impl Model {
             step_packages: Vec::new(),
             step_options_sent: false,
             test_run: false,
+            app_up: false,
             next_bp: 1,
             stats: Stats::default(),
             last_error: None,
@@ -1165,6 +1184,7 @@ impl Model {
     pub fn bind(&mut self, caps_debug: bool, caps_source: bool, test_run: bool) {
         self.link += 1;
         self.test_run = test_run;
+        self.app_up = false;
         self.caps_source = caps_source;
         self.queue.clear();
         self.in_flight = 0;
@@ -1500,19 +1520,21 @@ impl Model {
                     }
                 };
                 self.push_req(Kind::ModulesChanged, method::MODULES_CHANGED, payload);
+                self.app_up = true;
                 // A breakpoint the engine refused (its module was not on the code path yet:
-                // set while Mix was still starting the VM) is sent again (DBG-10).
+                // set while Mix was still starting the VM, now shown as pending) is sent
+                // again (DBG-10, ADR 0650).
+                let retry = |b: &Breakpoint| {
+                    matches!(b.state, BpState::Failed(_)) || b.state.waits_for_code_path()
+                };
                 let link = self.link;
-                let any = self
-                    .breakpoints
-                    .iter()
-                    .any(|b| matches!(b.state, BpState::Failed(_)));
+                let any = self.breakpoints.iter().any(retry);
                 let failed: Vec<BreakpointId> = if !any {
                     Vec::new()
                 } else {
                     Arc::make_mut(&mut self.breakpoints)
                         .iter_mut()
-                        .filter(|b| matches!(b.state, BpState::Failed(_)))
+                        .filter(|b| retry(b))
                         .map(|b| {
                             b.state = BpState::Sending;
                             b.link = link;
@@ -2230,15 +2252,36 @@ impl Model {
             }
             Kind::SetBp(id) => {
                 let connected = self.connected();
+                // Before the app is up, "no such module on the code path" means Mix has not
+                // added the project yet: pending, silently, until MODULES_CHANGED (ADR 0650).
+                let early = connected
+                    && !self.app_up
+                    && matches!(
+                        e,
+                        CommandError::Failed {
+                            code: Some(wire::code::NOT_FOUND),
+                            ..
+                        }
+                    );
                 if let Some(b) = Arc::make_mut(&mut self.breakpoints)
                     .iter_mut()
                     .find(|b| b.id == id)
                 {
-                    b.state = if connected {
+                    b.state = if early {
+                        BpState::Resolved {
+                            status: Status::Pending,
+                            line: None,
+                            reason: Some(NOT_ON_CODE_PATH.into()),
+                        }
+                    } else if connected {
                         BpState::Failed(e.to_string().into())
                     } else {
                         BpState::Unarmed
                     };
+                }
+                if early {
+                    self.dirty = true;
+                    return;
                 }
             }
             // An engine before DBG-04 has no STEP_OPTIONS (UNKNOWN_METHOD): nothing to show.

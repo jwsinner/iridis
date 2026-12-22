@@ -244,6 +244,10 @@ pub fn unverified_reason(reason: &str) -> Cow<'static, str> {
         "not_in_function" => "This line is not inside a function",
         "no_code_at_or_after_line" => "No code at or after this line in its function",
         "not_loaded" => "The module is not loaded yet; the breakpoint arms when it loads",
+        // DBG-13 (ADR 0650): refused while Mix was still starting the app.
+        "not_on_code_path" => {
+            "The app is still starting; the breakpoint arms once its module is on the code path"
+        }
         "stale_beam" => "The running code is older than the file: recompile to arm it",
         "otp_module" => "Elixir and OTP modules cannot have breakpoints",
         "debugger_module" => "The debugger's own modules cannot have breakpoints",
@@ -409,6 +413,7 @@ mod tests {
             unverified_reason("not_loaded"),
             "The module is not loaded yet; the breakpoint arms when it loads"
         );
+        assert!(unverified_reason("not_on_code_path").starts_with("The app is still starting"));
         assert_eq!(unverified_reason("weird"), "Not armed (weird)");
         let root = PathBuf::from("/w/p");
         assert_eq!(
