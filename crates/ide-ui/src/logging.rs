@@ -1,11 +1,30 @@
 //! Minimal `log` backend: stderr in debug builds, a file in the app-data directory in release
 //! builds (Windows release builds have no console). `RUST_LOG=debug|info|warn|error` sets the
 //! level for Iridis; dependencies log at `warn` and above unless `RUST_LOG=trace`.
+//!
+//! Without a log file (debug builds, or no writable app-data directory) the last
+//! [`RECENT_LINES`] lines are also kept in memory, so Help → Export Diagnostics has a log to
+//! offer (F-05a, ADR 0631).
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+/// Lines kept in memory when there is no log file.
+pub const RECENT_LINES: usize = 2000;
+
+static RECENT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// The in-memory log (oldest first), when logs go to stderr; `None` with a log file.
+pub fn recent() -> Option<String> {
+    if LOG_PATH.get().is_some() {
+        return None;
+    }
+    let r = RECENT.lock().ok()?;
+    Some(r.iter().map(String::as_str).collect())
+}
 
 struct Logger {
     file: Option<Mutex<File>>,
@@ -48,6 +67,12 @@ impl log::Log for Logger {
             }
             None => {
                 let _ = std::io::stderr().write_all(line.as_bytes());
+                if let Ok(mut r) = RECENT.lock() {
+                    if r.len() >= RECENT_LINES {
+                        r.pop_front();
+                    }
+                    r.push_back(line);
+                }
             }
         }
     }

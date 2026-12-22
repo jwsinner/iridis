@@ -10,7 +10,9 @@
 //! Every button dispatches an existing action, so the toolbar adds no behaviour of its own and
 //! everything it does is also in the palette and on a key.
 
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -215,7 +217,11 @@ impl Workspace {
                     cx,
                 )
                 .on_click(dispatch(|| Box::new(CommandPalette))),
-            );
+            )
+            // Help (F-05a; ADR 0633). macOS has the Help menu in the menu bar instead.
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(self.render_help_menu())
+            });
 
         let content = div()
             .size_full()
@@ -250,6 +256,28 @@ impl Workspace {
                 .child(content)
                 .into_any_element()
         }
+    }
+}
+
+impl Workspace {
+    /// The toolbar's Help button and its menu: the macOS Help menu's items.
+    fn render_help_menu(&self) -> impl IntoElement {
+        let focus = self.focus.clone();
+        Button::new("toolbar-help")
+            .icon(Icon::new(gpui_kit::assets::IconName::CircleQuestionMark))
+            .ghost()
+            .small()
+            .tooltip("Help")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                menu.action_context(focus.clone())
+                    .menu("What's New and Shortcuts", Box::new(WhatsNew))
+                    .separator()
+                    .menu("Export Diagnostics…", Box::new(ExportDiagnostics))
+                    .menu("Open Log Folder", Box::new(OpenLogFolder))
+                    .separator()
+                    .menu("Elixir Toolchain…", Box::new(ToolchainDoctor))
+                    .menu("About / Performance", Box::new(AboutPerformance))
+            })
     }
 }
 

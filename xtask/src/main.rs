@@ -20,6 +20,8 @@
 //!   without Apple's SDK (ADR 0373).
 //! - `cargo xtask journeys|crash|soak`: scripted GUI journeys, crash recovery and the soak
 //!   (ticket F-03a; docs/testing/journeys-and-soak.md).
+//! - `cargo xtask known-limitations [--check]`: render `docs/alpha/known-limitations.md`
+//!   from the tickets and the progress log (F-05a, ADR 0635).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -32,6 +34,7 @@ mod check_macos;
 mod demo;
 mod fixtures;
 mod journeys;
+mod known_limitations;
 mod notices;
 mod perf;
 mod util;
@@ -284,6 +287,8 @@ const USAGE: &str = "usage: cargo xtask <command>
                              (`cargo xtask check-macos --help`)
   notices [--target <t>] [--out <f>] [--check <f>]
                              third-party notices for ide-ui on <t> (F-02, ADR 0281)
+  known-limitations [--check]
+                             render (or check) docs/alpha/known-limitations.md (F-05a)
 
 See perf/README.md.";
 
@@ -631,6 +636,7 @@ fn main() -> ExitCode {
         ("fixtures", s) => fixtures_cmd(s, a),
         ("demo", s) => demo_cmd(s, a),
         ("notices", _) => notices::cmd(&a.rest),
+        ("known-limitations", _) => known_limitations::cmd(&a.rest),
         ("check-macos", _) => check_macos_cmd(a),
         ("journeys", _) => journeys_cmd(a, "journeys"),
         ("crash", _) => journeys_cmd(a, "crash"),

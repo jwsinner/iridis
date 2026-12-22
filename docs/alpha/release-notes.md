@@ -1,0 +1,106 @@
+# Iridis alpha: release notes
+
+Thanks for testing Iridis. This is a private alpha. Things will break, and we want to hear
+when they do.
+
+## What Iridis is
+
+Iridis is a desktop IDE built for Elixir and the BEAM. It is native, not Electron or a
+web view, and its features build on what the runtime offers: processes, supervision trees,
+hot code loading and macros. It reads your project the way Mix does and uses the same
+toolchain you use in the terminal.
+
+- **Fast to open.** A project shows its tree and your last file in about a tenth of a
+  second on a laptop. Indexing and the language server catch up in the background.
+- **Safe with code you didn't write.** A folder you haven't trusted runs nothing: no
+  `mix`, no compile-time macros, no formatter plugins, no language server. You can still
+  browse, edit, save and search it.
+- **Your toolchain.** Iridis finds Elixir and Erlang/OTP from `.tool-versions`,
+  `mise.toml`, asdf, mise or `PATH`. If none is found, Help → Elixir Toolchain… can install
+  one in your home directory.
+
+Supported in this alpha: Elixir 1.19 and 1.20, on OTP 27, 28 and 29, with
+[Expert](https://github.com/expert-lsp/expert) 0.2.6 as the language server. It runs on
+macOS (Apple silicon and Intel), Windows 10 and 11 (x86-64), and Linux (x86-64 and arm64).
+
+## What works
+
+### The editor
+
+The basics are in place: tabs, project search and replace, Go to File and Go to
+Symbol, the command palette, go to definition, references, hover docs, completion,
+diagnostics, `mix format` on save, a file tree with git status, light and dark themes, and
+a keymap you can edit. When you reopen a project, its tabs and cursors come back.
+
+### Headline features
+
+- **A debugger built for the BEAM.** Breakpoints, stepping (over, into, out, run to cursor)
+  and variables, with Elixir names. Only the paused process stops; the rest of the system
+  keeps running. There are conditional, hit-count and log breakpoints, and you can evaluate
+  in a frame. It also has views only the BEAM can offer: a process's mailbox, callers
+  about to time out (you can hold them), breakpoints scoped to one process or one
+  message, break on raise, crash reports and call history. You can also debug a single
+  test. The debugger needs OTP 29.
+- **Safe refactoring.** Rename a module (and its file), a function at every arity, or a
+  variable. Restructure with pipe ↔ call, extract function, inline variable, extract
+  attribute and introduce alias. Every change is previewed across files, and one undo
+  reverts it all. Iridis never edits a place it can't prove is affected; it lists those
+  separately for you to check. Keys: Shift+F6 or F2 to rename, Ctrl+. (⌘. on macOS) for
+  Refactor This.
+- **Macro viewer.** See what the macro under your cursor expands to as you type, at the
+  call site or inside the `defmacro`. Ctrl+Shift+X (⇧⌘X).
+- **Live reload, no restart.** Save a file and the running Phoenix app or IEx session
+  picks up the change. The VM keeps its state. Ctrl+Alt+R (⌃⌥R) recompiles in IEx.
+- **Test cockpit.** Run or debug a test from the gutter. Read the assertion's diff. Rerun
+  what failed, or let the stale tests run on save.
+- **Runtime view.** Browse the running app's supervision tree and process table, which
+  update incrementally, and inspect a process's state. Jump from a process to its
+  source.
+- **Generators, previewed.** `phx.gen.*`, `ecto.gen.migration` and Igniter tasks run on a
+  scratch copy first. You see the diff, untick files you don't want, and apply the rest
+  as one undoable step.
+- **New Project.** Mix, Phoenix and Igniter projects from a set of options, in the spirit
+  of Spring Initializr. Iridis shows the exact command before it runs it.
+- **Hex packages.** Search Hex, read a package's docs, and add or remove a dependency.
+  Iridis previews the `mix.exs` edit and rolls it back if the fetch fails.
+
+On the first launch, a short sheet lists these features and the keys worth knowing. You
+can open it again from Help → What's New and Shortcuts.
+
+## What doesn't work yet
+
+The full list, generated from our tickets, is in
+[known-limitations.md](known-limitations.md). The main gaps:
+
+- **Builds are not signed.** On macOS, right-click the app and choose Open the first time.
+  On Windows, SmartScreen asks once.
+- **Not in this alpha:** evaluating a selection inside the running app and call tracing;
+  debugging a running app or remote nodes; and some line-mapping cases (one-line funs,
+  pipeline stages).
+- **Checked on Linux first.** Many features have been tested on Linux and are waiting
+  for their macOS and Windows checks. Please report anything that behaves differently on
+  your platform.
+- **The debugger needs OTP 29.** On OTP 27 and 28 the debugger's commands are not
+  offered; everything else works.
+- **Rename comes from Iridis, not the language server.** Expert 0.2.6 has no rename, so
+  Iridis uses its own engine. Anything it can't prove is listed for you to check rather
+  than edited.
+
+## Reporting issues
+
+1. **Help → Export Diagnostics…** collects what we need into one zip file: the Iridis
+   version and commit, your OS and GPU, the toolchain report, the recent performance trace,
+   the logs and your settings. On macOS it's in the Help menu; elsewhere, use the **?**
+   button at the right of the toolbar, or "Export Diagnostics" in the command palette.
+2. Before you save the zip, Iridis shows every file in it, exactly as it will be written.
+   Secrets (tokens, passwords, keys, cookies), e-mail addresses, your user and computer
+   names, and your project and home paths are replaced with placeholders such as
+   `<redacted>`, `<project>` and `~`. Read the files. If you see anything you would rather
+   not share, don't attach the zip, or tell us what to cut.
+3. Iridis never uploads anything. You attach the zip to the issue yourself.
+4. Open an issue using the alpha issue template ([issue-template.md](issue-template.md)).
+   Say what you did, what you expected, and what happened instead. A small project that
+   shows the problem helps most.
+
+For a crash, the previous session's log is in the archive as `logs/iridis.previous.log`.
+Help → Open Log Folder shows where the logs are.

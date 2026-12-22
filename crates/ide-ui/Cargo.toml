@@ -60,6 +60,9 @@ ide-term = { path = "../ide-term" }
 # Phase markers are always compiled in and recorded (ADR 0110): ~20 marks per launch at
 # ~110 instructions each, read by the About dialog and, with IRIDIS_TRACE, written out.
 ide-perf = { path = "../ide-perf", features = ["trace"] }
+# Help → Export Diagnostics (F-05a; ADRs 0631, 0632): redaction, system facts and the zip
+# (the zip crate is already in the app through ide-toolchain).
+ide-diag = { path = "../ide-diag" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Resident memory for About / Performance (proc_pidinfo); already in the tree.

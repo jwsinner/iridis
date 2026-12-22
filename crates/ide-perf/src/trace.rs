@@ -427,6 +427,17 @@ pub fn snapshot() -> Snapshot {
     RING.snapshot()
 }
 
+/// Writes the trace recorded so far to `w`, in the file format above, whether it records to
+/// a file or in memory only (Help → Export Diagnostics, F-05a). Returns `false`, writing
+/// nothing, when tracing never started. Reads the ring without stopping its writers.
+pub fn write_json(w: &mut impl Write) -> io::Result<bool> {
+    let Some(state) = STATE.get() else {
+        return Ok(false);
+    };
+    write_chrome_json(w, state, &snapshot())?;
+    Ok(true)
+}
+
 /// Writes the trace to the configured output file (atomically: a temporary file in the same
 /// directory, then a rename). Returns the path written, or `None` if tracing is off or
 /// records in memory only.

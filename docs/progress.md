@@ -1376,3 +1376,40 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Reuse:** the trace engine `iridis_dbg_trace` is separable for C-20.
   - **Deferred:** ADR 0609's budgets go to P-09, because no driver emits them yet.
   - **Leftovers:** DBG-13.
+- **Q-02 done** (ADR 0630). The flaky gated `phase_d::stale_run_after_editing_one_module` was a product bug.
+  - **Cause:** Mix's `--stale` compares whole-second mtimes with a strict `>` against its manifest. A file saved in the same second as the previous stale run's manifest looks unchanged, and the run that selects nothing rewrites the manifest, so the edit is lost for good. Reproduced with plain `mix test --stale` in a copy of `fixtures/library`.
+  - **Fix (`ide-exunit::stale`):** a follow-up stale run waits until 1.1 s after the previous one finished (`MTIME_SETTLE`). Saves made during a run or within that window are re-stamped (mtime = now) on the job's thread just before `mix test` (`RunOptions.restamp`). The UI's scheduler does the same.
+  - **Test:** the gated test gained a third step (an edit to the test file right after a run).
+  - **Acceptance:** 20 consecutive runs of the full gated ide-exunit suite passed (51–162 s each, load 6–37).
+- **F-05a done on Linux** (ADRs 0631–0635; `docs/alpha/`; screenshots `docs/demo/img/f05a-*.png` in both themes).
+  - **Export Diagnostics** (ADRs 0631, 0632): Help → Export Diagnostics… opens a page that lists every file of the archive and previews its exact, redacted text, then saves `iridis-diagnostics-YYYYMMDD-HHMM.zip`. Nothing is uploaded.
+    - The new crate `ide-diag` holds redaction, system facts (OS, kernel, CPUs, memory, session, display server) and the zip (the `zip` crate already in the tree). All of it runs off the UI thread.
+    - The archive holds about.txt (version, commit, startup marks, window, GPU), system.txt, toolchain.txt (the doctor's report), trace.json, the logs and settings.txt / keymap.txt.
+    - Redaction: secrets, e-mail addresses, project and home paths, user and host names. 4 MiB of logs take 35–45 ms.
+    - The commit is embedded by `crates/ide-ui/build.rs` in release builds.
+  - **Help** (ADR 0633): a macOS Help menu; on Windows and Linux, a "?" toolbar dropdown; palette commands for both new actions.
+  - **First-run sheet** (ADR 0634): what's new and the keys worth knowing, read from the live keymap per OS. It shows once per edition, after the first screen, and never in automated runs. Help → What's New and Shortcuts reopens it.
+    - **Measured** (release, llvmpipe under Xvfb, 50 interleaved pairs, fresh data folder each, load 8–13): `ttw.s1` p50 94.8 → 93.8 ms, `launch.cold` p50 90.0 → 89.1 ms. The p95s swing ±7 ms both ways between batches.
+  - **Docs** (ADR 0635): `cargo xtask known-limitations [--check]` generates `docs/alpha/known-limitations.md` from the tickets and this log; release notes for Elixir developers; `docs/alpha/issue-template.md`. The exact `.github/ISSUE_TEMPLATE/alpha-bug.yml` and `config.yml` text is proposed in ADR 0635.
+  - **Pending:** the founder's macOS and Windows check (README "Help, Export Diagnostics and the first-run sheet" sections). The lead's copy of the issue form into `.github/`.
+- **Q-02 and F-05a merged** (ADRs 0630–0635).
+  - **Q-02:** fixed in the product, not only the test. Mix `--stale` compares whole-second mtimes, so a save in the same second as the previous stale run was lost. The fix waits 1.1 s between stale runs and restamps files saved inside that window. The full gated ide-exunit suite passed 20 runs in a row.
+  - **F-05a:**
+    - **Export Diagnostics:** a redacted zip from the new crate `ide-diag`, shown file by file before saving and never uploaded.
+    - **Help:** a Help menu on macOS and a "?" toolbar menu elsewhere.
+    - **First run:** a what's-new and shortcuts sheet, drawn from the live keymap. No change to `ttw.s1`.
+    - **Docs:** `cargo xtask known-limitations` writes `docs/alpha/known-limitations.md`. The alpha release notes are in `docs/alpha/release-notes.md`.
+    - **Issue form:** the lead copied it into `.github/ISSUE_TEMPLATE/`.
+- **Windows window fit (founder report, ADR 0660).** On the founder's Windows machine the first window opened taller than the screen, cut off at the top and the bottom.
+  - **Cause:** GPUI sizes the client area on Windows and adds the title bar and borders around it. The 1360 × 860 request, capped at the work area, still overflowed by the frame.
+  - **Fix:** `window_fit` keeps 1360 × 860 when it fits. Otherwise it uses the work area minus a margin and, on Windows, the frame. Perf geometry (1440 × 900 Xvfb) is unchanged.
+  - **Checks:** GUI suite 151 pass, Windows and macOS clippy clean.
+  - **Pending:** the founder's recheck on Windows.
+- **Tickets V-01, N-01 and L-01 to L-04 written.**
+  - **Alpha, for a Neovim user new to Elixir** (founder, 2026-12-22):
+    - V-01: our own Vim mode. Zed's is GPL.
+    - N-01: a guided learning project, plain-language errors and a "Neovim user? Start here" page.
+  - **Later, post-alpha:**
+    - L-01/L-02: Erlang editing, then rebar3.
+    - L-03: Gleam editing, build and test.
+    - L-04: a Gleam debugging spike.

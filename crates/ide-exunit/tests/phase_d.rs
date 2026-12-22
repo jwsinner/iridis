@@ -768,7 +768,26 @@ fn stale_run_after_editing_one_module() {
         .count();
     assert!(money_results > 0, "results of the first run kept");
 
-    // Nothing pending: no third run.
+    // Q-02 (ADR 0630): a test file saved right after a stale run ends, most likely in the
+    // second Mix stamped its manifest with, is still run. Mix compares whole-second mtimes,
+    // so without the settle and the re-stamp this run selected nothing about half the time.
+    let money_test = lib.join("test/sample_bank/money_test.exs");
+    let mut src = std::fs::read_to_string(&money_test).unwrap();
+    src.push_str("\n# edited by stale_run_after_editing_one_module\n");
+    std::fs::write(&money_test, src).unwrap();
+    assert!(stale.note_save(&money_test, Instant::now()));
+    let req = poll_until_start(&mut stale, &e);
+    let seq = c.begin_run(3, &req, RunReason::Stale);
+    let third = drive_stale(&mut stale, &mut c, seq);
+    let ran = modules_run(&third);
+    println!("third --stale after editing money_test.exs: {ran:?}");
+    assert_eq!(
+        ran,
+        BTreeSet::from(["SampleBank.MoneyTest".to_owned()]),
+        "only the edited test file"
+    );
+
+    // Nothing pending: no fourth run.
     assert_eq!(
         stale.tick(Instant::now(), stale_cx(&e)).unwrap(),
         StaleDecision::Idle

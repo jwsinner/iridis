@@ -1,0 +1,86 @@
+name: Alpha bug report
+description: Something in the Iridis alpha doesn't work as expected
+title: "[alpha] "
+labels: ["alpha", "bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Iridis. Please check docs/alpha/known-limitations.md first: the problem may be listed there.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, step by step, and what you saw. Include the exact error text if there was one.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often
+      options:
+        - Every time
+        - Sometimes
+        - Once
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Editor
+        - Language features (Expert)
+        - Debugger
+        - Refactoring
+        - Macro viewer
+        - Live reload and IEx
+        - Tests
+        - Runtime view
+        - Generators
+        - New Project
+        - Hex packages
+        - Toolchain
+        - Performance
+        - Crash
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: project
+    attributes:
+      label: Project
+      description: Phoenix, plain Mix, umbrella, Nerves or other. A link or a small project that shows the problem helps most.
+  - type: checkboxes
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Attach the zip from Help → Export Diagnostics… (on Windows and Linux, the ? button in the toolbar, or "Export Diagnostics" in the command palette). Secrets, e-mail addresses, user and computer names, and project and home paths are replaced before you see the preview. Iridis never uploads it.
+      options:
+        - label: I looked at the files in the preview before saving the archive.
+        - label: I attached the archive, or I explain below why I can't.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, a screen recording, or what you tried that didn't help.
