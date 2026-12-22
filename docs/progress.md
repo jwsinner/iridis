@@ -1405,3 +1405,11 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Fix:** `window_fit` keeps 1360 × 860 when it fits. Otherwise it uses the work area minus a margin and, on Windows, the frame. Perf geometry (1440 × 900 Xvfb) is unchanged.
   - **Checks:** GUI suite 151 pass, Windows and macOS clippy clean.
   - **Pending:** the founder's recheck on Windows.
+- **Tickets V-01, N-01 and L-01 to L-04 written.**
+  - **Alpha, for a Neovim user new to Elixir** (founder, 2026-12-22):
+    - V-01: our own Vim mode. Zed's is GPL.
+    - N-01: a guided learning project, plain-language errors and a "Neovim user? Start here" page.
+  - **Later, post-alpha:**
+    - L-01/L-02: Erlang editing, then rebar3.
+    - L-03: Gleam editing, build and test.
+    - L-04: a Gleam debugging spike.

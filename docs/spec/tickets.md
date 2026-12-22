@@ -1095,6 +1095,92 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - There is a test for each item, gated where needed.
 - `values_elixir` passes 20 times in a row in the full gated suite.
 
+### V-01 — Vim mode: modal editing that a Neovim user accepts
+**Status:** ready (alpha, 2026-12-22; founder: a Neovim user new to Elixir will try the alpha) · **Crates:** `ide-ui` (a new `vim/` module), `ide-doc` · **Budgets:** `edit.input` must not regress, with Vim mode on or off
+
+**Why:** a Neovim user judges an editor in the first minute by its keys. Without modal editing, nothing else gets a fair look. The editor component has no Vim mode. Zed's `vim` crate is GPL, so it is off-limits, including ports and translations. We build our own, as IntelliJ did with IdeaVim.
+
+**Scope:**
+- **Turning it on:** a setting `editor.vim on|off`, a palette toggle, and a question on the first-run sheet ("Use Vim keys?"). Off by default.
+- **Modes:** normal, insert, visual (char, line, block), and replace. The cursor shape and a status-bar badge show the mode. Esc and Ctrl-[ leave insert mode, and `jk`-style mappings come from the keymap.
+- **Motions:** `hjkl`, `w b e W B E`, `0 ^ $`, `gg G`, `{ }`, `%`, `f t F T ; ,`, `H M L`, `Ctrl-d/u/f/b`, and counts.
+- **Operators:** `d c y > < =`, `gU gu ~`, with `p P`, `x`, `r`, `J`, `.` repeat, `u` and `Ctrl-r`. Undo goes through the editor's undo, so one Vim change is one undo step.
+- **Text objects:** `iw aw`, `i( a(` and the other brackets, quotes, `it at`, and Elixir-aware `do … end` blocks. `ie`/`ae` take the tree-sitter node, so `dae` deletes a `def … end`.
+- **Search and replace:** `/ ? n N * #`. `:s` and `:%s` with a live preview.
+- **Registers and macros:** unnamed, `"a`–`"z`, `"+` for the system clipboard, `q`/`@` macros, and marks `m` with `'` and `` ` ``.
+- **Ex commands:** `:w :q :wq :x :e <file>`, `:<line>`, `:noh`, `:vsp/:sp` once splits exist, and `:` opening a small command line with completion.
+- **IDE actions:** familiar keys map to them: `gd` (definition), `gr` (references), `K` (hover), `[d ]d` (next/previous diagnostic), `<leader>`-style bindings through the user keymap (ADR 0454). The defaults follow common LazyVim habits, including space as leader.
+- **Interactions:** Vim keys never swallow the completion menu, snippet placeholders, the refactor preview or the debugger's keys. With a menu open, `Ctrl-n`/`Ctrl-p` move through it.
+
+**Not in scope:** Lua or vimscript configs, plugins, and `:terminal` (Iridis has its own terminal).
+
+**Acceptance:**
+- A scripted test suite runs keystroke sequences against expected buffer and cursor states. Cover at least 150 cases, including counts, dot-repeat of each operator with each motion family, and text objects on Elixir code.
+- One Vim change is one undo step.
+- `edit.input` is unchanged in paired runs, with Vim on and with Vim off.
+- An experienced Vim user can edit a Phoenix controller without reaching for the mouse. The founder's tester is the real check.
+
+### N-01 — New to Elixir: learn while you work
+**Status:** ready (alpha, 2026-12-22; same tester) · **Crates:** `ide-ui`, `ide-mix`, docs
+
+**Scope:**
+- **"Learn Elixir in Iridis":** a guided sample project from the New Project wizard. It has short exercises as failing tests (pattern matching, pipes, structs, GenServer, a Phoenix route). The test cockpit shows progress. Each exercise links to the matching HexDocs and Elixir guide page.
+- **Plain-language errors:** the common compile and runtime errors (`FunctionClauseError`, `MatchError`, `UndefinedFunctionError`, a missing `end`, `KeyError`, a pinned-variable mismatch, an undefined module or alias) carry a one-paragraph explanation and a "show me" fix where one is safe. These are shown in the problem popover and the test cockpit.
+- **Discoverability for keyboard users:**
+  - Every feature is reachable from the palette (already tested).
+  - A "Keys for this view" sheet (`?`), for both the Vim and the default keymaps.
+  - A "Neovim user? Start here" page in the docs: where Telescope, LSP actions, the file tree and the terminal map to in Iridis.
+- **Built-in learning tools:** the first-run sheet points at the tools that help most while learning: the macro viewer, IEx with Evaluate Selection (C-20), and the runtime view for seeing processes.
+
+**Acceptance:**
+- The learning project's exercises pass when solved and fail with a helpful message when not.
+- Each listed error shows its explanation, with tests on real compiler output from Elixir 1.19 and 1.20.
+- The Neovim page is reviewed by the founder.
+
+### L-01 — Erlang: editing, language server, files inside Mix projects
+**Status:** later (post-alpha; founder, 2026-12-22: "they can wait") · **Crates:** `ide-index`, `ide-lsp`, `ide-ui`, `ide-mix`
+
+**Scope:**
+- **Grammar:** a tree-sitter Erlang grammar for highlighting, outline, folding and the index. Candidate: WhatsApp's `tree-sitter-erlang`. Verify its licence before use.
+- **Language server:** ELP (WhatsApp) or erlang_ls, downloaded at runtime with consent like Expert, never bundled. Research and compare speed, features and licences in an ADR.
+- **Mix projects:** `src/*.erl` and `include/*.hrl` in Mix projects get full editing. Go to definition crosses from Elixir to `:module.fun` in project Erlang.
+- **Debugger:** check that it works on Erlang modules (`erl_debugger` is native to Erlang), with Erlang-syntax variables and values.
+
+**Acceptance:** on a Mix project with Erlang sources, Erlang files have highlighting, outline, diagnostics and definitions, and a breakpoint in an `.erl` file stops with its variables.
+
+### L-02 — Erlang: rebar3 projects
+**Status:** later (post-alpha) · **Depends on:** L-01 · **Crates:** a new `ide-rebar` or a generalised `ide-mix`, `ide-exunit`, `ide-ui`
+
+**Scope:**
+- **Project model:** open and trust a rebar3 project (`rebar.config`, apps, profiles, `_build`).
+- **Builds:** compile with problems, deps (Hex through rebar3), and the shell (`rebar3 shell`) in the terminal.
+- **Tests:** eunit and Common Test results in the test cockpit.
+- **The rest:** run and debug apps and tests, and the runtime view.
+
+**Acceptance:** on a fixture rebar3 project, open, compile, test, debug a test and inspect the runtime all work.
+
+### L-03 — Gleam: editing, build and test
+**Status:** later (post-alpha) · **Crates:** `ide-index`, `ide-lsp`, `ide-ui`, a new `ide-gleam`
+
+**Scope:**
+- **Editing:** a tree-sitter Gleam grammar (verify its licence), and the language server built into the `gleam` binary.
+- **Projects:** detect projects from `gleam.toml`; `gleam build`, `gleam test` (gleeunit) and `gleam run`; deps through `manifest.toml`; a toolchain doctor entry for `gleam`.
+
+**Acceptance:** a fixture Gleam project edits, builds and tests in Iridis, with results in the test cockpit.
+
+### L-04 — Gleam: debugging research spike
+**Status:** later (post-alpha) · **Depends on:** L-03
+
+Gleam compiles to Erlang, so the debugger sees the generated code. Measure how much of a Gleam source the generated Erlang maps back to:
+- line information;
+- variable names;
+- function names, for `pub fn` and private functions;
+- pipes, `use` and closures.
+
+Then decide in an ADR between three options: map breakpoints and frames back to Gleam (like the Elixir mapping, ADR 0491), debug the generated Erlang with a source link, or wait for upstream support.
+
+**Acceptance:** an ADR with measurements on a real Gleam project, and a go/no-go for a Gleam debugger ticket.
+
 ### F-03a — End-to-end journeys, soak and crash recovery
 **Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 
