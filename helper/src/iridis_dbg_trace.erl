@@ -19,6 +19,11 @@
 %%             second is untraced. Instrumented modules pause at the raise instead
 %%             (iridis_dbg_beam). One notice per exception and process (deduplicated as it
 %%             leaves several traced frames), at most ?MAX_NOTICES a second.
+%%             A module loaded while it is on is traced by the loader before any of its code
+%%             runs (`on_load`, every function), so a raise right after a lazy load or a
+%%             reload is seen; the module's first event (or the tick) narrows it to its own
+%%             raising functions, or untraces it when it is not the project's (DBG-13,
+%%             ADR 0651).
 %%
 %% Crash events come from a logger handler (iridis_dbg_crash, nothing to pay until something
 %% crashes) and, for processes whose history is recorded, from a monitor; both are merged for
@@ -51,8 +56,11 @@
 -define(DEDUPE_MS, 2000).
 -define(MERGE_MS, 100).
 %% New and reloaded modules are armed on this tick: a scan of the loaded modules' MD5s
-%% (erlang:loaded/0, about 0.4 ms for 1,300 modules; code:all_loaded/0 costs 4 ms).
+%% (erlang:loaded/0, about 0.4 ms for 1,300 modules; code:all_loaded/0 costs 4 ms). The raise
+%% session also arms them as they load (on_load, ADR 0651).
 -define(TICK_MS, 1000).
+%% The raise session's pattern: no call message, an exception_from (and a return_from).
+-define(RAISE_MS, [{'_', [], [{message, false}, {exception_trace}]}]).
 %% Crash events carry the last events of the history.
 -define(CRASH_HISTORY, 200).
 -define(PREVIEW, 160).
@@ -76,6 +84,7 @@
     events = 0 :: non_neg_integer(),
     %% raise session, or undefined when raise notices are off
     raise = undefined :: term(),
+    %% Module => {MD5, [{F, A}] traced}: every module the raise session has narrowed
     raise_mods = #{} :: map(),
     %% {M, F, A} => {Second, Returns}; untraced ones => true
     returns = #{} :: map(),
@@ -507,6 +516,12 @@ ring_tail(Pid, H) ->
 raise_on(#h{raise = undefined} = H) ->
     S = trace:session_create(iridis_dbg_raise, self(), []),
     _ = ?TRY(trace:process(S, all, true, [call, arity])),
+    %% Never the recorder: what it calls (beam_disasm on a first analysis) must not trace back
+    %% to it.
+    _ = ?TRY(trace:process(S, self(), false, [call, arity])),
+    %% Modules loaded from now on: traced in full by the loader, before their code runs
+    %% (ADR 0651); raise_known/2 narrows each at its first event.
+    _ = ?TRY(trace:function(S, on_load, ?RAISE_MS, [local])),
     raise_patterns(H#h{raise = S, raise_mods = #{}, returns = #{}});
 raise_on(H) ->
     H.
@@ -517,29 +532,73 @@ raise_off(#h{raise = S} = H) ->
     _ = ?TRY(trace:session_destroy(S)),
     H#h{raise = undefined, raise_mods = #{}}.
 
-raise_patterns(H) ->
-    {Mods, Cache} = project_modules(H),
+%% On the tick: project modules loaded or reloaded since their last narrowing.
+raise_patterns(H0) ->
+    {Mods, Cache} = project_modules(H0),
+    lists:foldl(
+      fun({M, Md5, An}, H) ->
+              case maps:find(M, H#h.raise_mods) of
+                  {ok, {Md5, _}} -> H;
+                  _ -> raise_narrow(M, Md5, true, An, H)
+              end
+      end, H0#h{cache = Cache}, Mods).
+
+%% The raising functions of the code of M now loaded, narrowing it first if this is its
+%% first event since it loaded (the loader traced every function: on_load).
+raise_known(M, H0) ->
+    Md5 = ?TRY(erlang:get_module_info(M, md5)),
+    case maps:find(M, H0#h.raise_mods) of
+        {ok, {Md5, Keep}} ->
+            {Keep, H0};
+        _ ->
+            {Project, An, Cache} = classify(M, Md5, H0),
+            H = raise_narrow(M, Md5, Project, An, H0#h{cache = Cache}),
+            {_, Keep} = maps:get(M, H#h.raise_mods),
+            {Keep, H}
+    end.
+
+%% Whether M is the project's, with its analysis, from the cache or worked out once.
+classify(M, Md5, #h{cache = Cache} = H) ->
+    case maps:find(M, Cache) of
+        {ok, {Md5, Project, An}} ->
+            {Project, An, Cache};
+        _ ->
+            case iridis_dbg_beam:project_module(M, H#h.policy) of
+                true ->
+                    An = iridis_dbg_beam:analyse(M),
+                    {true, An, Cache#{M => {Md5, true, An}}};
+                false ->
+                    {false, none, Cache#{M => {Md5, false, none}}}
+            end
+    end.
+
+%% Only the uninstrumented project module's own raising functions stay traced (not those
+%% that loop by tail calls or return too often). Everything else is untraced first: the
+%% loader may have traced every function.
+raise_narrow(M, Md5, Project, An, H) ->
     S = H#h.raise,
-    Old = H#h.raise_mods,
-    New = lists:foldl(
-            fun({M, Md5, An}, Acc) ->
-                    case {maps:get(M, Old, none), instrumented(M), An} of
-                        {Md5, _, _} -> Acc#{M => Md5};
-                        {_, true, _} -> Acc;
-                        {_, false, {ok, Raises, Loops}} ->
-                            [?TRY(trace:function(S, {M, F, A},
-                                                 [{'_', [], [{message, false}, {exception_trace}]}],
-                                                 [local]))
-                             || {F, A} <- Raises -- Loops,
-                                not is_map_key({M, F, A}, H#h.returns)],
-                            Acc#{M => Md5};
-                        _ -> Acc
-                    end
-            end, #{}, Mods),
-    H#h{raise_mods = New, cache = Cache}.
+    Keep = case {Project andalso not instrumented(M), An} of
+               {true, {ok, Raises, Loops}} ->
+                   [{F, A} || {F, A} <- Raises -- Loops, not is_map_key({M, F, A}, H#h.returns)];
+               _ ->
+                   []
+           end,
+    _ = ?TRY(trace:function(S, {M, '_', '_'}, false, [local])),
+    [?TRY(trace:function(S, {M, F, A}, ?RAISE_MS, [local])) || {F, A} <- Keep],
+    H#h{raise_mods = (H#h.raise_mods)#{M => {Md5, Keep}}}.
 
 %% A traced function returned normally: counted; one that returns too often is untraced.
-returned(MFA, H) ->
+returned({M, F, A} = MFA, H0) ->
+    {Keep, H} = raise_known(M, H0),
+    case lists:member({F, A}, Keep) of
+        true -> count_return(MFA, H);
+        %% Traced by the loader only, and untraced now.
+        false -> H
+    end;
+returned(_, H) ->
+    H.
+
+count_return(MFA, H) ->
     Sec = second(),
     case maps:get(MFA, H#h.returns, {Sec, 0}) of
         true ->
@@ -553,7 +612,19 @@ returned(MFA, H) ->
             H#h{returns = (H#h.returns)#{MFA => {Sec, 1}}}
     end.
 
-notice(Pid, MFA, Class, Value, H) ->
+%% An exception left a traced function: a notice when that function raises itself (a frame
+%% the loader traced that the exception only passed through, or a module not the project's,
+%% is not one).
+notice(Pid, {M, F, A} = MFA, Class, Value, H0) ->
+    {Keep, H} = raise_known(M, H0),
+    case lists:member({F, A}, Keep) of
+        true -> notice_1(Pid, MFA, Class, Value, H);
+        false -> H
+    end;
+notice(_, _, _, _, H) ->
+    H.
+
+notice_1(Pid, MFA, Class, Value, H) ->
     Now = now_ms(),
     Dup = case maps:find(Pid, H#h.seen) of
               {ok, {V, T}} -> V =:= Value andalso Now - T < ?DEDUPE_MS;

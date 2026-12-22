@@ -45,6 +45,12 @@ defmodule Shop.BeamLab do
     def boom(n), do: raise(RuntimeError, "other #{n}")
   end
 
+  defmodule Fresh do
+    @moduledoc false
+    # Loaded by its first call, which raises at once (DBG-13): the loader arms it.
+    def boom(n), do: raise(ArgumentError, "fresh #{n}")
+  end
+
   @table :beam_lab
 
   defp table do
@@ -105,11 +111,18 @@ defmodule Shop.BeamLab do
     %{crash: :sent}
   end
 
-  # Modules load on first use in dev: the recorder arms a module's raise functions at its
-  # next tick (1 s) after the load.
+  # Modules load on first use in dev: the loader arms a module's raise functions as it
+  # loads it (DBG-13; before, the recorder's next tick, up to 1 s later).
   def cmd(:load_other, _) do
     {:module, _} = Code.ensure_loaded(Other)
     %{other: :loaded}
+  end
+
+  # A module not loaded yet, loaded by the call that raises in it.
+  def cmd(:fresh, n) do
+    was = :erlang.module_loaded(Fresh)
+    spawn(fn -> Fresh.boom(n) end)
+    %{fresh: if(was, do: :was_loaded, else: :spawned)}
   end
 
   def cmd(:other, n) do

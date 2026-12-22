@@ -571,8 +571,17 @@ pub fn paused_at(s: &DebugSession, line: u32, not: Option<ProcessHandle>) -> Pau
 }
 
 pub fn gone(s: &DebugSession, h: ProcessHandle) {
-    wait_for(s, W, |snap| snap.paused(h).is_none())
-        .unwrap_or_else(|_| panic!("{h:?} still paused"));
+    wait_for(s, W, |snap| snap.paused(h).is_none()).unwrap_or_else(|snap| {
+        let p = snap.paused(h).unwrap();
+        panic!(
+            "{h:?} still paused: at {:?} ({:?}, resuming {}, condition error {:?}); last error {:?}",
+            p.stop.paused.line,
+            p.stop.paused.reason,
+            p.resuming,
+            p.stop.paused.condition_error.map(|e| p.stop.text.get(e)),
+            snap.last_error
+        )
+    });
 }
 
 pub fn ms(ns: i64) -> f64 {
