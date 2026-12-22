@@ -3,7 +3,9 @@
 //! Project's `folder-plus` (C-16), Generate's wand, file and question icons (C-17), the
 //! macro viewer's (C-18), Refactor's pencil, function, arrows, at-sign, replace, link, info
 //! and moved-file icons (C-19), the debugger's toolbar icons (DBG-10) and the log point
-//! diamond (DBG-05), and the BEAM-only parts' raise, record and history icons (DBG-07). Each extra icon is a few hundred bytes of SVG embedded at compile
+//! diamond (DBG-05), the BEAM-only parts' raise, record and history icons (DBG-07), and
+//! Help's question mark, sparkles, keyboard, archive, text file and shield (F-05a). Each
+//! extra icon is a few hundred bytes of SVG embedded at compile
 //! time; `AllAssets` would embed all 1,830 (about 1 MiB). The debugger's gutter glyphs (`iridis/*.svg`) are drawn for Iridis
 //! (`debug_ui::gutter::SVGS`).
 
@@ -28,6 +30,7 @@ gpui_kit::assets::icon_assets!(
         Circle,
         CircleDashed,
         CircleDot,
+        CircleQuestionMark,
         CircleMinus,
         CirclePause,
         CirclePlay,
@@ -38,8 +41,10 @@ gpui_kit::assets::icon_assets!(
         Disc,
         FastForward,
         FileDiff,
+        FileArchive,
         FileMinus,
         FilePen,
+        FileText,
         FilePlus,
         FileSymlink,
         Files,
@@ -50,6 +55,7 @@ gpui_kit::assets::icon_assets!(
         Hammer,
         Hourglass,
         Info,
+        Keyboard,
         Layers,
         Link,
         MessageCircleQuestionMark,
@@ -61,6 +67,8 @@ gpui_kit::assets::icon_assets!(
         Replace,
         RotateCcw,
         ShieldAlert,
+        ShieldCheck,
+        Sparkles,
         SquareCheck,
         SquareFunction,
         StepBack,
@@ -120,6 +128,12 @@ mod tests {
             "iridis/breakpoint.svg",
             "iridis/execution.svg",
             "icons/hourglass.svg",
+            "icons/sparkles.svg",
+            "icons/keyboard.svg",
+            "icons/circle-question-mark.svg",
+            "icons/file-archive.svg",
+            "icons/file-text.svg",
+            "icons/shield-check.svg",
             "icons/circle-check.svg",
             "icons/package-minus.svg",
             "icons/folder-plus.svg",

@@ -31,7 +31,7 @@ measurements [docs/perf/d-exunit.md](../../docs/perf/d-exunit.md).
 | `Target`, `Catalog::command` | Run targets (D-02) → exact `RunRequest` + display text + optional note. |
 | `TestJob` | One test run through the C-05 `JobQueue` (reserve, start on grant, attach, finish); cancel while queued spawns nothing. |
 | `FailureView` | Cockpit data for one result (D-03): assertion with token diff, classified frames with paths, bounded logs and console, reruns, reproduction line. |
-| `StaleScheduler`, `StaleRunner` | Stale tests on save (D-04): opt-in policy with an injected clock, and its driver over `TestJob`. |
+| `StaleScheduler`, `StaleRunner` | Stale tests on save (D-04): opt-in policy with an injected clock, and its driver over `TestJob`. A follow-up waits `MTIME_SETTLE` (1.1 s) after the previous stale run, and saves during or just after a run are re-stamped through `RunOptions::restamp` before `mix test` (Mix compares whole-second mtimes; ADR 0630). If you drive `StaleScheduler` yourself, pass `take_restamp()` into the run's `RunOptions`. |
 
 ## Starting a run and receiving results
 

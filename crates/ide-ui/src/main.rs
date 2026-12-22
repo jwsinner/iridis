@@ -14,6 +14,7 @@ mod assets;
 mod change_preview;
 mod debug_ui;
 mod design;
+mod diagnostics_ui;
 mod diff_view;
 mod editor;
 mod exunit_ui;
@@ -53,6 +54,7 @@ mod terminal;
 mod theme;
 mod toolchain_ui;
 mod trust;
+mod whats_new;
 mod windex;
 mod workspace;
 

@@ -910,6 +910,37 @@ Please check on your PC:
    the row: *Debug test GET /products lists products* is under *Run …*.
 7. Tell us how this compares with debugging a test in IntelliJ or Visual Studio.
 
+## Help, Export Diagnostics and the first-run sheet (F-05a)
+
+- **First launch:** once the project (or the welcome page) is on screen, a sheet titled
+  *Welcome to the Iridis alpha* lists the headline features and the keys worth knowing,
+  read from the live keymap (Ctrl+Shift+P, Ctrl+P, F12 …). **Get Started** or Escape
+  closes it; it doesn't come back. The toolbar's **?** button → *What's New and
+  Shortcuts* opens it again.
+- **The ? button** at the right end of the toolbar opens Help: *What's New and
+  Shortcuts*, *Export Diagnostics…*, *Open Log Folder*, *Elixir Toolchain…*, *About /
+  Performance*. All of them are in the command palette too.
+- **Export Diagnostics…** opens a page in the editor area. It lists every file the archive
+  will hold, with its size and what was redacted, and shows the exact text of the
+  selected file. **Save Archive…** asks where to save
+  `iridis-diagnostics-YYYYMMDD-HHMM.zip` (Downloads by default), then offers **Show in
+  Folder**. Nothing is uploaded.
+
+Please check on Windows:
+1. Start fresh: quit Iridis, move `%LOCALAPPDATA%\Iridis\settings.txt` aside (or remove
+   its `ui.whats_new_seen` line), and open a project. The sheet appears after the project
+   and your last file are shown. Its keys read Ctrl+…, never ⌘.
+2. Close it, quit and relaunch: no sheet. **?** → What's New and Shortcuts: it opens.
+3. **?** → Export Diagnostics…. In about.txt, *GPU* names your graphics card, and *GPU
+   driver* its driver. In system.txt, *OS* reads "Windows 11 Pro 24H2 (build 26100.…)"
+   or similar (Windows 10 reports itself as such).
+4. In toolchain.txt and the logs, paths under `C:\Users\<you>` show as `~` and your
+   project as `<project>`. Your user name and PC name must not appear anywhere. Tell us
+   about anything personal that remains.
+5. **Save Archive…**, then **Show in Folder**. Open the zip in Explorer: the same files and
+   text as the preview.
+6. Escape closes the page. Up and Down move through the files.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |
@@ -1119,7 +1150,10 @@ Iridis is built on open-source components. Their licences and notices are in
 
 ## Reporting issues
 
-Open an issue on the private repository (`jwsinner/iridis`) with:
+Open an issue on the Iridis repository you were invited to, using the fields in
+`docs/alpha/issue-template.md`. **? → Export Diagnostics…** collects the version, OS,
+GPU, toolchain report, trace, logs and settings into one zip you can review first (see
+above). Otherwise, include:
 
 - what you did, what you expected, and what happened (a screenshot helps);
 - your Windows version, and your GPU if it's a rendering problem;

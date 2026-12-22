@@ -87,6 +87,10 @@ pub struct RunOptions {
     /// A "Debug test" run (DBG-08): `+D`, the runtime helper, the test-module capture and
     /// `--trace` ([`crate::debug`]). `None` for a plain run.
     pub debug: Option<DebugRun>,
+    /// Files whose mtime is set to now just before `mix test` starts, content untouched: a
+    /// stale follow-up's saves that Mix's whole-second mtimes could not tell from its
+    /// manifest ([`crate::StaleScheduler::take_restamp`], ADR 0630). Empty for other runs.
+    pub restamp: Vec<std::path::PathBuf>,
 }
 
 impl Default for RunOptions {
@@ -99,6 +103,7 @@ impl Default for RunOptions {
             connect_grace: Duration::from_millis(500),
             console_capacity: 1 << 20,
             debug: None,
+            restamp: Vec::new(),
         }
     }
 }
@@ -178,6 +183,7 @@ impl ExUnitRunner {
             return Err(StartError::Untrusted);
         };
         let prepared = self.prepare(toolchain).map_err(StartError::Prepare)?;
+        crate::stale::restamp(&opts.restamp);
         let listener = Listener::bind(ChannelConfig {
             env_prefix: ENV_PREFIX,
             protocol: PROTOCOL_ID,

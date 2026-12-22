@@ -51,6 +51,8 @@ actions!(
         RefreshProject,
         AboutPerformance,
         OpenLogFolder,
+        ExportDiagnostics,
+        WhatsNew,
         ToggleComment,
         FormatDocument,
         FormatSelection,
@@ -1183,6 +1185,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "logs diagnostics debug report issue",
         shortcut: "",
         action: || Box::new(OpenLogFolder),
+    },
+    CommandSpec {
+        name: "Export Diagnostics…",
+        aliases: "help bug report issue support zip logs system info",
+        shortcut: "",
+        action: || Box::new(ExportDiagnostics),
+    },
+    CommandSpec {
+        name: "What's New and Shortcuts",
+        aliases: "help welcome keys keyboard cheat sheet release notes first run",
+        shortcut: "",
+        action: || Box::new(WhatsNew),
     },
     CommandSpec {
         name: "Quit",
