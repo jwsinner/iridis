@@ -27,8 +27,7 @@ use std::time::Duration;
 use ide_mix::TrustedProject;
 
 use super::protocol::{
-    CAP_LIVE, OwnedPid, PathStep, RuntimeError, SHAPE, TermPart, boolean, field, method, text,
-    uint,
+    CAP_LIVE, OwnedPid, PathStep, RuntimeError, SHAPE, TermPart, boolean, field, method, text, uint,
 };
 use super::session::{PendingReply, RuntimeClient};
 use super::term::{DecodeError, EtfWriter, NodeId, Term, TermTree};
@@ -214,7 +213,8 @@ fn bounds(w: &mut EtfWriter, b: &ValueBounds) {
 pub fn encode_eval(r: &EvalRequest<'_>) -> Vec<u8> {
     let mut w = EtfWriter::new();
     let file = r.file.and_then(Path::to_str);
-    let n = 7 + u32::from(file.is_some()) + u32::from(r.module.is_some()) + u32::from(r.text.is_some());
+    let n =
+        7 + u32::from(file.is_some()) + u32::from(r.module.is_some()) + u32::from(r.text.is_some());
     w.map(n);
     w.atom("source").binary(r.source.as_bytes());
     w.atom("line").int(i64::from(r.line.max(1)));
@@ -261,7 +261,10 @@ pub fn decode_eval(payload: &[u8]) -> Result<EvalOutcome, DecodeError> {
         })))
     } else {
         let kind = EvalErrorKind::from_atom(t.as_atom(field(t, r, "kind")?).unwrap_or(""));
-        let message = t.map_get(r, "message").map(|n| text(t, n)).unwrap_or_default();
+        let message = t
+            .map_get(r, "message")
+            .map(|n| text(t, n))
+            .unwrap_or_default();
         let pos = |k| {
             t.map_get(r, k)
                 .and_then(|n| t.as_int(n))
@@ -283,10 +286,12 @@ pub fn encode_eval_value(handle: u64, path: &[PathStep], offset: u64, b: &ValueB
     w.map(7);
     w.atom("handle").int(handle.min(i64::MAX as u64) as i64);
     w.atom("path").list(path.len() as u32);
-    for s in path {
-        s.write(&mut w);
+    if !path.is_empty() {
+        for s in path {
+            s.write(&mut w);
+        }
+        w.nil();
     }
-    w.nil();
     w.atom("offset").int(offset.min(i64::MAX as u64) as i64);
     bounds(&mut w, b);
     w.finish()
@@ -688,7 +693,10 @@ pub fn decode_trace_page(payload: &[u8]) -> Result<TracePage, DecodeError> {
         pending: u("pending")?,
         elapsed: Duration::from_millis(u("elapsed_ms")?),
         entries,
-        offset_ns: t.map_get(r, "offset_ns").and_then(|n| t.as_int(n)).unwrap_or(0),
+        offset_ns: t
+            .map_get(r, "offset_ns")
+            .and_then(|n| t.as_int(n))
+            .unwrap_or(0),
     })
 }
 
@@ -805,10 +813,12 @@ impl RuntimeClient {
             }
             Some(hs) => {
                 w.list(hs.len() as u32);
-                for h in hs {
-                    w.int((*h).min(i64::MAX as u64) as i64);
+                if !hs.is_empty() {
+                    for h in hs {
+                        w.int((*h).min(i64::MAX as u64) as i64);
+                    }
+                    w.nil();
                 }
-                w.nil();
             }
         }
         let p = w.finish();
@@ -874,5 +884,171 @@ impl RuntimeClient {
             wait + Duration::from_secs(3) + MARGIN,
             |m: &Message| Ok(decode_trace_page(&m.payload)?),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_count(payload: &[u8]) -> usize {
+        let t = TermTree::decode(payload).unwrap();
+        match t.get(t.root()) {
+            Term::Map { .. } => [
+                "source", "line", "timeout", "depth", "elems", "bin", "budget", "file", "module",
+                "text", "handle", "path", "offset",
+            ]
+            .iter()
+            .filter(|k| t.map_get(t.root(), k).is_some())
+            .count(),
+            _ => panic!("not a map"),
+        }
+    }
+
+    #[test]
+    fn eval_payload_round_trips() {
+        let mut r = EvalRequest::new("Catalog.list_products()");
+        assert_eq!(key_count(&encode_eval(&r)), 7);
+        let f = Path::new("/p/lib/x.ex");
+        r.file = Some(f);
+        r.module = Some("Elixir.X");
+        r.text = Some("defmodule X do end");
+        let p = encode_eval(&r);
+        assert_eq!(key_count(&p), 10);
+        let t = TermTree::decode(&p).unwrap();
+        assert_eq!(text(&t, t.map_get(t.root(), "module").unwrap()), "Elixir.X");
+    }
+
+    #[test]
+    fn empty_paths_and_handle_lists_encode() {
+        // `list(0)` is `[]` already: no stray NIL after it.
+        let p = encode_eval_value(7, &[], 0, &ValueBounds::default());
+        let t = TermTree::decode(&p).unwrap();
+        assert!(t.list(t.map_get(t.root(), "path").unwrap()).is_empty());
+        assert_eq!(key_count(&p), 7);
+        let p = encode_eval_value(
+            7,
+            &[PathStep::Elem(1), PathStep::AtomKey("name".into())],
+            3,
+            &ValueBounds::default(),
+        );
+        let t = TermTree::decode(&p).unwrap();
+        assert_eq!(t.list(t.map_get(t.root(), "path").unwrap()).len(), 2);
+    }
+
+    fn value_answer(preview: &str, masked: i64) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(8);
+        w.atom("ok").bool(true);
+        w.atom("value").list(3).int(1).int(2).int(3).nil();
+        w.atom("truncated").bool(false);
+        w.atom("masked").int(masked);
+        w.atom("remaining").int(0);
+        w.atom("preview").binary(preview.as_bytes());
+        w.atom("handle").int(42);
+        w.atom("us").int(120);
+        w.finish()
+    }
+
+    #[test]
+    fn decodes_values_and_errors() {
+        let EvalOutcome::Value(v) = decode_eval(&value_answer("[1, 2, 3]", 0)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (v.preview.as_str(), v.handle, v.masked),
+            ("[1, 2, 3]", 42, false)
+        );
+        assert_eq!(v.run, Duration::from_micros(120));
+        let EvalOutcome::Value(v) = decode_eval(&value_answer("*****", 1)).unwrap() else {
+            panic!()
+        };
+        assert!(v.masked);
+
+        let mut w = EtfWriter::new();
+        w.map(5);
+        w.atom("ok").bool(false);
+        w.atom("kind").atom("syntax");
+        w.atom("message").binary(b"syntax error before: ");
+        w.atom("line").int(1);
+        w.atom("column").int(4);
+        let EvalOutcome::Error(e) = decode_eval(&w.finish()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(e.kind, EvalErrorKind::Syntax);
+        assert_eq!((e.line, e.column), (Some(1), Some(4)));
+    }
+
+    fn page(rev: u64, state: &str, entries: &[(u64, Option<&str>)]) -> Vec<u8> {
+        let mut w = EtfWriter::new();
+        w.map(6);
+        w.atom("id").int(1);
+        w.atom("rev").int(rev as i64);
+        w.atom("state").atom(state);
+        w.atom("reason").atom(if state == "stopped" {
+            "calls"
+        } else {
+            "undefined"
+        });
+        w.atom("calls").int(entries.len() as i64);
+        w.atom("entries").list(entries.len() as u32);
+        if !entries.is_empty() {
+            for (seq, ret) in entries {
+                w.map(7);
+                w.atom("seq").int(*seq as i64);
+                w.atom("pid").pid("nonode@nohost", 100 + *seq as u32, 0, 0);
+                w.atom("mfa").tuple(3).atom("Elixir.C").atom("index").int(2);
+                w.atom("args").binary(b"(%Plug.Conn{}, %{})");
+                w.atom("caller").atom("undefined");
+                match ret {
+                    Some(r) => {
+                        w.atom("result")
+                            .tuple(2)
+                            .atom("return")
+                            .binary(r.as_bytes());
+                    }
+                    None => {
+                        w.atom("result").atom("pending");
+                    }
+                }
+                w.atom("us").int(90);
+            }
+            w.nil();
+        }
+        w.finish()
+    }
+
+    #[test]
+    fn call_log_folds_pages_by_call_number() {
+        let mut log = CallLog::new(1);
+        assert_eq!(
+            log.apply(decode_trace_page(&page(2, "running", &[(1, None), (2, None)])).unwrap()),
+            2
+        );
+        assert!(!log.finished());
+        // Call 1 returned, call 3 is new; the trace stopped.
+        let p = decode_trace_page(&page(4, "stopped", &[(1, Some("%Plug.Conn{}")), (3, None)]))
+            .unwrap();
+        assert_eq!(p.reason, Some(StopReason::Calls));
+        assert_eq!(log.apply(p), 1);
+        assert_eq!(
+            log.entries.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert!(matches!(log.entries[0].result, CallResult::Returned(_)));
+        assert!(matches!(log.entries[1].result, CallResult::Pending));
+        assert_eq!(log.rev, 4);
+        assert!(log.finished());
+        assert_eq!(log.durations().len(), 1);
+    }
+
+    #[test]
+    fn untrusted_grants_send_nothing() {
+        let dir = std::env::temp_dir().join("iridis-live-untrusted");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut store = ide_mix::TrustStore::in_memory();
+        let grant = store.trust(&dir, None).unwrap();
+        store.revoke(&dir).unwrap();
+        assert!(matches!(trusted(&grant), Err(RuntimeError::Untrusted)));
     }
 }

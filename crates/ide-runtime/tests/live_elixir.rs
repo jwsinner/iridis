@@ -588,7 +588,10 @@ fn untrusted_folder_runs_nothing() {
         .trace_start(&app.project, &TraceSpec::new(CONTROLLER, Some("index")));
     assert!(matches!(r, Err(RuntimeError::Untrusted)), "{r:?}");
     std::thread::sleep(Duration::from_millis(300));
-    assert!(!marker.exists(), "the expression ran in an untrusted folder");
+    assert!(
+        !marker.exists(),
+        "the expression ran in an untrusted folder"
+    );
 
     // No VM starts for the revoked grant either.
     let started = Instant::now();
@@ -604,4 +607,3 @@ fn untrusted_folder_runs_nothing() {
     assert!(marker.exists());
     let _ = std::fs::remove_file(&marker);
 }
-

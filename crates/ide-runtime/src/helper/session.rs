@@ -12,9 +12,9 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_LIVE, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SCRATCH,
-    CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase,
-    ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
+    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_LIVE, CAP_NODE_EVENTS, CAP_PROCESSES,
+    CAP_SCRATCH, CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate,
+    DeltaBase, ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
     PROTOCOL_VERSION, PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError,
     SourceInfo, StateOptions, StateSnapshot, Target, method,
 };
