@@ -819,9 +819,16 @@ mod tests {
         ] {
             let mut it = Iteration::new(reloader);
             assert!(it.output(&OutputEvent::Compiling, t));
-            assert_eq!(it.compiled(true, 8, t + Duration::from_millis(400)), Applied::Booted);
+            assert_eq!(
+                it.compiled(true, 8, t + Duration::from_millis(400)),
+                Applied::Booted
+            );
             let s = it.status();
-            assert_eq!((s.level, s.badge.as_str()), (Level::Idle, ""), "{reloader:?}");
+            assert_eq!(
+                (s.level, s.badge.as_str()),
+                (Level::Idle, ""),
+                "{reloader:?}"
+            );
             assert!(it.inflight.is_none() && it.last.is_none());
         }
         // A save during the boot compile: the boot loaded it.

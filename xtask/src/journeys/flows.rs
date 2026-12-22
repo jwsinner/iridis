@@ -130,12 +130,16 @@ fn go_to_file(a: &mut App, query: &str, expect_suffix: &str) -> Res<Value> {
     a.key("enter")?;
     let suffix = expect_suffix.to_owned();
     // Open and focused: what is typed next goes into it.
-    a.wait_state(&format!("{expect_suffix} active and focused"), MIN, move |st| {
-        st["active"]["path"]
-            .as_str()
-            .is_some_and(|p| p.ends_with(&suffix))
-            && st["focus"] == "editor"
-    })
+    a.wait_state(
+        &format!("{expect_suffix} active and focused"),
+        MIN,
+        move |st| {
+            st["active"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with(&suffix))
+                && st["focus"] == "editor"
+        },
+    )
 }
 
 /// Saves the active file and waits until it is clean.

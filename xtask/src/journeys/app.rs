@@ -207,7 +207,10 @@ impl App {
                 return self.click_id(id);
             }
             if Instant::now() > deadline {
-                return Err(format!("{id} never became enabled within {} s", timeout.as_secs()));
+                return Err(format!(
+                    "{id} never became enabled within {} s",
+                    timeout.as_secs()
+                ));
             }
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -312,7 +315,10 @@ impl App {
 
     /// How many log lines contain `needle` so far.
     pub fn log_count(&self, needle: &str) -> usize {
-        self.log_text().lines().filter(|l| l.contains(needle)).count()
+        self.log_text()
+            .lines()
+            .filter(|l| l.contains(needle))
+            .count()
     }
 
     /// Waits until more than `seen` log lines contain `needle`.

@@ -1757,9 +1757,7 @@ impl Render for Workspace {
             let weak = cx.entity().downgrade();
             window.on_next_frame(move |window, cx| {
                 weak.update(cx, |this, cx| {
-                    let lost = window
-                        .focused(cx)
-                        .is_none_or(|f| !f.is_rendered(window));
+                    let lost = window.focused(cx).is_none_or(|f| !f.is_rendered(window));
                     if lost {
                         window.focus(&this.focus.clone(), cx);
                     }

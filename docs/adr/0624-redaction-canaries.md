@@ -45,6 +45,16 @@ the user's app needs it. It must not copy any of it into its own files.
 - The projects themselves are not scanned, because the canaries were seeded there.
   Recovery snapshots are scanned: journeys never type a canary.
 
+## Findings
+- **No canary was found in logs, settings, the trust store, session, run state, traces or
+  recovery data** across all journeys and crash cases.
+- **The generators' scratch mirror (ADR 0510) copies the project's `.env` and
+  `config/*.secret.exs`** into `<cache>/generators/<folder>-<hash>/w`. It is kept for up
+  to 14 days.
+  - This is a working copy of the project, which generators need: `dev.exs` commonly
+    imports `dev.secret.exs`. It is not a log or report, so the scan skips it.
+  - Export Diagnostics (F-05a) must never bundle `<cache>/generators`.
+
 ## Consequences
 - A future log line that prints the environment, a run configuration that stores it, or a
   recovery snapshot of a `.env` buffer would fail the case.

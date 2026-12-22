@@ -38,6 +38,18 @@ keyboard user hits.
 
 ## Decision
 - **A.**
+- Found later in the same journeys:
+  - **A replaced view can keep its focus handle alive.** The workspace owns many views.
+    `Window::focused` is then not `None`, but the handle is no longer drawn. When the
+    editor-area view changes, `render` registers a check for after the next frame: if
+    the focused handle was not drawn in it (`FocusHandle::is_rendered`), the workspace
+    takes focus.
+  - **Run in IEx focused the terminal seconds later,** when the VM started, even after the
+    user had gone back to the editor, so the next keystrokes went to IEx. The deferred
+    focus now applies only if focus is still on the console, where Run in IEx put it.
+- The journey probe reports `focus` (editor / workspace / in-workspace /
+  outside-workspace / unrendered / none). Go to File in the journeys waits for
+  `focus == editor`.
 
 ## Consequences
 - After a palette command the editor has focus again, unless the command focused
@@ -46,5 +58,5 @@ keyboard user hits.
 - A view that replaces another and wants focus should still focus itself on open.
 
 ## How to overrule
-Revert the three edits in `workspace.rs` (`run_payload`, `render`, `open_folder`) and
-the one in `new_project/workspace_glue.rs`.
+Revert the edits in `workspace.rs` (`run_payload`, `render`, `open_folder`),
+`new_project/workspace_glue.rs` and `runtime_ui/console.rs` (`attach_terminal`).

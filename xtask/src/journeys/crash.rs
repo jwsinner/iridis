@@ -423,7 +423,11 @@ fn mid_generate(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
             a.key("secondary-a")?;
             a.ok(&format!("type {value}"))?;
             let deadline = std::time::Instant::now() + MIN;
-            while !a.find("role:textinput")?.iter().any(|e| e["value"] == value) {
+            while !a
+                .find("role:textinput")?
+                .iter()
+                .any(|e| e["value"] == value)
+            {
                 if std::time::Instant::now() > deadline {
                     return Err(format!("{value:?} never reached its input"));
                 }
