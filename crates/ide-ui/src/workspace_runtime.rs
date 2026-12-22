@@ -162,6 +162,7 @@ impl Workspace {
         }
         self.maybe_drive_app(window, cx);
         self.debug_perf_start(window, cx);
+        self.live_perf_start(window, cx);
         if perf::runtime_driver()
             && self.runtime.driver == Driver::Idle
             && trusted
@@ -199,6 +200,12 @@ impl Workspace {
 
     fn runtime_event(&mut self, ev: &RuntimeEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.debug_runtime_event(ev, window, cx);
+        if matches!(
+            ev,
+            RuntimeEvent::Attached(_) | RuntimeEvent::Ready | RuntimeEvent::Stopped
+        ) {
+            self.live_targets_changed(cx);
+        }
         match ev {
             RuntimeEvent::Attached(_) => {}
             RuntimeEvent::Notice(msg) => {

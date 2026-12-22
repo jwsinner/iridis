@@ -29,6 +29,7 @@ mod hex_ui;
 mod iterate;
 mod keymap;
 mod languages;
+mod live_ui;
 mod logging;
 mod lsp;
 #[cfg(target_os = "macos")]

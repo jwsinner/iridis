@@ -136,6 +136,31 @@ fn boot_task(args: &'static [&'static str]) -> (&'static str, &'static [&'static
     }
 }
 
+/// Why a run of `spec` may not be the user's dev VM (C-20, ADR 0647): a run
+/// configuration's own command (it may reach anything), or a `MIX_ENV` other than `dev`
+/// (the command's own, else the one Iridis was started with).
+fn not_dev_reason(
+    spec: &ide_proc::CommandSpec,
+    custom: bool,
+    command: &str,
+) -> Option<SharedString> {
+    let env = match spec.get_env("MIX_ENV") {
+        Some(Some(v)) => Some(v.to_string_lossy().into_owned()),
+        Some(None) => None,
+        None => std::env::var("MIX_ENV").ok(),
+    };
+    if let Some(e) = env.filter(|e| !e.is_empty() && e != "dev") {
+        return Some(format!("It runs with MIX_ENV={e}.").into());
+    }
+    if custom {
+        let mut m = String::from("It was started by a run configuration (`");
+        m.push_str(command);
+        m.push_str("`), so it may not be your dev VM.");
+        return Some(m.into());
+    }
+    None
+}
+
 /// The longest a redraw is held back for a refresh in flight ([`RuntimeService::notify_quiet`]).
 const QUIET_MAX: Duration = Duration::from_millis(100);
 
@@ -161,6 +186,17 @@ pub enum RuntimeEvent {
     /// The helper attached to run `serial` (before the project's application starts): a
     /// debug run's DEBUG lane is ready to take ([`RuntimeService::take_debug_link`]).
     Attached(u64),
+}
+
+/// The attached run as Evaluate Selection's target (C-20).
+pub struct LiveTarget {
+    pub serial: u64,
+    pub kind: RunKind,
+    pub client: RuntimeClient,
+    /// The VM's node name.
+    pub node: Option<String>,
+    /// Why it may not be the user's dev VM.
+    pub not_dev: Option<SharedString>,
 }
 
 /// How [`RuntimeService::start_with`] starts the VM (DBG-10; ADR 0551).
@@ -238,6 +274,12 @@ pub struct Slot {
     nodes_fp: u64,
     /// Started with `+D` for the debugger (DBG-10).
     pub debug: bool,
+    /// What was started (the evaluation target's kind, C-20).
+    pub kind: RunKind,
+    /// Why this VM may not be the user's dev VM, so Evaluate Selection asks before its
+    /// first evaluation there (C-20, ADR 0647): `None` for the project's own command in
+    /// `MIX_ENV=dev`.
+    pub not_dev: Option<SharedString>,
 }
 
 impl Slot {
@@ -554,6 +596,23 @@ impl RuntimeService {
             .is_some_and(|ps| ps.iter().any(|p| p.pid == pid))
     }
 
+    /// The attached run as an evaluation target (C-20): its serial, kind, client, node
+    /// name and why it may not be the user's dev VM.
+    pub fn live_target(&self) -> Option<LiveTarget> {
+        let s = self.slot.as_ref()?;
+        if s.kind == RunKind::Plain {
+            return None;
+        }
+        let client = self.client()?;
+        Some(LiveTarget {
+            serial: s.serial,
+            kind: s.kind,
+            client,
+            node: s.status.node.clone(),
+            not_dev: s.not_dev.clone(),
+        })
+    }
+
     /// The VM's own node name (for PIDs of the tree and table).
     pub fn node_name(&self) -> Option<String> {
         self.slot.as_ref()?.status.node.clone()
@@ -621,6 +680,7 @@ impl RuntimeService {
                     (spec, command, None)
                 }
             };
+            let not_dev = not_dev_reason(&spec, owned_args.is_some(), &command);
             let spec = if launch.debug {
                 crate::debug_ui::launch::with_debugger(spec)
             } else {
@@ -671,7 +731,15 @@ impl RuntimeService {
                 }
             };
             boot.attach_run(run.status().identity.run_id);
-            Ok::<_, String>((run, dist, command, root, project_app(&mix_exs), boot))
+            Ok::<_, String>((
+                run,
+                dist,
+                command,
+                root,
+                project_app(&mix_exs),
+                boot,
+                not_dev,
+            ))
         });
         let debug = launch.debug;
         cx.spawn(async move |this, cx| {
@@ -679,11 +747,12 @@ impl RuntimeService {
             this.update(cx, |this, cx| {
                 this.starting = None;
                 match r {
-                    Ok((run, dist, command, root, app, boot)) => {
+                    Ok((run, dist, command, root, app, boot, not_dev)) => {
                         this.dist = Some(dist);
                         this.install(kind, run, command, root, app, boot, cx);
                         if let Some(s) = this.slot.as_mut() {
                             s.debug = debug;
+                            s.not_dev = not_dev;
                         }
                     }
                     Err(e) => {
@@ -805,6 +874,8 @@ impl RuntimeService {
             stop_error: None,
             nodes_fp: 0,
             debug: false,
+            kind,
+            not_dev: None,
         });
         self.reset_models();
         perf::mark(Phase::RunVmStarted);

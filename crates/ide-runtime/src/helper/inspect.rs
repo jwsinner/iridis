@@ -657,6 +657,13 @@ impl<P: ViewPart> TermView<P> {
     /// Appends row `i` as one line: its label, then a bounded summary (collapsed
     /// collections in full up to [`SUMMARY_CHARS`], expanded ones as a header).
     pub fn write_row(&self, i: usize, out: &mut String) {
+        self.write_label(i, out);
+        self.write_value(i, out);
+    }
+
+    /// Appends row `i`'s label with its separator (`[2] `, `name: `, `"key" => `); nothing
+    /// for the root.
+    pub fn write_label(&self, i: usize, out: &mut String) {
         let Some(row) = self.rows.get(i) else { return };
         match row.label {
             RowLabel::Root => {}
@@ -687,6 +694,12 @@ impl<P: ViewPart> TermView<P> {
                 out.push_str(" => ");
             }
         }
+    }
+
+    /// Appends row `i`'s value: a bounded summary (collapsed collections in full up to
+    /// [`SUMMARY_CHARS`], expanded ones as a header).
+    pub fn write_value(&self, i: usize, out: &mut String) {
+        let Some(row) = self.rows.get(i) else { return };
         match row.kind {
             RowKind::More { omitted } => {
                 let _ = std::fmt::Write::write_fmt(out, format_args!("… {omitted} more"));
