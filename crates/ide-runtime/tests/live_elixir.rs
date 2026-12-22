@@ -421,7 +421,10 @@ fn evaluate_in_the_running_app() {
         pct(&d, 95.0),
         pct(&d, 100.0)
     );
-    assert!(pct(&d, 95.0) <= 20.0, "eval.inline p95 over 20 ms (ADR 0645)");
+    assert!(
+        pct(&d, 95.0) <= 20.0,
+        "eval.inline p95 over 20 ms (ADR 0645)"
+    );
 }
 
 /// Acceptance 2 and 3: tracing `ProductController.index/2` during 50 requests shows 50
@@ -554,7 +557,10 @@ fn trace_calls_in_the_running_app() {
         pct(&all_on, 50.0),
         (pct(&all_on, 50.0) - pct(&all_off, 50.0)) * 1e3
     );
-    assert!(ratio <= 1.15, "trace.overhead {ratio:.3} x-floor (ADR 0645)");
+    assert!(
+        ratio <= 1.15,
+        "trace.overhead {ratio:.3} x-floor (ADR 0645)"
+    );
 }
 
 /// Acceptance 4: an untrusted folder runs nothing. A revoked grant starts no VM, and a
