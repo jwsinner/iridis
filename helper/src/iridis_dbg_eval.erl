@@ -42,7 +42,7 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([eval/3, prepare/2, compile/3, run/2, env/3, mask_text/2, log_text/1,
+-export([eval/3, prepare/2, compile/3, run/2, env/3, env/4, mask_text/2, log_text/1,
          secret_expr/2, message/3, preview/2, secrets/1, redact/2]).
 
 %% Directives applied at most, and `use` expansion depth.
@@ -67,8 +67,10 @@
 
 %% Evaluates Source with Binding ([{Name :: binary(), Value}]) at Opts' position
 %% (`file`, `module`, `line`) in a new process; `timeout` (ms, default 5,000) kills it.
-%% `secret` is the masking predicate (default iridis_dbg_vars:is_secret/1).
-%% {ok, #{value, masked}} | {error, #{kind, message}}.
+%% `text` (C-20) is the file's text when it differs from the disk (an unsaved buffer): the
+%% directives in scope are read from it. `secret` is the masking predicate (default
+%% iridis_dbg_vars:is_secret/1). {ok, #{value, masked, us}} | {error, #{kind, message}}; a
+%% syntax error also has the `line` and `column` (in Source) the parser stopped at.
 -spec eval(binary(), [{binary(), term()}], map()) -> {ok, map()} | {error, map()}.
 eval(Source, Binding, Opts) ->
     Timeout = maps:get(timeout, Opts, ?DEFAULT_TIMEOUT),
@@ -97,7 +99,7 @@ eval_here(Source, Binding, Opts) ->
     case prepare(expr, Source) of
         {ok, P} ->
             Env = case env(maps:get(file, Opts, undefined), maps:get(module, Opts, undefined),
-                           maps:get(line, Opts, 1)) of
+                           maps:get(line, Opts, 1), maps:get(text, Opts, undefined)) of
                       {ok, E, _} -> E;
                       {error, _} = Err -> Err
                   end,
@@ -111,9 +113,11 @@ eval_here(Source, Binding, Opts) ->
                     case compile(P, [A || {A, _} <- Params], Env) of
                         {ok, Fun} ->
                             Hidden = secrets(Binding),
+                            T0 = erlang:monotonic_time(microsecond),
                             case run(Fun, [V || {_, V} <- Params]) of
                                 {ok, V} -> {ok, #{value => redact(V, Hidden),
-                                                  masked => maps:get(masked, P)}};
+                                                  masked => maps:get(masked, P),
+                                                  us => erlang:monotonic_time(microsecond) - T0}};
                                 Error -> redact(Error, Hidden)
                             end;
                         Error ->
@@ -139,6 +143,8 @@ prepare(Kind, Source) when is_binary(Source) ->
                 {ok, Quoted, Masked} ->
                     {ok, #{kind => Kind, quoted => Quoted, refs => refs(Quoted),
                            masked => Masked, source => Source}};
+                {error, Msg, Pos} ->
+                    {error, maps:merge(#{kind => syntax, message => Msg}, Pos)};
                 {error, Msg} ->
                     {error, #{kind => syntax, message => Msg}}
             end
@@ -174,10 +180,17 @@ parse(log, Source) ->
 quoted(Source) ->
     try 'Elixir.Code':string_to_quoted(Source, [{file, <<"evaluate">>}, {columns, true}]) of
         {ok, Q} -> {ok, Q};
-        {error, {_Meta, Msg, Token}} -> {error, cut(iolist_to_binary([text(Msg), text(Token)]))}
+        {error, {Meta, Msg, Token}} ->
+            {error, cut(iolist_to_binary([text(Msg), text(Token)])), position(Meta)}
     catch
         C:R:S -> {error, message(C, R, S)}
     end.
+
+%% Where the parser stopped: #{line, column} (1-based, in the source) when it says.
+position(Meta) when is_list(Meta) ->
+    maps:from_list([{K, V} || K <- [line, column], {K1, V} <- Meta, K1 =:= K, is_integer(V)]);
+position(_) ->
+    #{}.
 
 text(B) when is_binary(B) -> B;
 text({A, B}) -> [text(A), text(B)];
@@ -194,6 +207,7 @@ template(<<"#{", Rest/binary>>, Acc, Lit) ->
         {ok, Expr, After} ->
             case quoted(Expr) of
                 {ok, Q} -> template(After, [{expr, Q} | lit(Lit, Acc)], <<>>);
+                {error, Msg, _Pos} -> {error, Msg};
                 Error -> Error
             end;
         error ->
@@ -370,6 +384,12 @@ literal_key(_, _) -> false.
 -spec env(binary() | undefined, module() | undefined, pos_integer()) ->
           {ok, term(), map()} | {error, map()}.
 env(File, Module, Line) ->
+    env(File, Module, Line, undefined).
+
+%% env/3 with the file's Text when it is not the disk's (an unsaved buffer; C-20).
+-spec env(binary() | undefined, module() | undefined, pos_integer(), binary() | undefined) ->
+          {ok, term(), map()} | {error, map()}.
+env(File, Module, Line, Text) ->
     case elixir() of
         false ->
             {error, #{kind => no_elixir, message => <<"Elixir is not loaded in this VM">>}};
@@ -380,8 +400,8 @@ env(File, Module, Line) ->
                                         ++ [{file, File} || is_binary(File)]
                                         ++ [{module, Module} || is_atom(Module), Module =/= undefined])
                               end),
-            Directives = case is_binary(File) andalso is_atom(Module) of
-                             true -> directives(File, Module, Line);
+            Directives = case is_binary(File) andalso is_atom(Module) andalso Module =/= undefined of
+                             true -> directives(File, Module, Line, Text);
                              false -> []
                          end,
             {Env, {Applied, Skipped}} =
@@ -436,8 +456,12 @@ apply_block(Form, Env, Depth, Acc) ->
 %% The `alias`, `import`, `require` and `use` forms in scope at Line in Module's
 %% `defmodule` of File: those of the module body before the line, then those of each block
 %% that encloses the line (a `def` body, a `case` clause...), before it.
-directives(File, Module, Line) ->
-    case file:read_file(File) of
+directives(File, Module, Line, Given) ->
+    Read = case Given of
+               B when is_binary(B) -> {ok, B};
+               _ -> file:read_file(File)
+           end,
+    case Read of
         {ok, Text} ->
             try 'Elixir.Code':string_to_quoted(Text, [{file, File}, {token_metadata, true},
                                                       {columns, true}]) of
