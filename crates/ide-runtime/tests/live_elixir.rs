@@ -505,8 +505,8 @@ fn trace_calls_in_the_running_app() {
 
     // trace.overhead: request p50 with index/2 traced (a trace that does not stop during
     // the run: 1,000 calls, 60 s) over the same requests untraced, interleaved rounds.
-    let rounds = 5;
-    let per = 200;
+    let rounds = 10;
+    let per = 100;
     let mut ratios = Vec::new();
     let (mut all_off, mut all_on) = (Vec::new(), Vec::new());
     for _ in 0..20 {
@@ -604,3 +604,4 @@ fn untrusted_folder_runs_nothing() {
     assert!(marker.exists());
     let _ = std::fs::remove_file(&marker);
 }
+

@@ -20,10 +20,10 @@
 %%             (iridis_dbg_beam). One notice per exception and process (deduplicated as it
 %%             leaves several traced frames), at most ?MAX_NOTICES a second.
 %%
-%%   calls     (C-20, ADRs 0642, 0643) one session per call trace: `call` +
-%%             `monotonic_timestamp` on every process, and on the traced functions
-%%             `exception_trace` with a `{message, {Id, caller_line}}` tag (tail loops: calls
-%%             only). Bounded entries (args, return or exception, caller, timing) rendered to
+%%   calls     (C-20, ADRs 0642, 0643) one session per call trace: meta patterns on the
+%%             traced functions (no process flags: setting `call` on every process cost every
+%%             request ~0.25 ms, traced or not), `exception_trace` with a
+%%             `{message, {Id, caller_line}}` tag (tail loops: calls only). Bounded entries (args, return or exception, caller, timing) rendered to
 %%             previews as they arrive; stops by itself after N calls (waiting up to
 %%             ?DRAIN_MS for the last calls' returns), after T ms, above a call rate or a
 %%             backlog. Readers long-poll by revision (calls_read/5).
@@ -818,9 +818,6 @@ calls_new(Spec, H) ->
                                 _ -> []
                             end,
                     S = trace:session_create(iridis_calls, self(), []),
-                    _ = ?TRY(trace:process(S, all, true, [call, monotonic_timestamp])),
-                    %% Never the engine itself (its previews call into Elixir).
-                    _ = ?TRY(trace:process(S, self(), false, [call, monotonic_timestamp])),
                     calls_arm(S, Id, M, Funs, Loops),
                     Max = clamp(maps:get(max_calls, Spec, 100), 1, ?MAX_CALLS),
                     MaxMs = clamp(maps:get(max_ms, Spec, 30000), 100, ?MAX_CALLS_MS),
@@ -869,18 +866,24 @@ is_generated(Name) ->
         _ -> false
     end.
 
-%% The trace patterns: calls carry {Id, caller_line}; every function's return or exception
-%% is traced, except tail loops (calls only: a return trace would keep every iteration's
-%% frame, ADR 0605).
+%% The trace patterns, meta (ADR 0643): any process's calls are traced without trace flags on
+%% the processes, so nothing else in the VM pays. Calls carry {Id, caller_line}; every
+%% function's return or exception is traced, except tail loops (calls only: a return trace
+%% would keep every iteration's frame, ADR 0605). Meta messages carry `erlang:now/0`-style
+%% timestamps (µs).
 calls_arm(S, Id, M, Funs, Loops) ->
     Tag = {message, {{Id, {caller_line}}}},
     [?TRY(trace:function(S, {M, Fx, Ax},
                          case lists:member({Fx, Ax}, Loops) of
                              true -> [{'_', [], [Tag]}];
                              false -> [{'_', [], [{exception_trace}, Tag]}]
-                         end, [local]))
+                         end, [meta]))
      || {Fx, Ax} <- Funs],
     ok.
+
+%% A trace timestamp in µs: {Mega, Sec, Micro} (meta, `timestamp`) or ns (monotonic).
+ts_us({Mega, Sec, Micro}) -> (Mega * 1000000 + Sec) * 1000000 + Micro;
+ts_us(Ns) when is_integer(Ns) -> Ns div 1000.
 
 %% On the engine's tick: a traced module that was reloaded lost its patterns; arm it again
 %% (its functions may have changed). Dead processes' awaited returns are dropped.
@@ -922,7 +925,7 @@ calls_call(Id, Pid, MFA, Args, Caller, Ts, H) ->
                     Rev = maps:get(rev, C1) + 1,
                     Bytes = maps:get(preview, C1),
                     Returns = not lists:member(drop_mod(MFA), maps:get(loops, C1)),
-                    E = #{seq => N, pid => Pid, mfa => MFA, t => Ts,
+                    E = #{seq => N, pid => Pid, mfa => MFA, t => ts_us(Ts) * 1000,
                           args => calls_args(Args, Bytes),
                           caller => caller_view(Caller),
                           result => case Returns of
@@ -1012,7 +1015,7 @@ calls_return(Pid, MFA, Result, Ts, H) ->
                     Rev = maps:get(rev, C) + 1,
                     Bytes = maps:get(preview, C),
                     E = E0#{result := result_view(Result, Bytes),
-                            us := max(0, (Ts - T0) div 1000), rev := Rev},
+                            us := max(0, ts_us(Ts) - ts_us(T0)), rev := Rev},
                     Log = gb_trees:insert(Rev, Seq, gb_trees:delete_any(Old, maps:get(log, C))),
                     C1 = C#{entries := Es#{Seq := E}, rev := Rev, log := Log,
                             pending := max(0, maps:get(pending, C) - 1)},
@@ -1151,8 +1154,8 @@ calls_page(C, After, Lim) ->
            end,
     (calls_summary(C))#{rev => Next, more => More,
                         entries => [entry_view(maps:get(S, Es)) || S <- Seqs],
-                        mono_ns => erlang:monotonic_time(nanosecond),
-                        offset_ns => erlang:time_offset(nanosecond)}.
+                        %% Entries' `t` is Unix ns already (meta timestamps are system time).
+                        offset_ns => 0}.
 
 take_log(It, 0, Acc, Last) ->
     {lists:reverse(Acc), Last, gb_trees:next(It) =/= none};
