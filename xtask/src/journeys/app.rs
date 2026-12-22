@@ -195,6 +195,24 @@ impl App {
         self.ok(&format!("click {x:.0} {y:.0}")).map(drop)
     }
 
+    /// Waits until a visible element `id` is enabled, then clicks it.
+    pub fn click_when_enabled(&mut self, id: &str, timeout: Duration) -> Res<()> {
+        self.wait_find(&format!("id:{id}"), timeout)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let e = self.find(&format!("id:{id}"))?;
+            if e.iter()
+                .any(|e| e["visible"] == Value::Bool(true) && e["disabled"] != Value::Bool(true))
+            {
+                return self.click_id(id);
+            }
+            if Instant::now() > deadline {
+                return Err(format!("{id} never became enabled within {} s", timeout.as_secs()));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
     /// The elements matching a selector (`id:x`, `role:button label:Save`).
     pub fn find(&mut self, selector: &str) -> Res<Vec<Value>> {
         let v = self.ok(&format!("find {selector}"))?;
@@ -290,11 +308,6 @@ impl App {
     /// The app's log so far.
     pub fn log_text(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
-    }
-
-    /// Waits until the log has a line containing `needle`.
-    pub fn wait_log(&mut self, needle: &str, timeout: Duration) -> Res<()> {
-        self.wait_log_after(needle, 0, timeout)
     }
 
     /// How many log lines contain `needle` so far.

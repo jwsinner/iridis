@@ -186,7 +186,15 @@ fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
     Ok(())
 }
 
-fn keep(a: &App, steps: &mut Vec<String>, tag: &str) {
+/// The step log for the report; a screenshot when the app is still up (a failed case:
+/// passing ones end with a kill or a quit).
+fn keep(env: &Env, a: &mut App, steps: &mut Vec<String>, tag: &str) {
+    if a.running()
+        && let Some(dir) = a.log.parent().map(Path::to_path_buf)
+    {
+        let shot = dir.join(format!("failure-{}.png", tag.replace(' ', "-")));
+        a.screenshot(env.display.as_deref(), &shot);
+    }
     steps.push(format!("-- {tag}"));
     steps.extend(a.steps.iter().cloned());
 }
@@ -215,7 +223,7 @@ fn mid_edit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         }
         Ok(())
     })();
-    keep(&a, steps, "first start");
+    keep(env, &mut a, steps, "first start");
     r?;
     let mut b = App::start(&spec, 1)?;
     let r = (|| -> Res<()> {
@@ -248,7 +256,7 @@ fn mid_edit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut b, notes));
-    keep(&b, steps, "restart");
+    keep(env, &mut b, steps, "restart");
     r
 }
 
@@ -303,7 +311,7 @@ fn kill_expert(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut a, notes));
-    keep(&a, steps, "run");
+    keep(env, &mut a, steps, "run");
     r
 }
 
@@ -357,7 +365,7 @@ fn kill_runtime_vm(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut a, notes));
-    keep(&a, steps, "run");
+    keep(env, &mut a, steps, "run");
     r
 }
 
@@ -387,34 +395,69 @@ fn mid_generate(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
     spec.env.push(("HEX_OFFLINE".into(), "1".into()));
     let before = snapshot(&project);
+    // The fixture has Phoenix but no ecto_sql (so no `ecto.gen.migration`): a LiveView
+    // resource, which runs long enough in the scratch copy to be killed mid-run.
     let start_preview = |a: &mut App| -> Res<()> {
-        a.palette("Generate Migration…")?;
+        a.palette("Generate LiveView Resource…")?;
         a.wait_state("the Generate page", MIN, |st| st["aux"] == "generate")?;
-        let inputs = a.find("role:textinput")?;
-        let e = inputs
-            .iter()
-            .find(|e| e["visible"] == Value::Bool(true) && e["label"] == "add_sku_to_products")
-            .ok_or("no migration name input")?
-            .clone();
-        let b = &e["bounds"];
-        let (x, y) = (
-            b["x"].as_f64().unwrap_or(0.0) + b["width"].as_f64().unwrap_or(0.0) / 2.0,
-            b["y"].as_f64().unwrap_or(0.0) + b["height"].as_f64().unwrap_or(0.0) / 2.0,
-        );
-        a.ok(&format!("click {x:.0} {y:.0}"))?;
-        a.key("secondary-a")?;
-        a.ok("type add_f03a_to_products")?;
-        a.wait_find("id:gen-preview", MIN)?;
-        a.click_id("gen-preview")?;
-        a.wait_find("id:gen-running", MIN)?;
+        // phx.gen.live needs at least one field (the form lets Preview run without one,
+        // and Mix then says so in the output).
+        for (ph, value) in [
+            ("Catalog", "F03aShop"),
+            ("Product", "Widget"),
+            ("products", "widgets"),
+            ("name", "title"),
+        ] {
+            let inputs = a.find("role:textinput")?;
+            let e = inputs
+                .iter()
+                .find(|e| e["visible"] == Value::Bool(true) && e["label"] == ph)
+                .ok_or_else(|| format!("no {ph:?} input on the LiveView form"))?
+                .clone();
+            let b = &e["bounds"];
+            let (x, y) = (
+                b["x"].as_f64().unwrap_or(0.0) + b["width"].as_f64().unwrap_or(0.0) / 2.0,
+                b["y"].as_f64().unwrap_or(0.0) + b["height"].as_f64().unwrap_or(0.0) / 2.0,
+            );
+            a.ok(&format!("click {x:.0} {y:.0}"))?;
+            a.key("secondary-a")?;
+            a.ok(&format!("type {value}"))?;
+            let deadline = std::time::Instant::now() + MIN;
+            while !a.find("role:textinput")?.iter().any(|e| e["value"] == value) {
+                if std::time::Instant::now() > deadline {
+                    return Err(format!("{value:?} never reached its input"));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        a.click_when_enabled("gen-preview", 2 * MIN)?;
         Ok(())
+    };
+    // The generator's own process among the IDE's descendants (it compiles in the scratch
+    // copy first, so it runs for seconds).
+    let wait_generator = |a: &mut App| -> Res<()> {
+        a.step("wait: mix phx.gen.live running in the scratch copy");
+        let deadline = std::time::Instant::now() + 2 * MIN;
+        loop {
+            super::track_descendants(a.pid, &mut a.seen);
+            if procs::descendants(a.pid)
+                .iter()
+                .any(|p| p.args.contains("phx.gen.live"))
+            {
+                return Ok(());
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("mix phx.gen.live never started".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     };
     let mut a = App::start(&spec, 0)?;
     let r = (|| -> Res<()> {
         wait_ready(&mut a, &project)?;
         start_preview(&mut a)?;
-        // Let the scratch run get going (it compiles in the scratch copy first).
-        std::thread::sleep(Duration::from_secs(3));
+        wait_generator(&mut a)?;
+        std::thread::sleep(Duration::from_millis(500));
         a.kill()?;
         reaped(&a, notes)?;
         let d = diff(&before, &snapshot(&project));
@@ -425,7 +468,7 @@ fn mid_generate(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
         }
         Ok(())
     })();
-    keep(&a, steps, "first start");
+    keep(env, &mut a, steps, "first start");
     r?;
     let mut b = App::start(&spec, 1)?;
     let r = (|| -> Res<()> {
@@ -437,7 +480,7 @@ fn mid_generate(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
         let deadline = std::time::Instant::now() + MIN;
         loop {
             let d = diff(&before, &snapshot(&project));
-            if d.iter().any(|p| p.contains("add_f03a_to_products")) {
+            if d.iter().any(|p| p.contains("widget")) {
                 notes.push(format!("applied: {d:?}"));
                 break;
             }
@@ -449,7 +492,7 @@ fn mid_generate(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut b, notes));
-    keep(&b, steps, "restart");
+    keep(env, &mut b, steps, "restart");
     r
 }
 
@@ -538,7 +581,7 @@ fn mid_fetch(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) ->
         notes.push("mix.exs holds the whole edit; mix.lock untouched".into());
         Ok(())
     })();
-    keep(&a, steps, "first start");
+    keep(env, &mut a, steps, "first start");
     r?;
     let mut b = App::start(&spec, 1)?;
     let r = (|| -> Res<()> {
@@ -566,6 +609,6 @@ fn mid_fetch(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) ->
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut b, notes));
-    keep(&b, steps, "restart");
+    keep(env, &mut b, steps, "restart");
     r
 }

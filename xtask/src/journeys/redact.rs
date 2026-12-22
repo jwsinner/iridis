@@ -103,11 +103,24 @@ fn scan_dir(dir: &Path, needle: &[u8], hits: &mut Vec<String>) {
     for e in rd.flatten() {
         let p = e.path();
         match e.file_type() {
+            // The generators' scratch mirror is a working copy of the project (ADR 0510):
+            // it holds the project's own `.env` and `config/*.secret.exs` like the project
+            // does, so it is not scanned (ADR 0624; never bundled in diagnostics).
+            Ok(t) if t.is_dir() && is_generator_mirror(&p) => {}
             Ok(t) if t.is_dir() => scan_dir(&p, needle, hits),
             Ok(t) if t.is_file() => scan_file(&p, needle, hits),
             _ => {}
         }
     }
+}
+
+/// `<cache>/generators/<folder>-<hash>/w`: the mirror's working tree.
+fn is_generator_mirror(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n == "w")
+        && p.parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "generators")
 }
 
 fn scan_file(p: &Path, needle: &[u8], hits: &mut Vec<String>) {
@@ -140,6 +153,9 @@ mod tests {
         assert!(v.contains(c.needle()));
         std::fs::write(dir.join("clean.log"), "nothing to see").unwrap();
         std::fs::write(dir.join("a/b/leak.log"), format!("token={v}\n")).unwrap();
+        let mirror = dir.join("cache/generators/app-1f/w/app");
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join(".env"), format!("SECRET={v}\n")).unwrap();
         let hits = c.scan(std::slice::from_ref(&dir));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(hits.len(), 1, "{hits:?}");

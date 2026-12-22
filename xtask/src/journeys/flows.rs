@@ -655,21 +655,7 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
         a.frames(3)?;
         a.key("secondary-a")?;
         a.ok("type Hexpm.Accounts.Teams")?;
-        a.wait_find("id:rf-apply", 2 * MIN)?;
-        let deadline = std::time::Instant::now() + 2 * MIN;
-        loop {
-            let e = a.find("id:rf-apply")?;
-            if e.first()
-                .is_some_and(|e| e["disabled"] != Value::Bool(true))
-            {
-                break;
-            }
-            if std::time::Instant::now() > deadline {
-                return Err("Apply never became enabled for the rename".into());
-            }
-            std::thread::sleep(Duration::from_millis(300));
-        }
-        a.click_id("rf-apply")?;
+        a.click_when_enabled("rf-apply", 2 * MIN)?;
         a.wait_find("id:rf-undo", 2 * MIN)?;
         let teams = project.join("lib/hexpm/accounts/teams.ex");
         let deadline = std::time::Instant::now() + 2 * MIN;
@@ -713,12 +699,17 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             }
             std::thread::sleep(Duration::from_millis(300));
         }
+        // The tab follows the file back, and keeps the keyboard (Go to File is not used
+        // here: its list catches up with the moved-back file about a second later).
+        // The rename page stays open after Undo; Done closes it.
+        a.click_when_enabled("rf-done", MIN)?;
+        a.wait_state("the tab follows the file back, focused", MIN, |st| {
+            st["active"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("lib/hexpm/accounts/organizations.ex"))
+                && st["focus"] == "editor"
+        })?;
         // Format a badly laid out function with the project's formatter.
-        go_to_file(
-            &mut a,
-            "accounts/organizations.ex",
-            "lib/hexpm/accounts/organizations.ex",
-        )?;
         insert_after(
             &mut a,
             "defmodule Hexpm.Accounts.Organizations",

@@ -11,7 +11,7 @@
 //! 3. a project search and a Go to File;
 //! 4. every fifth cycle a reload (Refresh Project: walk, index, Git, test discovery again).
 //!
-//! Every `--sample-s` seconds (default 30) the IDE's resident memory, open handles and
+//! Every 30 seconds the IDE's resident memory, open handles and
 //! threads, and the number and memory of its descendants (Expert, Mix, VMs) are sampled
 //! from outside (`procs::usage`), into `samples.csv`. After the warm-up (the first 20% of
 //! the run, at least 5 minutes on a full run) the least-squares slope of each series is
