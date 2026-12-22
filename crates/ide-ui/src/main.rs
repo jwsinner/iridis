@@ -34,6 +34,7 @@ mod lsp;
 #[cfg(target_os = "macos")]
 mod macos;
 mod macro_ui;
+mod memory;
 mod new_project;
 mod outline;
 mod paths;

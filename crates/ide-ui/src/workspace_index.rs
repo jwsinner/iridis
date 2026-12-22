@@ -126,6 +126,16 @@ impl Workspace {
         if !self.index.marked {
             self.index.marked = true;
             perf::reached(Phase::WorkspaceIndexReady, cx);
+            // Once the open has settled (the previous folder's tree, index, Git and test
+            // state freed; discovery and status done), give the free pages back: glibc
+            // keeps them otherwise (ADR 0625).
+            let ex = cx.background_executor().clone();
+            cx.background_executor()
+                .spawn(async move {
+                    ex.timer(crate::memory::AFTER_OPEN).await;
+                    crate::memory::release_free();
+                })
+                .detach();
         }
         // The Application view rebuilds from it (C-03).
         self.app_index_published(cx);

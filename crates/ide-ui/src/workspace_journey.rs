@@ -28,6 +28,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let mut last = String::new();
             let mut seq = 0u64;
+            let mut written = std::time::Instant::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
@@ -38,9 +39,12 @@ impl Workspace {
                     return;
                 };
                 let body = snap.to_string();
-                if body == last {
+                // Unchanged: rewritten every few seconds anyway, for `usage` (the soak reads
+                // the live heap from it).
+                if body == last && written.elapsed() < Duration::from_secs(5) {
                     continue;
                 }
+                written = std::time::Instant::now();
                 seq += 1;
                 let mut full = snap;
                 full["seq"] = seq.into();

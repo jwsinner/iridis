@@ -68,21 +68,42 @@ pub fn write(json: &str) {
 }
 
 /// The resident set size and open handles of this process, for the soak (Linux: `/proc`;
-/// elsewhere `None`; the harness samples other platforms from outside).
+/// elsewhere `None`; the harness samples other platforms from outside). On glibc also the
+/// bytes malloc has handed out and not had back (`heap_kib`): RSS growing while it stays
+/// flat is memory the allocator keeps, not a leak (ADR 0625).
 pub fn self_usage() -> serde_json::Value {
     #[cfg(target_os = "linux")]
     {
-        let rss_kib = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with("VmRSS:"))
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .and_then(|v| v.parse::<u64>().ok())
-            });
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let field = |name: &str| {
+            status
+                .lines()
+                .find(|l| l.starts_with(name))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        };
+        let rss_kib = field("VmRSS:");
+        // Anonymous pages only: without the binary's and libraries' text, which the
+        // kernel can evict and fault back in (ADR 0625).
+        let anon_kib = field("RssAnon:");
         let fds = std::fs::read_dir("/proc/self/fd").map(|d| d.count()).ok();
         let threads = std::fs::read_dir("/proc/self/task").map(|d| d.count()).ok();
-        serde_json::json!({ "rss_kib": rss_kib, "fds": fds, "threads": threads })
+        // The bytes malloc has handed out: small blocks in its arenas plus mmapped large ones.
+        #[cfg(target_env = "gnu")]
+        let heap_kib = Some({
+            // SAFETY: mallinfo2 takes no arguments and only reads the allocator's counters.
+            let m = unsafe { libc::mallinfo2() };
+            (m.uordblks + m.hblkhd) / 1024
+        });
+        #[cfg(not(target_env = "gnu"))]
+        let heap_kib: Option<usize> = None;
+        serde_json::json!({
+            "rss_kib": rss_kib,
+            "anon_kib": anon_kib,
+            "heap_kib": heap_kib,
+            "fds": fds,
+            "threads": threads,
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {

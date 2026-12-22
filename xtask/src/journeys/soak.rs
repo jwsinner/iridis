@@ -13,7 +13,8 @@
 //!
 //! Every 30 seconds the IDE's resident memory, open handles and
 //! threads, and the number and memory of its descendants (Expert, Mix, VMs) are sampled
-//! from outside (`procs::usage`), into `samples.csv`. After the warm-up (the first 20% of
+//! from outside (`procs::usage`), with the live heap the app reports (glibc), into
+//! `samples.csv`. After the warm-up (the first 20% of
 //! the run, at least 5 minutes on a full run) the least-squares slope of each series is
 //! judged against the thresholds below; the run also fails on a lost edit, a crash, or
 //! owned processes left behind.
@@ -77,6 +78,10 @@ const ROTATION: &[(&str, &str, &str)] = &[
 struct Sample {
     t_s: f64,
     rss_kib: u64,
+    /// The live heap the app reports through the probe (glibc only; ADR 0625).
+    heap_kib: Option<u64>,
+    /// Its anonymous resident pages, from the probe (Linux).
+    anon_kib: Option<u64>,
     fds: u64,
     threads: u64,
     procs: usize,
@@ -242,9 +247,14 @@ fn soak(
                         .iter()
                         .filter_map(|k| procs::usage(k.pid).rss_kib)
                         .sum();
+                    let st = a.state();
+                    let probe = |k: &str| st.as_ref().and_then(|st| st["usage"][k].as_u64());
+                    let (heap_kib, anon_kib) = (probe("heap_kib"), probe("anon_kib"));
                     let smp = Sample {
                         t_s: t0.elapsed().as_secs_f64(),
                         rss_kib: u.rss_kib.unwrap_or(0),
+                        heap_kib,
+                        anon_kib,
                         fds: u.fds.unwrap_or(0),
                         threads: u.threads.unwrap_or(0),
                         procs: kids.len(),
@@ -252,9 +262,13 @@ fn soak(
                         cycle: cycles,
                     };
                     println!(
-                        "    sample t={:>6.0}s rss={:>7.1} MiB fds={} threads={} children={} ({:.0} MiB)",
+                        "    sample t={:>6.0}s rss={:>7.1} MiB heap={} fds={} threads={} children={} ({:.0} MiB)",
                         smp.t_s,
                         smp.rss_kib as f64 / 1024.0,
+                        smp.heap_kib.map_or_else(
+                            || "-".to_owned(),
+                            |h| format!("{:.1} MiB", h as f64 / 1024.0)
+                        ),
                         smp.fds,
                         smp.threads,
                         smp.procs,
@@ -296,12 +310,21 @@ fn soak(
     }
     steps.extend(a.steps.iter().cloned());
     // Samples and judgement.
-    let mut csv = String::from("t_s,cycle,rss_kib,fds,threads,children,children_rss_kib\n");
+    let mut csv =
+        String::from("t_s,cycle,rss_kib,anon_kib,heap_kib,fds,threads,children,children_rss_kib\n");
     for x in &samples {
         let _ = writeln!(
             csv,
-            "{:.0},{},{},{},{},{},{}",
-            x.t_s, x.cycle, x.rss_kib, x.fds, x.threads, x.procs, x.procs_rss_kib
+            "{:.0},{},{},{},{},{},{},{},{}",
+            x.t_s,
+            x.cycle,
+            x.rss_kib,
+            x.anon_kib.map_or_else(String::new, |h| h.to_string()),
+            x.heap_kib.map_or_else(String::new, |h| h.to_string()),
+            x.fds,
+            x.threads,
+            x.procs,
+            x.procs_rss_kib
         );
     }
     let _ = std::fs::write(dir.join("samples.csv"), &csv);
@@ -317,6 +340,12 @@ fn soak(
     let fds_h = slope(&|x| x.fds as f64);
     let thr_h = slope(&|x| x.threads as f64);
     let kids_h = slope(&|x| x.procs_rss_kib as f64 / 1024.0);
+    let probed = |f: fn(&Sample) -> Option<u64>| {
+        (!after.is_empty() && after.iter().all(|x| f(x).is_some()))
+            .then(|| slope(&|x| f(x).unwrap_or(0) as f64 / 1024.0))
+    };
+    let heap_h = probed(|x| x.heap_kib);
+    let anon_h = probed(|x| x.anon_kib);
     let base_procs = after.first().map_or(0, |x| x.procs) as i64;
     let max_procs = after.iter().map(|x| x.procs).max().unwrap_or(0) as i64;
     let first = samples.first();
@@ -373,6 +402,20 @@ fn soak(
             mib(f.procs_rss_kib),
             mib(l.procs_rss_kib)
         );
+    }
+    if let Some(h) = anon_h {
+        judged.push((
+            "IDE anonymous RSS slope (MiB/h, informational)",
+            h,
+            f64::INFINITY,
+        ));
+    }
+    if let Some(h) = heap_h {
+        judged.push((
+            "IDE live heap slope (MiB/h, informational)",
+            h,
+            f64::INFINITY,
+        ));
     }
     judged.push((
         "children RSS slope (MiB/h, informational)",
