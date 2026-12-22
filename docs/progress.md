@@ -1400,3 +1400,8 @@ Running log of ticket work, decisions and deviations, newest first.
     - **First run:** a what's-new and shortcuts sheet, drawn from the live keymap. No change to `ttw.s1`.
     - **Docs:** `cargo xtask known-limitations` writes `docs/alpha/known-limitations.md`. The alpha release notes are in `docs/alpha/release-notes.md`.
     - **Issue form:** the lead copied it into `.github/ISSUE_TEMPLATE/`.
+- **Windows window fit (founder report, ADR 0660).** On the founder's Windows machine the first window opened taller than the screen, cut off at the top and the bottom.
+  - **Cause:** GPUI sizes the client area on Windows and adds the title bar and borders around it. The 1360 × 860 request, capped at the work area, still overflowed by the frame.
+  - **Fix:** `window_fit` keeps 1360 × 860 when it fits. Otherwise it uses the work area minus a margin and, on Windows, the frame. Perf geometry (1440 × 900 Xvfb) is unchanged.
+  - **Checks:** GUI suite 151 pass, Windows and macOS clippy clean.
+  - **Pending:** the founder's recheck on Windows.

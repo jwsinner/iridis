@@ -56,6 +56,7 @@ mod toolchain_ui;
 mod trust;
 mod whats_new;
 mod windex;
+mod window_fit;
 mod workspace;
 
 // Per-thread allocation counting for `assert_allocs!` in tests (no effect on other threads).
@@ -129,7 +130,8 @@ fn main() {
             })
             .detach();
 
-            let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+            // Fits the work area, frame included (ADR 0660).
+            let bounds = window_fit::initial_bounds(cx);
             let mut options = WindowOptions {
                 // macOS: a unified title bar and toolbar (ADR 0453): the system title bar is
                 // transparent and the toolbar draws under the traffic lights, which it owns
