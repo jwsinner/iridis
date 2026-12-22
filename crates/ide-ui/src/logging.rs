@@ -6,10 +6,10 @@
 //! [`RECENT_LINES`] lines are also kept in memory, so Help → Export Diagnostics has a log to
 //! offer (F-05a, ADR 0631).
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
-use std::collections::VecDeque;
 use std::sync::Mutex;
 
 /// Lines kept in memory when there is no log file.

@@ -219,7 +219,9 @@ impl Workspace {
                 .on_click(dispatch(|| Box::new(CommandPalette))),
             )
             // Help (F-05a; ADR 0633). macOS has the Help menu in the menu bar instead.
-            .when(!cfg!(target_os = "macos"), |d| d.child(self.render_help_menu()));
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(self.render_help_menu())
+            });
 
         let content = div()
             .size_full()

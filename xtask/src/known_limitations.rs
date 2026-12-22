@@ -86,7 +86,9 @@ fn is_id(s: &str) -> bool {
     !series.is_empty()
         && series.chars().all(|c| c.is_ascii_uppercase())
         && num.starts_with(|c: char| c.is_ascii_digit())
-        && num.chars().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+        && num
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
 }
 
 fn series(id: &str) -> &str {
@@ -392,7 +394,9 @@ mod tests {
         let ids: Vec<&str> = t.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["B-01", "C-20", "C-16", "C-18b", "P-09", "DBG-00", "DBG-12", "DBG-08"]
+            [
+                "B-01", "C-20", "C-16", "C-18b", "P-09", "DBG-00", "DBG-12", "DBG-08"
+            ]
         );
         assert_eq!(t[0].status, "");
         assert!(t[1].status.starts_with("ready (alpha"));

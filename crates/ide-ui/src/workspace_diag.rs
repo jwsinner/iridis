@@ -27,14 +27,15 @@ impl Workspace {
         let inputs = self.diagnostics_inputs(window, cx);
         let tc = self.services.read(cx).current_toolchain();
         let root = self.root.clone();
-        let view = cx.new(|cx| {
-            DiagnosticsView::new(inputs, move |inputs| fill(inputs, tc, root), cx)
-        });
-        let sub = cx.subscribe_in(&view, window, |this, _, ev: &DiagnosticsEvent, window, cx| {
-            match ev {
+        let view =
+            cx.new(|cx| DiagnosticsView::new(inputs, move |inputs| fill(inputs, tc, root), cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &DiagnosticsEvent, window, cx| match ev {
                 DiagnosticsEvent::Close => this.close_aux(window, cx),
-            }
-        });
+            },
+        );
         let focus = view.focus_handle(cx);
         self.aux = Some(Aux::Diagnostics { view, _sub: sub });
         window.focus(&focus, cx);
@@ -81,7 +82,9 @@ impl Workspace {
                 about.push(("GPU".into(), g.device_name.clone()));
                 about.push((
                     "GPU driver".into(),
-                    format!("{} {}", g.driver_name, g.driver_info).trim().to_owned(),
+                    format!("{} {}", g.driver_name, g.driver_info)
+                        .trim()
+                        .to_owned(),
                 ));
                 if g.is_software_emulated {
                     about.push((
@@ -139,7 +142,11 @@ impl Workspace {
 }
 
 /// The background half: the toolchain doctor's report and the perf trace.
-fn fill(inputs: &mut Inputs, tc: Option<Arc<ide_mix::toolchain::Toolchain>>, root: Option<PathBuf>) {
+fn fill(
+    inputs: &mut Inputs,
+    tc: Option<Arc<ide_mix::toolchain::Toolchain>>,
+    root: Option<PathBuf>,
+) {
     use ide_toolchain::doctor;
     use ide_toolchain::{Layout, Requested, platform};
     inputs.toolchain = Some(match tc {

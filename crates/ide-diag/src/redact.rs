@@ -583,7 +583,9 @@ mod tests {
             ..Scope::default()
         };
         assert_eq!(
-            Redactor::new(&s).redact("/home/bob/.local/bin and /tmp/home/x").text,
+            Redactor::new(&s)
+                .redact("/home/bob/.local/bin and /tmp/home/x")
+                .text,
             "/home/<user>/.local/bin and ~/x"
         );
     }
@@ -591,7 +593,10 @@ mod tests {
     #[test]
     fn the_fallback_user_name_comes_only_from_a_real_home() {
         assert_eq!(home_owner(Path::new("/home/jdoe")).as_deref(), Some("jdoe"));
-        assert_eq!(home_owner(Path::new("/Users/jdoe")).as_deref(), Some("jdoe"));
+        assert_eq!(
+            home_owner(Path::new("/Users/jdoe")).as_deref(),
+            Some("jdoe")
+        );
         assert_eq!(home_owner(Path::new("/tmp/home")), None);
         assert_eq!(home_owner(Path::new("/root")), None);
         if cfg!(windows) {

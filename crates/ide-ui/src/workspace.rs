@@ -49,6 +49,8 @@ pub(crate) mod chrome;
 mod debug_flow;
 #[path = "debug_ui/test_glue.rs"]
 mod debug_test_flow;
+#[path = "workspace_diag.rs"]
+mod diag_flow;
 #[path = "workspace_fetch.rs"]
 mod fetch_flow;
 #[path = "workspace_files.rs"]
@@ -73,8 +75,6 @@ mod macro_flow;
 mod new_project_flow;
 #[path = "refactor/workspace_glue.rs"]
 mod refactor_flow;
-#[path = "workspace_diag.rs"]
-mod diag_flow;
 #[path = "workspace_remove.rs"]
 mod remove_flow;
 #[path = "workspace_runtime.rs"]
@@ -2016,9 +2016,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ExportDiagnostics, window, cx| {
                 this.export_diagnostics(window, cx)
             }))
-            .on_action(cx.listener(|_, _: &WhatsNew, window, cx| {
-                crate::whats_new::open(false, window, cx)
-            }))
+            .on_action(
+                cx.listener(|_, _: &WhatsNew, window, cx| {
+                    crate::whats_new::open(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &TrustFolder, window, cx| {
                 if this.trust_ui.trusted {
                     this.status.update(cx, |s, cx| {

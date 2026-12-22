@@ -32,7 +32,10 @@ const GUTTER_W: Pixels = px(52.);
 /// Characters of one preview line that are laid out (the archive keeps all of them).
 const LINE_CHARS: usize = 400;
 
-actions!(diagnostics_view, [CloseDiagnostics, SelectPrevFile, SelectNextFile]);
+actions!(
+    diagnostics_view,
+    [CloseDiagnostics, SelectPrevFile, SelectNextFile]
+);
 
 const CONTEXT: &str = "DiagnosticsView";
 
@@ -173,7 +176,8 @@ impl DiagnosticsView {
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(e)) => {
                     this.update(cx, |this, cx| {
-                        this.stage = Stage::Failed(format!("Could not ask where to save: {e}").into());
+                        this.stage =
+                            Stage::Failed(format!("Could not ask where to save: {e}").into());
                         cx.notify();
                     })
                     .ok();
@@ -262,7 +266,11 @@ impl DiagnosticsView {
         };
         let rows = p.bundle.entries.iter().enumerate().map(|(i, e)| {
             let selected = i == self.selected;
-            let sel = if focused { pal.selected } else { pal.selected_inactive };
+            let sel = if focused {
+                pal.selected
+            } else {
+                pal.selected_inactive
+            };
             let file_icon = if e.name.ends_with(".json") {
                 Lucide::Braces
             } else {
@@ -482,7 +490,11 @@ impl DiagnosticsView {
                     .child(close)
                     .child(
                         Button::new("diag-save")
-                            .label(if saving { "Saving…" } else { "Save Archive…" })
+                            .label(if saving {
+                                "Saving…"
+                            } else {
+                                "Save Archive…"
+                            })
                             .icon(Icon::new(Lucide::ArrowDownToLine))
                             .primary()
                             .small()
@@ -596,9 +608,9 @@ impl Render for DiagnosticsView {
             .id("diagnostics-view")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &CloseDiagnostics, _, cx| {
-                cx.emit(DiagnosticsEvent::Close)
-            }))
+            .on_action(
+                cx.listener(|_, _: &CloseDiagnostics, _, cx| cx.emit(DiagnosticsEvent::Close)),
+            )
             .on_action(cx.listener(|this, _: &SelectPrevFile, _, cx| {
                 let i = this.selected.saturating_sub(1);
                 this.select(i, cx)

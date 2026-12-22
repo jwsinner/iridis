@@ -43,7 +43,8 @@ fn git_commit() -> Option<String> {
     // Rebuild when HEAD moves: HEAD itself, the branch it names, and packed refs. Only
     // files that exist (a missing one would rerun this script on every build).
     let git_dir = git(&["rev-parse", "--absolute-git-dir"]).map(PathBuf::from);
-    let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(PathBuf::from);
+    let common =
+        git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(PathBuf::from);
     if let Some(d) = &git_dir {
         watch(&d.join("HEAD"));
         if let Ok(head) = std::fs::read_to_string(d.join("HEAD"))

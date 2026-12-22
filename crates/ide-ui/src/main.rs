@@ -54,8 +54,8 @@ mod terminal;
 mod theme;
 mod toolchain_ui;
 mod trust;
-mod windex;
 mod whats_new;
+mod windex;
 mod workspace;
 
 // Per-thread allocation counting for `assert_allocs!` in tests (no effect on other threads).

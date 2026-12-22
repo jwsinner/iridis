@@ -41,7 +41,10 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Decides from the edition the settings file says was seen. Call once, at startup.
 pub fn init(seen: Option<&str>) {
-    PENDING.store(should_show(seen, std::env::var(ENV).ok().as_deref(), automated()), Ordering::Relaxed);
+    PENDING.store(
+        should_show(seen, std::env::var(ENV).ok().as_deref(), automated()),
+        Ordering::Relaxed,
+    );
 }
 
 /// A perf driver or the UI driver runs the app: no one is there to read a sheet.
@@ -380,7 +383,12 @@ fn chord_chips(alternatives: &[SharedString], cx: &App) -> Div {
 /// Help → What's New and Shortcuts, and the startup sheet.
 impl crate::workspace::Workspace {
     /// After the first screen: the startup sheet, once (see the module docs).
-    pub(crate) fn maybe_whats_new(&mut self, first_screen: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn maybe_whats_new(
+        &mut self,
+        first_screen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !first_screen || !pending() {
             return;
         }
@@ -422,7 +430,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("{}: no default binding for {}", s.label, a.name()));
             let mac = crate::keymap::format_keys(b.keystrokes(), true);
             let other = crate::keymap::format_keys(b.keystrokes(), false);
-            assert!(!mac.contains("Ctrl+") && !mac.contains("Alt+"), "{}: {mac}", s.label);
+            assert!(
+                !mac.contains("Ctrl+") && !mac.contains("Alt+"),
+                "{}: {mac}",
+                s.label
+            );
             assert!(!other.contains('⌘'), "{}: {other}", s.label);
         }
     }
