@@ -652,7 +652,10 @@ pub fn prompt_state(row: &str, col: Option<u16>) -> PromptState {
     // `iex(1)> `, `iex(node@host)1> `: the prompt ends at the first `> ` (or `>` at the end).
     let end = match row.find("> ") {
         Some(i) => i + 2,
-        None if r.ends_with('>') => r.len(),
+        // The row as the terminal gives it has its trailing blanks trimmed: IEx's prompt
+        // still ends one column after the `>` (F-03a: an idle prompt read as unsent input,
+        // so Recompile never typed).
+        None if r.ends_with('>') => r.len() + 1,
         None => return PromptState::NotPrompt,
     };
     if cont {
@@ -965,6 +968,9 @@ mod tests {
             PromptState::HasInput
         );
         assert_eq!(prompt_state("iex(3)>  ", Some(12)), PromptState::HasInput);
+        // The terminal's row comes trimmed: the cursor after IEx's trailing space is idle.
+        assert_eq!(prompt_state("iex(1)>", Some(8)), PromptState::Idle);
+        assert_eq!(prompt_state("iex(1)>", Some(10)), PromptState::HasInput);
         assert_eq!(prompt_state("...(3)> ", Some(8)), PromptState::Continuation);
         assert_eq!(
             prompt_state("Compiling 1 file (.ex)", Some(0)),

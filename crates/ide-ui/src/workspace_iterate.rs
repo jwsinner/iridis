@@ -475,6 +475,7 @@ impl Workspace {
             ),
         };
         if let Some(why) = why {
+            log::info!("iterate: Recompile not sent: {why} (cursor row {row:?}, column {col})");
             self.status.update(cx, |s, cx| s.notice(why.into(), cx));
             return;
         }
