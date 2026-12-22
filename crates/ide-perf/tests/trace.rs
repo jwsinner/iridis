@@ -11,6 +11,10 @@ fn records_and_exports_chrome_trace() {
     let dir = std::env::temp_dir().join(name);
     let out = dir.join("t.json");
     assert!(!trace::is_enabled());
+    assert!(
+        !trace::write_json(&mut Vec::new()).unwrap(),
+        "nothing before start"
+    );
     trace::record(Phase::FirstFrame); // before start: ignored
     let launch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -67,6 +71,10 @@ fn records_and_exports_chrome_trace() {
     assert!(snap.events.windows(2).all(|w| w[0].ts_ns <= w[1].ts_ns));
 
     let text = std::fs::read_to_string(&out).unwrap();
+    // The same trace, written to any writer (Help → Export Diagnostics).
+    let mut exported = Vec::new();
+    assert!(trace::write_json(&mut exported).unwrap());
+    assert_eq!(String::from_utf8(exported).unwrap(), text);
     assert!(text.contains(r#""zero":"launch""#), "{text}");
     assert!(text.contains(r#""name":"launch""#));
     assert!(text.contains(r#""name":"editor.file_visible""#));

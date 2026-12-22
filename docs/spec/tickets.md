@@ -1064,7 +1064,7 @@ The founder expects Tab to insert the selected completion, and found that an exp
   without a menu indents, and `def` expands with its `end` aligned.
 
 ### Q-02 — Deterministic `stale_run_after_editing_one_module`
-**Status:** ready (lead, 2026-12-19) · **Crates:** `ide-exunit` (tests)
+**Status:** done (2026-12-19; ADR 0630). Product bug, not a test bug: Mix's `--stale` compares whole-second mtimes, so a quick follow-up edit was lost for good. Follow-up stale runs now wait 1.1 s after the previous one and re-stamp saves that land in an ambiguous second. 20 consecutive full gated ide-exunit runs passed · **Crates:** `ide-exunit` (tests)
 
 The gated `phase_d::stale_run_after_editing_one_module` fails about half the time when run with the other gated tests, and passes alone. It fails on main as well as on branches, and DBG-08 found it. Likely cause: Mix's `--stale` compares mtimes at one-second resolution, so an edit in the same second as the first run looks unchanged.
 
@@ -1113,7 +1113,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - **Results** feed the F-05 known-limitations list.
 
 ### F-05a — Alpha readiness: diagnostics export, issue template, known limitations
-**Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `ide-ui`, `ide-perf`, docs
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-19; ADRs 0631–0635; `docs/alpha/`, screenshots `docs/demo/img/f05a-*.png`). Help → Export Diagnostics previews a redacted zip (new crate `ide-diag`); the first-run sheet opens after the first screen, so `ttw.s1` and `launch.cold` are unchanged; `cargo xtask known-limitations` generates the limitations page; the GitHub issue form is proposed in ADR 0635 · **Crates:** `ide-ui`, `ide-perf`, `ide-diag` (new), `xtask`, docs
 
 **Scope:**
 - **Help → Export Diagnostics:** a zip of the version, OS, GPU, toolchain doctor output, recent trace, logs (redacted) and settings with secrets removed. It is shown to the user before saving and never uploaded.

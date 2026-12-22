@@ -49,6 +49,8 @@ pub(crate) mod chrome;
 mod debug_flow;
 #[path = "debug_ui/test_glue.rs"]
 mod debug_test_flow;
+#[path = "workspace_diag.rs"]
+mod diag_flow;
 #[path = "workspace_fetch.rs"]
 mod fetch_flow;
 #[path = "workspace_files.rs"]
@@ -152,6 +154,11 @@ pub(crate) enum Aux {
     /// (`refactor_flow::RefactorUi`), so Undo Last Refactoring works after it closes.
     Refactor {
         view: Entity<crate::refactor::RefactorView>,
+    },
+    /// Export Diagnostics' preview (F-05a; ADR 0631).
+    Diagnostics {
+        view: Entity<crate::diagnostics_ui::DiagnosticsView>,
+        _sub: Subscription,
     },
 }
 
@@ -269,6 +276,7 @@ impl Workspace {
         crate::hex_ui::remove::bind_keys(cx);
         crate::runtime_ui::view::bind_keys(cx);
         crate::toolchain_ui::bind_keys(cx);
+        crate::diagnostics_ui::bind_keys(cx);
         crate::outline::bind_keys(cx);
         // Last, so its lines win over every default above (ADR 0454).
         crate::keymap::apply(cx);
@@ -949,6 +957,9 @@ impl Workspace {
         }
         self.ttw.s1_marked = true;
         perf::reached(Phase::FileVisible, cx);
+        if crate::whats_new::pending() {
+            cx.notify();
+        }
         // After the first screen, never before it (P-06).
         self.index_start(cx);
         if crate::perf_edit::active() {
@@ -1456,7 +1467,9 @@ impl Workspace {
         }
     }
 
-    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// About's lines: version, startup marks, project and services (also the diagnostics
+    /// archive's about.txt, F-05a).
+    pub(crate) fn about_lines(&self, cx: &App) -> Vec<(SharedString, SharedString)> {
         let mut lines: Vec<(SharedString, SharedString)> = Vec::new();
         let profile = if cfg!(debug_assertions) {
             "debug"
@@ -1541,7 +1554,11 @@ impl Workspace {
             None => "measured from main() entry; OS loader time not included".to_owned(),
         };
         lines.push(("Times".into(), since.into()));
-        let lines = Rc::new(lines);
+        lines
+    }
+
+    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = Rc::new(self.about_lines(cx));
         window.open_dialog(cx, move |dialog: Dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             let rows = lines.iter().map(|(k, v)| {
@@ -1714,6 +1731,19 @@ impl Render for Workspace {
         if self.first_render {
             self.first_render = false;
             window.on_next_frame(perf::first_frame);
+            if crate::whats_new::pending() {
+                // One more render after the first frame, to ask again (the welcome page has
+                // nothing else that renders twice).
+                let weak = cx.entity().downgrade();
+                window.on_next_frame(move |_, cx| {
+                    weak.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        } else if crate::whats_new::pending() {
+            // The first-run sheet waits for the first screen: the welcome page, or the
+            // project with its restored file (`ttw.s1`), so it never delays either (ADR 0634).
+            let first_screen = self.root.is_none() || self.ttw.s1_marked;
+            self.maybe_whats_new(first_screen, window, cx);
         }
         // After the frame drawing the project tree (registered while rendering, so the
         // callback runs once this frame is drawn).
@@ -1745,6 +1775,7 @@ impl Render for Workspace {
             Some(Aux::NewProject { view }) => view.clone().into_any_element(),
             Some(Aux::Generate { view }) => view.clone().into_any_element(),
             Some(Aux::Refactor { view }) => view.clone().into_any_element(),
+            Some(Aux::Diagnostics { view, .. }) => view.clone().into_any_element(),
             None => match self.macro_ui.panel() {
                 // The macro viewer beside the editors (C-18).
                 Some(panel) => h_resizable("macro-split")
@@ -1981,6 +2012,14 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &AboutPerformance, window, cx| this.show_about(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExportDiagnostics, window, cx| {
+                this.export_diagnostics(window, cx)
+            }))
+            .on_action(
+                cx.listener(|_, _: &WhatsNew, window, cx| {
+                    crate::whats_new::open(false, window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &TrustFolder, window, cx| {
                 if this.trust_ui.trusted {
@@ -2274,6 +2313,9 @@ impl Render for Workspace {
                         // New Project and the doctor it opens also work with no folder open.
                         (Some(Aux::NewProject { view }), true) => view.clone().into_any_element(),
                         (Some(Aux::Toolchain { view }), true) => view.clone().into_any_element(),
+                        (Some(Aux::Diagnostics { view, .. }), true) => {
+                            view.clone().into_any_element()
+                        }
                         (_, true) => welcome(cx).into_any_element(),
                         (_, false) => main,
                     }),
@@ -2433,7 +2475,7 @@ fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
 }
 
 /// Resident memory of this process in MiB (Linux, macOS; `None` elsewhere for now).
-fn resident_memory_mib() -> Option<f64> {
+pub(crate) fn resident_memory_mib() -> Option<f64> {
     #[cfg(target_os = "linux")]
     {
         let statm = std::fs::read_to_string("/proc/self/statm").ok()?;

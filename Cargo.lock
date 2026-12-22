@@ -4745,6 +4745,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-diag"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+ "libc",
+ "regex",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
 name = "ide-doc"
 version = "0.0.1"
 dependencies = [
@@ -4976,6 +4987,7 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "ide-debug",
+ "ide-diag",
  "ide-doc",
  "ide-exunit",
  "ide-fs",

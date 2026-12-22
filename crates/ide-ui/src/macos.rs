@@ -8,10 +8,13 @@
 use gpui_kit::component::input;
 use gpui_kit::*;
 
-use crate::actions::{HideApp, HideOtherApps, NewProject, OpenFolder, Quit, ShowAllApps};
+use crate::actions::{
+    AboutPerformance, ExportDiagnostics, HideApp, HideOtherApps, NewProject, OpenFolder,
+    OpenLogFolder, Quit, ShowAllApps, ToolchainDoctor, WhatsNew,
+};
 use crate::workspace::Workspace;
 
-/// Installs the application, File and Edit menus and their global handlers.
+/// Installs the application, File, Edit and Help menus and their global handlers.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-h", HideApp, None),
@@ -45,6 +48,16 @@ pub fn init(cx: &mut App) {
             MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+        ]),
+        // Help (F-05a; ADR 0633). AppKit adds its menu search field to a menu named Help.
+        Menu::new("Help").items([
+            MenuItem::action("What's New and Shortcuts", WhatsNew),
+            MenuItem::separator(),
+            MenuItem::action("Export Diagnostics…", ExportDiagnostics),
+            MenuItem::action("Open Log Folder", OpenLogFolder),
+            MenuItem::separator(),
+            MenuItem::action("Elixir Toolchain…", ToolchainDoctor),
+            MenuItem::action("About / Performance", AboutPerformance),
         ]),
     ]);
 }
