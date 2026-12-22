@@ -1110,6 +1110,9 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - **Registers and macros:** unnamed, `"a`–`"z`, `"+` for the system clipboard, `q`/`@` macros, and marks `m` with `'` and `` ` ``.
 - **Ex commands:** `:w :q :wq :x :e <file>`, `:<line>`, `:noh`, `:vsp/:sp` once splits exist, and `:` opening a small command line with completion.
 - **IDE actions:** familiar keys map to them: `gd` (definition), `gr` (references), `K` (hover), `[d ]d` (next/previous diagnostic), `<leader>`-style bindings through the user keymap (ADR 0454). The defaults follow common LazyVim habits, including space as leader.
+- **User mappings:**
+  - The user keymap (ADR 0454) takes per-mode Vim mappings in Vim notation: `nmap <leader>ff GoToFile`, `imap jk <Esc>`, `nnoremap <C-h> <C-w>h`.
+  - The right-hand side is either keys (recursive or not, as in Vim) or an Iridis action by name. This is the target V-02 imports into.
 - **Interactions:** Vim keys never swallow the completion menu, snippet placeholders, the refactor preview or the debugger's keys. With a menu open, `Ctrl-n`/`Ctrl-p` move through it.
 
 **Not in scope:** Lua or vimscript configs, plugins, and `:terminal` (Iridis has its own terminal).
@@ -1119,6 +1122,40 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - One Vim change is one undo step.
 - `edit.input` is unchanged in paired runs, with Vim on and with Vim off.
 - An experienced Vim user can edit a Phoenix controller without reaching for the mouse. The founder's tester is the real check.
+
+### V-02 — Bring your Neovim: import mappings, leader and options
+**Status:** ready (alpha, 2026-12-22; founder: "What about their predefined shortcuts and bindings?") · **Depends on:** V-01 · **Crates:** `ide-ui` (`vim/`), a small `ide-nvim` · **Budgets:** none (an explicit, one-off import)
+
+**Why:** a Neovim user's muscle memory is his own config: leader mappings, plugin keys (Telescope, the file tree, LSP, git) and options. Without them, even a good Vim mode feels foreign.
+
+**Scope:**
+- **"Import from Neovim…":** in the first-run sheet when `nvim` is found, and in the palette.
+  - With the user's consent, Iridis runs his Neovim headless (`nvim --headless`, his config loaded) and reads the effective state through the API:
+    - `nvim_get_keymap` for each mode, with `lhs`, `rhs`, `desc` and whether a callback is set;
+    - `mapleader` and `maplocalleader`;
+    - the options Iridis supports: `number`, `relativenumber`, `tabstop`/`shiftwidth`/`expandtab`, `scrolloff`, `clipboard`, `ignorecase`/`smartcase`, `wrap`, `cursorline`.
+  - Nothing is installed or changed in his config.
+  - Plugin managers can try to download plugins at startup. The import runs with a timeout and reports this rather than hanging.
+- **Translation:**
+  - Key-to-key mappings become V-01 user mappings as they are.
+  - Mappings to Lua callbacks or plugin commands map to Iridis actions through a table of common plugins:
+    - pickers: Telescope, fzf-lua and snacks.picker. File, grep, buffers, symbols and diagnostics map to Go to File, Find in Files, open tabs, Go to Symbol and Problems.
+    - file trees: neo-tree, nvim-tree, oil and mini.files.
+    - the built-in LSP: `vim.lsp.buf.*` and `vim.diagnostic.*`.
+    - gitsigns and fugitive.
+    - trouble, conform (format), neotest (run test), toggleterm and Comment/mini.comment.
+  - Matching uses the command string, the callback's `desc` and its source file.
+- **Import report, before saving:**
+  - It lists what was imported, mapped (to which action) and skipped (with the reason), plus conflicts with Iridis defaults. Each row can be untoggled.
+  - The result is written as plain lines in the user keymap, so he can read and edit it. Re-importing replaces only the imported block.
+- **Without Neovim installed:** paste an `init.lua`/`init.vim`, or open its file. Only the statically readable `vim.keymap.set`/`map` lines and `vim.opt`/`set` lines are taken from it, and the report says the rest needs Neovim.
+
+**Not in scope:** running Lua plugins inside Iridis, and keeping the import in sync with later config changes (re-import instead).
+
+**Acceptance:**
+- Fixture configs import as expected, each with a golden report and keymap: a stock LazyVim, a kickstart.nvim, and a hand-written `init.vim`. At least 80 % of the LazyVim default leader mappings land on an Iridis action.
+- The import never hangs: it gives up within 10 s, with a report.
+- With no `nvim`, the static path imports the `vim.keymap.set` lines of the kickstart fixture.
 
 ### N-01 — New to Elixir: learn while you work
 **Status:** ready (alpha, 2026-12-22; same tester) · **Crates:** `ide-ui`, `ide-mix`, docs
