@@ -1098,6 +1098,67 @@ Please check on your Windows PC:
    editor: **Keys for Editor**.
 8. Read `docs/alpha/neovim.md` and tell us what is wrong or missing.
 
+## Readable output (O-01)
+
+The runtime console, the job output of generators and New Project, and the test logs
+show **entries, not lines**: one row per log entry, crash report, compile error or
+Phoenix request, with the noise folded. The raw text is kept as it came: the
+**Readable | Raw** switch at the left of the toolbar shows it, and the copy button
+copies it.
+
+- **Stack traces:** your project's frames are shown and clickable; frames in deps,
+  Elixir and OTP fold to **+9 frames in deps and Elixir**. The first project frame is the
+  entry's link.
+- **Big terms:** `inspect` output folds to one line; click it to open a tree you can
+  search (**Expand All** opens every level). Changeset errors read `field: message`.
+  Secrets (passwords, tokens, `api_key` and the like) are masked everywhere but Raw.
+- **Crash cards:** a GenServer crash shows the process and its name, the reason, the
+  last message, the state (folded) and the stack, with **Show Process** while the app
+  runs. Supervisor restart reports are attached (**restarted 3 times**).
+- **Less repetition:** identical entries collapse into one with a count and first and
+  last time; a compile warning repeated on each recompile shows once. In a compile
+  cascade the first error is marked **likely cause** and the rest are grouped under it.
+- **Phoenix and Ecto:** one row per request: verb, path, status, time, and the queries
+  and DB time. A request that raised is red and opens its error. Click a row to see its
+  params, logs and queries; the same query run many times in one request gets **N+1**.
+- **Filters:** **Filter** (level, errors only, show only new, application) and the
+  search field. After each save a **Saved** marker splits the output, and **Show Only
+  New** hides what came before. **Pause** holds the view (a badge counts new entries);
+  **Follow** jumps to the end.
+- **Explanations:** an error N-01 knows gets an explanation card, as in the problem
+  popover.
+- **Terminal and pasted text:** the terminal keeps `file:line` links; **Open Last Error
+  in Readable View** (Ctrl+Shift+P) opens its last error as entries. **Paste as Readable
+  Output** opens copied text the same way.
+- The palette has every control: **Output: Readable or Raw**, **Output: Errors Only**,
+  **Output: Show Only New**, **Output: Filter by Level**, **Output: Pause or Resume**,
+  **Output: Follow** and **Output: Search**.
+
+Please check on your PC:
+1. Open `fixtures/phoenix` (trust it) and **Run** `mix phx.server`. The console shows
+   one row per startup entry. Open `http://localhost:4000/` and reload a few times:
+   each request is one row, **GET /** with status and time. Click one: params and the
+   log lines under it.
+2. Add `raise "boom"` to a controller action, save, and reload the page. The request
+   row is red; click it to open the error. Its trace shows the controller frame as a
+   link, and **+N frames in deps and Elixir** below it. Click the link: the editor opens
+   at the line.
+3. Click **Raw**: the original text, line for line. Click **Readable** to go back.
+4. In a GenServer, add `def handle_cast(:crash, s), do: raise "crash"` and give it a
+   big state. Cast `:crash` from the runtime REPL. A crash card shows the name, reason,
+   last message and **state** folded. Click the state: a tree; type in its search.
+   Click **Show Process**.
+5. Delete an `end` in a module and save. The first error is marked **likely cause**
+   and the others are grouped under it. Put the `end` back and save: a **Saved**
+   marker appears; **Filter → Show Only New** hides everything before it.
+6. Click **Pause** while the server logs, reload the page twice, and see the badge
+   count; click **Pause** again to resume.
+7. Copy a stack trace from anywhere, run **Paste as Readable Output** (Ctrl+Shift+P): it opens
+   as entries in a tab.
+8. In the terminal, run `mix test` with a failing test, then **Open Last Error in
+   Readable View**.
+9. Note how it feels when the server logs fast (no stutter, new lines within a blink).
+
 ## Help, Export Diagnostics and the first-run sheet (F-05a)
 
 - **First launch:** once the project (or the welcome page) is on screen, a sheet titled

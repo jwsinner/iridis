@@ -12,7 +12,7 @@ Decisions: ADRs 0100–0106 and 0291–0295 (Phase E additions). Host implementa
 | Environment | `IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN` (unset by the helper after reading), `IRIDIS_RUNTIME_ERL_AFLAGS` (restore value, ADR 0105) |
 | HELLO protocol / version | 2 / 1 |
 | HELLO encoding | ETF (ADR 0100); the host accepts no other |
-| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525); bit 7 scratch methods (C-18, ADR 0500), sent only by a helper started with `IRIDIS_RUNTIME_SCRATCH=1` (the macro viewer's scratch VM), never in the user's own runs; bit 8 live methods (evaluate and trace, C-20, ADR 0640), sent on OTP 27+ (trace sessions) in every VM the IDE starts, without `+D`. The host uses an operation only if the bit is in both sides' sets |
+| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525); bit 7 scratch methods (C-18, ADR 0500), sent only by a helper started with `IRIDIS_RUNTIME_SCRATCH=1` (the macro viewer's scratch VM), never in the user's own runs; bit 8 live methods (evaluate and trace, C-20, ADR 0640), sent on OTP 27+ (trace sessions) in every VM the IDE starts, without `+D`; bit 9 log methods (readable output, O-01, ADR 0797), sent in every VM the IDE starts. The host uses an operation only if the bit is in both sides' sets |
 | HELLO agent | `iridis_helper/<vsn> OTP-<release>` |
 | Reconnect | not allowed (a new attach is a new listener and token) |
 | Overflow policy (host → GUI) | drop newest with DROPPED markers; responses are never dropped |
@@ -111,11 +111,27 @@ Call traces use meta patterns in a trace session of their own, with no process f
 0643): an untraced request pays nothing. A call's entry is written at the call (args, the
 caller's pid and line) and updated by its return or exception (`result`, `us`).
 
+### Log methods (bit 9, ADRs 0797–0799)
+
+Readable output's Logger handler (O-01): it tells the IDE how each log event the console
+prints was formatted, so the console's readable view gets exact entries. Each runs in a
+request worker, so deadlines and CANCEL apply (LOG_READ's deadline is its `wait` + 3 s).
+
+| ID | Name | Params | Response |
+|---|---|---|---|
+| `0x03E0` | LOG_START | none | `#{installed => boolean(), default => boolean()}`. Installs handler `iridis_helper_log` with the default handler's level, filters and filter_default, and starts the collector (a ring of 20,000 records, monitoring the connection). Each event is formatted with the default handler's formatter as it is when the event is logged |
+| `0x03E1` | LOG_READ | `after` (a sequence number), `limit` (1024, ≤ 4096), `wait` (0, ≤ 10000 ms; deadline + 3 s) | `#{records => [#{seq, first, lines, level, request_id, application, module, file, line, pid, report, name, state, last_message}], next, dropped, running}`: records after `after`, oldest first. `first` is the formatted text's first line (≤ 4096 bytes), `lines` its line count; `state` and `last_message` (gen_server terminate reports only) are terms bounded to depth 8, 100 elements, 1,024-byte binaries and 256 KiB, masked (ADR 0799). With none, the read waits up to `wait`, answering within 20 ms of the first new record. `dropped` counts records lost to the ring or to backpressure (5,000 queued) |
+| `0x03E2` | LOG_STOP | none | `#{stopped => true}`: removes the handler and stops the collector |
+
+`0x03E3`–`0x03EF` are reserved. Events `0x04E0`–`0x04EF` are reserved for log events and
+not sent: reads are polled.
+
 ### DEBUG methods and events
 
-Requests `0x0301`–`0x03FF` (except `0x0360`–`0x036F`, the live methods above) and events
-`0x0401`–`0x04FF` (except `0x0460`–`0x046F`, reserved for live events), with capability bit
-6, are the debug engine's: `docs/debug-protocol.md` (ADRs 0525, 0526). Errors `0x8007` DEBUGGER_BUSY
+Requests `0x0301`–`0x03FF` (except `0x0360`–`0x036F`, the live methods above, and
+`0x03E0`–`0x03EF`, the log methods) and events `0x0401`–`0x04FF` (except `0x0460`–`0x046F`,
+reserved for live events, and `0x04E0`–`0x04EF`, reserved for log events), with capability
+bit 6, are the debug engine's: `docs/debug-protocol.md` (ADRs 0525, 0526). Errors `0x8007` DEBUGGER_BUSY
 and `0x8008` NOT_PAUSED are theirs.
 
 Delivery (DBG-03, ADR 0530):

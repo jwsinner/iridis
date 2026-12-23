@@ -40,6 +40,7 @@ const OPEN_LABELS: &[&str] = &[
     "Deferred",
     "Leftovers",
     "Pending",
+    "Not landed",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -450,6 +451,15 @@ mod tests {
         assert!(open.contains("### Debug one test [DBG-08]"));
         assert!(!open.contains("New Project"), "only process items");
         assert!(!page.contains("2026"), "no date in the page");
+    }
+
+    #[test]
+    fn not_landed_items_are_open_items() {
+        let progress = "- **O-01 done on Linux**.\n  - **Not landed:**\n    - The first thing.\n    - The second thing.\n";
+        assert_eq!(
+            open_items(progress, "O-01"),
+            ["The first thing.", "The second thing."]
+        );
     }
 
     #[test]

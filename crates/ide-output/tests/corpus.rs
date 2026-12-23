@@ -285,6 +285,24 @@ fn compile_cascade() {
             display::explanation(errs[0]).unwrap().topic.key(),
             "undefined_variable"
         );
+        // Opened, the closing CompileError shows its `**` line once: as the headline.
+        let last = o.get(*c.cascade.last().unwrap()).unwrap();
+        let mut exp = Expansion::default();
+        exp.open(errs[0]);
+        exp.open(last);
+        let mut rows = Rows::default();
+        rows.update(o, &exp, &Filter::default(), &|_| false);
+        let texts: Vec<String> = rows
+            .rows()
+            .iter()
+            .filter(|r| r.entry == last.id)
+            .map(|r| row_text(o, r))
+            .collect();
+        let n = texts
+            .iter()
+            .filter(|t| t.contains("cannot compile module"))
+            .count();
+        assert_eq!(n, 1, "{v}: {texts:?}");
     });
     each("compile_warnings", |v, o| {
         let w: Vec<&Entry> = top(o)

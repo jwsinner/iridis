@@ -182,7 +182,7 @@ impl Workspace {
             return;
         }
         let bytes = match std::fs::read(file) {
-            Ok(b) => b,
+            Ok(b) => perf::repeat_to(b, perf::lines()),
             Err(e) => {
                 ::log::warn!("perf: log.flood: {}: {e}", file.display());
                 cx.quit();
@@ -223,7 +223,18 @@ impl Workspace {
                     let mut append = Vec::with_capacity(bytes.len() / 4096 + 1);
                     let start = Instant::now();
                     let mut lines = 0;
+                    // IRIDIS_PERF_LOG_FLOOD_RATE=<lines/s>: paced (default: full speed).
+                    let rate: Option<f64> = std::env::var("IRIDIS_PERF_LOG_FLOOD_RATE")
+                        .ok()
+                        .and_then(|r| r.parse().ok())
+                        .filter(|r: &f64| *r > 0.0);
                     for chunk in bytes.chunks(4096) {
+                        if let Some(r) = rate {
+                            let due = start + Duration::from_secs_f64(lines as f64 / r);
+                            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                                std::thread::sleep(wait);
+                            }
+                        }
                         let t = Instant::now();
                         lines = {
                             let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());

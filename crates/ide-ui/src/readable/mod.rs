@@ -311,9 +311,32 @@ impl ReadableView {
     }
 
     /// The screenshot driver: scrolls to the first entry of a kind (`crash`, `trace`,
-    /// `request`, `cascade`) and opens what it shows.
+    /// `request`, `cascade`) and opens what it shows. `trace` is the last exception with a
+    /// trace, opened inside its request if it has one.
     pub fn show_first(&mut self, kind: &str, cx: &mut Context<Self>) {
         let mut m = lock(&self.model);
+        if kind == "trace" {
+            let found = m
+                .out
+                .entries()
+                .rev()
+                .find(|e| e.kind == Kind::Exception && e.frames.len() > 3)
+                .map(|e| (e.id, e.parent));
+            let Some((id, parent)) = found else { return };
+            if let Some(p) = parent {
+                m.open_entry(p);
+            }
+            m.open_entry(id);
+            let at = m.row_of(parent.unwrap_or(id));
+            drop(m);
+            self.follow = false;
+            if let Some(i) = at {
+                self.scroll
+                    .scroll_to_item(i.saturating_sub(2), ScrollStrategy::Top);
+            }
+            cx.notify();
+            return;
+        }
         let id = m
             .out
             .entries()
@@ -321,7 +344,6 @@ impl ReadableView {
                 e.parent.is_none()
                     && match kind {
                         "crash" => e.kind == Kind::Crash,
-                        "trace" => e.kind == Kind::Exception && e.frames.len() > 3,
                         "request" => e.request.as_ref().is_some_and(|r| r.error.is_some()),
                         "cascade" => e.compile.as_ref().is_some_and(|c| c.likely_cause),
                         _ => false,
@@ -337,6 +359,11 @@ impl ReadableView {
             }
         } else {
             m.open_entry(id);
+            if kind == "crash" {
+                // The card with its state open, as a tree (masked).
+                m.toggle_term(id, ide_output::rows::Field::State);
+                m.force_relayout();
+            }
         }
         let at = m.row_of(id);
         drop(m);
@@ -932,7 +959,7 @@ impl ReadableView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let open = m.exp.is_open(e);
-        let has_body = e.line_count() > 1
+        let has_body = ide_output::rows::body_end(&m.out, e) > 1
             || e.request.as_ref().is_some_and(|r| !r.children.is_empty())
             || !e.attached.is_empty()
             || e.compile.as_ref().is_some_and(|c| !c.cascade.is_empty());

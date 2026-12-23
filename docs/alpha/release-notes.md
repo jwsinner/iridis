@@ -61,6 +61,16 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   (your layout is saved with the project). Restarts flash with the old PID, crashed
   processes turn red with the reason, and big DynamicSupervisors fold into one card.
   Kill a worker from the context menu and watch its supervisor bring it back.
+- **Readable output.** The run console, the RUN dock, generator and New Project logs, and
+  test logs show entries, not lines. A Phoenix request is one row (verb, path, status,
+  time, its queries and DB time) that opens to its params, logs and queries, with an N+1
+  hint. A GenServer crash is a card: the process, the reason, the last message, the
+  state folded into a searchable tree, and its restarts. Stack traces show your frames
+  and fold the rest ("+9 frames in deps and Elixir"). Repeated lines collapse with a
+  count. In a compile cascade, the first error is marked as the likely cause. Secrets
+  are masked. The raw text is always one click away (**Raw**). The palette also has
+  **Paste as Readable Output** and **Open Last Error in Readable View**, for the
+  terminal.
 - **Evaluate and trace in the running app.** Select an expression and press
   Ctrl+Shift+Enter (⇧⌘↩) to evaluate it in your running app or IEx; the result appears
   under the code. Trace Calls records each call to a function, with its arguments, result

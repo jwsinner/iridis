@@ -35,7 +35,6 @@ const ALLOWED: &[(&str, usize)] = &[
     ("runtime_ui/view.rs", 17),
     ("search_panel.rs", 8),
     ("terminal/element.rs", 11),
-    ("terminal/mod.rs", 1),
     ("terminal/panel.rs", 1),
     ("terminal/run_ui.rs", 4),
     ("workspace.rs", 1),

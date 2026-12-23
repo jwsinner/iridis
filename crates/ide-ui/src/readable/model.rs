@@ -18,7 +18,7 @@ use ide_runtime::helper::TermPart;
 use ide_runtime::helper::inspect::TermView;
 
 /// Lines a feeder pushes per hold of the lock.
-pub const BATCH: usize = 2048;
+pub const BATCH: usize = 256;
 
 /// See the module docs.
 pub struct Readable {
@@ -154,7 +154,8 @@ impl Readable {
         true
     }
 
-    fn force_relayout(&mut self) {
+    /// Lays the rows out again now, even while paused (the user changed what is open).
+    pub fn force_relayout(&mut self) {
         let was = self.paused;
         self.paused = false;
         self.relayout();

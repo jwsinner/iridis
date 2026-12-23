@@ -387,6 +387,14 @@ impl Rows {
                     if e.frames.iter().any(|f| f.offset == k) {
                         continue;
                     }
+                    // `== Compilation error in file … ==` takes its `** (CompileError) …`
+                    // line as the headline: don't show it twice.
+                    let l = out.entry_line(e, k);
+                    if crate::line::exception(l).is_some()
+                        && crate::mask::mask_text(l.trim_start()) == e.headline.as_str()
+                    {
+                        continue;
+                    }
                     self.push(e, d, RowKind::Line(k));
                 }
                 if !e.frames.is_empty() {
@@ -476,7 +484,9 @@ impl Rows {
 }
 
 /// The end of `e`'s body without trailing blank lines (offset).
-fn body_end(out: &Output, e: &Entry) -> u32 {
+/// One past `e`'s last non-blank line (at least 1, the head line): `e` has a body when
+/// this is above 1.
+pub fn body_end(out: &Output, e: &Entry) -> u32 {
     let mut n = e.line_count() as u32;
     while n > 1 && crate::line::is_blank(out.entry_line(e, n - 1)) {
         n -= 1;

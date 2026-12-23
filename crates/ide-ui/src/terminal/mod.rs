@@ -575,8 +575,9 @@ pub fn resize_screen(session: &Session, size: TermSize) {
     session.emu().lock().resize(size);
 }
 
-/// `text` with its `path:line` stack-frame links underlined in `link` and clickable (pipe
-/// output: the CONSOLE's log, the RUN dock; ADR 0413). `on_click` gets the text and the
+/// `text` with its `path:line` stack-frame links in `link` and clickable (pipe output: the
+/// readable view's rows; ADR 0413). They are not underlined: at row size the underline
+/// hides the underscores of `shop_web/...` paths (O-01). `on_click` gets the text and the
 /// link; resolving it against the project is the caller's (off the UI thread). Lines
 /// without a `:digit` pay one byte scan.
 pub fn linked_text(
@@ -592,11 +593,6 @@ pub fn linked_text(
     }
     let style = HighlightStyle {
         color: Some(link),
-        underline: Some(UnderlineStyle {
-            thickness: px(1.),
-            color: Some(link),
-            wavy: false,
-        }),
         ..HighlightStyle::default()
     };
     let highlights = found
