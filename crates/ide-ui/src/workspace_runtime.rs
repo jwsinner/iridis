@@ -17,6 +17,7 @@ use crate::perf::{self, Phase};
 use crate::runtime_ui::console::{ConsoleEvent, ConsoleView};
 use crate::runtime_ui::view::{RuntimeView, RuntimeViewEvent};
 use crate::runtime_ui::{RunKind, RuntimeEvent, RuntimeService};
+use ide_runtime::helper::model::PidKey;
 
 /// Where the perf driver is (ADR 0346).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -136,12 +137,31 @@ impl Workspace {
                     this.lsp_ui.bottom = Some(Bottom::Console);
                     cx.notify();
                 }
+                RuntimeViewEvent::Kill { pid, label } => this.runtime_kill(*pid, label.clone(), cx),
             },
         );
+        let root = self.root.clone();
+        view.update(cx, |v, cx| v.set_root(root, cx));
         let f = view.read(cx).focus_handle().clone();
         self.aux = Some(Aux::Runtime { view, _sub: sub });
         window.focus(&f, cx);
         cx.notify();
+    }
+
+    /// The graph's Kill (confirmed there): only with the folder's trust token (G9).
+    fn runtime_kill(&mut self, pid: PidKey, label: SharedString, cx: &mut Context<Self>) {
+        let Some(grant) = self.services.read(cx).trust_token() else {
+            self.status.update(cx, |s, cx| {
+                s.notice(
+                    "This folder is not trusted: trust it to change its app".into(),
+                    cx,
+                )
+            });
+            return;
+        };
+        self.runtime
+            .service
+            .update(cx, |s, cx| s.kill(grant, pid, label, cx));
     }
 
     fn runtime_runnable_state(&self, cx: &App) -> (bool, Option<SharedString>) {

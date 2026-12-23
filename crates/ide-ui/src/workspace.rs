@@ -305,6 +305,7 @@ impl Workspace {
         crate::hex_ui::fetch::bind_keys(cx);
         crate::hex_ui::remove::bind_keys(cx);
         crate::runtime_ui::view::bind_keys(cx);
+        crate::runtime_ui::graph::bind_keys(cx);
         crate::toolchain_ui::bind_keys(cx);
         crate::diagnostics_ui::bind_keys(cx);
         crate::outline::bind_keys(cx);

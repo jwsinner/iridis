@@ -7,6 +7,7 @@
 //! interned table into a reused index vector, and only when the query or the table changed.
 
 use crate::design::{TypeScale as _, radius};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -20,6 +21,7 @@ use ide_runtime::helper::inspect::RowKind;
 use ide_runtime::helper::model::{ChildState, NodeKind, PidKey, ProcRow, ProcessTable, TreeNodeId};
 use ide_runtime::helper::{Connection, OwnedPid, PeerKind, RunState, StateOptions, Target};
 
+use super::graph::{GraphEvent, GraphView};
 use super::inspector::{InspectTarget, PaneState, error_text};
 use super::rows::{self, TreeRow};
 use super::{RunKind, RuntimeService, Slot, TreeOp};
@@ -50,6 +52,12 @@ pub enum RuntimeViewEvent {
         function: Option<(String, u8)>,
     },
     ShowConsole,
+    /// Kill a process of the dev run (the graph confirmed it; the workspace has the trust
+    /// token).
+    Kill {
+        pid: PidKey,
+        label: SharedString,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +89,11 @@ pub struct RuntimeView {
     trusted: bool,
     blocked: Option<SharedString>,
     focus: FocusHandle,
+    /// The supervision graph (E-06), made the first time it is shown.
+    graph: Option<(Entity<GraphView>, Subscription)>,
+    /// SUPERVISION shows the graph instead of the tree list.
+    graph_on: bool,
+    root: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
 
@@ -181,8 +194,135 @@ impl RuntimeView {
             trusted,
             blocked,
             focus: cx.focus_handle(),
+            graph: None,
+            graph_on: false,
+            root: None,
             _subs: subs,
         }
+    }
+
+    /// The project (the graph's dragged positions are saved per project).
+    pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.root = root.clone();
+        let trusted = self.trusted;
+        if let Some((g, _)) = &self.graph {
+            g.update(cx, |g, cx| g.set_project(root, trusted, cx));
+        }
+    }
+
+    /// Switches SUPERVISION between the tree list and the graph, keeping the selection.
+    fn set_graph(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_on = on;
+        self.tab = Tab::Tree;
+        let sel = match self.selected {
+            Some(Selected::Tree(id)) => Some(id),
+            _ => None,
+        };
+        if on {
+            let g = self.graph_view(window, cx);
+            g.update(cx, |g, cx| {
+                g.set_active(true, cx);
+                g.select_tree(sel, cx);
+            });
+            let f = g.read(cx).focus_handle().clone();
+            window.focus(&f, cx);
+        } else {
+            if let Some((g, _)) = &self.graph {
+                g.update(cx, |g, cx| g.set_active(false, cx));
+            }
+            // The tree list scrolls to the node the graph had selected.
+            if let Some(id) = sel {
+                let rows = self.service.read(cx).tree.rows.clone();
+                if let Some(i) = rows
+                    .iter()
+                    .position(|r| matches!(r, TreeRow::Node { id: x, .. } if *x == id))
+                {
+                    self.tree_scroll
+                        .scroll_to_item(i, gpui_kit::ScrollStrategy::Center);
+                }
+            }
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn graph_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<GraphView> {
+        if let Some((g, _)) = &self.graph {
+            return g.clone();
+        }
+        let svc = self.service.clone();
+        let g = cx.new(|cx| GraphView::new(svc, window, cx));
+        let (root, trusted) = (self.root.clone(), self.trusted);
+        g.update(cx, |g, cx| g.set_project(root, trusted, cx));
+        let sub = cx.subscribe(&g, |this, _, ev: &GraphEvent, cx| match ev {
+            GraphEvent::Select(id) => {
+                this.selected = id.map(Selected::Tree);
+                cx.notify();
+            }
+            GraphEvent::Inspect(id) => {
+                this.selected = Some(Selected::Tree(*id));
+                this.inspect_selected(StateOptions::default(), cx);
+                cx.notify();
+            }
+            GraphEvent::Source(id) => {
+                this.selected = Some(Selected::Tree(*id));
+                if let Some((module, function)) = this.selected_module(cx) {
+                    cx.emit(RuntimeViewEvent::Source { module, function });
+                }
+                cx.notify();
+            }
+            GraphEvent::Kill { pid, label } => cx.emit(RuntimeViewEvent::Kill {
+                pid: *pid,
+                label: label.clone(),
+            }),
+        });
+        self.graph = Some((g.clone(), sub));
+        g
+    }
+
+    /// Tree | Graph, at the end of the tab strip while SUPERVISION is shown.
+    fn mode_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *crate::design::colors(cx);
+        let seg = |id: &'static str,
+                   label: &'static str,
+                   on: bool,
+                   graph: bool,
+                   cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .role(Role::Tab)
+                .aria_selected(on)
+                .aria_label(label)
+                .h_full()
+                .px(crate::design::space::S2)
+                .flex()
+                .items_center()
+                .rounded(radius::SM)
+                .text_small()
+                .cursor_pointer()
+                .text_color(if on { p.text } else { p.text_muted })
+                .when(on, |d| d.bg(p.selected_inactive))
+                .when(!on, |d| d.hover(move |s| s.bg(p.hover)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_graph(graph, window, cx)))
+                .test_support()
+        };
+        div()
+            .id("rt-tree-mode")
+            .role(Role::TabList)
+            .aria_label("Supervision view")
+            .h(crate::design::size::ICON_BUTTON)
+            .mx(crate::design::space::S2)
+            .p(crate::design::space::S0_5)
+            .flex()
+            .items_center()
+            .gap(crate::design::space::S0_5)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(p.border)
+            .child(seg("rt-mode-tree", "Tree", !self.graph_on, false, cx))
+            .child(seg("rt-mode-graph", "Graph", self.graph_on, true, cx))
+            .into_any_element()
     }
 
     /// Trust or the toolchain changed.
@@ -194,6 +334,9 @@ impl RuntimeView {
     ) {
         self.trusted = trusted;
         self.blocked = blocked;
+        if let Some((g, _)) = &self.graph {
+            g.update(cx, |g, cx| g.set_trusted(trusted, cx));
+        }
         cx.notify();
     }
 
@@ -638,11 +781,17 @@ impl RuntimeView {
                     .when(on, |d| d.border_b_2().border_color(fg))
                     .hover(move |s| s.bg(hover))
                     .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| match which {
-                        Tab::Processes => this.show_processes(cx),
-                        _ => {
-                            this.tab = which;
-                            cx.notify();
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some((g, _)) = &this.graph {
+                            let on = which == Tab::Tree && this.graph_on;
+                            g.update(cx, |g, cx| g.set_active(on, cx));
+                        }
+                        match which {
+                            Tab::Processes => this.show_processes(cx),
+                            _ => {
+                                this.tab = which;
+                                cx.notify();
+                            }
                         }
                     }))
                     .test_support()
@@ -673,6 +822,7 @@ impl RuntimeView {
                         .child("refreshing…"),
                 )
             })
+            .when(self.tab == Tab::Tree, |d| d.child(self.mode_toggle(cx)))
             .when(self.tab == Tab::Processes, |d| {
                 d.child(
                     div()
@@ -1869,7 +2019,13 @@ impl Render for RuntimeView {
             self.start_panel(cx)
         } else {
             let tabs = self.tabs(cx);
+            let graph = (self.tab == Tab::Tree && self.graph_on)
+                .then(|| self.graph.as_ref().map(|(g, _)| g.clone()))
+                .flatten();
             let content = match self.tab {
+                Tab::Tree if graph.is_some() => graph
+                    .map(|g| g.into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
                 Tab::Tree => self.tree_panel(cx),
                 Tab::Processes => self.procs_panel(cx),
                 Tab::Nodes => self.nodes_panel(cx),

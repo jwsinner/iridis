@@ -40,8 +40,9 @@ use ide_mix::jobs::{JobKind, JobRequest, Reservation};
 use ide_mix::toolchain::Toolchain;
 use ide_mix::{ToolKind, TrustedProject};
 use ide_proc::{PtySize, StopOptions};
+use ide_runtime::helper::live::{EvalOutcome, EvalRequest};
 use ide_runtime::helper::model::{
-    ApplyStats, ExpandPolicy, ProcessTable, SupervisionTree, TreeNodeId, TreeRefresh,
+    ApplyStats, ExpandPolicy, PidKey, ProcessTable, SupervisionTree, TreeNodeId, TreeRefresh,
     refresh_processes, refresh_tree,
 };
 use ide_runtime::helper::source::{self, BufferState, SourceLink};
@@ -1289,6 +1290,71 @@ impl RuntimeService {
         true
     }
 
+    /// Kills `pid` with `:kill` in this run's own VM (the graph's Kill, E-06; ADR 0728):
+    /// trusted folders only (the evaluate path needs `grant`, G9), dev runs only (the
+    /// project's own command in `MIX_ENV=dev`), never a remote node (`:c.pid(0, …)` is
+    /// local). The tree refreshes shortly after, so the restart shows.
+    pub fn kill(
+        &mut self,
+        grant: TrustedProject,
+        pid: PidKey,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let refused = match &self.slot {
+            None => Some("Nothing is running"),
+            Some(s) if s.kind == RunKind::Plain => Some("A plain run has no runtime helper"),
+            Some(s) if s.not_dev.is_some() => Some("Kill is for dev runs only"),
+            Some(_) => None,
+        };
+        let client = self.client();
+        let (Some(client), None) = (client, refused) else {
+            let why = refused.unwrap_or("The runtime helper is not attached");
+            cx.emit(RuntimeEvent::Notice(
+                format!("{label} was not killed: {why}").into(),
+            ));
+            return;
+        };
+        let src = kill_source(pid);
+        let task = cx.background_spawn(async move {
+            let mut req = EvalRequest::new(&src);
+            req.timeout = Duration::from_secs(2);
+            match client.evaluate(&grant, &req).and_then(|p| p.wait()) {
+                Ok(EvalOutcome::Value(v)) => {
+                    let _ = client
+                        .eval_release(Some(&[v.handle]))
+                        .and_then(|p| p.wait());
+                    Ok(v.preview == "true")
+                }
+                Ok(EvalOutcome::Error(e)) => Err(e.message),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let ok = this
+                .update(cx, |_, cx| {
+                    let text = match &r {
+                        Ok(true) => format!("Killed {label}"),
+                        Ok(false) => format!("{label} had already exited"),
+                        Err(e) => format!("Killing {label} failed: {e}"),
+                    };
+                    cx.emit(RuntimeEvent::Notice(text.into()));
+                    r.is_ok()
+                })
+                .unwrap_or(false);
+            if !ok {
+                return;
+            }
+            // Give the supervisor a moment to restart it, then show the restart.
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            this.update(cx, |this, cx| this.refresh_all(cx)).ok();
+        })
+        .detach();
+    }
+
     /// Refreshes the process table (2,000 rows, incremental after the first; ADR 0292).
     pub fn refresh_procs(&mut self, cx: &mut Context<Self>) {
         self.refresh_procs_in(0, cx);
@@ -1685,6 +1751,15 @@ fn feed_diag(d: &Mutex<DiagFeed>, wanted: &AtomicBool, chunk: &[u8]) {
 }
 
 /// Locks, ignoring poisoning (the data is plain buffers).
+/// The expression Kill evaluates: the local process `<0.ID.SERIAL>`, killed if it is alive
+/// (`true`), else `false`.
+pub fn kill_source(pid: PidKey) -> String {
+    format!(
+        "pid = :c.pid(0, {}, {})\nif Process.alive?(pid), do: Process.exit(pid, :kill), else: false",
+        pid.id, pid.serial
+    )
+}
+
 pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

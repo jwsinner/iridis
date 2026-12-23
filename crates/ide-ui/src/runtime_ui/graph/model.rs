@@ -169,7 +169,7 @@ impl GraphModel {
 
     /// Only the root.
     pub fn is_empty(&self) -> bool {
-        self.nodes.len() <= 1
+        self.nodes.len() <= 1 && self.forest.is_empty()
     }
 
     /// Children of `v` as drawn.
@@ -200,6 +200,7 @@ impl GraphModel {
     }
 
     /// Whether `a` is `b` or one of its descendants.
+    #[cfg(test)]
     pub fn is_within(&self, mut a: u32, b: u32) -> bool {
         while a != NONE {
             if a == b {
@@ -830,10 +831,7 @@ fn keep(
             return false;
         }
     }
-    if f.restarted_recently && !restarted(n.key) {
-        return false;
-    }
-    true
+    !f.restarted_recently || restarted(n.key)
 }
 
 #[cfg(test)]

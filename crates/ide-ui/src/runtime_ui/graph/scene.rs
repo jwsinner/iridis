@@ -130,20 +130,15 @@ pub fn place(
         let node = &model.nodes[v];
         let level = f32::from(node.depth.saturating_sub(1));
         let slot = tidy.breadth.get(v).copied().unwrap_or(0.);
-        let (mut x, mut y) = match orientation {
-            Orientation::LeftToRight => (level * (CARD_W + LEVEL_GAP_LTR), slot * SLOT_LTR),
-            Orientation::TopDown => (slot * SLOT_TD, level * (CARD_H + LEVEL_GAP_TD)),
-        };
+        let Pt { mut x, mut y } = tidy_point(orientation, level, slot);
         let parent = model.parent(v as u32);
         // Parents come first (breadth-first indices), so their offset is final.
         let (mut ox, mut oy) = if parent == NONE || parent == 0 {
             (0., 0.)
         } else {
             let p = parent as usize;
-            (
-                out.x[p] - tidy_x(model, tidy, orientation, p),
-                out.y[p] - tidy_y(model, tidy, orientation, p),
-            )
+            let t = tidy_of(model, tidy, orientation, p);
+            (out.x[p] - t.x, out.y[p] - t.y)
         };
         let pin = pins.get(&node.key).filter(|_| v != 0);
         if let Some(p) = pin {
@@ -168,22 +163,24 @@ pub fn place(
     out.bounds = b.unwrap_or_default();
 }
 
-fn tidy_x(model: &GraphModel, tidy: &Tidy, o: Orientation, v: usize) -> f32 {
-    let level = f32::from(model.nodes[v].depth.saturating_sub(1));
-    let slot = tidy.breadth.get(v).copied().unwrap_or(0.);
+/// The world position of a card at `level` and breadth `slot` (no pins).
+pub fn tidy_point(o: Orientation, level: f32, slot: f32) -> Pt {
     match o {
-        Orientation::LeftToRight => level * (CARD_W + LEVEL_GAP_LTR),
-        Orientation::TopDown => slot * SLOT_TD,
+        Orientation::LeftToRight => Pt {
+            x: level * (CARD_W + LEVEL_GAP_LTR),
+            y: slot * SLOT_LTR,
+        },
+        Orientation::TopDown => Pt {
+            x: slot * SLOT_TD,
+            y: level * (CARD_H + LEVEL_GAP_TD),
+        },
     }
 }
 
-fn tidy_y(model: &GraphModel, tidy: &Tidy, o: Orientation, v: usize) -> f32 {
+fn tidy_of(model: &GraphModel, tidy: &Tidy, o: Orientation, v: usize) -> Pt {
     let level = f32::from(model.nodes[v].depth.saturating_sub(1));
     let slot = tidy.breadth.get(v).copied().unwrap_or(0.);
-    match o {
-        Orientation::LeftToRight => slot * SLOT_LTR,
-        Orientation::TopDown => level * (CARD_H + LEVEL_GAP_TD),
-    }
+    tidy_point(o, level, slot)
 }
 
 /// World → screen: `screen = world * zoom + pan` (relative to the canvas origin).
@@ -203,14 +200,14 @@ impl Default for Camera {
 }
 
 impl Camera {
-    pub fn to_screen(&self, p: Pt) -> Pt {
+    pub fn to_screen(self, p: Pt) -> Pt {
         Pt {
             x: p.x * self.zoom + self.pan.x,
             y: p.y * self.zoom + self.pan.y,
         }
     }
 
-    pub fn to_world(&self, p: Pt) -> Pt {
+    pub fn to_world(self, p: Pt) -> Pt {
         Pt {
             x: (p.x - self.pan.x) / self.zoom,
             y: (p.y - self.pan.y) / self.zoom,
