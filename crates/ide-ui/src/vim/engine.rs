@@ -118,6 +118,15 @@ pub enum ExEffect {
     },
     SaveQuitAll,
     Open(String),
+    /// `:sp`/`:vsp` (`vertical`) and `<C-w>s`/`<C-w>v`, with an optional file: a split
+    /// editor group (B-07's hook; until then the adapter says there are no splits).
+    Split {
+        vertical: bool,
+        path: Option<String>,
+    },
+    /// A `<C-w>` window command, by its key (`h j k l w W p t b` move, `q c` close, `o`
+    /// only). With one editor group the adapter maps the moves to tabs (B-07's hook).
+    Window(char),
     /// `:e!`: the file from disk again.
     Reload,
     NextTab,
@@ -576,7 +585,6 @@ impl Vim {
     }
 
     /// The leader key.
-    #[cfg(test)]
     pub fn leader(&self) -> Key {
         self.leader
     }
@@ -588,7 +596,6 @@ impl Vim {
     }
 
     /// The mappings.
-    #[cfg(test)]
     pub fn mappings(&self) -> &Mappings {
         &self.mappings
     }
@@ -1217,12 +1224,19 @@ impl Vim {
                 self.finish_command();
             }
             ('w', _) => {
-                // <C-w> window commands: Iridis has one editor pane; tabs stand in.
+                // <C-w> window commands go to the IDE, which owns the editor groups.
                 match c {
-                    Some('w' | 'l' | 'j') => self.emit(Effect::Ex(ExEffect::NextTab)),
-                    Some('W' | 'h' | 'k' | 'p') => self.emit(Effect::Ex(ExEffect::PrevTab)),
-                    Some('q' | 'c') => self.emit(Effect::Ex(ExEffect::Close { force: false })),
-                    Some('s' | 'v') => self.message("Iridis has no split editors yet"),
+                    Some('s' | 'S' | 'n') => self.emit(Effect::Ex(ExEffect::Split {
+                        vertical: false,
+                        path: None,
+                    })),
+                    Some('v') => self.emit(Effect::Ex(ExEffect::Split {
+                        vertical: true,
+                        path: None,
+                    })),
+                    Some(
+                        c @ ('h' | 'j' | 'k' | 'l' | 'w' | 'W' | 'p' | 't' | 'b' | 'q' | 'c' | 'o'),
+                    ) => self.emit(Effect::Ex(ExEffect::Window(c))),
                     _ => {}
                 }
                 self.finish_command();

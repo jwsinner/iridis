@@ -1399,6 +1399,65 @@ fn scroll_commands_move_the_cursor() {
 }
 
 #[test]
+fn ide_chords_are_not_taken() {
+    // Alt+Enter (Apply Suggested Fix), Ctrl+S, Ctrl+Shift+P, Cmd chords and F-keys stay the
+    // IDE's in normal and visual mode, and pass through in insert mode.
+    let alt_enter = Key {
+        alt: true,
+        ..Key::special(keys::Code::Enter)
+    };
+    let ctrl_s = Key::ctrl('s');
+    let palette = Key::ctrl('P');
+    let cmd_p = Key {
+        cmd: true,
+        ..Key::ch('p')
+    };
+    let f8 = Key::special(keys::Code::F(8));
+    let mut s = Sim::new("¦ab").native();
+    for k in [alt_enter, ctrl_s, palette, cmd_p, f8] {
+        assert!(!s.vim.wants(k), "normal mode took {k}");
+    }
+    s.keys("v");
+    for k in [alt_enter, ctrl_s, cmd_p] {
+        assert!(!s.vim.wants(k), "visual mode took {k}");
+    }
+    s.keys("<Esc>i");
+    for k in [alt_enter, ctrl_s, palette, cmd_p, f8] {
+        assert!(s.vim.passthrough(k, &s.text), "insert mode took {k}");
+    }
+    // The keys Vim does use.
+    s.keys("<Esc>");
+    for k in [Key::ctrl('d'), Key::ctrl('r'), Key::ctrl('v'), Key::ch('?')] {
+        assert!(s.vim.wants(k), "normal mode left {k}");
+    }
+}
+
+#[test]
+fn splits_and_window_commands_go_to_the_ide() {
+    let mut s = Sim::new("¦x");
+    s.keys(":vsp<CR>:sp lib/a.ex<CR><C-w>v<C-w>l<C-w>q");
+    assert_eq!(
+        s.ex,
+        [
+            ExEffect::Split {
+                vertical: true,
+                path: None
+            },
+            ExEffect::Split {
+                vertical: false,
+                path: Some("lib/a.ex".into())
+            },
+            ExEffect::Split {
+                vertical: true,
+                path: None
+            },
+            ExEffect::Window('l'),
+            ExEffect::Window('q'),
+        ]
+    );
+}
+
+#[test]
 fn unknown_keys_go_to_the_ide() {
     let mut s = Sim::new("¦a");
     let f5 = Key::special(keys::Code::F(5));

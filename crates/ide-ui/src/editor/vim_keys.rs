@@ -441,6 +441,21 @@ impl Editors {
                 self.open(path, None, window, cx);
             }
             ExEffect::Reload => self.reload(ix, window, cx),
+            // B-07's hook: with editor groups, split here and move between them.
+            ExEffect::Split { path, .. } => {
+                cx.emit(EditorsEvent::Notice(
+                    "No split editors yet (they come with B-07)".into(),
+                ));
+                if let Some(p) = path {
+                    self.vim_ex(ix, ExEffect::Open(p), window, cx);
+                }
+            }
+            ExEffect::Window(c) => match c {
+                'w' | 'l' | 'j' | 'b' => self.cycle(1, window, cx),
+                'W' | 'h' | 'k' | 'p' | 't' => self.cycle(-1, window, cx),
+                'q' | 'c' => self.close(ix, window, cx),
+                _ => cx.emit(EditorsEvent::Notice("There is one editor group".into())),
+            },
             ExEffect::NextTab => self.cycle(1, window, cx),
             ExEffect::PrevTab => self.cycle(-1, window, cx),
         }
@@ -904,4 +919,154 @@ fn complete_paths(root: Option<&Path>, typed: &str) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// Vim mode's rows in Keys for This View (ADR 0700's hook, ADR 0685): the essentials, then
+/// the keys that run IDE actions (the defaults and the user's keymap lines), while Vim mode
+/// is on and an editor has focus.
+pub struct VimKeysProvider;
+
+/// The essentials, in Vim notation.
+const ESSENTIALS: &[(&str, &str)] = &[
+    ("i a o O", "Insert before, after, below, above"),
+    ("Esc", "Back to normal mode"),
+    ("v V Ctrl-v", "Visual: characters, lines, block"),
+    ("h j k l  w b e  0 ^ $", "Move: characters, words, line"),
+    (
+        "gg G  { }  %",
+        "File start and end, paragraphs, matching pair",
+    ),
+    ("f t F T ; ,", "Find a character on the line"),
+    (
+        "d c y  > < =",
+        "Delete, change, yank, indent, reindent (+ motion)",
+    ),
+    (
+        "p P  x  r  J  ~",
+        "Put, delete a character, replace, join, toggle case",
+    ),
+    ("u  Ctrl-r  .", "Undo, redo, repeat the last change"),
+    (
+        "iw aw  i( a\"  it at",
+        "Text objects: word, brackets, quotes, tags",
+    ),
+    ("ie ae", "Elixir: inside or around the do … end block"),
+    (
+        "/ ? n N * #",
+        "Search forward, backward, next, previous, word",
+    ),
+    (
+        "\"a  q a  @a  m a  'a",
+        "Register, macro record and play, mark",
+    ),
+    (
+        ":w  :q  :e file  :%s/a/b/g",
+        "Save, close, open, substitute",
+    ),
+];
+
+impl crate::learn_ui::keys::KeysProvider for VimKeysProvider {
+    fn sections(
+        &self,
+        contexts: &[KeyContext],
+        cx: &App,
+    ) -> Vec<crate::learn_ui::keys::KeySection> {
+        use crate::learn_ui::keys::{KeyRow, KeySection};
+        let on = cx.try_global::<VimSetting>().is_some_and(|v| v.0);
+        let in_editor = contexts
+            .iter()
+            .any(|c| c.contains("Input") && c.get("mode").is_some_and(|m| m == "editor"));
+        if !on || !in_editor {
+            return Vec::new();
+        }
+        let essentials = ESSENTIALS
+            .iter()
+            .map(|(k, l)| KeyRow {
+                keys: SharedString::new_static(k),
+                label: SharedString::new_static(l),
+            })
+            .collect();
+        // The IDE keys from the mappings Vim mode uses now.
+        let mut vim = Vim::new();
+        let lines = cx
+            .try_global::<VimKeymap>()
+            .map(|k| k.0.clone())
+            .unwrap_or_default();
+        let actions: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .map(|n| n.strip_prefix("iridis::").unwrap_or(n))
+            .collect();
+        apply_keymap(&mut vim, &lines, &actions);
+        let leader = vim.leader();
+        let mut ide: Vec<KeyRow> = vim
+            .mappings()
+            .of(vim::mapping::MapMode::Normal)
+            .iter()
+            .filter_map(|m| {
+                let vim::mapping::Rhs::Action(a) = &m.rhs else {
+                    return None;
+                };
+                let keys: Vec<String> = m
+                    .lhs
+                    .iter()
+                    .map(|k| {
+                        if *k == leader {
+                            "Space".to_owned()
+                        } else {
+                            k.to_string()
+                        }
+                    })
+                    .collect();
+                Some(KeyRow {
+                    keys: keys.join(" ").into(),
+                    label: action_label(a).into(),
+                })
+            })
+            .collect();
+        ide.sort_by(|a, b| a.keys.cmp(&b.keys));
+        vec![
+            KeySection {
+                title: "Vim: Normal mode".into(),
+                note: Some(
+                    "Counts go first (3w, 2dd). Toggle Vim Mode in the palette turns it off."
+                        .into(),
+                ),
+                rows: essentials,
+            },
+            KeySection {
+                title: "Vim: IDE keys".into(),
+                note: Some(
+                    "Space is the leader. Add your own in keymap.txt (nmap <leader>x Action)."
+                        .into(),
+                ),
+                rows: ide,
+            },
+        ]
+    }
+}
+
+/// The palette's name for an action (`GoToDefinition` → "Go to Definition").
+fn action_label(name: &str) -> String {
+    let full = if name.contains("::") {
+        name.to_owned()
+    } else {
+        format!("iridis::{name}")
+    };
+    crate::actions::COMMANDS
+        .iter()
+        .find(|c| (c.action)().name() == full)
+        .map(|c| c.name.to_owned())
+        .unwrap_or_else(|| name.rsplit("::").next().unwrap_or(name).to_owned())
+}
+
+/// Registers [`VimKeysProvider`] once per app.
+pub fn register_keys_provider(cx: &mut App) {
+    struct Registered;
+    impl Global for Registered {}
+    if cx.has_global::<Registered>() {
+        return;
+    }
+    cx.set_global(Registered);
+    crate::learn_ui::keys::register(cx, std::rc::Rc::new(VimKeysProvider));
 }

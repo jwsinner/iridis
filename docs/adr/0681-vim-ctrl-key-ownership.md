@@ -11,7 +11,8 @@ Ctrl+P and the palette. On macOS the IDE's chords are Cmd and never collide.
 ## Decision
 - Normal and visual mode take `Ctrl-` `d u f b e y r v o i a x w g [`; `Ctrl-[` is Esc.
 - Insert mode takes `Ctrl-` `o r w u t d n p h [`.
-- Every other Ctrl chord, every Cmd and Alt chord and the F-keys go to the IDE.
+- Every other Ctrl chord, every Cmd and Alt chord (Alt+Enter: Apply Suggested Fix) and
+  the F-keys go to the IDE.
 - A user mapping for a key takes it in its mode.
 - Ctrl-C stays copy (not Esc).
 

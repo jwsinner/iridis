@@ -519,7 +519,9 @@ impl Vim {
                 self.hl_on = false;
                 self.emit(Effect::Highlight(None));
             }
-            Cmd::Split => self.message("Iridis has no split editors yet (:sp and :vsp)"),
+            Cmd::Split { vertical, path } => {
+                self.emit(Effect::Ex(ExEffect::Split { vertical, path }))
+            }
             Cmd::Substitute {
                 pattern,
                 replacement,

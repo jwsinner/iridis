@@ -37,7 +37,7 @@ mod test_menu;
 mod vim_keys;
 
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
-pub use vim_keys::{VimKeymap, VimSetting};
+pub use vim_keys::{VimKeymap, VimSetting, register_keys_provider};
 
 use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};

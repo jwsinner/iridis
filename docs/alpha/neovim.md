@@ -1,8 +1,8 @@
 # Neovim user? Start here
 
-> **Status:** draft for the founder's review (N-01, ADR 0702). Keys marked *coming with
-> Vim mode* need V-01. Keys marked *coming with the Neovim import* need V-02. Everything
-> else works in this build.
+> **Status:** draft for the founder's review (N-01, ADR 0702; Vim mode rows updated by
+> V-01). Keys marked *Vim mode* need Vim mode turned on (below). Keys marked *coming with
+> the Neovim import* need V-02. Everything else works in this build.
 
 Iridis is an Elixir IDE with the usual IDE keys by default. This page maps the things
 you do in Neovim to where they are in Iridis. Keys are written for Windows and Linux,
@@ -12,14 +12,16 @@ with macOS in brackets. On macOS, Cmd takes the place of Ctrl in most shortcuts.
 - **Ctrl+Shift+P (⇧⌘P)** opens the Command Palette. Every command is in it, with its
   key if it has one.
 - **`?`** opens *Keys for This View*, which lists what works where the focus is. In the
-  editor, press **Ctrl+K Ctrl+S (⌘K ⌘S)** instead, because `?` there types a `?`.
+  editor, press **Ctrl+K Ctrl+S (⌘K ⌘S)** instead, because `?` there types a `?` (or, in
+  Vim mode, searches backward). In Vim mode, **Space ?** opens it too, with Vim's keys
+  first.
 
 ## Modal editing
 
 | You do | In Iridis |
 |---|---|
-| Normal, insert and visual modes, motions, operators, text objects, `.` repeat, registers, macros, `:w` | *Coming with Vim mode (V-01).* It will be a setting (`editor.vim on`) and a palette toggle, and off by default. Until then, the editor uses standard keys. |
-| `jk` to leave insert mode, `nmap`-style mappings | *Coming with Vim mode (V-01)*, through the keymap file (below) |
+| Normal, insert and visual modes, motions, operators, text objects, `.` repeat, registers, macros, `:w` | **Vim mode**: run **Toggle Vim Mode** in the palette, say yes to "Use Vim keys?" on the first-run sheet, or put `editor.vim on` in settings.txt. Off by default. The status bar shows the mode. Elixir gets `ie`/`ae` for `do … end`. See [vim-mode.md](vim-mode.md) for the list. |
+| `jk` to leave insert mode, `nmap`-style mappings | **Vim mode**: `imap jk <Esc>`, `nmap <leader>x Action` and the other map commands go in the keymap file (below) |
 | Your own `init.lua` mappings and leader | *Coming with the Neovim import (V-02):* "Import from Neovim…" reads your config through `nvim --headless` and writes the result as plain lines in your keymap |
 
 ## Telescope
@@ -31,7 +33,7 @@ with macOS in brackets. On macOS, Cmd takes the place of Ctrl in most shortcuts.
 | `lsp_document_symbols` and `lsp_workspace_symbols` | **Go to Symbol**: Ctrl+Shift+O or Ctrl+T (⇧⌘O or ⌘T). Modules, functions and macros in the project. |
 | `commands` | **Command Palette**: Ctrl+Shift+P (⇧⌘P), or F1 |
 | `diagnostics` | **Problems**: Ctrl+Shift+M (⇧⌘M). Every file's diagnostics, grouped by file. |
-| `<leader><space>` (buffers) | The tabs, which Ctrl+Tab and Ctrl+Shift+Tab cycle through. *Coming with Vim mode:* a leader key for open tabs. |
+| `<leader><space>` (buffers) | The tabs, which Ctrl+Tab and Ctrl+Shift+Tab cycle through; `gt`/`gT`, `]b`/`[b` and `:bn`/`:bp` in Vim mode. In Vim mode `<leader><space>` is Go to File, as in LazyVim. |
 
 ## LSP actions
 
@@ -39,10 +41,10 @@ Iridis runs Expert (the Elixir language server) for you. It needs no setup.
 
 | Neovim | In Iridis |
 |---|---|
-| `gd` (definition) | F12. *Coming with Vim mode:* `gd` |
-| `gr` (references) | Shift+F12. *Coming with Vim mode:* `gr` |
-| `K` (hover) | Ctrl+K Ctrl+I (⌘K ⌘I), or hold the mouse over a name. *Coming with Vim mode:* `K` |
-| `[d` and `]d` (diagnostics) | Hover a squiggle to read the diagnostic, with a plain-language explanation for common Elixir errors. Use **Problems** (Ctrl+Shift+M) to go through them in order. *Coming with Vim mode:* `[d` and `]d` |
+| `gd` (definition) | F12, or `gd` in Vim mode |
+| `gr` (references) | Shift+F12, or `gr` in Vim mode |
+| `K` (hover) | Ctrl+K Ctrl+I (⌘K ⌘I), or hold the mouse over a name, or `K` in Vim mode |
+| `[d` and `]d` (diagnostics) | Hover a squiggle to read the diagnostic, with a plain-language explanation for common Elixir errors. Use **Problems** (Ctrl+Shift+M) to go through them in order. In Vim mode, `]d` and `[d` go to the next and previous problem in the file. |
 | A code action that fixes a typo | **Apply Suggested Fix**: Alt+Enter (⌥↩). It applies the fix the compiler suggested (`String.upcse` → `String.upcase`, a missing alias, `_unused`). |
 | `<leader>rn` (rename) | Shift+F6, or F2 in the editor. Previewed across the project, and applied as one undo step. |
 | `<leader>ca` (code actions) | **Refactor This**: Ctrl+. (⌘.). Lists the refactorings that apply at the cursor. |
@@ -57,7 +59,7 @@ Iridis runs Expert (the Elixir language server) for you. It needs no setup.
 | Move and open | Arrow keys; Enter opens; Right and Left expand and collapse |
 | Rename and delete | F2 and Delete (⌘⌫ on macOS). Delete asks first. |
 | Reveal the current file | **Reveal Active File in Tree** (palette) |
-| `j` and `k` in the tree | *Coming with Vim mode (V-01)* |
+| `j` and `k` in the tree | Not yet: Vim mode covers the editor. Use the arrow keys. |
 
 ## The terminal
 
@@ -71,8 +73,11 @@ Keys typed in the terminal go to the shell, `?` included.
 
 ## The space leader
 
-LazyVim's habit of space as leader is *coming with Vim mode (V-01)*, which follows
-LazyVim's defaults. Your own leader mappings are *coming with the Neovim import (V-02)*.
+In Vim mode, Space is the leader, with LazyVim's defaults: `<leader>ff` files,
+`<leader>/` search, `<leader>e` the tree, `<leader>ca` code actions, `<leader>cr` rename,
+`<leader>cf` format, `<leader>bd` close the tab, `<leader>t…` tests and `<leader>d…` the
+debugger. Add your own in the keymap file in Vim notation (`nmap <leader>ff QuickOpen`).
+Importing your Neovim config is *coming with the Neovim import (V-02)*.
 
 Today, the keymap file holds your own bindings: Command Palette → **Open Keymap File**.
 One line per binding: `<keys> <action> [context]`. For example:

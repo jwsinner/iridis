@@ -311,6 +311,7 @@ impl Workspace {
         crate::outline::bind_keys(cx);
         // Last, so its lines win over every default above (ADR 0454).
         crate::keymap::apply(cx);
+        crate::editor::register_keys_provider(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|cx| OutlineView::new(window, cx));
         let editors = cx.new(Editors::new);

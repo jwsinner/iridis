@@ -60,7 +60,9 @@ mode the cursor is a block.
   - `<leader>bd` close tab, `<leader>gg` changes;
   - `<leader>tt` test file, `<leader>tr` test at cursor;
   - `<leader>db` breakpoint, `<leader>dc` continue.
-- **The IDE's own keys still work.** Ctrl+S, Ctrl+P, Ctrl+Shift+P, F-keys, Cmd chords on
+- **Keys for This View:** `Space ?` (or `Space s k`) lists Vim's keys and your IDE
+  mappings first. `?` itself is search backward, as in Vim.
+- **The IDE's own keys still work.** Alt+Enter (⌥↩) applies a suggested fix in every mode. Ctrl+S, Ctrl+P, Ctrl+Shift+P, F-keys, Cmd chords on
   macOS and the completion menu keep their keys. With the menu open in insert mode,
   `Ctrl-n`/`Ctrl-p` move through it.
 
@@ -84,8 +86,8 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 
 ## Not there yet
 
-- **Splits:** there are none yet. `:sp`, `:vsp` and `Ctrl-w` window commands say so or
-  act on tabs.
+- **Splits:** there are none yet (they come with B-07). `:sp` and `:vsp` say so, and
+  `Ctrl-w h/j/k/l/w` move between tabs instead.
 - **`:s`:** the live preview highlights and counts the matches, but does not show the
   replaced text. The `c` (confirm) flag is ignored.
 - **Search:**

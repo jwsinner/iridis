@@ -14,7 +14,8 @@ V-01 lists `:w :q :wq :x :e <file> :<line> :noh :vsp/:sp` (once splits exist) an
 2. File and tab commands are `Effect::Ex(..)` for the adapter: `:w` → Save, `:q` → close
    the tab (prompts if dirty), `:q!` → close without saving, `:wq`/`:x` → save then close,
    `:wa`, `:qa` → Quit, `:e file` → open, `:e!` → reload, `:bn`/`:bp` → next/previous tab.
-3. `:sp`/`:vsp` report that splits are not available yet.
+3. `:sp`/`:vsp` (and `<C-w>`) are `ExEffect::Split`/`ExEffect::Window` requests; until
+   B-07's editor groups the adapter says there are no splits (ADR 0685).
 
 ## Alternatives considered
 - **Route every Ex command to an IDE action.** Rejected for text commands (`:s`, `:d`,

@@ -321,6 +321,7 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
                             .child(features),
                     )
                     .child(learning.render(cx))
+                    .child(vim_row(cx))
                     .child(
                         div()
                             .flex()
@@ -342,8 +343,7 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
                                     ),
                             )
                             .child(shortcuts),
-                    )
-                    .child(vim_row(cx)),
+                    ),
             )
             .footer(
                 DialogFooter::new()

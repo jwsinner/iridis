@@ -55,7 +55,11 @@ pub enum Cmd {
     /// A range with no command: go to its last line.
     Goto,
     NoHighlight,
-    Split,
+    /// `:sp`/`:new` (`vertical` false) and `:vsp`/`:vnew`, with an optional file.
+    Split {
+        vertical: bool,
+        path: Option<String>,
+    },
     Substitute {
         pattern: Option<String>,
         replacement: Option<String>,
@@ -273,14 +277,16 @@ pub fn parse(line: &str) -> Result<Parsed, String> {
         }
     } else if is("nohlsearch", 3) {
         Cmd::NoHighlight
-    } else if name == "sp"
-        || is("split", 2)
-        || is("vsplit", 2)
-        || name == "vs"
-        || is("new", 3)
-        || is("vnew", 3)
-    {
-        Cmd::Split
+    } else if name == "sp" || is("split", 2) || is("new", 3) {
+        Cmd::Split {
+            vertical: false,
+            path: (!args.is_empty()).then(|| args.to_owned()),
+        }
+    } else if is("vsplit", 2) || name == "vs" || is("vnew", 3) {
+        Cmd::Split {
+            vertical: true,
+            path: (!args.is_empty()).then(|| args.to_owned()),
+        }
     } else if name == "d" || is("delete", 1) {
         Cmd::Delete { reg: reg() }
     } else if name == "y" || is("yank", 1) {
@@ -498,7 +504,20 @@ mod tests {
             parse("e lib/a.ex").unwrap().cmd,
             Cmd::Edit { path: Some(_), .. }
         ));
-        assert_eq!(parse("vsp").unwrap().cmd, Cmd::Split);
+        assert_eq!(
+            parse("vsp").unwrap().cmd,
+            Cmd::Split {
+                vertical: true,
+                path: None
+            }
+        );
+        assert_eq!(
+            parse("sp lib/a.ex").unwrap().cmd,
+            Cmd::Split {
+                vertical: false,
+                path: Some("lib/a.ex".into())
+            }
+        );
         assert_eq!(parse("noh").unwrap().cmd, Cmd::NoHighlight);
         assert!(parse("frobnicate").is_err());
         assert_eq!(

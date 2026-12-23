@@ -363,6 +363,9 @@ pub fn defaults(leader: Key) -> Mappings {
         ("<leader>dt", "DebugStop"),
         ("<leader>dr", "DebugApp"),
         ("<leader>mx", "ToggleMacroViewer"),
+        // `?` stays search backward; the keys sheet is on the leader (ADR 0685).
+        ("<leader>?", "KeysForThisView"),
+        ("<leader>sk", "KeysForThisView"),
     ];
     let visual: &[(&str, &str)] = &[
         ("<leader>cf", "FormatSelection"),
