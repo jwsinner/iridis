@@ -1,7 +1,7 @@
 # C-20 Evaluate and trace in the running app: performance
 
 Measured on 2026-12-21 and 2026-12-22 on the shared Linux machine (i7-11850H, 16 threads,
-Ubuntu 24.04), with other lanes loading it (load average 8–17). Elixir 1.20.5 / OTP 29.2
+Ubuntu 24.04), with other lanes loading it (load average 8–35). Elixir 1.20.5 / OTP 29.2
 and Elixir 1.19.7 / OTP 27.3.4.21 (the oldest OTP with trace sessions). The decisions are
 in ADRs 0640–0648; the proposed budgets are in ADR 0645.
 
@@ -71,11 +71,36 @@ median over 10 interleaved rounds of (traced p50 / untraced p50).
 
 ## `edit.input` does not regress
 
-See the table below (paired runs, release builds of `main` 28ec5d3 and this branch,
-Docker `iridis-linux-run:spike`, llvmpipe under Xvfb). On the keystroke path, C-20 adds one
-`EntityId` comparison in `on_edits` (is this the buffer the result card belongs to?). The
-trace marks are line decorations, set only when a trace changes. The result card is an
-overlay built only while a result exists.
+`IRIDIS_PERF_EDIT` (ADR 0153): a 10k-line file and 200 keystrokes, with a fresh data
+directory per run.
+- **Pairing:** release builds of `main` (28ec5d3) and this branch, in Docker
+  `iridis-linux-run:spike`, llvmpipe under Xvfb. 20 interleaved rounds: 10 with `main`
+  first, then 10 with the branch first.
+- **Measure:** each run's p95, in ms, and the budgeted `input_work_frames_p95`.
+- **Load:** 11–35 throughout. Other lanes were building.
+
+| Order | Rounds | `main` work p95 | branch work p95 | `main` painted p95 | branch painted p95 | frames p95, `main` / branch | lost |
+|---|---:|---:|---:|---:|---:|---|---|
+| `main` first | 10 | 4.00 | 4.70 | 13.67 | 17.94 | 0.20–0.37 / 0.21–0.37 | 1 / 0 |
+| branch first | 10 | 4.11 | 4.65 | 13.59 | 15.46 | 0.19–0.35 / 0.15–0.38 | 0 / 0 |
+
+(The numbers are medians over the rounds.)
+
+- **Two modes.** Every run falls into one of two modes, whichever binary it is:
+  - a fast mode: draw p50 ~1.5 ms, work p95 ~3.3–3.7 ms;
+  - a slow mode: draw p50 ~2.2–2.7 ms, work p95 ~4.4–6.4 ms.
+- **Within a mode the binaries match.** Fast-mode pairs: draw p50 1.49 / 1.50 and 1.59 / 1.61 ms. Slow-mode pairs: 2.52 / 2.42 and 2.19 / 2.34 ms.
+- **What differs is how often each binary landed in the slow mode:** `main` 10 of 20 runs, the branch 15 of 20. Under load 11–35, that decides the medians.
+- **Both stay far inside the budget.** The budget is p95 ≤ 1 frame. Both binaries are at 0.15–0.38 frames, and no keystroke was lost on the branch.
+- **On the keystroke path, C-20 adds:**
+  - one `EntityId` comparison in `on_edits` (is this the buffer the result card belongs to?);
+  - in the gutter's paint, a range lookup in an empty list of trace marks.
+
+  Trace marks are set only when a trace changes. The result card is an overlay built only
+  while a result exists. Its anchor uses rope lookups, so there is no copy of the buffer per
+  frame.
+- **To do:** a rerun on a quiet machine would settle the mode split. It is listed in the
+  report to the lead.
 
 ## Reproduce
 
