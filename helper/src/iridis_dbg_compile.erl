@@ -27,8 +27,8 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([instrument/2, restore/1, is_current/1, old_code_pids/1, module_file/1,
-         debug_warnings/2]).
+-export([instrument/2, instrument_bin/4, restore/1, is_current/1, old_code_pids/1,
+         module_file/1, debug_warnings/2]).
 
 -define(IS_ENTRY(C), element(1, C) =:= clause andalso
                      element(4, C) =:= [[{call, element(2, C),
@@ -82,27 +82,76 @@ instrument(M, Opts) ->
     T0 = erlang:monotonic_time(microsecond),
     case module_code(M) of
         {ok, File, Code} ->
-            case read(M, Code) of
-                {ok, DiskBin, DiskMd5, Backend, Data, Source} ->
-                    T1 = erlang:monotonic_time(microsecond),
-                    case recompile(M, Backend, Data, Source, source_opt(Source) ++ Opts) of
-                        {ok, Bin, Analysis} ->
-                            T2 = erlang:monotonic_time(microsecond),
-                            case load(M, File, Bin) of
-                                ok ->
-                                    T3 = erlang:monotonic_time(microsecond),
-                                    {ok, #{module => M, file => File, disk_bin => DiskBin,
-                                           disk_md5 => DiskMd5, bin => Bin,
-                                           md5 => erlang:get_module_info(M, md5),
-                                           source => Source, analysis => Analysis,
-                                           backend => Backend,
-                                           us => #{chunk => T1 - T0, compile => T2 - T1,
-                                                   load => T3 - T2}}};
-                                Other ->
-                                    Other
-                            end;
-                        Error ->
-                            Error
+            instrument_code(M, File, Code, Opts, T0);
+        Error ->
+            Error
+    end.
+
+%% instrument/2 from Bin, the bytecode Elixir has just compiled for M in this VM (the
+%% compiler tracer's `on_module`, DBG-09; ADR 0914). Mix compiles to disk and loads lazily:
+%% at that point M is not loaded (Mix purged and deleted the old code and its `.beam`
+%% before compiling it) and the new `.beam` is written only when the whole compile ends.
+%% So the instrumented copy is made from Bin, and Bin is what restore/1 loads back (the
+%% bytes Mix then writes). Loaded already (`c/1`, `Code.compile_string`: Elixir loads as it
+%% defines), the loaded code must be Bin (MD5), as for a `.beam`. Never OTP's or the
+%% helper's modules. Hint is the `.beam` path for code:which/1 when M is not loaded (its
+%% path before the reload), else "".
+-spec instrument_bin(module(), binary(), file:filename(), [atom()]) ->
+          {ok, map()} | {pending, [pid()]} | {error, atom()}.
+instrument_bin(M, Bin, Hint, Opts) ->
+    T0 = erlang:monotonic_time(microsecond),
+    Loaded = code:is_loaded(M) =/= false,
+    File = case code:which(M) of
+               F when is_list(F), F =/= "" -> F;
+               _ when Loaded -> "";
+               _ -> Hint
+           end,
+    Check = case File of
+                "" ->
+                    case lists:prefix("iridis_", atom_to_list(M)) of
+                        true -> {error, debugger_module};
+                        false -> ok
+                    end;
+                _ ->
+                    case allowed(M, File) of
+                        {ok, _} -> ok;
+                        Error -> Error
+                    end
+            end,
+    case Check of
+        ok when Loaded -> instrument_code(M, File, Bin, Opts, T0);
+        ok -> instrument_read(M, File, beam_md5(M, Bin), Opts, T0);
+        Error2 -> Error2
+    end.
+
+beam_md5(M, Bin) ->
+    case beam_lib:md5(Bin) of
+        {ok, {M, Md5}} -> chunks(M, Bin, Md5);
+        _ -> {error, unreadable_beam}
+    end.
+
+instrument_code(M, File, Code, Opts, T0) ->
+    instrument_read(M, File, read(M, Code), Opts, T0).
+
+instrument_read(M, File, Read, Opts, T0) ->
+    case Read of
+        {ok, DiskBin, DiskMd5, Backend, Data, Source} ->
+            T1 = erlang:monotonic_time(microsecond),
+            case recompile(M, Backend, Data, Source, source_opt(Source) ++ Opts) of
+                {ok, Bin, Analysis} ->
+                    T2 = erlang:monotonic_time(microsecond),
+                    case load(M, File, Bin) of
+                        ok ->
+                            T3 = erlang:monotonic_time(microsecond),
+                            {ok, #{module => M, file => File, disk_bin => DiskBin,
+                                   disk_md5 => DiskMd5, bin => Bin,
+                                   md5 => erlang:get_module_info(M, md5),
+                                   source => Source, analysis => Analysis,
+                                   backend => Backend,
+                                   us => #{chunk => T1 - T0, compile => T2 - T1,
+                                           load => T3 - T2}}};
+                        Other ->
+                            Other
                     end;
                 Error ->
                     Error

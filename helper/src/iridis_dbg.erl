@@ -214,7 +214,9 @@
     %% {Second, Count}: log events sent this second
     logs = {0, 0} :: {integer(), non_neg_integer()},
     %% BEAM-only parts (DBG-07): iridis_dbg_beam:start/2
-    beam = #{} :: map()
+    beam = #{} :: map(),
+    %% Breakpoint modules the compiler tracer watches (DBG-09, iridis_dbg_capture), sorted
+    reload = [] :: [module()]
 }).
 
 %% ---------------------------------------------------------------------------------------
@@ -369,7 +371,7 @@ handle_1({iridis_dbg_request, Req, ReplyTo, Tag}, St0) ->
                   catch error:function_clause -> {{error, bad_request}, St0}
                   end,
     ok = iridis_dbg_beam:after_request(Req, St1#st.bps),
-    St = St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)},
+    St = sync_reload(St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)}),
     case Reply of
         noreply -> ok;
         _ -> reply(ReplyTo, Tag, Reply)
@@ -397,7 +399,14 @@ handle_1({iridis_dbg_aux_done, A}, St) ->
     {continue, aux_done(A, St)};
 handle_1({timeout, Ref, tick}, #st{tick = Ref} = St) ->
     St1 = arm_tick(tick(all, St#st{tick = undefined})),
-    {continue, St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)}};
+    ok = iridis_dbg_capture:reload_check(),
+    {continue, sync_reload(St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)})};
+handle_1({iridis_dbg_reloaded, M, Bin, Alias}, St) ->
+    %% A breakpoint module was just recompiled in this VM (the compiler tracer waits in the
+    %% compiling process until this answer).
+    St1 = arm_tick(reloaded(M, Bin, St)),
+    Alias ! {Alias, ok},
+    {continue, sync_reload(St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)})};
 handle_1({'DOWN', _, process, Pid, _}, #st{owner = Pid} = St) ->
     _ = detach(St),
     stop;
@@ -702,6 +711,54 @@ instrument(M, St) ->
             St#st{pending = (St#st.pending)#{M => #{op => instrument, pids => Pids, since => Since}}};
         {error, Reason} ->
             St#st{waiting = (St#st.waiting)#{M => Reason}}
+    end.
+
+%% M was just recompiled by Elixir in this VM (the Phoenix code reloader, IEx's
+%% `recompile`; DBG-09, ADR 0914): instrument the new code from its bytes and load it
+%% before anything runs it (Mix would load the new `.beam` lazily, at the first call), then
+%% re-resolve M's breakpoints (each gets a BREAKPOINT_RESOLVED).
+reloaded(M, Bin, St0) ->
+    case lists:member(M, St0#st.reload) of
+        false ->
+            St0;
+        true ->
+            Hint = case maps:find(M, St0#st.mods) of
+                       {ok, #{file := F}} when is_list(F) -> F;
+                       _ ->
+                           case code:where_is_file(atom_to_list(M) ++ ".beam") of
+                               F when is_list(F) -> F;
+                               _ -> ""
+                           end
+                   end,
+            St = St0#st{mods = maps:remove(M, St0#st.mods), tables = maps:remove(M, St0#st.tables),
+                        envs = maps:filter(fun({Mx, _}, _) -> Mx =/= M end, St0#st.envs)},
+            St1 = case iridis_dbg_compile:instrument_bin(M, Bin, Hint, [beam_debug_stack]) of
+                      {ok, Info} ->
+                          Table = iridis_dbg_table:build(M, maps:get(bin, Info)),
+                          St#st{mods = (St#st.mods)#{M => Info},
+                                tables = (St#st.tables)#{M => Table},
+                                pending = maps:remove(M, St#st.pending),
+                                waiting = maps:remove(M, St#st.waiting)};
+                      {pending, _} ->
+                          %% Our old copy still runs somewhere (a paused process): the tick
+                          %% instruments the module once it is free.
+                          instrument(M, St);
+                      {error, Reason} ->
+                          St#st{waiting = (St#st.waiting)#{M => Reason}}
+                  end,
+            resolve_module(M, St1, true, true)
+    end.
+
+%% The compiler tracer watches the modules that hold a breakpoint (installed while there is
+%% one).
+sync_reload(St) ->
+    Want = lists:usort([M || {M, _} <- maps:keys(St#st.bps)]),
+    case Want =:= St#st.reload of
+        true ->
+            St;
+        false ->
+            ok = iridis_dbg_capture:reload_watch(Want),
+            St#st{reload = Want}
     end.
 
 %% Resolve every breakpoint of M against its current state; enable resolved lines. With
@@ -2144,6 +2201,7 @@ aux_down(A, St) ->
 
 detach(St) ->
     ok = iridis_dbg_beam:stop(St#st.beam),
+    ok = iridis_dbg_capture:reload_watch([]),
     maps:foreach(fun(M, _) ->
                          case ?TRY(erl_debugger:breakpoints(M)) of
                              {ok, ByFun} ->

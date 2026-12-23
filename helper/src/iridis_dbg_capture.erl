@@ -20,10 +20,23 @@
 %% does nothing else; every operation is a few ETS calls in the caller's process, so the
 %% engine never waits for this module and this module never waits for itself. Started only
 %% in a debug test run (the formatter's boot); without it every function is a no-op.
+%%
+%% Recompiled breakpoint modules (DBG-09; ADR 0914). The Phoenix code reloader and IEx's
+%% `recompile` compile in the app's own VM, and the request that triggered the reload runs
+%% the new code as soon as the compile returns: the engine's tick (1 s) would re-arm the
+%% breakpoints after that request has gone by. While some module holds a breakpoint, this
+%% module is also an Elixir compiler tracer (`trace/2`, in `Code`'s global `tracers`, which
+%% Mix's compile.elixir keeps): at a breakpoint module's `on_module` event, in the process
+%% that compiles it and right after Elixir loaded it, the engine instruments the new code
+%% from those bytes (the `.beam` on disk is written later) and re-resolves its breakpoints
+%% before the compile goes on. Every other event returns at once; with no breakpoint the
+%% tracer is not installed at all. The engine owns the table of watched modules
+%% (`reload_watch/1`), so it goes away with the engine.
 -module(iridis_dbg_capture).
 
 -export([start/0, put/2, lookup/1, file_done/1, ready/0, await/2,
          add_pending/3, remove_pending/2, pending_view/3, info/0]).
+-export([trace/2, reload_watch/1, reload_check/0, reload_installed/0]).
 -export([init/1]).
 
 -define(TAB, iridis_dbg_capture).
@@ -195,6 +208,126 @@ remove_pending(Name, Line) ->
 pending_view(Name, Line, Scope) ->
     #{module => Name, requested_line => Line, line => undefined, status => unverified,
       reason => not_loaded, functions => [], scope => Scope, hits => 0}.
+
+%% ---------------------------------------------------------------------------------------
+%% Recompiled breakpoint modules (DBG-09)
+
+-define(RELOAD_TAB, iridis_dbg_reload).
+%% The longest a compile waits for the engine to instrument one recompiled module (it then
+%% goes on, and the engine's tick re-arms the module within a second).
+-define(RELOAD_MS, 5000).
+
+%% Elixir compiler tracer ("Compilation tracers" in `Code`). Called for every event of every
+%% compile in the VM while installed; all but a watched module's `on_module` return at once.
+%% Never raises: a failure here must never fail the user's compile.
+-spec trace(term(), map()) -> ok.
+trace({on_module, Bin, _}, #{module := M}) when is_atom(M), is_binary(Bin) ->
+    try ets:member(?RELOAD_TAB, M) of
+        true -> reloaded(M, Bin);
+        false -> ok
+    catch
+        _:_ -> ok
+    end;
+trace(_Event, _Env) ->
+    ok.
+
+%% Hands the new bytecode of M to the engine and waits (bounded) until it has instrumented
+%% it. The reply goes to a monitor alias, so a late one is dropped, never left behind in the
+%% compiling process's mailbox.
+reloaded(M, Bin) ->
+    case iridis_dbg:whereis() of
+        Agent when is_pid(Agent), Agent =/= self() ->
+            MRef = erlang:monitor(process, Agent, [{alias, reply_demonitor}]),
+            Agent ! {iridis_dbg_reloaded, M, Bin, MRef},
+            receive
+                {MRef, _} -> ok;
+                {'DOWN', MRef, process, _, _} -> ok
+            after ?RELOAD_MS ->
+                erlang:demonitor(MRef, [flush]),
+                ok
+            end;
+        _ ->
+            ok
+    end.
+
+%% The engine's breakpoint modules (called by the engine, which owns the table): the tracer
+%% is installed while there is one, removed when there is none. Never raises.
+-spec reload_watch([module()]) -> ok.
+reload_watch(Ms) ->
+    try
+        case {ets:whereis(?RELOAD_TAB), Ms} of
+            {undefined, []} ->
+                ok;
+            {undefined, _} ->
+                _ = ets:new(?RELOAD_TAB, [named_table, protected, set, {read_concurrency, true}]),
+                true = ets:insert(?RELOAD_TAB, [{M} || M <- Ms]),
+                tracer(true);
+            {_, []} ->
+                true = ets:delete_all_objects(?RELOAD_TAB),
+                tracer(false);
+            {_, _} ->
+                true = ets:delete_all_objects(?RELOAD_TAB),
+                true = ets:insert(?RELOAD_TAB, [{M} || M <- Ms]),
+                tracer(true)
+        end
+    catch
+        _:_ -> ok
+    end.
+
+%% The engine's tick: a compile that started before the tracer was installed puts the
+%% previous `tracers` back when it ends (Mix's compile.elixir restores the options it set),
+%% so the tracer is installed again if a breakpoint module is watched.
+-spec reload_check() -> ok.
+reload_check() ->
+    try ets:info(?RELOAD_TAB, size) of
+        N when is_integer(N), N > 0 -> tracer(true);
+        _ -> ok
+    catch
+        _:_ -> ok
+    end.
+
+%% Whether the tracer is in `Code`'s tracers (tests, diagnostics).
+-spec reload_installed() -> boolean().
+reload_installed() ->
+    case tracers() of
+        {ok, Ts} -> lists:member(?MODULE, Ts);
+        error -> false
+    end.
+
+%% Adds or removes this module in the global `tracers`, after the user's own. Only in a VM
+%% where Elixir runs; elsewhere nothing compiles Elixir code.
+tracer(On) ->
+    case tracers() of
+        {ok, Ts} ->
+            Has = lists:member(?MODULE, Ts),
+            case {On, Has} of
+                {true, false} -> put_tracers(Ts ++ [?MODULE]);
+                {false, true} -> put_tracers(Ts -- [?MODULE]);
+                _ -> ok
+            end;
+        error ->
+            ok
+    end.
+
+tracers() ->
+    case code:is_loaded('Elixir.Code') =/= false andalso erlang:whereis(elixir_config) =/= undefined of
+        true ->
+            try 'Elixir.Code':get_compiler_option(tracers) of
+                Ts when is_list(Ts) -> {ok, Ts};
+                _ -> error
+            catch
+                _:_ -> error
+            end;
+        false ->
+            error
+    end.
+
+put_tracers(Ts) ->
+    try 'Elixir.Code':put_compiler_option(tracers, Ts) of
+        _ -> ok
+    catch
+        _:_ -> ok
+    end.
 
 %% ---------------------------------------------------------------------------------------
 %% The run's barrier
