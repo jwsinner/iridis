@@ -1809,3 +1809,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-ui 246 pass and 2 are ignored (main: 240 and 2).
   - ide-output has 10 unit tests, 9 corpus tests and 1 gated test.
   - The workspace without ide-ui has 1,011 passing and 116 ignored.
+- **Checks:** fmt, workspace clippy and tests, check-hot, `perf check-budgets` (40, valid), xtask tests (73), `cargo deny`, known-limitations, `helper --check` (OTP 27), the gated `log_elixir` on 1.19.7 and 1.20.5, the gated `ide-runtime` `live_elixir` (3) on 1.20.5, check-macos, ide-ui clippy and tests in Docker, and `cargo xwin clippy` for ide-ui all pass.

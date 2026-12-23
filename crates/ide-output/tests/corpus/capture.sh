@@ -54,7 +54,7 @@ esac
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../../.." && pwd)
-SCRATCH=${O01_SCRATCH:-/tmp/claude-1000/s/780932467881/scratchpad}
+SCRATCH=${O01_SCRATCH:-${TMPDIR:-/tmp}}
 DB_DEPS=${O01_DB_DEPS:-$SCRATCH/fixtures/phoenix-with-deps/deps}
 WORK=$SCRATCH/o01-corpus-$LABEL
 PROJ=$WORK/shop
