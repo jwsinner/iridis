@@ -98,7 +98,7 @@ impl Vim {
         if s.ctrl_r || key.is_escape() {
             return false;
         }
-        if key.ctrl && !key.alt && !key.cmd && key.char().is_some_and(|c| INSERT_CTRL.contains(c)) {
+        if key.ctrl && !key.alt && !key.cmd && matches!(key.code, Code::Char(c) if INSERT_CTRL.contains(c)) {
             return false;
         }
         if self.mappings.any(MapMode::Insert) && !matches!(self.mappings.lookup(MapMode::Insert, &[key]), Lookup::None) {
@@ -421,8 +421,16 @@ impl Vim {
             }
             b
         } else {
+            // What was typed on this line first, then the rest before the cursor.
+            let start = self.insert.as_ref().map_or(c, |s| s.start);
             let fnb = t.first_non_blank(l);
-            if c > fnb { fnb } else { ls }
+            if start >= ls && start < c {
+                start
+            } else if c > fnb {
+                fnb
+            } else {
+                ls
+            }
         };
         if s < c {
             self.edit(ctx, s..c, String::new());

@@ -32,6 +32,10 @@ impl<'a> Text<'a> {
         Self { rope }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.rope.len() == 0
+    }
+
     pub fn len(&self) -> usize {
         self.rope.len()
     }

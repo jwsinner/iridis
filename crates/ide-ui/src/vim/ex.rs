@@ -308,7 +308,7 @@ pub fn expand_replacement(rep: &str, caps: &regex::Captures<'_>) -> String {
     let mut out = String::new();
     let mut one = Case::None;
     let mut run = Case::None;
-    let mut push = |out: &mut String, s: &str, one: &mut Case, run: Case| {
+    let push = |out: &mut String, s: &str, one: &mut Case, run: Case| {
         for c in s.chars() {
             let c2: String = match (*one, run) {
                 (Case::Upper, _) => c.to_uppercase().collect(),

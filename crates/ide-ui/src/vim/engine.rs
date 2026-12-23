@@ -690,10 +690,11 @@ impl Vim {
         }
     }
 
-    /// The editor reports an edit (any edit: typed, an IDE action, an undo, or one of
-    /// ours): marks move with it, and an insert session counts it.
-    pub fn observed_edit(&mut self, buffer: u64, start: usize, old_end: usize, new_end: usize) {
-        if let Some(ch) = &mut self.change {
+    /// The editor reports an edit (typed, an IDE action, an undo, or one of ours: `ours`):
+    /// marks move with it, and a change in progress counts the edits it did not make
+    /// itself (the editor's typing), to bound the collapse's undo.
+    pub fn observed_edit(&mut self, buffer: u64, start: usize, old_end: usize, new_end: usize, ours: bool) {
+        if !ours && let Some(ch) = &mut self.change {
             ch.observed += 1;
         }
         let delta = new_end as isize - old_end as isize;
@@ -725,10 +726,6 @@ impl Vim {
     /// Resets the command being typed.
     pub(super) fn reset_pending(&mut self) {
         self.pend = Pending::default();
-    }
-
-    pub(super) fn set_mode(&mut self, m: Mode) {
-        self.mode = m;
     }
 
     // ----- input -----
@@ -1244,11 +1241,13 @@ impl Vim {
     fn command(&mut self, k: Key, ctx: &Ctx, t: &Text) {
         let visual = matches!(self.mode, Mode::Visual(_));
         // Control keys first.
-        if k.ctrl && !k.alt && !k.cmd {
-            if let Code::Char(c) = k.code {
-                self.ctrl_command(c, ctx, t);
-                return;
-            }
+        if k.ctrl
+            && !k.alt
+            && !k.cmd
+            && let Code::Char(c) = k.code
+        {
+            self.ctrl_command(c, ctx, t);
+            return;
         }
         let mot = match k.code {
             Code::Left => Some(Mot::Left),
@@ -1258,6 +1257,12 @@ impl Vim {
             Code::Home => Some(Mot::LineStart),
             Code::End => Some(Mot::LineEnd),
             Code::Backspace => Some(Mot::LeftWrap),
+            Code::Tab if !k.ctrl && !k.shift => {
+                // `<Tab>` is `<C-i>`: forward in the jump list.
+                self.reset_pending();
+                self.jump_forward(ctx);
+                return;
+            }
             Code::Enter => Some(Mot::NextLineStart),
             Code::PageDown | Code::PageUp => {
                 let half = (ctx.view.bottom.saturating_sub(ctx.view.top)).max(1) as isize;
@@ -1347,10 +1352,8 @@ impl Vim {
                 _ => {}
             }
         }
-        if visual {
-            if self.visual_command(c, ctx, t) {
-                return;
-            }
+        if visual && self.visual_command(c, ctx, t) {
+            return;
         }
         match c {
             'd' => self.operator(Op::Delete, &[k], ctx),
@@ -1458,7 +1461,7 @@ impl Vim {
 
     fn ctrl_command(&mut self, c: char, ctx: &Ctx, t: &Text) {
         let count = self.pend.count();
-        let half = ((ctx.view.bottom.saturating_sub(ctx.view.top) + 1) / 2).max(1) as isize;
+        let half = (ctx.view.bottom.saturating_sub(ctx.view.top).div_ceil(2)).max(1) as isize;
         let page = (ctx.view.bottom.saturating_sub(ctx.view.top)).max(1) as isize;
         match c {
             'd' => self.scroll_cursor(ctx, count.map_or(half, |n| n as isize), true),
@@ -1597,11 +1600,7 @@ impl Vim {
             self.cursor
         };
         let Some(mut target) = self.target(&m, count, ctx, from, op.is_some()) else {
-            if op.is_some() {
-                self.reset_pending();
-            } else {
-                self.reset_pending();
-            }
+            self.reset_pending();
             return;
         };
         if target.jump {
@@ -1867,8 +1866,9 @@ impl Vim {
                     let tl = ((c.min(100) * t.line_count()).div_ceil(100)).saturating_sub(1);
                     return Some(Target::line(t.first_non_blank(tl.min(t.last_line()))).jump());
                 }
-                let b = self.match_pair(ctx, from)?;
-                Target::incl(b).jump()
+                let (b, last) = self.match_pair(ctx, from)?;
+                // An operator takes all of a closing `end`.
+                Target::incl(if for_op && b > from { last } else { b }).jump()
             }
             Mot::Find { c, back, till } => {
                 let b = motion::find_char(&t, from, *c, *back, *till, n, false)?;
@@ -1953,7 +1953,7 @@ impl Vim {
     }
 
     /// `%`: the syntax tree's pair (`do`/`end` too), else a bracket on the line.
-    fn match_pair(&self, ctx: &Ctx, from: usize) -> Option<usize> {
+    fn match_pair(&self, ctx: &Ctx, from: usize) -> Option<(usize, usize)> {
         let t = Text::new(ctx.text);
         if let Some(s) = ctx.syntax {
             // The delimiter at or after the cursor on its line.
@@ -1963,10 +1963,10 @@ impl Vim {
             while b < e {
                 if let Some((o, c)) = s.matching_pair(b) {
                     if o.contains(&b) {
-                        return Some(c.start);
+                        return Some((c.start, t.prev(c.end)));
                     }
                     if c.contains(&b) {
-                        return Some(o.start);
+                        return Some((o.start, o.start));
                     }
                 }
                 let ch = t.char_at(b)?;
@@ -1976,7 +1976,7 @@ impl Vim {
                 b = t.next(b);
             }
         }
-        motion::match_bracket(&t, from)
+        motion::match_bracket(&t, from).map(|b| (b, b))
     }
 
     /// The keyword under or after the cursor on its line (for `*`).
@@ -2115,6 +2115,10 @@ impl Vim {
         let count = self.pend.count().unwrap_or(1);
         let visual = matches!(self.mode, Mode::Visual(_));
         let at = if visual { self.visual.head } else { self.cursor };
+        // `viwiw`: a word or paragraph object again extends the selection forward.
+        let linear = matches!(kind, textobj::Kind::Word { .. } | textobj::Kind::Paragraph);
+        let extend = visual && linear && self.visual.anchor < self.visual.head;
+        let at = if extend { t.next(at).min(t.len()) } else { at };
         // In visual mode with a selection already, a block or pair grows outward.
         let mut n = count;
         let obj = loop {
@@ -2124,7 +2128,7 @@ impl Vim {
             };
             if visual && self.visual.anchor != self.visual.head {
                 let (s, e) = self.visual_bounds(t);
-                if o.range.start >= s && o.range.end <= e && n < 50 && !matches!(kind, textobj::Kind::Word { .. }) {
+                if o.range.start >= s && o.range.end <= e && n < 50 && !linear {
                     n += 1;
                     continue;
                 }
@@ -2144,7 +2148,9 @@ impl Vim {
                 self.visual.kind = VisualKind::Char;
                 self.mode = Mode::Visual(VisualKind::Char);
             }
-            self.visual.anchor = obj.range.start;
+            if !extend {
+                self.visual.anchor = obj.range.start;
+            }
             self.visual.head = last;
             self.show_visual(ctx);
             self.reset_pending();
@@ -2251,6 +2257,8 @@ impl Vim {
         let (s, e) = if a <= h { (a, h) } else { (h, a) };
         match self.visual.kind {
             VisualKind::Line => (t.line_start(t.line_of(s)), t.line_end_incl(t.line_of(e))),
+            // `v$`: the line break too.
+            VisualKind::Char if self.visual.to_eol && h >= a => (s, t.line_end_incl(t.line_of(e))),
             _ => (s, t.next(e).min(t.len()).max(s)),
         }
     }
@@ -2403,6 +2411,7 @@ impl Vim {
             'r' => self.pend.arg = Some(Arg::Replace),
             'p' | 'P' => self.put(ctx, c == 'p', false),
             'I' | 'A' if self.visual.kind == VisualKind::Block => {
+                self.record_visual_extent(ctx);
                 let r = self.visual_region(ctx);
                 if let Region::Block { lines, cols } = r {
                     self.mode = Mode::Normal;

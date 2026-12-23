@@ -27,6 +27,16 @@ pub struct Fold {
     pub end_line: u32,
 }
 
+/// A `do … end` or `fn … end` block (Vim's `ae`/`ie`, V-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoBlock {
+    /// The whole expression: from the call that owns the `do` (`def foo(x)`) to the end of
+    /// `end`; for `fn`, from `fn`.
+    pub outer: Range<usize>,
+    /// After `do` (or `fn`) up to the start of `end`.
+    pub inner: Range<usize>,
+}
+
 /// Which syntactic region a byte offset sits in, for editing decisions (auto-pairing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextContext {
@@ -131,6 +141,29 @@ impl ParsedFile {
             }
         }
         None
+    }
+
+    /// The complete `do … end` and `fn … end` blocks enclosing `byte`, innermost first, into
+    /// `out` (cleared first). Walks the ancestors of one node; allocates only `out`.
+    pub fn do_blocks_at(&self, byte: usize, out: &mut Vec<DoBlock>) {
+        out.clear();
+        let byte = byte.min(self.text().len());
+        let mut node = self.tree().root_node().descendant_for_byte_range(byte, byte);
+        while let Some(n) = node {
+            let block = match n.kind() {
+                "call" => {
+                    let mut cursor = n.walk();
+                    let found = n.named_children(&mut cursor).find(|c| c.kind() == "do_block");
+                    found.and_then(|db| keyword_block(db, "do").map(|inner| (n.start_byte(), inner, db.end_byte())))
+                }
+                "anonymous_function" => keyword_block(n, "fn").map(|inner| (n.start_byte(), inner, n.end_byte())),
+                _ => None,
+            };
+            if let Some((start, inner, end)) = block {
+                out.push(DoBlock { outer: start..end, inner });
+            }
+            node = n.parent();
+        }
     }
 
     /// Whether `byte` is in code, a string or a comment (for auto-pairing decisions).
@@ -265,6 +298,18 @@ fn pair_of(tok: Node<'_>) -> Option<(Range<usize>, Range<usize>)> {
     None
 }
 
+/// The inside of a node opened by keyword `open` and closed by `end`: after the opener up
+/// to the start of `end`. `None` when either is missing (a syntax error).
+fn keyword_block(n: Node<'_>, open: &str) -> Option<Range<usize>> {
+    let count = n.child_count();
+    let first = n.child(0)?;
+    let last = n.child(count.checked_sub(1)?)?;
+    if first.kind() != open || last.kind() != "end" || first.is_missing() || last.is_missing() {
+        return None;
+    }
+    Some(first.end_byte()..last.start_byte())
+}
+
 /// Toggles `#` line comments on `lines` (whole lines, `\n`-separated, as selected) and
 /// writes the result to `out` (cleared first).
 ///
@@ -349,6 +394,28 @@ mod tests {
         p.folds_into(8..=8, &mut folds);
         let got: Vec<(u32, u32)> = folds.iter().map(|f| (f.start_line, f.end_line)).collect();
         assert_eq!(got, [(0, 21), (5, 15), (6, 14), (7, 10)]);
+    }
+
+    #[test]
+    fn do_blocks_innermost_first() {
+        let p = ParsedFile::new(SRC);
+        let mut out = Vec::new();
+        // Inside `y` in `fn y ->\n        y\n      end`.
+        let at = SRC.find("        y\n").unwrap() + 8;
+        p.do_blocks_at(at, &mut out);
+        let outer: Vec<&str> = out.iter().map(|b| &SRC[b.outer.clone()]).collect();
+        assert!(outer[0].starts_with("fn y ->") && outer[0].ends_with("end"));
+        assert!(outer[1].starts_with("case x do"));
+        assert!(outer[2].starts_with("def f(x) do"));
+        assert!(outer[3].starts_with("defmodule A do"));
+        assert_eq!(out.len(), 4);
+        assert_eq!(&SRC[out[2].inner.clone()], &SRC[SRC.find("def f(x) do").unwrap() + 11..SRC.find("\n  end\n\n  def g").unwrap() + 3]);
+        // On `def` itself: that def's block (the call starts there), not just the module.
+        p.do_blocks_at(SRC.find("def g(n)").unwrap(), &mut out);
+        assert!(SRC[out[0].outer.clone()].starts_with("def g(n) when n > 1 do"));
+        // `do:` is not a block.
+        p.do_blocks_at(SRC.find(":one").unwrap(), &mut out);
+        assert!(SRC[out[0].outer.clone()].starts_with("defmodule A do"));
     }
 
     #[test]

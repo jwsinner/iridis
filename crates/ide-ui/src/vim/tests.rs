@@ -1,1 +1,1070 @@
-//! tests
+//! The scripted Vim suite (V-01 acceptance): keys go into the pure engine, a simulated
+//! editor applies its effects (with an undo stack that behaves as the editor's: typing
+//! coalesces, every other edit is one step), and each case checks the text, the cursor and
+//! that one Vim change is one undo step.
+//!
+//! A case is `(name, before, keys, after)`. `¦` marks the cursor (before the character it
+//! is on). `after` ends with ` <MODE>` when the keys leave Vim outside normal mode.
+
+use std::cell::RefCell;
+
+use ide_doc::Rope;
+
+use super::engine::{Ctx, Effect, ExEffect, Mode, View, Vim, diff};
+use super::keys::{self, Key};
+use super::mapping::{self, Line};
+use super::syntax;
+use super::textobj::Syntax;
+
+const CUR: char = '¦';
+
+fn split(s: &str) -> (String, usize) {
+    let i = s.find(CUR).unwrap_or_else(|| panic!("no cursor in {s:?}"));
+    (s.replacen(CUR, "", 1), i)
+}
+
+/// The simulated editor.
+struct Sim {
+    vim: Vim,
+    text: Rope,
+    cursor: usize,
+    undo: Vec<(Rope, usize)>,
+    redo: Vec<(Rope, usize)>,
+    /// The last undo step is typing still open for more (as the editor coalesces typing).
+    typing: bool,
+    clip: RefCell<Option<String>>,
+    /// Insert-mode keys go to the "editor" (as in the app) instead of the engine.
+    native: bool,
+    elixir: bool,
+    /// Give the engine the tree-sitter parse (otherwise the keyword scanner is used).
+    parse: bool,
+    dirty: bool,
+    actions: Vec<String>,
+    ex: Vec<ExEffect>,
+    messages: Vec<String>,
+    errors: Vec<String>,
+    natives: Vec<Key>,
+    completion: Vec<i8>,
+    failed_collapses: usize,
+}
+
+impl Sim {
+    fn new(before: &str) -> Self {
+        let (text, cursor) = split(before);
+        Self {
+            vim: Vim::new(),
+            text: Rope::from(text.as_str()),
+            cursor,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
+            clip: RefCell::new(None),
+            native: false,
+            elixir: false,
+            parse: false,
+            dirty: false,
+            actions: Vec::new(),
+            ex: Vec::new(),
+            messages: Vec::new(),
+            errors: Vec::new(),
+            natives: Vec::new(),
+            completion: Vec::new(),
+            failed_collapses: 0,
+        }
+    }
+
+    fn native(mut self) -> Self {
+        self.native = true;
+        self
+    }
+
+    fn elixir(mut self, parse: bool) -> Self {
+        self.elixir = true;
+        self.parse = parse;
+        self
+    }
+
+    /// Adds keymap lines (`imap jk <Esc>`).
+    fn map(mut self, lines: &[&str]) -> Self {
+        let mut m = self.vim.mappings().clone();
+        let mut leader = self.vim.leader();
+        for l in lines {
+            match mapping::parse_line(l, leader, &|a| a.chars().next().is_some_and(char::is_uppercase)) {
+                Ok(Some(Line::Leader(k))) => leader = k,
+                Ok(Some(Line::Map(modes, mp))) => {
+                    for md in modes {
+                        m.add(md, mp.clone());
+                    }
+                }
+                Ok(Some(Line::Unmap(modes, lhs))) => {
+                    for md in modes {
+                        m.remove(md, &lhs);
+                    }
+                }
+                other => panic!("bad map line {l:?}: {other:?}"),
+            }
+        }
+        self.vim.set_mappings(m, leader);
+        self
+    }
+
+    fn keys(&mut self, s: &str) {
+        let ks = keys::parse(s, self.vim.leader()).unwrap_or_else(|e| panic!("keys {s:?}: {e}"));
+        for k in ks {
+            self.press(k);
+        }
+    }
+
+    fn press(&mut self, k: Key) {
+        if self.native && self.vim.passthrough(k, &self.text) {
+            self.type_native(k);
+            return;
+        }
+        self.vim.feed(k);
+        self.run();
+    }
+
+    fn run(&mut self) {
+        loop {
+            let effects = {
+                let parsed = self.parse.then(|| ide_index::ParsedFile::new(self.text.to_string()));
+                let syn = parsed.as_ref().map(syntax::Parsed);
+                let clip = &self.clip;
+                let read_clip = || clip.borrow().clone();
+                let paths = |typed: &str| -> Vec<String> {
+                    ["lib/app.ex", "lib/app_web.ex", "mix.exs"]
+                        .iter()
+                        .filter(|p| p.starts_with(typed))
+                        .map(|p| p.to_string())
+                        .collect()
+                };
+                let ctx = Ctx {
+                    text: &self.text,
+                    cursor: self.cursor,
+                    view: View { top: 0, bottom: 20 },
+                    syntax: syn.as_ref().map(|s| s as &dyn Syntax),
+                    native_insert: self.native,
+                    clipboard: &read_clip,
+                    buffer: 1,
+                    dirty: self.dirty,
+                    elixir: self.elixir,
+                    paths: &paths,
+                };
+                self.vim.step(&ctx)
+            };
+            let Some(effects) = effects else {
+                break;
+            };
+            for e in effects {
+                self.apply(e);
+            }
+        }
+        // As the editor reports a caret it moved itself (an undo).
+        let clip = &self.clip;
+        let read_clip = || clip.borrow().clone();
+        let paths = |_: &str| Vec::new();
+        let ctx = Ctx {
+            text: &self.text,
+            cursor: self.cursor,
+            view: View { top: 0, bottom: 20 },
+            syntax: None,
+            native_insert: self.native,
+            clipboard: &read_clip,
+            buffer: 1,
+            dirty: self.dirty,
+            elixir: self.elixir,
+            paths: &paths,
+        };
+        let effects = self.vim.sync(&ctx);
+        for e in effects {
+            self.apply(e);
+        }
+    }
+
+    fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
+        assert!(range.start <= range.end && range.end <= self.text.len(), "bad edit {range:?} on {:?}", self.text.to_string());
+        let mut s = self.text.to_string();
+        assert!(s.is_char_boundary(range.start) && s.is_char_boundary(range.end));
+        s.replace_range(range.clone(), text);
+        self.text = Rope::from(s.as_str());
+        self.cursor = range.start + text.len();
+    }
+
+    fn apply(&mut self, e: Effect) {
+        match e {
+            Effect::Edit { range, text } => {
+                self.undo.push((self.text.clone(), self.cursor));
+                self.redo.clear();
+                self.typing = false;
+                let (s, old_end, new_end) = (range.start, range.end, range.start + text.len());
+                self.replace(range, &text);
+                self.vim.observed_edit(1, s, old_end, new_end, true);
+            }
+            Effect::Cursor(c) => {
+                assert!(c <= self.text.len(), "cursor {c} past {}", self.text.len());
+                self.cursor = c;
+            }
+            Effect::Select { .. } => {
+                self.cursor = self.vim.expected.unwrap_or(self.cursor);
+            }
+            Effect::Collapse { before, cap } => {
+                let fin = self.text.clone();
+                let fin_cursor = self.cursor;
+                let mut n = 0;
+                while self.text != before && n < cap && !self.undo.is_empty() {
+                    self.undo_one();
+                    n += 1;
+                }
+                if self.text == before {
+                    let (s, ea, eb) = diff(&before, &fin);
+                    let new = fin.to_string()[s..eb].to_owned();
+                    self.undo.push((self.text.clone(), self.cursor));
+                    self.redo.clear();
+                    self.replace(s..ea, &new);
+                    self.cursor = fin_cursor;
+                } else {
+                    self.failed_collapses += 1;
+                    for _ in 0..n {
+                        self.redo_one();
+                    }
+                }
+            }
+            Effect::Undo(n) => {
+                for _ in 0..n {
+                    self.undo_one();
+                }
+            }
+            Effect::Redo(n) => {
+                for _ in 0..n {
+                    self.redo_one();
+                }
+            }
+            Effect::Clipboard(s) => *self.clip.borrow_mut() = Some(s),
+            Effect::Action(a) => self.actions.push(a),
+            Effect::Ex(x) => self.ex.push(x),
+            Effect::Message(m) => self.messages.push(m),
+            Effect::Error(m) => self.errors.push(m),
+            Effect::Native(k) => {
+                if self.native && matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
+                    self.type_native(k);
+                } else {
+                    self.natives.push(k);
+                }
+            }
+            Effect::Completion(d) => self.completion.push(d),
+            Effect::Scroll(_) | Effect::Highlight(_) | Effect::DismissOverlays => {}
+        }
+    }
+
+    fn undo_one(&mut self) {
+        self.typing = false;
+        if let Some((t, _)) = self.undo.pop() {
+            let (s, _, _) = diff(&t, &self.text);
+            self.redo.push((self.text.clone(), self.cursor));
+            self.text = t;
+            self.cursor = s.min(self.text.len());
+        }
+    }
+
+    fn redo_one(&mut self) {
+        self.typing = false;
+        if let Some((t, _)) = self.redo.pop() {
+            let (s, _, _) = diff(&self.text, &t);
+            self.undo.push((self.text.clone(), self.cursor));
+            self.text = t;
+            self.cursor = s.min(self.text.len());
+        }
+    }
+
+    /// The editor typing a key (coalescing into one undo step, as the editor does).
+    fn type_native(&mut self, k: Key) {
+        let (range, text) = match k.code {
+            keys::Code::Char(c) if !k.ctrl && !k.alt && !k.cmd => (self.cursor..self.cursor, c.to_string()),
+            keys::Code::Enter => (self.cursor..self.cursor, "\n".to_owned()),
+            keys::Code::Backspace if self.cursor > 0 => {
+                let s = self.text.to_string();
+                let mut p = self.cursor - 1;
+                while !s.is_char_boundary(p) {
+                    p -= 1;
+                }
+                (p..self.cursor, String::new())
+            }
+            _ => {
+                self.natives.push(k);
+                return;
+            }
+        };
+        if !self.typing {
+            self.undo.push((self.text.clone(), self.cursor));
+            self.redo.clear();
+            self.typing = true;
+        }
+        let (s, oe, ne) = (range.start, range.end, range.start + text.len());
+        self.replace(range, &text);
+        self.vim.observed_edit(1, s, oe, ne, false);
+    }
+
+    fn state(&self) -> String {
+        let mut s = self.text.to_string();
+        let c = match self.vim.mode() {
+            Mode::Visual(_) => self.vim.cursor(),
+            _ => self.cursor,
+        };
+        s.insert(c.min(s.len()), CUR);
+        match self.vim.mode() {
+            Mode::Normal => s,
+            m => format!("{s} <{}>", m.label()),
+        }
+    }
+}
+
+type Case = (&'static str, &'static str, &'static str, &'static str);
+
+/// Runs cases; one report of every failure. `setup` adjusts each simulator.
+fn run_cases(cases: &[Case], setup: &dyn Fn(Sim) -> Sim) -> usize {
+    let mut failures = Vec::new();
+    for (name, before, keys, after) in cases {
+        let mut sim = setup(Sim::new(before));
+        let (orig, _) = split(before);
+        sim.keys(keys);
+        let got = sim.state();
+        if got != *after {
+            failures.push(format!("{name}: {keys:?}\n    before {before:?}\n    want   {after:?}\n    got    {got:?}"));
+            continue;
+        }
+        if sim.failed_collapses > 0 {
+            failures.push(format!("{name}: a collapse could not reach the text before the change"));
+        }
+        // One Vim change, one undo step; and `u` gives the text back.
+        let several = ["u", ".", "<C-r>", "@", "q", ":"].iter().any(|k| keys.contains(k))
+            || keys.matches("<Esc>").count() > 1
+            || keys.contains("Vj>.")
+            || name.starts_with("multi:");
+        let changed = sim.text.to_string() != orig;
+        if changed && !several && sim.vim.mode() == Mode::Normal {
+            if sim.undo.len() != 1 {
+                failures.push(format!("{name}: {} undo steps for one change", sim.undo.len()));
+                continue;
+            }
+            sim.keys("u");
+            if sim.text.to_string() != orig {
+                failures.push(format!("{name}: undo gave {:?}, not {orig:?}", sim.text.to_string()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), cases.len(), failures.join("\n"));
+    cases.len()
+}
+
+fn plain(s: Sim) -> Sim {
+    s
+}
+
+const MOTIONS: &[Case] = &[
+    ("h", "ab¦c", "h", "a¦bc"),
+    ("5h stops at the line start", "ab¦c", "5h", "¦abc"),
+    ("l", "¦abc", "l", "a¦bc"),
+    ("l stops on the last character", "ab¦c", "l", "ab¦c"),
+    ("j keeps the column", "ab¦cd\nefgh", "j", "abcd\nef¦gh"),
+    ("j remembers the column over a short line", "abc¦d\nef\nghij", "jj", "abcd\nef\nghi¦j"),
+    ("k", "abc\nd¦ef", "k", "a¦bc\ndef"),
+    ("3j", "¦a\nb\nc\nd", "3j", "a\nb\nc\n¦d"),
+    ("j on the last line", "a\n¦b", "j", "a\n¦b"),
+    ("$ then j sticks to the end", "a¦b\nlonger", "$j", "ab\nlonge¦r"),
+    ("w", "¦foo bar", "w", "foo ¦bar"),
+    ("w stops at punctuation", "¦foo.bar", "w", "foo¦.bar"),
+    ("W skips punctuation", "¦foo.bar baz", "W", "foo.bar ¦baz"),
+    ("3w", "¦a b c d", "3w", "a b c ¦d"),
+    ("w crosses lines", "fo¦o\n  bar", "w", "foo\n  ¦bar"),
+    ("w stops on an empty line", "fo¦o\n\nbar", "w", "foo\n¦\nbar"),
+    ("b", "foo ba¦r", "b", "foo ¦bar"),
+    ("2b", "foo bar ¦baz", "2b", "¦foo bar baz"),
+    ("B", "a foo.ba¦r", "B", "a ¦foo.bar"),
+    ("e", "¦foo bar", "e", "fo¦o bar"),
+    ("e from a word's end", "fo¦o bar", "e", "foo ba¦r"),
+    ("E", "¦foo.bar baz", "E", "foo.ba¦r baz"),
+    ("ge", "foo ba¦r", "ge", "fo¦o bar"),
+    ("0", "  fo¦o", "0", "¦  foo"),
+    ("^", "  fo¦o", "^", "  ¦foo"),
+    ("$", "¦foo bar", "$", "foo ba¦r"),
+    ("2$", "¦foo\nbar", "2$", "foo\nba¦r"),
+    ("gg", "a\nb\n¦c", "gg", "¦a\nb\nc"),
+    ("G to the first non-blank", "¦a\nb\n  c", "G", "a\nb\n  ¦c"),
+    ("3G", "¦a\nb\nc\nd", "3G", "a\nb\n¦c\nd"),
+    ("2gg", "¦a\nb\nc\nd", "2gg", "a\n¦b\nc\nd"),
+    ("}", "¦a\nb\n\nc", "}", "a\nb\n¦\nc"),
+    ("{", "a\n\nb\n¦c", "{", "a\n¦\nb\nc"),
+    ("%", "¦(a [b] c)", "%", "(a [b] c¦)"),
+    ("% finds the bracket after the cursor", "f¦oo(bar)", "%", "foo(bar¦)"),
+    ("% back", "(a [b] c¦)", "%", "¦(a [b] c)"),
+    ("fc", "¦abcabc", "fc", "ab¦cabc"),
+    ("2fc", "¦abcabc", "2fc", "abcab¦c"),
+    ("tc", "¦abcabc", "tc", "a¦bcabc"),
+    ("Fa", "abcab¦c", "Fa", "abc¦abc"),
+    ("Ta", "abcab¦c", "Ta", "abca¦bc"),
+    ("f fails: stays", "¦abc", "fz", "¦abc"),
+    ("; repeats f", "¦a,b,c,d", "f,;", "a,b¦,c,d"),
+    (", reverses", "¦a,b,c,d", "f,;;,", "a,b¦,c,d"),
+    ("; after t skips the adjacent match", "¦a,b,c", "t,;", "a,¦b,c"),
+    ("H", "a\nb\n¦c", "H", "¦a\nb\nc"),
+    ("L", "¦a\nb\nc", "L", "a\nb\n¦c"),
+    ("M", "¦a\nb\nc", "M", "a\n¦b\nc"),
+    ("+", "a\n  ¦b\n  c", "+", "a\n  b\n  ¦c"),
+    ("-", "  a\n  ¦b", "-", "  ¦a\n  b"),
+    ("Enter", "¦a\n  b", "<CR>", "a\n  ¦b"),
+    ("_", "  a¦b", "_", "  ¦ab"),
+    ("|", "¦abcd", "3|", "ab¦cd"),
+    ("*", "¦foo bar foo", "*", "foo bar ¦foo"),
+    ("#", "foo bar ¦foo", "#", "¦foo bar foo"),
+    ("* matches whole words", "¦foo foobar foo", "*", "foo foobar ¦foo"),
+    ("g* matches inside words", "¦foo foobar foo", "g*", "foo ¦foobar foo"),
+    ("/", "¦abc xyz abc", "/xyz<CR>", "abc ¦xyz abc"),
+    ("n", "¦a x a x a", "/a<CR>n", "a x a x ¦a"),
+    ("N", "¦a x a x a", "/a<CR>N", "¦a x a x a"),
+    ("?", "a x a x ¦a", "?x<CR>", "a x a ¦x a"),
+    ("? then n goes back", "a x a x ¦a", "?x<CR>n", "a ¦x a x a"),
+    ("/ wraps", "a x ¦b", "/a<CR>", "¦a x b"),
+    ("/ smartcase", "¦foo foo Foo", "/Foo<CR>", "foo foo ¦Foo"),
+    ("/ ignorecase", "¦Foo foo", "/foo<CR>", "Foo ¦foo"),
+    ("/ with a count", "¦a x x x", "2/x<CR>", "a x ¦x x"),
+    ("/ empty repeats", "¦a x x", "/x<CR>/<CR>", "a x ¦x"),
+    ("/ very magic", "¦ab aab", "/\\va+b<CR>", "ab ¦aab"),
+    ("/ Esc goes back", "¦a x", "/x<Esc>", "¦a x"),
+    ("/ not found stays", "¦a x", "/zz<CR>", "¦a x"),
+    ("marks", "a¦bc\ndef", "majj`a", "a¦bc\ndef"),
+    ("' to a mark's line", "a¦bc\ndef", "maj'a", "¦abc\ndef"),
+    ("`` back from a jump", "¦a\nb\nc", "G``", "¦a\nb\nc"),
+    ("<C-o> back from a jump", "¦a\nb\nc", "G<C-o>", "¦a\nb\nc"),
+    ("<C-o> then <C-i>", "¦a\nb\nc", "G<C-o><Tab>", "a\nb\n¦c"),
+];
+
+const OPERATORS: &[Case] = &[
+    ("dw", "foo ¦bar baz", "dw", "foo ¦baz"),
+    ("dw on the line's last word", "foo ¦bar\nbaz", "dw", "foo¦ \nbaz"),
+    ("d2w", "¦a b c", "d2w", "¦c"),
+    ("2dw", "¦a b c", "2dw", "¦c"),
+    ("2d2w", "¦a b c d e", "2d2w", "¦e"),
+    ("de", "¦foo bar", "de", "¦ bar"),
+    ("db", "foo ¦bar", "db", "¦bar"),
+    ("dge", "foo b¦ar", "dge", "fo¦r"),
+    ("d$", "fo¦o bar", "d$", "f¦o"),
+    ("D", "fo¦o bar", "D", "f¦o"),
+    ("2D", "a¦b\ncd\nef", "2D", "¦a\nef"),
+    ("d0", "foo ¦bar", "d0", "¦bar"),
+    ("d^", "  foo ¦bar", "d^", "  ¦bar"),
+    ("dd", "a\n¦b\nc", "dd", "a\n¦c"),
+    ("dd on the last line", "a\nb\n¦c", "dd", "a\n¦b"),
+    ("dd on the only line", "¦abc", "dd", "¦"),
+    ("dd to the next line's first non-blank", "¦a\n  b", "dd", "  ¦b"),
+    ("3dd", "¦a\nb\nc\nd", "3dd", "¦d"),
+    ("dj", "¦a\nb\nc", "dj", "¦c"),
+    ("dk", "a\nb\n¦c", "dk", "¦a"),
+    ("dG", "a\n¦b\nc", "dG", "¦a"),
+    ("dgg", "a\n¦b\nc", "dgg", "¦c"),
+    ("dfx", "¦abcxd", "dfx", "¦d"),
+    ("dtx", "¦abcxd", "dtx", "¦xd"),
+    ("dFx", "axbc¦d", "dFx", "a¦d"),
+    ("d;", "¦a,b,c", "f,0d;", "¦b,c"),
+    ("d%", "a¦(b)c", "d%", "a¦c"),
+    ("d} linewise", "¦a\nb\n\nc", "d}", "¦\nc"),
+    ("d} mid-line", "a¦b\nc\n\nd", "d}", "¦a\n\nd"),
+    ("d/", "¦a foo b", "d/foo<CR>", "¦foo b"),
+    ("dn", "¦a x b x", "/x<CR>0dn", "¦x b x"),
+    ("x", "a¦bc", "x", "a¦c"),
+    ("3x", "¦abcd", "3x", "¦d"),
+    ("x on the last character", "ab¦c", "x", "a¦b"),
+    ("x on an empty line", "a\n¦\nb", "x", "a\n¦\nb"),
+    ("X", "ab¦c", "X", "a¦c"),
+    ("cw", "¦foo bar", "cwxy<Esc>", "x¦y bar"),
+    ("cw keeps the space", "¦foo bar", "cw<Esc>", "¦ bar"),
+    ("c2w", "¦a b c", "c2wx<Esc>", "¦x c"),
+    ("ce", "¦foo bar", "ceX<Esc>", "¦X bar"),
+    ("cc keeps the indent", "  fo¦o\nb", "ccbar<Esc>", "  ba¦r\nb"),
+    ("C", "fo¦o bar", "CX<Esc>", "fo¦X"),
+    ("s", "¦abc", "sX<Esc>", "¦Xbc"),
+    ("3s", "¦abcd", "3sX<Esc>", "¦Xd"),
+    ("S", "  a¦b\nc", "SX<Esc>", "  ¦X\nc"),
+    ("c$", "a¦bc", "c$X<Esc>", "a¦X"),
+    ("ct)", "f(¦a, b)", "ct)x<Esc>", "f(¦x)"),
+    ("cj", "¦a\nb\nc", "cjx<Esc>", "¦x\nc"),
+    ("yw P", "¦foo bar", "ywP", "foo¦ foo bar"),
+    ("yy p", "¦a\nb", "yyp", "a\n¦a\nb"),
+    ("yy P", "a\n¦b", "yyP", "a\n¦b\nb"),
+    ("yy p on the last line", "a\n¦b", "yyp", "a\nb\n¦b"),
+    ("yy keeps the cursor", "a¦b\nc", "yy", "a¦b\nc"),
+    ("yj then p", "¦a\nb\nc", "yjGp", "a\nb\nc\n¦a\nb"),
+    ("Y yanks to the line end", "a¦bc", "Y$p", "abcb¦c"),
+    ("y$ P", "a¦bc", "y$P", "ab¦cbc"),
+    ("multi: dd p swaps lines", "¦a\nb", "ddp", "b\n¦a"),
+    ("multi: xp swaps characters", "¦ab", "xp", "b¦a"),
+    ("3p", "¦a", "yl3p", "aaa¦a"),
+    ("p a multi-line charwise yank", "¦ab\ncd", "vjy$p", "ab¦ab\nc\ncd"),
+    ("multi: gp leaves the cursor after", "¦a\nb", "yygpix<Esc>", "a\na\n¦xb"),
+    ("named register", "¦foo bar", "\"ayiww\"aP", "foo fo¦obar"),
+    ("uppercase appends", "¦a b", "\"ayiww\"Ayiw\"ap", "a ba¦b"),
+    ("multi: black hole", "¦a b", "yiww\"_dwP", "a¦a "),
+    ("multi: 0 keeps the yank", "¦a b", "yiwwdiw\"0P", "a¦a "),
+    ("multi: 1 gets line deletes", "¦a\nb\nc", "dddd\"2p", "c\n¦a"),
+    (">>", "¦a\nb", ">>", "  ¦a\nb"),
+    ("3>>", "¦a\nb\nc", "3>>", "  ¦a\n  b\n  c"),
+    ("<<", "    ¦a", "<<", "  ¦a"),
+    (">j", "¦a\nb\nc", ">j", "  ¦a\n  b\nc"),
+    (">ip", "¦a\nb\n\nc", ">ip", "  ¦a\n  b\n\nc"),
+    (">> leaves blank lines", "¦a\n\nb", "3>>", "  ¦a\n\n  b"),
+    ("== indents the line", "def f do\n¦x\nend", "==", "def f do\n  ¦x\nend"),
+    ("=G indents the rest", "¦def f do\nx\ncase x do\n1 -> :a\nend\nend", "=G", "¦def f do\n  x\n  case x do\n    1 -> :a\n  end\nend"),
+    ("gUiw", "¦foo bar", "gUiw", "¦FOO bar"),
+    ("guu", "¦FOO Bar", "guu", "¦foo bar"),
+    ("gUU to the line start", "f¦oo", "gUU", "¦FOO"),
+    ("g~w", "¦Foo bar", "g~w", "¦fOO bar"),
+    ("gUe", "a ¦bc d", "gUe", "a ¦BC d"),
+    ("~", "¦abc", "~", "A¦bc"),
+    ("3~", "¦abc", "3~", "AB¦C"),
+    ("r", "¦abc", "rx", "¦xbc"),
+    ("3r", "¦abcd", "3rx", "xx¦xd"),
+    ("r with too big a count does nothing", "¦ab", "3rx", "¦ab"),
+    ("r Enter splits the line", "a¦ b", "r<CR>", "a\n¦b"),
+    ("J", "¦a\n  b", "J", "a¦ b"),
+    ("3J", "¦a\nb\nc", "3J", "a b¦ c"),
+    ("gJ", "¦a\n  b", "gJ", "a¦  b"),
+    ("J before )", "¦foo(\n)", "J", "foo(¦)"),
+    ("<C-a>", "x ¦9 y", "<C-a>", "x 1¦0 y"),
+    ("<C-x> to a negative", "¦x 1", "3<C-x>", "x -¦2"),
+    ("<C-a> finds the number after the cursor", "¦abc 41", "<C-a>", "abc 4¦2"),
+    ("gcc comments the line", "  ¦x = 1", "gcc", "  ¦# x = 1"),
+    ("gcc uncomments", "  ¦# x = 1", "gcc", "  ¦x = 1"),
+    ("gcj", "¦a\nb\nc", "gcj", "¦# a\n# b\nc"),
+];
+
+const INSERT: &[Case] = &[
+    ("i", "a¦c", "ib<Esc>", "a¦bc"),
+    ("a", "¦ac", "ab<Esc>", "a¦bc"),
+    ("a on an empty line", "¦", "ax<Esc>", "¦x"),
+    ("A", "¦ab", "Acd<Esc>", "abc¦d"),
+    ("I", "  a¦b", "Ix<Esc>", "  ¦xab"),
+    ("gI", "  a¦b", "gIx<Esc>", "¦x  ab"),
+    ("o", "¦a\nb", "ox<Esc>", "a\n¦x\nb"),
+    ("O", "a\n¦b", "Ox<Esc>", "a\n¦x\nb"),
+    ("o keeps the indent", "  ¦a", "ob<Esc>", "  a\n  ¦b"),
+    ("3ia", "¦", "3ia<Esc>", "aa¦a"),
+    ("2ifoo", "¦x", "2iab<Esc>", "aba¦bx"),
+    ("3o", "¦a", "3ob<Esc>", "a\nb\nb\n¦b"),
+    ("Backspace", "¦", "iab<BS>c<Esc>", "a¦c"),
+    ("<C-h>", "¦", "iab<C-h>c<Esc>", "a¦c"),
+    ("<C-w>", "¦", "ifoo bar<C-w>x<Esc>", "foo ¦x"),
+    ("<C-u> deletes what was typed", "¦x", "Afoo<C-u>y<Esc>", "x¦y"),
+    ("<C-r> puts a register", "¦ab", "yiwA<C-r>\"<Esc>", "aba¦b"),
+    ("<C-r>a", "¦ab", "\"ayiwA-<C-r>a<Esc>", "ab-a¦b"),
+    ("<C-o> runs one command", "¦ab", "A<C-o>0X<Esc>", "¦Xab"),
+    ("<C-t> indents", "¦a", "i<C-t><Esc>", " ¦ a"),
+    ("<C-d> outdents", "    ¦a", "A<C-d><Esc>", "  ¦a"),
+    ("R", "¦abc", "Rxy<Esc>", "x¦yc"),
+    ("R past the end", "¦a", "Rxyz<Esc>", "xy¦z"),
+    ("R Backspace puts back", "¦abc", "Rxy<BS><BS><Esc>", "¦abc"),
+    ("Esc at the line start stays", "¦a", "i<Esc>", "¦a"),
+    ("Esc steps back", "a¦b", "i<Esc>", "¦ab"),
+    ("<C-[> leaves insert", "¦a", "ix<C-[>", "¦xa"),
+    ("Enter keeps the indent", "  ¦a", "A<CR>b<Esc>", "  a\n  ¦b"),
+    ("Tab inserts spaces", "¦", "i<Tab>x<Esc>", "  ¦x"),
+    ("left arrow in insert", "¦ab", "A<Left>x<Esc>", "a¦xb"),
+    ("insert stays insert", "¦a", "ix", "x¦a <INSERT>"),
+    ("gi inserts where insert stopped", "¦a\nb", "Ax<Esc>jgiy<Esc>", "ax¦y\nb"),
+];
+
+const DOT: &[Case] = &[
+    ("dw.", "¦a b c d", "dw.", "¦c d"),
+    ("dd.", "¦a\nb\nc", "dd.", "¦c"),
+    ("x.", "¦abc", "x.", "¦c"),
+    ("2x. keeps the count", "¦abcdefg", "2x.", "¦efg"),
+    ("2x3. takes the new count", "¦abcdefg", "2x3.", "¦fg"),
+    ("cw.", "¦a b", "cwx<Esc>w.", "x ¦x"),
+    ("ciw.", "¦foo bar", "ciwx<Esc>w.", "x ¦x"),
+    ("A.", "¦a\nb", "A;<Esc>j.", "a;\nb¦;"),
+    ("o.", "¦a", "ob<Esc>.", "a\nb\n¦b"),
+    ("i.", "¦a", "ix<Esc>.", "¦xxa"),
+    ("a.", "¦a", "ab<Esc>.", "ab¦b"),
+    ("2ix.", "¦", "2ix<Esc>.", "xx¦xx"),
+    ("cc.", "¦a\nb", "ccx<Esc>j.", "x\n¦x"),
+    ("C.", "a¦b\ncd", "Cx<Esc>j.", "ax\nc¦x"),
+    ("s.", "¦abc", "sx<Esc>l.", "x¦xc"),
+    (">>.", "¦a", ">>.", "    ¦a"),
+    ("<<.", "      ¦a", "<<.", "  ¦a"),
+    ("gUiw.", "¦ab cd", "gUiww.", "AB ¦CD"),
+    ("guu.", "¦AB\nCD", "guuj.", "ab\n¦cd"),
+    ("~.", "¦abc", "~.", "AB¦c"),
+    ("r.", "¦abc", "rxl.", "x¦xc"),
+    ("df,.", "¦a,b,c", "df,.", "¦c"),
+    ("dt,.", "¦ab,cd,e", "dt,l.", ",¦,e"),
+    ("J.", "¦a\nb\nc", "J.", "a b¦ c"),
+    ("p.", "¦a", "ylp.", "aa¦a"),
+    ("dap.", "¦a\n\nb\n\nc", "dap.", "¦c"),
+    ("di(.", "f(¦a) g(b)", "di(f(l.", "f() g(¦)"),
+    ("ci\".", "\"¦a\" \"b\"", "ci\"x<Esc>3l.", "\"x\" \"¦x\""),
+    ("<C-a>.", "¦1", "<C-a>.", "¦3"),
+    ("vd.", "¦abcdef", "vld.", "¦ef"),
+    ("Vj>.", "¦a\nb", "Vj>.", "    ¦a\n    b"),
+    ("R.", "¦abcd", "Rxy<Esc>l.", "xyx¦y"),
+    ("gcc.", "¦a\nb", "gccj.", "# a\n¦# b"),
+    ("d/x<CR>.", "¦a x b x c", "d/x<CR>l.", "x¦x c"),
+    ("<C-v>I.", "¦ab\ncd", "<C-v>jIX<Esc>l.", "X¦Xab\nXXcd"),
+    ("cw with a count, then .", "¦a b c d e", "c2wx<Esc>w.", "x ¦x e"),
+];
+
+const OBJECTS: &[Case] = &[
+    ("diw", "foo b¦ar baz", "diw", "foo ¦ baz"),
+    ("daw", "foo b¦ar baz", "daw", "foo ¦baz"),
+    ("daw at the end takes the space before", "foo b¦ar", "daw", "fo¦o"),
+    ("diw on spaces", "a ¦  b", "diw", "a¦b"),
+    ("d2aw", "¦a b c", "d2aw", "¦c"),
+    ("diW", "a foo.b¦ar b", "diW", "a ¦ b"),
+    ("daW", "a foo.b¦ar b", "daW", "a ¦b"),
+    ("diw with ? in Elixir", "x = vali¦d?(y)", "diw", "x = ¦(y)"),
+    ("di(", "f(a, ¦b)", "di(", "f(¦)"),
+    ("da(", "f(a, ¦b)", "da(", "¦f"),
+    ("dib", "f(a, ¦b)", "dib", "f(¦)"),
+    ("di( on the paren", "f¦(a)", "di(", "f(¦)"),
+    ("ci{", "%{a: ¦1}", "ci{x<Esc>", "%{¦x}"),
+    ("di[", "[1, ¦2]", "di[", "[¦]"),
+    ("di<", "<a ¦b>", "di<", "<¦>"),
+    ("di( over lines is linewise", "f(\n  ¦a,\n  b\n)", "di(", "f(\n¦)"),
+    ("ci( takes the innermost", "f(g(¦x))", "ci(y<Esc>", "f(g(¦y))"),
+    ("2di(", "f(g(¦x))", "2di(", "f(¦)"),
+    ("di\"", "s = \"he¦llo\"", "di\"", "s = \"¦\""),
+    ("da\" takes the space after", "s = \"he¦llo\" x", "da\"", "s = ¦x"),
+    ("di'", "'a¦b'", "di'", "'¦'"),
+    ("ci\" finds the string after the cursor", "¦x = \"ab\"", "ci\"z<Esc>", "x = \"¦z\""),
+    ("di` ", "`a¦b`", "di`", "`¦`"),
+    ("di\" skips escaped quotes", "\"a\\\"¦b\"", "di\"", "\"¦\""),
+    ("dit", "<a>he¦llo</a>", "dit", "<a>¦</a>"),
+    ("dat", "x <a>h¦i</a> y", "dat", "x ¦ y"),
+    ("dit nested", "<a><b>¦x</b></a>", "2dit", "<a>¦</a>"),
+    ("dip", "¦a\nb\n\nc", "dip", "¦\nc"),
+    ("dap", "¦a\nb\n\nc", "dap", "¦c"),
+    ("vi( selects", "f(a¦b)", "vi(", "f(a¦b) <VISUAL>"),
+    ("vi(d", "f(a¦b)", "vi(d", "f(¦)"),
+    ("viwd", "¦foo bar", "viwd", "¦ bar"),
+    ("yi( P", "f(¦ab)", "yi(P", "f(a¦bab)"),
+];
+
+const ELIXIR_SRC: &str = "defmodule A do\n  def f do\n    ¦:ok\n  end\n\n  def g, do: 1\nend";
+
+const ELIXIR: &[Case] = &[
+    ("dae deletes the def", ELIXIR_SRC, "dae", "defmodule A do\n¦\n  def g, do: 1\nend"),
+    ("die deletes the body", ELIXIR_SRC, "die", "defmodule A do\n  def f do\n  ¦end\n\n  def g, do: 1\nend"),
+    ("2dae deletes the module", ELIXIR_SRC, "2dae", "¦"),
+    ("cie changes the body", "def f do\n  ¦:ok\nend", "cie:error<Esc>", "def f do\n  :erro¦r\nend"),
+    ("vae selects the def", ELIXIR_SRC, "vaed", "defmodule A do\n¦\n  def g, do: 1\nend"),
+    ("vaeae grows to the module", ELIXIR_SRC, "vaeaed", "¦"),
+    ("yae p", "¦def f do\n  1\nend", "yaeGp", "def f do\n  1\nend\n¦def f do\n  1\nend"),
+    ("dae on an fn", "x = fn a -> ¦a end", "dae", "x =¦ "),
+    ("die on a one-line fn", "x = fn a -> ¦a end", "die", "x = fn ¦ end"),
+    ("dae on case", "def f do\n  case x do\n    ¦1 -> :a\n  end\nend", "dae", "def f do\n¦end"),
+    ("dae from the def line", "¦def f do\n  1\nend\nx", "dae", "¦x"),
+    ("dae skips do: one-liners", "def m do\n  def g, do: ¦1\nend", "dae", "¦"),
+    ("dae ignores end in strings", "def f do\n  ¦\"end\"\nend\nx", "dae", "¦x"),
+    ("o after do indents", "def f d¦o\nend", "ox<Esc>", "def f do\n  ¦x\nend"),
+    ("Enter after do indents", "  def f d¦o", "A<CR>x<Esc>", "  def f do\n    ¦x"),
+    ("o after -> indents", "case x do\n  1 -¦>", "o:a<Esc>", "case x do\n  1 ->\n    :¦a"),
+];
+
+const ELIXIR_TREE_ONLY: &[Case] = &[
+    ("% on do jumps to end", "def f ¦do\n  1\nend", "%", "def f do\n  1\n¦end"),
+    ("% on end jumps to do", "def f do\n  1\n¦end", "%", "def f ¦do\n  1\nend"),
+    ("d% over do…end", "x = 1\ndef f ¦do\n  1\nend", "d%", "x = 1\ndef f¦ "),
+];
+
+const VISUAL: &[Case] = &[
+    ("v then d", "¦abcd", "vlld", "¦d"),
+    ("v o swaps ends", "a¦bcd", "vllohd", "¦"),
+    ("V d", "a\n¦b\nc", "Vd", "a\n¦c"),
+    ("Vj d", "¦a\nb\nc", "Vjd", "¦c"),
+    ("v y p", "¦ab", "vly$p", "aba¦b"),
+    ("v p replaces", "¦foo bar", "yiwwviwp", "foo fo¦o"),
+    ("multi: v p then p puts the replaced text", "¦foo bar", "yiwwviwp0viwp", "ba¦r foo"),
+    ("v ~", "¦ab", "vl~", "¦AB"),
+    ("v U", "¦ab", "vlU", "¦AB"),
+    ("v u", "¦AB", "vlu", "¦ab"),
+    ("V J", "¦a\nb\nc", "VjjJ", "a b¦ c"),
+    ("v r", "¦abc", "vlrx", "¦xxc"),
+    ("V >", "¦a\nb", "Vj>", "  ¦a\n  b"),
+    ("V 2>", "¦a", "V2>", "    ¦a"),
+    ("v c", "¦abc", "vlcX<Esc>", "¦Xc"),
+    ("V c", "  a\n¦b", "VcX<Esc>", "  a\n¦X"),
+    ("gv", "¦abc", "vl<Esc>gvd", "¦c"),
+    ("v with a count", "¦abcd", "v2ld", "¦d"),
+    ("v $ takes the line break", "a¦bc\nd", "v$d", "a¦d"),
+    ("v iw extends", "¦foo bar baz", "viwiwiwd", "¦ baz"),
+    ("V y keeps lines", "¦a\nb", "Vyjp", "a\nb\n¦a"),
+    ("v x", "¦abc", "vlx", "¦c"),
+    ("V x", "¦a\nb", "Vx", "¦b"),
+    ("v D deletes lines", "a¦b\nc", "vD", "¦c"),
+    ("v I", "a¦bc", "vlIX<Esc>", "a¦Xbc"),
+    ("v A", "a¦bc", "vlAX<Esc>", "abc¦X"),
+    ("v gc", "¦a\nb", "Vjgc", "¦# a\n# b"),
+    ("v :s", "a\n¦a\na", "Vj:s/a/b/<CR>", "a\nb\n¦b"),
+    ("v / extends", "¦ab xy", "v/x<CR>d", "¦y"),
+    ("v then Esc", "¦abc", "vl<Esc>", "a¦bc"),
+    ("v vs V switch", "¦ab\ncd", "vVd", "¦cd"),
+    ("block d", "¦abc\ndef\nghi", "<C-v>jld", "¦c\nf\nghi"),
+    ("block I", "¦abc\ndef", "<C-v>jIX<Esc>", "¦Xabc\nXdef"),
+    ("block A", "¦abc\ndef", "<C-v>jAX<Esc>", "a¦Xbc\ndXef"),
+    ("block $A", "¦ab\nc", "<C-v>j$AX<Esc>", "ab¦X\ncX"),
+    ("block A pads short lines", "¦abc\nd\nabc", "<C-v>jjlAX<Esc>", "ab¦Xc\nd X\nabXc"),
+    ("block c", "¦abc\ndef", "<C-v>jlcX<Esc>", "¦Xc\nXf"),
+    ("block r", "¦ab\ncd", "<C-v>jlrx", "¦xx\nxx"),
+    ("block y p", "¦ab\ncd", "<C-v>jy$p", "ab¦a\ncdc"),
+    ("block o and d", "¦abc\ndef", "<C-v>jlOd", "¦c\nf"),
+    ("block U", "¦ab\ncd", "<C-v>jU", "¦Ab\nCd"),
+    ("block $ d", "a¦bc\nde\nf", "<C-v>j$d", "¦a\nd\nf"),
+];
+
+const UNDO: &[Case] = &[
+    ("u undoes a delete", "¦a b", "dwu", "¦a b"),
+    ("u undoes an insert", "¦", "ifoo<Esc>u", "¦"),
+    ("u undoes cw in one step", "¦a b", "cwxyz<Esc>u", "¦a b"),
+    ("<C-r> redoes", "¦a b", "dwu<C-r>", "¦b"),
+    ("u undoes 3ia in one step", "¦", "3ia<Esc>u", "¦"),
+    ("u undoes a block insert in one step", "¦a\nb", "<C-v>jIX<Esc>u", "¦a\nb"),
+    ("u undoes o in one step", "¦a", "oxyz<Esc>u", "¦a"),
+    ("u undoes . in one step", "¦a b c", "cwx<Esc>w.u", "x ¦b c"),
+    ("2u", "¦abc", "xxx2u", "¦bc"),
+    ("u undoes a macro's changes one by one", "¦abc", "qaxq@au", "¦bc"),
+];
+
+const EX: &[Case] = &[
+    (":3", "¦a\nb\nc", ":3<CR>", "a\nb\n¦c"),
+    (":$", "¦a\nb\n  c", ":$<CR>", "a\nb\n  ¦c"),
+    (":.+1", "¦a\nb\nc", ":.+1<CR>", "a\n¦b\nc"),
+    (":s", "¦foo foo", ":s/foo/bar/<CR>", "¦bar foo"),
+    (":s g", "¦foo foo", ":s/foo/bar/g<CR>", "¦bar bar"),
+    (":%s", "¦a\na", ":%s/a/b/<CR>", "b\n¦b"),
+    (":s &", "¦ab", ":s/a/[&]/<CR>", "¦[a]b"),
+    (":s groups", "¦foo bar", ":s/\\(\\w\\+\\) \\(\\w\\+\\)/\\2 \\1/<CR>", "¦bar foo"),
+    (":s \\u", "¦foo", ":s/f/\\u&/<CR>", "¦Foo"),
+    (":s other delimiter", "¦a/b", ":s#/#-#<CR>", "¦a-b"),
+    (":s i flag", "¦A a", ":s/a/x/gI<CR>", "¦A x"),
+    ("& repeats :s", "¦a a\na", ":s/a/b/<CR>j&", "b a\n¦b"),
+    (":%s with an empty pattern uses the search", "¦x y x", "/x<CR>:%s//z/g<CR>", "¦z y z"),
+    (":d", "¦a\nb", ":d<CR>", "¦b"),
+    (":2,3d", "¦a\nb\nc\nd", ":2,3d<CR>", "a\n¦d"),
+    (":m$", "¦a\nb\nc", ":m$<CR>", "b\nc\n¦a"),
+    (":m0", "a\nb\n¦c", ":m0<CR>", "¦c\na\nb"),
+    (":m+1", "¦a\nb\nc", ":m+1<CR>", "b\n¦a\nc"),
+    (":t.", "¦a\nb", ":t.<CR>", "a\n¦a\nb"),
+    (":>", "¦a", ":><CR>", "  ¦a"),
+    (":j", "¦a\nb", ":j<CR>", "a¦ b"),
+    (":y then p", "¦a\nb", ":y<CR>jp", "a\nb\n¦a"),
+    (":set sw=4", "¦a", ":set sw=4<CR>>>", "    ¦a"),
+    (":'a,'bd", "¦a\nb\nc\nd", "maj:'a,.d<CR>", "¦c\nd"),
+    (": history with Up", "¦a\nb\nc", ":2<CR>:<Up><CR>", "a\n¦b\nc"),
+    (": Esc does nothing", "¦a\nb", ":2<Esc>", "¦a\nb"),
+    (": Backspace", "¦a\nb\nc", ":23<BS><CR>", "a\n¦b\nc"),
+    ("@: repeats", "¦a\nb\nc", ":d<CR>@:", "¦c"),
+];
+
+const MACROS: &[Case] = &[
+    ("q and @", "¦a\nb\nc", "qaA;<Esc>jq@a@@", "a;\nb;\nc¦;"),
+    ("3@a", "¦1\n2\n3\n4", "qaA.<Esc>jq3@a", "1.\n2.\n3.\n4¦."),
+    ("a macro with a count inside", "¦a b c d", "qadwq2@a", "¦d"),
+    ("a macro with a search", "¦x a x a", "qa/a<CR>rbq@a", "x b x ¦b"),
+    ("a macro that inserts", "¦a\nb", "qaIx<Esc>jq@a", "xa\n¦xb"),
+    ("marks move with edits", "a\n¦b", "mbggOx<Esc>'b", "x\na\n¦b"),
+    ("mark in a deleted line goes away", "¦a\nb\nc", "jmakdd'a", "¦b\nc"),
+];
+
+#[test]
+fn motions() {
+    run_cases(MOTIONS, &plain);
+}
+
+#[test]
+fn operators() {
+    run_cases(OPERATORS, &plain);
+}
+
+#[test]
+fn insert_mode() {
+    run_cases(INSERT, &plain);
+}
+
+#[test]
+fn dot_repeat() {
+    run_cases(DOT, &plain);
+}
+
+#[test]
+fn text_objects() {
+    run_cases(OBJECTS, &|s| s.elixir(false));
+}
+
+#[test]
+fn elixir_blocks_by_keywords() {
+    run_cases(ELIXIR, &|s| s.elixir(false));
+}
+
+#[test]
+fn elixir_blocks_by_tree_sitter() {
+    run_cases(ELIXIR, &|s| s.elixir(true));
+    run_cases(ELIXIR_TREE_ONLY, &|s| s.elixir(true));
+}
+
+#[test]
+fn visual_mode() {
+    run_cases(VISUAL, &plain);
+}
+
+#[test]
+fn undo_steps() {
+    run_cases(UNDO, &plain);
+}
+
+#[test]
+fn ex_commands() {
+    run_cases(EX, &plain);
+}
+
+#[test]
+fn macros_and_marks() {
+    run_cases(MACROS, &plain);
+}
+
+/// The insert-mode cases again with the editor typing (as in the app), where the engine
+/// sees only Esc and its own keys.
+#[test]
+fn native_typing() {
+    // Enter, Tab and the arrows are the editor's own there (its indent and completion).
+    let editor_keys = ["Enter keeps the indent", "Tab inserts spaces", "left arrow in insert"];
+    let insert: Vec<Case> = INSERT.iter().filter(|c| !editor_keys.contains(&c.0)).copied().collect();
+    run_cases(&insert, &Sim::native);
+    run_cases(DOT, &Sim::native);
+    run_cases(UNDO, &Sim::native);
+    run_cases(MACROS, &Sim::native);
+}
+
+/// Counts: the suite has the 150+ cases the ticket asks for.
+#[test]
+fn case_count() {
+    let n = [MOTIONS, OPERATORS, INSERT, DOT, OBJECTS, ELIXIR, ELIXIR_TREE_ONLY, VISUAL, UNDO, EX, MACROS]
+        .iter()
+        .map(|c| c.len())
+        .sum::<usize>();
+    assert!(n >= 150, "{n} cases");
+}
+
+/// Dot-repeat of each operator with each motion family: `{op}{motion}` then `.` on a fresh
+/// copy gives the same as typing the command twice.
+#[test]
+fn dot_repeat_matrix() {
+    let ops = ["d", "c", "y", ">", "<", "gU", "gu", "g~", "gc"];
+    let motions = ["w", "e", "b", "$", "0", "j", "k", "fx", "tx", "iw", "aw", "i(", "a\"", "ip", "}", "G", "l", "h"];
+    let text = "a(b) \"q\" x\n  foo bar x\n\nbaz qux x\nlast line";
+    let mut failures = Vec::new();
+    let mut n = 0;
+    for op in ops {
+        for m in motions {
+            n += 1;
+            let ins = if op == "c" { "Z<Esc>" } else { "" };
+            let start = format!("¦{}", &text[..]);
+            let start = start.replacen("¦", "", 1);
+            let at = text.find("foo").unwrap();
+            let mut before = start.clone();
+            before.insert(at, CUR);
+            let keys_once = format!("{op}{m}{ins}");
+            // Twice by hand, the second from where the first left the cursor.
+            let mut twice = Sim::new(&before);
+            twice.keys(&keys_once);
+            twice.keys(&keys_once);
+            let mut dot = Sim::new(&before);
+            dot.keys(&keys_once);
+            let steps_after_one = dot.undo.len();
+            let after_one = dot.state();
+            dot.keys(".");
+            // A yank is not a change: `.` does nothing.
+            let want = if op == "y" { after_one } else { twice.state() };
+            if dot.state() != want {
+                failures.push(format!("{keys_once} then .: {:?}, want {want:?}", dot.state()));
+            }
+            if op != "y" && dot.text.to_string() != text && steps_after_one > 1 {
+                failures.push(format!("{keys_once}: {steps_after_one} undo steps"));
+            }
+            if dot.failed_collapses > 0 {
+                failures.push(format!("{keys_once}: a collapse failed"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} of {n} failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn ide_actions_and_leader() {
+    let mut s = Sim::new("¦x");
+    s.keys("gdgrK]d[d<Space>ff<Space>ca<Space>cr");
+    assert_eq!(
+        s.actions,
+        ["GoToDefinition", "FindReferences", "ShowHover", "NextDiagnostic", "PreviousDiagnostic", "QuickOpen", "RefactorThis", "RenameSymbol"]
+    );
+    assert_eq!(s.state(), "¦x");
+}
+
+#[test]
+fn ex_effects() {
+    let mut s = Sim::new("¦x");
+    s.keys(":w<CR>:wq<CR>:x<CR>:q<CR>:q!<CR>:qa<CR>:e lib/app.ex<CR>:wa<CR>ZZ");
+    assert_eq!(
+        s.ex,
+        [
+            ExEffect::Save,
+            ExEffect::SaveClose { if_changed: false },
+            ExEffect::SaveClose { if_changed: true },
+            ExEffect::Close { force: false },
+            ExEffect::Close { force: true },
+            ExEffect::Quit { force: false },
+            ExEffect::Open("lib/app.ex".into()),
+            ExEffect::SaveAll,
+            ExEffect::SaveClose { if_changed: true },
+        ]
+    );
+    let mut d = Sim::new("¦x");
+    d.dirty = true;
+    d.keys(":q<CR>");
+    assert!(d.ex.is_empty());
+    assert!(d.errors[0].starts_with("E37"), "{:?}", d.errors);
+    let mut e = Sim::new("¦x");
+    e.keys(":frob<CR>");
+    assert_eq!(e.errors.len(), 1);
+    assert_eq!(e.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn cmdline_completion() {
+    let mut s = Sim::new("¦x");
+    s.keys(":e lib/app<Tab>");
+    assert_eq!(s.vim.status().cmdline, Some((':', "e lib/app.ex".into())));
+    s.keys("<Tab>");
+    assert_eq!(s.vim.status().cmdline, Some((':', "e lib/app_web.ex".into())));
+    s.keys("<Esc>:noh<Tab>");
+    assert_eq!(s.vim.status().cmdline, Some((':', "nohlsearch".into())));
+    s.keys("<CR>");
+    assert_eq!(s.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn substitute_preview_counts_matches() {
+    let mut s = Sim::new("¦a a\na");
+    s.keys(":%s/a");
+    assert_eq!(s.messages.last().map(String::as_str), Some("3 matches"));
+    s.keys("<Esc>");
+    assert_eq!(s.text.to_string(), "a a\na");
+}
+
+#[test]
+fn status_shows_mode_pending_keys_and_recording() {
+    let mut s = Sim::new("¦abc");
+    assert_eq!(s.vim.status().mode, "NORMAL");
+    s.keys("2d");
+    assert_eq!(s.vim.status().showcmd, "2d");
+    s.keys("<Esc>qa");
+    assert_eq!(s.vim.status().recording, Some('a'));
+    s.keys("vl");
+    assert_eq!(s.vim.status().mode, "VISUAL");
+    s.keys("<Esc>i");
+    assert_eq!(s.vim.status().mode, "INSERT");
+    s.keys("<C-o>");
+    assert_eq!(s.vim.status().mode, "(INSERT)");
+}
+
+#[test]
+fn user_mappings() {
+    // `imap jk <Esc>`: jk leaves insert mode; j alone types j after the timeout.
+    let mut s = Sim::new("¦").map(&["imap jk <Esc>"]);
+    s.keys("ixjk");
+    assert_eq!(s.state(), "¦x");
+    s.keys("aj");
+    assert!(s.vim.needs_timeout());
+    s.vim.timeout();
+    s.run();
+    s.keys("<Esc>");
+    assert_eq!(s.state(), "x¦j");
+    // `jx` is not the mapping: both type.
+    let mut s = Sim::new("¦").map(&["imap jk <Esc>"]);
+    s.keys("ijx<Esc>");
+    assert_eq!(s.state(), "j¦x");
+    // Normal-mode keys, recursive and not, and an action.
+    let mut s = Sim::new("¦a b c").map(&["let mapleader = \",\"", "nnoremap <leader>w dw"]);
+    s.keys(",w");
+    assert_eq!(s.state(), "¦b c");
+    let mut s = Sim::new("¦a b c").map(&["nnoremap <leader>w dw", "nmap Q <leader>w"]);
+    s.keys("Q<C-p>");
+    assert_eq!(s.state(), "¦b c");
+    let mut s = Sim::new("¦a").map(&["nmap <C-p> GoToFile"]);
+    s.keys("<C-p>");
+    assert_eq!(s.actions, ["GoToFile"]);
+    // Recursion stops.
+    let mut s = Sim::new("¦a").map(&["nmap x y", "nmap y x"]);
+    s.keys("x");
+    assert!(s.errors.iter().any(|e| e.starts_with("E223")), "{:?}", s.errors);
+    // The leader waits (no timeout) when nothing shorter is mapped.
+    let mut s = Sim::new("¦a");
+    s.keys("<Space>f");
+    assert!(!s.vim.needs_timeout());
+    assert_eq!(s.vim.status().showcmd, "<Space>f");
+    s.keys("f");
+    assert_eq!(s.actions, ["QuickOpen"]);
+}
+
+#[test]
+fn completion_menu_keys() {
+    let mut s = Sim::new("¦").native();
+    s.keys("i<C-n><C-p>");
+    assert_eq!(s.completion, [1, -1]);
+}
+
+#[test]
+fn native_passthrough_types_without_the_engine() {
+    let mut s = Sim::new("¦").native();
+    s.keys("i");
+    assert!(s.vim.passthrough(Key::ch('x'), &s.text));
+    assert!(!s.vim.passthrough(Key::ESC, &s.text));
+    assert!(!s.vim.passthrough(Key::ctrl('w'), &s.text));
+    // Normal mode never passes keys through.
+    s.keys("<Esc>");
+    assert!(!s.vim.passthrough(Key::ch('x'), &s.text));
+}
+
+#[test]
+fn clipboard_is_the_unnamed_register() {
+    let mut s = Sim::new("¦foo bar");
+    s.keys("yiw");
+    assert_eq!(s.clip.borrow().as_deref(), Some("foo"));
+    // Something else put on the clipboard is what p puts.
+    *s.clip.borrow_mut() = Some("XY".into());
+    s.keys("P");
+    assert_eq!(s.state(), "X¦Yfoo bar");
+    // A yanked line keeps its kind through the clipboard.
+    let mut s = Sim::new("¦a\nb");
+    s.keys("yyjp");
+    assert_eq!(s.state(), "a\nb\n¦a");
+}
+
+#[test]
+fn scroll_commands_move_the_cursor() {
+    let text: String = (0..60).map(|i| format!("l{i}\n")).collect();
+    let mut s = Sim::new(&format!("¦{text}"));
+    s.keys("<C-d>");
+    assert_eq!(s.vim.cursor(), text.find("l10").unwrap());
+    s.keys("<C-f>");
+    assert_eq!(s.vim.cursor(), text.find("l30").unwrap());
+    s.keys("<C-u>");
+    assert_eq!(s.vim.cursor(), text.find("l20").unwrap());
+    s.keys("<C-b>");
+    assert_eq!(s.vim.cursor(), text.find("l0").unwrap());
+}
+
+#[test]
+fn unknown_keys_go_to_the_ide() {
+    let mut s = Sim::new("¦a");
+    let f5 = Key::special(keys::Code::F(5));
+    s.press(f5);
+    s.keys("<Esc>");
+    assert_eq!(s.natives, [f5, Key::ESC]);
+}

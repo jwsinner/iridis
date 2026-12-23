@@ -565,10 +565,10 @@ pub fn blocks_by_keywords(t: &Text, p: usize) -> Vec<Block> {
             stack.push((s, n));
         } else if let Some((os, on)) = stack.pop() {
             let end = s + n;
-            if os <= p && p < end {
-                let l = t.line_of(os);
-                let fn_kw = t.slice(os..os + 2) == "fn";
-                let outer_start = if fn_kw { os } else { t.first_non_blank(l) };
+            let l = t.line_of(os);
+            let fn_kw = t.slice(os..os + 2) == "fn";
+            let outer_start = if fn_kw { os } else { t.first_non_blank(l) };
+            if outer_start <= p && p < end {
                 blocks.push(Block {
                     outer: outer_start..end,
                     inner: os + on..s,

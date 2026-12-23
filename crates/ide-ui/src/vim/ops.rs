@@ -93,7 +93,7 @@ impl Vim {
                         let r = t.line_start(l1)..t.line_end(l2);
                         let new = change_case(&t.slice(r.clone()), op);
                         self.edit(ctx, r, new);
-                        let c = if was_visual { t.line_start(l1) } else { self.cursor };
+                        let c = t.line_start(l1);
                         self.set_cursor(c, t.len());
                     }
                     Region::Block { lines, cols } => {
@@ -248,11 +248,18 @@ impl Vim {
                 }
                 self.store_reg(reg, Why::Delete);
                 let span = t.line_start(lines.0)..t.line_end(lines.1);
+                let first_rest = block_cols(t, lines.0, cols.0, cols.1).end;
                 self.edit(ctx, span, out);
                 if op == Op::Change {
                     self.block_insert_at(ctx, lines, cols.0, false, false);
                     return;
                 }
+                // Nothing left after the block on its first line: on the last character.
+                let start = if first_rest >= t.line_end(lines.0) && start > t.line_start(lines.0) {
+                    t.prev(start)
+                } else {
+                    start
+                };
                 self.set_cursor(start, t.len());
                 self.finish_command();
             }
@@ -313,8 +320,7 @@ impl Vim {
         // The first non-blank of the first line, in the new text.
         let first_line = new.split('\n').next().unwrap_or("");
         let lead = first_line.len() - first_line.trim_start().len();
-        let c = span.start + lead.min(first_line.len().saturating_sub(1).max(0));
-        let c = if first_line.is_empty() { span.start } else { c };
+        let c = span.start + lead.min(first_line.len().saturating_sub(1));
         self.cursor = c;
         self.expected = Some(c);
         self.emit(Effect::Cursor(c));

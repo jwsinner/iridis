@@ -14,6 +14,7 @@ mod motion;
 mod ops;
 mod register;
 mod search;
+pub mod syntax;
 mod text;
 pub mod textobj;
 
