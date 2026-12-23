@@ -101,6 +101,8 @@ mod remove_flow;
 mod runtime_flow;
 #[path = "workspace_session.rs"]
 mod session_flow;
+#[path = "suspect/workspace_glue.rs"]
+mod suspect_flow;
 #[path = "workspace_terminal.rs"]
 mod terminal_flow;
 #[path = "workspace_tests.rs"]
@@ -186,6 +188,11 @@ pub(crate) enum Aux {
         title: SharedString,
         _sub: Subscription,
     },
+    /// A quick fix's preview (O-02; ADR 0863).
+    FixPreview {
+        view: Entity<crate::suspect::preview::FixPreview>,
+        _sub: Subscription,
+    },
 }
 
 impl Aux {
@@ -203,6 +210,7 @@ impl Aux {
             Aux::Refactor { view } => view.entity_id(),
             Aux::Diagnostics { view, .. } => view.entity_id(),
             Aux::Readable { view, .. } => view.entity_id(),
+            Aux::FixPreview { view, .. } => view.entity_id(),
         }
     }
 }
@@ -262,6 +270,8 @@ pub struct Workspace {
     /// Generators previewed before they write (C-17).
     generators_ui: generators_flow::GeneratorsUi,
     refactor_ui: refactor_flow::RefactorUi,
+    /// Go to Suspect's card, Ctrl+.'s quick fixes and their preview (O-02).
+    suspect_ui: suspect_flow::SuspectUi,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
@@ -331,6 +341,8 @@ impl Workspace {
         crate::toolchain_ui::bind_keys(cx);
         crate::diagnostics_ui::bind_keys(cx);
         crate::outline::bind_keys(cx);
+        crate::suspect::card::bind_keys(cx);
+        crate::suspect::preview::bind_keys(cx);
         // Last, so its lines win over every default above (ADR 0454).
         crate::keymap::apply(cx);
         crate::editor::register_keys_provider(cx);
@@ -613,6 +625,7 @@ impl Workspace {
             new_project_ui: Default::default(),
             generators_ui: Default::default(),
             refactor_ui: Default::default(),
+            suspect_ui: Default::default(),
             lsp_ui,
             tests_ui,
             runtime,
@@ -701,6 +714,7 @@ impl Workspace {
         self.fetch_reset();
         self.generators_folder_closed();
         self.refactor_ui = Default::default();
+        self.suspect_ui = Default::default();
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -1577,6 +1591,7 @@ impl Workspace {
             }
             Payload::EvalTarget(i) => self.live_pick_target(i, window, cx),
             Payload::Git(pick) => self.git_pick(pick, window, cx),
+            Payload::QuickFix(i) => self.suspect_pick(i, window, cx),
             Payload::Command(i) => {
                 let action = (actions::COMMANDS[i].action)();
                 // Dispatch from the workspace root so the handlers below see it regardless of
@@ -1926,6 +1941,7 @@ impl Render for Workspace {
             Some(Aux::Generate { view }) => view.clone().into_any_element(),
             Some(Aux::Refactor { view }) => view.clone().into_any_element(),
             Some(Aux::Diagnostics { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::FixPreview { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Readable { view, title, .. }) => {
                 let (view, title) = (view.clone(), title.clone());
                 self.render_readable_aux(&view, &title, cx)
@@ -2012,6 +2028,7 @@ impl Render for Workspace {
                 }),
             )
             .map(|el| refactor_flow::on_actions(el, cx))
+            .map(|el| suspect_flow::on_actions(el, cx))
             .map(|el| git_ops_flow::on_actions(el, cx))
             .map(|el| learn_flow::on_actions(el, cx))
             .map(|el| groups_flow::on_actions(el, cx))
@@ -2541,6 +2558,7 @@ impl Render for Workspace {
                     }),
             )
             .child(self.status.clone())
+            .children(self.suspect_overlay())
             .children(self.picker.as_ref().map(|(p, _)| p.clone()))
             .when(perf::diag(), |d| {
                 // Painted last: the end of this frame's layout and paint (P-07 diagnostics).

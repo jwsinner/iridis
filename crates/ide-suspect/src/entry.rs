@@ -135,7 +135,13 @@ fn exception_of(text: &str) -> Option<(String, String)> {
 /// Analyses an entry: a compile diagnostic, an exception or crash, or a test failure.
 /// `None` for anything else.
 pub fn analyze(out: &Output, e: &Entry, src: &dyn Sources) -> Option<Analysis> {
-    let text = out.entry_text(e);
+    analyze_text(&out.entry_text(e), e, src)
+}
+
+/// [`analyze`] with the entry's text already taken (the UI copies the entry and its text
+/// under the readable model's lock, then analyses on a worker).
+pub fn analyze_text(text: &str, e: &Entry, src: &dyn Sources) -> Option<Analysis> {
+    let text = text.to_owned();
     let err = e.error();
     let diagnostic = err.is_some_and(|x| x.diagnostic) || e.kind == Kind::Compile;
     if diagnostic {

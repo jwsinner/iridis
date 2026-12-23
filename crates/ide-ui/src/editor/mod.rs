@@ -35,6 +35,7 @@ mod macro_marks;
 mod refactored;
 mod session_view;
 mod split;
+pub mod suspect;
 mod syntactic;
 pub mod syntax;
 mod test_menu;

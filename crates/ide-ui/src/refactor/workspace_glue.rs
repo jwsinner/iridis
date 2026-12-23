@@ -207,20 +207,60 @@ impl Workspace {
         let state = tab.state.read(cx);
         let (text, at, selection) = (state.text().clone(), state.cursor(), state.selected_range());
         let index = crate::windex::current(&self.index.handle);
+        // Ctrl+. (O-02): the quick fixes for the line's diagnostics (made on the worker
+        // below) and Expert's code actions (asked now, awaited briefly).
+        let quick = kind.is_none().then(|| {
+            let info = self.editors.read(cx).cursor_info(cx)?;
+            let rx = self
+                .editors
+                .update(cx, |e, _| e.lsp_code_actions(&info.path, info.line));
+            let src = self.suspect_sources(cx)?;
+            Some((info, rx, src, self.trust_ui.trusted))
+        });
+        let quick = quick.flatten();
         cx.spawn_in(window, async move |this, cx| {
             let rel2 = rel.clone();
+            let (info, rx, src, trusted) = match quick {
+                Some((i, rx, s, t)) => (Some(i), rx, Some(s), t),
+                None => (None, None, None, false),
+            };
             let found = cx
                 .background_executor()
                 .spawn(async move {
-                    let src = text.to_string();
-                    match kind {
-                        None => Err(ide_refactor::available(&src, selection)),
-                        Some(k) => Ok(spec_for(k, &rel2, &src, at, selection, index.as_deref())),
-                    }
+                    let text_s = text.to_string();
+                    let found = match kind {
+                        None => Err(ide_refactor::available(&text_s, selection)),
+                        Some(k) => Ok(spec_for(k, &rel2, &text_s, at, selection, index.as_deref())),
+                    };
+                    let fixes = match (&info, &src) {
+                        (Some(i), Some(s)) => super::suspect_flow::cursor_offers(i, s, trusted),
+                        _ => Vec::new(),
+                    };
+                    (found, fixes, info, src)
                 })
                 .await;
+            let (found, mut fixes, info, src) = found;
+            if found.is_err() {
+                let actions = Workspace::suspect_await_lsp(rx, cx).await;
+                if let (Some(info), Some(src)) = (&info, &src) {
+                    let text_of = |p: &Path| -> Option<Arc<str>> {
+                        if p == info.path {
+                            Some(info.text.clone())
+                        } else {
+                            ide_suspect::Sources::read(src, &src.rel(p))
+                        }
+                    };
+                    for a in &actions {
+                        if let Some(o) =
+                            crate::suspect::offer_of_code_action(a, &text_of, src.root())
+                        {
+                            fixes.push((o, None));
+                        }
+                    }
+                }
+            }
             this.update_in(cx, |this, window, cx| match found {
-                Err(offers) => this.refactor_picker(offers, window, cx),
+                Err(offers) => this.refactor_picker(offers, fixes, window, cx),
                 Ok(Err(why)) => this.status_notice(why, cx),
                 Ok(Ok(spec)) => this.show_refactor(spec, &root, t0, window, cx),
             })
@@ -229,18 +269,48 @@ impl Workspace {
         .detach();
     }
 
-    /// Ctrl/Cmd+.: the refactorings, those that do not apply here disabled with why.
+    /// Ctrl/Cmd+.: the quick fixes at the cursor (Iridis's, N-01's, the tools' and
+    /// Expert's; O-02, ADR 0861), then the refactorings (those that do not apply here
+    /// disabled with why), then Expert's other code actions.
     fn refactor_picker(
         &mut self,
         offers: Vec<(Kind, Option<&'static str>)>,
+        fixes: Vec<(crate::suspect::Offer, Option<ide_mix::explain::Explanation>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // What applies here first (Enter takes it), the rest after with why not.
+        // Quick fixes first, the runnable ones first; Expert's refactorings last.
+        let mut fixes = fixes;
+        crate::suspect::dedup_by(&mut fixes, |(o, _)| o);
+        fixes.sort_by_key(|(o, _)| (!o.quick, o.disabled.is_some()));
+        let fix_row = |i: usize, o: &crate::suspect::Offer| {
+            let mut detail = match &o.label {
+                Some(_) => format!("{} · {}", o.badge(), o.origin),
+                None => o.origin.to_owned(),
+            };
+            if let Some(l) = o.label.as_ref().filter(|_| o.is_likely()) {
+                detail.push_str(" — ");
+                detail.push_str(&l.why);
+            }
+            PickerItem {
+                label_start: 0,
+                label: SharedString::from(o.title.clone()),
+                detail: detail.into(),
+                right: SharedString::new_static(""),
+                badge: if o.quick { "✓" } else { "" },
+                payload: Payload::QuickFix(i),
+                disabled: o.disabled.clone().map(SharedString::from),
+            }
+        };
+        let mut aliases = Vec::new();
+        let mut items: Vec<PickerItem> = Vec::new();
+        for (i, (o, _)) in fixes.iter().enumerate().filter(|(_, (o, _))| o.quick) {
+            aliases.push("quick fix");
+            items.push(fix_row(i, o));
+        }
         let mut offers = offers;
         offers.sort_by_key(|(_, why)| why.is_some());
-        let mut aliases = Vec::new();
-        let items: Vec<PickerItem> = offers
+        let refactors: Vec<PickerItem> = offers
             .into_iter()
             .filter_map(|(k, why)| {
                 let name = action_of(k).name();
@@ -260,6 +330,12 @@ impl Workspace {
                 })
             })
             .collect();
+        items.extend(refactors);
+        for (i, (o, _)) in fixes.iter().enumerate().filter(|(_, (o, _))| !o.quick) {
+            aliases.push("refactor expert");
+            items.push(fix_row(i, o));
+        }
+        self.suspect_set_picker(fixes);
         self.show_picker(
             PickerMode::Refactor,
             PickerSource::Palette(Arc::from(items), aliases),

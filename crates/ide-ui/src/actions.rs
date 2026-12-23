@@ -26,6 +26,8 @@ actions!(
         ConvertPipeToCalls,
         ConvertToPipe,
         UndoLastRefactoring,
+        // Actionable errors (O-02; ADR 0861): the last error's suspect line and its fixes.
+        GoToSuspect,
         Save,
         CloseTab,
         QuickOpen,
@@ -311,12 +313,16 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("shift-f12", FindReferences, ws),
         // Refactoring (C-19; ADR 0547): IntelliJ's Shift+F6 and VS Code's F2 (in the
-        // editor; F2 in Files renames the file) rename; Ctrl/Cmd+. lists what applies at
-        // the cursor (over the editor's own code-action key: Iridis has no code actions).
+        // editor; F2 in Files renames the file) rename; Ctrl/Cmd+. lists the quick fixes
+        // at the cursor, then the refactorings (O-02; ADR 0861; over the editor's own
+        // code-action key).
         KeyBinding::new("shift-f6", RenameSymbol, ws),
         KeyBinding::new("f2", RenameSymbol, Some(EDITOR)),
         KeyBinding::new(sk!("."), RefactorThis, ws),
         KeyBinding::new(sk!("."), RefactorThis, Some(EDITOR)),
+        // Go to Suspect (O-02): F4, free in every keymap Iridis ships.
+        KeyBinding::new("f4", GoToSuspect, ws),
+        KeyBinding::new("f4", GoToSuspect, Some(EDITOR)),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "ctrl--"
@@ -1011,9 +1017,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Refactor This…",
-        aliases: "refactor code actions quick fix extract inline pipe alias",
+        aliases: "refactor code actions quick fix fixes extract inline pipe alias",
         shortcut: "Ctrl+.",
         action: || Box::new(RefactorThis),
+    },
+    CommandSpec {
+        name: "Go to Suspect",
+        aliases: "error crash failure jump suspect line fix actionable why",
+        shortcut: "F4",
+        action: || Box::new(GoToSuspect),
     },
     CommandSpec {
         name: "Extract Function…",

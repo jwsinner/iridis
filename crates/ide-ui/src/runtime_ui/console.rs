@@ -49,6 +49,11 @@ pub enum ConsoleEvent {
     Recompile,
     /// A crash card's Show Process (its registered name; O-01).
     ShowProcess(String),
+    /// Go to Suspect for an entry of the output (O-02).
+    Suspect(ide_output::EntryId),
+    /// The failed-recompile notice's Go to Suspect and Fix (O-02; C-10).
+    RecompileSuspect,
+    RecompileFix,
 }
 
 /// See the module docs.
@@ -65,7 +70,18 @@ pub struct ConsoleView {
     wake: Option<Task<()>>,
     /// The run's reload state and whether it takes Recompile (C-10; set by the workspace).
     reload: Option<(ide_mix::reload::Status, bool)>,
+    /// The failed-recompile notice (O-02; set by the workspace).
+    failed: Option<FailedNotice>,
     _subs: Vec<Subscription>,
+}
+
+/// The failed-recompile notice: what failed and where, and whether a fix is offered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FailedNotice {
+    /// "Recompile failed: lib/shop/cart.ex:42, missing `end` (likely after line 37)".
+    pub text: SharedString,
+    /// The first fix's title, for the Fix button.
+    pub fix: Option<SharedString>,
 }
 
 impl EventEmitter<ConsoleEvent> for ConsoleView {}
@@ -105,6 +121,7 @@ impl ConsoleView {
                     cx.emit(ConsoleEvent::ShowProcess(name.clone()))
                 }
                 ReadableEvent::Notice(n) => cx.emit(ConsoleEvent::Notice(n.clone())),
+                ReadableEvent::Suspect(id) => cx.emit(ConsoleEvent::Suspect(*id)),
             }),
         ];
         Self {
@@ -117,6 +134,7 @@ impl ConsoleView {
             focus_term: false,
             wake: None,
             reload: None,
+            failed: None,
             _subs: subs,
         }
     }
@@ -145,6 +163,80 @@ impl ConsoleView {
             self.reload = reload;
             cx.notify();
         }
+    }
+
+    /// The failed-recompile notice (`None` clears it).
+    pub fn set_failed(&mut self, failed: Option<FailedNotice>, cx: &mut Context<Self>) {
+        if self.failed != failed {
+            self.failed = failed;
+            cx.notify();
+        }
+    }
+
+    /// The IEx run's terminal session (its text is the compile error's source).
+    pub fn term_session(&self, cx: &App) -> Option<Arc<ide_term::session::Session>> {
+        self.term
+            .as_ref()
+            .map(|(_, v, _)| v.read(cx).session().clone())
+    }
+
+    fn failed_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::{space, ui};
+        use gpui_kit::component::Sizable as _;
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        let f = self.failed.as_ref()?;
+        let p = *crate::design::colors(cx);
+        Some(
+            ui::banner(ui::Tone::Danger, gpui_kit::assets::IconName::CircleX, cx)
+                .px(space::S2)
+                .py(space::S1)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_small()
+                                .child(crate::suspect::card::code_text(&f.text, &p)),
+                        )
+                        .child(
+                            div().text_caption().text_color(p.text_muted).child(
+                                "The app keeps running its old code until a compile succeeds.",
+                            ),
+                        ),
+                )
+                .child(
+                    Button::new("console-suspect")
+                        .label("Go to Suspect")
+                        .icon(gpui_kit::component::Icon::new(
+                            gpui_kit::assets::IconName::Crosshair,
+                        ))
+                        .outline()
+                        .xsmall()
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(ConsoleEvent::RecompileSuspect)),
+                        ),
+                )
+                .when_some(f.fix.clone(), |d, fix| {
+                    d.child(
+                        Button::new("console-fix")
+                            .label("Fix…")
+                            .icon(gpui_kit::component::Icon::new(
+                                gpui_kit::assets::IconName::Wrench,
+                            ))
+                            .primary()
+                            .xsmall()
+                            .tooltip(fix)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ConsoleEvent::RecompileFix)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// Where the IEx terminal's links are looked up (the workspace's [`Roots`]).
@@ -386,6 +478,7 @@ impl Render for ConsoleView {
                 .into_any_element();
         };
         let header = self.header(cx);
+        let failed = self.failed_notice(cx);
         let body = match console {
             ConsoleData::Log(_) => div()
                 .flex_1()
@@ -399,6 +492,7 @@ impl Render for ConsoleView {
             .flex()
             .flex_col()
             .child(header)
+            .children(failed)
             .child(body)
             .into_any_element()
     }
