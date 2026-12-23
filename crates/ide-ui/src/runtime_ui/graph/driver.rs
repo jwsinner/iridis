@@ -13,7 +13,10 @@
 //!   times, and writes the frame and layout timings to `IRIDIS_PERF_GRAPH_OUT` as JSON.
 //!
 //! Each mode logs `perf: graph: shot <mode>` when the window shows what it is for (the
-//! screenshot scripts wait for that line). The driver never quits; its container does.
+//! screenshot scripts wait for that line). The driver never quits (its container does),
+//! except `measure` in a perf-e2e run (`IRIDIS_TRACE`): its JSON's `metrics` are the
+//! `graph-otp-lab-10k` scenario's samples, then the app writes its trace and quits (ADR
+//! 0931).
 //! `IRIDIS_PERF_GRAPH_CHILDREN=<n>` raises the tree's per-supervisor listing limit (500)
 //! for the run, so a 10,000-worker lab VM gives the graph 10,000 nodes.
 
@@ -129,6 +132,17 @@ pub fn fifty_source(round: usize) -> &'static str {
     }
 }
 
+/// The `measure` driver's links phase (ADR 0936): a process outside the tree links to
+/// every worker under WorkerSup (trapping exits, so the refresh rounds' stops do not reach
+/// it), so the overlay of WorkerSup's subtree has an edge per worker. It exits normally on
+/// `:stop`, which takes the workers with it to no one: a normal exit is not propagated.
+pub const LINKER_START: &str = "spawn(fn ->\n  Process.register(self(), :iridis_perf_linker)\n  Process.flag(:trap_exit, true)\n  \
+     for {_, pid, _, _} <- DynamicSupervisor.which_children(OtpLab.WorkerSup), do: Process.link(pid)\n  \
+     receive do\n    :stop -> :ok\n  end\nend)\n:ok";
+
+/// Ends [`LINKER_START`]'s process.
+pub const LINKER_STOP: &str = "send(:iridis_perf_linker, :stop)\n:ok";
+
 pub const FRAMES: u32 = 240;
 
 /// The camera phases of `measure`: a name, a zoom, and a pan per frame (screen pixels).
@@ -138,6 +152,18 @@ pub const PHASES: &[(&str, f32, f32)] = &[
     ("text", 1.0, 7.),
     ("sweep", 0.0, 0.),
 ];
+
+/// `v` (µs) as a JSON list of milliseconds.
+pub fn ms_list(v: &[u32]) -> String {
+    let mut s = String::with_capacity(v.len() * 7);
+    for (i, us) in v.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!("{:.3}", f64::from(*us) / 1000.));
+    }
+    s
+}
 
 /// p50, p95 and max of `v` (µs).
 pub fn summary(v: &[u32]) -> (u32, u32, u32) {
@@ -162,5 +188,11 @@ mod tests {
         assert_eq!(summary(&[]), (0, 0, 0));
         let v: Vec<u32> = (1..=100).collect();
         assert_eq!(summary(&v), (51, 95, 100));
+    }
+
+    #[test]
+    fn samples_are_listed_in_milliseconds() {
+        assert_eq!(ms_list(&[]), "");
+        assert_eq!(ms_list(&[740, 1500]), "0.740,1.500");
     }
 }

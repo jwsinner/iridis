@@ -5,7 +5,8 @@
 //! UI; the UI kicks the feed thread, which recognises the new complete lines), and a
 //! thread appends `<file>` to it at full speed in 4 KiB chunks, the way a pipe reader does.
 //! When every line is shown it logs one `perf: log.flood …` line (and writes JSON to
-//! `IRIDIS_PERF_LOG_FLOOD_OUT` if set), then quits:
+//! `IRIDIS_PERF_LOG_FLOOD_OUT` if set, whose `metrics` are the `log-flood-50k` perf-e2e
+//! scenario's samples, ADR 0931; in such a run the trace is written then), then quits:
 //!
 //! - **frame work**: the view's own work per frame: `render`, and the rows it lays out
 //!   (the list's processor), wall time;
@@ -154,6 +155,7 @@ pub fn report(p: &Producer, raw: bool) -> (String, String) {
         pct(&mut work, 95.0),
         work.last().copied().unwrap_or(0.0),
     );
+    let frames_each = each;
     let mut lat: Vec<f64> = Vec::with_capacity(p.pushes.len());
     let mut j = 0;
     for &(lines, at) in &p.pushes {
@@ -165,6 +167,11 @@ pub fn report(p: &Producer, raw: bool) -> (String, String) {
         }
     }
     let shown_all = lat.len() == p.pushes.len();
+    let lat_each = lat
+        .iter()
+        .map(|l| format!("{l:.3}"))
+        .collect::<Vec<_>>()
+        .join(",");
     let (l50, l95, lmax) = (
         pct(&mut lat, 50.0),
         pct(&mut lat, 95.0),
@@ -186,15 +193,18 @@ pub fn report(p: &Producer, raw: bool) -> (String, String) {
     );
     let json = format!(
         "{{\"mode\":\"{mode}\",\"rate\":\"{}\",\"lines\":{},\"append_s\":{secs:.4},\"frames\":{n_frames},\
-         \"frame_work_ms\":{{\"p50\":{w50:.3},\"p95\":{w95:.3},\"max\":{wmax:.3},\"each\":[{each}]}},\
+         \"frame_work_ms\":{{\"p50\":{w50:.3},\"p95\":{w95:.3},\"max\":{wmax:.3},\"each\":[{frames_each}]}},\
          \"latency_ms\":{{\"p50\":{l50:.2},\"p95\":{l95:.2},\"max\":{lmax:.2}}},\
          \"all_shown\":{shown_all},\
          \"append_us_per_chunk\":{{\"p50\":{a50:.2},\"p95\":{a95:.2}}},\
-         \"append_total_ms\":{app_total:.2},\"chunks\":{}}}\n",
+         \"append_total_ms\":{app_total:.2},\"chunks\":{},\
+         \"metrics\":{{\"log.flood.frame\":[{frames_each}],\"log.flood.latency\":[{lat_each}]}}}}\n",
         std::env::var("IRIDIS_PERF_LOG_FLOOD_RATE").unwrap_or_else(|_| "full".into()),
         p.lines,
         p.append_ns.len()
     );
+    // A perf-e2e run's trace (renderer, suite counters): the driver quits right after.
+    crate::perf::write_trace();
     (line, json)
 }
 

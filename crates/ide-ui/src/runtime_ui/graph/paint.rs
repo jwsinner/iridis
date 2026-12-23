@@ -62,6 +62,10 @@ const EDGE_DIM: f32 = 0.35;
 /// Satellite pills of the links overlay (world units).
 const SAT_W: f32 = 120.;
 const SAT_H: f32 = 22.;
+/// Most overlay edges drawn in one frame: the first on screen, nearest the selection
+/// first. Each is a stroked curve binned into tiles (about 3 µs); a hub linked to 10,000
+/// workers would cost 30 ms a frame (ADR 0936).
+pub const OVERLAY_DRAWN: usize = 1_000;
 /// Most accessibility nodes listed (the visible cards first).
 const A11Y_MAX: usize = 400;
 
@@ -1187,7 +1191,11 @@ impl GraphView {
                 _ => None,
             }
         };
+        let mut drawn = 0;
         for e in &self.overlay.edges {
+            if drawn == OVERLAY_DRAWN {
+                break;
+            }
             if (e.from as usize) >= n {
                 continue;
             }
@@ -1195,9 +1203,7 @@ impl GraphView {
                 continue;
             };
             let col = if e.monitor { c.warning } else { c.accent };
-            let mut path = PathBuilder::stroke(wpx(if e.monitor { 1.5 } else { 2. }));
             let (sa, sb) = (scr(a), scr(b));
-            path.move_to(sa);
             // A gentle arc so links and monitors between the same pair stay apart.
             let (mx, my) = (
                 (f32::from(sa.x) + f32::from(sb.x)) / 2.,
@@ -1209,11 +1215,44 @@ impl GraphView {
             );
             let bend = if e.monitor { 0.18 } else { -0.12 };
             let ctrl = point(wpx(mx - dy * bend), wpx(my + dx * bend));
-            path.curve_to(sb, ctrl);
+            // Culled like the cards: a curve stays inside the box of its three points, so
+            // an edge whose box misses the canvas is not built (a whole subtree's overlay
+            // can hold thousands; ADR 0936).
+            let xs = [sa.x, sb.x, ctrl.x].map(f32::from);
+            let ys = [sa.y, sb.y, ctrl.y].map(f32::from);
+            let (x0, x1) = (xs[0].min(xs[1]).min(xs[2]), xs[0].max(xs[1]).max(xs[2]));
+            let (y0, y1) = (ys[0].min(ys[1]).min(ys[2]), ys[0].max(ys[1]).max(ys[2]));
+            let view = self.paint.bounds;
+            if x1 < f32::from(view.left())
+                || x0 > f32::from(view.right())
+                || y1 < f32::from(view.top())
+                || y0 > f32::from(view.bottom())
+            {
+                continue;
+            }
+            // Only the part near the canvas is stroked (a far end can be tens of thousands
+            // of pixels away when zoomed in).
+            let pt = |p: Point<Pixels>| Pt {
+                x: f32::from(p.x),
+                y: f32::from(p.y),
+            };
+            let grown = Rect {
+                x: f32::from(view.left()) - 4.,
+                y: f32::from(view.top()) - 4.,
+                w: f32::from(view.size.width) + 8.,
+                h: f32::from(view.size.height) + 8.,
+            };
+            let Some((a, k, b)) = scene::clip_quad(pt(sa), pt(ctrl), pt(sb), grown) else {
+                continue;
+            };
+            let mut path = PathBuilder::stroke(wpx(if e.monitor { 1.5 } else { 2. }));
+            path.move_to(point(wpx(a.x), wpx(a.y)));
+            path.curve_to(point(wpx(b.x), wpx(b.y)), point(wpx(k.x), wpx(k.y)));
             if let Ok(p) = path.build() {
                 window.paint_path(p, col);
             }
             quads += 1;
+            drawn += 1;
         }
         for (i, s) in self.overlay.satellites.iter().enumerate() {
             let p = scr(Pt {

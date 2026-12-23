@@ -72,10 +72,15 @@ const FIRST_ZOOM: f32 = 0.8;
 const TOOLBAR_SEARCH_W: f32 = 200.;
 const HOVER_W: f32 = 300.;
 const HOVER_OFFSET: f32 = 16.;
-/// Processes asked for in the links overlay (the selected one and its subtree's, at most).
 /// Models of graphs this large are built on a worker on refresh.
 const ASYNC_MIN: usize = 1500;
-const OVERLAY_PIDS: usize = 32;
+/// Processes asked for in the links overlay: the selected one and its shown subtree's,
+/// nearest first, at most (ADR 0936).
+const OVERLAY_MAX: usize = 10_000;
+/// Processes per PROCESSES request of the overlay (64 references each, [`OVERLAY_BUDGET`]).
+const OVERLAY_CHUNK: usize = 1_000;
+/// Byte budget of one overlay request.
+const OVERLAY_BUDGET: u32 = 1 << 20;
 
 /// OTP's and Elixir's own applications: Kill is refused there (killing one of their
 /// processes can stop the VM).
@@ -219,6 +224,10 @@ pub struct Overlay {
     pub satellites: Vec<Satellite>,
     /// Non-process targets (ports), counted.
     pub other: u32,
+    /// Processes asked for, and how many the shown subtree has (more than asked: capped
+    /// at [`OVERLAY_MAX`]).
+    pub asked: usize,
+    pub subtree: usize,
     serial: u64,
 }
 
@@ -674,6 +683,10 @@ impl GraphView {
         out.push_str(&format!(
             "  \"nodes\": {nodes},\n  \"tree_rows\": {rows},\n  \"rows_missing\": {missing},\n  \"rows_folded\": {folded},\n  \"phases\": [\n"
         ));
+        // perf-e2e samples (ADR 0931): the frames of the camera phase with the worst p95,
+        // and the "fifty" refreshes' UI-thread times.
+        let mut worst: (u32, Vec<u32>) = (0, Vec::new());
+        let mut fifty: Vec<u32> = Vec::new();
         for (i, &(name, _, _)) in driver::PHASES.iter().enumerate() {
             this.update(cx, |this, cx| {
                 this.stats.frame_us.clear();
@@ -693,8 +706,12 @@ impl GraphView {
             }
             let (s, c, quads, texts) = this
                 .update(cx, |this, _| {
+                    let s = driver::summary(&this.stats.frame_us);
+                    if s.1 >= worst.0 {
+                        worst = (s.1, this.stats.frame_us.clone());
+                    }
                     (
-                        driver::summary(&this.stats.frame_us),
+                        s,
                         driver::summary(&this.stats.frame_cpu_us),
                         this.stats.quads,
                         this.stats.texts,
@@ -721,13 +738,86 @@ impl GraphView {
                 if i + 1 < driver::PHASES.len() { "," } else { "" }
             ));
         }
+        // The links overlay of the node with the most children (WorkerSup's 10,000;
+        // ADR 0936), each linked to one process outside the tree, then the sweep again
+        // with its edges drawn. Informational: not part of `runtime.graph.frame`, which
+        // stays the four camera phases.
+        this.update(cx, |_, cx| {
+            cx.emit(GraphEvent::DriverEval(driver::LINKER_START.into()));
+        })
+        .ok();
+        wait(2000).await;
+        let started = Instant::now();
+        let asked = this
+            .update(cx, |this, cx| {
+                let v = (0..this.model.len() as u32).max_by_key(|&v| this.model.children(v).len());
+                this.sel = v;
+                this.selected = v.map(|v| this.model.nodes[v as usize].key);
+                this.overlay.on = true;
+                this.load_overlay(cx);
+                cx.notify();
+                this.overlay.asked
+            })
+            .unwrap_or(0);
+        for _ in 0..600 {
+            wait(100).await;
+            if !this
+                .update(cx, |this, _| this.overlay.loading)
+                .unwrap_or(false)
+            {
+                break;
+            }
+        }
+        let load_ms = started.elapsed().as_millis();
+        this.update(cx, |this, cx| {
+            this.stats.frame_us.clear();
+            this.stats.frame_cpu_us.clear();
+            this.script = Some(Script {
+                phase: driver::PHASES.len() - 1,
+                frame: 0,
+            });
+            cx.notify();
+        })
+        .ok();
+        loop {
+            wait(100).await;
+            if this
+                .update(cx, |this, _| this.script.is_none())
+                .unwrap_or(true)
+            {
+                break;
+            }
+        }
+        let links = this
+            .update(cx, |this, cx| {
+                let s = driver::summary(&this.stats.frame_us);
+                let c = driver::summary(&this.stats.frame_cpu_us);
+                let (edges, error) = (this.overlay.edges.len(), this.overlay.error.clone());
+                this.overlay = Overlay::default();
+                cx.emit(GraphEvent::DriverEval(driver::LINKER_STOP.into()));
+                cx.notify();
+                log::info!(
+                    "perf: graph: links: {asked} processes asked, {edges} edges in {load_ms} ms{}; sweep with the edges: p50 {} µs, p95 {} µs, max {} µs (CPU p95 {} µs)",
+                    error.map(|e| format!(" ({e})")).unwrap_or_default(),
+                    s.0,
+                    s.1,
+                    s.2,
+                    c.1
+                );
+                format!(
+                    "  \"links\": {{\"asked\": {asked}, \"edges\": {edges}, \"load_ms\": {load_ms}, \"wall_us\": [{}, {}, {}], \"cpu_us\": [{}, {}, {}]}},\n",
+                    s.0, s.1, s.2, c.0, c.1, c.2
+                )
+            })
+            .unwrap_or_default();
+        out.push_str("  ],\n");
+        out.push_str(&links);
         // Refreshes: the model is rebuilt from each new tree (relaid only if the structure
         // changed). Two kinds, summarised apart:
         // - "fifty": rounds that start 50 workers under WorkerSup, then stop 50 (50 nodes
         //   arrive or leave), each followed by a refresh;
         // - "subtree": four workers killed at once, which exceeds WorkerSup's restart
         //   intensity (3 in 5 s): WorkerSup itself restarts with 10,000 new workers.
-        out.push_str("  ],\n");
         for kind in ["fifty", "subtree"] {
             this.update(cx, |this, _| {
                 this.stats.build_us.clear();
@@ -768,6 +858,9 @@ impl GraphView {
             }
             let (cpu, bu, rb, tidy, all, n) = this
                 .update(cx, |this, _| {
+                    if kind == "fifty" {
+                        fifty.clone_from(&this.stats.refresh_us);
+                    }
                     (
                         driver::summary(&this.stats.refresh_cpu_us),
                         driver::summary(&this.stats.build_us),
@@ -813,13 +906,39 @@ impl GraphView {
                 if kind == "fifty" { "," } else { "" }
             ));
         }
-        out.push_str("}\n");
+        out.push_str(&format!(
+            "  ,\"metrics\": {{\"runtime.graph.frame\": [{}], \"runtime.graph.layout\": [{}]}}\n}}\n",
+            driver::ms_list(&worst.1),
+            driver::ms_list(&fifty)
+        ));
         if let Some(p) = driver::out()
             && let Err(e) = std::fs::write(&p, out)
         {
             log::warn!("perf: graph: writing {}: {e}", p.display());
         }
         log::info!("perf: graph: shot measure");
+        // A perf-e2e run (a trace file) stops the lab, then ends here, so a scenario
+        // leaves nothing behind; a screenshot run keeps the window and the lab.
+        if crate::perf::e2e_run() {
+            this.update(cx, |this, cx| this.service.update(cx, |s, cx| s.stop(cx)))
+                .ok();
+            for _ in 0..150 {
+                wait(100).await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        this.service
+                            .read(cx)
+                            .slot
+                            .as_ref()
+                            .is_some_and(|s| s.alive())
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+            cx.update(|_, cx| crate::perf::driver_done(cx)).ok();
+        }
     }
 
     /// One frame of the `measure` driver's camera. Returns whether it runs on.
@@ -1524,18 +1643,21 @@ impl GraphView {
             return;
         };
         let n = &self.model.nodes[v as usize];
+        // The selected process and its shown subtree's, breadth first (nearest first).
         let mut pids: Vec<(u32, PidKey)> = Vec::new();
-        if let Some(p) = n.pid {
-            pids.push((v, p));
-        }
-        for &c in self.model.children(v) {
-            if pids.len() >= OVERLAY_PIDS {
-                break;
+        let mut subtree = 0usize;
+        let mut queue = std::collections::VecDeque::from([v]);
+        while let Some(u) = queue.pop_front() {
+            if let Some(p) = self.model.nodes[u as usize].pid {
+                subtree += 1;
+                if pids.len() < OVERLAY_MAX {
+                    pids.push((u, p));
+                }
             }
-            if let Some(p) = self.model.nodes[c as usize].pid {
-                pids.push((c, p));
-            }
+            queue.extend(self.model.children(u).iter().copied());
         }
+        self.overlay.asked = pids.len();
+        self.overlay.subtree = subtree;
         self.overlay.for_key = Some(n.key);
         self.overlay.serial += 1;
         let serial = self.overlay.serial;
@@ -2655,10 +2777,23 @@ impl GraphView {
                 let links = self.overlay.edges.iter().filter(|e| !e.monitor).count();
                 let mons = self.overlay.edges.len() - links;
                 s.push_str(&format!(" · {links} links, {mons} monitors"));
+                if self.overlay.edges.len() > paint::OVERLAY_DRAWN {
+                    s.push_str(&format!(
+                        " (the first {} on screen drawn)",
+                        rows::grouped(paint::OVERLAY_DRAWN as u64)
+                    ));
+                }
                 if self.overlay.other > 0 {
                     s.push_str(&format!(
                         ", {} more (ports or beyond the limit)",
                         self.overlay.other
+                    ));
+                }
+                if self.overlay.subtree > self.overlay.asked {
+                    s.push_str(&format!(
+                        " (the nearest {} of {} processes)",
+                        rows::grouped(self.overlay.asked as u64),
+                        rows::grouped(self.overlay.subtree as u64)
                     ));
                 }
             }
@@ -2839,38 +2974,41 @@ fn links(
     pids: &[(u32, PidKey)],
 ) -> Result<Vec<Found>, String> {
     use ide_runtime::helper::{OwnedPid, ProcRef, ProcessOptions, ProcessSelection};
-    let sel = ProcessSelection::Pids(
-        pids.iter()
-            .map(|(_, p)| OwnedPid {
-                node: node.into(),
-                id: p.id,
-                serial: p.serial,
-                creation: p.creation,
-            })
-            .collect(),
-    );
-    let opts = ProcessOptions {
-        limit: OVERLAY_PIDS as u32,
-        refs_limit: 64,
-        budget: 256 << 10,
-    };
-    let list = client
-        .processes(&sel, &opts)
-        .and_then(|p| p.wait())
-        .map_err(|e| e.to_string())?;
     let conv = |r: &ProcRef| match r {
         ProcRef::Pid(p) => Some(PidKey::of(*p)),
         ProcRef::Term(_) => None,
     };
-    Ok(list
-        .rows
-        .iter()
-        .map(|row| Found {
+    let mut out = Vec::with_capacity(pids.len());
+    // One request per chunk, one after another: a subtree of 10,000 is ten small answers
+    // rather than one that holds the helper (and its byte budget) for all of them.
+    for chunk in pids.chunks(OVERLAY_CHUNK) {
+        let sel = ProcessSelection::Pids(
+            chunk
+                .iter()
+                .map(|(_, p)| OwnedPid {
+                    node: node.into(),
+                    id: p.id,
+                    serial: p.serial,
+                    creation: p.creation,
+                })
+                .collect(),
+        );
+        let opts = ProcessOptions {
+            limit: chunk.len() as u32,
+            refs_limit: 64,
+            budget: OVERLAY_BUDGET,
+        };
+        let list = client
+            .processes(&sel, &opts)
+            .and_then(|p| p.wait())
+            .map_err(|e| e.to_string())?;
+        out.extend(list.rows.iter().map(|row| Found {
             pid: PidKey::of(row.pid),
             links: list.links(row).iter().map(conv).collect(),
             monitors: list.monitors(row).iter().map(conv).collect(),
-        })
-        .collect())
+        }));
+    }
+    Ok(out)
 }
 
 const LEGEND_W: f32 = 236.;

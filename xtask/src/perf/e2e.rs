@@ -18,13 +18,16 @@
 //! git = false                     # true: the copy becomes a git repository (one commit)
 //! git_modify = ["lib/x.ex"]       # with `git`: files changed after the commit (a line added)
 //! state = "cold"                  # none | cold | warm (see below)
-//! env = { IRIDIS_TRUST_FOR_PERF = "1" }
+//! env = { IRIDIS_TRUST_FOR_PERF = "1" }   # values: {project} and {root} (the repository) expand
 //! gui = true                      # Linux without a display: run under a private Xvfb
 //! fixture = "library"             # fixture name used for budget lookups
 //! runs = 5                        # measured runs
 //! warmup = 1                      # unmeasured runs first
 //! timeout_s = 300
 //! exit_after = ["editor.file_visible", "lsp.expert_ready"]  # the app quits once all are reached
+//!                                 #   (optional when every metric is `samples`: the program
+//!                                 #   exits by itself)
+//! samples_env = "IRIDIS_PERF_SAMPLES"  # set to a per-run file the program writes samples to
 //!
 //! [[scenario.metric]]
 //! name = "ttw.s3.cold"
@@ -35,7 +38,18 @@
 //!              ["lsp.expert_spawned", "lsp.expert_ready"]]
 //! requires_toolchain = true       # skipped (with a note) when no `elixir` is on PATH
 //! floor = "floor.ttw_s1"          # a metric of an earlier scenario: report ×floor
+//!
+//! [[scenario.metric]]
+//! name = "framework.build"
+//! samples = true                  # values from the run's samples file, not from the trace
 //! ```
+//!
+//! **Samples** (ADR 0930): a metric measured many times inside one run (a frame, a build,
+//! a refresh) is not a span between two trace events. With `samples = true` the program
+//! writes `{"metrics": {"<metric>": <ms> | [<ms>, …]}}` to the file named by the
+//! scenario's `samples_env` variable; the measured runs' values are pooled and the budget's
+//! percentile is taken over all of them. The trace is still read when the program writes
+//! one (renderer, suite counters).
 //!
 //! **State.** `cold`: every run (warm-ups included) gets a fresh, empty app-data directory
 //! (`IRIDIS_DATA_DIR`: session, logs, ExUnit formatter cache) and the project's build output
@@ -101,6 +115,11 @@ pub enum OneOrMany {
 }
 
 impl OneOrMany {
+    /// No names.
+    fn none() -> OneOrMany {
+        OneOrMany::Many(Vec::new())
+    }
+
     /// The names.
     pub fn names(&self) -> Vec<String> {
         match self {
@@ -195,22 +214,32 @@ pub struct Scenario {
     pub warmup: u32,
     /// Per-run timeout.
     pub timeout_s: u64,
-    /// Phases after which the app writes its trace and exits (all of them).
+    /// Phases after which the app writes its trace and exits (all of them). Empty: the
+    /// program exits by itself (only when every metric is a `samples` metric).
+    #[serde(default = "OneOrMany::none")]
     pub exit_after: OneOrMany,
+    /// The variable the harness sets to each run's samples file (`samples` metrics).
+    #[serde(default)]
+    pub samples_env: Option<String>,
     /// Metrics computed from each trace.
     pub metric: Vec<MetricSpec>,
 }
 
-/// A duration between two trace events.
+/// A duration between two trace events, or values the program measured itself.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricSpec {
     /// Metric name (budget key).
     pub name: String,
-    /// Start event: `launch` or a phase name.
+    /// Start event: `launch` or a phase name (not with `samples`).
+    #[serde(default)]
     pub from: String,
-    /// End event: a phase name, or several (the latest counts).
+    /// End event: a phase name, or several (the latest counts; not with `samples`).
+    #[serde(default = "OneOrMany::none")]
     pub to: OneOrMany,
+    /// The values come from the run's samples file (module docs), in ms.
+    #[serde(default)]
+    pub samples: bool,
     /// Report `<name>.ide` and `<name>.toolchain` too.
     #[serde(default)]
     pub split: bool,
@@ -274,6 +303,29 @@ pub fn load_file(p: &Path) -> Res<Vec<Scenario>> {
         }
         if !s.git_modify.is_empty() && !s.git {
             return Err(format!("scenario {}: `git_modify` needs `git`", s.name));
+        }
+        for m in &s.metric {
+            let spans = !m.from.is_empty() || !m.to.names().is_empty();
+            if m.samples && (spans || m.split || !m.toolchain.is_empty() || s.samples_env.is_none())
+            {
+                return Err(format!(
+                    "scenario {} / {}: a `samples` metric has no `from`, `to`, `split` or \
+                     `toolchain`, and its scenario sets `samples_env`",
+                    s.name, m.name
+                ));
+            }
+            if !m.samples && (m.from.is_empty() || m.to.names().is_empty()) {
+                return Err(format!(
+                    "scenario {} / {}: set `from` and `to` (or `samples = true`)",
+                    s.name, m.name
+                ));
+            }
+        }
+        if s.exit_after.names().is_empty() && s.metric.iter().any(|m| !m.samples) {
+            return Err(format!(
+                "scenario {}: `exit_after` is needed for trace metrics",
+                s.name
+            ));
         }
     }
     Ok(f.scenario)
@@ -593,12 +645,32 @@ struct RunSetup<'a> {
     display: Option<&'a str>,
     /// Renderer environment (ADR 0331).
     gpu_env: &'a [(String, String)],
+    /// This run's samples file, set in the scenario's `samples_env` variable.
+    samples: Option<&'a Path>,
 }
 
 fn expand(arg: &str, project: Option<&Path>) -> String {
+    let arg = arg.replace("{root}", &util::root().to_string_lossy());
     match project {
         Some(p) => arg.replace("{project}", &p.to_string_lossy()),
-        None => arg.to_owned(),
+        None => arg,
+    }
+}
+
+/// The values of `metric` in a samples file's `metrics` object (ms): one number or a list.
+pub fn read_samples(v: &Value, metric: &str) -> Result<Vec<f64>, String> {
+    let x = &v["metrics"][metric];
+    match x {
+        Value::Number(n) => Ok(n.as_f64().into_iter().collect()),
+        Value::Array(a) => a
+            .iter()
+            .map(|e| {
+                e.as_f64()
+                    .ok_or_else(|| format!("{metric}: {e} is not a number"))
+            })
+            .collect(),
+        Value::Null => Err(format!("the samples file has no `metrics.{metric}`")),
+        _ => Err(format!("{metric}: not a number or a list of numbers")),
     }
 }
 
@@ -611,12 +683,18 @@ fn run_once(
     let _ = std::fs::remove_file(trace);
     let mut c = Command::new(exe);
     c.args(setup.args.iter().map(|a| expand(a, setup.project)))
-        .envs(&s.env)
+        .envs(s.env.iter().map(|(k, v)| (k, expand(v, setup.project))))
         .envs(setup.gpu_env.iter().map(|(k, v)| (k, v)))
         .env("IRIDIS_TRACE", trace)
-        .env("IRIDIS_TRACE_EXIT_AFTER", setup.exit_after)
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    if !setup.exit_after.is_empty() {
+        c.env("IRIDIS_TRACE_EXIT_AFTER", setup.exit_after);
+    }
+    if let (Some(var), Some(p)) = (&s.samples_env, setup.samples) {
+        let _ = std::fs::remove_file(p);
+        c.env(var, p);
+    }
     if let Some(d) = setup.data_dir {
         c.env("IRIDIS_DATA_DIR", d);
     }
@@ -641,13 +719,23 @@ fn run_once(
             let _ = child.wait();
             return Err(format!(
                 "scenario {}: timed out after {} s (did the app reach {}?)",
-                s.name, s.timeout_s, setup.exit_after
+                s.name,
+                s.timeout_s,
+                if setup.exit_after.is_empty() {
+                    "its end"
+                } else {
+                    setup.exit_after
+                }
             ));
         }
         std::thread::sleep(Duration::from_millis(2));
     };
     if !status.success() {
         return Err(format!("scenario {}: app exited with {status}", s.name));
+    }
+    if setup.exit_after.is_empty() && !trace.exists() {
+        // A samples-only program without phase markers (an example of another crate).
+        return Ok(BTreeMap::new());
     }
     read_trace(trace)
 }
@@ -1053,7 +1141,8 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             .into_iter()
             .filter(|p| needed.contains(p) || !s.metric.iter().any(|m| m.to.names().contains(p)))
             .collect();
-        if exit.is_empty() || metrics.is_empty() {
+        let self_exiting = s.exit_after.names().is_empty();
+        if (exit.is_empty() && !self_exiting) || metrics.is_empty() {
             notes.push(format!("{}: nothing to measure here", s.name));
             continue;
         }
@@ -1115,6 +1204,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                     Some(d)
                 }
             };
+            let samples_file = dir.join(format!("run-{i}.samples.json"));
             let args = match (&s.prime_args, warmup) {
                 (Some(a), true) => a.as_slice(),
                 _ => s.args.as_slice(),
@@ -1130,6 +1220,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                 exit_after: &exit_after,
                 display: display.as_deref(),
                 gpu_env: &gpu_vars,
+                samples: Some(&samples_file),
             };
             let trace = dir.join(format!("run-{i}.json"));
             let t0 = Instant::now();
@@ -1145,6 +1236,7 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             };
             if s.gui
                 && cfg!(target_os = "linux")
+                && trace.exists()
                 && let Some(r) = read_renderer(&trace)?
             {
                 if !opts.gpu.matches(&r) {
@@ -1159,7 +1251,11 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
                 }
                 renderer.get_or_insert(r);
             }
-            let counts = count_events(&trace)?;
+            let counts = if trace.exists() {
+                count_events(&trace)?
+            } else {
+                BTreeMap::new()
+            };
             suite_runs += 1;
             for (n, (_, _, event, allowed)) in suite_counts.iter_mut().zip(SUITE_COUNTERS) {
                 *n += counted(counts.get(*event).copied().unwrap_or(0), *allowed);
@@ -1175,7 +1271,31 @@ pub fn run(opts: &E2eOpts) -> Res<()> {
             if warmup {
                 continue;
             }
+            let file: Option<Value> = if metrics.iter().any(|m| m.samples) {
+                let text = std::fs::read_to_string(&samples_file).map_err(|e| {
+                    format!(
+                        "scenario {}: run {i}: no samples at {}: {e}",
+                        s.name,
+                        samples_file.display()
+                    )
+                })?;
+                Some(serde_json::from_str(&text).map_err(|e| {
+                    format!(
+                        "scenario {}: run {i}: {}: {e}",
+                        s.name,
+                        samples_file.display()
+                    )
+                })?)
+            } else {
+                None
+            };
             for (m, out) in metrics.iter().zip(samples.iter_mut()) {
+                if let (true, Some(f)) = (m.samples, &file) {
+                    let v = read_samples(f, &m.name)
+                        .map_err(|e| format!("scenario {}: run {i}: {e}", s.name))?;
+                    out.total.extend(v);
+                    continue;
+                }
                 let v =
                     evaluate(m, &ev).map_err(|e| format!("scenario {}: run {i}: {e}", s.name))?;
                 out.total.push(ms(v.total));
@@ -1366,7 +1486,7 @@ mod tests {
             for p in sc.exit_after.names() {
                 assert!(known(&p), "{}: unknown phase {p}", sc.name);
             }
-            for m in &sc.metric {
+            for m in sc.metric.iter().filter(|m| !m.samples) {
                 let mut names = vec![m.from.clone()];
                 names.extend(m.to.names());
                 names.extend(m.toolchain.iter().flatten().cloned());
@@ -1375,6 +1495,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn scenarios(text: &str) -> Res<Vec<Scenario>> {
+        let dir = std::env::temp_dir().join(format!("xtask-e2e-load-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{:x}.toml", text.len()));
+        std::fs::write(&p, text).unwrap();
+        let r = load_file(&p);
+        let _ = std::fs::remove_file(&p);
+        r
+    }
+
+    const SAMPLES_SCENARIO: &str = "[[scenario]]\nname = \"fw\"\npackage = \"ide-index\"\n\
+        example = \"framework_report\"\nfixture = \"phoenix-with-deps\"\nruns = 2\n\
+        timeout_s = 60\nsamples_env = \"IRIDIS_PERF_SAMPLES\"\n\
+        [[scenario.metric]]\nname = \"framework.build\"\nsamples = true\n";
+
+    #[test]
+    fn samples_metrics_need_no_trace_and_a_samples_file() {
+        let s = scenarios(SAMPLES_SCENARIO).unwrap();
+        assert!(s[0].exit_after.names().is_empty());
+        assert!(s[0].metric[0].samples);
+        // A samples metric with a span, or without `samples_env`, is refused.
+        let with_span = SAMPLES_SCENARIO.replace(
+            "samples = true",
+            "samples = true\nfrom = \"launch\"\nto = \"ui.first_frame\"",
+        );
+        assert!(scenarios(&with_span).unwrap_err().contains("samples"));
+        let no_env = SAMPLES_SCENARIO.replace("samples_env = \"IRIDIS_PERF_SAMPLES\"\n", "");
+        assert!(scenarios(&no_env).unwrap_err().contains("samples_env"));
+        // A trace metric needs `from`, `to` and an exit phase.
+        let trace = SAMPLES_SCENARIO.replace("samples = true", "from = \"launch\"");
+        assert!(scenarios(&trace).unwrap_err().contains("`from` and `to`"));
+        let no_exit = SAMPLES_SCENARIO.replace(
+            "samples = true",
+            "from = \"launch\"\nto = \"ui.first_frame\"",
+        );
+        assert!(scenarios(&no_exit).unwrap_err().contains("exit_after"));
+    }
+
+    #[test]
+    fn reads_samples_as_a_number_or_a_list() {
+        let v: Value = serde_json::from_str(
+            r#"{"metrics":{"a":1.5,"b":[1,2.5,3],"c":"x","d":[1,"y"]},"other":7}"#,
+        )
+        .unwrap();
+        assert_eq!(read_samples(&v, "a").unwrap(), vec![1.5]);
+        assert_eq!(read_samples(&v, "b").unwrap(), vec![1.0, 2.5, 3.0]);
+        assert!(read_samples(&v, "c").is_err());
+        assert!(read_samples(&v, "d").is_err());
+        assert!(
+            read_samples(&v, "missing")
+                .unwrap_err()
+                .contains("metrics.missing")
+        );
+    }
+
+    #[test]
+    fn env_values_expand_the_project_and_the_root() {
+        let root = crate::util::root();
+        assert_eq!(
+            expand("{root}/x:{project}/y", Some(Path::new("/p"))),
+            format!("{}/x:/p/y", root.display())
+        );
+        assert_eq!(expand("plain", None), "plain");
     }
 
     #[test]
@@ -1585,6 +1770,7 @@ mod tests {
             name: "ttw.s3.cold".into(),
             from: "launch".into(),
             to: OneOrMany::One("lsp.expert_ready".into()),
+            samples: false,
             split: true,
             toolchain: vec![
                 [
@@ -1613,6 +1799,7 @@ mod tests {
                 "editor.file_visible".into(),
                 "toolchain.resolve.end".into(),
             ]),
+            samples: false,
             split: true,
             toolchain: vec![],
             requires_toolchain: false,

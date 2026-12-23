@@ -120,6 +120,7 @@ fn main() {
     let prefetch = prefetch::start(&startup, token, trust::expert_consent(&trust));
     let trust: trust::Shared = std::sync::Arc::new(std::sync::Mutex::new(trust));
 
+    assets::check_default_icons();
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {

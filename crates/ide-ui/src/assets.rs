@@ -125,6 +125,25 @@ impl AssetSource for AppAssets {
     }
 }
 
+/// Debug builds only (ADR 0939): gpui-kit's default icons are read at run time from the
+/// gpui-kit-assets sources in the cargo registry, at the absolute path fixed when the app
+/// was compiled (rust-embed without `debug-embed`; release builds embed them). When that
+/// path is missing, as in a run container without the registry mounted where the build
+/// container had it, every default icon is blank. Say so once, loudly, on stderr and in
+/// the log, instead of leaving it to screenshots to show. One small file read at start.
+pub fn check_default_icons() {
+    #[cfg(debug_assertions)]
+    if !matches!(Assets.load("icons/search.svg"), Ok(Some(_))) {
+        let msg = "gpui-kit's default icons are missing: this debug build reads them from \
+                   the cargo registry path it was compiled with. Run it where that path \
+                   exists (in Docker: mount $HOME/.cargo at the build container's \
+                   CARGO_HOME, e.g. -v $HOME/.cargo:/cargo:ro), or use a release build. \
+                   See docs/testing/screenshots.md.";
+        log::error!("{msg}");
+        eprintln!("iridis: {msg}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::AssetSource as _;

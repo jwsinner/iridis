@@ -30,7 +30,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("picker.rs", 1),
     ("references.rs", 4),
     ("runtime_ui/console.rs", 1),
-    ("runtime_ui/view.rs", 17),
+    ("runtime_ui/view.rs", 16),
     ("search_panel.rs", 8),
     ("terminal/element.rs", 11),
     ("terminal/panel.rs", 1),

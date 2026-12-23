@@ -2,6 +2,11 @@
 //! project directory. Prints counts and timings; `--routes` lists the static routes.
 //!
 //! Usage: `cargo run --release -p ide-index --example framework_report -- <project> [--routes] [--check FILE] [--runs N]`
+//!
+//! With `IRIDIS_PERF_SAMPLES=<file>` it also writes every timing there as
+//! `{"metrics": {"framework.build": [ms, …], "framework.rebuild": [ms, …]}}`: the
+//! `framework-phoenix` perf-e2e scenario's samples (ADR 0930; budgets `framework.build`
+//! and `framework.rebuild` on phoenix-with-deps).
 
 // HOT-OK: development tool output, not a hot path.
 #![allow(clippy::disallowed_macros)]
@@ -35,6 +40,20 @@ fn main() {
         last = Some(g);
     }
     let f = last.unwrap();
+    if let Some(out) = std::env::var_os("IRIDIS_PERF_SAMPLES").filter(|v| !v.is_empty()) {
+        let list = |v: &[f64]| {
+            v.iter()
+                .map(|x| format!("{x:.4}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let json = format!(
+            "{{\"metrics\":{{\"framework.build\":[{}],\"framework.rebuild\":[{}]}}}}\n",
+            list(&cold),
+            list(&warm)
+        );
+        std::fs::write(&out, json).expect("writable samples file");
+    }
     cold.sort_by(f64::total_cmp);
     warm.sort_by(f64::total_cmp);
     let routes: usize = f.routers().iter().map(|(_, r)| r.routes.len()).sum();
@@ -66,13 +85,16 @@ fn main() {
         f.verified_uses().count(),
     );
     let med = |v: &[f64]| v[v.len() / 2];
+    let p95 = |v: &[f64]| v[((v.len() as f64 - 1.0) * 0.95).round() as usize];
     println!(
-        "  cold build: median {:.2} ms, min {:.2}, max {:.2} ({} runs)\n  unchanged rebuild: median {:.2} ms, min {:.2}, max {:.2}",
+        "  cold build: median {:.2} ms, p95 {:.2}, min {:.2}, max {:.2} ({} runs)\n  unchanged rebuild: median {:.2} ms, p95 {:.2}, min {:.2}, max {:.2}",
         med(&cold),
+        p95(&cold),
         cold[0],
         cold[cold.len() - 1],
         runs,
         med(&warm),
+        p95(&warm),
         warm[0],
         warm[warm.len() - 1]
     );

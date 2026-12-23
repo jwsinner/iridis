@@ -181,6 +181,34 @@ pub fn first_frame(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     reached(Phase::FirstFrame, cx);
 }
 
+/// A perf driver that measures inside one run (many frames, refreshes or lines) has
+/// written its samples (ADR 0930): in a perf-e2e run, which has no exit phase for it,
+/// write the trace now (renderer, suite counters) and quit. Elsewhere (a screenshot run)
+/// nothing happens and the window stays.
+pub fn driver_done(cx: &mut gpui_kit::App) {
+    if write_trace() {
+        log::info!("perf: driver done; trace written, quitting");
+        cx.quit();
+    }
+}
+
+/// A perf-e2e run: the trace goes to a file (`IRIDIS_TRACE`).
+pub fn e2e_run() -> bool {
+    trace::writes_file()
+}
+
+/// Writes a perf-e2e run's trace file now (only with `IRIDIS_TRACE=<file>`). `true` if
+/// this is such a run.
+pub fn write_trace() -> bool {
+    if !trace::writes_file() {
+        return false;
+    }
+    if let Err(e) = trace::finish() {
+        log::warn!("perf: could not write the trace: {e}");
+    }
+    true
+}
+
 /// Quits the app if a perf run is waiting for `phase` and it was already marked (by another
 /// crate, e.g. `ide-lsp` marks [`Phase::ExpertReady`] on its own thread).
 pub fn check_exit(phase: Phase, cx: &mut gpui_kit::App) {

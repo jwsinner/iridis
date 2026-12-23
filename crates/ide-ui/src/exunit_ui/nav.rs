@@ -521,15 +521,10 @@ impl TestsNav {
                     target.clone().filter(|(t, _)| super::debuggable(*t)),
                     |d, (t, title)| {
                         let disabled = self.blocked.is_some();
-                        let tip: SharedString = match &self.blocked {
-                            Some(why) => format!("Disabled: {why}").into(),
-                            None => {
-                                let mut s = String::from("Debug: ");
-                                s.push_str(&run_tip(&self.shared, None, t));
-                                s.push_str("\nwith +D and the debugger (OTP 29+)");
-                                s.into()
-                            }
-                        };
+                        // Built when the tooltip opens, like Run's: `render_rows` holds
+                        // the shared lock, and `run_tip` takes it (a second lock on this
+                        // thread never returns, so the TESTS view froze the app).
+                        let (tip_shared, tip_blocked) = (self.shared.clone(), self.blocked.clone());
                         let title = debug_title(&title);
                         d.child(
                             div()
@@ -546,7 +541,8 @@ impl TestsNav {
                                     fg
                                 }))
                                 .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                    let tip = debug_tip(&tip_shared, tip_blocked.as_ref(), t);
+                                    gpui_kit::component::tooltip::Tooltip::new(tip)
                                         .build(window, cx)
                                 })
                                 .on_click(cx.listener(move |_, _, _, cx| {
@@ -841,6 +837,18 @@ pub fn run_tip(shared: &SharedRef, blocked: Option<&SharedString>, target: Targe
             t.into()
         }
         Err(e) => format!("Cannot run: {e}").into(),
+    }
+}
+
+/// The tooltip of a Debug button: the command it debugs, or why not.
+fn debug_tip(shared: &SharedRef, blocked: Option<&SharedString>, target: Target) -> SharedString {
+    match blocked {
+        Some(why) => format!("Disabled: {why}").into(),
+        None => format!(
+            "Debug: {}\nwith +D and the debugger (OTP 29+)",
+            run_tip(shared, None, target)
+        )
+        .into(),
     }
 }
 

@@ -32,6 +32,8 @@ const COL_PID: f32 = 84.;
 const COL_MEM: f32 = 64.;
 const COL_MBOX: f32 = 52.;
 const COL_REDS: f32 = 84.;
+/// The details pane's key column.
+const DETAIL_KEY_W: f32 = 110.;
 
 actions!(runtime_view, [CloseRuntime]);
 
@@ -1572,6 +1574,8 @@ impl RuntimeView {
         let attached = svc.client().is_some();
         let module = self.selected_module(cx);
         let mut lines: Vec<(&'static str, String)> = Vec::new();
+        // A note in place of the process table's values (wrapped, muted; never cut).
+        let mut note: Option<(&'static str, &'static str)> = None;
         if let Some(Selected::Tree(id)) = self.selected
             && let Some(n) = svc.tree.tree.get(id)
         {
@@ -1598,9 +1602,10 @@ impl RuntimeView {
             lines.push(("Reductions", rows::grouped(r.reductions)));
             lines.push(("Links / monitors", format!("{} / {}", r.links, r.monitors)));
         } else {
-            lines.push((
+            note = Some((
                 "Metrics",
-                "not in the process table (open PROCESSES to load it)".to_owned(),
+                "Not in the process table yet. Open PROCESSES to load memory, mailbox and \
+                 reductions.",
             ));
         }
         let can_source = attached && module.is_some();
@@ -1632,9 +1637,37 @@ impl RuntimeView {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().w(px(110.)).flex_none().text_color(muted).child(k))
-                    .child(div().text_color(fg).truncate().child(v))
+                    .child(
+                        div()
+                            .w(px(DETAIL_KEY_W))
+                            .flex_none()
+                            .text_color(muted)
+                            .child(k),
+                    )
+                    .child(div().flex_1().min_w_0().text_color(fg).truncate().child(v))
             }))
+            .when_some(note, |d, (k, v)| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(DETAIL_KEY_W))
+                                .flex_none()
+                                .text_color(muted)
+                                .child(k),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(muted)
+                                .child(v),
+                        ),
+                )
+            })
             .when_some(src_label, |d, s| {
                 d.child(div().text_color(link).truncate().child(s))
             })
