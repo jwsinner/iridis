@@ -7,7 +7,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 ## Not in the alpha yet
 
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
-- Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
 - Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 - Attach to remote and distributed nodes [DBG-11]
@@ -30,6 +29,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Readable output: errors, crash reports and logs without the flood [O-01]
 - Git: stage, commit, blame, branches [C-09b]
 - Credo and Dialyzer in Problems [C-22]
+- Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
@@ -106,6 +106,18 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - An IDE perf scenario for Credo on save (`perf/*.toml` is lead-only).
 - A save during a run can leave the next result's positions one save behind until the coalesced follow-up run lands.
 - A diagnostic popover stays open when the pointer leaves the editor straight from a squiggle (gpui-kit closes it on the next move over the text). This is not new: N-01's explained popovers do the same.
+
+### Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
+
+- The O-01 request-entry link from a route row.
+- HEEx checks for files that are not open.
+- Per-router and per-repo Mix commands: the first router and the first repo are used.
+- `ecto.rollback --to`/`--all` and `migrate --step`.
+- Routes from unsaved edits: the facts are read after save.
+- Hover for attr docs.
+- Components from dependencies other than LiveView.
+- A perf scenario for the framework build (`perf/*.toml` is lead-only).
+- Only the generated Phoenix layouts have been tested. Routers that build routes with their own macros show "Library macro" rows until Check with `mix phx.routes` runs.
 
 ### End-to-end journeys, soak and crash recovery [F-03a]
 

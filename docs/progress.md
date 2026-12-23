@@ -2086,3 +2086,88 @@ Running log of ticket work, decisions and deviations, newest first.
   - fmt, check-budgets (43), xtask (73), check-hot, known-limitations, deny, ide-mix tests, check-macos;
   - Windows xwin clippy for ide-mix and ide-ui;
   - ide-ui clippy and tests in Docker: 267 passed, 2 ignored.
+
+## 2026-12-23 — C-23 done on Linux (ADRs 0890–0909)
+
+- **C-23 done on Linux** (ADRs 0890–0909; README "Phoenix routes, HEEx and Ecto (C-23)" check steps 1–10 on macOS and Windows; screenshots `docs/demo/img/c23-*.png`). Phoenix routes, HEEx navigation and checks, Ecto schemas and migrations.
+  - **Framework facts** (ADRs 0890, 0891): `ide_index::framework`, the first framework adapter, shaped for FW-01.
+    - Activation by `mix.lock` package (`phoenix`, `phoenix_live_view`, `ecto`, `ecto_sql`).
+    - A pass separate from the cold index: walk the project, prefilter files by byte markers, run tree-sitter rules on the few that match, reuse unchanged files by size and mtime, and use up to 4 threads past 64 files. It also reads `Phoenix.Component` from `deps/`.
+    - Built off the UI thread after the first index publish and after relevant saves (150 ms debounce), then swapped in as one `Arc` (ADR 0904).
+    - Static, so routes, HEEx navigation and the schema browser work in an untrusted folder.
+  - **Routes** (ADRs 0892, 0899, 0905):
+    - The rules mirror Phoenix's macros:
+      - `scope` (path, alias and keyword forms, `alias: false`, `host:`) and `pipe_through`;
+      - verbs and `match`;
+      - `resources` (only/except, singleton, param, nesting with `:<name>_id`, Phoenix's action order);
+      - `live`, `live_session`, `forward`, aliases and endpoint sockets;
+      - `Mix.env()`, `config_env()` and `compile_env` conditions evaluated for dev, and `for` over literal lists.
+    - An unknown route-like macro (`live_dashboard`) is kept as a "Library macro" row, and `mix phx.routes` lists its expansion under it.
+    - Check with `mix phx.routes` compares the two row by row. Dev-excluded rows and macro expansions count as agreement.
+    - Rows go to the action (`action/2` from the workspace index), a LiveView's `mount` or a plug's `call`. Find Uses lists the `~p` uses in REFERENCES.
+  - **`~p`** (ADR 0896): a byte scan of every source and template, matched by segments (literal over parameter). F12 on a `~p` path opens its route.
+  - **HEEx** (ADRs 0893, 0894, 0897):
+    - **Definition:** F12 on `<.component>`, `<Mod.component>`, an attribute or a slot opens its `def`, `attr` or `slot`.
+    - **Resolution** follows the module's own components, its imports and what `use` injects (quotes followed through `unquote`), and aliases. It includes `Phoenix.Component`'s own `attr.(…)` declarations.
+    - **Completion:** components after `<.`, attributes (required first, with type, default and `:global` includes) and slots after `<:`. It is answered before Expert, which does not resolve function components. It opens on `.`, `:` and space only, so ordinary keystrokes do no new work.
+    - **Checks:** Phoenix's own rules and messages (undefined attribute, missing required attribute or slot, undefined slot, global given directly; slot attributes). They run on the background executor when typing pauses, when a tab opens and when the facts change, and land in Problems as **Phoenix**.
+  - **Ecto** (ADRs 0895, 0898, 0900, 0901, 0906):
+    - **Schemas:** fields, with implied foreign keys (`@foreign_key_type`) and timestamps marked; associations, embeds, changesets and the migrations that touch the table.
+    - **Migrations:**
+      - Rows come from the files (version, name, tables and operations), with state from `mix ecto.migrations`: up, down, no file or unknown.
+      - Failures are reported in plain words (database unreachable or missing, credentials, no repo).
+      - Migrate and Roll Back One each open a dialog first. It shows the folder, the exact command (`MIX_ENV=dev mix ecto.rollback --step 1`), which migrations it touches, and a warning for rollback. The status is read again after a run.
+      - New Migration opens the C-17 generator dialog.
+    - All Mix runs are user jobs in the queue, started by a user action, listed in the RUN dock, and never run untrusted. The one automatic run is a single Status when Migrations first opens in a trusted folder.
+  - **UI** (ADRs 0902, 0903):
+    - One Phoenix view in the editor area with Routes, Schemas and Migrations tabs.
+    - Uniform-list tables, a filter (⌘F / Ctrl+F), detail strips and empty states that say why.
+    - A Restricted Mode banner with Trust Folder….
+    - Seven palette commands.
+    - New icons: Database, Route, Table.
+  - **Acceptance** (gated `crates/ide-mix/tests/phoenix_ecto.rs`, ADR 0907): on `fixtures/phoenix` plus the C-23 overlay (`crates/ide-index/tests/framework/overlay`) and a file of bad calls, packages from the local Hex cache (`HEX_OFFLINE=1`; hex.pm never contacted), and Postgres in a throwaway `c23-pg` container on a non-default port:
+    - The compiler's Phoenix component warnings equal the static checks as a set.
+    - `mix phx.routes` agrees: 28 matched, 1 not in dev.
+    - `mix ecto.migrations` gives `[up, up, down]` with the static versions. Roll Back One gives `[up, down, down]`, and Migrate gives all up.
+    - Passed on Elixir 1.20.5 / OTP 29.2 (21.6 s) and 1.19.7 / OTP 28.5 (22.8 s).
+    - In the app (Xvfb): 28 routes matched in the view, schema detail, migration status, the rollback confirmation, HEEx completion and Problems; screenshots in both themes.
+  - **Icons in screenshots** (ADR 0908): C-22's missing default icons came from the environment. Debug builds read gpui-kit-assets' icons at run time from `$CARGO_MANIFEST_DIR/assets` (rust-embed without `debug-embed`), which is `/cargo/registry/...` when built in the Docker build image. The run container did not mount the registry there. Mounting `$HOME/.cargo:/cargo:ro` fixes it, and release builds are unaffected. The C-23 screenshots show every icon.
+  - **Measured:**
+    - **Framework build** (release `framework_report`, 20 runs, load 2.6):
+      - phoenix-with-deps (1,186 files, 333 parsed, 408 routes, 512 components, 233 migrations): cold median 39.5 ms, unchanged rebuild 4.0 ms.
+      - fixtures/phoenix: cold 1.54 ms, unchanged 0.16 ms.
+      - In the app (debug) on the experiment project: 11–20 ms for 40 files, 17 parsed.
+    - **Index budgets, paired main (bbc8798) vs branch runs.** The index code is unchanged; `ide-index` only gains the `framework` module.
+      - `index.cold` (fresh `index_workspace`, 24 pairs): median 14.65 ms vs 14.75 ms, paired difference +0.12 ms.
+      - `index.open_cached` (24 pairs): 7.29 ms vs 7.34 ms (+0.10 ms; budget p95 ≤ 10 ms).
+      - `index.reparse` p95 (parse-3k):
+        - at load 2.6–3.7, 4 pairs: main 0.100–0.119 ms, branch 0.106–0.114 ms (median difference +0.003 ms);
+        - at load 7–16, 7 pairs: main 0.102–0.191 ms, branch 0.108–0.224 ms;
+        - budget 2 ms.
+      - All within noise and far inside their budgets.
+    - **Keystroke path:** nothing new on ordinary keys. `.`, `:` and space look back at most 512 bytes for a HEEx tag. Definition and completion inside HEEx are lookups. The checks run on the background executor.
+  - **Tests:**
+    - Workspace without ide-ui: 1073 passed, 122 ignored. This includes the new `framework_rules` (8) and `phoenix_static` (5).
+    - ide-ui: 271 passed, 2 ignored (main 267 + 2).
+    - xtask: 73 passed.
+    - Gated `phoenix_ecto` passes on 1.19.7 and 1.20.5.
+  - **Checks:** all pass.
+    - fmt.
+    - clippy `-D warnings`: the workspace without ide-ui on the host, ide-ui in Docker, and ide-index, ide-mix and ide-ui for Windows with xwin.
+    - `check-hot`, `perf check-budgets` (43 budgets, valid), `cargo deny check`, `known-limitations --check` and `check-macos`.
+  - **Not landed** (ADR 0909):
+    - The O-01 request-entry link from a route row.
+    - HEEx checks for files that are not open.
+    - Per-router and per-repo Mix commands: the first router and the first repo are used.
+    - `ecto.rollback --to`/`--all` and `migrate --step`.
+    - Routes from unsaved edits: the facts are read after save.
+    - Hover for attr docs.
+    - Components from dependencies other than LiveView.
+    - A perf scenario for the framework build (`perf/*.toml` is lead-only).
+  - **Open:**
+    - The founder's macOS and Windows check (steps 1–10).
+    - Only the generated Phoenix layouts have been tested. Routers that build routes with their own macros show "Library macro" rows until Check with `mix phx.routes` runs.
+  - **For the lead:**
+    - The proposed `framework.build` and `framework.rebuild` budgets are in ADR 0907. They need a producer step before they can go into `perf/budgets.toml`.
+    - No `fixtures/manifest.toml` change is needed.
+    - Re-shoot the C-22 screenshots with `$HOME/.cargo:/cargo:ro` mounted in the run container (ADR 0908).

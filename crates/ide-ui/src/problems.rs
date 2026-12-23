@@ -48,11 +48,18 @@ pub enum Producer {
     Credo,
     /// Dialyzer (Dialyxir).
     Dialyzer,
+    /// Phoenix's component-call checks on HEEx, from the index (C-23).
+    Phoenix,
 }
 
 impl Producer {
     /// Every producer, in the toolbar's order.
-    pub const ALL: [Producer; 3] = [Producer::Expert, Producer::Credo, Producer::Dialyzer];
+    pub const ALL: [Producer; 4] = [
+        Producer::Expert,
+        Producer::Credo,
+        Producer::Dialyzer,
+        Producer::Phoenix,
+    ];
 
     /// The name shown.
     pub fn label(self) -> &'static str {
@@ -60,6 +67,7 @@ impl Producer {
             Producer::Expert => "Expert",
             Producer::Credo => "Credo",
             Producer::Dialyzer => "Dialyzer",
+            Producer::Phoenix => "Phoenix",
         }
     }
 
@@ -306,7 +314,7 @@ pub struct ProblemsPanel {
     rows: Rc<[Row]>,
     counts: Counts,
     /// Shown per producer, after the producer filter (for the toolbar's chips).
-    by_producer: [usize; 3],
+    by_producer: [usize; 4],
     credo_counts: (HashMap<Category, usize>, HashMap<Priority, usize>),
     filter: Filter,
     selected: Option<Key>,
@@ -329,7 +337,7 @@ impl ProblemsPanel {
             files: Vec::new(),
             rows: Rc::from(Vec::new()),
             counts: Counts::default(),
-            by_producer: [0; 3],
+            by_producer: [0; 4],
             credo_counts: Default::default(),
             filter: Filter::default(),
             selected: None,
@@ -351,7 +359,7 @@ impl ProblemsPanel {
 
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
-        let mut by_producer = [0usize; 3];
+        let mut by_producer = [0usize; 4];
         let (mut cats, mut prios) = (HashMap::new(), HashMap::new());
         let mut i = 0;
         while i < self.files.len() {
@@ -655,6 +663,7 @@ impl ProblemsPanel {
                 Producer::Expert => true,
                 Producer::Credo => self.credo.available,
                 Producer::Dialyzer => self.dialyzer.available,
+                Producer::Phoenix => false,
             };
             let n = self.by_producer[producer as usize];
             if !tool_available && n == 0 {

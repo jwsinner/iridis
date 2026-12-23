@@ -6,7 +6,8 @@
 //! diamond (DBG-05), the BEAM-only parts' raise, record and history icons (DBG-07), and
 //! Help's question mark, sparkles, keyboard, archive, text file and shield (F-05a), and
 //! the learning tools' graduation cap and light bulb (N-01), the supervision graph's
-//! filter funnel and links waypoints (E-06), and the pinned tab's pin (B-08). Each
+//! filter funnel and links waypoints (E-06), the pinned tab's pin (B-08), and the Phoenix
+//! view's route, database and table (C-23). Each
 //! extra icon is a few hundred bytes of SVG embedded at compile
 //! time; `AllAssets` would embed all 1,830 (about 1 MiB). The debugger's gutter glyphs (`iridis/*.svg`) are drawn for Iridis
 //! (`debug_ui::gutter::SVGS`).
@@ -39,6 +40,7 @@ gpui_kit::assets::icon_assets!(
         CircleStop,
         Clock,
         CornerDownLeft,
+        Database,
         Diamond,
         Disc,
         FastForward,
@@ -71,12 +73,14 @@ gpui_kit::assets::icon_assets!(
         Pin,
         RedoDot,
         Replace,
+        Route,
         RotateCcw,
         ShieldAlert,
         ShieldCheck,
         Sparkles,
         SquareCheck,
         SquareFunction,
+        Table,
         StepBack,
         StepForward,
         TextCursor,
@@ -172,6 +176,9 @@ mod tests {
             "icons/circle-x.svg",
             "icons/funnel.svg",
             "icons/waypoints.svg",
+            "icons/route.svg",
+            "icons/database.svg",
+            "icons/table.svg",
         ] {
             assert!(matches!(super::AppAssets.load(p), Ok(Some(_))), "{p}");
         }

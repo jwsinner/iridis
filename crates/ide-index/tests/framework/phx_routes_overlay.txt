@@ -1,0 +1,29 @@
+  GET     /                                      ShopWeb.ProductController :index
+  GET     /products                              ShopWeb.ProductController :index
+  GET     /products/new                          ShopWeb.ProductController :new
+  GET     /products/:id                          ShopWeb.ProductController :show
+  POST    /products                              ShopWeb.ProductController :create
+  GET     /products/:product_id/reviews          ShopWeb.ReviewController :index
+  GET     /products/:product_id/reviews/new      ShopWeb.ReviewController :new
+  GET     /products/:product_id/reviews/:id      ShopWeb.ReviewController :show
+  POST    /products/:product_id/reviews          ShopWeb.ReviewController :create
+  DELETE  /products/:product_id/reviews/:id      ShopWeb.ReviewController :delete
+  GET     /account/edit                          ShopWeb.AccountController :edit
+  GET     /account                               ShopWeb.AccountController :show
+  PATCH   /account                               ShopWeb.AccountController :update
+  PUT     /account                               ShopWeb.AccountController :update
+  GET     /live/products                         ShopWeb.ProductLive.Index :index
+  GET     /live/products/:id                     ShopWeb.ProductLive.Show :show
+  GET     /live/products/:id/edit                ShopWeb.ProductLive.Show :edit
+  GET     /admin/reviews                         ShopWeb.Admin.ReviewController :index
+  DELETE  /admin/reviews/:review_id              ShopWeb.Admin.ReviewController :delete
+  GET     /api/products                          ShopWeb.ProductController :index
+  GET     /api/reviews/:id                       ShopWeb.ReviewController :show
+  GET     /api/v2/reviews/:id                    ShopWeb.ReviewController :show
+  *       /api/*path                             ShopWeb.ProductController :not_found
+  *       /health                                ShopWeb.HealthPlug [mode: :plain]
+  GET     /dev/mailbox                           ShopWeb.DevController :mailbox
+  WS      /live/websocket                        Phoenix.LiveView.Socket
+  GET     /live/longpoll                         Phoenix.LiveView.Socket
+  POST    /live/longpoll                         Phoenix.LiveView.Socket
+

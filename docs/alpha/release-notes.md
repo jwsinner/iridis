@@ -102,6 +102,17 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   style your project already uses. Run Dialyzer from the palette or the Problems toolbar.
   The first run builds the PLT, with progress in the status bar; later runs reuse it.
   Saves never hold up a test run, and nothing runs in a folder you haven't trusted.
+- **Phoenix routes, HEEx and Ecto.** Phoenix: Show Routes lists every route with its verb,
+  path, controller or LiveView, action and pipelines, read from your router. Enter opens
+  the action, and Find Uses lists the `~p` paths that point at it. Check with
+  `mix phx.routes` confirms the list. In HEEx, F12 on `<.component>`, an attribute or a
+  slot goes to its declaration, and `~p"/path"` goes to its route. Completion offers a
+  component's attributes and slots, and an unknown or missing attribute is flagged as you
+  type, worded as Phoenix words it. Ecto: Show Schemas shows fields, associations, embeds,
+  changesets and migrations. The Migrations tab shows each migration's status, with Migrate,
+  Roll Back One and New Migration, each shown as the exact command and confirmed before it
+  runs (dev only). Routes, HEEx and schemas work in a folder you haven't trusted; the Mix
+  commands don't run there.
 - **Import from Neovim.** Bring your Neovim mappings, leader and options. Iridis runs
   your Neovim headless, with your consent, downloads blocked and a 10-second limit, or reads
   your init.lua without running anything. You tick what to keep, and it goes into keymap.txt

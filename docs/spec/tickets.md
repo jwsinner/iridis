@@ -1397,7 +1397,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - No run happens in an untrusted folder.
 
 ### C-23 — Phoenix routes, HEEx navigation, Ecto schemas and migrations
-**Status:** ready (alpha; ADR 0711; spec Preview 1 and the Phoenix and Ecto rows) · **Crates:** `ide-index`, `ide-mix`, `ide-ui` · **Budgets:** index budgets unchanged
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-23; ADRs 0890–0909; alpha; ADR 0711; spec Preview 1 and the Phoenix and Ecto rows). Framework facts read from source beside the index (incremental, prefiltered, off the UI thread), so routes, HEEx navigation and schemas work untrusted. A Phoenix view in the editor area has Routes (verb, path, handler, pipelines, uses; go to the action; Find Uses of `~p`; confirmed against `mix phx.routes`), Schemas (fields, associations, embeds, changesets, migrations) and Migrations (status from `mix ecto.migrations`; Migrate, Roll Back One and New Migration, each confirmed with the exact command; dev only). In HEEx: go to component, attr and slot definitions, attr and slot completion, and Phoenix's own call checks in Problems. `~p` goes to its route. Gated tests on Elixir 1.19.7 and 1.20.5 match `mix phx.routes`, the compiler's component warnings and `mix ecto.migrations`, and roll back. Not landed: ADR 0909 · **Crates:** `ide-index`, `ide-mix`, `ide-ui` · **Budgets:** index budgets unchanged (paired runs); framework build proposed in ADR 0907
 
 **Scope:**
 - **Routes explorer:**
