@@ -1498,5 +1498,5 @@ Running log of ticket work, decisions and deviations, newest first.
 - Founder: "I need this alpha to land hard". He also proposed an interactive supervision graph.
 - New alpha tickets: B-07 split groups (ED-01 lists splits as P0, and they were missing), E-06 interactive supervision graph, C-09b git stage/commit/blame/branches, C-22 Credo and Dialyzer, C-23 Phoenix routes, HEEx navigation, Ecto schemas and migrations.
 - DBG-06 and DBG-09 moved into the alpha.
-- Queue after V-01, N-01, DBG-13 and V-02: B-07, E-06, O-01 (readable output, added later the same day), C-09b, C-22, DBG-06, DBG-09, C-23. Then a hardening window with no new features.
+- Queue after V-01, N-01, DBG-13 and V-02: B-07, E-06, O-01 (readable output), O-02 (actionable errors), both added later the same day; C-09b, C-22, DBG-06, DBG-09, C-23. Then a hardening window with no new features.
 - Release notes: C-20 is no longer listed as missing, and has a headline entry. The DBG-06/09 items are no longer listed as missing either, since they are now alpha tickets; update the notes again if either slips.

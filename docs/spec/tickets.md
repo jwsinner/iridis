@@ -1281,6 +1281,63 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - In an instrumented run, structure comes from the Logger handler. In a plain run the text recogniser gives the same entries for the recorded cases.
 - No secret from the redaction canaries appears in a card, a tree or the copy of an entry.
 
+### O-02 — Actionable errors: jump to the suspect line, offer the fix
+**Status:** ready (alpha; founder, 2026-12-23: "help navigate to the closest suspected offending line of code with suggestions on the fix"; ADR 0711) · **Depends on:** O-01 (entries), N-01 (explanation records), C-19 (the edit preview) · **Crates:** `ide-ui`, `ide-mix`, `ide-lsp`, `helper/`, `ide-runtime` (hot: additive only) · **Budgets:** none on the edit path; finding the suspect is lazy, when an entry, notice or problem is shown
+
+**Why:** Elixir already says what went wrong. The IDE can say where to look and what to change, and make the change one key away.
+
+**Principle (spec anti-goal: no AI where compiler and runtime evidence suffice):**
+- Every suspect location and every fix comes from evidence: the compiler's own hint, the exception's data, the stack, the parse tree or the index.
+- Each one carries a label: **certain** (the compiler or runtime said so) or **likely** (a heuristic, which says why).
+- Fixes are previewed edits, applied as one undo step and never applied automatically.
+
+**Scope:**
+- **One key from any error:**
+  - "Go to Suspect" works from an O-01 entry, a crash card, a failed-recompile notice, a test failure or a Problems row. It opens the closest project line, with the fixes in a popover.
+  - Ctrl+. (⌘.) offers quick fixes first, then refactors, as IntelliJ's Alt+Enter does. Expert's own quick-fix code actions are listed there too. Today they are detected but not shown.
+- **Failed recompile in the running app (C-10):** a notice like "Recompile failed: lib/shop/cart.ex:42, missing `end` (likely after line 37)", with Jump and Fix. The app keeps running its old code, and the notice says so.
+- **Compile errors and warnings:**
+  - **Fixes from the compiler's own hints:**
+    - "did you mean" for an undefined function, variable or module, offering each candidate;
+    - unused variable → prefix with `_`;
+    - unused alias or import → remove;
+    - deprecated → the stated replacement;
+    - an undefined module that exists in the index → add the `alias`.
+  - **Missing `end` or mismatched delimiters:** the compiler reports the opening `do` line. The likely spot for the missing `end` is found from the parse tree and from where indentation first goes back to the opening line's level. The fix is to insert `end` there.
+  - **A missing dependency** ("module X is not available" for a module that belongs to a known Hex package): offer Add Dependency (C-12's previewed edit) or Mix: Get Dependencies.
+- **Runtime errors.** The suspect is the top project frame, with extra help per exception:
+  - **`FunctionClauseError`:**
+    - The suspect is the call site, not the function.
+    - The helper re-runs each clause head's pattern and guard against the given arguments, which are taken from the exception or the error entry. That is a pure match, and it runs nothing from the app.
+    - It shows which argument failed which pattern, highlighted in the clause heads.
+    - Fix offers: add a clause for this shape (a stub), or go to the caller.
+  - **`MatchError` and `CaseClauseError`, `WithClauseError`:** point at the `=`, `case` or `with`, and show the value against the pattern.
+    - Fix: add a clause for that value. For `{:error, _}` matched against `{:ok, x}`, offer the `case` / `with` rewrite.
+  - **`KeyError`:** list the keys present, and offer the nearest by edit distance.
+    - For a missing assign, point at the LiveView or controller that renders the template, and offer the `assign`.
+  - **`UndefinedFunctionError`:**
+    - the module isn't loaded → alias or dependency;
+    - a wrong arity → list the arities that exist;
+    - the function is private → offer to make it public.
+  - **`Protocol.UndefinedError` for `nil`:** point at the call, and offer a guard or a nil clause.
+  - **Ecto:**
+    - `Ecto.NoResultsError`: go to the `get!`, and offer `get` with a nil branch.
+    - A missing table or column: offer "Run pending migrations" (C-23).
+    - A connection refused: say whether Postgres is reachable, and offer to show the Repo config.
+- **Test failures:**
+  - For an `assert actual == literal`, offer "Use actual value as expected", showing the diff first.
+  - "Go to Suspect" goes to the first project frame below the test, the code under test, when the stack has one.
+- **Learning:** each fix shows N-01's one-paragraph explanation, so a newcomer learns why the fix works.
+
+**Not in scope:** AI suggestions. An opt-in assistant could consume these labelled records later; that needs its own ADR.
+
+**Acceptance:**
+- A corpus of real errors from the phoenix and learning fixtures, captured on Elixir 1.19 and 1.20, at least 25 cases across the kinds above. Each case has the expected suspect location, label and fix.
+- Every applied fix compiles, or makes the failing test pass, and undoes in one step.
+- A "likely" suspect is at the right line in at least 80 % of the cases with a known answer, and the misses are listed in the ADR.
+- The clause-match check runs no app code: it is a pure pattern and guard evaluation in the helper, with guards limited to the guard-safe built-ins.
+- Ctrl+. shows Expert's quick fixes alongside Iridis's.
+
 ### C-09b — Git: stage, commit, blame, branches
 **Status:** ready (alpha; ADR 0711 widens VC-01) · **Depends on:** C-09 · **Crates:** `ide-git`, `ide-ui` · **Budgets:** status refresh unchanged; blame for a 10,000-line file p95 ≤ 300 ms off the UI thread
 
