@@ -2847,3 +2847,17 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-ui clippy and tests in Docker: 299 passed, 2 ignored.
   - The agent's runs on the same code: journeys 13/13, crash 8/8, check-macos and Windows clippy.
 - **Still open (U-01):** the graph's minimap covers nodes in the canvas's bottom-right corner when the graph is taller than the view.
+
+## 2026-12-23 — Lead: hardening window, Linux side done
+
+- **Release notes** (`docs/alpha/release-notes.md`) gain three items from the hardening batches:
+  - memory and handles stay flat over a 2-hour working session (Linux);
+  - keyboard reach: the Show commands move focus, Escape returns to the editor, and icon buttons have tooltips;
+  - Restricted Mode offers Trust Folder… up front in the views that would run code.
+- **Known limitations:** regenerated, and `--check` passes.
+- **ADR 0711's hardening window, done on Linux:** the 2-hour soak (passed twice: main, then batch G with flat anonymous RSS), the quiet-machine `edit.input` rerun, and batches A–G. Known limitations and the release notes are current.
+- **Waiting on the founder's machines:**
+  - journeys and crash cases on macOS (`cargo xtask journeys` and `crash` on the Apple Silicon Mac, see `docs/testing/journeys-and-soak.md`);
+  - journeys on Windows (builds there, but the reaping checks are skipped; crash and soak need Unix);
+  - the per-feature macOS and Windows checks in the demo READMEs.
+- **Still waiting on founder decisions:** F-01 (signing), F-02 (name and licence) and the tester list.

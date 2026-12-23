@@ -14,10 +14,14 @@ toolchain you use in the terminal.
   second on a laptop. Indexing and the language server catch up in the background.
 - **Safe with code you didn't write.** A folder you haven't trusted runs nothing: no
   `mix`, no compile-time macros, no formatter plugins, no language server. You can still
-  browse, edit, save and search it.
+  browse, edit, save and search it. Views that would run code, such as Debug, Tests and
+  Run, say so up front and offer Trust Folder… instead.
 - **Your toolchain.** Iridis finds Elixir and Erlang/OTP from `.tool-versions`,
   `mise.toml`, asdf, mise or `PATH`. If none is found, Help → Elixir Toolchain… can install
   one in your home directory.
+- **Steady over a working day.** In a 2-hour session of edits, saves, test runs and
+  searches on a real Phoenix project, memory, open files, threads and child processes all
+  stayed flat (measured on Linux).
 
 Supported in this alpha: Elixir 1.19 and 1.20, on OTP 27, 28 and 29, with
 [Expert](https://github.com/expert-lsp/expert) 0.2.6 as the language server. It runs on
@@ -31,6 +35,9 @@ The basics are in place: tabs, project search and replace, Go to File and Go to
 Symbol, the command palette, go to definition, references, hover docs, completion,
 diagnostics, `mix format` on save, a file tree with git status, light and dark themes, and
 a keymap you can edit. When you reopen a project, its tabs and cursors come back.
+Everything is reachable from the keyboard: the Show commands (Show Tests, Show Problems
+and the rest) put the keyboard in their panel, Escape from any panel returns to the
+editor, and every icon-only button has a tooltip with its key.
 
 ### Headline features
 
