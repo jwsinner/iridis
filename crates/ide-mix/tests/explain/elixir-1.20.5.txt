@@ -1,4 +1,4 @@
-# Elixir 1.20.5 / OTP 29 (capture.exs)
+# Elixir 1.20.5 / OTP 29 / Phoenix 1.8.19 (capture.exs)
 
 ## compiler.missing_end
 from: compiler
@@ -221,7 +221,7 @@ key :nmae not found
 from: runtime
 exception: Protocol.UndefinedError
 message:
-protocol Enumerable not implemented for Integer
+protocol Enumerable not implemented for Integer. This protocol is implemented for: Date.Range, File.Stream, Function, GenEvent.Stream, HashDict, HashSet, IO.Stream, List, Map, MapSet, Range, Stream
 
 Got value:
 
@@ -233,6 +233,24 @@ from: runtime
 exception: ArithmeticError
 message:
 bad argument in arithmetic expression
+##end
+
+## runtime.interpolate_tuple
+from: runtime
+exception: Protocol.UndefinedError
+message:
+protocol String.Chars not implemented for Tuple. This protocol is implemented for: Atom, BitString, Date, DateTime, Float, Integer, List, NaiveDateTime, Time, URI, Version, Version.Requirement
+
+Got value:
+
+    {1, 2}
+##end
+
+## runtime.phoenix_no_route
+from: runtime
+exception: Phoenix.Router.NoRouteError
+message:
+no route found for GET /hello/ada (CaptureWeb.Router)
 ##end
 
 ## exunit.pin_assert

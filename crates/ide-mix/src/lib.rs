@@ -59,6 +59,7 @@
 pub mod decl;
 pub mod doctor;
 pub mod env;
+pub mod explain;
 pub mod format;
 pub mod generators;
 pub mod inspect;

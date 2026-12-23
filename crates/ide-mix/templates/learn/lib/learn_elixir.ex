@@ -7,23 +7,23 @@ defmodule LearnElixir do
   the guide page for each.
   """
 
-  @guide "https://hexdocs.pm/elixir/"
+  @lib "lib/learn_elixir/"
+  @web "lib/learn_elixir_web/"
+  @elixir "https://hexdocs.pm/elixir/"
+  @phoenix "https://hexdocs.pm/phoenix/"
 
   @exercises %{
-    1 => {"Pattern matching", "lib/learn_elixir/patterns.ex", @guide <> "pattern-matching.html"},
+    1 => {"Pattern matching", @lib <> "patterns.ex", @elixir <> "pattern-matching.html"},
     2 =>
-      {"Function clauses and guards", "lib/learn_elixir/clauses.ex",
-       @guide <> "modules-and-functions.html"},
-    3 => {"Pipes and Enum", "lib/learn_elixir/pipes.ex", @guide <> "enumerable-and-streams.html"},
-    4 => {"Maps", "lib/learn_elixir/inventory.ex", @guide <> "keywords-and-maps.html"},
-    5 => {"Structs", "lib/learn_elixir/account.ex", @guide <> "structs.html"},
-    6 =>
-      {"Tagged tuples and with", "lib/learn_elixir/signup.ex",
-       @guide <> "docs-tests-and-with.html"},
-    7 => {"Processes and GenServer", "lib/learn_elixir/counter.ex", @guide <> "genservers.html"},
+      {"Function clauses and guards", @lib <> "clauses.ex",
+       @elixir <> "modules-and-functions.html"},
+    3 => {"Pipes and Enum", @lib <> "pipes.ex", @elixir <> "enumerable-and-streams.html"},
+    4 => {"Maps", @lib <> "inventory.ex", @elixir <> "keywords-and-maps.html"},
+    5 => {"Structs", @lib <> "account.ex", @elixir <> "structs.html"},
+    6 => {"Tagged tuples and with", @lib <> "signup.ex", @elixir <> "docs-tests-and-with.html"},
+    7 => {"Processes and GenServer", @lib <> "counter.ex", @elixir <> "genservers.html"},
     8 =>
-      {"A Phoenix route", "lib/learn_elixir_web/controllers/hello_controller.ex",
-       "https://hexdocs.pm/phoenix/routing.html"}
+      {"A Phoenix route", @web <> "controllers/hello_controller.ex", @phoenix <> "routing.html"}
   }
 
   @doc "The title, file and guide page of exercise `number`."

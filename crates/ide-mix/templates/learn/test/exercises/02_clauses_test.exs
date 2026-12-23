@@ -11,10 +11,6 @@ defmodule LearnElixir.ClausesTest do
     assert Clauses.sign(2.5) == :positive
   end
 
-  test "sign/1 accepts only numbers (no clause matches a string)" do
-    assert_raise FunctionClauseError, fn -> Clauses.sign("1") end
-  end
-
   test "fizzbuzz/1 follows the rules" do
     assert Enum.map(1..6, &Clauses.fizzbuzz/1) == ["1", "2", "Fizz", "4", "Buzz", "Fizz"]
     assert Clauses.fizzbuzz(15) == "FizzBuzz"

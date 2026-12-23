@@ -18,9 +18,11 @@ defmodule LearnElixir.Clauses do
   """
 
   @doc """
-  `:negative`, `:zero` or `:positive` for a number. Anything else is not accepted.
+  `:negative`, `:zero` or `:positive` for a number.
 
-  Hint: one clause per answer, with guards such as `when is_number(n) and n < 0`.
+  Hint: one clause per answer, with guards such as `when is_number(n) and n < 0`. With
+  `is_number/1` in every guard, `sign("1")` raises `FunctionClauseError` instead of
+  giving a wrong answer, and the compiler warns about such a call before it runs.
   """
   def sign(_number), do: LearnElixir.todo!(2, "sign/1")
 

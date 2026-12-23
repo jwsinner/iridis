@@ -12,6 +12,10 @@
 # - exunit: each case is a failing ExUnit test run in this VM with a formatter that keeps
 #   the same fields, plus the assertion's message and code for `ExUnit.AssertionError`.
 #
+# Run it once per toolchain (the fixtures are Elixir 1.19.7 / OTP 28 and Elixir 1.20.5 /
+# OTP 29, the 1.20 one with `mix run` in a Learn Elixir project created with the Phoenix
+# exercise, so Phoenix's NoRouteError is recorded too).
+#
 # The file names under /tmp are replaced by `nofile/<case>.ex`, so captures from different
 # machines compare equal.
 
@@ -141,8 +145,28 @@ runtime = [
     %{person | nmae: "Grace"}
   end,
   protocol_enumerable: fn -> Enum.map(Function.identity(42), &(&1 * 2)) end,
-  arithmetic: fn -> Function.identity(1) + Function.identity("1") end
+  arithmetic: fn -> Function.identity(1) + Function.identity("1") end,
+  interpolate_tuple: fn -> "position: #{Function.identity({1, 2})}" end
 ]
+
+# With Phoenix loaded (`mix run capture.exs <out>` in a project that depends on it):
+# the router's error for a path it has no route for.
+runtime =
+  if Code.ensure_loaded?(Phoenix.Router) do
+    defmodule CaptureWeb.Router do
+      use Phoenix.Router
+      get "/", CaptureWeb.PageController, :index
+    end
+
+    runtime ++
+      [
+        phoenix_no_route: fn ->
+          Plug.Test.conn(:get, "/hello/ada") |> CaptureWeb.Router.call(CaptureWeb.Router.init([]))
+        end
+      ]
+  else
+    runtime
+  end
 
 exunit = [
   pin_assert: """
@@ -163,7 +187,13 @@ end
 clean = fn text, file, id -> String.replace(text, file, "nofile/#{id}.ex") end
 
 {:ok, io} = File.open(out, [:write, :utf8])
-IO.write(io, "# Elixir #{System.version()} / OTP #{System.otp_release()} (capture.exs)\n\n")
+phoenix =
+  case Application.spec(:phoenix, :vsn) do
+    nil -> ""
+    vsn -> " / Phoenix #{vsn}"
+  end
+
+IO.write(io, "# Elixir #{System.version()} / OTP #{System.otp_release()}#{phoenix} (capture.exs)\n\n")
 
 for {id, source} <- compiler do
   file = Path.join(dir, "#{id}.ex")
