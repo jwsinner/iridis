@@ -6,7 +6,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
 - Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
@@ -28,6 +27,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - New to Elixir: learn while you work [N-01]
 - Editor split groups [B-08]
 - Readable output: errors, crash reports and logs without the flood [O-01]
+- Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Git: stage, commit, blame, branches [C-09b]
 - Credo and Dialyzer in Problems [C-22]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
