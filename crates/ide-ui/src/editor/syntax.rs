@@ -203,6 +203,17 @@ pub fn factory(parse: SharedParse) -> InputHighlighterFactory {
     })
 }
 
+/// The highlighter factory for another view of an Elixir tab (B-08; ADR 0771): it reads
+/// the owner's parse and never edits it (the owner's highlighter applies every edit once;
+/// the view receives the same edits right after).
+pub fn follower_factory(parse: SharedParse) -> InputHighlighterFactory {
+    Rc::new(move |_language: &str| {
+        let mut h = ElixirHighlighter::new(parse.clone());
+        h.follower = true;
+        Some(Box::new(h) as Box<dyn InputHighlighter>)
+    })
+}
+
 /// Highlight-theme names for ide-index's kinds: the capture names gpui-component's own
 /// tree-sitter highlighter resolves for the same `highlights.scm` captures, so colors match
 /// the theme exactly (modules use `type`, which highlights.scm's `@module` does not have).
@@ -247,6 +258,8 @@ pub struct ElixirHighlighter {
     cache: RefCell<Option<StyleCache>>,
     folds: RefCell<Vec<Fold>>,
     scratch: String,
+    /// Another view's: reads the parse, leaves edits to the owner's highlighter.
+    follower: bool,
 }
 
 impl ElixirHighlighter {
@@ -259,6 +272,7 @@ impl ElixirHighlighter {
             cache: RefCell::new(None),
             folds: RefCell::new(Vec::new()),
             scratch: String::new(),
+            follower: false,
         }
     }
 
@@ -468,6 +482,9 @@ impl InputHighlighter for ElixirHighlighter {
         _window: &mut Window,
         _cx: &mut Context<EditorState>,
     ) {
+        if self.follower {
+            return;
+        }
         match edit {
             Some(e) => {
                 let t0 = crate::perf_edit::active().then(std::time::Instant::now);

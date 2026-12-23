@@ -1568,7 +1568,6 @@ Running log of ticket work, decisions and deviations, newest first.
 
     Every run's buffer hash after typing is the same, so Vim on typed exactly what Vim off did. No budget change is proposed.
   - **Not done:**
-    - Split editors for `:sp`/`:vsp`/`<C-w>` (B-08 builds them on the hook).
     - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
     - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
     - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
@@ -1683,10 +1682,9 @@ Running log of ticket work, decisions and deviations, newest first.
     - Options Iridis has no setting for (relativenumber, scrolloff, wrap, tabstop) are shown, not imported.
     - The dialog has no screenshot yet. Run on Linux with `cargo run`; the GPUI view is not driven by a test.
   - **Open:**
-    - Mappings to features Iridis does not have yet are skipped, with the reason: 85 of a stock LazyVim's 162 leader keys (UI toggles, notification history, git blame and staging, bufferline's tab commands, some pickers).
+    - Mappings to features Iridis does not have yet are skipped, with the reason: 73 of a stock LazyVim's 162 leader keys after B-08 (some UI toggles, notification history, git blame and staging, some pickers).
     - A plugin that opens its own network connection, ignoring proxy settings, is neither blocked nor listed.
     - Keys a plugin defines later than VeryLazy plus 50 ms are missed.
-    - `:sp`/`:vsp`/`<C-w>` mappings import as keys that say "no split editors yet" until B-08.
     - On macOS the IDE's Cmd keys never conflict, so no "takes these keys from the IDE" note appears there.
 
 ## 2026-12-23 — Lead: V-02 merged
@@ -1816,3 +1814,86 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-ui clippy and tests in Docker: 241 passed, 2 ignored;
   - gated `beam_elixir` (release, OTP 29 cell): 3 of 3 passed.
 - Still open: the `session_elixir` step budget is noisy under load, on main too, and goes to the hardening window. The founder's macOS and Windows look at the Watches panel is pending.
+
+## 2026-12-23 — B-08: editor split groups
+
+- **B-08 done on Linux** (ADRs 0770–0784; README "Editor groups (B-08)" check steps 1–11 on macOS and Windows; screenshots `docs/demo/img/b08-two-groups-*.png`, `b08-three-groups-*.png` in both themes, `b08-tab-drag-dark.png` and `b08-after-drop-dark.png`). The editor splits into groups, each with its own tabs.
+  - **Layout** (ADR 0770, `editor/groups.rs`, pure and unit-tested): a tree of splits with fractions. It splits, removes, resizes, equalizes, and finds the neighbour in a direction (largest overlap, then nearest centre). Drawn with flex bases and gpui-kit's divider handle. A divider highlights on hover, drags with a minimum group size, and resets on double-click.
+  - **One file in two groups** (ADRs 0771, 0772): the document keeps one owner `EditorState`, which holds the undo history. Other groups show read-only mirrors that replay each owner edit; selections and scroll are per view. The focused group always shows the owner: focusing a group swaps owner and mirror (text, selections, scroll and folds).
+    - Mirrors follow the owner's highlighting (`syntax::follower_factory`), share its gutter (diagnostics, tests, breakpoints) and copy its git bars.
+    - Sync checks:
+      - a length check after each edit;
+      - a full rope comparison at the typing pause;
+      - a resync on a mismatch and on reload.
+      `perf_edit` counts resyncs.
+  - **Cached group views** (ADR 0773): each group is a `GroupView` entity drawn with `AnyView::cached`, so a keystroke repaints the focused group only.
+    - Fixed while measuring: carets that kept blinking in unfocused editors. `EditorState::focus` starts the blink timer, and only GPUI's blur stops it; GPUI sends no blur for an editor focused and left within one update, or while the window is inactive. Each leaked timer repainted its group every 500 ms.
+    - `editor::focus_editor` now starts the caret only in the editor that still has focus when the update ends, and only while the window is active.
+  - **Focus and the mouse** (ADR 0774): only the focused group's active tab has the accent underline. A click in another group focuses it and keeps the click (cursor placement, selection).
+  - **Commands and keys** (ADR 0776; 28 new actions, each in the palette):
+
+    | Command | Linux and Windows | macOS |
+    |---|---|---|
+    | Split Editor Right | Ctrl+\ | ⌃⌘\ (⌘\ stays Toggle Breakpoint) |
+    | Split Editor Down | Ctrl+K Ctrl+\ | ⌘K ⌘\ |
+    | Focus Group Left/Right/Above/Below | Ctrl+K arrows | ⌘K arrows |
+    | Focus First/Second/Third Group | Ctrl+1/2/3 | ⌘1/2/3 |
+    | Move Tab to Group Left/Right | Ctrl+Alt+Left/Right | ⌃⌘←/→ |
+
+    - Palette only: Move Tab to Group Above/Below (Ctrl+Alt+Up/Down stay Add Cursor), Close Group, Close Other Groups, Reset Group Sizes.
+    - Closing a group's last tab closes the group.
+  - **Tab drag** (ADR 0777): drop a tab on a tab or the strip to move it, or on a group's edge to split there. While dragging, the edge band under the pointer lights up with a half-group preview, and the middle with a framed one.
+  - **Session** (ADR 0775): views are saved in group order, so a file shown twice is listed twice, plus an `editor-groups 1 …` layout line with sizes, active tabs and pins. Restore installs the empty groups before the files load, then places each view.
+    - Checked in the GUI: three groups with a dragged divider (0.36/0.64), quit with Ctrl+Q, reopen. The groups, tabs and sizes came back.
+  - **Panels follow the group** (ADR 0781): any open (go to definition, test failures, debugger stops, search, the file tree) shows the file in the group where it is already visible, else in the focused group.
+  - **Vim** (ADR 0780): a window is a group.
+    - `:sp`, `:vsp`, `:new`, `:vnew`, `:q` and `:close` work on groups, and so do `<C-w>` s/v/n, h/j/k/l, w/W, p/t/b, q/c, o and the new `=`.
+    - `:q` on a mirror closes that view only.
+  - **Tab commands** (ADR 0779): Close Other Tabs, Close Tabs to the Left/Right, First/Last Tab and Pin Tab, in the palette and the tab's right-click menu (with Split Right/Down and Copy Path).
+    - Pinned tabs stay first, show a pin, and survive the close commands.
+    - Closing several unsaved files asks once ("Save changes to N files?").
+  - **Editor toggles** (ADR 0778): Toggle Line Numbers, Whitespace, Indent Guides, Inline Diagnostics and Soft Wrap. They are global, apply to every view, and are kept in settings.txt as `editor.*`.
+  - **Neovim import** (ADR 0782): the tab commands, toggles and window keys now land on these actions. **LazyVim coverage: 86 of 162 (53.1 %)**, up from 71: 60 exact, 26 ≈, 3 as keys, 73 skipped (each names the missing feature). The kickstart and init.vim goldens move their `<C-w>` maps from keys to actions.
+  - **Also fixed:** the breadcrumbs kept showing the previous file after a switch to a file whose cursor facts were cached (also on main; `make_active` now clears the cache).
+  - **Perf** (ADR 0784): `IRIDIS_PERF_EDIT_GROUPS=3|3same` and `IRIDIS_PERF_GROUPS=n` drive groups in the existing in-app driver. Paired runs of main d337e41 and the branch, release, Docker, 6 order-swapped rounds of each mode on llvmpipe and on Intel UHD. Medians, ms:
+
+    | Renderer | Mode | work p95 | frames p95 | open work p95 | inactive renders |
+    |---|---|---:|---:|---:|---:|
+    | llvmpipe | main | 6.04 | 0.36 | 11.16 | – |
+    | llvmpipe | branch, 1 group | 6.15 | 0.37 | 10.77 | 0 |
+    | llvmpipe | branch, 3 groups | 6.12 | 0.37 | 10.93 | 2 |
+    | llvmpipe | branch, 1 file in 3 groups | 8.89 | 0.53 | 10.01 | ~406 |
+    | Intel | main | 5.64 | 0.34 | 9.76 | – |
+    | Intel | branch, 1 group | 5.83 | 0.35 | 10.50 | 0 |
+    | Intel | branch, 3 groups | 5.83 | 0.35 | 10.36 | 2 |
+    | Intel | branch, 1 file in 3 groups | 8.69 | 0.52 | 9.75 | ~407 |
+
+    - Every run typed the same text, with 0 lost frames. The views stayed in sync with 0 resyncs.
+    - The 2 inactive renders are the first keystroke's (the file turns dirty).
+    - With one file in three groups, the two mirrors repaint on each key: +2.7 ms, still under a frame.
+    - **`ttw.s1` with a restored split** (20 pairs, p50): llvmpipe 78.78 (main) / 78.77 (1 group) / 78.52 ms (3 groups restored); Intel 45.96 / 46.29 / 45.58 ms. The paired median differences are within ±0.4 ms.
+    - No budget change is proposed.
+  - **Tests:** the GPUI side (mirrors, restore, drag) has no unit test; it was checked by driving the app and by the perf driver's sync checks. ide-ui 225 pass (main had 219), plus 1 ignored: the layout tree (5) and the toggle settings. ide-nvim 20 + 6 with re-blessed goldens. xtask 72.
+  - **Checks:**
+    - fmt; workspace clippy and tests (without ide-ui);
+    - check-hot; `perf check-budgets` (38, valid); `cargo deny`; known-limitations;
+    - check-macos;
+    - ide-ui clippy and tests in Docker; Windows clippy (xwin) for ide-ui.
+  - **Not done:**
+    - No relative line numbers (gpui-kit draws absolute numbers only) and no zen mode.
+    - Vim mode has no `<C-w>` resize-by-count (`+ - < > _ |`) or window moves (`H J K L`).
+    - Neovim's `set number`/`wrap` options are still shown, not imported as the new toggles.
+  - **Open:**
+    - Mirrors show the owner's gutter and git bars, but not its squiggles, bracket-pair frames or inline values. Hover and completion work in the focused group only.
+    - Events that notify the whole editor area (opening a file, new diagnostics, a tab turning dirty) repaint every group once.
+    - An older build that reads a split session opens each file once, in one group.
+
+## 2026-12-23 — Lead: B-08 merged
+
+- **B-08 merged** (ADRs 0770–0784): editor split groups, owner/mirror views of one file, session restore of the layout, Vim `:sp`/`:vsp`/`<C-w>` on groups, tab commands and pins, and editor toggles. It also fixes leaked caret timers in unfocused editors (ADR 0773).
+- LazyVim coverage is now 86 of 162. Stale V-02 limitation lines about splits are removed, and the miss count is updated to 73.
+- No protected-file changes. `edit.input`, `edit.open` and `ttw.s1` are unchanged in paired runs (ADR 0784). One file open in three groups costs about +2.7 ms per key, still under a frame.
+- Checks on the merged tree:
+  - fmt, check-budgets (40), xtask (72), check-hot, known-limitations, deny, check-macos;
+  - ide-ui clippy and tests in Docker: 247 passed, 2 ignored.
+- ide-nvim failed once (19 of 20), then passed 70 runs in a row. The suspect is the "text file busy" race in `a_hanging_nvim_is_stopped_at_the_limit`, fixed in the next commit.

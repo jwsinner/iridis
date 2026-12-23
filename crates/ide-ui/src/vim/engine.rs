@@ -118,14 +118,14 @@ pub enum ExEffect {
     },
     SaveQuitAll,
     Open(String),
-    /// `:sp`/`:vsp` (`vertical`) and `<C-w>s`/`<C-w>v`, with an optional file: a split
-    /// editor group (B-08's hook; until then the adapter says there are no splits).
+    /// `:sp`/`:vsp` (`vertical`) and `<C-w>s`/`<C-w>v`, with an optional file: a new
+    /// editor group below or to the right (B-08).
     Split {
         vertical: bool,
         path: Option<String>,
     },
     /// A `<C-w>` window command, by its key (`h j k l w W p t b` move, `q c` close, `o`
-    /// only). With one editor group the adapter maps the moves to tabs (B-08's hook).
+    /// only, `=` equal sizes). A window is an editor group (B-08).
     Window(char),
     /// `:e!`: the file from disk again.
     Reload,
@@ -1273,7 +1273,8 @@ impl Vim {
                         path: None,
                     })),
                     Some(
-                        c @ ('h' | 'j' | 'k' | 'l' | 'w' | 'W' | 'p' | 't' | 'b' | 'q' | 'c' | 'o'),
+                        c @ ('h' | 'j' | 'k' | 'l' | 'w' | 'W' | 'p' | 't' | 'b' | 'q' | 'c' | 'o'
+                        | '='),
                     ) => self.emit(Effect::Ex(ExEffect::Window(c))),
                     _ => {}
                 }

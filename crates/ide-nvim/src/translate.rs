@@ -873,6 +873,30 @@ fn classify(
         keys = keys.replace("<Cmd>", ":").replace("<cmd>", ":");
     }
     keys = window_keys(&keys);
+    // A window command is an editor-group action (B-08; ADR 0782), in normal mode.
+    if let Some((action, approx)) = crate::table::window_action(&keys)
+        && target.is_action(action)
+        && modes.iter().all(|m| *m == Mode::Normal)
+    {
+        if let Some(why) = approx {
+            notes.push(format!("≈ {why}"));
+        }
+        return Row {
+            kind: Kind::Mapping,
+            modes,
+            lhs,
+            desc: e.desc.clone(),
+            from: e.from.clone(),
+            outcome: Outcome::Action {
+                action: action.to_owned(),
+                visual: None,
+                approx: approx.map(str::to_owned),
+            },
+            notes,
+            lines: Vec::new(),
+            on: true,
+        };
+    }
     if let Err(why) = target.keys_ok(&keys) {
         return skipped(e, lhs, modes, why);
     }

@@ -1,6 +1,6 @@
 Neovim import report
 Source: Neovim 0.13.0 · lazy.nvim · 32 plugins
-Mappings: 95 mapped to an action, 12 imported as keys, 162 skipped
+Mappings: 114 mapped to an action, 5 imported as keys, 150 skipped
 Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6 select/terminal mode only, 3 options at Neovim's default
 
 ## Leader and options
@@ -23,6 +23,7 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
 ## Mapped to an Iridis action
 [x] n    <leader>,  → QuickOpen  "Buffers"  (LazyVim)
       ≈ Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)
+[x] n    <leader>-  → SplitDown  "Split Window Below"  (init.lua)
 [x] n    <leader>/  → FindInProject  "Grep (Root Dir)"  (LazyVim)
       same as Iridis's default
 [x] n    <leader><Space>  → QuickOpen  "Find Files (Root Dir)"  (LazyVim)
@@ -31,14 +32,23 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
 [x] n    <leader><Tab>[  → PreviousTab  "Previous Tab"  (init.lua)
 [x] n    <leader><Tab>]  → NextTab  "Next Tab"  (init.lua)
 [x] n    <leader><Tab>d  → CloseTab  "Close Tab"  (init.lua)
+[x] n    <leader><Tab>f  → FirstTab  "First Tab"  (init.lua)
+[x] n    <leader><Tab>l  → LastTab  "Last Tab"  (init.lua)
+[x] n    <leader><Tab>o  → CloseOtherTabs  "Close Other Tabs"  (init.lua)
 [x] n    <leader>?  → KeysForThisView  "Buffer Keymaps (which-key)"  (LazyVim)
       same as Iridis's default
 [x] n    <leader>E  → ToggleNavigator  "Explorer Snacks (cwd)"  (init.lua)
 [x] n    <leader>K  → ShowHover  "Keywordprg"  (init.lua)
       ≈ Iridis shows the hover docs (Neovim runs keywordprg)
 [x] n    <leader>bD  → CloseTab  "Delete Buffer and Window"  (init.lua)
+[x] n    <leader>bP  → CloseOtherTabs  "Delete Non-Pinned Buffers"  (init.lua)
+      ≈ closes the other tabs that are not pinned (this one stays)
 [x] n    <leader>bd  → CloseTab  "Delete Buffer"  (LazyVim)
       same as Iridis's default
+[x] n    <leader>bl  → CloseTabsToLeft  "Delete Buffers to the Left"  (init.lua)
+[x] n    <leader>bo  → CloseOtherTabs  "Delete Other Buffers"  (LazyVim)
+[x] n    <leader>bp  → PinTab  "Toggle Pin"  (init.lua)
+[x] n    <leader>br  → CloseTabsToRight  "Delete Buffers to the Right"  (init.lua)
 [x] n    <leader>cA  → RefactorThis  "Source Action"  (LazyVim (LSP))
 [x] nx   <leader>cF  → FormatDocument (visual: FormatSelection)  "Format Injected Langs"  (conform.nvim (LazyVim))
 [x] n    <leader>cS  → FindReferences  "LSP references/definitions/... (Trouble)"  (init.lua)
@@ -123,8 +133,15 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
 [x] n    <leader>uF  → ToggleFormatOnSave  "Toggle Auto Format (Buffer)"  (snacks.nvim)
       ≈ Format on Save, for every file
 [x] n    <leader>ub  → ToggleTheme  "Toggle Dark Background"  (snacks.nvim)
+[x] n    <leader>ud  → ToggleInlineDiagnostics  "Toggle Diagnostics"  (snacks.nvim)
+      ≈ hides the underlines in the text; the gutter and Problems still show them
 [x] n    <leader>uf  → ToggleFormatOnSave  "Toggle Auto Format (Global)"  (snacks.nvim)
       ≈ Format on Save, for every file
+[x] n    <leader>ug  → ToggleIndentGuides  "Toggle Indent Guides"  (snacks.nvim)
+[x] n    <leader>ul  → ToggleLineNumbers  "Toggle Line Numbers"  (snacks.nvim)
+[x] n    <leader>uw  → ToggleSoftWrap  "Toggle Wrap"  (snacks.nvim)
+[x] n    <leader>wd  → CloseTab  "Delete Window"  (init.lua)
+      ≈ closes the group's tab; the group closes with its last tab
 [x] n    <leader>xL  → ToggleProblems  "Location List (Trouble)"  (init.lua)
       ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
 [x] n    <leader>xQ  → ToggleProblems  "Quickfix List (Trouble)"  (init.lua)
@@ -136,9 +153,14 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
       ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
 [x] n    <leader>xx  → ToggleProblems  "Diagnostics (Trouble)"  (init.lua)
       same as Iridis's default
+[x] n    <leader>|  → SplitRight  "Split Window Right"  (init.lua)
 [x] n    <C-/>  → ShowTerminal  "Terminal (Root Dir)"  (LazyVim)
       takes these keys from the IDE's Toggle Comment
 [x] n    <C-_>  → ShowTerminal  "which_key_ignore"  (LazyVim)
+[x] n    <C-h>  → FocusGroupLeft  "Go to Left Window"  (init.lua)
+[x] n    <C-j>  → FocusGroupDown  "Go to Lower Window"  (init.lua)
+[x] n    <C-k>  → FocusGroupUp  "Go to Upper Window"  (init.lua)
+[x] n    <C-l>  → FocusGroupRight  "Go to Right Window"  (init.lua)
 [x] nxi  <C-s>  → Save  "Save File"  (init.lua)
 [x] n    <C-w><Space>  → KeysForThisView  "Window Hydra Mode (which-key)"  (LazyVim)
 [x] n    H  → PreviousTab  "Prev Buffer"  (init.lua)
@@ -177,36 +199,21 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
       same as Iridis's default
 
 ## Imported as keys
-[x] n    <leader>-  keys <C-w>s  "Split Window Below"  (init.lua)
 [x] n    <leader>s"  keys :registers<CR>  "Registers"  (LazyVim)
 [x] n    <leader>sm  keys :marks<CR>  "Marks"  (LazyVim)
 [x] n    <leader>ur  keys :noh<CR>  "Redraw / Clear hlsearch / Diff Update"  (init.lua)
-[x] n    <leader>wd  keys <C-w>c  "Delete Window"  (init.lua)
-[x] n    <leader>|  keys <C-w>v  "Split Window Right"  (init.lua)
-[x] n    <C-h>  keys <C-w>h  "Go to Left Window"  (init.lua)
-[x] n    <C-j>  keys <C-w>j  "Go to Lower Window"  (init.lua)
-[x] n    <C-k>  keys <C-w>k  "Go to Upper Window"  (init.lua)
-[x] n    <C-l>  keys <C-w>l  "Go to Right Window"  (init.lua)
 [x] x    <lt>  keys <lt>gv  (init.lua)
 [x] x    >  keys >gv  (init.lua)
 
 ## Skipped
 [ ] n    <leader>.  skipped: Iridis has no scratch buffers  "Toggle Scratch Buffer"  (LazyVim)
 [ ] n    <leader>:  skipped: Iridis has no command or search history picker  "Command History"  (LazyVim)
-[ ] n    <leader><Tab>f  skipped: Iridis has no command for this tab move yet  "First Tab"  (init.lua)
-[ ] n    <leader><Tab>l  skipped: Iridis has no command for this tab move yet  "Last Tab"  (init.lua)
-[ ] n    <leader><Tab>o  skipped: Iridis has no command for this tab move yet  "Close Other Tabs"  (init.lua)
 [ ] n    <leader>L  skipped: lazy.nvim and LazyVim's own windows: Iridis has no plugins  "LazyVim Changelog"  (LazyVim)
 [ ] n    <leader>S  skipped: Iridis has no scratch buffers  "Select Scratch Buffer"  (LazyVim)
 [ ] n    <leader>`  skipped: Vim mode has no alternate file (:e #) yet  "Switch to Other Buffer"  (init.lua)
-[ ] n    <leader>bP  skipped: bufferline's tab management has no Iridis equivalent  "Delete Non-Pinned Buffers"  (init.lua)
 [ ] n    <leader>bb  skipped: Vim mode has no alternate file (:e #) yet  "Switch to Other Buffer"  (init.lua)
 [ ] n    <leader>bi  skipped: bufferline's tab management has no Iridis equivalent  "Delete Invisible Buffers"  (LazyVim)
 [ ] n    <leader>bj  skipped: bufferline's tab management has no Iridis equivalent  "Pick Buffer"  (init.lua)
-[ ] n    <leader>bl  skipped: bufferline's tab management has no Iridis equivalent  "Delete Buffers to the Left"  (init.lua)
-[ ] n    <leader>bo  skipped: Iridis has no Close Other Tabs yet  "Delete Other Buffers"  (LazyVim)
-[ ] n    <leader>bp  skipped: bufferline's tab management has no Iridis equivalent  "Toggle Pin"  (init.lua)
-[ ] n    <leader>br  skipped: bufferline's tab management has no Iridis equivalent  "Delete Buffers to the Right"  (init.lua)
 [ ] n    <leader>cC  skipped: Expert shows no code lenses or inlay hints in Iridis yet  "Refresh & Display Codelens"  (Neovim (LSP))
 [ ] n    <leader>cR  skipped: Iridis renames files from the file tree (F2), not the editor, for now  "Rename File"  (LazyVim (LSP))
 [ ] nx   <leader>cc  skipped: Expert shows no code lenses or inlay hints in Iridis yet  "Run Codelens"  (Neovim (LSP))
@@ -257,21 +264,17 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
 [ ] n    <leader>uA  skipped: Iridis has no setting for this toggle yet  "Toggle Tabline"  (snacks.nvim)
 [ ] n    <leader>uD  skipped: Iridis has no setting for this toggle yet  "Toggle Dimming"  (snacks.nvim)
 [ ] n    <leader>uI  skipped: Neovim's syntax inspector  "Inspect Tree"  (LazyVim)
-[ ] n    <leader>uL  skipped: Iridis has no setting for this toggle yet  "Toggle Relative Number"  (snacks.nvim)
+[ ] n    <leader>uL  skipped: Iridis has no relative line numbers yet  "Toggle Relative Number"  (snacks.nvim)
 [ ] n    <leader>uS  skipped: Iridis has no setting for this toggle yet  "Toggle Smooth Scroll"  (snacks.nvim)
 [ ] n    <leader>uT  skipped: Iridis has no setting for this toggle yet  "Toggle Treesitter Highlight"  (snacks.nvim)
 [ ] n    <leader>uZ  skipped: Iridis has no setting for this toggle yet  "Toggle Zoom Mode"  (snacks.nvim)
 [ ] n    <leader>ua  skipped: Iridis has no setting for this toggle yet  "Toggle Animations"  (snacks.nvim)
 [ ] n    <leader>uc  skipped: Iridis has no setting for this toggle yet  "Toggle Conceal Level"  (snacks.nvim)
-[ ] n    <leader>ud  skipped: Iridis has no setting for this toggle yet  "Toggle Diagnostics"  (snacks.nvim)
-[ ] n    <leader>ug  skipped: Iridis has no setting for this toggle yet  "Toggle Indent Guides"  (snacks.nvim)
 [ ] n    <leader>uh  skipped: Iridis has no setting for this toggle yet  "Toggle Inlay Hints"  (snacks.nvim)
 [ ] n    <leader>ui  skipped: Neovim's syntax inspector  "Inspect Pos"  (Neovim)
-[ ] n    <leader>ul  skipped: Iridis has no setting for this toggle yet  "Toggle Line Numbers"  (snacks.nvim)
 [ ] n    <leader>un  skipped: Iridis has no notification history  "Dismiss All Notifications"  (LazyVim)
 [ ] n    <leader>up  skipped: Iridis has no setting for this toggle yet  "Toggle Mini Pairs"  (snacks.nvim)
 [ ] n    <leader>us  skipped: Iridis has no setting for this toggle yet  "Toggle Spelling"  (snacks.nvim)
-[ ] n    <leader>uw  skipped: Iridis has no setting for this toggle yet  "Toggle Wrap"  (snacks.nvim)
 [ ] n    <leader>uz  skipped: Iridis has no setting for this toggle yet  "Toggle Zen Mode"  (snacks.nvim)
 [ ] n    <leader>wm  skipped: Iridis has no setting for this toggle yet  "Toggle Zoom Mode"  (snacks.nvim)
 [ ] n    <leader>xT  skipped: Iridis has no TODO comment list yet  "Todo/Fix/Fixme (Trouble)"  (todo-comments.nvim)

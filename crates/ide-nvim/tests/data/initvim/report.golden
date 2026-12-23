@@ -1,6 +1,6 @@
 Neovim import report
 Source: Neovim 0.13.0
-Mappings: 20 mapped to an action, 13 imported as keys, 3 skipped
+Mappings: 24 mapped to an action, 9 imported as keys, 3 skipped
 Left out: 80 Neovim defaults, 17 plugin-internal (<Plug>), 0 which-key groups, 0 select/terminal mode only, 3 options at Neovim's default
 
 ## Leader and options
@@ -35,6 +35,10 @@ Left out: 80 Neovim defaults, 17 plugin-internal (<Plug>), 0 which-key groups, 0
 [x] n    <leader>rn  → RenameSymbol  (init.vim:52)
 [x] n    <leader>w  → Save  (init.vim:21)
 [x] n    <leader>x  → CloseTab  (init.vim:35)
+[x] n    <C-h>  → FocusGroupLeft  (init.vim:26)
+[x] n    <C-j>  → FocusGroupDown  (init.vim:27)
+[x] n    <C-k>  → FocusGroupUp  (init.vim:28)
+[x] n    <C-l>  → FocusGroupRight  (init.vim:29)
 [x] n    <C-p>  → QuickOpen  (init.vim:60)
 [x] n    <S-Tab>  → PreviousTab  (init.vim:34)
 [x] n    <Tab>  → NextTab  (init.vim:33)
@@ -55,10 +59,6 @@ Left out: 80 Neovim defaults, 17 plugin-internal (<Plug>), 0 which-key groups, 0
 [x] n    <leader>h  keys :noh<CR>  (init.vim:23)
 [x] n    <leader>q  keys :q<CR>  (init.vim:22)
 [x] n    <leader>v  keys :vsplit<CR>  (init.vim:30)
-[x] n    <C-h>  keys <C-w>h  (init.vim:26)
-[x] n    <C-j>  keys <C-w>j  (init.vim:27)
-[x] n    <C-k>  keys <C-w>k  (init.vim:28)
-[x] n    <C-l>  keys <C-w>l  (init.vim:29)
 [x] n    <M-j>  keys :m<Space>.+1<CR>==  (init.vim:45)
 [x] n    <M-k>  keys :m<Space>.-2<CR>==  (init.vim:46)
 [x] x    <lt>  keys <lt>gv  (init.vim:38)

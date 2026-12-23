@@ -86,8 +86,9 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 
 ## Not there yet
 
-- **Splits:** there are none yet (they come with B-08). `:sp` and `:vsp` say so, and
-  `Ctrl-w h/j/k/l/w` move between tabs instead.
+- **Windows:** `:sp`, `:vsp`, `:q`, `:close` and `Ctrl-w s/v/h/j/k/l/w/W/p/t/b/q/c/o/=` work on
+  editor groups. Resizing by count (`Ctrl-w +`, `-`, `<`, `>`, `_`, `|`) and moving a window
+  (`Ctrl-w H/J/K/L`) do not; drag a divider or use Move Tab to Group.
 - **`:s`:** the live preview highlights and counts the matches, but does not show the
   replaced text. The `c` (confirm) flag is ignored.
 - **Search:**

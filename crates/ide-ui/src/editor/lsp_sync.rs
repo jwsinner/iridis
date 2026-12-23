@@ -801,6 +801,8 @@ impl Editors {
 
     /// Tab `ix`'s diagnostics into its editor: squiggles, hover text and gutter markers.
     pub(super) fn apply_diags(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // Toggle Inline Diagnostics (B-08): off, only the gutter and Problems show them.
+        let inline = self.toggles.inline_diagnostics;
         let tab = &mut self.tabs[ix];
         let Some(doc) = self.store.get(tab.doc) else {
             return;
@@ -813,7 +815,7 @@ impl Editors {
         state.update(cx, |s, cx| {
             if let Some(set) = s.diagnostics_mut() {
                 set.clear();
-                for d in diags {
+                for d in diags.iter().filter(|_| inline) {
                     let a = doc.pos_chars(d.range.start);
                     let b = doc.pos_chars(d.range.end);
                     let message = match &d.explained {

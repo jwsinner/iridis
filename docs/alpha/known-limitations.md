@@ -6,7 +6,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Editor split groups [B-08]
 - Readable output: errors, crash reports and logs without the flood [O-01]
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Git: stage, commit, blame, branches [C-09b]
@@ -30,6 +29,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Vim mode: modal editing that a Neovim user accepts [V-01]
 - Bring your Neovim: import mappings, leader and options [V-02]
 - New to Elixir: learn while you work [N-01]
+- Editor split groups [B-08]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
@@ -47,7 +47,6 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Vim mode: modal editing that a Neovim user accepts [V-01]
 
-- Split editors for `:sp`/`:vsp`/`<C-w>` (B-08 builds them on the hook).
 - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
 - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
 - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
@@ -63,13 +62,21 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Mappings to features Iridis does not have yet are skipped, with the reason: 85 of a stock LazyVim's 162 leader keys (UI toggles, notification history, git blame and staging, bufferline's tab commands, some pickers).
 - A plugin that opens its own network connection, ignoring proxy settings, is neither blocked nor listed.
 - Keys a plugin defines later than VeryLazy plus 50 ms are missed.
-- `:sp`/`:vsp`/`<C-w>` mappings import as keys that say "no split editors yet" until B-08.
 - On macOS the IDE's Cmd keys never conflict, so no "takes these keys from the IDE" note appears there.
 
 ### New to Elixir: learn while you work [N-01]
 
 - The Problems panel shows no explanations yet; only the popover and TEST RESULTS do.
 - `?` is not bound inside the editor. V-01's normal mode decides there.
+
+### Editor split groups [B-08]
+
+- No relative line numbers (gpui-kit draws absolute numbers only) and no zen mode.
+- Vim mode has no `<C-w>` resize-by-count (`+ - < > _ |`) or window moves (`H J K L`).
+- Neovim's `set number`/`wrap` options are still shown, not imported as the new toggles.
+- Mirrors show the owner's gutter and git bars, but not its squiggles, bracket-pair frames or inline values. Hover and completion work in the focused group only.
+- Events that notify the whole editor area (opening a file, new diagnostics, a tab turning dirty) repaint every group once.
+- An older build that reads a split session opens each file once, in one group.
 
 ### End-to-end journeys, soak and crash recovery [F-03a]
 

@@ -1,5 +1,5 @@
 # >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
-# init.vim (read without Neovim) · 20 mapped to actions, 14 as keys, 2 options
+# init.vim (read without Neovim) · 24 mapped to actions, 10 as keys, 2 options
 let mapleader = ','
 set shiftwidth=4
 set timeoutlen=500
@@ -30,13 +30,13 @@ nmap <leader>w Save
 # init.vim:35
 nmap <leader>x CloseTab
 # init.vim:26
-nnoremap <C-h> <C-w>h
+nmap <C-h> FocusGroupLeft
 # init.vim:27
-nnoremap <C-j> <C-w>j
+nmap <C-j> FocusGroupDown
 # init.vim:28
-nnoremap <C-k> <C-w>k
+nmap <C-k> FocusGroupUp
 # init.vim:29
-nnoremap <C-l> <C-w>l
+nmap <C-l> FocusGroupRight
 # init.vim:60
 nmap <C-p> QuickOpen
 # init.vim:45

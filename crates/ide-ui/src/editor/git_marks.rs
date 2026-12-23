@@ -191,6 +191,15 @@ impl Editors {
         self.git_diff_in_background(doc, base, cx);
     }
 
+    /// Gives document `ix`'s new view its git change bars (B-08): the next push repeats
+    /// the owner's bars to every view.
+    pub(super) fn git_mirror_bars(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(g) = self.tabs[ix].git.as_mut() {
+            g.shown.clear();
+        }
+        self.push_git(ix, cx);
+    }
+
     /// Pushes tab `ix`'s hunks to its editor if they changed since the last push.
     fn push_git(&mut self, ix: usize, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[ix];
@@ -232,6 +241,10 @@ impl Editors {
                     .with_lane(OverviewRulerLane::Left)
                     .with_color(color),
             );
+        }
+        // The file's other views show the same bars (B-08), so the gutters line up.
+        for m in &mut tab.mirrors {
+            m.set_git_bars(bars.clone(), cx);
         }
         g.gutter.set(bars, cx);
         g.ruler.set(ruler, cx);

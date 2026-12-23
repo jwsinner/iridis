@@ -5,8 +5,8 @@
 //! and moved-file icons (C-19), the debugger's toolbar icons (DBG-10) and the log point
 //! diamond (DBG-05), the BEAM-only parts' raise, record and history icons (DBG-07), and
 //! Help's question mark, sparkles, keyboard, archive, text file and shield (F-05a), and
-//! the learning tools' graduation cap and light bulb (N-01), and the supervision graph's
-//! filter funnel and links waypoints (E-06). Each
+//! the learning tools' graduation cap and light bulb (N-01), the supervision graph's
+//! filter funnel and links waypoints (E-06), and the pinned tab's pin (B-08). Each
 //! extra icon is a few hundred bytes of SVG embedded at compile
 //! time; `AllAssets` would embed all 1,830 (about 1 MiB). The debugger's gutter glyphs (`iridis/*.svg`) are drawn for Iridis
 //! (`debug_ui::gutter::SVGS`).
@@ -68,6 +68,7 @@ gpui_kit::assets::icon_assets!(
         PackageMinus,
         PencilLine,
         PhoneIncoming,
+        Pin,
         RedoDot,
         Replace,
         RotateCcw,

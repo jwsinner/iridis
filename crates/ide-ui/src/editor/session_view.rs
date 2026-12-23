@@ -98,20 +98,26 @@ impl Editors {
     /// The session's documents in tab order (view strings and disk stamps), and the active
     /// one's index. O(tabs).
     pub fn session_docs(&self, cx: &App) -> (Vec<SessionDoc>, Option<usize>) {
-        let docs = self
-            .tabs
-            .iter()
-            .map(|t| SessionDoc {
-                path: t.path.clone(),
-                view: view_string(t.state.read(cx)),
-                stamp: self
-                    .store
-                    .get(t.doc)
-                    .and_then(|d| d.disk_stamp())
-                    .map(Into::into),
+        // Group after group in reading order; a file shown in two groups is listed twice,
+        // each with its own view, and the `editor-groups` layout line says which is where
+        // (B-08; ADR 0775).
+        let (views, active) = self.session_views();
+        let docs = views
+            .into_iter()
+            .filter_map(|(doc, state)| {
+                let t = self.tabs.iter().find(|t| t.doc == doc)?;
+                Some(SessionDoc {
+                    path: t.path.clone(),
+                    view: view_string(state.read(cx)),
+                    stamp: self
+                        .store
+                        .get(t.doc)
+                        .and_then(|d| d.disk_stamp())
+                        .map(Into::into),
+                })
             })
             .collect();
-        (docs, self.active)
+        (docs, active)
     }
 }
 

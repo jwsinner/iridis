@@ -30,6 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_doc::Rope;
 
+use super::groups::Dir;
 use super::{Editors, EditorsEvent};
 use crate::vim::keys::{Code, Mods};
 use crate::vim::text::Text;
@@ -441,8 +442,8 @@ impl Editors {
         match x {
             ExEffect::Save => dispatch("Save", window, cx),
             ExEffect::SaveAll => self.vim_save_all(window, cx),
-            ExEffect::Close { force: true } => self.remove_tab(ix, window, cx),
-            ExEffect::Close { force: false } => self.close(ix, window, cx),
+            // `:q` closes this group's view of the file (the file when it is the last).
+            ExEffect::Close { force } => self.close_focused_view(force, window, cx),
             ExEffect::SaveClose { if_changed } => {
                 if if_changed && !self.tabs[ix].dirty {
                     self.close(ix, window, cx);
@@ -456,26 +457,36 @@ impl Editors {
                 dispatch("Quit", window, cx);
             }
             ExEffect::Open(p) => {
-                let path = Path::new(&p);
-                let path = match (&self.root, path.is_absolute()) {
-                    (Some(root), false) => root.join(path),
-                    _ => path.to_path_buf(),
-                };
+                let path = self.resolve_path(&p);
                 self.open(path, None, window, cx);
             }
             ExEffect::Reload => self.reload(ix, window, cx),
-            // B-08's hook: with editor groups, split here and move between them.
-            ExEffect::Split { path, .. } => {
-                cx.emit(EditorsEvent::Notice("No split editors yet".into()));
-                if let Some(p) = path {
-                    self.vim_ex(ix, ExEffect::Open(p), window, cx);
-                }
+            // Editor groups (B-08; ADR 0780): a Vim window is a group.
+            ExEffect::Split { vertical, path } => {
+                let dir = if vertical { Dir::Right } else { Dir::Down };
+                let path = path.map(|p| self.resolve_path(&p));
+                self.split(dir, path, window, cx);
             }
             ExEffect::Window(c) => match c {
-                'w' | 'l' | 'j' | 'b' => self.cycle(1, window, cx),
-                'W' | 'h' | 'k' | 'p' | 't' => self.cycle(-1, window, cx),
-                'q' | 'c' => self.close(ix, window, cx),
-                _ => cx.emit(EditorsEvent::Notice("There is one editor group".into())),
+                'h' => {
+                    self.focus_group_dir(Dir::Left, window, cx);
+                }
+                'l' => {
+                    self.focus_group_dir(Dir::Right, window, cx);
+                }
+                'k' => {
+                    self.focus_group_dir(Dir::Up, window, cx);
+                }
+                'j' => {
+                    self.focus_group_dir(Dir::Down, window, cx);
+                }
+                'w' => self.focus_group_cycle(1, window, cx),
+                'W' => self.focus_group_cycle(-1, window, cx),
+                'p' | 't' | 'b' => self.focus_group_special(c, window, cx),
+                'q' | 'c' => self.close_focused_view(false, window, cx),
+                'o' => self.close_other_groups(window, cx),
+                '=' => self.equalize_groups(cx),
+                _ => {}
             },
             ExEffect::NextTab => self.cycle(1, window, cx),
             ExEffect::PrevTab => self.cycle(-1, window, cx),

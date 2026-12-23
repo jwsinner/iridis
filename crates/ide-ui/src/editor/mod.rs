@@ -26,17 +26,21 @@ pub mod elixir;
 mod explain;
 pub mod format;
 mod git_marks;
+pub mod groups;
 mod live_marks;
 mod lsp_sync;
 mod macro_marks;
 mod refactored;
 mod session_view;
+mod split;
 mod syntactic;
 pub mod syntax;
 mod test_menu;
+mod toggles;
 mod vim_keys;
 
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
+pub use toggles::EditorToggle;
 #[cfg(test)]
 pub(crate) use vim_keys::apply_keymap;
 pub use vim_keys::{VimKeymap, VimSetting, register_keys_provider};
@@ -48,11 +52,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEditsEvent, LineDecorationCollection, Position, RangeDecoration,
+    EditorState, InputEditsEvent, LineDecorationCollection, Position, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle,
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_doc::{DiskStamp, DiskState, DocId, DocStore, LoadedFile, Recovered, SaveError, ViewEdit};
 use ide_fs::watch::{FsBatch, FsChange};
@@ -175,6 +178,10 @@ pub struct Tab {
     macro_error: Option<gpui_kit::component::input::TextDecorationCollection>,
     /// Evaluate Selection's syntax error under the expression (C-20).
     live_error: Option<gpui_kit::component::input::TextDecorationCollection>,
+    /// The document's other views, in groups that show it too (B-08; ADR 0771): read-only
+    /// editors that follow the owner's edits. `state` is the owner, the one view with the
+    /// undo history, and the one in the focused group whenever that group shows this file.
+    mirrors: Vec<split::Mirror>,
     _subs: [Subscription; 1],
 }
 
@@ -292,6 +299,14 @@ pub struct Editors {
     completion_accept: crate::settings::CompletionAccept,
     /// Vim mode (V-01), when it is on.
     vim: vim_keys::VimKeys,
+    /// Editor groups (B-08; ADRs 0770-0772): the split tree, each group's tabs, the focused
+    /// group and the rest of the bookkeeping.
+    groups: split::Groups,
+    /// The editor toggles (line numbers, whitespace, indent guides, inline diagnostics, soft
+    /// wrap; B-08, ADR 0778), applied to every view.
+    toggles: toggles::Toggles,
+    /// `toggles` changed before the views were in a window: applied after the next frame.
+    toggles_pending: bool,
 }
 
 /// A bulk edit's reparse with what the worker derived from it (ADR 0431).
@@ -363,6 +378,9 @@ impl Editors {
             macro_watch: None,
             completion_accept: Default::default(),
             vim: Default::default(),
+            groups: split::Groups::new(),
+            toggles: Default::default(),
+            toggles_pending: false,
         }
     }
 
@@ -692,6 +710,8 @@ impl Editors {
             }
             let rest: Vec<PathBuf> = paths.into_iter().filter(|p| *p != active).collect();
             if rest.is_empty() {
+                this.update_in(cx, |this, window, cx| this.apply_restore_plan(window, cx))
+                    .ok();
                 return;
             }
             let reads = cx
@@ -713,6 +733,7 @@ impl Editors {
                     }
                 }
                 this.reorder(&order);
+                this.apply_restore_plan(window, cx);
                 cx.emit(EditorsEvent::ActiveChanged);
                 cx.notify();
             })
@@ -722,15 +743,17 @@ impl Editors {
         done
     }
 
-    /// Sort tabs into `order` (tabs not in it go last), keeping the active tab active.
+    /// Sort tabs into `order` (tabs not in it go last), keeping the active tab active; the
+    /// focused group's tabs follow the same order.
     fn reorder(&mut self, order: &[PathBuf]) {
         let active = self.active.map(|a| self.tabs[a].path.clone());
         let rank = |p: &Path| order.iter().position(|o| o == p).unwrap_or(usize::MAX);
         self.tabs.sort_by_key(|t| rank(&t.path));
         self.active = active.and_then(|a| self.tabs.iter().position(|t| t.path == a));
+        self.reorder_focused_group(order);
     }
 
-    /// Paths of the open tabs, in order, and the active one (for the session).
+    /// Paths of the open files (each once) and the active one.
     pub fn session_tabs(&self) -> (Vec<PathBuf>, Option<PathBuf>) {
         (
             self.tabs.iter().map(|t| t.path.clone()).collect(),
@@ -780,6 +803,7 @@ impl Editors {
             let factory = syntax::factory(p.clone());
             state.update(cx, |s, cx| s.set_highlighter_factory(factory, cx));
         }
+        self.toggles.apply(&state, window, cx);
         let doc = {
             let view = state.read(cx).text().clone();
             match self.store.open_viewed(file, &view) {
@@ -809,13 +833,17 @@ impl Editors {
                 ));
             }
         }
-        let sub = cx.subscribe(&state, |this, state, ev: &InputEditsEvent, cx| {
-            let t0 = crate::perf_edit::active().then(Instant::now);
-            this.on_edits(&state, ev, cx);
-            if let Some(t0) = t0 {
-                crate::perf_edit::part(crate::perf_edit::Part::OnEdits, t0.elapsed());
-            }
-        });
+        let sub = cx.subscribe_in(
+            &state,
+            window,
+            |this, state, ev: &InputEditsEvent, window, cx| {
+                let t0 = crate::perf_edit::active().then(Instant::now);
+                this.on_edits(state, ev, window, cx);
+                if let Some(t0) = t0 {
+                    crate::perf_edit::part(crate::perf_edit::Part::OnEdits, t0.elapsed());
+                }
+            },
+        );
         let title = SharedString::from(
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -848,10 +876,13 @@ impl Editors {
             macro_marks: None,
             macro_error: None,
             live_error: None,
+            mirrors: Vec::new(),
             _subs: [sub],
         };
-        let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
-        self.tabs.insert(ix, tab);
+        // Tab order lives in the groups (B-08): the document list is in opening order.
+        let ix = self.tabs.len();
+        self.tabs.push(tab);
+        self.place_new_tab(ix, activate, cx);
         // Elixir tabs keep the icon column, where breakpoints go (DBG-10, ADR 0552), so it
         // does not appear (and shift the text) with the first breakpoint.
         if self.tabs[ix].lang.is_elixir() {
@@ -880,7 +911,7 @@ impl Editors {
         }
         cx.emit(EditorsEvent::TabOpened(path.clone()));
         if !activate {
-            // Inserted after the active tab: the active index is unchanged.
+            // Appended: the active index is unchanged.
             return;
         }
         self.activate(ix, window, cx);
@@ -895,6 +926,7 @@ impl Editors {
         &mut self,
         state: &Entity<EditorState>,
         ev: &InputEditsEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // An edit under Evaluate Selection's result closes it (C-20; one compare).
@@ -904,6 +936,10 @@ impl Editors {
         let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
             return;
         };
+        // The file's other views take the edit first (B-08; one emptiness check otherwise).
+        if !self.tabs[ix].mirrors.is_empty() {
+            self.mirror_edits(ix, ev, window, cx);
+        }
         self.vim_observed(state, ev);
         let tab = &mut self.tabs[ix];
         let Some(doc) = self.store.get_mut(tab.doc) else {
@@ -960,11 +996,11 @@ impl Editors {
             crate::perf_edit::lsp_sample(crate::perf_edit::LspSample::Keystroke, t0.elapsed());
         }
         let tab = &mut self.tabs[ix];
-        tab.pause = Some(cx.spawn(async move |this, cx| {
+        tab.pause = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 let t0 = crate::perf_edit::active().then(Instant::now);
-                this.on_pause(&state, cx);
+                this.on_pause(&state, window, cx);
                 if let Some(t0) = t0 {
                     crate::perf_edit::part(crate::perf_edit::Part::Pause, t0.elapsed());
                 }
@@ -974,7 +1010,12 @@ impl Editors {
     }
 
     /// Typing paused: dirty re-check (undo to the saved text), symbols, outline, crumbs.
-    fn on_pause(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+    fn on_pause(
+        &mut self,
+        state: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
             return;
         };
@@ -1009,6 +1050,9 @@ impl Editors {
         }
         if crate::exunit_ui::is_test_file(&self.tabs[ix].path) {
             cx.emit(EditorsEvent::TestFileEdited(self.tabs[ix].path.clone()));
+        }
+        if !self.tabs[ix].mirrors.is_empty() {
+            self.check_mirrors(ix, window, cx);
         }
         self.diags_pause(ix, cx);
         if self.active == Some(ix) {
@@ -1206,6 +1250,11 @@ impl Editors {
                 (syntax::fold_candidates(&p), adapter::outline_of(&p.file))
             }
         };
+        for m in &tab.mirrors {
+            let folds = folds.clone();
+            m.state
+                .update(cx, |s, cx| s.apply_highlighter_fold_candidates(folds, cx));
+        }
         state.update(cx, |s, cx| {
             s.apply_highlighter_fold_candidates(folds, cx);
             cx.notify();
@@ -1273,6 +1322,11 @@ impl Editors {
             p.partial = false;
         }
         let folds = syntax::fold_candidates(&parse.borrow());
+        for m in &tab.mirrors {
+            let folds = folds.clone();
+            m.state
+                .update(cx, |s, cx| s.apply_highlighter_fold_candidates(folds, cx));
+        }
         state.update(cx, |s, cx| s.apply_highlighter_fold_candidates(folds, cx));
         let outline = adapter::outline_of(&parse.borrow().file);
         cx.emit(EditorsEvent::Outline(tab.path.clone(), outline));
@@ -1340,11 +1394,15 @@ impl Editors {
         }
     }
 
-    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes document `ix` the active one (its view in the focused group is the owner,
+    /// `split::show_entry`) and focuses its editor.
+    fn make_active(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = Some(ix);
-        if let Some(tab) = self.tabs.get(ix) {
+        if let Some(tab) = self.tabs.get_mut(ix) {
+            // The crumbs show the previous file: recompute them for this one.
+            tab.facts_at = None;
             let state = tab.state.clone();
-            state.update(cx, |s, cx| s.focus(window, cx));
+            focus_editor(&state, window, cx);
             syntax::set_focused(tab.parse.clone());
             self.observe_active = Some(cx.observe(&state, |this, state, cx| {
                 this.update_cursor_facts(cx);
@@ -1367,8 +1425,7 @@ impl Editors {
     /// Focus the active editor.
     pub fn focus_active(&self, window: &mut Window, cx: &mut App) {
         if let Some(tab) = self.active() {
-            let state = tab.state.clone();
-            state.update(cx, |s, cx| s.focus(window, cx));
+            focus_editor(&tab.state.clone(), window, cx);
         }
     }
 
@@ -1378,17 +1435,6 @@ impl Editors {
             tab.state.update(cx, |s, cx| {
                 s.set_cursor_position(Position { line, character: 0 }, window, cx);
             });
-        }
-    }
-
-    /// Cycle tabs.
-    pub fn cycle(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.tabs.len() as isize;
-        if let Some(a) = self.active
-            && n > 1
-        {
-            let ix = (a as isize + delta).rem_euclid(n) as usize;
-            self.activate(ix, window, cx);
         }
     }
 
@@ -1640,6 +1686,9 @@ impl Editors {
                 tab.read_only = lossy;
                 tab.conflict = None;
                 tab.deleted = false;
+                // `set_value` reports no edit: the other views take the text whole.
+                self.resync_mirrors(ix, window, cx);
+                let tab = &mut self.tabs[ix];
                 // Expert gets the new text now; the old diagnostics no longer apply.
                 tab.diags.clear();
                 self.lsp_flush_tab(ix);
@@ -1850,13 +1899,6 @@ impl Editors {
         cx.notify();
     }
 
-    /// Close the active tab, asking first if it has unsaved changes.
-    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.active {
-            self.close(ix, window, cx);
-        }
-    }
-
     fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(ix) else {
             return;
@@ -1894,28 +1936,24 @@ impl Editors {
         .detach();
     }
 
+    /// Closes document `ix` in every group (its views go with it) without asking.
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.lsp_close_tab(ix);
+        let doc = self.tabs[ix].doc;
+        self.drop_entries_of(doc);
         let tab = self.tabs.remove(ix);
         // Closing deletes the document's recovery snapshot.
         self.store.close(tab.doc);
-        self.active = if self.tabs.is_empty() {
-            None
-        } else {
-            Some(match self.active {
-                Some(a) if a > ix => a - 1,
-                Some(a) if a == ix => ix.min(self.tabs.len() - 1),
-                Some(a) => a,
-                None => 0,
-            })
-        };
-        if let Some(a) = self.active {
-            self.activate(a, window, cx);
+        drop(tab);
+        self.active = self.focused_doc_ix();
+        if self.active.is_some() {
+            self.show_focused(window, cx);
         } else {
             syntax::set_focused(None);
             self.observe_active = None;
             self.update_cursor_facts(cx);
             cx.emit(EditorsEvent::ActiveChanged);
+            cx.emit(EditorsEvent::SessionChanged);
             cx.notify();
         }
     }
@@ -2067,106 +2105,27 @@ impl Editors {
             format!("Restored unsaved changes to {}", tab.title).into(),
         ));
     }
+}
 
-    fn render_tab(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        // U-01 (ADR 0453): flat tabs on the panel colour, the active one on the editor's
-        // colour with an accent underline; the close button appears on hover and stands in
-        // for the unsaved dot.
-        use crate::design::{self, TypeScale as _, icon, radius, size, space};
-        let tab = &self.tabs[ix];
-        let p = *design::colors(cx);
-        let active = self.active == Some(ix);
-        let dirty = tab.dirty;
-        let group: SharedString = SharedString::from(format!("tab-{ix}"));
-        let (hover, pressed) = (p.hover, p.pressed);
-        div()
-            .id(("tab", ix))
-            .group(group.clone())
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S1_5)
-            .h_full()
-            .pl(space::S3)
-            .pr(space::S1_5)
-            .text_ui()
-            .border_r_1()
-            .border_color(p.border)
-            .cursor_pointer()
-            .child(
-                Icon::new(IconName::File)
-                    .size(icon::SM)
-                    .text_color(if active { p.link } else { p.text_subtle }),
-            )
-            .when(active, |d| {
-                d.bg(p.editor).text_color(p.text).child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(size::INDICATOR)
-                        .bg(p.accent),
-                )
-            })
-            .when(!active, |d| {
-                d.text_color(p.text_muted).hover(move |s| s.bg(hover))
-            })
-            .child(
-                div()
-                    .child(tab.title.clone())
-                    .when(tab.read_only, |d| d.italic())
-                    .when(tab.deleted, |d| d.line_through().text_color(p.text_subtle)),
-            )
-            .when(tab.conflict.is_some(), |d| {
-                d.child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size(icon::SM)
-                        .text_color(p.warning),
-                )
-            })
-            .child(
-                div()
-                    .id(("tab-close", ix))
-                    .size(size::ICON_BUTTON_SM)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius::SM)
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.bg(pressed))
-                    .child(
-                        div()
-                            .when(dirty, |d| {
-                                d.group_hover(group.clone(), |s| s.invisible()).child(
-                                    div().size(size::DOT).rounded(radius::FULL).bg(p.text_muted),
-                                )
-                            })
-                            .when(!dirty, |d| {
-                                d.invisible().group_hover(group.clone(), |s| s.visible())
-                            }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .invisible()
-                            .group_hover(group.clone(), |s| s.visible())
-                            .child(Icon::new(IconName::Close).size(icon::SM)),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close(ix, window, cx);
-                    })),
-            )
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                if ev.is_middle_click() {
-                    this.close(ix, window, cx);
-                } else {
-                    this.activate(ix, window, cx);
-                }
-            }))
-    }
+/// Focuses `state`'s editor, and starts its caret only if the window is active and the editor
+/// is still the focused one once this update ends (ADR 0773). `EditorState::focus` starts the
+/// caret's blink timer at once, and only GPUI's blur stops it. An editor focused and then
+/// left within one update (restoring groups, moving a tab), or while the window is inactive
+/// (GPUI sends no blur then), never gets that blur: its caret would blink, and repaint its
+/// group, every 500 ms for good. An inactive window draws no caret anyway, and GPUI's focus
+/// event starts the focused editor's caret when the window becomes active.
+pub(super) fn focus_editor(state: &Entity<EditorState>, window: &mut Window, cx: &mut App) {
+    let handle = state.read(cx).focus_handle(cx);
+    handle.focus(window, cx);
+    let state = state.downgrade();
+    window.defer(cx, move |window, cx| {
+        if window.is_window_active()
+            && handle.is_focused(window)
+            && let Some(state) = state.upgrade()
+        {
+            state.update(cx, |s, cx| s.focus(window, cx));
+        }
+    });
 }
 
 impl Render for Editors {
@@ -2181,124 +2140,39 @@ impl Render for Editors {
                     .ok();
             });
         }
-        let theme = cx.theme();
-        let (bg, border, muted, tab_bar) = (
-            theme.background,
-            theme.border,
-            theme.muted_foreground,
-            theme.tab_bar,
-        );
-        let Some(active) = self.active() else {
-            use crate::design::{TypeScale as _, space};
-            let _ = muted;
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(space::S2)
-                .bg(bg)
-                .child(
-                    div()
-                        .pb(space::S2)
-                        .text_heading()
-                        .text_color(crate::design::colors(cx).text_subtle)
-                        .child("Iridis"),
-                )
-                .child(hint("Go to File", "Ctrl+P", cx))
-                .child(hint("Go to Symbol", "Ctrl+Shift+O", cx))
-                .child(hint("Command Palette", "Ctrl+Shift+P", cx))
-                .child(hint("Open Folder", "Ctrl+O", cx))
-                .into_any_element();
-        };
-        let active_path = active.path.clone();
-        let conflict = active.conflict.is_some().then(|| active.title.clone());
-        let mut editor = Editor::new(&active.state).bordered(false).h_full();
-        // Elixir: Rename… and Refactor ▸ first (C-19; ADR 0547), the debugger's (DBG-10),
-        // then the editor's own.
-        if active.lang.is_elixir() {
-            let state = active.state.downgrade();
-            editor = editor.context_menu(move |menu, _, cx| {
-                let menu = crate::live_ui::context_menu(crate::debug_ui::context_menu(
-                    crate::refactor::context_menu(menu),
-                ));
-                match state.upgrade() {
-                    Some(s) => gpui_kit::component::input::default_context_menu(
-                        menu,
-                        s.read(cx).context_menu_capabilities(),
-                    ),
-                    None => menu,
-                }
-            });
+        if self.toggles_pending {
+            self.toggles_pending = false;
+            cx.defer_in(window, |this, window, cx| this.apply_toggles(window, cx));
         }
-        let tabs: Vec<_> = (0..self.tabs.len())
-            .map(|ix| self.render_tab(ix, cx))
-            .collect();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(bg)
-            .child(
-                div()
-                    .id("tab-strip")
-                    .h(crate::design::size::TAB_STRIP)
-                    .flex_none()
-                    .flex()
-                    .bg(tab_bar)
-                    .border_b_1()
-                    .border_color(border)
-                    .overflow_x_scroll()
-                    .children(tabs),
-            )
-            .child(self.breadcrumbs.clone())
-            .children(conflict.map(|title| self.render_conflict(title, cx)))
-            .child(
-                self.completion_keys(div(), cx)
-                    .flex_1()
-                    .min_h_0()
-                    .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                        let taken = match ev.button {
-                            MouseButton::Left => this.gutter_press(ev, cx),
-                            MouseButton::Right => {
-                                this.test_menu_press(ev, cx)
-                                    || this.debug_gutter_menu(ev, window, cx)
-                            }
-                            _ => false,
-                        };
-                        if taken {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    // The debugger's gutter hover (DBG-10) and the macro viewer's source hover
-                    // (C-18, only while it marks this file).
-                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                        this.debug_hover(ev, cx);
-                        if this.macro_watching_active() {
-                            this.macro_mouse_move(ev.position, cx);
-                        }
-                    }))
-                    .child(editor)
-                    .children(self.debug_overlay(cx))
-                    .children(self.live_overlay(cx))
-                    .children(self.test_menu_overlay(cx)),
-            )
-            .children(self.vim_cmdline(cx))
-            .when(crate::perf_edit::active(), |d| {
-                // Painted after the editor: the end of the frame's editor paint (ADR 0153).
-                let path = active_path.clone();
-                d.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, _, _, _| crate::perf_edit::painted(Some(&path)),
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            })
-            .into_any_element()
+        if self.tabs.is_empty() && self.groups.len() <= 1 {
+            return welcome(cx).into_any_element();
+        }
+        self.render_groups(window, cx)
     }
+}
+
+/// The empty editor area: the name and the keys to start with.
+fn welcome(cx: &App) -> impl IntoElement {
+    use crate::design::{TypeScale as _, space};
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(space::S2)
+        .bg(cx.theme().background)
+        .child(
+            div()
+                .pb(space::S2)
+                .text_heading()
+                .text_color(crate::design::colors(cx).text_subtle)
+                .child("Iridis"),
+        )
+        .child(hint("Go to File", "Ctrl+P", cx))
+        .child(hint("Go to Symbol", "Ctrl+Shift+O", cx))
+        .child(hint("Command Palette", "Ctrl+Shift+P", cx))
+        .child(hint("Open Folder", "Ctrl+O", cx))
 }
 
 impl Editors {

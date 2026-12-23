@@ -108,6 +108,36 @@ actions!(
         ToggleVimMode,
         // Import from Neovim (V-02; ADR 0749): mappings, leader and options into keymap.txt.
         ImportFromNeovim,
+        // Editor groups (B-08; ADRs 0770-0779).
+        SplitRight,
+        SplitDown,
+        FocusGroupLeft,
+        FocusGroupRight,
+        FocusGroupUp,
+        FocusGroupDown,
+        FocusGroup1,
+        FocusGroup2,
+        FocusGroup3,
+        MoveTabToGroupLeft,
+        MoveTabToGroupRight,
+        MoveTabToGroupUp,
+        MoveTabToGroupDown,
+        CloseGroup,
+        CloseOtherGroups,
+        ResetGroupSizes,
+        // Tab commands (B-08; ADR 0779), targets of V-02's bufferline translations.
+        CloseOtherTabs,
+        CloseTabsToLeft,
+        CloseTabsToRight,
+        FirstTab,
+        LastTab,
+        PinTab,
+        // Editor toggles (B-08; ADR 0778).
+        ToggleLineNumbers,
+        ToggleWhitespace,
+        ToggleIndentGuides,
+        ToggleInlineDiagnostics,
+        ToggleSoftWrap,
         RefreshGit,
         ShowPackages,
         SearchHexPackages,
@@ -303,6 +333,19 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         // open Keys for This View.
         KeyBinding::new("alt-enter", ApplySuggestedFix, ws),
         KeyBinding::new("?", KeysForThisView, Some(KEYS_SHEET_CONTEXT)),
+        // Editor groups (B-08; ADR 0776): VS Code's keys. Split Right is ⌃⌘\ on macOS,
+        // where ⌘\ is Xcode's breakpoint key (ADR 0555).
+        KeyBinding::new(group_keys::bind::SPLIT_RIGHT, SplitRight, ws),
+        KeyBinding::new(group_keys::bind::SPLIT_DOWN, SplitDown, ws),
+        KeyBinding::new(sk!("k left"), FocusGroupLeft, ws),
+        KeyBinding::new(sk!("k right"), FocusGroupRight, ws),
+        KeyBinding::new(sk!("k up"), FocusGroupUp, ws),
+        KeyBinding::new(sk!("k down"), FocusGroupDown, ws),
+        KeyBinding::new(sk!("1"), FocusGroup1, ws),
+        KeyBinding::new(sk!("2"), FocusGroup2, ws),
+        KeyBinding::new(sk!("3"), FocusGroup3, ws),
+        KeyBinding::new(group_keys::bind::MOVE_LEFT, MoveTabToGroupLeft, ws),
+        KeyBinding::new(group_keys::bind::MOVE_RIGHT, MoveTabToGroupRight, ws),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k cmd-s"
@@ -316,6 +359,54 @@ pub fn default_bindings() -> Vec<KeyBinding> {
     .into_iter()
     .chain(debug_keys::bind::PAUSE.map(|k| KeyBinding::new(k, DebugPause, ws)))
     .collect()
+}
+
+/// The editor groups' keys whose macOS form is not `Ctrl` → ⌘ (ADR 0776): Split Right is
+/// ⌃⌘\\ (⌘\\ is Toggle Breakpoint there) and moving a tab between groups is ⌃⌘←/→ (VS
+/// Code's macOS keys). Ctrl+Alt+Up/Down stay the editor's Add Cursor Above/Below; moving
+/// a tab up or down is in the palette.
+pub mod group_keys {
+    const MAC: bool = cfg!(target_os = "macos");
+
+    /// Split Right, in [`super::shortcut_label`]'s notation.
+    pub const SPLIT_RIGHT: &str = if MAC { "Control+Ctrl+\\" } else { "Ctrl+\\" };
+    /// Move the tab to the group on the left.
+    pub const MOVE_LEFT: &str = if MAC {
+        "Control+Ctrl+Left"
+    } else {
+        "Ctrl+Alt+Left"
+    };
+    /// Move the tab to the group on the right.
+    pub const MOVE_RIGHT: &str = if MAC {
+        "Control+Ctrl+Right"
+    } else {
+        "Ctrl+Alt+Right"
+    };
+
+    /// The same keys as GPUI binds them.
+    pub mod bind {
+        use super::MAC;
+        /// Split Right.
+        pub const SPLIT_RIGHT: &str = if MAC { "ctrl-cmd-\\" } else { "ctrl-\\" };
+        /// Split Down.
+        pub const SPLIT_DOWN: &str = if MAC {
+            "cmd-k cmd-\\"
+        } else {
+            "ctrl-k ctrl-\\"
+        };
+        /// Move the tab left.
+        pub const MOVE_LEFT: &str = if MAC {
+            "ctrl-cmd-left"
+        } else {
+            "ctrl-alt-left"
+        };
+        /// Move the tab right.
+        pub const MOVE_RIGHT: &str = if MAC {
+            "ctrl-cmd-right"
+        } else {
+            "ctrl-alt-right"
+        };
+    }
 }
 
 /// Where `?` opens Keys for This View: anywhere but a text field or the terminal, where
@@ -1263,6 +1354,168 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(RevealActiveFile),
     },
     CommandSpec {
+        name: "Split Editor Right",
+        aliases: "split vertical side by side group vsplit vsp pane",
+        shortcut: group_keys::SPLIT_RIGHT,
+        action: || Box::new(SplitRight),
+    },
+    CommandSpec {
+        name: "Split Editor Down",
+        aliases: "split horizontal below group sp pane",
+        shortcut: "Ctrl+K Ctrl+\\",
+        action: || Box::new(SplitDown),
+    },
+    CommandSpec {
+        name: "Focus Group Left",
+        aliases: "editor group pane window move cursor",
+        shortcut: "Ctrl+K Left",
+        action: || Box::new(FocusGroupLeft),
+    },
+    CommandSpec {
+        name: "Focus Group Right",
+        aliases: "editor group pane window move cursor",
+        shortcut: "Ctrl+K Right",
+        action: || Box::new(FocusGroupRight),
+    },
+    CommandSpec {
+        name: "Focus Group Above",
+        aliases: "editor group pane window up move cursor",
+        shortcut: "Ctrl+K Up",
+        action: || Box::new(FocusGroupUp),
+    },
+    CommandSpec {
+        name: "Focus Group Below",
+        aliases: "editor group pane window down move cursor",
+        shortcut: "Ctrl+K Down",
+        action: || Box::new(FocusGroupDown),
+    },
+    CommandSpec {
+        name: "Focus First Group",
+        aliases: "editor group pane window 1",
+        shortcut: "Ctrl+1",
+        action: || Box::new(FocusGroup1),
+    },
+    CommandSpec {
+        name: "Focus Second Group",
+        aliases: "editor group pane window 2",
+        shortcut: "Ctrl+2",
+        action: || Box::new(FocusGroup2),
+    },
+    CommandSpec {
+        name: "Focus Third Group",
+        aliases: "editor group pane window 3",
+        shortcut: "Ctrl+3",
+        action: || Box::new(FocusGroup3),
+    },
+    CommandSpec {
+        name: "Move Tab to Group Left",
+        aliases: "editor group pane move left",
+        shortcut: group_keys::MOVE_LEFT,
+        action: || Box::new(MoveTabToGroupLeft),
+    },
+    CommandSpec {
+        name: "Move Tab to Group Right",
+        aliases: "editor group pane move right",
+        shortcut: group_keys::MOVE_RIGHT,
+        action: || Box::new(MoveTabToGroupRight),
+    },
+    CommandSpec {
+        name: "Move Tab to Group Above",
+        aliases: "editor group pane move up",
+        shortcut: "",
+        action: || Box::new(MoveTabToGroupUp),
+    },
+    CommandSpec {
+        name: "Move Tab to Group Below",
+        aliases: "editor group pane move down",
+        shortcut: "",
+        action: || Box::new(MoveTabToGroupDown),
+    },
+    CommandSpec {
+        name: "Close Group",
+        aliases: "editor group pane split close window",
+        shortcut: "",
+        action: || Box::new(CloseGroup),
+    },
+    CommandSpec {
+        name: "Close Other Groups",
+        aliases: "editor groups panes splits only unsplit window",
+        shortcut: "",
+        action: || Box::new(CloseOtherGroups),
+    },
+    CommandSpec {
+        name: "Reset Group Sizes",
+        aliases: "editor groups panes splits equal even size",
+        shortcut: "",
+        action: || Box::new(ResetGroupSizes),
+    },
+    CommandSpec {
+        name: "Close Other Tabs",
+        aliases: "close others editors buffers",
+        shortcut: "",
+        action: || Box::new(CloseOtherTabs),
+    },
+    CommandSpec {
+        name: "Close Tabs to the Left",
+        aliases: "close left editors buffers",
+        shortcut: "",
+        action: || Box::new(CloseTabsToLeft),
+    },
+    CommandSpec {
+        name: "Close Tabs to the Right",
+        aliases: "close right editors buffers",
+        shortcut: "",
+        action: || Box::new(CloseTabsToRight),
+    },
+    CommandSpec {
+        name: "First Tab",
+        aliases: "go to first editor buffer",
+        shortcut: "",
+        action: || Box::new(FirstTab),
+    },
+    CommandSpec {
+        name: "Last Tab",
+        aliases: "go to last editor buffer",
+        shortcut: "",
+        action: || Box::new(LastTab),
+    },
+    CommandSpec {
+        name: "Pin Tab",
+        aliases: "pin unpin keep editor buffer",
+        shortcut: "",
+        action: || Box::new(PinTab),
+    },
+    CommandSpec {
+        name: "Toggle Line Numbers",
+        aliases: "show hide gutter line numbers editor view",
+        shortcut: "",
+        action: || Box::new(ToggleLineNumbers),
+    },
+    CommandSpec {
+        name: "Toggle Whitespace",
+        aliases: "show hide render whitespace spaces tabs editor view",
+        shortcut: "",
+        action: || Box::new(ToggleWhitespace),
+    },
+    CommandSpec {
+        name: "Toggle Indent Guides",
+        aliases: "show hide indentation guides editor view",
+        shortcut: "",
+        action: || Box::new(ToggleIndentGuides),
+    },
+    CommandSpec {
+        name: "Toggle Inline Diagnostics",
+        aliases: "show hide errors warnings squiggles underline problems editor view",
+        shortcut: "",
+        action: || Box::new(ToggleInlineDiagnostics),
+    },
+    CommandSpec {
+        name: "Toggle Soft Wrap",
+        aliases: "word wrap line wrap editor view",
+        shortcut: "",
+        action: || Box::new(ToggleSoftWrap),
+    },
+    CommandSpec {
         name: "Next Tab",
         aliases: "switch editor",
         shortcut: "Ctrl+Tab",
@@ -1438,6 +1691,12 @@ mod tests {
             ("Control+Ctrl+Y", "⌃⌘Y"),
             ("Control+Ctrl+C", "⌃⌘C"),
             ("Ctrl+\\", "⌘\\"),
+            // Editor groups (ADR 0776).
+            ("Control+Ctrl+\\", "⌃⌘\\"),
+            ("Ctrl+K Ctrl+\\", "⌘K ⌘\\"),
+            ("Ctrl+K Left", "⌘K ←"),
+            ("Control+Ctrl+Left", "⌃⌘←"),
+            ("Ctrl+1", "⌘1"),
             ("Ctrl+.", "⌘."),
             ("Ctrl+Shift+.", "⇧⌘."),
             ("Ctrl+Shift+Enter", "⇧⌘↩"),

@@ -45,6 +45,15 @@
 //! through Vim's keystroke interceptor in insert mode (`a` after `End`), for paired
 //! `edit.input` runs with Vim on and off. The JSON says `"vim": true`.
 //!
+//! `IRIDIS_PERF_EDIT_GROUPS=3` types with the editor split into three groups (B-08, ADR
+//! 0784): the two other groups show other files (2k lines each), and must not redraw while
+//! the focused one is typed in. `IRIDIS_PERF_EDIT_GROUPS=3same` shows the typed-in file in
+//! all three (two read-only views following each edit: the case with work in the other
+//! groups). The JSON says `"groups"` and `"same_file"`, and each file's
+//! `inactive_group_renders` (renders of unfocused groups while typing), `views` (views of
+//! the typed-in file), `views_in_sync` (every view's text is the editor's after the
+//! keystrokes) and `view_resyncs` (views found out of step and resynced: must be 0).
+//!
 //! Results are written as JSON; then the app deletes the generated files, discards the
 //! edits (no recovery snapshots) and quits. Software-rendered on CI (llvmpipe under Xvfb).
 
@@ -61,6 +70,7 @@ const ENV_OUT: &str = "IRIDIS_PERF_EDIT";
 const ENV_LINES: &str = "IRIDIS_PERF_EDIT_LINES";
 const ENV_DIR: &str = "IRIDIS_PERF_EDIT_DIR";
 const ENV_VIM: &str = "IRIDIS_PERF_EDIT_VIM";
+const ENV_GROUPS: &str = "IRIDIS_PERF_EDIT_GROUPS";
 const OPENS: usize = 15;
 const KEYS: usize = 200;
 const KEY_GAP: Duration = Duration::from_millis(30);
@@ -70,6 +80,32 @@ const TYPED: &str = "value = compute(arg, :atom) |> Enum.map(& &1) ";
 pub fn active() -> bool {
     thread_local!(static ON: bool = std::env::var_os(ENV_OUT).is_some());
     ON.with(|on| *on)
+}
+
+thread_local!(static INACTIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// Called when an unfocused editor group renders (B-08: counted while typing).
+pub fn group_rendered() {
+    INACTIVE.with(|c| c.set(c.get() + 1));
+}
+
+thread_local!(static RESYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// Called when a view of a file had to be resynced from its editor (ADR 0772: a bug).
+pub fn view_resynced() {
+    RESYNCS.with(|c| c.set(c.get() + 1));
+}
+
+/// `IRIDIS_PERF_EDIT_GROUPS`: how many groups, and whether they all show the typed-in file.
+fn groups_mode() -> (usize, bool) {
+    let v = std::env::var(ENV_GROUPS).unwrap_or_default();
+    let same = v.ends_with("same");
+    let n = v
+        .trim_end_matches("same")
+        .parse()
+        .unwrap_or(1usize)
+        .clamp(1, 4);
+    (n, same)
 }
 
 #[derive(Default)]
@@ -250,6 +286,8 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
     }
     let pacer = pacer(cx).await;
     let _ = write!(json, "\",\n  \"vim\": {vim},");
+    let (groups, same) = groups_mode();
+    let _ = write!(json, "\n  \"groups\": {groups}, \"same_file\": {same},");
     let _ = write!(json, "\n  \"pacer_ms\": {},", stats(&pacer));
     // The floor of `edit.open` as measured: a two-line file through the same path (read,
     // tab, pacer wait, first draw), 15 opens.
@@ -307,7 +345,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
         let r = if std::env::var_os("IRIDIS_PERF_EDIT_BULK_ONLY").is_some() {
             Run::default()
         } else {
-            measure(editors, &path, lines, cx).await
+            measure(editors, &path, &dir, lines, cx).await
         };
         let bulk = if lines <= 20_000 {
             bulk_edits(editors, &dir, lines, cx).await
@@ -342,6 +380,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"lsp_keystroke_us\": {},\
              \n     \"lsp_flush_us\": {}, \"lsp_diagnostics\": {},\
              \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}, \"text_hash\": \"{:016x}\",\
+             \n     \"inactive_group_renders\": {}, \"views\": {}, \"views_in_sync\": {}, \"view_resyncs\": {},\
              \n     \"bulk\": {}}}",
             r.open_first,
             stats(&r.opens),
@@ -368,6 +407,10 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             frames(&r.painted),
             r.lost,
             r.text_hash,
+            r.inactive_renders,
+            r.views,
+            r.views_in_sync,
+            r.view_resyncs,
             bulk,
         );
     }
@@ -421,6 +464,12 @@ struct Run {
     lost: usize,
     /// A hash of the file's text after the keystrokes (Vim on and off must agree).
     text_hash: u64,
+    /// Renders of unfocused editor groups while typing (B-08).
+    inactive_renders: usize,
+    /// Views of the typed-in file, whether they all have its text, and resyncs (ADR 0772).
+    views: usize,
+    views_in_sync: bool,
+    view_resyncs: usize,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -495,6 +544,7 @@ struct OpenPhases {
 async fn measure(
     editors: &Entity<Editors>,
     path: &Path,
+    dir: &Path,
     lines: usize,
     cx: &mut AsyncWindowContext,
 ) -> Run {
@@ -536,6 +586,34 @@ async fn measure(
             sleep(cx, Duration::from_millis(50)).await;
         }
     }
+    // B-08: split the editor (the file stays open, so the opens above are one group).
+    let (groups, same) = groups_mode();
+    let mut others = Vec::new();
+    if groups > 1 {
+        if !same {
+            for k in 1..groups {
+                let p = dir.join(format!("other_{k}.ex"));
+                let gen_path = p.clone();
+                let ok = cx
+                    .background_executor()
+                    .spawn(async move {
+                        std::fs::write(&gen_path, ide_index::testgen::large_file(2_000)).is_ok()
+                    })
+                    .await;
+                if ok && open_once(editors, &p, cx).await.is_some() {
+                    others.push(p);
+                }
+            }
+            open_once(editors, path, cx).await;
+        }
+        let o = others.clone();
+        let p = path.to_path_buf();
+        cx.update(|window, cx| {
+            editors.update(cx, |e, cx| e.perf_groups(groups, &p, &o, window, cx))
+        })
+        .ok();
+        sleep(cx, Duration::from_millis(500)).await;
+    }
     // Typing mid-file, inside a function body.
     cx.update(|window, cx| {
         editors.update(cx, |e, cx| {
@@ -568,6 +646,8 @@ async fn measure(
             Keystroke::parse(Box::leak(name.into_boxed_str())).ok()
         })
         .collect();
+    INACTIVE.with(|c| c.set(0));
+    RESYNCS.with(|c| c.set(0));
     for i in 0..KEYS {
         sleep(cx, KEY_GAP).await;
         let key = keys[i % keys.len()].clone();
@@ -616,6 +696,13 @@ async fn measure(
             _ => r.lost += 1,
         }
     }
+    r.inactive_renders = INACTIVE.with(|c| c.get());
+    // Past the typing pause, so the pause's whole-text check ran too.
+    sleep(cx, Duration::from_millis(600)).await;
+    r.view_resyncs = RESYNCS.with(|c| c.get());
+    (r.views_in_sync, r.views) = cx
+        .update(|_, cx| editors.read(cx).perf_views_in_sync(path, cx))
+        .unwrap_or((false, 0));
     r.text_hash = cx
         .update(|_, cx| editors.read(cx).perf_text_hash(path, cx))
         .unwrap_or(0);
@@ -627,8 +714,15 @@ async fn measure(
         r.lsp_flush = std::mem::take(&mut p.lsp_flush);
         r.lsp_diags = std::mem::take(&mut p.lsp_diags);
     });
-    cx.update(|window, cx| editors.update(cx, |e, cx| e.perf_close(path, window, cx)))
-        .ok();
+    cx.update(|window, cx| {
+        editors.update(cx, |e, cx| {
+            e.perf_close(path, window, cx);
+            for o in &others {
+                e.perf_close(o, window, cx);
+            }
+        })
+    })
+    .ok();
     sleep(cx, Duration::from_millis(100)).await;
     r
 }

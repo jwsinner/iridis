@@ -1,5 +1,5 @@
 # >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
-# Neovim 0.13.0 · vim.pack · 19 plugins · 26 mapped to actions, 4 as keys, 0 options
+# Neovim 0.13.0 · vim.pack · 19 plugins · 30 mapped to actions, 0 as keys, 0 options
 let mapleader = ' '
 # [ ] Find existing buffers · telescope.nvim
 nmap <leader><Space> QuickOpen
@@ -38,13 +38,13 @@ nmap <leader>sk KeysForThisView
 nmap <leader>sw FindInProject
 xmap <leader>sw FindInProject
 # Move focus to the left window · init.lua
-nnoremap <C-h> <C-w>h
+nmap <C-h> FocusGroupLeft
 # Move focus to the lower window · init.lua
-nnoremap <C-j> <C-w>j
+nmap <C-j> FocusGroupDown
 # Move focus to the upper window · init.lua
-nnoremap <C-k> <C-w>k
+nmap <C-k> FocusGroupUp
 # Move focus to the right window · init.lua
-nnoremap <C-l> <C-w>l
+nmap <C-l> FocusGroupRight
 # Jump to previous git [c]hange · init.lua:374
 nmap [c PreviousChange
 # Jump to next git [c]hange · init.lua:366
