@@ -1,0 +1,7 @@
+# Build output and fetched dependencies.
+/_build/
+/deps/
+/cover/
+/doc/
+erl_crash.dump
+*.ez

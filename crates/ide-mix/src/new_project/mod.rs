@@ -17,6 +17,7 @@
 //! - **Nothing partial:** a cancelled or failed run leaves no folder behind ([`stage`]).
 
 pub mod archives;
+pub mod learn;
 pub mod names;
 pub mod run;
 pub mod spec;

@@ -80,6 +80,10 @@ pub struct TestsNav {
     dirty: Option<bool>,
     /// Some test has a result (the tree is no longer only from source).
     has_results: bool,
+    /// The Learn Elixir exercises' progress, in a learning project (N-01).
+    learn: Option<crate::learn_ui::progress::LearnProgress>,
+    /// The exercise list under the progress strip is shown.
+    learn_open: bool,
     focus: FocusHandle,
 }
 
@@ -108,6 +112,8 @@ impl TestsNav {
             active_run: false,
             dirty: None,
             has_results: false,
+            learn: None,
+            learn_open: true,
             focus: cx.focus_handle(),
         }
     }
@@ -169,6 +175,7 @@ impl TestsNav {
                 }
             }
             self.active_run = s.runs.iter().any(|r| !r.phase.is_over());
+            self.learn = crate::learn_ui::progress::compute(c);
         }
         if structure || self.rows.is_empty() {
             self.filter_rows();
@@ -877,6 +884,22 @@ impl Render for TestsNav {
             super::shared::record_recompute(t0.elapsed());
         }
         let header = self.header(cx);
+        let learn = self.learn.as_ref().map(|lp| {
+            let weak = cx.entity().downgrade();
+            let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.learn_open = !this.learn_open;
+                cx.notify();
+            });
+            let open_file = move |path: PathBuf| -> crate::learn_ui::progress::Handler {
+                let weak = weak.clone();
+                Box::new(move |_, _, cx: &mut App| {
+                    let path = path.clone();
+                    weak.update(cx, |_, cx| cx.emit(NavEvent::Open(path, 1)))
+                        .ok();
+                })
+            };
+            crate::learn_ui::progress::strip(lp, self.learn_open, Box::new(toggle), &open_file, cx)
+        });
         let body = if self.loaded && self.rows.is_empty() {
             crate::design::ui::empty_state(
                 IconName::FlaskConical,
@@ -909,6 +932,7 @@ impl Render for TestsNav {
             .flex()
             .flex_col()
             .child(header)
+            .children(learn)
             .child(body)
     }
 }

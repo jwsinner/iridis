@@ -145,6 +145,9 @@ actions!(
         MacroOwnLayers,
         MacroNextExample,
         MacroRestartVm,
+        // Learning while you work (N-01; ADRs 0697, 0700).
+        ApplySuggestedFix,
+        KeysForThisView,
         Quit,
         // The macOS application menu (ADR 0372).
         HideApp,
@@ -290,11 +293,29 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         // editor nor any view binds it; Enter, Shift+Enter and Ctrl/Cmd+Enter stay the
         // editor's.
         KeyBinding::new(EVALUATE_SELECTION_KEY, EvaluateSelection, ws),
+        // N-01 (ADRs 0697, 0700): IntelliJ's quick-fix key applies a diagnostic's safe fix;
+        // `?` (outside text fields and the terminal) and VS Code's Ctrl/Cmd+K Ctrl/Cmd+S
+        // open Keys for This View.
+        KeyBinding::new("alt-enter", ApplySuggestedFix, ws),
+        KeyBinding::new("?", KeysForThisView, Some(KEYS_SHEET_CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-s"
+            } else {
+                "ctrl-k ctrl-s"
+            },
+            KeysForThisView,
+            ws,
+        ),
     ]
     .into_iter()
     .chain(debug_keys::bind::PAUSE.map(|k| KeyBinding::new(k, DebugPause, ws)))
     .collect()
 }
+
+/// Where `?` opens Keys for This View: anywhere but a text field or the terminal, where
+/// it is typed.
+pub const KEYS_SHEET_CONTEXT: &str = "Workspace && !Input && !Terminal";
 
 /// Evaluate Selection's key as GPUI binds it (ADR 0646).
 pub const EVALUATE_SELECTION_KEY: &str = sk!("shift-enter");
@@ -1037,6 +1058,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "eval evaluate expression run code selection line repl inline result running app iex scratch",
         shortcut: "Ctrl+Shift+Enter",
         action: || Box::new(EvaluateSelection),
+    },
+    CommandSpec {
+        name: "Apply Suggested Fix",
+        aliases: "quick fix error warning diagnostic typo did you mean explain plain words learn",
+        shortcut: "Alt+Enter",
+        action: || Box::new(ApplySuggestedFix),
+    },
+    CommandSpec {
+        name: "Keys for This View",
+        aliases: "keyboard shortcuts keys help cheat sheet bindings keymap ? vim",
+        shortcut: "Ctrl+K Ctrl+S",
+        action: || Box::new(KeysForThisView),
     },
     CommandSpec {
         name: "Evaluate: Choose Target…",
