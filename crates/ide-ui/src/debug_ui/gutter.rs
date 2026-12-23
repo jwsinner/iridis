@@ -238,6 +238,18 @@ pub fn stop_file<'a>(_snap: &DebugSnapshot, p: &'a ide_debug::model::Paused) -> 
 pub fn tooltip(snap: &DebugSnapshot, file: &Path, line: u32) -> Option<String> {
     let b = snap.breakpoint_at(file, line)?;
     let mut t = state_tooltip(snap, b);
+    // DBG-06: the line is code a macro generated (`use`, `plug`, a router's `get`).
+    if let Some((m, at)) = &b.generated
+        && b.state.is_armed()
+    {
+        let call = at
+            .map(|l| format!(", called on line {l}"))
+            .unwrap_or_default();
+        t.push_str(&format!(
+            "\nIn code the {} macro generated{call}",
+            present::module_name(m)
+        ));
+    }
     if let Some(o) = super::console::describe(&b.options) {
         t.push('\n');
         t.push_str(&o);

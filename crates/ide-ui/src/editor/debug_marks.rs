@@ -34,9 +34,9 @@ const POPOVER_W: Pixels = px(340.);
 /// One debugger mark of a tab: row, mark, tooltip.
 pub type DebugMark = (usize, Mark, SharedString);
 
-/// Where inline values go: the file, the 1-based line the frame is stopped at, and its
-/// variables (name, preview).
-pub type InlineAt<'a> = (&'a Path, u32, &'a [(String, String)]);
+/// Where inline values go: the file, the 1-based line the frame is stopped at, its
+/// variables (name, preview), and its pipeline stages' values (1-based line, preview).
+pub type InlineAt<'a> = (&'a Path, u32, &'a [(String, String)], &'a [(u32, String)]);
 
 /// The editor's debugger state.
 #[derive(Default)]
@@ -144,7 +144,7 @@ impl Editors {
     /// `line` (1-based); `None` clears every file's.
     pub fn set_inline_values(&mut self, at: Option<InlineAt<'_>>, cx: &mut Context<Self>) {
         // Clear the others.
-        let keep = at.map(|(p, _, _)| p.to_path_buf());
+        let keep = at.map(|(p, _, _, _)| p.to_path_buf());
         let stale: Vec<PathBuf> = self
             .debug
             .inline
@@ -155,12 +155,14 @@ impl Editors {
         for p in stale {
             self.apply_inline(&p, Vec::new(), cx);
         }
-        let Some((path, line, vars)) = at else { return };
+        let Some((path, line, vars, stages)) = at else {
+            return;
+        };
         let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
             return;
         };
         let text = tab.state.read(cx).value().to_string();
-        let hints = crate::debug_ui::inline::hints(&text, line, vars);
+        let hints = crate::debug_ui::inline::hints(&text, line, vars, stages);
         self.apply_inline(path, hints, cx);
     }
 

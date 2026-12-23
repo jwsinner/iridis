@@ -9,7 +9,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Credo and Dialyzer in Problems [C-22]
 - Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
-- Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 - Attach to remote and distributed nodes [DBG-11]
 - `:int` fallback for OTP 27/28, after the alpha [DBG-12]
@@ -34,6 +33,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
 - Variables, evaluate in frame, watches, conditional and log breakpoints [DBG-05]
+- Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - BEAM-only: mailboxes, waiting callers, scoped breakpoints, raise and crash, call history [DBG-07]
 - Debug one test [DBG-08]
 - Debugger UI [DBG-10]
@@ -108,6 +108,14 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 ### Variables, evaluate in frame, watches, conditional and log breakpoints [DBG-05]
 
 - Opening a result or watch as a tree in the UI (the engine already serves it).
+
+### Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
+
+- Not a stage: an operator stage (`|> Kernel.+(1)` compiles to `+`), a stage whose input is a literal with no position, and stages of a one-line pipeline, which share one stop (their values are still recorded; the line shows the last).
+- A pipeline headed by a literal (`__MODULE__ |> …`) has no stage-0 value.
+- A function past 64 temporaries keeps its remaining pipelines nested (lines as compiled, no stage values).
+- The line table (`{lines, M}`) is an agent request only, with no wire method; the UI does not mark breakable lines in the gutter.
+- At 1440×900 the Variables panel shows the first two stage rows without scrolling.
 
 ### BEAM-only: mailboxes, waiting callers, scoped breakpoints, raise and crash, call history [DBG-07]
 

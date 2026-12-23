@@ -888,6 +888,59 @@ Please check, in `fixtures/phoenix` (trusted, OTP 29):
    `Shop.Catalog.NotFound` was raised in `Shop.Catalog.get_product!/1`.
 8. Tell us how the Mailbox, Callers and History tabs read in light and dark, next to
    what you would use today (`:observer`, `:sys.get_state`, `:dbg`).
+## Debugger: line fidelity (DBG-06)
+
+Every line you would break on now stops, and a pipeline shows each stage's value:
+- **Pipelines:** each stage on its own line is a stop, in order. When it returns, its value
+  shows at the end of its line as `→ value`, and the Variables tab lists the values after
+  your variables: `|> Changeset.cast :17 = #Ecto.Changeset<…>` (hover a row for which stage
+  of which pipeline it is). They are the debugger's, not variables of your code, so the
+  console cannot name them.
+- **Clause heads:** a breakpoint on `{:error, reason} ->` (in `case`, `cond`, `with … else`,
+  `receive`, `try`, a multi-line `fn`) stops only when that clause is taken, with its
+  variables bound. `else` branches of `if` and bodies that start with a literal (`:ok`)
+  stop too, as do `cond` conditions, comprehension filters and bodies, and the last line of
+  a function that ends in `{x, y}`.
+- **`kind =` above `case`:** the statement stops once, on the `case` line.
+- **Code a macro generated** (`use`, a router's `get`): the breakpoint's tooltip names the
+  macro and the line of its call.
+
+Screenshots: `docs/demo/img/dbg06-pipeline-dark.png` / `-light.png` (a four-stage
+pipeline stepped to its end, each stage's value at its line), `dbg06-clause-head-*.png`
+(a stop on a `case` clause head), `dbg06-one-line-fn-*.png` (a stop inside a one-line
+`fn`).
+
+Please check, in `fixtures/phoenix` (trusted, OTP 29):
+1. Open `lib/shop/catalog/product.ex`, set a breakpoint on line 17 (`|> cast(…)`) with
+   **F9** and press **F5**. Open http://localhost:4000/products/new: it stops on
+   line 17.
+2. Press **F10** three times: the band moves to 18, 19 and 20. Lines 17, 18 and 19 end
+   with `→ #Ecto.Changeset<…>`, and the Variables tab lists `|> Changeset.cast`,
+   `|> Changeset.validate_required` and `|> Changeset.validate_length` under a rule after
+   `attrs` and `product`. Press **F5**: the form loads.
+3. Remove it. In `lib/shop_web/controllers/product_controller.ex`, set a breakpoint on
+   line 30 (`{:error, %Ecto.Changeset{} = changeset} ->`). Submit the New Product form with
+   the name `x`: it stops on line 30 with `changeset` in Variables. Submit it again with a
+   valid name and price: no stop.
+4. Set a breakpoint on line 33 of `lib/shop/catalog.ex`, open
+   http://localhost:4000/products and click **Keyboard**. It stops in `get_product!/1`. Press **F5**: it
+   stops on line 33 again, inside `&Map.get(&1, id)`, in the catalog Agent's process.
+5. Hover a breakpoint on line 2 of the controller (`use ShopWeb, :controller`): the tooltip
+   ends "In code the Phoenix.Controller.Pipeline macro generated, called on line 2".
+6. Tell us how stepping through a pipeline reads next to IntelliJ's stream debugger or
+   Xcode's variables view, and whether any line you tried to break on still moved.
+
+Engine check, in the shell of "Debugger engine check" above:
+
+```powershell
+cargo test --release -p ide-debug --test lines_elixir -- --ignored --nocapture --test-threads=1
+```
+
+Expected: `2 passed`. It compares the variables module's breakable lines with a snapshot,
+steps a four-stage pipeline (1, 2, 3, then 4 stage values), stops on clause heads only when
+taken, and runs the fixture's tests with every module instrumented (`DBG06 instrumented 28
+of 28; failed []; warnings []`). Please send the whole output, pass or fail.
+
 ## Debug one test (DBG-08)
 
 Every test can run under the debugger, and its breakpoints stop in the test itself as

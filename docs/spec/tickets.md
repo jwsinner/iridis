@@ -1804,7 +1804,7 @@ Then decide in an ADR between three options: map breakpoints and frames back to 
 - **Costs:** the cost per hit of a false condition and of a log point is measured and reported.
 
 ### DBG-06 — Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code
-**Status:** ready (alpha; ADR 0711) · **Depends on:** DBG-02 · **Crates:** `helper/` · **Spec:** DBG-00 · **Budgets:** `debug.instrument` must hold
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-23; ADRs 0870–0881). A line pass (`iridis_dbg_lines`) on the debug copy's forms: each pipeline stage bound to a temporary and shown with its value (`|>N` vars, inline `→ value`, Variables rows), breakable `case`/`cond`/`if`/`with` clause heads and `else` branches, literal one-line bodies, comprehension filters and bodies, and macro-generated lines marked `generated` with the calling macro. Phoenix fixture suite passes with all 28 project modules instrumented, no new warnings; `debug.instrument` paired median p95 +0.2 ms (50.5 ms) · **Depends on:** DBG-02 · **Crates:** `helper/`, `ide-debug`, `ide-ui` · **Spec:** DBG-00 · **Budgets:** `debug.instrument` holds
 
 **Goal:** Every Elixir construct a user would put a breakpoint on is breakable. Stepping through a pipeline shows each stage's value.
 

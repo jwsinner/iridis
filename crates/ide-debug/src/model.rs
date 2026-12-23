@@ -298,6 +298,9 @@ pub struct Breakpoint {
     pub state: BpState,
     /// The first function that has the line, `(name, arity)`.
     pub function: Option<(Box<str>, u8)>,
+    /// The line is only in code a macro generated (DBG-06): the macro's module and the
+    /// line of its call.
+    pub generated: Option<(Box<str>, Option<u32>)>,
     /// Hits that stopped a process, as the engine counts them.
     pub hits: u64,
     /// The latest re-arm against the previous connection's resolution.
@@ -1373,6 +1376,7 @@ impl Model {
                                 scope,
                                 state: BpState::Unarmed,
                                 function: None,
+                                generated: None,
                                 hits: 0,
                                 rearm: Rearm::First,
                                 source: SourceCheck::Unchecked,
@@ -2014,6 +2018,9 @@ impl Model {
                 .functions
                 .first()
                 .map(|(f, a)| (Box::<str>::from(text.get(*f)), *a));
+            b.generated = w
+                .generated
+                .map(|g| (Box::<str>::from(text.get(g.macro_module)), g.line));
             if let Some(prior) = b.prior {
                 b.rearm = if prior == (w.status, w.line) {
                     Rearm::Same

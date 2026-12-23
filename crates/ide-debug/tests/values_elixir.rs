@@ -93,16 +93,14 @@ const TABLE: &[Case] = &[
         ],
     },
     Case {
-        // The comprehension's body is not a breakable line of its own (it runs in a lifted
-        // function the compiler inlines here): the breakpoint moves to the next line.
+        // The comprehension's body is a breakable line of its own since DBG-06 (the pair
+        // takes its first element's line): it stops in the lifted function, once per
+        // element that passed the filter.
         run: "comprehension",
         arg: "3",
         bp: 89,
-        stop: 92,
-        vars: &[
-            ("n", "3", 0, &[], None),
-            ("pairs", "[{1, 10}, {3, 30}]", 0, &[], None),
-        ],
+        stop: 89,
+        vars: &[("i", "1", 0, &[], None), ("j", "10", 0, &[], None)],
     },
     Case {
         // A macro's hygienic `tmp` beside the user's `tmp`, and the unhygienic `leaked`.
@@ -228,6 +226,8 @@ fn table(p: &Paused) -> Vec<Shown> {
     st.frames
         .vars_of(top)
         .iter()
+        // DBG-06's pipeline stage values: lines_elixir.rs.
+        .filter(|v| v.stage.is_none())
         .map(|v| {
             (
                 st.text.get(v.name).to_owned(),
@@ -484,9 +484,11 @@ fn variables_and_evaluation_on_phoenix() {
             assert_eq!(hyg.tree().as_int(hyg.root()), Some(3));
             assert_eq!(preview(&eval(&s, h, None, "leaked + y")), "66");
         }
+        // Cleared first: the comprehension's body stops once per element (DBG-06), and a
+        // second stop would race `resume`'s wait for the process to run.
+        clear(&s, VARS, c.bp);
         resume(&s, p.handle);
         result(&vm, &format!("{}: ", c.run), n);
-        clear(&s, VARS, c.bp);
     }
 
     // Large values page lazily, through the same TermView as the state inspector.

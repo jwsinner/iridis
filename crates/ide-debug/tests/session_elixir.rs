@@ -171,10 +171,10 @@ fn debug_break_and_step_budgets_on_phoenix() {
 }
 
 /// The first line of `Shop.Catalog.list_products/0` a step into stops at. The body is a
-/// pipeline (`__MODULE__ |> Agent.get(..) |> Enum.sort_by(..)`): the compiled code marks
-/// the outer call's line (28) before it evaluates the inner one on 27, so the first line
-/// event is 28 (where line events of nested calls land is DBG-06's concern).
-const CATALOG_FIRST: u32 = 28;
+/// pipeline (`__MODULE__ |> Agent.get(..) |> Enum.sort_by(..)`): the compiler alone marks
+/// the outer call's line (28) first; DBG-06's line pass binds each stage in order (ADR
+/// 0871), so the first line event is the first stage's, 27 (the literal head on 26 has none).
+const CATALOG_FIRST: u32 = 27;
 
 /// The step of `h`'s process ended at `line`: it stopped again for the step, the stop
 /// decoded into the model after `after_ns` (the step command; until the worker applies the

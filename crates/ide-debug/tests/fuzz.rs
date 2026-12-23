@@ -123,6 +123,51 @@ fn small() -> Limits {
     }
 }
 
+/// DBG-06: a stop whose top frame has a pipeline stage's value.
+fn stopped_with_stage() -> T {
+    let mut st = stopped(43, "Elixir.Shop.Stepping.Lines", 153, 2, 1);
+    if let T::M(kv) = &mut st
+        && let Some((_, T::L(fs))) = kv.iter_mut().find(|(k, _)| k == "frames")
+        && let Some(T::M(f0)) = fs.first_mut()
+    {
+        f0.retain(|(k, _)| k != "vars");
+        f0.push((
+            "vars".into(),
+            T::L(vec![m(vec![
+                ("name", b("|>1")),
+                ("value", b("[3, 6, 9]")),
+                ("rebound", T::I(0)),
+                (
+                    "pipe",
+                    m(vec![
+                        ("stage", T::I(1)),
+                        ("stages", T::I(4)),
+                        ("line", T::I(152)),
+                        ("head", T::I(151)),
+                        ("label", b("Enum.map")),
+                    ]),
+                ),
+            ])]),
+        ));
+    }
+    st
+}
+
+/// DBG-06: a breakpoint on a line only a macro's code holds.
+fn bp_generated() -> T {
+    let mut b0 = bp("Elixir.ShopWeb.ProductController", 2, Some(2), "verified");
+    if let T::M(kv) = &mut b0 {
+        kv.push((
+            "generated".into(),
+            m(vec![
+                ("macro", a("Elixir.Phoenix.Controller.Pipeline")),
+                ("line", T::I(2)),
+            ]),
+        ));
+    }
+    b0
+}
+
 fn valid_payloads() -> Vec<Vec<u8>> {
     vec![
         enc(&stopped(42, "Elixir.ShopWeb.ProductController", 7, 6, 4)),
@@ -220,6 +265,8 @@ fn valid_payloads() -> Vec<Vec<u8>> {
             ),
             ("reason", b("boom")),
         ])),
+        enc(&stopped_with_stage()),
+        enc(&bp_generated()),
     ]
 }
 
@@ -242,7 +289,7 @@ proptest! {
 
     #[test]
     fn mutated_valid_payloads_fail_cleanly(
-        which in 0usize..11,
+        which in 0usize..13,
         flips in vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
         cut in any::<prop::sample::Index>(),
         truncate in any::<bool>(),
@@ -388,6 +435,29 @@ fn unknown_keys_are_ignored() {
     let s = decode::stopped(&enc(&st), &lim).unwrap();
     assert_eq!(s.frames.frames.len(), 2);
     assert!(!s.truncated);
+}
+
+#[test]
+fn stage_values_and_generated_breakpoints_decode() {
+    let lim = Limits::default();
+    let p = valid_payloads();
+    let s = decode::stopped(&p[11], &lim).unwrap();
+    let top = &s.frames.frames[0];
+    let v = &s.frames.vars_of(top)[0];
+    let st = v.stage.unwrap();
+    assert_eq!(s.text.get(v.name), "|>1");
+    assert_eq!(
+        (st.index, st.count, st.line, st.head),
+        (1, 4, Some(152), Some(151))
+    );
+    assert_eq!(s.text.get(st.label), "Enum.map");
+    let b = decode::breakpoint(&p[12], &lim).unwrap();
+    let g = b.bp.generated.unwrap();
+    assert_eq!(
+        b.text.get(g.macro_module),
+        "Elixir.Phoenix.Controller.Pipeline"
+    );
+    assert_eq!(g.line, Some(2));
 }
 
 #[test]

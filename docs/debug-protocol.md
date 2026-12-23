@@ -44,11 +44,11 @@ Common shapes:
 | Name | Shape |
 |---|---|
 | `Scope` | `any` \| `pid()` (local) \| `{name, Binary}` (registered name, matched by text at each hit) |
-| `Breakpoint` | `#{module, requested_line, line, status, reason, functions, scope, hits}`; `status` is `verified` \| `moved` \| `unverified` \| `pending` \| `unresolved`; `line` is the resolved line or `undefined`; `functions` the `[{F, A}]` that have the line; `reason` an atom when not verified (below) |
+| `Breakpoint` | `#{module, requested_line, line, status, reason, functions, scope, hits}`; `status` is `verified` \| `moved` \| `unverified` \| `pending` \| `unresolved`; `line` is the resolved line or `undefined`; `functions` the `[{F, A}]` that have the line; `reason` an atom when not verified (below). DBG-06: `generated => #{macro, line}` when only code a macro generated holds the resolved line (`verified` or `moved`; ADR 0876) |
 | `Paused` | `#{pid, mfa, line, reason => breakpoint, t_hit, breakpoint => #{module, line}, registered_name, initial_call, message_queue_len}`; `t_hit` is `os:system_time(nanosecond)` when the guard received the hit; `initial_call` is the `{M, F, A}` the process was started as (proc_lib's `'$initial_call'`, else the VM's; DBG-10). A step's stop has `reason => step` and `step => #{kind, from, t_step}` instead of `breakpoint` (`from`: the stepping process whose step into continued here, else `undefined`; `t_step`: when the step started) |
 | `StepKind` | `over` \| `into` \| `out` \| `run_to` |
 | `Frame` | `#{frame, mfa, line, file}` plus `vars => [Var]` for the frame whose variables were asked for; `generated => #{macro, line, file, file_line}` when a macro defined the function (DBG-05: `macro` the module whose `quote` defined it, `line` the macro call's line; `file`, `file_line` with `location: :keep`) |
-| `Var` | `#{name, value, slot, rebound}`: `name` the Elixir name (binary); `value` a preview (binary, ≤ 480 bytes + `...`); `slot` `{x, N}` \| `{y, N}` \| `literal`; `rebound` how many earlier versions of the name the entry lists. DBG-05: `history => [Preview]` the earlier versions' previews, newest first (≤ 8); `macro => Module` for a macro's hygienic variable (two `tmp`s are then different variables) |
+| `Var` | `#{name, value, slot, rebound}`: `name` the Elixir name (binary); `value` a preview (binary, ≤ 480 bytes + `...`); `slot` `{x, N}` \| `{y, N}` \| `literal`; `rebound` how many earlier versions of the name the entry lists. DBG-05: `history => [Preview]` the earlier versions' previews, newest first (≤ 8); `macro => Module` for a macro's hygienic variable (two `tmp`s are then different variables). DBG-06: a pipeline stage's value is a `Var` named `\|>N` with `pipe => #{stage, stages, line, head, label}` (`stage` 0 is the pipeline's first value, 1..`stages` what each stage returned; `line` the stage's, `head` the pipeline's first line; `label` the stage's function, `Enum.map`; ADR 0878), listed after the variables, by pipeline and stage |
 | `Options` (DBG-05) | in `Breakpoint` when set: `condition`, `log` (the sources), `hit_count => {ge \| eq \| every, N}`, `count` (hits counted for the hit count), `errors`, `last_error`, `logged`, `log_dropped` |
 | `Result` (DBG-05) | `#{id, ok => true, expr, us, preview, value, masked, truncated, remaining}` (`value` bounded and masked as STATE's, ADR 0102; `id` names it for VALUE) or `#{ok => false, expr, us, kind, message}`; `kind` `syntax` \| `compile` \| `error` \| `exit` \| `throw` \| `timeout` \| `unreadable` \| `crashed` |
 
@@ -150,6 +150,31 @@ above, ADRs 0610–0611).
   message) logs and never stops.
 - **Trust (ADR 0573).** Evaluation is off until DEBUG_OPTIONS turns it on. The host does
   that only for a trusted project and turns it off when the trust is revoked.
+
+### Line fidelity (DBG-06)
+
+ADRs 0870–0881. Feature in `info` (ADR 0550): `pipeline_stages`. No new method or event:
+the line pass (`iridis_dbg_lines`) runs inside instrumenting, and its results reach the
+host in `Var`'s `pipe` and `Breakpoint`'s `generated`.
+
+- **What is breakable.** Each pipeline stage on its own line (in pipeline order); `case`,
+  `cond`, `receive`, `try`, `with … else` and multi-clause `fn` clause heads whose body
+  starts on a later line (the stop is when that clause is taken); bodies whose first
+  expression is a literal (`:ok`, from the source file); `cond` conditions, `case`
+  subjects and comprehension filters on lines of their own; elements of tuples, lists and
+  maps on lines of their own; a `case`, `cond`, `if` or `receive` on the line after the
+  `x =` it binds (that stop replaces the `=` line's). One-line `fn` and capture bodies are
+  breakable since DBG-13.
+- **Stage values.** Each stage's result is bound to a temporary of the debug copy
+  (`_iridis@pN`); evaluation order is unchanged. Temporaries are not part of an
+  evaluation's binding; a stage's value is masked when its label is a secret name.
+- **The breakable-line table.** `iridis_dbg:call(Agent, {lines, Module}, Timeout)` (Erlang
+  API, for tests and tools; not on the wire, ADR 0875) answers `{ok, #{module, exact,
+  lines => [#{line, functions, kind, label, generated}]}}`; `kind` is `line` (the
+  compiler's), `stage`, `clause`, `body`, `condition`, `element` or `branch`. Asking
+  instruments the module like a step does (it lingers, then the disk code is back).
+- **Not changed.** Code a macro brought from another file (`location: :keep`) keeps its
+  lines; Erlang modules are not rewritten.
 
 ### BEAM-only (DBG-07)
 
@@ -348,6 +373,9 @@ let t = session.fetch_value(h, ValueTarget::Var { frame: None, name: "conn".into
     `stop.paused.condition_error`.
   - Variables have `macro_module` and `FrameSet::history_of(var)`; frames have
     `generated: Option<Generated {macro_module, line, file, file_line}>`.
+  - DBG-06: a pipeline stage's value is a `Var` with `stage: Some(Stage {index, count,
+    line, head, label})`; breakpoints have `generated: Option<(macro module, call line)>`
+    when only macro-generated code holds the line.
 - **Trust.** `SessionConfig::trust` (an `ide_mix::TrustedProject`). Without it, or once it
   is revoked, `evaluate`, and options with a condition or a log message, fail with
   `Failed { code: Some(EVALUATION_OFF) }`; hit counts and value pages of variables still

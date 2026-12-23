@@ -217,7 +217,8 @@ vars(Pid, {M, F, A} = MFA, Line, No, BpNo, X, Slots, #{tables := Tables} = Ctx) 
                                       true -> value(Pid, Src, No, BpNo, X, Ys, Peek);
                                       false -> {skipped, Src}
                                   end} || {Name, Src} <- Vs],
-                    {name_vars(Raw, Capture, Hyg), Exact}
+                    Pipes = maps:get(def_key({F, A}), maps:get(pipes, Analysis, #{}), #{}),
+                    {name_vars(Raw, Capture, Hyg, Pipes), Exact}
             end
     end.
 
@@ -233,9 +234,16 @@ hygiene(Analysis, FA, Line) ->
         [] -> #{}
     end.
 
-%% Is the Erlang variable Name one of the wanted Elixir names?
+%% Is the Erlang variable Name one of the wanted Elixir names? A pipeline stage's
+%% temporary is wanted by its shown name (`|>3`).
 wanted(_Name, all) -> true;
 wanted(Name, Want) ->
+    case iridis_dbg_lines:stage(Name) of
+        {ok, I} -> lists:member(stage_name(I), Want);
+        none -> wanted_elixir(Name, Want)
+    end.
+
+wanted_elixir(Name, Want) ->
     case elixir_name(Name) of
         {N, _} -> lists:member(N, Want);
         _ -> false
@@ -270,6 +278,29 @@ name_vars(Raw, Capture) ->
 %% `rebound`; the earlier versions' values are its `history`, newest first.
 -spec name_vars([{binary(), {term(), term()}}], boolean(), map()) -> [map()].
 name_vars(Raw, Capture, Hyg) ->
+    name_vars(Raw, Capture, Hyg, #{}).
+
+%% Pipes: the frame's pipeline temporaries (iridis_dbg_lines, DBG-06): each is shown as
+%% `|>N` with `pipe => #{stage, line, head, stages, label}` (stage 0 is the head), after the
+%% variables; they are not part of an evaluation's binding.
+-spec name_vars([{binary(), {term(), term()}}], boolean(), map(), map()) -> [map()].
+name_vars(Raw0, Capture, Hyg, Pipes) ->
+    {Stages, Raw} = lists:partition(fun({N, _}) -> is_map_key(N, Pipes) end, Raw0),
+    Vars = name_vars_1(Raw, Capture, Hyg),
+    StageVars = lists:sort(
+                  fun(#{pipe := A}, #{pipe := B}) ->
+                          {maps:get(head, A), maps:get(stage, A)}
+                              =< {maps:get(head, B), maps:get(stage, B)}
+                  end,
+                  [#{name => stage_name(I), value => Value, slot => Slot, rebound => 0,
+                     pipe => maps:get(N, Pipes)}
+                   || {N, {Value, Slot}} <- Stages, {ok, I} <- [iridis_dbg_lines:stage(N)]]),
+    {Kept, _} = take(StageVars, max(0, ?MAX_VARS - length(Vars))),
+    Vars ++ Kept.
+
+stage_name(I) -> <<"|>", (integer_to_binary(I))/binary>>.
+
+name_vars_1(Raw, Capture, Hyg) ->
     Named = [{case maps:find(N, Hyg) of
                   {ok, {Ex, Mac}} -> {macro, Ex, Mac, macro_vsn(N)};
                   error -> elixir_name(N)
@@ -348,13 +379,18 @@ last_at(B) ->
 finish(#{frames := Frames} = R, Render) ->
     R#{frames := [case F of
                       #{vars := Vs} ->
-                          F#{vars := [history(V#{value := preview(Name, Val, Render)}, Render)
-                                      || #{name := Name, value := Val} = V <- Vs]};
+                          F#{vars := [history(V#{value := preview(secret_name(V), Val, Render)},
+                                              Render)
+                                      || #{value := Val} = V <- Vs]};
                       _ ->
                           F
                   end || F <- Frames]};
 finish(Other, _) ->
     Other.
+
+%% The name a value is masked by: a pipeline stage's by its function (`fetch_token`).
+secret_name(#{pipe := #{label := L}}) -> L;
+secret_name(#{name := N}) -> N.
 
 history(#{history := H, name := Name} = V, Render) ->
     V#{history := [preview(Name, X, Render) || X <- H]};
@@ -524,6 +560,7 @@ binding_in(#{frames := Frames}, Want) ->
     case [F || #{vars := _} = F <- Frames] of
         [#{vars := Vs, mfa := MFA, line := Line} | _] ->
             Plain = [V || #{name := N} = V <- Vs, not is_map_key(macro, V),
+                          not is_map_key(pipe, V),
                           Want =:= all orelse lists:member(N, Want)],
             Big = [N || #{name := N, value := {too_large, _}} <- Plain],
             case Big =/= [] andalso Want =/= all of
@@ -563,8 +600,8 @@ value_in(#{frames := Frames}, {Name, Macro}, Req, Ctx) ->
     Vs = lists:append([Vs0 || #{vars := Vs0} <- Frames]),
     Match = [V || #{name := N} = V <- Vs, N =:= Name, maps:get(macro, V, none) =:= Macro],
     case Match of
-        [#{value := {value, X}} | _] ->
-            case secret(strip(Name)) of
+        [#{value := {value, X}} = V | _] ->
+            case secret(strip(secret_name(V))) of
                 true -> {ok, masked_answer()};
                 false -> answer(select(X, Req, Ctx))
             end;

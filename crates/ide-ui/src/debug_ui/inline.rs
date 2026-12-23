@@ -6,7 +6,9 @@
 //! come from the editor's text: from the nearest `def`/`defp`/`defmacro`/`fn` head above the
 //! execution line down to it, each variable shown on the last of those lines that names it
 //! (outside strings and comments), at most [`PER_LINE`] per line and [`VALUE_CHARS`]
-//! characters per value. The editor draws them as inlay hints in the muted colour (gpui-kit's
+//! characters per value. A pipeline's stages (DBG-06; ADR 0880) show the value each
+//! returned at the end of the stage's line, `→ [2, 4, 6]`, before the variables there (a line
+//! with several stages shows the last one's). The editor draws them as inlay hints in the muted colour (gpui-kit's
 //! `InlayHintProvider`); they are read-only, the caret steps over them, and they go when the
 //! process resumes.
 
@@ -24,9 +26,15 @@ pub const VALUE_CHARS: usize = 60;
 /// How far up the function head is looked for.
 const MAX_SCAN: usize = 400;
 
-/// The hints of a stop: (0-based line, label), sorted by line.
-pub fn hints(text: &str, exec_line: u32, vars: &[(String, String)]) -> Vec<(u32, String)> {
-    if vars.is_empty() || exec_line == 0 {
+/// The hints of a stop: (0-based line, label), sorted by line. `stages`: the pipeline
+/// stages' values, (1-based line, preview), in evaluation order.
+pub fn hints(
+    text: &str,
+    exec_line: u32,
+    vars: &[(String, String)],
+    stages: &[(u32, String)],
+) -> Vec<(u32, String)> {
+    if (vars.is_empty() && stages.is_empty()) || exec_line == 0 {
         return Vec::new();
     }
     let lines: Vec<&str> = text.split('\n').collect();
@@ -41,14 +49,26 @@ pub fn hints(text: &str, exec_line: u32, vars: &[(String, String)]) -> Vec<(u32,
             break;
         }
     }
+    // (line, 0 = stage | 1 = variable, index): a stage's value first on its line.
+    let mut at: Vec<(usize, u8, usize)> = Vec::new();
+    for (si, (line, _)) in stages.iter().enumerate() {
+        let Some(l) = (*line as usize).checked_sub(1) else {
+            continue;
+        };
+        if !(start..=exec).contains(&l) {
+            continue;
+        }
+        // The last stage of a line is the line's value.
+        at.retain(|&(l2, k, _)| !(l2 == l && k == 0));
+        at.push((l, 0, si));
+    }
     // The last line in start..=exec that names each variable.
-    let mut at: Vec<(usize, usize)> = Vec::new(); // (line, var index)
     for (vi, (name, _)) in vars.iter().enumerate() {
-        if name.starts_with('&') {
+        if name.starts_with('&') || name.starts_with('|') {
             continue;
         }
         if let Some(l) = (start..=exec).rev().find(|&l| names(lines[l], name)) {
-            at.push((l, vi));
+            at.push((l, 1, vi));
         }
     }
     at.sort();
@@ -60,13 +80,18 @@ pub fn hints(text: &str, exec_line: u32, vars: &[(String, String)]) -> Vec<(u32,
         let mut n = 0;
         while i < at.len() && at[i].0 == line {
             if n < PER_LINE {
-                let (name, value) = &vars[at[i].1];
                 if !label.is_empty() {
                     label.push_str("   ");
                 }
-                label.push_str(name);
-                label.push_str(": ");
-                label.push_str(&cut(value));
+                if at[i].1 == 0 {
+                    label.push_str("→ ");
+                    label.push_str(&cut(&stages[at[i].2].1));
+                } else {
+                    let (name, value) = &vars[at[i].2];
+                    label.push_str(name);
+                    label.push_str(": ");
+                    label.push_str(&cut(value));
+                }
                 n += 1;
             }
             i += 1;
@@ -219,7 +244,7 @@ end
             ("_params", "%{}"),
             ("products", "[%Shop.Product{id: 1}]"),
         ]);
-        let h = hints(SRC, 6, &v);
+        let h = hints(SRC, 6, &v, &[]);
         assert_eq!(
             h,
             [
@@ -234,7 +259,7 @@ end
             ]
         );
         // Only lines up to the execution line count.
-        let h = hints(SRC, 5, &v);
+        let h = hints(SRC, 5, &v, &[]);
         assert_eq!(h.iter().map(|x| x.0).collect::<Vec<_>>(), [3, 4]);
     }
 
@@ -258,15 +283,15 @@ end
                 "[%Shop.Catalog.Product{id: 1, name: \"Keyboard\"}]",
             ),
         ]);
-        let at9 = hints(src, 9, &v);
-        let at11 = hints(src, 11, &v);
+        let at9 = hints(src, 9, &v, &[]);
+        let at11 = hints(src, 11, &v, &[]);
         assert_eq!(at9.iter().map(|h| h.0).collect::<Vec<_>>(), [5, 6, 8]);
         assert_eq!(at11.iter().map(|h| h.0).collect::<Vec<_>>(), [5, 10]);
         assert_eq!(at9[0], (5, "_params: %{}".to_owned()));
         assert_eq!(at9[0], at11[0]);
         // The resume between the stops clears them (no variables), and the stop at 11
         // brings line 6's back.
-        assert!(hints(src, 11, &[]).is_empty());
+        assert!(hints(src, 11, &[], &[]).is_empty());
     }
 
     #[test]
@@ -276,7 +301,7 @@ end
             ("id", "\"7\""),
             ("product", "nil"),
         ]);
-        let h = hints(SRC, 10, &v);
+        let h = hints(SRC, 10, &v, &[]);
         // Line 9 (0-based) mentions `conn` only in a comment; the head is line 8.
         assert_eq!(
             h,
@@ -290,5 +315,45 @@ end
         assert!(!names("\"conn\"", "conn"));
         assert!(names("conn |> put(:a)", "conn"));
         assert!(!names("connection", "conn"));
+    }
+
+    /// DBG-06: each stage's value at the end of its line, up to the execution line; the
+    /// last stage of a line that has several; the engine's `|>N` names never as variables.
+    #[test]
+    fn pipeline_stages_show_their_values_on_their_lines() {
+        let src = "\
+defmodule Shop.Stepping.Vars do
+  def stages(list) do
+    list
+    |> Enum.map(&(&1 * 3))
+    |> Enum.filter(&(rem(&1, 2) == 1))
+    |> Enum.map(&Integer.to_string/1) |> Enum.join(\",\")
+  end
+end
+";
+        let v = vars(&[("list", "[1, 2, 3]"), ("|>1", "[3, 6, 9]")]);
+        let stages = vec![
+            (4, "[3, 6, 9]".to_owned()),
+            (5, "[3, 9]".to_owned()),
+            (6, "[\"3\", \"9\"]".to_owned()),
+            (6, "\"3,9\"".to_owned()),
+        ];
+        // Stopped on line 5 (before `Enum.filter` ran): stages up to line 5.
+        let h = hints(src, 5, &v, &stages[..1]);
+        assert_eq!(
+            h,
+            [
+                (2, "list: [1, 2, 3]".to_owned()),
+                (3, "→ [3, 6, 9]".to_owned()),
+            ]
+        );
+        // Past the pipeline's end: line 6 shows its last stage's value.
+        let h = hints(src, 7, &v, &stages);
+        assert_eq!(
+            h.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(),
+            ["list: [1, 2, 3]", "→ [3, 6, 9]", "→ [3, 9]", "→ \"3,9\""]
+        );
+        // Stages alone (no variables) still show.
+        assert_eq!(hints(src, 7, &[], &stages).len(), 3);
     }
 }

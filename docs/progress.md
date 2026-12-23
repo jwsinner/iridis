@@ -2007,3 +2007,45 @@ Running log of ticket work, decisions and deviations, newest first.
   - fmt, check-budgets, xtask, check-hot, known-limitations, deny, ide-git, ide-nvim, check-macos;
   - Windows xwin clippy for ide-git and ide-ui;
   - ide-ui clippy and tests in Docker: 258 passed, 2 ignored.
+
+## 2026-12-23 — DBG-06 done on Linux (ADRs 0870–0881)
+
+- **DBG-06 done on Linux** (ADRs 0870–0881; screenshots `docs/demo/img/dbg06-{pipeline,clause-head,one-line-fn}-{dark,light}.png`). Every construct a user puts a breakpoint on is breakable, and stepping a pipeline shows each stage's value.
+  - **Helper** (ADRs 0870–0877): a new module, `iridis_dbg_lines`, rewrites the debug copy's Erlang forms between the analysis and `sys_coverage` (Elixir code only; the user's source and `_build` are never touched). It only moves annotations and binds new temporaries, so evaluation order is unchanged; a function whose rewrite fails keeps its forms.
+    - **Pipeline stages** (ADR 0871): each stage of a multi-line pipeline is bound to a temporary from a per-function pool (`_iridis@p1`…`p64`, no atom made at run time), so each stage stops on its own line and its value stays readable for the rest of the frame.
+    - **Clause heads** (ADR 0872): `case`/`cond`/`with … else` heads, and `if`/`else` branches, get a marker on the head's line, so a breakpoint on `r when r == 1 ->` stops there with `r` bound.
+    - **Literal bodies** (ADR 0873): a body that is a literal (`:fizz`, `{:ok, x}`) has no line in Elixir's forms; its position comes from the source file (parsed only when such a body exists, ≤ 4 MiB).
+    - **Pairs, lists, conditions, elements** (ADR 0874): a pair or list as the last expression moves to its first element's line; a comprehension's filter, an `if` condition and `case` subjects on their own lines are breakable; `x =` then `case` on the next line no longer stops twice.
+    - **Generated lines** (ADR 0876): a breakpoint on a line a macro generated (`use Phoenix.Controller` on line 2) carries `generated: {macro, line}`; the gutter tooltip names the macro.
+    - **Line table** (ADR 0875): `iridis_dbg_table:lines/2` and the agent's `{lines, M}` request give each breakable line its kind (`line`, `stage`, `clause`, `body`, `branch`, `condition`); used by the snapshot test. No new helper method, event or capability bit; the feature list gains `pipeline_stages`.
+    - `iridis_helper.erl`'s boot list gains `iridis_dbg_lines` (one word, outside the `iridis_dbg*` modules), and `ide-runtime`'s `launch.rs` ships 21 beams.
+  - **Wire and host** (ADRs 0878, 0879): stage values are frame variables `|>1`…`|>N` with `pipe: {stage, stages, line, head, label}`, after the real variables, masked like them, never in an evaluation's binding. `ide-debug` decodes them into `Var.stage` and breakpoints' `generated` into `Breakpoint.generated`. The table's `max_line` no longer counts an annotation as a line (ADR 0879).
+  - **GUI** (ADR 0880): each finished stage shows `→ value` at the end of its line; the Variables panel lists stage rows (`|> Enum.filter :153 = [3, 9, 15]`, a rule above each pipeline, a tooltip); the breakpoint tooltip names the generating macro. **Found by the screenshots and fixed:** a stop landed on the viewport's bottom edge with the stage lines after it hidden; `Editors::goto_line` now centres a jump target unless it is already three rows inside the view.
+  - **Acceptance** (`crates/ide-debug/tests/lines_elixir.rs`, gated, Elixir 1.20.5 on OTP 29.2):
+    - the phoenix fixture's suite (9 tests) passes with all 28 project modules instrumented, none failed, no new warning (compared with and without the line pass);
+    - stepping `Shop.Stepping.Lines.stages/1` stops on 152, 153, 154, 155, 157 and shows 1, 2, 3, then 4 stage values (`[3, 6, 9, 12, 15]`, `[3, 9, 15]`, `["3", "9", "15"]`, `"3,9,15"`);
+    - the variables module's breakable-line table (`Shop.Stepping.Vars`, `Shop.Stepping.Lines`) matches its snapshot; clause heads, an `else` branch, a one-line `fn` and a comprehension body stop with their values; the controller's line 2 is `generated` by `Phoenix.Controller.Pipeline`.
+    - Elixir 1.19.7: its forms for these constructs are the same as 1.20.5's, and its line tables for both modules are identical (lab, 1.19.7 on OTP 29.2, outside the support window). On its supported cell (OTP 28) the debugger suites skip: the engine needs OTP 29.
+    - Semantics lab (every construct, 28 wrapped expressions, 15 stages, 14 heads, 7 literal bodies): same results and 0 warnings with and without the pass on 1.20.5 and 1.19.7 on OTP 29.2 and 28.5; the pass alone on 1.19.7 and 1.18.4 on OTP 27.3 (OTP 27 has no `sys_coverage:beam_debug_info/1`, so no debug copy there).
+  - **Perf** (ADR 0881): `debug.instrument` paired against main (6 alternating runs of 55 samples, load 11–23): median p50 10.9 vs 11.7 ms, p95 50.5 vs 51.2 ms; paired differences p50 −1.0, p95 +0.2 ms. The pass alone: 0.17–0.9 ms per fixture module, 3.4 ms for `CoreComponents` (whose compile is 88 ms). No budget change.
+  - **Checks:**
+    - Passed: fmt, workspace clippy and tests without ide-ui (1,041 passed, 119 ignored), `check-hot`, `perf check-budgets` (43), xtask tests (73), `cargo deny`, `known-limitations --check`, `helper --check` (OTP 27), `check-macos`, Windows clippy (`cargo xwin clippy`) for ide-debug and ide-ui.
+    - ide-ui clippy and tests in Docker: 260 passed, 2 ignored.
+    - Gated ide-debug suites on Elixir 1.20.5 / OTP 29.2: `lines_elixir` 2, `beam_elixir` 2, `values_elixir` 4, `stepping_elixir` 1, `session_elixir` 3, `test_run_elixir` 3, all passing. The first `session_elixir` run failed: a step into `Shop.Catalog.list_products/0` now stops first on line 27 (the first stage) rather than 28, as the pass intends, so the test's `CATALOG_FIRST` is now 27. Its rerun passed, budgets included.
+    - The same suites on Elixir 1.19.7 / OTP 28.5 pass by skipping (the engine needs OTP 29).
+    - Expectations changed by the new lines (each checked against the source): `stepping_elixir` stops on a `case` or `cond` on the line after its `kind =` rather than on the `=` line, on the pair a `rescue` returns (69), and steps into a pipeline's stages in order (154, then 155); `values_elixir`'s comprehension breakpoint stops on its body (89, `i = 1`, `j = 10`) rather than moving to 92.
+  - **Not landed:**
+    - `receive … after` and `try … after` literal bodies are not indexed (ADR 0873).
+    - Not a stage: an operator stage (`|> Kernel.+(1)` compiles to `+`), a stage whose input is a literal with no position, and stages of a one-line pipeline, which share one stop (their values are still recorded; the line shows the last).
+    - A pipeline headed by a literal (`__MODULE__ |> …`) has no stage-0 value.
+    - A function past 64 temporaries keeps its remaining pipelines nested (lines as compiled, no stage values).
+    - Code a macro quoted with `location: :keep` keeps its own file and lines and is not rewritten (ADR 0876).
+    - The line table (`{lines, M}`) is an agent request only, with no wire method; the UI does not mark breakable lines in the gutter.
+    - At 1440×900 the Variables panel shows the first two stage rows without scrolling.
+  - **Open:**
+    - The founder's macOS and Windows checks (steps in `docs/demo/README-macos.md` and `README-windows.md`, "Debugger: line fidelity (DBG-06)").
+    - The call stack shows compiler names such as `-map/2-lists^map/1-1-` as they are (DBG-10's rule, ADR 0553); an Elixir name would read better.
+  - **For the lead:**
+    - No protected file was edited and none needs to be: `debug.instrument` holds (ADR 0881).
+    - `iridis_helper.erl` gains one word (`iridis_dbg_lines` in `modules()`), the only change outside the `iridis_dbg*` modules in `helper/`.
+    - `goto_line` now centres every jump (stops, frames, definitions, perf-edit's mid-file jump), not only debugger stops.

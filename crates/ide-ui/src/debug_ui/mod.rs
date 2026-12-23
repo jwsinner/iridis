@@ -684,11 +684,31 @@ impl DebugService {
         };
         set.vars_of(top)
             .iter()
+            .filter(|v| v.stage.is_none())
             .map(|v| {
                 (
                     p.stop.text.get(v.name).to_owned(),
                     p.stop.text.get(v.value).to_owned(),
                 )
+            })
+            .collect()
+    }
+
+    /// The top frame's pipeline stage values (DBG-06): (1-based line, preview), the
+    /// pipeline's head included, in order.
+    pub fn top_stages(&self) -> Vec<(u32, String)> {
+        let Some(p) = self.selected() else {
+            return Vec::new();
+        };
+        let set = &p.stop.frames;
+        let Some(top) = set.frames.first() else {
+            return Vec::new();
+        };
+        set.vars_of(top)
+            .iter()
+            .filter_map(|v| {
+                let line = v.stage?.line?;
+                Some((line, p.stop.text.get(v.value).to_owned()))
             })
             .collect()
     }
@@ -906,7 +926,21 @@ impl DebugService {
         let vars = frame_vars(&p, f.no);
         match vars {
             Some((vs, set, text)) => {
+                let mut pipeline = None;
                 self.tree = VarTree::new(vs.iter().map(|v| {
+                    // DBG-06: a pipeline's values follow the variables, by pipeline.
+                    let stage = v.stage.map(|st| {
+                        let first = pipeline != Some(st.head);
+                        pipeline = Some(st.head);
+                        value::StageAbout {
+                            index: st.index,
+                            count: st.count,
+                            line: st.line,
+                            head: st.head,
+                            label: text.get(st.label).into(),
+                            first,
+                        }
+                    });
                     let from_macro = v
                         .macro_module
                         .map(|m| present::module_name(text.get(m)).into());
@@ -915,12 +949,14 @@ impl DebugService {
                         .iter()
                         .map(|h| text.get(*h).into())
                         .collect();
-                    let about = (from_macro.is_some() || !history.is_empty()).then(|| {
-                        Box::new(value::VarAbout {
-                            from_macro,
-                            history,
-                        })
-                    });
+                    let about = (from_macro.is_some() || !history.is_empty() || stage.is_some())
+                        .then(|| {
+                            Box::new(value::VarAbout {
+                                from_macro,
+                                history,
+                                stage,
+                            })
+                        });
                     VarIn {
                         name: text.get(v.name),
                         value: text.get(v.value),

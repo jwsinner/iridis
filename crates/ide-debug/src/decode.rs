@@ -193,6 +193,35 @@ pub struct Var {
     /// Previews of the earlier versions, newest first, as
     /// [`FrameSet::history_of`] spans (at most 8; DBG-05).
     pub history: (u32, u32),
+    /// A pipeline stage's value (DBG-06): the engine's temporary (`|>2`), not a variable
+    /// of the source.
+    pub stage: Option<Stage>,
+}
+
+/// Which value of a pipeline a [`Var`] is (DBG-06, ADR 0871).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stage {
+    /// 0: the pipeline's first value (its head, when that is not a plain variable);
+    /// 1..=`count`: the value each stage returned.
+    pub index: u16,
+    /// The pipeline's number of stages.
+    pub count: u16,
+    /// The stage's line.
+    pub line: Option<u32>,
+    /// The line of the pipeline's head: the pipeline's identity in the frame.
+    pub head: Option<u32>,
+    /// The stage's function as compiled (`Enum.map`, `normalize`, `fn`, `case`; `value`
+    /// for a head that is no call).
+    pub label: TextRef,
+}
+
+/// The macro whose code holds a breakpoint's line (DBG-06, ADR 0876).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacroCall {
+    /// The macro's module (`Elixir.Phoenix.Router`).
+    pub macro_module: TextRef,
+    /// The line of the macro call.
+    pub line: Option<u32>,
 }
 
 /// A function a macro defined (`use Phoenix.Controller`'s `action/2`; DBG-05): the macro
@@ -423,6 +452,8 @@ pub struct BreakpointWire {
     pub set_us: Option<u64>,
     /// Options and their counters (DBG-05).
     pub options: OptionsWire,
+    /// The resolved line is only in code a macro generated (DBG-06).
+    pub generated: Option<MacroCall>,
 }
 
 /// A breakpoint's options as the engine holds them, with their counters (DBG-05).
@@ -1486,6 +1517,31 @@ impl<'a> Ctx<'a> {
                     hist.push(r);
                 }
             }
+            let stage = match t.map_get(v, "pipe") {
+                Some(p) if matches!(t.get(p), Term::Map { .. }) => {
+                    let small = |k: &str| {
+                        t.map_get(p, k)
+                            .and_then(|n| t.as_int(n))
+                            .filter(|n| (0..=i64::from(u16::MAX)).contains(n))
+                            .map(|n| n as u16)
+                            .ok_or(DecodeError::Shape("pipeline stage"))
+                    };
+                    let index = small("stage")?;
+                    let count = small("stages")?;
+                    let label = match t.map_get(p, "label") {
+                        Some(n) if matches!(t.get(n), Term::Binary { .. }) => self.string(n),
+                        _ => TextRef::default(),
+                    };
+                    Some(Stage {
+                        index,
+                        count,
+                        line: self.line(p, "line"),
+                        head: self.line(p, "head"),
+                        label,
+                    })
+                }
+                _ => None,
+            };
             out.push(Var {
                 name,
                 value,
@@ -1493,6 +1549,7 @@ impl<'a> Ctx<'a> {
                 rebound,
                 macro_module,
                 history: (h0, hist.len() as u32),
+                stage,
             });
         }
         Ok((start, out.len() as u32))
@@ -1590,6 +1647,21 @@ impl<'a> Ctx<'a> {
                 .and_then(|n| t.as_int(n))
                 .map(|i| i.max(0) as u64),
             options: self.options(m),
+            generated: self.macro_call(m),
+        })
+    }
+
+    fn macro_call(&mut self, m: NodeId) -> Option<MacroCall> {
+        let t = self.t;
+        let g = t.map_get(m, "generated")?;
+        if !matches!(t.get(g), Term::Map { .. }) {
+            return None;
+        }
+        let name = t.map_get(g, "macro").and_then(|n| t.as_atom(n))?;
+        let macro_module = self.push(name.as_bytes());
+        Some(MacroCall {
+            macro_module,
+            line: self.line(g, "line"),
         })
     }
 

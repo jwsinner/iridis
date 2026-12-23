@@ -20,6 +20,8 @@
 #   reductions <id> <serial>   `reductions` of the local process <0.id.serial> (DBG-05)
 #   beam <command> <arg...>    Shop.BeamLab.cmd(command, arg) (DBG-07, beam_elixir.rs);
 #                              <arg> is an Elixir literal
+#   lines <Module>             the debug engine's breakable-line table of Elixir.<Module>
+#                              (DBG-06, lines_elixir.rs), as `lines: [...]`
 
 Application.put_env(:phoenix, :serve_endpoints, true, persistent: true)
 {:ok, _} = Application.ensure_all_started(:shop)
@@ -77,6 +79,14 @@ run = fn line ->
     ["beam", command | arg] ->
       {arg, _} = Code.eval_string(Enum.join(arg, " "))
       Shop.BeamLab.cmd(String.to_atom(command), arg)
+
+    ["lines", module] ->
+      m = Module.concat([module])
+
+      case :iridis_dbg.call(:iridis_dbg.whereis(), {:lines, m}, 30_000) do
+        {:ok, %{lines: lines, exact: exact}} -> %{lines: lines, exact: exact}
+        {:error, why} -> %{lines_error: why}
+      end
 
     ["run", scenario | arg] ->
       {arg, _} = Code.eval_string(Enum.join(arg, " "))

@@ -1022,6 +1022,8 @@ impl DebugPanel {
                 .as_ref()
                 .and_then(|a| a.from_macro.as_deref())
                 .map(|m| m.to_owned().into());
+            // DBG-06: a pipeline stage's value, named by its stage.
+            let stage = node.about.as_ref().and_then(|a| a.stage.clone());
             let open = node.open;
             let depth = node.depth as f32;
             let full: SharedString = if super::value::is_cut(value) {
@@ -1061,7 +1063,39 @@ impl DebugPanel {
                             .text_color(p.text_muted),
                         )
                     }))
-                    .child(div().flex_none().text_color(p.text).child(name))
+                    .when(stage.is_none(), |d| {
+                        d.child(div().flex_none().text_color(p.text).child(name.clone()))
+                    })
+                    .when_some(stage, |d, st| {
+                        let tip = stage_tip(&st);
+                        d.when(st.first, |d| d.border_t_1().border_color(p.border))
+                            .child(
+                                div()
+                                    .id(("dbg-var-stage", ix))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S1)
+                                    .child(
+                                        div()
+                                            .font_family(mono.clone())
+                                            .text_color(p.accent)
+                                            .child(if st.index == 0 { "  " } else { "|>" }),
+                                    )
+                                    .child(div().text_color(p.text).child(SharedString::from(
+                                        super::value::stage_label(&st.label).to_owned(),
+                                    )))
+                                    .children(st.line.map(|l| {
+                                        div()
+                                            .text_small()
+                                            .text_color(p.text_muted)
+                                            .child(format!(":{l}"))
+                                    }))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    }),
+                            )
+                    })
                     .when_some(from_macro, |d, m| {
                         let tip: SharedString = format!(
                             "Bound by the {m} macro. It is the macro's own variable (hygiene), \
@@ -2037,6 +2071,28 @@ impl DebugPanel {
 }
 
 /// The tree key of a console entry that can show one.
+/// A pipeline stage row's tooltip (DBG-06): which value of which pipeline it is.
+fn stage_tip(st: &super::value::StageAbout) -> SharedString {
+    let at = |l: Option<u32>| l.map(|l| format!(" on line {l}")).unwrap_or_default();
+    let what = if st.index == 0 {
+        format!("The first value of the pipeline{}", at(st.head))
+    } else {
+        format!(
+            "What stage {} of {} ({}{}) returned, in the pipeline{}",
+            st.index,
+            st.count,
+            st.label,
+            at(st.line),
+            at(st.head)
+        )
+    };
+    format!(
+        "{what}.\n\nThe debugger keeps each stage's value for you; it is not a variable of \
+         your code, so evaluations cannot name it."
+    )
+    .into()
+}
+
 fn console_key(e: &Entry) -> Option<ValueKey> {
     match e {
         Entry::Eval { handle, id, .. } => Some(ValueKey::Eval(*handle, *id)),

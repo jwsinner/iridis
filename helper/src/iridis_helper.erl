@@ -143,7 +143,7 @@ restore_erl_aflags() ->
 
 modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term, iridis_helper_scratch,
               iridis_dbg, iridis_dbg_guard, iridis_dbg_compile, iridis_dbg_table, iridis_dbg_vars,
-              iridis_dbg_step, iridis_dbg_eval, iridis_dbg_beam, iridis_dbg_watch,
+              iridis_dbg_step, iridis_dbg_lines, iridis_dbg_eval, iridis_dbg_beam, iridis_dbg_watch,
               iridis_dbg_trace, iridis_dbg_crash, iridis_dbg_channel_beam,
               iridis_dbg_channel,
               iridis_dbg_capture, iridis_helper_live, iridis_helper_log].

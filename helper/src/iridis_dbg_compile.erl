@@ -27,7 +27,8 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([instrument/2, restore/1, is_current/1, old_code_pids/1, module_file/1]).
+-export([instrument/2, restore/1, is_current/1, old_code_pids/1, module_file/1,
+         debug_warnings/2]).
 
 -define(IS_ENTRY(C), element(1, C) =:= clause andalso
                      element(4, C) =:= [[{call, element(2, C),
@@ -84,7 +85,7 @@ instrument(M, Opts) ->
             case read(M, Code) of
                 {ok, DiskBin, DiskMd5, Backend, Data, Source} ->
                     T1 = erlang:monotonic_time(microsecond),
-                    case recompile(M, Backend, Data, source_opt(Source) ++ Opts) of
+                    case recompile(M, Backend, Data, Source, source_opt(Source) ++ Opts) of
                         {ok, Bin, Analysis} ->
                             T2 = erlang:monotonic_time(microsecond),
                             case load(M, File, Bin) of
@@ -157,10 +158,25 @@ chunks(M, DiskBin, DiskMd5) ->
 source_opt(S) when is_binary(S) -> [{source, unicode:characters_to_list(S)}];
 source_opt(_) -> [].
 
-recompile(M, Backend, Data, Opts) ->
+recompile(M, Backend, Data, Source, Opts0) ->
+    %% `no_iridis_lines` leaves out the line fidelity pass (DBG-06; for comparisons).
+    Lines = not lists:member(no_iridis_lines, Opts0),
+    Opts = Opts0 -- [no_iridis_lines],
     try forms(M, Backend, Data) of
-        {ok, Forms, Names} ->
-            Analysis = maps:merge(iridis_dbg_table:analyse(Forms), Names),
+        {ok, Forms0, Names} ->
+            Analysis0 = maps:merge(iridis_dbg_table:analyse(Forms0), Names),
+            %% Pipeline stages, clause heads and literal bodies get their lines (DBG-06,
+            %% ADR 0870); Elixir modules only.
+            {Forms, Analysis} =
+                case Backend =:= elixir_erl andalso Lines of
+                    true ->
+                        T0 = erlang:monotonic_time(microsecond),
+                        {F1, Info} = iridis_dbg_lines:rewrite(Forms0, Source),
+                        Us = erlang:monotonic_time(microsecond) - T0,
+                        {F1, maps:merge(Analysis0, Info#{lines_us => Us})};
+                    false ->
+                        {Forms0, Analysis0}
+                end,
             %% Raises pass through the break-on-raise hook (DBG-07, ADR 0602).
             Hooked = iridis_dbg_beam:rewrite(Forms),
             Res = case Backend of
@@ -170,7 +186,7 @@ recompile(M, Backend, Data, Opts) ->
                   end,
             case Res of
                 {ok, M, Bin} -> {ok, Bin, Analysis};
-                {ok, M, Bin, _Warnings} -> {ok, Bin, Analysis};
+                {ok, M, Bin, Warnings} -> {ok, Bin, Analysis#{warnings => Warnings}};
                 _ -> {error, compile_failed}
             end;
         _ ->
@@ -317,8 +333,11 @@ elixir_compile(Forms0, Extra) ->
     {ok, Forms1} = sys_coverage:beam_debug_info(Forms0),
     {Forms2, _} = lists:mapfoldl(fun fun_lines/2, max_index(Forms1, 0), Forms1),
     Opts = [beam_debug_info, binary, return_errors, no_spawn_compiler_process | Extra],
-    {ok, Core, _} = v3_core:module(Forms2, Opts),
-    compile:forms(Core, [from_core, no_core_prepare | Opts]).
+    {ok, Core, CoreWs} = v3_core:module(Forms2, Opts),
+    case compile:forms(Core, [from_core, no_core_prepare | Opts]) of
+        {ok, M, Bin, Ws} -> {ok, M, Bin, CoreWs ++ Ws};
+        Other -> Other
+    end.
 
 max_index({debug_line, _, I}, M) when is_integer(I) -> max(I, M);
 max_index(T, M) when is_tuple(T) -> max_index(tuple_to_list(T), M);
@@ -350,6 +369,27 @@ fun_clause({clause, A, Ps, Gs, [E | _] = B}, I0) ->
     {{clause, A, Ps, Gs, [{debug_line, erl_anno:line(element(2, E)), I1} | B1]}, I};
 fun_clause(C, I) ->
     {C, I}.
+
+%% The warnings the compiler gives for M's debug copy (with Opts as instrument/2 takes them;
+%% `no_iridis_lines` leaves out DBG-06's pass), nothing loaded: the check that the line
+%% fidelity pass adds none (ADR 0877).
+-spec debug_warnings(module(), [atom()]) -> {ok, list()} | {error, atom()}.
+debug_warnings(M, Opts) ->
+    case module_code(M) of
+        {ok, _File, Code} ->
+            case read(M, Code) of
+                {ok, _, _, Backend, Data, Source} ->
+                    case recompile(M, Backend, Data, Source,
+                                   source_opt(Source) ++ [return_warnings | Opts]) of
+                        {ok, _Bin, Analysis} -> {ok, maps:get(warnings, Analysis, [])};
+                        Error -> Error
+                    end;
+                Error ->
+                    Error
+            end;
+        Error ->
+            Error
+    end.
 
 %% soft_purge, then load: never kills a process. `false` from soft_purge means old code
 %% of M is still running somewhere.
