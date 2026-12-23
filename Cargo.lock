@@ -4967,6 +4967,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-suspect"
+version = "0.0.1"
+dependencies = [
+ "ide-mix",
+ "ide-output",
+]
+
+[[package]]
 name = "ide-term"
 version = "0.0.1"
 dependencies = [
