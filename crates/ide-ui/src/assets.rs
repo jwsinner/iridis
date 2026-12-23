@@ -4,7 +4,8 @@
 //! macro viewer's (C-18), Refactor's pencil, function, arrows, at-sign, replace, link, info
 //! and moved-file icons (C-19), the debugger's toolbar icons (DBG-10) and the log point
 //! diamond (DBG-05), the BEAM-only parts' raise, record and history icons (DBG-07), and
-//! Help's question mark, sparkles, keyboard, archive, text file and shield (F-05a). Each
+//! Help's question mark, sparkles, keyboard, archive, text file and shield (F-05a), and
+//! the learning tools' graduation cap and light bulb (N-01). Each
 //! extra icon is a few hundred bytes of SVG embedded at compile
 //! time; `AllAssets` would embed all 1,830 (about 1 MiB). The debugger's gutter glyphs (`iridis/*.svg`) are drawn for Iridis
 //! (`debug_ui::gutter::SVGS`).
@@ -52,11 +53,13 @@ gpui_kit::assets::icon_assets!(
         FolderPlus,
         GitBranch,
         GitCompare,
+        GraduationCap,
         Hammer,
         Hourglass,
         Info,
         Keyboard,
         Layers,
+        Lightbulb,
         Link,
         MessageCircleQuestionMark,
         Package,

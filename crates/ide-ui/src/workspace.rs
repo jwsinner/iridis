@@ -1219,7 +1219,7 @@ impl Workspace {
         });
     }
 
-    fn open_file(
+    pub(crate) fn open_file(
         &mut self,
         path: PathBuf,
         line: Option<u32>,
