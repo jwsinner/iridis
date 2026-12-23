@@ -58,6 +58,8 @@ pub enum RuntimeViewEvent {
         pid: PidKey,
         label: SharedString,
     },
+    /// The graph driver's change to the lab (perf runs only).
+    DriverEval(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -287,6 +289,7 @@ impl RuntimeView {
                 pid: *pid,
                 label: label.clone(),
             }),
+            GraphEvent::DriverEval(src) => cx.emit(RuntimeViewEvent::DriverEval(src.clone())),
         });
         self.graph = Some((g.clone(), sub));
         g

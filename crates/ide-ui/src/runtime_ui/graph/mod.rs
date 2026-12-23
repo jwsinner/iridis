@@ -158,6 +158,9 @@ pub enum GraphEvent {
     Source(TreeNodeId),
     /// Kill the process (confirmed; the workspace supplies the trust token).
     Kill { pid: PidKey, label: SharedString },
+    /// The `measure` driver's change to the lab (`IRIDIS_PERF_GRAPH` only): Elixir run in
+    /// the dev VM like Kill.
+    DriverEval(String),
 }
 
 /// Why Kill is not offered for a node, if it is not.
@@ -282,6 +285,10 @@ pub struct GraphView {
     auto_collapsed: std::collections::HashSet<u64>,
     /// The run (by serial) Expand All was sent for.
     expanded_for: Option<u64>,
+    /// The model before the current one: its buffers are the next build's.
+    spare: GraphModel,
+    /// Strings shared by the builds (labels, modules, search text).
+    intern: model::Intern,
     /// The first view is taken again when that Expand All arrives (the tree, by pointer,
     /// it was sent on is replaced), unless the camera was moved in between.
     refit: Option<usize>,
@@ -371,6 +378,8 @@ impl GraphView {
             view: ViewState::default(),
             auto_collapsed: Default::default(),
             expanded_for: None,
+            spare: GraphModel::default(),
+            intern: model::Intern::default(),
             refit: None,
             tidy: Tidy::default(),
             laid: None,
@@ -648,65 +657,82 @@ impl GraphView {
             ));
         }
         // Refreshes: the model is rebuilt from each new tree (relaid only if the structure
-        // changed).
-        this.update(cx, |this, _| {
-            this.stats.layout_us.clear();
-            this.stats.tidy_us.clear();
-            this.stats.refresh_us.clear();
-        })
-        .ok();
-        // Rounds of 50 dynamic workers killed (their supervisor restarts them under new
-        // PIDs: 50 nodes leave, 50 arrive), each followed by a refresh.
-        for round in 0..driver::ROUNDS {
-            this.update(cx, |this, cx| {
-                let victims: Vec<(PidKey, SharedString)> = this
-                    .model
-                    .nodes
-                    .iter()
-                    .filter(|n| n.kind == Kind::Worker && !n.pinnable)
-                    .filter_map(|n| Some((n.pid?, n.label.clone())))
-                    .skip(round * 50)
-                    .take(50)
-                    .collect();
-                log::info!(
-                    "perf: graph: round {round}: killing {} workers",
-                    victims.len()
-                );
-                for (pid, label) in victims {
-                    cx.emit(GraphEvent::Kill { pid, label });
-                }
+        // changed). Two kinds, summarised apart:
+        // - "fifty": rounds that start 50 workers under WorkerSup, then stop 50 (50 nodes
+        //   arrive or leave), each followed by a refresh;
+        // - "subtree": four workers killed at once, which exceeds WorkerSup's restart
+        //   intensity (3 in 5 s): WorkerSup itself restarts with 10,000 new workers.
+        out.push_str("  ],\n");
+        for kind in ["fifty", "subtree"] {
+            this.update(cx, |this, _| {
+                this.stats.layout_us.clear();
+                this.stats.tidy_us.clear();
+                this.stats.refresh_us.clear();
             })
             .ok();
-            wait(1500).await;
-            this.update(cx, |this, cx| {
-                this.service.update(cx, |s, cx| s.refresh_all(cx));
-            })
-            .ok();
-            wait(1000).await;
+            let rounds = if kind == "fifty" { driver::ROUNDS } else { 2 };
+            for round in 0..rounds {
+                this.update(cx, |this, cx| {
+                    if kind == "fifty" {
+                        cx.emit(GraphEvent::DriverEval(driver::fifty_source(round).into()));
+                    } else {
+                        let victims: Vec<(PidKey, SharedString)> = this
+                            .model
+                            .nodes
+                            .iter()
+                            .filter(|n| n.kind == Kind::Worker && !n.pinnable)
+                            .filter_map(|n| Some((n.pid?, n.label.clone())))
+                            .take(4)
+                            .collect();
+                        for (pid, label) in victims {
+                            cx.emit(GraphEvent::Kill { pid, label });
+                        }
+                    }
+                })
+                .ok();
+                wait(if kind == "fifty" { 700 } else { 1500 }).await;
+                this.update(cx, |this, cx| {
+                    this.service.update(cx, |s, cx| s.refresh_all(cx));
+                })
+                .ok();
+                // A restarted OtpLab.Supervisor child counts against its intensity too:
+                // the subtree rounds are 8 s apart.
+                wait(if kind == "fifty" { 900 } else { 8000 }).await;
+            }
+            let (rb, tidy, all, n) = this
+                .update(cx, |this, _| {
+                    (
+                        driver::summary(&this.stats.layout_us),
+                        driver::summary(&this.stats.tidy_us),
+                        driver::summary(&this.stats.refresh_us),
+                        this.stats.refresh_us.len(),
+                    )
+                })
+                .unwrap_or_default();
+            log::info!(
+                "perf: graph: {kind}: {n} refreshes: new tree to new places p50 {} µs, p95 {} µs, \
+                 max {} µs (build p95 {} µs, relayout p95 {} µs)",
+                all.0,
+                all.1,
+                all.2,
+                rb.1,
+                tidy.1
+            );
+            out.push_str(&format!(
+                "  \"{kind}\": {{\"refreshes\": {n}, \"refresh_us\": [{}, {}, {}], \"rebuild_us\": [{}, {}, {}], \"relayout_us\": [{}, {}, {}]}}{}\n",
+                all.0,
+                all.1,
+                all.2,
+                rb.0,
+                rb.1,
+                rb.2,
+                tidy.0,
+                tidy.1,
+                tidy.2,
+                if kind == "fifty" { "," } else { "" }
+            ));
         }
-        let (rb, tidy, all, n) = this
-            .update(cx, |this, _| {
-                (
-                    driver::summary(&this.stats.layout_us),
-                    driver::summary(&this.stats.tidy_us),
-                    driver::summary(&this.stats.refresh_us),
-                    this.stats.refresh_us.len(),
-                )
-            })
-            .unwrap_or_default();
-        log::info!(
-            "perf: graph: {n} refreshes: new tree to new places p50 {} µs, p95 {} µs, max {} µs \
-             (build p95 {} µs, relayout p95 {} µs)",
-            all.0,
-            all.1,
-            all.2,
-            rb.1,
-            tidy.1
-        );
-        out.push_str(&format!(
-            "  ],\n  \"refreshes\": {n},\n  \"refresh_us\": [{}, {}, {}],\n  \"rebuild_us\": [{}, {}, {}],\n  \"relayout_us\": [{}, {}, {}]\n}}\n",
-            all.0, all.1, all.2, rb.0, rb.1, rb.2, tidy.0, tidy.1, tidy.2
-        ));
+        out.push_str("}\n");
         if let Some(p) = driver::out()
             && let Err(e) = std::fs::write(&p, out)
         {
@@ -831,10 +857,11 @@ impl GraphView {
                 }
             }
         }
-        let old = std::mem::take(&mut self.model);
-        let mut m = GraphModel::default();
-        model::build(tree, &self.view, &mut m);
-        self.model = m;
+        // Built into last time's buffers.
+        let mut m = std::mem::take(&mut self.spare);
+        model::build_with(tree, &self.view, &mut m, &mut self.intern);
+        let old = std::mem::replace(&mut self.model, m);
+        let built = t0.elapsed();
         // Restarts seen by this refresh (same key, more restarts): flash them.
         let now = Instant::now();
         if !old.is_empty() {
@@ -886,9 +913,24 @@ impl GraphView {
         self.sel = self.selected.and_then(|k| self.model.of_key(k));
         self.hover = None;
         self.menu_target = None;
+        let diffed = t0.elapsed();
         self.scan_reasons(cx);
         let refresh_overlay = self.overlay.on && self.overlay.for_key.is_some();
-        GraphStats::push(&mut self.stats.layout_us, t0.elapsed());
+        let took = t0.elapsed();
+        GraphStats::push(&mut self.stats.layout_us, took);
+        if driver::mode() == Some(driver::Mode::Measure) {
+            log::info!(
+                "perf: graph: rebuild {} µs: build {} µs, diff {} µs, reasons {} µs ({} nodes, was {}, refresh {})",
+                took.as_micros(),
+                built.as_micros(),
+                (diffed - built).as_micros(),
+                (took - diffed).as_micros(),
+                self.model.len(),
+                old.len(),
+                tree.refreshes()
+            );
+        }
+        self.spare = old;
         if refresh_overlay {
             self.load_overlay(cx);
         }

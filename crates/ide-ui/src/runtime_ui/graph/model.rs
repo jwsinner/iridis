@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::SharedString;
 use ide_runtime::helper::model::{
-    ChildState, Expansion, NodeKind, PidKey, ProcessTable, SupervisionTree, TreeNodeId,
+    ChildState, Expansion, NodeKind, PidKey, ProcessTable, SupervisionTree, Sym, TreeNodeId,
 };
 
 use super::layout::{Forest, NONE};
@@ -92,8 +92,9 @@ pub struct GNode {
     /// Activity strip of a group: per cell, the worst state among its children
     /// (0 running, 1 restarted, 2 restarting or not running, 3 exited) — or `STRIP_NONE`.
     pub strip: u32,
-    /// Lowercased text the search matches against.
-    pub hay: Box<str>,
+    /// Lowercased text the search matches against: label, module, application (the PID
+    /// is matched apart, so nodes alike share one string).
+    pub hay: SharedString,
 }
 
 /// An unused strip index.
@@ -127,9 +128,9 @@ pub struct GraphModel {
     pub refresh: u32,
     /// The focused subtree was found (else the whole tree is drawn).
     pub focused: bool,
-    by_tree: HashMap<TreeNodeId, u32>,
-    by_key: HashMap<u64, u32>,
-    by_pid: HashMap<PidKey, u32>,
+    by_tree: HashMap<TreeNodeId, u32, Fast>,
+    by_key: HashMap<u64, u32, Fast>,
+    by_pid: HashMap<PidKey, u32, Fast>,
 }
 
 /// FNV-1a over `parts`, each followed by a separator.
@@ -253,12 +254,101 @@ fn blank(key: u64, kind: Kind, parent: u32, depth: u16) -> GNode {
         unfetched: false,
         parent,
         strip: STRIP_NONE,
-        hay: Box::from(""),
+        hay: SharedString::default(),
+    }
+}
+
+/// The model's indexes hash keys that are already hashes, PIDs and tree indices, all
+/// from our own VM: a multiply per word instead of SipHash.
+pub type Fast = std::hash::BuildHasherDefault<FastHasher>;
+
+#[derive(Default)]
+pub struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+}
+
+/// Strings the builds share: the same long label, module or search text is one
+/// allocation, across nodes and across builds (a 10,000-worker DynamicSupervisor has a
+/// handful). Short strings are stored inline by `SharedString` and need no sharing.
+#[derive(Default)]
+pub struct Intern {
+    map: HashMap<Box<str>, SharedString>,
+    /// The last string asked for (siblings usually ask for the same one).
+    last: SharedString,
+}
+
+/// `SharedString` (a `SmolStr`) keeps strings up to this length inline.
+const INLINE: usize = 23;
+
+impl Intern {
+    fn get(&mut self, s: &str) -> SharedString {
+        if s.len() <= INLINE {
+            return SharedString::new(s);
+        }
+        if self.last.as_str() == s {
+            return self.last.clone();
+        }
+        let v = match self.map.get(s) {
+            Some(v) => v.clone(),
+            None => {
+                let v = SharedString::from(s.to_owned());
+                self.map.insert(Box::from(s), v.clone());
+                v
+            }
+        };
+        self.last = v.clone();
+        v
+    }
+
+    /// Bounded: emptied when it holds far more strings than a build uses.
+    fn trim(&mut self, nodes: usize) {
+        if self.map.len() > 4 * nodes + 1024 {
+            self.map.clear();
+        }
     }
 }
 
 /// Builds `out` from `tree` as `view` says (reuses `out`'s buffers where it can).
+#[cfg(test)]
 pub fn build(tree: &SupervisionTree, view: &ViewState, out: &mut GraphModel) {
+    build_with(tree, view, out, &mut Intern::default());
+}
+
+/// [`build`] with `intern`'s strings.
+pub fn build_with(
+    tree: &SupervisionTree,
+    view: &ViewState,
+    out: &mut GraphModel,
+    intern: &mut Intern,
+) {
+    let mut b = Build {
+        intern,
+        text: String::new(),
+        hay: String::new(),
+        last: None,
+    };
     out.nodes.clear();
     out.forest.reset();
     out.apps.clear();
@@ -274,7 +364,6 @@ pub fn build(tree: &SupervisionTree, view: &ViewState, out: &mut GraphModel) {
     // Breadth-first: each node's children get consecutive indices, so a span of the
     // children vector is also a range of nodes.
     let mut queue: std::collections::VecDeque<(u32, Item, u64)> = std::collections::VecDeque::new();
-    let mut text = String::new();
     // The focused subtree replaces the applications as the root's children.
     let focus = view.focus.and_then(|k| find_key(tree, k));
     let roots: Vec<Item> = match focus {
@@ -295,7 +384,7 @@ pub fn build(tree: &SupervisionTree, view: &ViewState, out: &mut GraphModel) {
     };
     let start = out.forest.kids.len() as u32;
     for item in roots {
-        if let Some(i) = add(tree, view, out, item, 0, 1, &mut text) {
+        if let Some(i) = add(tree, view, out, item, 0, 1, &mut b) {
             out.forest.kids.push(i);
             queue.push_back((i, item, 0));
         }
@@ -322,8 +411,15 @@ pub fn build(tree: &SupervisionTree, view: &ViewState, out: &mut GraphModel) {
             }
             _ if n.is_supervisor && n.expanded => match &n.expansion {
                 Expansion::Pending => kids.push(Item::Notice(key)),
-                Expansion::Refused { .. } | Expansion::Failed(_) => kids.push(Item::Notice(key)),
-                Expansion::Listed => {
+                Expansion::Refused { .. } | Expansion::Failed(_)
+                    if tree.children(id).is_empty() =>
+                {
+                    kids.push(Item::Notice(key))
+                }
+                // A failed refresh keeps the children it listed before (the tree marks
+                // them exited when the supervisor died), with the notice after them:
+                // nothing vanishes for one refresh.
+                _ => {
                     let all = tree.children(id);
                     let show = if out.nodes[vi].group {
                         let pages = view.pages.get(&key).copied().unwrap_or(0);
@@ -338,12 +434,15 @@ pub fn build(tree: &SupervisionTree, view: &ViewState, out: &mut GraphModel) {
                     if remaining > 0 || (n.omitted > 0 && show == all.len()) {
                         kids.push(Item::More(key, show as u32));
                     }
+                    if n.expansion != Expansion::Listed {
+                        kids.push(Item::Notice(key));
+                    }
                 }
             },
             _ => {}
         }
         for item in kids {
-            if let Some(i) = add(tree, view, out, item, v, depth, &mut text) {
+            if let Some(i) = add(tree, view, out, item, v, depth, &mut b) {
                 out.forest.kids.push(i);
                 queue.push_back((i, item, 0));
             }
@@ -353,6 +452,25 @@ pub fn build(tree: &SupervisionTree, view: &ViewState, out: &mut GraphModel) {
         out.nodes[vi].shown = len;
     }
     out.structure = structure_hash(out);
+    b.intern.trim(out.nodes.len());
+}
+
+struct Build<'a> {
+    intern: &'a mut Intern,
+    text: String,
+    hay: String,
+    /// The last tree node's symbols (label, name, module, is an application), its
+    /// application and its strings.
+    last: Option<(Src, u16, Strings)>,
+}
+
+type Src = (Sym, Option<Sym>, Option<Sym>, bool);
+
+struct Strings {
+    label: SharedString,
+    module: Option<SharedString>,
+    hay: SharedString,
+    pinnable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -425,8 +543,9 @@ fn add(
     item: Item,
     parent: u32,
     depth: u16,
-    text: &mut String,
+    b: &mut Build,
 ) -> Option<u32> {
+    let text = &mut b.text;
     let app = if parent == 0 {
         0
     } else {
@@ -441,12 +560,13 @@ fn add(
             g.pid = n.pid;
             g.restarts = n.restarts;
             g.previous_pid = n.previous_pid;
-            g.module = n.module.map(|m| SharedString::from(tree.sym(m).to_owned()));
-            text.clear();
+            // Siblings alike (a DynamicSupervisor's workers) share their strings: the
+            // last node's are reused when its symbols and application are the same.
+            let src = (n.label, n.name, n.module, n.kind == NodeKind::Application);
+            let module = n.module.map(|m| tree.sym(m));
             match n.kind {
                 NodeKind::Application => {
                     g.kind = Kind::App;
-                    text.push_str(tree.sym(n.label));
                     g.app = app_index(out, tree.sym(n.label));
                 }
                 _ => {
@@ -471,30 +591,62 @@ fn add(
                     } else {
                         app
                     };
-                    let anonymous = tree.sym(n.label) == ":undefined";
-                    match (n.name, n.module) {
-                        (Some(name), _) => rows::module_text(tree.sym(name), text),
-                        // A DynamicSupervisor's child has no ID: its module says more.
-                        (None, Some(m)) if anonymous => rows::module_text(tree.sym(m), text),
-                        _ => text.push_str(tree.sym(n.label)),
-                    }
-                    g.pinnable = !anonymous;
                 }
             }
-            g.label = SharedString::from(text.clone());
-            // Search text: label, registered name, module, PID, application.
-            let mut hay = text.to_lowercase();
-            if let Some(m) = n.module {
-                hay.push('\u{1}');
-                rows::module_text(tree.sym(m), &mut hay);
+            match &b.last {
+                Some((s, a, l)) if *s == src && *a == g.app => {
+                    g.label = l.label.clone();
+                    g.module = l.module.clone();
+                    g.hay = l.hay.clone();
+                    g.pinnable = l.pinnable;
+                }
+                _ => {
+                    let label = tree.sym(n.label);
+                    g.module = module.map(|m| b.intern.get(m));
+                    text.clear();
+                    if g.kind == Kind::App {
+                        text.push_str(label);
+                    } else {
+                        let anonymous = label == ":undefined";
+                        match (n.name, module) {
+                            (Some(name), _) => rows::module_text(tree.sym(name), text),
+                            // A DynamicSupervisor's child has no ID: its module says more.
+                            (None, Some(m)) if anonymous => rows::module_text(m, text),
+                            _ => text.push_str(label),
+                        }
+                        g.pinnable = !anonymous;
+                    }
+                    g.label = b.intern.get(text);
+                    // Search text: label (registered name or ID), module, application. The
+                    // PID is matched apart ([`light`]).
+                    let hay = &mut b.hay;
+                    hay.clear();
+                    hay.push_str(text);
+                    if let Some(m) = module {
+                        hay.push('\u{1}');
+                        rows::module_text(m, hay);
+                    }
+                    hay.push('\u{1}');
+                    if let Some(a) = out.apps.get(g.app as usize) {
+                        hay.push_str(a);
+                    }
+                    hay.make_ascii_lowercase();
+                    if !hay.is_ascii() {
+                        *hay = hay.to_lowercase();
+                    }
+                    g.hay = b.intern.get(hay);
+                    b.last = Some((
+                        src,
+                        g.app,
+                        Strings {
+                            label: g.label.clone(),
+                            module: g.module.clone(),
+                            hay: g.hay.clone(),
+                            pinnable: g.pinnable,
+                        },
+                    ));
+                }
             }
-            if let Some(p) = n.pid {
-                hay.push('\u{1}');
-                p.write(&mut hay);
-            }
-            hay.push('\u{1}');
-            hay.push_str(&out.apps.get(g.app as usize).cloned().unwrap_or_default());
-            g.hay = hay.to_lowercase().into_boxed_str();
             if g.kind == Kind::Supervisor {
                 let listed = tree.children(id).len();
                 g.listed = listed as u32;
@@ -534,7 +686,7 @@ fn add(
                     }
                 }
             }
-            g.detail = SharedString::from(text.clone());
+            g.detail = b.intern.get(text);
             Some(out.push(g, parent))
         }
         Item::More(sup_key, shown_children) => {
@@ -568,7 +720,7 @@ fn add(
             g.detail = SharedString::from(text.clone());
             g.total = u64::from(remaining);
             g.omitted = omitted;
-            g.hay = Box::from("");
+            g.hay = SharedString::default();
             Some(out.push(g, parent))
         }
         Item::Notice(sup_key) => {
@@ -581,6 +733,10 @@ fn add(
                 Expansion::Refused { count, limit } => (
                     format!("{} children", rows::grouped(*count)).into(),
                     format!("more than {}: confirm to list", rows::grouped(*limit)).into(),
+                ),
+                Expansion::Failed(m) if !tree.children(id).is_empty() => (
+                    "Could not refresh children".into(),
+                    format!("{m}; showing the last list").into(),
                 ),
                 Expansion::Failed(m) => ("Could not list children".into(), m.clone().into()),
                 Expansion::Listed => return None,
@@ -789,11 +945,21 @@ pub fn light(
     lit.clear();
     let mut count = 0;
     let none = query.is_empty() && filter.is_empty();
+    // PIDs are matched apart from the shared search text (only queries with a digit).
+    let pids = query.bytes().any(|c| c.is_ascii_digit());
+    let mut pid = String::new();
+    let mut found = |n: &GNode| {
+        query.is_empty()
+            || n.hay.contains(query)
+            || (pids
+                && n.pid.is_some_and(|p| {
+                    pid.clear();
+                    p.write(&mut pid);
+                    pid.contains(query)
+                }))
+    };
     for (i, n) in model.nodes.iter().enumerate() {
-        let on = i != 0
-            && (none
-                || ((query.is_empty() || n.hay.contains(query))
-                    && keep(model, n, filter, table, &restarted)));
+        let on = i != 0 && (none || (found(n) && keep(model, n, filter, table, &restarted)));
         count += usize::from(on);
         lit.push(on || (none && i != 0));
     }
@@ -871,6 +1037,53 @@ pub(crate) mod tests {
             .collect();
         t.apply_children(sup, Ok(children(&rows, 0)));
         t
+    }
+
+    /// `cargo test --release -p ide-ui -- --ignored graph_build_10k --nocapture`
+    #[test]
+    #[ignore = "timing; run in release"]
+    fn graph_build_10k() {
+        let mut t = lab(10_000);
+        let sup = t.children(t.top_supervisor("otp_lab").unwrap())[1];
+        let ws_key = {
+            let mut m = GraphModel::default();
+            build(&t, &ViewState::default(), &mut m);
+            m.nodes.iter().find(|n| n.group).unwrap().key
+        };
+        let mut v = ViewState::default();
+        v.pages.insert(ws_key, u32::MAX / PAGE);
+        let mut intern = Intern::default();
+        let mut spare = GraphModel::default();
+        let mut cur = GraphModel::default();
+        let mut times = Vec::new();
+        for round in 0..40u32 {
+            // 50 workers restarted under new PIDs.
+            t.begin_refresh();
+            let rows: Vec<(&str, u32, bool)> = (0..10_000u32)
+                .map(|i| {
+                    let pid = if i / 50 == round % 200 {
+                        100_000 + round * 50 + i
+                    } else {
+                        1000 + i
+                    };
+                    ("undefined", pid, false)
+                })
+                .collect();
+            t.apply_children(sup, Ok(children(&rows, 0)));
+            let t0 = std::time::Instant::now();
+            build_with(&t, &v, &mut spare, &mut intern);
+            std::mem::swap(&mut spare, &mut cur);
+            times.push(t0.elapsed().as_micros());
+        }
+        assert!(cur.len() > 10_000);
+        times.sort_unstable();
+        eprintln!(
+            "graph build 10k: p50 {} µs, p95 {} µs, max {} µs ({} nodes)",
+            times[times.len() / 2],
+            times[times.len() * 95 / 100],
+            times[times.len() - 1],
+            cur.len()
+        );
     }
 
     #[test]
@@ -966,6 +1179,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_keeps_the_children_it_listed() {
+        let mut t = lab(3);
+        let sup = t.children(t.top_supervisor("otp_lab").unwrap())[1];
+        t.begin_refresh();
+        t.apply_children(
+            sup,
+            Err(ide_runtime::helper::RuntimeError::NotFound("gone".into())),
+        );
+        let mut m = GraphModel::default();
+        build(&t, &ViewState::default(), &mut m);
+        let ws = m
+            .nodes
+            .iter()
+            .position(|n| n.label.as_ref() == "OtpLab.WorkerSup")
+            .unwrap() as u32;
+        let kids: Vec<&GNode> = m
+            .children(ws)
+            .iter()
+            .map(|&c| &m.nodes[c as usize])
+            .collect();
+        assert_eq!(kids.len(), 4, "3 workers and the notice");
+        assert!(kids[..3].iter().all(|k| k.state == ChildState::Exited));
+        assert_eq!(kids[3].kind, Kind::Notice);
+        assert_eq!(kids[3].label.as_ref(), "Could not refresh children");
+    }
+
+    #[test]
     fn focus_draws_one_subtree() {
         let t = lab(3);
         let mut m = GraphModel::default();
@@ -982,6 +1222,31 @@ pub(crate) mod tests {
         assert_eq!(m.len(), 5, "root, the supervisor, 3 workers");
         assert_eq!(m.apps[m.nodes[1].app as usize].as_ref(), "otp_lab");
         assert_eq!(m.path_text(2), "OtpLab.WorkerSup › :undefined");
+    }
+
+    #[test]
+    fn rebuilds_share_strings() {
+        let t = lab(10);
+        let mut intern = Intern::default();
+        let mut a = GraphModel::default();
+        build_with(&t, &ViewState::default(), &mut a, &mut intern);
+        let mut b = GraphModel::default();
+        build_with(&t, &ViewState::default(), &mut b, &mut intern);
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.nodes.iter().zip(&b.nodes) {
+            assert_eq!(
+                (x.key, &x.label, &x.detail, &x.hay),
+                (y.key, &y.label, &y.detail, &y.hay)
+            );
+            if x.hay.len() > INLINE {
+                // Kept, not copied.
+                assert_eq!(x.hay.as_ptr(), y.hay.as_ptr());
+            }
+        }
+        // The anonymous workers (one module) share their search text.
+        let ws: Vec<&GNode> = b.nodes.iter().filter(|n| !n.pinnable).collect();
+        assert!(ws.len() >= 2 && ws[0].hay.len() > INLINE);
+        assert_eq!(ws[0].hay.as_ptr(), ws[1].hay.as_ptr());
     }
 
     #[test]

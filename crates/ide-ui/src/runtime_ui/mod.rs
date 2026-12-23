@@ -1359,6 +1359,34 @@ impl RuntimeService {
         .detach();
     }
 
+    /// The graph driver's change to the lab (`IRIDIS_PERF_GRAPH` only): `src` runs in the
+    /// dev run's VM, with the same refusals as [`kill`](Self::kill), and nothing is shown.
+    pub fn driver_eval(&mut self, grant: TrustedProject, src: String, cx: &mut Context<Self>) {
+        let ok = matches!(&self.slot, Some(s) if s.kind != RunKind::Plain && s.not_dev.is_none());
+        let Some(client) = self
+            .client()
+            .filter(|_| ok && graph::driver::mode().is_some())
+        else {
+            return;
+        };
+        cx.background_spawn(async move {
+            let mut req = EvalRequest::new(&src);
+            req.timeout = Duration::from_secs(10);
+            match client.evaluate(&grant, &req).and_then(|p| p.wait()) {
+                Ok(EvalOutcome::Value(v)) => {
+                    let _ = client
+                        .eval_release(Some(&[v.handle]))
+                        .and_then(|p| p.wait());
+                }
+                Ok(EvalOutcome::Error(e)) => {
+                    ::log::warn!("perf: graph: driver eval: {}", e.message)
+                }
+                Err(e) => ::log::warn!("perf: graph: driver eval: {e}"),
+            }
+        })
+        .detach();
+    }
+
     /// Refreshes the process table (2,000 rows, incremental after the first; ADR 0292).
     pub fn refresh_procs(&mut self, cx: &mut Context<Self>) {
         self.refresh_procs_in(0, cx);

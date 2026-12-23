@@ -88,8 +88,19 @@ pub fn children_limit() -> Option<u32> {
 }
 
 /// Frames per camera phase of `measure`.
-/// Refresh rounds of the `measure` driver (50 workers killed in each).
-pub const ROUNDS: usize = 20;
+/// "Fifty" refresh rounds of the `measure` driver.
+pub const ROUNDS: usize = 30;
+
+/// Round `round` of the "fifty" refreshes: even rounds start 50 workers under the lab's
+/// WorkerSup, odd rounds stop 50 of them (`terminate_child` is not a crash: no restart).
+pub fn fifty_source(round: usize) -> &'static str {
+    if round.is_multiple_of(2) {
+        "for i <- 1..50, do: DynamicSupervisor.start_child(OtpLab.WorkerSup, {OtpLab.Worker, -i})\n:ok"
+    } else {
+        "OtpLab.WorkerSup\n|> DynamicSupervisor.which_children()\n|> Enum.take(50)\n\
+         |> Enum.each(fn {_, pid, _, _} -> DynamicSupervisor.terminate_child(OtpLab.WorkerSup, pid) end)\n:ok"
+    }
+}
 
 pub const FRAMES: u32 = 240;
 

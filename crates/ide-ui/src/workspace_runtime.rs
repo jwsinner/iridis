@@ -141,6 +141,16 @@ impl Workspace {
                     cx.notify();
                 }
                 RuntimeViewEvent::Kill { pid, label } => this.runtime_kill(*pid, label.clone(), cx),
+                RuntimeViewEvent::DriverEval(src) => {
+                    if crate::runtime_ui::graph::driver::mode().is_some()
+                        && let Some(grant) = this.services.read(cx).trust_token()
+                    {
+                        let src = src.clone();
+                        this.runtime
+                            .service
+                            .update(cx, |s, cx| s.driver_eval(grant, src, cx));
+                    }
+                }
             },
         );
         let root = self.root.clone();
