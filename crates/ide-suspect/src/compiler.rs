@@ -14,8 +14,8 @@
 
 use crate::scan::{OpenKind, scan};
 use crate::{
-    Action, Analysis, Command, Diagnostic, Edit, Label, Origin, Place, QuickFix, Sources,
-    Suspect, Topic, edit, find_name, line_range, terminator,
+    Action, Analysis, Command, Diagnostic, Edit, Label, Origin, Place, QuickFix, Sources, Suspect,
+    Topic, edit, find_name, line_range, terminator,
 };
 
 pub(crate) fn after<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -53,10 +53,9 @@ fn certain_here() -> Label {
 
 /// Analyses one diagnostic.
 pub fn analyze(d: &Diagnostic<'_>, src: &dyn Sources) -> Analysis {
-    let topic = ide_mix::explain::explain(&ide_mix::explain::Report::Diagnostic {
-        message: d.message,
-    })
-    .map(|e| e.topic);
+    let topic =
+        ide_mix::explain::explain(&ide_mix::explain::Report::Diagnostic { message: d.message })
+            .map(|e| e.topic);
     let mut a = Analysis {
         topic,
         ..Analysis::default()
@@ -82,7 +81,10 @@ pub fn analyze(d: &Diagnostic<'_>, src: &dyn Sources) -> Analysis {
                 a.suspect = Some(Suspect {
                     place: Place::new(d.file, me.after),
                     label: me.label.clone(),
-                    what: format!("the block opened on line {} needs its `end` here", me.opener),
+                    what: format!(
+                        "the block opened on line {} needs its `end` here",
+                        me.opener
+                    ),
                 });
                 a.fixes.push(QuickFix::edit(
                     format!("Insert `end` after line {}", me.after),
@@ -92,8 +94,34 @@ pub fn analyze(d: &Diagnostic<'_>, src: &dyn Sources) -> Analysis {
                 ));
             }
         } else if let Some(c) = t.trim_matches('"').chars().next()
-            && let Some((line, e, label)) = terminator::missing_bracket(d.file, text, c)
+            && let Some((line, e, label)) = terminator::missing_bracket(d.file, text, Some(c))
         {
+            a.suspect = Some(Suspect {
+                place: Place::new(d.file, line),
+                label: label.clone(),
+                what: format!("the unclosed `{}`", opening(c)),
+            });
+            a.fixes.push(QuickFix::edit(
+                format!("Close it with `{c}` at the end of line {line}"),
+                e,
+                label,
+                Origin::Iridis,
+            ));
+        }
+        return a;
+    }
+    // `MismatchedDelimiterError`: the snippet marks the `(`/`[`/`{` left open
+    // ("└ unclosed delimiter") and the closer the compiler expected.
+    if m.contains("MismatchedDelimiterError") || m.contains("mismatched closing delimiter") {
+        let body = text.as_deref().unwrap_or("");
+        let expected = between(m, "(expected \"", "\")").and_then(|c| c.chars().next());
+        if let Some((line, e, label)) = terminator::missing_bracket(d.file, body, expected) {
+            let c = body[e.range.start..].chars().next().map_or(')', |_| ')');
+            let c = match e.text.as_str() {
+                "]" => ']',
+                "}" => '}',
+                _ => c,
+            };
             a.suspect = Some(Suspect {
                 place: Place::new(d.file, line),
                 label: label.clone(),
@@ -134,7 +162,8 @@ pub fn analyze(d: &Diagnostic<'_>, src: &dyn Sources) -> Analysis {
         return a;
     };
     let line = &text[lr.clone()];
-    let on_line = |name: &str| find_name(line, name, d.col).map(|r| lr.start + r.start..lr.start + r.end);
+    let on_line =
+        |name: &str| find_name(line, name, d.col).map(|r| lr.start + r.start..lr.start + r.end);
 
     // An unused variable: `_name` (the compiler's own advice).
     if let Some(name) = between(m, "variable \"", "\" is unused") {
@@ -198,7 +227,11 @@ pub fn analyze(d: &Diagnostic<'_>, src: &dyn Sources) -> Analysis {
         return a;
     }
     if let Some(mfa) = between(m, "undefined function ", " (") {
-        did_you_mean(&mut a, d, &text, &lr, mfa, &suggestions(m));
+        let s = suggestions(m);
+        did_you_mean(&mut a, d, &text, &lr, mfa, &s);
+        if a.fixes.is_empty() {
+            local_nearest(&mut a, d, &text, &lr, mfa);
+        }
         return a;
     }
     // A module that is not available: an alias for a module the index has, or a missing
@@ -221,7 +254,10 @@ pub fn analyze(d: &Diagnostic<'_>, src: &dyn Sources) -> Analysis {
             a.fixes.push(QuickFix::edit(
                 format!("Use `{best}`"),
                 edit(d.file, &text, r, best.clone()),
-                Label::likely(format!("`{best}` is bound above, {} edit(s) away", crate::distance(name, &best))),
+                Label::likely(format!(
+                    "`{best}` is bound above, {} edit(s) away",
+                    crate::distance(name, &best)
+                )),
                 Origin::Iridis,
             ));
         }
@@ -348,6 +384,52 @@ fn did_you_mean(
     a.fixes.extend(other);
 }
 
+/// An undefined local function with no suggestion: a `def`/`defp` of the same arity in
+/// this file one or two edits away (`fomat/1` → `format/1`).
+fn local_nearest(
+    a: &mut Analysis,
+    d: &Diagnostic<'_>,
+    text: &str,
+    lr: &std::ops::Range<usize>,
+    mfa: &str,
+) {
+    let (name, arity) = crate::clause::name_arity(mfa);
+    let mut names: Vec<String> = Vec::new();
+    for l in text.lines() {
+        let t = l.trim_start();
+        let Some(rest) = t.strip_prefix("def ").or_else(|| t.strip_prefix("defp ")) else {
+            continue;
+        };
+        let n: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '?' || *c == '!')
+            .collect();
+        if n != name && !names.contains(&n) && !crate::clause::heads(text, &n, arity).is_empty() {
+            names.push(n);
+        }
+    }
+    let Some(best) = nearest(name, names.iter().map(String::as_str)) else {
+        return;
+    };
+    let line = &text[lr.clone()];
+    if let Some(r) = find_name(line, name, d.col) {
+        a.fixes.push(QuickFix::edit(
+            format!("Use `{best}`"),
+            edit(
+                d.file,
+                text,
+                lr.start + r.start..lr.start + r.end,
+                best.clone(),
+            ),
+            Label::likely(format!(
+                "this module defines `{best}/{arity}`, {} edit(s) from `{name}`",
+                crate::distance(name, &best)
+            )),
+            Origin::Iridis,
+        ));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn missing_module(
     a: &mut Analysis,
@@ -359,7 +441,9 @@ fn missing_module(
     suggested: &[&str],
     src: &dyn Sources,
 ) {
-    a.fixes.extend(module_fixes(d.file, text, lr, d.col, module, call, suggested, src));
+    a.fixes.extend(module_fixes(
+        d.file, text, lr, d.col, module, call, suggested, src,
+    ));
 }
 
 /// Fixes for a module that is not available at a call on `lr` (shared with
@@ -401,7 +485,12 @@ pub(crate) fn module_fixes(
     }
     for (m, label) in &full {
         if let Some(e) = add_alias(file, text, lr.start, m) {
-            out.push(QuickFix::edit(format!("Add `alias {m}`"), e, label.clone(), Origin::Iridis));
+            out.push(QuickFix::edit(
+                format!("Add `alias {m}`"),
+                e,
+                label.clone(),
+                Origin::Iridis,
+            ));
         }
         if let Some(r) = find_name(line, module, col) {
             out.push(QuickFix::edit(
@@ -465,13 +554,20 @@ pub(crate) fn add_alias(file: &str, text: &str, at: usize, full: &str) -> Option
     let mut saw_directive = false;
     for (i, l) in s.lines.iter().enumerate().skip(module_line as usize + 1) {
         let t = text[l.start..l.end].trim_start();
-        if ["alias ", "import ", "require ", "use "].iter().any(|d| t.starts_with(d)) {
+        if ["alias ", "import ", "require ", "use "]
+            .iter()
+            .any(|d| t.starts_with(d))
+        {
             after = i;
             saw_directive = true;
         } else if t.starts_with("@moduledoc") && !saw_directive {
             // After a one-line @moduledoc (a heredoc's lines are no_code).
             let mut j = i;
-            while s.lines.get(j + 1).is_some_and(|x| x.no_code && !text[x.start..x.end].trim().is_empty()) {
+            while s
+                .lines
+                .get(j + 1)
+                .is_some_and(|x| x.no_code && !text[x.start..x.end].trim().is_empty())
+            {
                 j += 1;
             }
             after = j;
@@ -496,7 +592,9 @@ pub(crate) fn add_alias(file: &str, text: &str, at: usize, full: &str) -> Option
 /// the only one, or the name from a `{A, B}` group.
 fn remove_directive(file: &str, text: &str, line: u32, kw: &str, name: &str) -> Option<Edit> {
     for l in [line, line.saturating_sub(1), line + 1] {
-        let Some(r) = line_range(text, l) else { continue };
+        let Some(r) = line_range(text, l) else {
+            continue;
+        };
         let t = &text[r.clone()];
         let trimmed = t.trim();
         let Some(rest) = trimmed.strip_prefix(kw).and_then(|x| x.strip_prefix(' ')) else {
@@ -574,7 +672,8 @@ pub(crate) fn nearest<'a>(name: &str, cands: impl Iterator<Item = &'a str>) -> O
             _ => best = Some((d, c, false)),
         }
     }
-    best.filter(|(_, _, tied)| !tied).map(|(_, c, _)| c.to_owned())
+    best.filter(|(_, _, tied)| !tied)
+        .map(|(_, c, _)| c.to_owned())
 }
 
 /// A variable bound in the function enclosing 1-based `line` (its head's arguments and
@@ -602,7 +701,9 @@ fn nearest_bound(text: &str, line: u32, name: &str) -> Option<String> {
         })?;
     let mut names: Vec<String> = Vec::new();
     for l in def..=here {
-        let Some(x) = s.lines.get(l as usize) else { break };
+        let Some(x) = s.lines.get(l as usize) else {
+            break;
+        };
         let t = &text[x.start..x.end];
         let mut word = String::new();
         let mut prev = ' ';
@@ -665,7 +766,10 @@ mod tests {
 
     #[test]
     fn did_you_mean_offers_each_candidate_same_arity_first() {
-        let src = One("a.ex", "defmodule A do\n  def s(n), do: String.upcse(n)\nend\n");
+        let src = One(
+            "a.ex",
+            "defmodule A do\n  def s(n), do: String.upcse(n)\nend\n",
+        );
         let d = Diagnostic {
             message: "String.upcse/1 is undefined or private. Did you mean:\n\n    * upcase/1\n    * upcase/2\n",
             file: "a.ex",
@@ -681,7 +785,10 @@ mod tests {
 
     #[test]
     fn unused_alias_and_variable() {
-        let src = One("a.ex", "defmodule A do\n  alias Shop.{Catalog, Orders}\n  def f(x, y), do: x\nend\n");
+        let src = One(
+            "a.ex",
+            "defmodule A do\n  alias Shop.{Catalog, Orders}\n  def f(x, y), do: x\nend\n",
+        );
         let d = Diagnostic {
             message: "unused alias Catalog",
             file: "a.ex",
@@ -721,7 +828,10 @@ mod tests {
 
     #[test]
     fn deprecated_names_its_replacement() {
-        let src = One("a.ex", "defmodule A do\n  def f, do: Logger.warn(\"x\")\nend\n");
+        let src = One(
+            "a.ex",
+            "defmodule A do\n  def f, do: Logger.warn(\"x\")\nend\n",
+        );
         let d = Diagnostic {
             message: "Logger.warn/1 is deprecated. Use Logger.warning/2 instead",
             file: "a.ex",
@@ -733,7 +843,13 @@ mod tests {
 
     #[test]
     fn map_type_keys_are_read() {
-        assert_eq!(map_type_keys("%{name: binary(), age: integer()}"), vec!["name", "age"]);
-        assert_eq!(nearest("nmae", ["name", "age"].into_iter()).as_deref(), Some("name"));
+        assert_eq!(
+            map_type_keys("%{name: binary(), age: integer()}"),
+            vec!["name", "age"]
+        );
+        assert_eq!(
+            nearest("nmae", ["name", "age"].into_iter()).as_deref(),
+            Some("name")
+        );
     }
 }

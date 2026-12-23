@@ -274,7 +274,8 @@ impl Scanner<'_> {
         }
         let w = &self.s[start..self.i];
         // `foo.end` is a field; `do:` a keyword key (but `do::` cannot happen).
-        let after_dot = start > 0 && self.s[start - 1] == b'.' && !(start > 1 && self.s[start - 2] == b'.');
+        let after_dot =
+            start > 0 && self.s[start - 1] == b'.' && !(start > 1 && self.s[start - 2] == b'.');
         let key = self.peek(0) == b':' && self.peek(1) != b':';
         if after_dot || key {
             return;

@@ -1,0 +1,9 @@
+base: phoenix
+run: 
+log: ide-output:compile_cascade
+select: first-error
+expect.kind: missing_terminator
+expect.suspect: lib/shop/catalog.ex:28
+expect.label: likely
+expect.fix: Insert `end` after line 28
+check: none

@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: first-error
+expect.kind: undefined_function
+expect.suspect: lib/sample_bank/o02/local.ex:4
+expect.label: certain
+expect.fix: Use `format`
+check: compile

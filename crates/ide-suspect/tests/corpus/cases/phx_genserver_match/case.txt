@@ -1,0 +1,9 @@
+base: phoenix
+run: 
+log: ide-output:genserver_crash
+select: contains:GenServer Shop.Cart terminating\n** (MatchError)
+expect.kind: match
+expect.suspect: lib/shop/cart.ex:73
+expect.label: certain
+expect.fix: 
+check: none

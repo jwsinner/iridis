@@ -1,0 +1,14 @@
+Compiling 1 file (.ex)
+
+== Compilation error in file lib/sample_bank/o02/limits.ex ==
+** (TokenMissingError) token missing on lib/sample_bank/o02/limits.ex:13:4:
+    error: missing terminator: end
+    │
+  1 │ defmodule SampleBank.O02.Limits do
+    │                                 └ unclosed delimiter
+ ...
+ 13 │ end
+    │    └ missing closing delimiter (expected "end")
+    │
+    └─ lib/sample_bank/o02/limits.ex:13:4
+    (elixir 1.20.5) lib/kernel/parallel_compiler.ex:545: anonymous fn/5 in Kernel.ParallelCompiler.spawn_workers/8

@@ -1,0 +1,11 @@
+Compiling 1 file (.ex)
+    warning: Money.new/1 is undefined (module Money is not available or is yet to be defined). Did you mean:
+
+          * SampleBank.Money.new/1
+
+    │
+  4 │   def coins, do: Money.new(25)
+    │                        ~
+    │
+    └─ lib/sample_bank/o02/pocket.ex:4:24: SampleBank.O02.Pocket.coins/0
+

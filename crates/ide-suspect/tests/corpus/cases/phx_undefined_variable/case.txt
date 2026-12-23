@@ -1,0 +1,9 @@
+base: phoenix
+run: 
+log: ide-output:compile_errors
+select: contains:product_id
+expect.kind: undefined_variable
+expect.suspect: lib/shop/catalog.ex:33
+expect.label: certain
+expect.fix: 
+check: none

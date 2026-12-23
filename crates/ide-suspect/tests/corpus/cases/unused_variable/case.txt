@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: contains:is unused
+expect.kind: unused_variable
+expect.suspect: lib/sample_bank/o02/totals.ex:4
+expect.label: certain
+expect.fix: Rename to `_discount`
+check: compile

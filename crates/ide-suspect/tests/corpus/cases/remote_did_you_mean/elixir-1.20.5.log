@@ -1,0 +1,13 @@
+Compiling 1 file (.ex)
+    warning: String.upcse/1 is undefined or private. Did you mean:
+
+        * upcase/1
+        * upcase/2
+
+    │
+  4 │   def shout(name), do: String.upcse(name)
+    │                               ~
+    │
+    └─ lib/sample_bank/o02/shout.ex:4:31: SampleBank.O02.Shout.shout/1
+
+Generated sample_bank app

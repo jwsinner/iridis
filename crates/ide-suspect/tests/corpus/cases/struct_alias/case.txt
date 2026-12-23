@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: first-error
+expect.kind: undefined_struct
+expect.suspect: lib/sample_bank/o02/purse.ex:4
+expect.label: certain
+expect.fix: Add `alias SampleBank.Money`
+check: compile

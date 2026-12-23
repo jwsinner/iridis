@@ -1,0 +1,14 @@
+Compiling 1 file (.ex)
+Generated sample_bank app
+
+08:03:13.242 [error] GenServer SampleBank.O02.Settings terminating
+** (MatchError) no match of right hand side value:
+
+    :error
+
+    (sample_bank 0.1.0) lib/sample_bank/o02/settings.ex:17: SampleBank.O02.Settings.handle_cast/2
+    (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message: {:"$gen_cast", :currency}
+State: %{limit: 10}

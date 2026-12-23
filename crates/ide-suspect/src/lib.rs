@@ -408,9 +408,11 @@ pub fn find_name(line_text: &str, name: &str, col: Option<u32>) -> Option<Range<
         let before = line_text[..at].chars().next_back();
         let after = line_text[end..].chars().next();
         let name_start = name.starts_with(|c: char| c.is_alphanumeric() || c == '_');
-        let name_end = name.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '?' || c == '!');
+        let name_end =
+            name.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '?' || c == '!');
         let ok_before = !name_start || !before.is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let ok_after = !name_end || !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '?' || c == '!');
+        let ok_after = !name_end
+            || !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '?' || c == '!');
         if ok_before && ok_after {
             hits.push(at..end);
         }
@@ -493,9 +495,16 @@ mod tests {
 
     #[test]
     fn names_are_found_whole() {
-        assert_eq!(find_name("x = String.upcse(name)", "upcse", None), Some(11..16));
+        assert_eq!(
+            find_name("x = String.upcse(name)", "upcse", None),
+            Some(11..16)
+        );
         assert_eq!(find_name("upcsed(upcse)", "upcse", None), Some(7..12));
-        assert_eq!(find_name("f(a, a)", "a", None), None, "ambiguous without a column");
+        assert_eq!(
+            find_name("f(a, a)", "a", None),
+            None,
+            "ambiguous without a column"
+        );
         assert_eq!(find_name("f(a, a)", "a", Some(5)), Some(5..6));
     }
 

@@ -18,8 +18,8 @@
 use crate::clause::{self, name_arity};
 use crate::compiler::{after, between, nearest, suggestions};
 use crate::{
-    Action, Analysis, ClauseRequest, Command, Exception, Frame, Label, Origin, Place,
-    QuickFix, Sources, Suspect, edit, find_name, line_range,
+    Action, Analysis, ClauseRequest, Command, Exception, Frame, Label, Origin, Place, QuickFix,
+    Sources, Suspect, edit, find_name, line_range,
 };
 
 /// The inspected value after `marker` (`no match of right hand side value:`): on the same
@@ -48,7 +48,10 @@ pub fn value_after<'a>(m: &'a str, marker: &str) -> Option<String> {
 }
 
 fn first_project(frames: &[Frame]) -> Option<(usize, &Frame)> {
-    frames.iter().enumerate().find(|(_, f)| f.project && f.line > 0)
+    frames
+        .iter()
+        .enumerate()
+        .find(|(_, f)| f.project && f.line > 0)
 }
 
 fn frame_place(f: &Frame) -> Place {
@@ -79,6 +82,12 @@ pub fn analyze(e: &Exception<'_>, src: &dyn Sources) -> Analysis {
             label: Label::certain("the first frame of the stack in your code"),
             what: format!("`{}`", short_fn(&f.function)),
         });
+    }
+    if e.module != "FunctionClauseError"
+        && let Some((i, f)) = top
+        && let Some(found) = tail_recover(e.frames, i, f, src)
+    {
+        a.suspect = Some(found);
     }
     match e.module {
         "FunctionClauseError" => function_clause(&mut a, e, src),
@@ -112,7 +121,9 @@ pub fn analyze(e: &Exception<'_>, src: &dyn Sources) -> Analysis {
                 a.fixes.push(QuickFix {
                     title: "Run Pending Migrations".into(),
                     action: Action::Command(Command::RunMigrations),
-                    label: Label::likely("the database has no such table or column; a migration may not have run"),
+                    label: Label::likely(
+                        "the database has no such table or column; a migration may not have run",
+                    ),
                     origin: Origin::Iridis,
                 });
             }
@@ -124,11 +135,98 @@ pub fn analyze(e: &Exception<'_>, src: &dyn Sources) -> Analysis {
     a
 }
 
+/// A tail call hid the project frame that called a library function: the stack goes from
+/// `Enum.sum/1` straight to a line that does not call it. If that line calls project
+/// functions and exactly one of their bodies calls `Enum.sum(`, that line is the likely
+/// suspect.
+fn tail_recover(frames: &[Frame], top: usize, f: &Frame, src: &dyn Sources) -> Option<Suspect> {
+    let callee = frames[..top].iter().rev().find(|x| !x.project)?;
+    let call = callee.function.split(['/', '(']).next()?;
+    let (cmod, cname) = call.rsplit_once('.')?;
+    let cname = cname.trim_matches('"');
+    if cname.starts_with('-') || cname.contains(' ') || cmod.contains(' ') {
+        return None;
+    }
+    let text = src.read(&f.file)?;
+    let line = &text[line_range(&text, f.line)?];
+    if calls(line, cname) || line.contains(&format!("&{cmod}.{cname}/")) {
+        return None;
+    }
+    // Project calls on the line: `Mod.fun(` with a module the index knows.
+    let mut hits: Vec<(String, u32, String)> = Vec::new();
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_uppercase()
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.'))
+        {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'.') {
+                i += 1;
+            }
+            let dotted = &line[start..i];
+            if i < b.len()
+                && b[i] == b'('
+                && let Some((m, fun)) = dotted.rsplit_once('.')
+                && fun.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            {
+                let module = match src.module_file(m) {
+                    Some(_) => m.to_owned(),
+                    None => match src
+                        .modules_named(m.rsplit('.').next().unwrap_or(m))
+                        .as_slice()
+                    {
+                        [one] => one.clone(),
+                        _ => continue,
+                    },
+                };
+                let Some(file) = src.module_file(&module) else {
+                    continue;
+                };
+                let Some(body) = src.read(&file) else {
+                    continue;
+                };
+                for ar in 0..=8 {
+                    for h in clause::heads(&body, fun, ar) {
+                        for l in h.line..=h.last_line {
+                            let Some(r) = line_range(&body, l) else {
+                                continue;
+                            };
+                            let t = &body[r];
+                            if calls(t, cname) {
+                                let k = (file.clone(), l, format!("{module}.{fun}/{ar}"));
+                                if !hits.contains(&k) {
+                                    hits.push(k);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    match hits.as_slice() {
+        [(file, l, caller)] => Some(Suspect {
+            place: Place::new(file.clone(), *l),
+            label: Label::likely(format!(
+                "`{call}` was called from `{caller}`, which this line calls; a tail call hid its frame"
+            )),
+            what: format!("the call to `{call}`"),
+        }),
+        _ => None,
+    }
+}
+
 fn short_fn(f: &str) -> &str {
     f.split('(').next().unwrap_or(f)
 }
 
-fn read_line(src: &dyn Sources, place: &Place) -> Option<(std::sync::Arc<str>, std::ops::Range<usize>)> {
+fn read_line(
+    src: &dyn Sources,
+    place: &Place,
+) -> Option<(std::sync::Arc<str>, std::ops::Range<usize>)> {
     let t = src.read(&place.file)?;
     let r = line_range(&t, place.line)?;
     Some((t, r))
@@ -137,13 +235,22 @@ fn read_line(src: &dyn Sources, place: &Place) -> Option<(std::sync::Arc<str>, s
 fn function_clause(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     let Some(function) = between(e.message, "no function clause matching in ", "\n")
         .or_else(|| after(e.message, "no function clause matching in "))
-        .map(|f| f.split_whitespace().next().unwrap_or("").trim_end_matches(':').to_owned())
+        .map(|f| {
+            f.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(':')
+                .to_owned()
+        })
     else {
         return;
     };
     let (name, arity) = name_arity(&function);
     let module = clause::module_of(&function).unwrap_or("").to_owned();
-    let call = function.rsplit_once('/').map_or(function.as_str(), |(c, _)| c).to_owned();
+    let call = function
+        .rsplit_once('/')
+        .map_or(function.as_str(), |(c, _)| c)
+        .to_owned();
     // The function's own frame: the first whose function is it (with arguments or arity).
     let own = e
         .frames
@@ -157,7 +264,10 @@ fn function_clause(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     let args = clause::parse_blame(e.message)
         .filter(|b| !b.args.is_empty())
         .map(|b| b.args)
-        .or_else(|| own.and_then(|i| clause::args_from_frame(&e.frames[i].function)).map(|(_, a)| a));
+        .or_else(|| {
+            own.and_then(|i| clause::args_from_frame(&e.frames[i].function))
+                .map(|(_, a)| a)
+        });
     // The call site: the next project frame after the function's own.
     let after_own = own.map_or(0, |i| i + 1);
     let caller = e.frames[after_own.min(e.frames.len())..]
@@ -170,15 +280,32 @@ fn function_clause(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
                 let l = &t[r];
                 find_name(l, name, None).is_some() || l.contains(&format!("{name}("))
             });
-            a.suspect = Some(Suspect {
-                place,
-                label: if calls {
-                    Label::certain(format!("the stack's caller of `{function}`, and this line calls `{name}`"))
-                } else {
+            let (place, label) = if calls {
+                (
+                    place,
+                    Label::certain(format!(
+                        "the stack's caller of `{function}`, and this line calls `{name}`"
+                    )),
+                )
+            } else if let Some(only) = only_call(src, &place.file, name) {
+                (
+                    Place::new(place.file.clone(), only),
+                    Label::likely(format!(
+                        "the only call to `{name}` in this file; the stack's frame here (line {}) does not name it, so a tail call hid the caller",
+                        place.line
+                    )),
+                )
+            } else {
+                (
+                    place,
                     Label::likely(format!(
                         "the next frame of the stack; this line does not name `{name}`, so a tail call may hide the real caller"
-                    ))
-                },
+                    )),
+                )
+            };
+            a.suspect = Some(Suspect {
+                place,
+                label,
                 what: format!("the call to `{function}`"),
             });
         }
@@ -186,7 +313,9 @@ fn function_clause(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
             if let (Some(f), Some(l)) = (&def_file, def_line) {
                 a.suspect = Some(Suspect {
                     place: Place::new(f.clone(), l),
-                    label: Label::likely("no caller in your code on the stack (called from a dependency, a Task or a tail call)"),
+                    label: Label::likely(
+                        "no caller in your code on the stack (called from a dependency, a Task or a tail call)",
+                    ),
                     what: format!("`{function}`'s clauses"),
                 });
             }
@@ -229,6 +358,45 @@ fn function_clause(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     }
 }
 
+/// Whether `line` calls `name(` (not as part of a longer name).
+fn calls(line: &str, name: &str) -> bool {
+    let pat = format!("{name}(");
+    line.match_indices(&pat).any(|(i, _)| {
+        !line[..i]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// The 1-based line of the only call to `name(` in `file` (outside its own heads).
+fn only_call(src: &dyn Sources, file: &str, name: &str) -> Option<u32> {
+    let t = src.read(file)?;
+    let mut found = None;
+    for (i, l) in t.lines().enumerate() {
+        let code = l.split('#').next().unwrap_or(l);
+        let trimmed = code.trim_start();
+        if trimmed.starts_with("def ") || trimmed.starts_with("defp ") {
+            // A head of `name` itself is not a call; a call in a one-line body is.
+            let body = code.split_once(" do:").map_or("", |(_, b)| b);
+            if calls(body, name) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(i as u32 + 1);
+            }
+            continue;
+        }
+        if calls(code, name) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(i as u32 + 1);
+        }
+    }
+    found
+}
+
 fn match_error(a: &mut Analysis, e: &Exception<'_>, value: &str, src: &dyn Sources) {
     let Some(s) = a.suspect.clone() else { return };
     let Some((t, r)) = read_line(src, &s.place) else {
@@ -261,7 +429,9 @@ fn match_error(a: &mut Analysis, e: &Exception<'_>, value: &str, src: &dyn Sourc
         a.fixes.push(QuickFix::edit(
             "Handle `{:error, reason}` with `case`",
             edit(&s.place.file, &t, r, new),
-            Label::likely("the value was an error tuple; this names the failure instead of a MatchError"),
+            Label::likely(
+                "the value was an error tuple; this names the failure instead of a MatchError",
+            ),
             Origin::Runtime,
         ));
     }
@@ -345,11 +515,21 @@ fn case_clause(a: &mut Analysis, e: &Exception<'_>, value: &str, src: &dyn Sourc
     let new = if pattern == "other" {
         format!("{ind}_other ->\n{ind}  raise ArgumentError, \"unhandled #{{inspect(_other)}}\"\n")
     } else {
-        format!("{ind}{pattern} ->\n{ind}  raise ArgumentError, \"unhandled {}\"\n", pattern.replace('"', "'"))
+        format!(
+            "{ind}{pattern} ->\n{ind}  raise ArgumentError, \"unhandled {}\"\n",
+            pattern.replace('"', "'")
+        )
     };
     let _ = shown;
     a.fixes.push(QuickFix::edit(
-        format!("Add a clause for `{}`", if pattern == "other" { "_other" } else { &pattern }),
+        format!(
+            "Add a clause for `{}`",
+            if pattern == "other" {
+                "_other"
+            } else {
+                &pattern
+            }
+        ),
         edit(&s.place.file, &t, at..at, new),
         Label::likely("a stub clause for the value that raised; fill in its body"),
         Origin::Runtime,
@@ -374,7 +554,9 @@ fn key_error(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     let Some(key) = between(e.message, "key ", " not found") else {
         return;
     };
-    let Some(map) = value_after(e.message, " not found in:").or_else(|| value_after(e.message, "not found in:")) else {
+    let Some(map) = value_after(e.message, " not found in:")
+        .or_else(|| value_after(e.message, "not found in:"))
+    else {
         return;
     };
     let keys = map_keys(&map);
@@ -388,7 +570,12 @@ fn key_error(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     }
     a.mismatch = Some((key.to_owned(), map.clone()));
     let bare = key.trim_start_matches(':');
-    let best = nearest(bare, keys.iter().map(|k| k.trim_start_matches(':')));
+    // Elixir 1.20 names the nearest key itself ("Did you mean: * :holder").
+    let named = suggestions(e.message)
+        .first()
+        .map(|k| k.trim_start_matches(':').to_owned());
+    let certain = named.is_some();
+    let best = named.or_else(|| nearest(bare, keys.iter().map(|k| k.trim_start_matches(':'))));
     let Some(s) = a.suspect.clone() else { return };
     let Some((t, r)) = read_line(src, &s.place) else {
         return;
@@ -400,29 +587,37 @@ fn key_error(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
             (format!(":{bare}"), format!(":{best}")),
             (format!("{bare}:"), format!("{best}:")),
         ] {
-            if let Some(x) = line.find(&find).filter(|_| line.matches(&find).count() == 1) {
+            if let Some(x) = line
+                .find(&find)
+                .filter(|_| line.matches(&find).count() == 1)
+            {
                 let range = r.start + x..r.start + x + find.len();
                 a.fixes.push(QuickFix::edit(
                     format!("Use `{}`", repl.trim_matches(|c| c == '.' || c == ':')),
                     edit(&s.place.file, &t, range, repl.clone()),
-                    Label::likely(format!(
-                        "the map has `{best}`, {} edit(s) from `{bare}`",
-                        crate::distance(bare, &best)
-                    )),
+                    if certain {
+                        Label::certain("the runtime suggested it")
+                    } else {
+                        Label::likely(format!(
+                            "the map has `{best}`, {} edit(s) from `{bare}`",
+                            crate::distance(bare, &best)
+                        ))
+                    },
                     Origin::Runtime,
                 ));
                 break;
             }
         }
     }
-    let _ = e;
 }
 
 /// The keys of an inspected map (`%{name: "Ada", "x" => 1}` → `:name`, `"x"`).
 pub fn map_keys(map: &str) -> Vec<String> {
     let flat: String = map.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     let inner = match flat.find("%{").or_else(|| flat.find('{')) {
-        Some(o) if flat.ends_with('}') => &flat[o + if flat[o..].starts_with("%{") { 2 } else { 1 }..flat.len() - 1],
+        Some(o) if flat.ends_with('}') => {
+            &flat[o + if flat[o..].starts_with("%{") { 2 } else { 1 }..flat.len() - 1]
+        }
         _ => return Vec::new(),
     };
     let wrapped = format!("({inner})");
@@ -448,7 +643,9 @@ fn undefined_function(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
         return;
     };
     let (module, rest) = mfa.rsplit_once('.').map_or(("", mfa), |(m, r)| (m, r));
-    let (name, arity) = rest.rsplit_once('/').map_or((rest, 0), |(n, a)| (n, a.parse().unwrap_or(0)));
+    let (name, arity) = rest
+        .rsplit_once('/')
+        .map_or((rest, 0), |(n, a)| (n, a.parse().unwrap_or(0)));
     let suspect = a.suspect.clone();
     if m.contains("is not available") {
         if let Some(s) = &suspect
@@ -488,7 +685,8 @@ fn undefined_function(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
         .map(|(ar, _, _)| format!("`{name}/{ar}`"))
         .collect();
     if !public_other.is_empty() {
-        a.notes.push(format!("`{module}` has {}", public_other.join(" and ")));
+        a.notes
+            .push(format!("`{module}` has {}", public_other.join(" and ")));
     }
     if arities.iter().any(|(ar, p, _)| *ar == arity && *p) {
         let edits: Vec<crate::Edit> = clause::heads(&text, name, arity)
@@ -554,7 +752,11 @@ fn protocol(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     }
     let Some(tr) = target else { return };
     let var = &line[tr.clone()];
-    if !var.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') || var.is_empty() {
+    if !var
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        || var.is_empty()
+    {
         return;
     }
     let repl = if protocol == "Enumerable" {
@@ -564,8 +766,15 @@ fn protocol(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     };
     a.fixes.push(QuickFix::edit(
         format!("Use `{repl}` for nil"),
-        edit(&s.place.file, &t, r.start + tr.start..r.start + tr.end, repl.clone()),
-        Label::likely(format!("the value was nil; `{var}` is the value this line passes")),
+        edit(
+            &s.place.file,
+            &t,
+            r.start + tr.start..r.start + tr.end,
+            repl.clone(),
+        ),
+        Label::likely(format!(
+            "the value was nil; `{var}` is the value this line passes"
+        )),
         Origin::Runtime,
     ));
 }
@@ -585,7 +794,12 @@ fn no_results(a: &mut Analysis, _e: &Exception<'_>, src: &dyn Sources) {
             }
             a.fixes.push(QuickFix::edit(
                 format!("Use `{}` and handle `nil`", plain.trim_end_matches('(')),
-                edit(&s.place.file, &t, r.start + i..r.start + i + bang.len(), plain),
+                edit(
+                    &s.place.file,
+                    &t,
+                    r.start + i..r.start + i + bang.len(),
+                    plain,
+                ),
                 Label::likely("the query found no row; `get` returns nil instead of raising"),
                 Origin::Runtime,
             ));
@@ -601,7 +815,8 @@ fn connection(a: &mut Analysis, e: &Exception<'_>) {
         && let Ok(p) = p.parse::<u16>()
     {
         a.endpoint = Some((h.to_owned(), p));
-        a.notes.push(format!("The app could not reach the database at {h}:{p}."));
+        a.notes
+            .push(format!("The app could not reach the database at {h}:{p}."));
     }
     a.fixes.push(QuickFix {
         title: "Show the Repo Configuration".into(),
@@ -618,11 +833,19 @@ mod tests {
     #[test]
     fn values_on_one_line_or_after_a_blank() {
         assert_eq!(
-            value_after("no match of right hand side value: {:error, :enoent}", "value:").as_deref(),
+            value_after(
+                "no match of right hand side value: {:error, :enoent}",
+                "value:"
+            )
+            .as_deref(),
             Some("{:error, :enoent}")
         );
         assert_eq!(
-            value_after("no match of right hand side value:\n\n    {:error,\n     :enoent}\n", "value:").as_deref(),
+            value_after(
+                "no match of right hand side value:\n\n    {:error,\n     :enoent}\n",
+                "value:"
+            )
+            .as_deref(),
             Some("{:error,\n :enoent}")
         );
     }

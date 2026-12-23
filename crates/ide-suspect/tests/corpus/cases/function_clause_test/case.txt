@@ -1,0 +1,8 @@
+base: library
+run: mix test test/o02/clause_test.exs
+select: first-error
+expect.kind: function_clause
+expect.suspect: test/o02/clause_test.exs:5
+expect.label: certain
+expect.fix: Add a clause of `subtract/2` for these arguments
+check: compile

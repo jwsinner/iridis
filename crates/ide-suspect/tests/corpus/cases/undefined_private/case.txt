@@ -1,0 +1,8 @@
+base: library
+run: mix test test/o02/private_test.exs
+select: first-error
+expect.kind: undefined_function
+expect.suspect: test/o02/private_test.exs:5
+expect.label: certain
+expect.fix: Make `hidden/0` public
+check: test

@@ -1,0 +1,19 @@
+Compiling 1 file (.ex)
+Generated sample_bank app
+Running ExUnit with seed: 451404, max_cases: 32
+
+
+
+  1) test calls a private function (SampleBank.O02.PrivateTest)
+     test/o02/private_test.exs:4
+     ** (UndefinedFunctionError) function SampleBank.O02.Secret.hidden/0 is undefined or private
+     code: assert :ok = apply(SampleBank.O02.Secret, :hidden, [])
+     stacktrace:
+       (sample_bank 0.1.0) SampleBank.O02.Secret.hidden()
+       test/o02/private_test.exs:5: (test)
+
+
+Finished in 0.01 seconds (0.01s async, 0.00s sync)
+
+Result: 0/1 passed
+Failed: 1 test

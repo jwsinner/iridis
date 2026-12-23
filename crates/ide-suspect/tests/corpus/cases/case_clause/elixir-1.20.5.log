@@ -1,0 +1,41 @@
+Compiling 1 file (.ex)
+Generated sample_bank app
+Running ExUnit with seed: 110903, max_cases: 32
+
+    warning: incompatible types given to SampleBank.O02.Kinds.rate/1:
+
+        SampleBank.O02.Kinds.rate(:brokerage)
+
+    given types:
+
+        -:brokerage-
+
+    but expected one of:
+
+        :checking or :savings
+
+    type warning found at:
+    │
+  5 │     assert SampleBank.O02.Kinds.rate(:brokerage) == 0
+    │                                 ~
+    │
+    └─ test/o02/case_test.exs:5:33: SampleBank.O02.CaseTest."test an unknown kind"/1
+
+
+
+  1) test an unknown kind (SampleBank.O02.CaseTest)
+     test/o02/case_test.exs:4
+     ** (CaseClauseError) no case clause matching:
+
+         :brokerage
+
+     code: assert SampleBank.O02.Kinds.rate(:brokerage) == 0
+     stacktrace:
+       (sample_bank 0.1.0) lib/sample_bank/o02/kinds.ex:5: SampleBank.O02.Kinds.rate/1
+       test/o02/case_test.exs:5: (test)
+
+
+Finished in 0.01 seconds (0.01s async, 0.00s sync)
+
+Result: 0/1 passed
+Failed: 1 test

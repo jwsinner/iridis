@@ -5,7 +5,9 @@
 use ide_output::frames::Side;
 use ide_output::{Entry, Kind, Output};
 
-use crate::{Analysis, Assertion, Diagnostic, Exception, Frame, Sources, assertion, compiler, runtime};
+use crate::{
+    Analysis, Assertion, Diagnostic, Exception, Frame, Sources, assertion, compiler, runtime,
+};
 
 /// The frames of an entry's own stack (not a crash card's client stack).
 pub fn frames(e: &Entry) -> Vec<Frame> {
@@ -26,7 +28,11 @@ pub fn diagnostic_message(text: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for l in text.lines() {
         let t = l.trim();
-        if t.contains('│') || t.starts_with("└─") || t.starts_with("┌─") || t.starts_with('(') && t.contains(") lib/") {
+        if t.contains('│')
+            || t.starts_with("└─")
+            || t.starts_with("┌─")
+            || t.starts_with('(') && t.contains(") lib/")
+        {
             continue;
         }
         let t = if out.is_empty() {
@@ -76,7 +82,9 @@ pub fn diagnostic_location(text: &str) -> Option<(String, u32, Option<u32>)> {
             let rest = &text[i + marker.len()..];
             let first = rest.lines().next().unwrap_or("");
             let loc = first.split_whitespace().next().unwrap_or("");
-            if loc.contains(".ex") && let Some(x) = parse(loc) {
+            if loc.contains(".ex")
+                && let Some(x) = parse(loc)
+            {
                 return Some(x);
             }
         }
@@ -150,7 +158,8 @@ pub fn analyze(out: &Output, e: &Entry, src: &dyn Sources) -> Option<Analysis> {
     if e.kind == Kind::TestFailure {
         return Some(test_failure(&text, &frames, src));
     }
-    let (module, message) = exception_of(&text).or_else(|| err.map(|x| (x.module.clone(), x.message.clone())))?;
+    let (module, message) =
+        exception_of(&text).or_else(|| err.map(|x| (x.module.clone(), x.message.clone())))?;
     Some(runtime::analyze(
         &Exception {
             module: &module,
@@ -225,9 +234,15 @@ mod tests {
     fn diagnostic_blocks() {
         let t = "    warning: variable \"started_at\" is unused (if the variable is not meant to be used, prefix it with an underscore)\n    │\n 12 │     started_at = 1\n    │     ~~~~~~~~~~\n    │\n    └─ lib/shop/reports.ex:12:5: Shop.Reports.run/0\n";
         assert!(diagnostic_message(t).starts_with("variable \"started_at\" is unused"));
-        assert_eq!(diagnostic_location(t), Some(("lib/shop/reports.ex".into(), 12, Some(5))));
+        assert_eq!(
+            diagnostic_location(t),
+            Some(("lib/shop/reports.ex".into(), 12, Some(5)))
+        );
         let t = "** (TokenMissingError) token missing on lib/shop/catalog.ex:57:4:\n    error: missing terminator: end\n";
-        assert_eq!(diagnostic_location(t), Some(("lib/shop/catalog.ex".into(), 57, Some(4))));
+        assert_eq!(
+            diagnostic_location(t),
+            Some(("lib/shop/catalog.ex".into(), 57, Some(4)))
+        );
     }
 
     #[test]

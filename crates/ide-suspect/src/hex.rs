@@ -94,7 +94,10 @@ mod tests {
     #[test]
     fn longest_prefix_wins() {
         assert_eq!(super::package_of("Jason"), Some("jason"));
-        assert_eq!(super::package_of("Phoenix.LiveView.Socket"), Some("phoenix_live_view"));
+        assert_eq!(
+            super::package_of("Phoenix.LiveView.Socket"),
+            Some("phoenix_live_view")
+        );
         assert_eq!(super::package_of("Ecto.Migration"), Some("ecto_sql"));
         assert_eq!(super::package_of("Jasonx"), None);
         assert_eq!(super::package_of("Shop.Cart"), None);

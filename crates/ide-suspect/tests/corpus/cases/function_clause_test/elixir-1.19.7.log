@@ -1,0 +1,29 @@
+Running ExUnit with seed: 129930, max_cases: 32
+
+
+
+  1) test a negative amount (SampleBank.O02.ClauseTest)
+     test/o02/clause_test.exs:4
+     ** (FunctionClauseError) no function clause matching in SampleBank.Money.subtract/2
+
+     The following arguments were given to SampleBank.Money.subtract/2:
+
+         # 1
+         %SampleBank.Money{cents: 5, currency: :USD}
+
+         # 2
+         -1
+
+     Attempted function clauses (showing 2 out of 2):
+
+         def subtract(%SampleBank.Money{cents: cents} = money, amount) when is_integer(amount) and -amount >= 0- and amount <= cents
+         def subtract(%SampleBank.Money{}, amount) when is_integer(amount) and -amount >= 0-
+
+     code: assert {:error, _} = SampleBank.Money.subtract(SampleBank.Money.new(5), -1)
+     stacktrace:
+       (sample_bank 0.1.0) lib/sample_bank/money.ex:30: SampleBank.Money.subtract/2
+       test/o02/clause_test.exs:5: (test)
+
+
+Finished in 0.01 seconds (0.01s async, 0.00s sync)
+1 test, 1 failure

@@ -75,8 +75,10 @@ pub fn is_literal(code: &str) -> bool {
                 if !ch.is_whitespace() {
                     prev = ch;
                 }
-                if !matches!(ch, '[' | ']' | '{' | '}' | ',' | ':' | ' ' | '%' | '=' | '>' | '-' | '.' | '\n')
-                {
+                if !matches!(
+                    ch,
+                    '[' | ']' | '{' | '}' | ',' | ':' | ' ' | '%' | '=' | '>' | '-' | '.' | '\n'
+                ) {
                     return false;
                 }
             }
@@ -138,7 +140,10 @@ pub fn analyze(a: &Assertion<'_>, frames: &[Frame], src: &dyn Sources) -> Analys
         an.suspect = Some(Suspect {
             place: Place::new(f.file.clone(), f.line),
             label: Label::certain("the first frame in your code below the test"),
-            what: format!("`{}`, called by the test", f.function.split('(').next().unwrap_or("")),
+            what: format!(
+                "`{}`, called by the test",
+                f.function.split('(').next().unwrap_or("")
+            ),
         });
     }
     let Some((_, right)) = sides(a.expr) else {
@@ -148,7 +153,9 @@ pub fn analyze(a: &Assertion<'_>, frames: &[Frame], src: &dyn Sources) -> Analys
     if !is_literal(right) || !is_literal(a.left) {
         return an;
     }
-    let Some(text) = src.read(file) else { return an };
+    let Some(text) = src.read(file) else {
+        return an;
+    };
     // The right side's text, on the assertion's line or the few after it (a long
     // assertion wraps).
     for l in line..line + 6 {
@@ -159,7 +166,9 @@ pub fn analyze(a: &Assertion<'_>, frames: &[Frame], src: &dyn Sources) -> Analys
             an.fixes.push(QuickFix::edit(
                 "Use Actual Value as Expected",
                 edit(file, &text, r.start + i..r.start + i + right.len(), new),
-                Label::likely("the expectation becomes what the code returned; check the diff first"),
+                Label::likely(
+                    "the expectation becomes what the code returned; check the diff first",
+                ),
                 Origin::Runtime,
             ));
             break;
@@ -180,7 +189,12 @@ fn one_line(v: &str) -> String {
     if !v.contains('\n') {
         return v.trim().to_owned();
     }
-    v.lines().map(str::trim).collect::<Vec<_>>().join(" ").replace("[ ", "[").replace("{ ", "{")
+    v.lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("[ ", "[")
+        .replace("{ ", "{")
 }
 
 #[cfg(test)]
@@ -189,7 +203,10 @@ mod tests {
 
     #[test]
     fn sides_and_literals() {
-        assert_eq!(sides("assert Demo.add(nil, 1) == :some"), Some(("Demo.add(nil, 1)", ":some")));
+        assert_eq!(
+            sides("assert Demo.add(nil, 1) == :some"),
+            Some(("Demo.add(nil, 1)", ":some"))
+        );
         assert!(is_literal(":some"));
         assert!(is_literal("%{name: \"Ada\", n: [1, 2.5, -3]}"));
         assert!(is_literal("{:ok, \"a#b\"}"));

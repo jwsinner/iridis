@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: first-error
+expect.kind: undefined_variable
+expect.suspect: lib/sample_bank/o02/charge.ex:4
+expect.label: certain
+expect.fix: Use `amount`
+check: compile

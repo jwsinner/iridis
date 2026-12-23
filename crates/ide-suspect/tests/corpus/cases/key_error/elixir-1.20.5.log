@@ -1,0 +1,44 @@
+Compiling 1 file (.ex)
+Running ExUnit with seed: 651206, max_cases: 32
+
+    warning: incompatible types given to SampleBank.O02.Names.holder_name/1:
+
+        SampleBank.O02.Names.holder_name(%{holder: "ada", balance: 0})
+
+    given types:
+
+        -%{balance: integer(), holder: binary()}-
+
+    but expected one of:
+
+        %{..., holdr: binary()}
+
+    type warning found at:
+    │
+  5 │     assert SampleBank.O02.Names.holder_name(%{holder: "ada", balance: 0}) == "Ada"
+    │                                 ~
+    │
+    └─ test/o02/key_test.exs:5:33: SampleBank.O02.KeyTest."test the holder's name"/1
+
+
+
+  1) test the holder's name (SampleBank.O02.KeyTest)
+     test/o02/key_test.exs:4
+     ** (KeyError) key :holdr not found in:
+
+         %{balance: 0, holder: "ada"}
+
+     Did you mean:
+
+         * :holder
+
+     code: assert SampleBank.O02.Names.holder_name(%{holder: "ada", balance: 0}) == "Ada"
+     stacktrace:
+       lib/sample_bank/o02/names.ex:4: SampleBank.O02.Names.holder_name/1
+       test/o02/key_test.exs:5: (test)
+
+
+Finished in 0.01 seconds (0.01s async, 0.00s sync)
+
+Result: 0/1 passed
+Failed: 1 test

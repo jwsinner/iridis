@@ -1,0 +1,9 @@
+base: phoenix+warnings
+run: 
+log: ide-output:compile_warnings
+select: contains:deprecated
+expect.kind: 
+expect.suspect: lib/shop/reports.ex:8
+expect.label: certain
+expect.fix: Use Logger.warning
+check: none

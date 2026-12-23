@@ -39,7 +39,7 @@ pub fn missing_end(file: &str, text: &str) -> Option<MissingEnd> {
         .blocks
         .iter()
         .filter(|b| b.open.kind == OpenKind::Do && b.end_first && b.end_line != b.open.line)
-        .filter(|b| s.indent(b.end_line) < s.indent(b.open.line))
+        .filter(|b| s.indent(b.end_line) < level_of(&s, text, b.open.line))
         .min_by_key(|b| b.end_at);
     let (opener, why) = match wrong {
         Some(b) => (
@@ -54,12 +54,15 @@ pub fn missing_end(file: &str, text: &str) -> Option<MissingEnd> {
             let o = s.unclosed.iter().rev().find(|o| o.kind == OpenKind::Do)?;
             (
                 o.line,
-                format!("line {}'s `do` is still open at the end of the file", o.line + 1),
+                format!(
+                    "line {}'s `do` is still open at the end of the file",
+                    o.line + 1
+                ),
             )
         }
     };
     let (after, insert_at) = place_after(&s, text, opener);
-    let indent = " ".repeat(s.indent(opener) as usize);
+    let indent = " ".repeat(level_of(&s, text, opener) as usize);
     let at_eof = insert_at >= text.len();
     let new = if at_eof && !text.ends_with('\n') {
         format!("\n{indent}end\n")
@@ -71,7 +74,9 @@ pub fn missing_end(file: &str, text: &str) -> Option<MissingEnd> {
         .iter()
         .enumerate()
         .skip(opener as usize + 1)
-        .find(|(_, l)| !l.no_code && l.indent <= s.indent(opener))
+        .find(|(i, l)| {
+            !l.no_code && l.indent <= level_of(&s, text, opener) && !continues(&s, text, *i)
+        })
         .map(|(i, _)| i as u32 + 1);
     let why = match back {
         Some(l) => format!("{why}; indentation goes back to its level at line {l}"),
@@ -85,16 +90,51 @@ pub fn missing_end(file: &str, text: &str) -> Option<MissingEnd> {
     })
 }
 
+/// The indentation of the statement whose `do` is on 0-based `line`: a `do` on a
+/// continuation line (`into: %{} do` after `for x <- xs,`) belongs to the line the
+/// expression starts on, which its `end` lines up with.
+pub fn level_of(s: &Scan, text: &str, line: u32) -> u32 {
+    let mut l = line as usize;
+    while l > 0 {
+        let prev = (0..l).rev().find(|i| !s.lines[*i].no_code);
+        let Some(p) = prev else { break };
+        let pt = text[s.lines[p].start..s.lines[p].end].trim_end();
+        let ct = text[s.lines[l].start..s.lines[l].end].trim_start();
+        let continued = pt.ends_with(',')
+            || pt.ends_with('\\')
+            || ct.starts_with("|>")
+            || ct.starts_with("when ")
+            || ct.starts_with("and ")
+            || ct.starts_with("or ");
+        if !continued {
+            break;
+        }
+        l = p;
+    }
+    s.lines[l].indent
+}
+
+/// Whether 0-based `line` continues a block at its opener's level (`else`, `rescue`,
+/// `catch`, `after`) rather than leaving it.
+fn continues(s: &Scan, text: &str, line: usize) -> bool {
+    let l = &s.lines[line];
+    let t = text[l.start..l.end].trim_start();
+    ["else", "rescue", "catch", "after"].iter().any(|k| {
+        t.strip_prefix(k)
+            .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\r']))
+    })
+}
+
 /// The 0-based line after which the `end` of `opener` goes, and the byte offset to insert
 /// at (the start of the following line).
 fn place_after(s: &Scan, text: &str, opener: u32) -> (u32, usize) {
-    let level = s.indent(opener);
+    let level = level_of(s, text, opener);
     let back = s
         .lines
         .iter()
         .enumerate()
         .skip(opener as usize + 1)
-        .find(|(_, l)| !l.no_code && l.indent <= level)
+        .find(|(i, l)| !l.no_code && l.indent <= level && !continues(s, text, *i))
         .map(|(i, _)| i);
     let limit = back.unwrap_or(s.lines.len());
     // The last code line before `limit` (at least the opener).
@@ -116,16 +156,13 @@ pub fn extra_end(text: &str, message: &str) -> Option<(u32, Label)> {
     if let Some(l) = crate::compiler::between(message, "the \"end\" on line ", " ")
         .and_then(|n| n.parse::<u32>().ok())
     {
-        return Some((
-            l,
-            Label::likely("the compiler's hint, from indentation"),
-        ));
+        return Some((l, Label::likely("the compiler's hint, from indentation")));
     }
     let s = scan(text);
     s.blocks
         .iter()
         .filter(|b| b.open.kind == OpenKind::Do && b.end_first)
-        .find(|b| s.indent(b.end_line) > s.indent(b.open.line))
+        .find(|b| s.indent(b.end_line) > level_of(&s, text, b.open.line))
         .map(|b| {
             (
                 b.end_line + 1,
@@ -158,21 +195,27 @@ pub fn delete_line(file: &str, text: &str, line: u32) -> Option<Edit> {
 /// An unclosed `(`, `[` or `{`: if the opener's line has one more opener than closers and
 /// the next code line does not continue it (its indentation is not deeper), the closer
 /// likely belongs at the end of that line. (1-based line, edit, why).
-pub fn missing_bracket(file: &str, text: &str, close: char) -> Option<(u32, Edit, Label)> {
-    let open = match close {
-        ')' => b'(',
-        ']' => b'[',
-        '}' => b'{',
-        _ => return None,
-    };
+pub fn missing_bracket(file: &str, text: &str, close: Option<char>) -> Option<(u32, Edit, Label)> {
     let s = scan(text);
-    let (_, line, _) = *s.open_brackets.iter().rev().find(|(b, _, _)| *b == open)?;
-    let l = s.lines.get(line as usize)?;
-    let next = s
-        .lines
+    let want = match close {
+        Some(')') => Some(b'('),
+        Some(']') => Some(b'['),
+        Some('}') => Some(b'{'),
+        Some(_) => return None,
+        None => None,
+    };
+    let (open, line, _) = *s
+        .open_brackets
         .iter()
-        .skip(line as usize + 1)
-        .find(|x| !x.no_code);
+        .rev()
+        .find(|(b, _, _)| want.is_none_or(|w| *b == w))?;
+    let close = match open {
+        b'(' => ')',
+        b'[' => ']',
+        _ => '}',
+    };
+    let l = s.lines.get(line as usize)?;
+    let next = s.lines.iter().skip(line as usize + 1).find(|x| !x.no_code);
     if next.is_some_and(|n| n.indent > l.indent) {
         return None;
     }
@@ -207,9 +250,9 @@ mod tests {
 
     #[test]
     fn an_if_in_the_middle_of_a_module() {
-        let src = "defmodule A do\n  def a(x) do\n    if x do\n      1\n\n  end\n\n  def b, do: 2\nend\n";
+        let src = "defmodule A do\n  def a(x) do\n    if x do\n      1\n    else\n      2\n\n  end\n\n  def b, do: 2\nend\n";
         let m = missing_end("a.ex", src).unwrap();
-        assert_eq!((m.opener, m.after), (3, 4), "{m:?}");
+        assert_eq!((m.opener, m.after), (3, 6), "{m:?}");
     }
 
     #[test]
@@ -217,7 +260,10 @@ mod tests {
         let src = "defmodule A do\n  def a, do: 1\n";
         let m = missing_end("a.ex", src).unwrap();
         assert_eq!((m.opener, m.after), (1, 2));
-        assert_eq!(apply_edits(src, &[&m.edit]).unwrap(), "defmodule A do\n  def a, do: 1\nend\n");
+        assert_eq!(
+            apply_edits(src, &[&m.edit]).unwrap(),
+            "defmodule A do\n  def a, do: 1\nend\n"
+        );
     }
 
     #[test]

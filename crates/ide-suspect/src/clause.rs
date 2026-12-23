@@ -77,7 +77,9 @@ impl ClauseReport {
             Evidence::Helper => "the helper re-ran each clause's pattern and guard",
         };
         if self.clauses.iter().any(|c| c.unknown) {
-            Label::likely(format!("{who}, but some arguments could not be rebuilt from their printed form"))
+            Label::likely(format!(
+                "{who}, but some arguments could not be rebuilt from their printed form"
+            ))
         } else {
             Label::certain(who)
         }
@@ -99,8 +101,13 @@ pub struct Blame {
 
 /// Reads "The following arguments were given to …" and "Attempted function clauses".
 pub fn parse_blame(message: &str) -> Option<Blame> {
-    let function = crate::compiler::after(message, "no function clause matching in ")
-        .map(|r| r.split_whitespace().next().unwrap_or("").trim_end_matches(':').to_owned())?;
+    let function = crate::compiler::after(message, "no function clause matching in ").map(|r| {
+        r.split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(':')
+            .to_owned()
+    })?;
     let lines: Vec<&str> = message.lines().map(str::trim).collect();
     let mut args = Vec::new();
     let mut i = 0;
@@ -120,7 +127,10 @@ pub fn parse_blame(message: &str) -> Option<Blame> {
     }
     let mut clauses: Vec<(String, Vec<Range<usize>>)> = Vec::new();
     let mut shown = None;
-    if let Some(at) = lines.iter().position(|l| l.starts_with("Attempted function clauses")) {
+    if let Some(at) = lines
+        .iter()
+        .position(|l| l.starts_with("Attempted function clauses"))
+    {
         shown = crate::compiler::between(lines[at], "(showing ", ")").and_then(|s| {
             let (a, b) = s.split_once(" out of ")?;
             Some((a.parse().ok()?, b.parse().ok()?))
@@ -157,8 +167,10 @@ fn unmark(h: &str) -> (String, Vec<Range<usize>>) {
     let mut marks = Vec::new();
     let mut open: Option<usize> = None;
     let mut i = 0;
-    let opens = |p: Option<u8>| p.is_none_or(|c| matches!(c, b'(' | b' ' | b',' | b'[' | b'{' | b'|'));
-    let closes = |n: Option<u8>| n.is_none_or(|c| matches!(c, b')' | b',' | b' ' | b']' | b'}' | b'|'));
+    let opens =
+        |p: Option<u8>| p.is_none_or(|c| matches!(c, b'(' | b' ' | b',' | b'[' | b'{' | b'|'));
+    let closes =
+        |n: Option<u8>| n.is_none_or(|c| matches!(c, b')' | b',' | b' ' | b']' | b'}' | b'|'));
     while i < b.len() {
         let c = b[i];
         if c == b'-' {
@@ -231,10 +243,7 @@ pub fn heads(text: &str, name: &str, arity: usize) -> Vec<Head> {
         }
         let body = &text[l.start..l.end];
         let t = body.trim_start();
-        let Some(rest) = t
-            .strip_prefix("def ")
-            .or_else(|| t.strip_prefix("defp "))
-        else {
+        let Some(rest) = t.strip_prefix("def ").or_else(|| t.strip_prefix("defp ")) else {
             continue;
         };
         let rest = rest.trim_start();
@@ -364,7 +373,12 @@ pub struct Matched {
 }
 
 /// The report from the helper's answer, with heads from `text`.
-pub fn from_helper(function: &str, args: &[String], m: &[Matched], text: Option<&str>) -> ClauseReport {
+pub fn from_helper(
+    function: &str,
+    args: &[String],
+    m: &[Matched],
+    text: Option<&str>,
+) -> ClauseReport {
     let (name, arity) = name_arity(function);
     let hs = text.map(|t| heads(t, name, arity)).unwrap_or_default();
     let clauses = m
@@ -449,7 +463,10 @@ fn parts_of(head: &str, marks: &[Range<usize>]) -> Vec<Part> {
         let p = if m.start > close {
             Part::Guard
         } else {
-            match args.iter().position(|a| a.start <= m.start && m.start < a.end.max(a.start + 1)) {
+            match args
+                .iter()
+                .position(|a| a.start <= m.start && m.start < a.end.max(a.start + 1))
+            {
                 Some(i) => Part::Arg(i),
                 None => continue,
             }
@@ -478,7 +495,10 @@ pub fn module_of(function: &str) -> Option<&str> {
 /// a struct's name, an empty list; anything else a variable.
 fn shape(arg: &str, var: &str) -> String {
     let a = arg.trim();
-    let is_atom = a.starts_with(':') && a[1..].chars().all(|c| c.is_alphanumeric() || c == '_' || c == '?' || c == '!');
+    let is_atom = a.starts_with(':')
+        && a[1..]
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '?' || c == '!');
     if is_atom || matches!(a, "nil" | "true" | "false" | "[]" | "%{}") {
         return a.to_owned();
     }
@@ -500,7 +520,9 @@ fn shape(arg: &str, var: &str) -> String {
     if let Some(rest) = a.strip_prefix('%')
         && let Some(brace) = rest.find('{')
         && brace > 0
-        && rest[..brace].chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_')
+        && rest[..brace]
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '.' || c == '_')
     {
         return format!("%{}{{}} = {var}", &rest[..brace]);
     }
@@ -605,12 +627,26 @@ mod tests {
                 has_guard: false,
             },
         ];
-        let r = from_helper("Demo.add/2", &["%{items: []}".into(), ":apple".into()], &m, Some(SRC));
+        let r = from_helper(
+            "Demo.add/2",
+            &["%{items: []}".into(), ":apple".into()],
+            &m,
+            Some(SRC),
+        );
         assert_eq!(r.clauses[0].failed, vec![Part::Guard]);
         assert_eq!(r.clauses[1].failed, vec![Part::Arg(0)]);
-        let (e, line) = stub("lib/demo.ex", SRC, "Demo.add/2", &["%{items: []}".into(), ":apple".into()]).unwrap();
+        let (e, line) = stub(
+            "lib/demo.ex",
+            SRC,
+            "Demo.add/2",
+            &["%{items: []}".into(), ":apple".into()],
+        )
+        .unwrap();
         let after = crate::apply_edits(SRC, &[&e]).unwrap();
-        assert!(after.contains("  def add(%{} = _cart, :apple) do\n"), "{after}");
+        assert!(
+            after.contains("  def add(%{} = _cart, :apple) do\n"),
+            "{after}"
+        );
         assert_eq!(line, 7);
     }
 }
