@@ -66,7 +66,9 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   pan, zoom, search and filter, colour by memory, reductions or mailbox, and rearrange
   (your layout is saved with the project). Restarts flash with the old PID, crashed
   processes turn red with the reason, and big DynamicSupervisors fold into one card.
-  Kill a worker from the context menu and watch its supervisor bring it back.
+  Kill a worker from the context menu and watch its supervisor bring it back. Links
+  draws the links and monitors of the selected process and of everything under it (the
+  first 1,000 on screen when there are more).
 - **Readable output.** The run console, the RUN dock, generator and New Project logs, and
   test logs show entries, not lines. A Phoenix request is one row (verb, path, status,
   time, its queries and DB time) that opens to its params, logs and queries, with an N+1
@@ -85,7 +87,8 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   discard a file, a hunk or a few lines (from the diff view's gutter or a selection, or at
   the cursor), write a message and commit with Ctrl+Enter (⌘↩), or amend. Iridis runs your
   installed `git`, so your hooks, signing and credential helpers work as in your terminal.
-  Toggle Blame shows who changed each line and when; click a line for its commit. Switch
+  Toggle Blame shows who changed each line and when, in every split group that shows the
+  file; click a line for its commit. Switch
   and create branches with ahead/behind counts; Fetch, Pull and Push run in a TERMINAL tab.
   In a folder you haven't trusted, git hooks don't run, and the commit box says so.
 - **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or

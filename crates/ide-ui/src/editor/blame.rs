@@ -7,12 +7,16 @@
 //! column never waits for git; saving and committing blame again. The column is painted
 //! after the editor from the editor's own row positions of the same frame, so it never lags
 //! a scroll; only the rows on screen are shaped.
+//!
+//! **Groups** (ADR 0937): every group showing a blamed file shows the column, the
+//! owner's and each mirror's, from that view's own rows and scroll. The blame is the
+//! document's (one `git blame` per file, shared by its views); only the hover is per view.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{InputEdit, Rope};
+use gpui_kit::component::input::{EditorState, InputEdit, Rope};
 use gpui_kit::*;
 use ide_git::Blame;
 
@@ -43,8 +47,8 @@ pub(super) struct TabBlame {
     labels: Arc<[CommitLabel]>,
     /// Per buffer row: an index into `blame.lines`, or [`EDITED`].
     rows: Vec<u32>,
-    /// The row under the pointer and where its card goes.
-    hover: Option<(usize, Point<Pixels>)>,
+    /// The view under the pointer (its editor state), its row and where the card goes.
+    hover: Option<(EntityId, usize, Point<Pixels>)>,
 }
 
 impl TabBlame {
@@ -120,6 +124,52 @@ impl Editors {
         true
     }
 
+    /// The editor benchmark's blame (`IRIDIS_PERF_EDIT_BLAME`, ADR 0938): a made-up blame
+    /// of the open file at `path`, a commit per 40 lines with authors and ages spread
+    /// out, installed as a real one is (no git run), so typing is measured with every
+    /// view's column shown. `false`: the file is not open.
+    pub(crate) fn perf_blame(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        let Some((_, version)) = self.blame_input(path) else {
+            return false;
+        };
+        let Some(lines) = self
+            .tabs
+            .iter()
+            .find(|t| t.path == path)
+            .and_then(|t| self.store.get(t.doc))
+            .map(|d| d.rope().len_lines(ide_doc::ropey::LineType::LF))
+        else {
+            return false;
+        };
+        const NOW: i64 = 1_766_000_000;
+        let commits = lines.div_ceil(40).max(1);
+        let blame = Blame {
+            commits: (0..commits)
+                .map(|i| ide_git::BlameCommit {
+                    id: format!("{:040x}", i + 1),
+                    author: format!("Author {}", i % 7),
+                    author_mail: format!("author{}@example.invalid", i % 7),
+                    author_time: NOW - (i as i64 % 50) * 86_400 * 7,
+                    author_tz: "+0000".into(),
+                    committer_time: NOW - (i as i64 % 50) * 86_400 * 7,
+                    summary: format!("Change {i}"),
+                    boundary: false,
+                    previous: None,
+                })
+                .collect(),
+            lines: (0..lines)
+                .map(|l| ide_git::BlameLine {
+                    commit: (l / 40) as u32,
+                    orig_line: l as u32 + 1,
+                    path: 0,
+                })
+                .collect(),
+            paths: vec![path.to_string_lossy().into_owned()],
+        };
+        let labels: Arc<[CommitLabel]> = crate::git_ui::blame::labels(&blame, NOW).into();
+        self.set_blame(path, version, Arc::new(blame), labels, cx)
+    }
+
     /// Hides the blame of `path`.
     pub fn clear_blame(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.path == path) {
@@ -162,9 +212,9 @@ impl Editors {
         }
     }
 
-    /// The editor, inset by the column while the active tab shows blame.
-    pub(super) fn blame_inset(&self, editor: AnyElement) -> AnyElement {
-        if self.active().is_some_and(|t| t.blame.is_some()) {
+    /// A view's editor of document `ix`, inset by the column while it shows blame.
+    pub(super) fn blame_inset(&self, ix: usize, editor: AnyElement) -> AnyElement {
+        if self.tabs.get(ix).is_some_and(|t| t.blame.is_some()) {
             div()
                 .size_full()
                 .pl(px(BLAME_W))
@@ -175,11 +225,17 @@ impl Editors {
         }
     }
 
-    /// The column (painted after the editor) and the hovered row's card.
-    pub(super) fn blame_column(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.active()?;
+    /// The column of document `ix` in its view `view` (the owner's editor or a mirror;
+    /// painted after the editor) and the card of the row hovered there.
+    pub(super) fn blame_column(
+        &self,
+        ix: usize,
+        view: &Entity<EditorState>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tab = self.tabs.get(ix)?;
         tab.blame.as_ref()?;
-        let state = tab.state.downgrade();
+        let state = view.downgrade();
         let path = tab.path.clone();
         let weak = cx.entity().downgrade();
         let p = *design::colors(cx);
@@ -189,6 +245,7 @@ impl Editors {
         let paint_path = path.clone();
         let (w1, w2, w3) = (weak.clone(), weak.clone(), weak.clone());
         let (p1, p2, p3) = (path.clone(), path.clone(), path.clone());
+        let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
         let column = div()
             .id("blame-column")
             .absolute()
@@ -216,22 +273,24 @@ impl Editors {
                 .size_full(),
             )
             .on_mouse_move(move |ev, _, cx| {
-                w1.update(cx, |this, cx| this.blame_hover(&p1, Some(ev.position), cx))
-                    .ok();
+                w1.update(cx, |this, cx| {
+                    this.blame_hover(&p1, &v1, Some(ev.position), cx)
+                })
+                .ok();
             })
             .on_hover(move |on, _, cx| {
                 if !on {
-                    w2.update(cx, |this, cx| this.blame_hover(&p2, None, cx))
+                    w2.update(cx, |this, cx| this.blame_hover(&p2, &v2, None, cx))
                         .ok();
                 }
             })
             .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
                 cx.stop_propagation();
-                w3.update(cx, |this, cx| this.blame_click(&p3, ev.position, cx))
+                w3.update(cx, |this, cx| this.blame_click(&p3, &v3, ev.position, cx))
                     .ok();
             })
             .on_scroll({
-                let state = tab.state.downgrade();
+                let state = view.downgrade();
                 move |ev: &ScrollEvent, window, cx| {
                     let Some(state) = state.upgrade() else { return };
                     let lh = state.read(cx).line_height().unwrap_or(px(LINE_FALLBACK));
@@ -240,7 +299,7 @@ impl Editors {
                     window.refresh();
                 }
             });
-        let card = self.blame_card(tab, cx);
+        let card = self.blame_card(tab, view.entity_id(), cx);
         Some(
             // Insets: without them an absolute box sits where the flow would put it (under
             // the editor).
@@ -255,38 +314,54 @@ impl Editors {
         )
     }
 
-    fn blame_row_at(&self, tab: &Tab, y: Pixels, cx: &App) -> Option<usize> {
-        let s = tab.state.read(cx);
+    fn blame_row_at(view: &Entity<EditorState>, y: Pixels, cx: &App) -> Option<usize> {
+        let s = view.read(cx);
         s.visible_row_range()?.find(|&r| {
             s.row_bounds(r)
                 .is_some_and(|b| y >= b.top() && y < b.bottom())
         })
     }
 
-    fn blame_hover(&mut self, path: &Path, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    fn blame_hover(
+        &mut self,
+        path: &Path,
+        view: &Entity<EditorState>,
+        at: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ix) = self.tabs.iter().position(|t| t.path == path) else {
             return;
         };
+        let id = view.entity_id();
         let next = at.and_then(|pos| {
-            let row = self.blame_row_at(&self.tabs[ix], pos.y, cx)?;
-            let s = self.tabs[ix].state.read(cx);
-            let b = s.row_bounds(row)?;
-            Some((row, point(b.left(), b.bottom())))
+            let row = Self::blame_row_at(view, pos.y, cx)?;
+            let b = view.read(cx).row_bounds(row)?;
+            Some((id, row, point(b.left(), b.bottom())))
         });
         let Some(blame) = self.tabs[ix].blame.as_mut() else {
             return;
         };
-        if blame.hover.map(|h| h.0) != next.map(|h| h.0) {
+        // Leaving one view's column must not clear a hover in another view's.
+        if next.is_none() && blame.hover.is_some_and(|h| h.0 != id) {
+            return;
+        }
+        if blame.hover.map(|h| (h.0, h.1)) != next.map(|h| (h.0, h.1)) {
             blame.hover = next;
             cx.notify();
         }
     }
 
-    fn blame_click(&mut self, path: &Path, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn blame_click(
+        &mut self,
+        path: &Path,
+        view: &Entity<EditorState>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
             return;
         };
-        let Some(row) = self.blame_row_at(tab, at.y, cx) else {
+        let Some(row) = Self::blame_row_at(view, at.y, cx) else {
             return;
         };
         let Some(b) = tab.blame.as_ref() else { return };
@@ -300,9 +375,9 @@ impl Editors {
         }
     }
 
-    fn blame_card(&self, tab: &Tab, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn blame_card(&self, tab: &Tab, view: EntityId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let b = tab.blame.as_ref()?;
-        let (row, at) = b.hover?;
+        let (_, row, at) = b.hover.filter(|h| h.0 == view)?;
         let label = match b.label_at(row)? {
             u32::MAX => SharedString::new_static(
                 "Not committed yet: edited since the blame (it updates on save).",
@@ -342,7 +417,7 @@ struct PaintRow {
 #[allow(clippy::too_many_arguments)]
 fn paint_column(
     this: &Entity<Editors>,
-    state: &Entity<gpui_kit::component::input::EditorState>,
+    state: &Entity<EditorState>,
     path: &Path,
     bounds: Bounds<Pixels>,
     font: &Font,
@@ -350,6 +425,9 @@ fn paint_column(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if crate::perf_edit::active() {
+        crate::perf_edit::blame_painted(state.entity_id());
+    }
     let p = *design::colors(cx);
     // What to paint, read while nothing is borrowed mutably.
     let (rows, lh) = {
@@ -366,7 +444,7 @@ fn paint_column(
         else {
             return;
         };
-        let hover = b.hover.map(|h| h.0);
+        let hover = b.hover.filter(|h| h.0 == state.entity_id()).map(|h| h.1);
         let mut out: Vec<PaintRow> = Vec::with_capacity(range.len());
         let mut prev: Option<u32> = None;
         for row in range {

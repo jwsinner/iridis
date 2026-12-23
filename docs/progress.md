@@ -2217,7 +2217,6 @@ Running log of ticket work, decisions and deviations, newest first.
     - Routes from unsaved edits: the facts are read after save.
     - Hover for attr docs.
     - Components from dependencies other than LiveView.
-    - A perf scenario for the framework build (`perf/*.toml` is lead-only).
   - **Open:**
     - The founder's macOS and Windows check (steps 1–10).
     - Only the generated Phoenix layouts have been tested. Routers that build routes with their own macros show "Library macro" rows until Check with `mix phx.routes` runs.
@@ -2459,3 +2458,60 @@ Running log of ticket work, decisions and deviations, newest first.
 - Checks on the merged tree:
   - fmt, check-budgets (43), xtask tests (74) and xtask clippy, check-hot, known-limitations (regenerated), deny, check-macos;
   - ide-ui clippy and tests in Docker: 288 passed, 2 ignored.
+
+## 2026-12-23 — Hardening batch A (implementing agent)
+
+- **Hardening batch A done on Linux** (ADRs 0930, 0931, 0935–0941), on branch `ticket/hardening-a`. No new features (ADR 0711). Awaiting the lead's review and the protected-file changes below.
+  - **Framework budgets producer** (ADR 0930):
+    - perf-e2e gains **samples metrics**: a program writes its own timings as `{"metrics": {...}}` to the file named by the scenario's `samples_env`, and the measured runs are pooled. `exit_after` is optional for them; env values expand `{root}` and `{project}`. xtask tests 73 → 76.
+    - `framework_report` writes every build and rebuild to `IRIDIS_PERF_SAMPLES`, after the timed loop.
+    - Paired direct runs against main 21ab1b6 (10 pairs, load 14–17): build median 43.9 vs 45.7 ms, rebuild 4.7–5.3 vs 4.9–5.7 ms. The timed code is unchanged.
+    - The scenario at load 16–17: `framework.build` p50 53.5 / p95 76.8 ms, `framework.rebuild` p50 6.0 / p95 8.3 ms. An earlier trial at load 15–18 measured 126.5 and 12.8 ms. The budgets stay at 100 and 10 ms (ADR 0907).
+  - **Graph and log-flood scenarios** (ADR 0931): the graph and flood drivers write samples and, under perf-e2e, stop, write their trace and quit.
+    - `graph-otp-lab-10k`, 5 runs at load 6–12: `runtime.graph.frame` p95 0.7 ms (≤ 8), `runtime.graph.layout` p95 2.5 ms (≤ 4).
+    - `log-flood-50k`, 5 runs at load 14–18: `log.flood.frame` p95 3.8 ms (≤ 8), `log.flood.latency` p95 90.8 ms (≤ 100). A trial at load 23 measured 119.5 ms.
+    - Against main 21ab1b6: graph 6 pairs (frame p95 0.68 vs 0.68 ms, layout p95 3.48 vs 3.75 ms) and flood 10 pairs (latency p95 about 57 vs 58 ms): the same within noise.
+  - **Screenshots re-shot** (ADR 0939): C-22's 10 and O-02's 14 (`docs/demo/img/c22-*`, `o02-*`), both themes. Each was reviewed: the default icons are there, the TERMINAL prompt is `ubuntu@demo:/tmp/proj`, no host path shows.
+    - One procedure: `docs/testing/screenshots.md` and `docs/testing/shot.sh`. The script mounts the cargo registry at `/cargo` and sets the hostname `demo`.
+    - A debug build now says at start, on stderr and in its log, when gpui-kit's default icons cannot be read (`assets::check_default_icons`), and `shot.sh` fails the run on that line.
+  - **E-06 leftovers:**
+    - The details pane's Metrics note wraps under its key instead of being cut (ADR 0935). Screenshots `docs/demo/img/ha-graph-metrics-{before,after}-{dark,light}.png`.
+    - The links overlay covers the selection's whole shown subtree, nearest first, in chunks of 1,000, at most 10,000 processes, and off-canvas edges are culled (ADR 0936, supersedes ADR 0726's 31 children). Screenshots `ha-graph-links-{before,after}-{dark,light}.png`: 1 link before, 11 after, for the same selection.
+    - The graph driver now also measures the overlay with a process linked to all 10,000 workers. With 9,999 edges on screen the level-of-detail sweep cost p95 30–69 ms a frame; a profile put tiny-skia's stroker and the path binner on top, because a far edge is stroked over its whole length. Now only the part of each edge near the canvas is stroked (`scene::clip_quad`, the same curve), and at most 1,000 edges are drawn a frame (the first on screen, nearest first; the footer says so). 3 alternating pairs at load 14–55: p50 0.9–1.0 vs 3.4–8.8 ms, **CPU p95 1.9–2.0 vs 37–53 ms**. The cap alone did not help (p95 35–52 ms).
+    - The graph budgets hold (above).
+  - **Blame in every group** (ADRs 0937, 0938): one blame per document, a column per view from that view's own rows and scroll, hover per view. No git run is added. Screenshots `ha-blame-groups-{dark,light}.png`.
+    - `IRIDIS_PERF_EDIT_BLAME=1` gives the editor benchmark a made-up blame, and the JSON counts the columns painted and their views.
+    - 9 rotating triples against main 7a324a9 (10,000 lines, the same file in three groups, load 3.5–17): work p95 median per run 6.73 ms on main, 6.09 ms on the branch, 5.82 ms on the branch with blame in all three groups (612–618 column paints per run, 3 views). Inactive renders 404–408 in all, 0 lost keystrokes, the same text hash.
+  - **Fixed on the way: opening TESTS froze the app** in any trusted project with tests (ADR 0940; on main since DBG-08). The rows held the test-state mutex while the Debug button built its tooltip, which locks it again. The tooltip is now built when it opens. Checked in the app.
+  - **Tests:** ide-ui (Docker) 286 passed, 2 ignored (main 284; new: `samples_are_listed_in_milliseconds` and `clip_quad_keeps_the_part_on_screen`); xtask 76.
+  - **Checks:** fmt; `perf check-budgets` (43, valid); `check-hot`; `cargo deny check`; `known-limitations` (regenerated); `check-macos`; ide-ui clippy `--all-targets -D warnings` in Docker; Windows xwin clippy `-D warnings` for ide-ui, ide-index and xtask. All pass.
+  - **For the lead** (protected files; exact text in ADRs 0930 and 0931):
+    - `perf/e2e.toml`: the scenarios `framework-phoenix`, `graph-otp-lab-10k` and `log-flood-50k`.
+    - `perf/budgets.toml`: `framework.build` (p95 ≤ 100 ms) and `framework.rebuild` (p95 ≤ 10 ms) on phoenix-with-deps.
+    - `fixtures/manifest.toml`: phoenix-with-deps's budgets list gains both metrics; the `produced_by` lines of otp-lab-10k and log-flood-50k name the new scenarios.
+    - The budgets and the manifest line must land together (`check-budgets`).
+  - **Not done** (ADR 0941):
+    - A render test for the TESTS rows, or a debug check against re-locking the test state.
+    - A "Load metrics" button in the runtime details pane.
+    - The links overlay beyond 10,000 processes, and bundling many edges into one target.
+    - The budgets on an unshared reference machine: `runtime.graph.layout` and `log.flood.latency` have the thinnest margins.
+    - The screenshot driver's own `screenshot` command on Linux.
+
+## 2026-12-23 — Lead: hardening batch A merged
+
+- **Batch A merged** (ADRs 0930–0941):
+  - samples metrics in perf-e2e, with producers for `framework.build` and `framework.rebuild`;
+  - the `graph-otp-lab-10k` and `log-flood-50k` scenarios;
+  - C-22's and O-02's screenshots re-shot with icons, plus a documented screenshot procedure (`docs/testing/screenshots.md`, `shot.sh`) and a debug-build check for missing icons;
+  - the E-06 Metrics note now wraps, and the links overlay covers the whole subtree, clipped to the canvas, with at most 1,000 edges a frame;
+  - blame in every split group, with one blame per document.
+- **Applied** (ADRs 0930/0931):
+  - `perf/e2e.toml`: the `framework-phoenix`, `graph-otp-lab-10k` and `log-flood-50k` scenarios;
+  - `perf/budgets.toml`: `framework.build` (p95 ≤ 100 ms) and `framework.rebuild` (p95 ≤ 10 ms) on `phoenix-with-deps`, so there are 45 budgets;
+  - `fixtures/manifest.toml`: the budgets list for `phoenix-with-deps`, and the `produced_by` lines for `otp-lab-10k` and `log-flood-50k`.
+- **Checked:** `cargo xtask perf-e2e --scenario framework-phoenix --runs 2 --no-write` at load 3 gave build p95 42.5 ms and rebuild p95 4.8 ms. The two GUI scenarios move to the quiet-host reruns.
+- **TESTS freeze:** batches A and B both fixed it. B's fix (ADR 0957, with a regression test) was kept, A's `debug_tip` was dropped in the merge, and ADR 0940 is marked superseded.
+- Checks on the merged tree:
+  - fmt, check-budgets (45), xtask (77), check-hot, known-limitations (regenerated), deny, check-macos;
+  - xtask and ide-index clippy and tests;
+  - ide-ui clippy and tests in Docker: 290 passed, 2 ignored.

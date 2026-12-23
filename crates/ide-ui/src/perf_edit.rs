@@ -54,6 +54,12 @@
 //! the typed-in file), `views_in_sync` (every view's text is the editor's after the
 //! keystrokes) and `view_resyncs` (views found out of step and resynced: must be 0).
 //!
+//! `IRIDIS_PERF_EDIT_BLAME=1` (ADR 0938) shows a made-up blame of the typed-in file (a
+//! commit per 40 lines; no git run) before typing, so with `3same` every group's blame
+//! column follows the keystrokes. The JSON says `"blame": true`, and each file's
+//! `blame_paints` and `blame_views` count the columns painted while typing and the views
+//! they were in (3 with `3same`).
+//!
 //! Results are written as JSON; then the app deletes the generated files, discards the
 //! edits (no recovery snapshots) and quits. Software-rendered on CI (llvmpipe under Xvfb).
 
@@ -71,6 +77,7 @@ const ENV_LINES: &str = "IRIDIS_PERF_EDIT_LINES";
 const ENV_DIR: &str = "IRIDIS_PERF_EDIT_DIR";
 const ENV_VIM: &str = "IRIDIS_PERF_EDIT_VIM";
 const ENV_GROUPS: &str = "IRIDIS_PERF_EDIT_GROUPS";
+const ENV_BLAME: &str = "IRIDIS_PERF_EDIT_BLAME";
 const OPENS: usize = 15;
 const KEYS: usize = 200;
 const KEY_GAP: Duration = Duration::from_millis(30);
@@ -87,6 +94,20 @@ thread_local!(static INACTIVE: std::cell::Cell<usize> = const { std::cell::Cell:
 /// Called when an unfocused editor group renders (B-08: counted while typing).
 pub fn group_rendered() {
     INACTIVE.with(|c| c.set(c.get() + 1));
+}
+
+thread_local!(static BLAME_PAINTS: std::cell::RefCell<(usize, Vec<gpui_kit::EntityId>)> =
+    const { std::cell::RefCell::new((0, Vec::new())) });
+
+/// Called when a view's blame column paints (ADR 0938: counted while typing, per view).
+pub fn blame_painted(view: gpui_kit::EntityId) {
+    BLAME_PAINTS.with(|b| {
+        let mut b = b.borrow_mut();
+        b.0 += 1;
+        if !b.1.contains(&view) {
+            b.1.push(view);
+        }
+    });
 }
 
 thread_local!(static RESYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
@@ -288,6 +309,8 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
     let _ = write!(json, "\",\n  \"vim\": {vim},");
     let (groups, same) = groups_mode();
     let _ = write!(json, "\n  \"groups\": {groups}, \"same_file\": {same},");
+    let blame = std::env::var_os(ENV_BLAME).is_some_and(|v| v == "1");
+    let _ = write!(json, "\n  \"blame\": {blame},");
     let _ = write!(json, "\n  \"pacer_ms\": {},", stats(&pacer));
     // The floor of `edit.open` as measured: a two-line file through the same path (read,
     // tab, pacer wait, first draw), 15 opens.
@@ -381,6 +404,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"lsp_flush_us\": {}, \"lsp_diagnostics\": {},\
              \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}, \"text_hash\": \"{:016x}\",\
              \n     \"inactive_group_renders\": {}, \"views\": {}, \"views_in_sync\": {}, \"view_resyncs\": {},\
+             \n     \"blame_paints\": {}, \"blame_views\": {},\
              \n     \"bulk\": {}}}",
             r.open_first,
             stats(&r.opens),
@@ -411,6 +435,8 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             r.views,
             r.views_in_sync,
             r.view_resyncs,
+            r.blame_paints,
+            r.blame_views,
             bulk,
         );
     }
@@ -470,6 +496,9 @@ struct Run {
     views: usize,
     views_in_sync: bool,
     view_resyncs: usize,
+    /// Blame column paints while typing, and the views they were in (ADR 0938).
+    blame_paints: usize,
+    blame_views: usize,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -614,6 +643,16 @@ async fn measure(
         .ok();
         sleep(cx, Duration::from_millis(500)).await;
     }
+    if std::env::var_os(ENV_BLAME).is_some_and(|v| v == "1") {
+        let p = path.to_path_buf();
+        let shown = cx
+            .update(|_, cx| editors.update(cx, |e, cx| e.perf_blame(&p, cx)))
+            .unwrap_or(false);
+        if !shown {
+            log::warn!("perf-edit: no blame for {}", path.display());
+        }
+        sleep(cx, Duration::from_millis(300)).await;
+    }
     // Typing mid-file, inside a function body.
     cx.update(|window, cx| {
         editors.update(cx, |e, cx| {
@@ -647,6 +686,7 @@ async fn measure(
         })
         .collect();
     INACTIVE.with(|c| c.set(0));
+    BLAME_PAINTS.with(|b| *b.borrow_mut() = (0, Vec::new()));
     RESYNCS.with(|c| c.set(0));
     for i in 0..KEYS {
         sleep(cx, KEY_GAP).await;
@@ -697,6 +737,10 @@ async fn measure(
         }
     }
     r.inactive_renders = INACTIVE.with(|c| c.get());
+    (r.blame_paints, r.blame_views) = BLAME_PAINTS.with(|b| {
+        let b = b.borrow();
+        (b.0, b.1.len())
+    });
     // Past the typing pause, so the pause's whole-text check ran too.
     sleep(cx, Duration::from_millis(600)).await;
     r.view_resyncs = RESYNCS.with(|c| c.get());

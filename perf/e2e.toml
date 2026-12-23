@@ -566,3 +566,99 @@ name = "debug.step_shown"
 from = "debug.step_sent"
 to = "debug.step_shown"
 requires_toolchain = true
+
+# ---- Phoenix and Ecto framework facts (C-23, ADRs 0890, 0907, 0930) -----------------------
+# ide-index's framework_report example on phoenix-with-deps (a fetched fixture; skipped
+# with a note when it is not fetched): each run builds the facts --runs times from nothing
+# (FrameworkFacts::build with no previous facts) and rebuilds each with nothing changed
+# (stat and reuse only), and writes every timing to IRIDIS_PERF_SAMPLES. The measured
+# runs' samples are pooled (ADR 0930). Release build, no display.
+[[scenario]]
+name = "framework-phoenix"
+description = "framework facts: cold build and unchanged rebuild of phoenix-with-deps (FrameworkFacts::build)"
+package = "ide-index"
+example = "framework_report"
+args = ["{project}", "--runs", "20"]
+fixture_project = "phoenix-with-deps"
+samples_env = "IRIDIS_PERF_SAMPLES"
+fixture = "phoenix-with-deps"
+runs = 5
+warmup = 1
+timeout_s = 120
+
+[[scenario.metric]]
+name = "framework.build"
+samples = true
+
+[[scenario.metric]]
+name = "framework.rebuild"
+samples = true
+
+# ---- Supervision graph at 10,000 workers (E-06, ADRs 0724, 0730, 0733, 0931) --------------
+# IRIDIS_PERF_GRAPH=measure on fixtures/otp with 10,000 workers under OtpLab.WorkerSup:
+# once the project's application runs, the app opens SUPERVISION as a graph with every
+# group page open (about 10,018 nodes), drives the camera through four phases of 240
+# frames (dots, cards, text, a level-of-detail sweep), then makes 30 refreshes that each
+# start or stop 50 workers (and two whole-subtree restarts, informational). It writes the
+# frames of the camera phase with the worst p95 (`runtime.graph.frame`: the canvas's
+# prepaint + paint + render) and the 30 refreshes' UI-thread work (`runtime.graph.layout`)
+# to IRIDIS_PERF_GRAPH_OUT, stops the run, writes its trace and quits. The measured runs'
+# samples are pooled. Warm: the warm-up run compiles _build and installs the helper.
+# Needs Elixir/OTP on PATH (skipped with a note otherwise).
+[[scenario]]
+name = "graph-otp-lab-10k"
+description = "supervision graph: camera frames and 50-node refreshes at 10,000 workers"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}"]
+project = "fixtures/otp"
+state = "warm"
+env = { IRIDIS_TRUST_FOR_PERF = "1", IRIDIS_PERF_GRAPH = "measure", IRIDIS_PERF_GRAPH_CHILDREN = "10000", OTP_LAB_WORKERS = "10000", HEX_OFFLINE = "1" }
+samples_env = "IRIDIS_PERF_GRAPH_OUT"
+fixture = "otp-lab-10k"
+runs = 5
+warmup = 1
+timeout_s = 400
+
+[[scenario.metric]]
+name = "runtime.graph.frame"
+samples = true
+requires_toolchain = true
+
+[[scenario.metric]]
+name = "runtime.graph.layout"
+samples = true
+requires_toolchain = true
+
+# ---- Readable output under a 50,000-line flood (O-01, ADRs 0800, 0801, 0808, 0931) --------
+# IRIDIS_PERF_LOG_FLOOD: once the window shows the library fixture, the app opens a
+# readable view fed as the run console is and appends the committed flood sample, repeated
+# to 50,000 lines (the log-flood-50k fixture), at full speed in 4 KiB chunks. When every
+# line is shown it writes the view's work per frame (`log.flood.frame`: render + the rows'
+# layout) and each chunk's append-to-shown latency (`log.flood.latency`) to
+# IRIDIS_PERF_LOG_FLOOD_OUT, writes its trace and quits. Pooled over the measured runs. No
+# toolchain needed.
+[[scenario]]
+name = "log-flood-50k"
+description = "readable output: a 50,000-line flood appended at full speed"
+package = "ide-ui"
+bin = "iridis"
+gui = true
+args = ["{project}"]
+project = "fixtures/library"
+state = "cold"
+env = { IRIDIS_PERF_LOG_FLOOD = "{root}/crates/ide-output/tests/corpus/elixir-1.20.5/log_flood_sample.log", IRIDIS_PERF_LOG_FLOOD_LINES = "50000" }
+samples_env = "IRIDIS_PERF_LOG_FLOOD_OUT"
+fixture = "log-flood-50k"
+runs = 5
+warmup = 1
+timeout_s = 120
+
+[[scenario.metric]]
+name = "log.flood.frame"
+samples = true
+
+[[scenario.metric]]
+name = "log.flood.latency"
+samples = true

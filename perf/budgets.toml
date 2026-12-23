@@ -433,3 +433,23 @@ fixture = "blame-10k"
 percentile = 95
 unit = "ms"
 threshold = 300.0
+
+# Phoenix and Ecto framework facts (C-23, ADRs 0890, 0907, 0930), release build, 4 index
+# threads: FrameworkFacts::build from nothing on phoenix-with-deps, pooled over the
+# framework-phoenix scenario's 5 runs of 20 builds. Paired direct runs measured a median of
+# 41.8-52.3 ms per run on a shared host at load 14-17.
+[[budget]]
+metric = "framework.build"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 100.0
+
+# Same scenario: a rebuild with nothing changed (stat and reuse only). Measured median
+# 4.7-5.7 ms per run, p95 5.3-9.8 ms.
+[[budget]]
+metric = "framework.rebuild"
+fixture = "phoenix-with-deps"
+percentile = 95
+unit = "ms"
+threshold = 10.0

@@ -1,6 +1,6 @@
 # 0726 — Links and monitors: one on-demand request for the selection, satellites by a small force layout
 
-**Status:** accepted
+**Status:** accepted; the "up to 31 children" limit is superseded by ADR 0936 (the whole shown subtree, chunked, capped at 10,000).
 **Date:** 2026-12-23 · **Decided by:** implementing agent for E-06, under spec §13.0 · **Tickets:** E-06 · **Related:** ADR 0720, spec §8.8.2
 
 ## Context

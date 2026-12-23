@@ -128,7 +128,6 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Routes from unsaved edits: the facts are read after save.
 - Hover for attr docs.
 - Components from dependencies other than LiveView.
-- A perf scenario for the framework build (`perf/*.toml` is lead-only).
 - Only the generated Phoenix layouts have been tested. Routers that build routes with their own macros show "Library macro" rows until Check with `mix phx.routes` runs.
 
 ### End-to-end journeys, soak and crash recovery [F-03a]

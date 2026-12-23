@@ -1741,8 +1741,8 @@ impl Editors {
                         this.macro_mouse_move(ev.position, cx);
                     }
                 }))
-                .child(self.blame_inset(editor.into_any_element()))
-                .children(self.blame_column(cx))
+                .child(self.blame_inset(ix, editor.into_any_element()))
+                .children(self.blame_column(ix, &state, cx))
                 .children(self.debug_overlay(cx))
                 .children(self.live_overlay(cx))
                 .children(self.test_menu_overlay(cx))
@@ -1790,7 +1790,10 @@ impl Editors {
                                 this.press_unfocused(gid, ev, window, cx)
                             },
                         ))
-                        .child(editor)
+                        // Blame in every view of a blamed file (ADR 0937): the owner's
+                        // and the mirrors', one blame per file.
+                        .child(self.blame_inset(ix, editor.into_any_element()))
+                        .children(self.blame_column(ix, &state, cx))
                         .when(dragging, |d| d.children(self.drop_zones(gid, cx))),
                 )
                 .into_any_element()

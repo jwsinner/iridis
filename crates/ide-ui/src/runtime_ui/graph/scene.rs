@@ -445,6 +445,78 @@ pub fn step(model: &GraphModel, o: Orientation, v: u32, dir: Dir) -> Option<u32>
     }
 }
 
+/// Chords a quadratic curve is split into to find where it meets a rectangle.
+const CLIP_CHORDS: usize = 32;
+
+/// The part of the quadratic curve `p0`, `c`, `p2` (screen units) that `view` can show, as
+/// a quadratic of its own: the same points from the first chord that meets `view` to the
+/// last one. `None` when no chord meets it. Stroking and binning a curve cost by its length
+/// on screen, and zoomed in, an overlay edge to a far process is tens of thousands of
+/// pixels long (ADR 0936). Grow `view` by the stroke's width: a chord is within
+/// |p0 − 2c + p2| / (4 · 32²) of the curve.
+pub fn clip_quad(p0: Pt, c: Pt, p2: Pt, view: Rect) -> Option<(Pt, Pt, Pt)> {
+    let at = |t: f32| {
+        let u = 1. - t;
+        Pt {
+            x: u * u * p0.x + 2. * u * t * c.x + t * t * p2.x,
+            y: u * u * p0.y + 2. * u * t * c.y + t * t * p2.y,
+        }
+    };
+    let meets = |a: Pt, b: Pt| {
+        let r = Rect {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+            w: (a.x - b.x).abs(),
+            h: (a.y - b.y).abs(),
+        };
+        // The chord's box must meet the view, and the view's corners must not all lie on
+        // one side of the chord.
+        if r.x > view.x + view.w
+            || view.x > r.x + r.w
+            || r.y > view.y + view.h
+            || view.y > r.y + r.h
+        {
+            return false;
+        }
+        let side = |x: f32, y: f32| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        let corners = [
+            side(view.x, view.y),
+            side(view.x + view.w, view.y),
+            side(view.x, view.y + view.h),
+            side(view.x + view.w, view.y + view.h),
+        ];
+        !(corners.iter().all(|&v| v > 0.) || corners.iter().all(|&v| v < 0.))
+    };
+    let step = 1. / CLIP_CHORDS as f32;
+    let mut first = None;
+    let mut last = 0;
+    let mut a = p0;
+    for i in 0..CLIP_CHORDS {
+        let b = at((i + 1) as f32 * step);
+        if meets(a, b) {
+            first.get_or_insert(i);
+            last = i;
+        }
+        a = b;
+    }
+    let first = first?;
+    if first == 0 && last == CLIP_CHORDS - 1 {
+        return Some((p0, c, p2));
+    }
+    let (t0, t1) = (first as f32 * step, (last + 1) as f32 * step);
+    // De Casteljau: the control point of [t0, t1] is B(t0) + (t1 − t0) · B'(t0) / 2.
+    let q0 = at(t0);
+    let d = Pt {
+        x: (1. - t0) * (c.x - p0.x) + t0 * (p2.x - c.x),
+        y: (1. - t0) * (c.y - p0.y) + t0 * (p2.y - c.y),
+    };
+    let q1 = Pt {
+        x: q0.x + (t1 - t0) * d.x,
+        y: q0.y + (t1 - t0) * d.y,
+    };
+    Some((q0, q1, at(t1)))
+}
+
 #[cfg(test)]
 mod tests {
     // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
@@ -609,5 +681,55 @@ mod tests {
         assert_eq!(m.nodes[next as usize].label.as_ref(), "OtpLab.WorkerSup");
         assert_eq!(step(&m, o, next, Dir::Up), Some(config));
         assert_eq!(step(&m, Orientation::TopDown, config, Dir::Up), Some(top));
+    }
+
+    #[test]
+    fn clip_quad_keeps_the_part_on_screen() {
+        let view = Rect {
+            x: 0.,
+            y: 0.,
+            w: 100.,
+            h: 100.,
+        };
+        let p = |x: f32, y: f32| Pt { x, y };
+        // Wholly inside: unchanged.
+        let inside = (p(10., 10.), p(50., 20.), p(90., 90.));
+        assert_eq!(clip_quad(inside.0, inside.1, inside.2, view), Some(inside));
+        // Wholly outside: below the view, and around its corner (the curve's box meets
+        // the view, no chord does).
+        assert_eq!(
+            clip_quad(p(-50., 150.), p(-60., 400.), p(150., 400.), view),
+            None
+        );
+        assert_eq!(
+            clip_quad(p(-50., 50.), p(-50., -50.), p(50., -50.), view),
+            None
+        );
+        // From inside to 100,000 px away: the kept curve starts at the same point, ends
+        // just past the view, and lies on the original curve.
+        let (a, c, b) = (p(50., 50.), p(50_000., 0.), p(100_000., 50.));
+        let (q0, q1, q2) = clip_quad(a, c, b, view).expect("on screen");
+        assert_eq!(q0, a);
+        assert!(q2.x > 100. && q2.x < 100_000. / 32. + 100., "{q2:?}");
+        // The kept curve's midpoint is the original's at the middle t.
+        let t1 = 1. / 32.;
+        let mid = |p0: Pt, c: Pt, p2: Pt, t: f32| {
+            let u = 1. - t;
+            Pt {
+                x: u * u * p0.x + 2. * u * t * c.x + t * t * p2.x,
+                y: u * u * p0.y + 2. * u * t * c.y + t * t * p2.y,
+            }
+        };
+        let want = mid(a, c, b, t1 / 2.);
+        let got = mid(q0, q1, q2, 0.5);
+        assert!(
+            (want.x - got.x).abs() < 0.01 && (want.y - got.y).abs() < 0.01,
+            "{want:?} {got:?}"
+        );
+        // Passing across: both ends off screen, the middle kept.
+        let (q0, _, q2) =
+            clip_quad(p(-10_000., 50.), p(50., 50.), p(10_000., 50.), view).expect("crosses");
+        assert!(q0.x > -10_000. && q0.x <= 0., "{q0:?}");
+        assert!(q2.x < 10_000. && q2.x >= 100., "{q2:?}");
     }
 }
