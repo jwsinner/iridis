@@ -1,6 +1,6 @@
 [package]
 name = "ide-git"
-description = "Read-only git status, change markers and diffs"
+description = "Git status, change markers and diffs in-process; stage, commit, blame and branches through the installed git"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,9 @@ imara-diff = "0.2.0"
 # Line hashes (same crate and version as ide-doc).
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 memchr = "2"
+# The user's git commands run the installed `git` as owned processes: audit log, tree stop
+# on cancel and timeout (ADR 0810).
+ide-proc = { path = "../ide-proc" }
 
 [dev-dependencies]
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }

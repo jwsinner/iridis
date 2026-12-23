@@ -1,0 +1,679 @@
+//! C-09b: stage, unstage, discard, commit, amend, blame, branches and the untrusted-folder
+//! overrides, against temporary repositories made with the installed `git`.
+//!
+//! Isolation: every repository has its own test identity in its config
+//! (`Iridis Test <test@example.invalid>`); every git process (the helpers' and ide-git's)
+//! runs with `GIT_CONFIG_GLOBAL` pointing at an empty file of the test's own,
+//! `GIT_CONFIG_NOSYSTEM=1` and an empty `GNUPGHOME`, so the user's config, keys and
+//! signing never take part. Remotes are local bare repositories; nothing uses a network.
+
+#![allow(clippy::disallowed_macros)] // HOT-OK: tests only
+
+mod common;
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use common::{TempDir, git_available};
+use ide_git::blame::blame;
+use ide_git::commit::commit;
+use ide_git::write::{self, LineSelection};
+use ide_git::{
+    BaseSide, Cancel, CommitRequest, Discovery, ErrorKind, Git, GitCli, NewSide, OpenOptions,
+    Refresh, Repo, RunOptions, StatusEngine, StatusOptions, diff_file,
+};
+
+/// A sandbox: a scratch folder with the isolated global config, an empty GNUPGHOME and the
+/// empty hooks folder, and repositories inside it.
+struct Sandbox {
+    dir: TempDir,
+}
+
+impl Sandbox {
+    fn new(tag: &str) -> Sandbox {
+        let dir = TempDir::new(tag);
+        std::fs::write(dir.path().join("global.gitconfig"), "").unwrap();
+        let gnupg = dir.path().join("gnupg");
+        std::fs::create_dir_all(&gnupg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&gnupg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Sandbox { dir }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn env(&self) -> Vec<(OsString, OsString)> {
+        vec![
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                self.path().join("global.gitconfig").into_os_string(),
+            ),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GNUPGHOME".into(), self.path().join("gnupg").into_os_string()),
+        ]
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = self.git_raw(dir, args);
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn git_raw(&self, dir: &Path, args: &[&str]) -> std::process::Output {
+        let mut c = Command::new("git");
+        c.args(args).current_dir(dir);
+        for (k, v) in self.env() {
+            c.env(k, v);
+        }
+        c.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+        c.output().unwrap()
+    }
+
+    /// A repository `name` with the test identity and `files` committed.
+    fn repo(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let p = self.path().join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        self.git(&p, &["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("user.name", "Iridis Test"),
+            ("user.email", "test@example.invalid"),
+            ("core.autocrlf", "false"),
+        ] {
+            self.git(&p, &["config", k, v]);
+        }
+        for (f, c) in files {
+            write_file(&p, f, c);
+        }
+        if !files.is_empty() {
+            self.git(&p, &["add", "-A"]);
+            self.git(&p, &["commit", "-q", "-m", "init"]);
+        }
+        p
+    }
+
+    fn cli(&self, repo: &Repo, trusted: bool) -> GitCli {
+        let sup = ide_proc::Supervisor::new();
+        let git = Git::open(&sup, None, &self.env()).unwrap();
+        GitCli::new(
+            git,
+            sup,
+            repo,
+            RunOptions {
+                trusted,
+                no_hooks_dir: Some(self.path().join("no-hooks")),
+                env: self.env(),
+            },
+        )
+    }
+}
+
+fn write_file(root: &Path, rel: &str, content: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn open(p: &Path) -> Repo {
+    match Repo::discover(p, &OpenOptions::default()).unwrap() {
+        Discovery::Found(r) => r,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn status(repo: &Repo) -> Vec<(String, String)> {
+    let mut eng = StatusEngine::new(repo, StatusOptions::default());
+    let st = eng.refresh(&Refresh::all()).unwrap();
+    st.entries()
+        .map(|e| {
+            (
+                String::from_utf8_lossy(e.path).into_owned(),
+                String::from_utf8_lossy(&e.xy()).into_owned(),
+            )
+        })
+        .collect()
+}
+
+fn lines(n: usize) -> String {
+    (1..=n).map(|i| format!("line {i}\n")).collect()
+}
+
+#[cfg(unix)]
+fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Acceptance: stage a hunk, commit, and see the status clear.
+#[test]
+fn stage_a_hunk_commit_and_the_status_clears() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-hunk");
+    let p = sb.repo("r", &[("lib/a.ex", &lines(30))]);
+    let changed = lines(30)
+        .replace("line 3\n", "line three\n")
+        .replace("line 25\n", "line twenty-five\n");
+    write_file(&p, "lib/a.ex", &changed);
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let abs = p.join("lib/a.ex");
+    let diff = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(diff.hunks().len(), 2);
+    let cancel = Cancel::new();
+    write::stage_selection(
+        &cli,
+        &repo,
+        &abs,
+        &diff,
+        &LineSelection::hunks(&diff, &[0]),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(status(&repo), [("lib/a.ex".into(), "MM".into())]);
+    let staged = sb.git(&p, &["diff", "--cached"]);
+    assert!(staged.contains("+line three") && !staged.contains("twenty-five"));
+    let c = commit(&cli, &CommitRequest::new("Change line three"), &cancel).unwrap();
+    assert_eq!(c.summary, "Change line three");
+    assert_eq!(sb.git(&p, &["rev-parse", "HEAD"]).trim(), c.id);
+    // What is left is the second hunk, unstaged.
+    assert_eq!(status(&repo), [("lib/a.ex".into(), ".M".into())]);
+    write::stage_paths(&cli, &["lib/a.ex".into()], &cancel).unwrap();
+    commit(&cli, &CommitRequest::new("The rest"), &cancel).unwrap();
+    assert!(status(&repo).is_empty(), "{:?}", status(&repo));
+    assert_eq!(std::fs::read_to_string(&abs).unwrap(), changed);
+}
+
+#[test]
+fn lines_stage_unstage_and_discard() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-lines");
+    let p = sb.repo("r", &[("a.txt", "a\nb\nc\nd\n")]);
+    write_file(&p, "a.txt", "a\nB\nc\nD\ne\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let abs = p.join("a.txt");
+    let cancel = Cancel::new();
+    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
+        .unwrap();
+    // Stage only the added "e" (new line 5).
+    let mut sel = LineSelection::new();
+    sel.add_new(5);
+    write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap();
+    assert_eq!(sb.git(&p, &["show", ":a.txt"]), "a\nb\nc\nd\ne\n");
+    // The same diff again is stale now: the index changed.
+    let e = write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Stale);
+    // Unstage it again from the staged diff.
+    let staged =
+        diff_file(&repo, &abs, BaseSide::Head, NewSide::Index, Default::default()).unwrap();
+    write::unstage_selection(&cli, &repo, &abs, &staged, &LineSelection::all(&staged), &cancel)
+        .unwrap();
+    assert_eq!(sb.git(&p, &["show", ":a.txt"]), "a\nb\nc\nd\n");
+    // Discard the B change only; the file keeps D and e.
+    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
+        .unwrap();
+    let mut sel = LineSelection::new();
+    sel.add_old(2);
+    sel.add_new(2);
+    write::discard_selection(&repo, &abs, &diff, &sel).unwrap();
+    assert_eq!(std::fs::read_to_string(&abs).unwrap(), "a\nb\nc\nD\ne\n");
+    // A file changed since the diff refuses.
+    write_file(&p, "a.txt", "zzz\n");
+    let e = write::discard_selection(&repo, &abs, &diff, &sel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Stale);
+}
+
+#[test]
+fn crlf_bom_and_new_files_stage_by_line() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-eol");
+    let p = sb.repo("r", &[("w.txt", "\u{feff}one\r\ntwo\r\n")]);
+    sb.git(&p, &["config", "core.autocrlf", "false"]);
+    write_file(&p, "w.txt", "\u{feff}one\r\nTWO\r\nthree\r\n");
+    write_file(&p, "new.txt", "x\ny\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    let abs = p.join("w.txt");
+    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
+        .unwrap();
+    let mut sel = LineSelection::new();
+    sel.add_new(3);
+    write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap();
+    let staged = sb.git(&p, &["show", ":w.txt"]);
+    assert_eq!(staged, "\u{feff}one\r\ntwo\r\nthree\r\n");
+    // A new file, partly.
+    let abs = p.join("new.txt");
+    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
+        .unwrap();
+    let mut sel = LineSelection::new();
+    sel.add_new(1);
+    write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap();
+    assert_eq!(sb.git(&p, &["show", ":new.txt"]), "x\n");
+    assert!(sb.git(&p, &["ls-files", "-s", "new.txt"]).starts_with("100644 "));
+    // Unstaging all of a new file's lines unstages the file.
+    let staged =
+        diff_file(&repo, &abs, BaseSide::Head, NewSide::Index, Default::default()).unwrap();
+    write::unstage_selection(&cli, &repo, &abs, &staged, &LineSelection::all(&staged), &cancel)
+        .unwrap();
+    assert!(sb.git(&p, &["ls-files", "new.txt"]).is_empty());
+}
+
+#[test]
+fn whole_files_stage_unstage_and_discard() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-files");
+    let p = sb.repo(
+        "r",
+        &[("keep.txt", "k\n"), ("gone.txt", "g\n"), ("mod.txt", "m\n")],
+    );
+    std::fs::remove_file(p.join("gone.txt")).unwrap();
+    write_file(&p, "mod.txt", "M\n");
+    write_file(&p, "dir/new file*.txt", "n\n");
+    write_file(&p, "dir/other.txt", "o\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    let paths: Vec<_> = ["gone.txt", "mod.txt", "dir/new file*.txt"]
+        .iter()
+        .map(|s| (*s).into())
+        .collect();
+    write::stage_paths(&cli, &paths, &cancel).unwrap();
+    let st = status(&repo);
+    assert!(st.contains(&("gone.txt".into(), "D.".into())), "{st:?}");
+    assert!(st.contains(&("dir/new file*.txt".into(), "A.".into())), "{st:?}");
+    // The literal pathspec did not pick up dir/other.txt.
+    assert!(st.contains(&("dir/other.txt".into(), "??".into())), "{st:?}");
+    write::unstage_paths(&cli, &repo, &paths, &cancel).unwrap();
+    let st = status(&repo);
+    assert!(st.contains(&("mod.txt".into(), ".M".into())), "{st:?}");
+    write::discard_paths(
+        &cli,
+        &["mod.txt".into(), "gone.txt".into()],
+        &["dir/".into()],
+        &cancel,
+    )
+    .unwrap();
+    assert!(status(&repo).is_empty(), "{:?}", status(&repo));
+    assert!(!p.join("dir").exists());
+}
+
+#[test]
+fn unstage_before_the_first_commit() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-unborn");
+    let p = sb.repo("r", &[]);
+    write_file(&p, "a.txt", "a\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let cancel = Cancel::new();
+    write::stage_paths(&cli, &["a.txt".into()], &cancel).unwrap();
+    assert_eq!(status(&repo), [("a.txt".into(), "A.".into())]);
+    write::unstage_paths(&cli, &repo, &["a.txt".into()], &cancel).unwrap();
+    assert_eq!(status(&repo), [("a.txt".into(), "??".into())]);
+}
+
+/// Acceptance: amend works.
+#[test]
+fn amend_replaces_the_last_commit() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-amend");
+    let p = sb.repo("r", &[("a.txt", "a\n")]);
+    let parent = sb.git(&p, &["rev-parse", "HEAD"]);
+    write_file(&p, "a.txt", "b\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let cancel = Cancel::new();
+    write::stage_paths(&cli, &["a.txt".into()], &cancel).unwrap();
+    let first = commit(&cli, &CommitRequest::new("Frist"), &cancel).unwrap();
+    assert_eq!(repo.head_message().as_deref(), Some("Frist\n"));
+    let mut req = CommitRequest::new("First\n\nWith a body.");
+    req.amend = true;
+    let amended = commit(&cli, &req, &cancel).unwrap();
+    assert_ne!(first.id, amended.id);
+    assert_eq!(
+        sb.git(&p, &["rev-parse", "HEAD^"]),
+        parent,
+        "amend kept the parent"
+    );
+    assert_eq!(sb.git(&p, &["log", "-1", "--format=%B"]), "First\n\nWith a body.\n\n");
+    assert_eq!(sb.git(&p, &["rev-list", "--count", "HEAD"]).trim(), "2");
+    // Nothing staged: a clear error, no commit.
+    let e = commit(&cli, &CommitRequest::new("Empty"), &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::NothingToCommit, "{e}");
+}
+
+/// Acceptance: a commit in an untrusted folder runs no hooks (and the repository's
+/// program-valued config runs nothing); trusted, the same hooks run.
+#[cfg(unix)]
+#[test]
+fn untrusted_commits_run_no_hooks_and_no_repository_programs() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-hooks");
+    let p = sb.repo("r", &[("a.txt", "a\n"), (".gitattributes", "*.txt filter=evil\n")]);
+    let marks = sb.path().join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    let hooks = p.join(".git/hooks");
+    for h in ["pre-commit", "commit-msg", "post-commit"] {
+        script(&hooks.join(h), &format!("touch '{}/{h}'", marks.display()));
+    }
+    for (name, key) in [
+        ("fsmonitor", "core.fsmonitor"),
+        ("clean", "filter.evil.clean"),
+        ("smudge", "filter.evil.smudge"),
+        ("gpg", "gpg.program"),
+    ] {
+        let s = sb.path().join(format!("evil-{name}"));
+        script(&s, &format!("touch '{}/{name}'; cat", marks.display()));
+        sb.git(&p, &["config", key, s.to_str().unwrap()]);
+    }
+    sb.git(&p, &["config", "filter.evil.required", "true"]);
+    write_file(&p, "a.txt", "b\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    write::stage_paths(&cli, &["a.txt".into()], &cancel).unwrap();
+    let c = commit(&cli, &CommitRequest::new("Untrusted"), &cancel).unwrap();
+    assert_eq!(c.skipped_hooks, ["commit-msg", "post-commit", "pre-commit"]);
+    let ran: Vec<_> = std::fs::read_dir(&marks).unwrap().flatten().collect();
+    assert!(ran.is_empty(), "ran: {ran:?}");
+    // Signing a repository asked for: git's own gpg, which has no key here, not the
+    // repository's program.
+    sb.git(&p, &["config", "commit.gpgsign", "true"]);
+    write_file(&p, "a.txt", "c\n");
+    write::stage_paths(&cli, &["a.txt".into()], &cancel).unwrap();
+    let e = commit(&cli, &CommitRequest::new("Signed?"), &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Signing, "{e}");
+    assert!(!marks.join("gpg").exists());
+    sb.git(&p, &["config", "--unset", "commit.gpgsign"]);
+    // (The fsmonitor stand-in reads stdin, which would take the commit message.)
+    sb.git(&p, &["config", "--unset", "core.fsmonitor"]);
+    // Trusted: the hooks and the filter run.
+    let trusted = sb.cli(&repo, true);
+    commit(&trusted, &CommitRequest::new("Trusted"), &cancel).unwrap();
+    for m in ["pre-commit", "commit-msg", "post-commit"] {
+        assert!(marks.join(m).exists(), "{m} did not run when trusted");
+    }
+}
+
+/// Signing that fails says so; signing that hangs is stopped by the timeout and by
+/// cancel, never waits for ever.
+#[cfg(unix)]
+#[test]
+fn signing_failures_and_hangs_are_reported() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-sign");
+    let p = sb.repo("r", &[("a.txt", "a\n")]);
+    let fail = sb.path().join("sign-fail");
+    script(&fail, "echo 'gpg: signing failed: No pinentry' >&2; exit 2");
+    let hang = sb.path().join("sign-hang");
+    script(&hang, "sleep 30");
+    sb.git(&p, &["config", "commit.gpgsign", "true"]);
+    sb.git(&p, &["config", "user.signingkey", "TEST"]);
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let cancel = Cancel::new();
+    write_file(&p, "a.txt", "b\n");
+    write::stage_paths(&cli, &["a.txt".into()], &cancel).unwrap();
+    sb.git(&p, &["config", "gpg.program", fail.to_str().unwrap()]);
+    let e = commit(&cli, &CommitRequest::new("x"), &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Signing, "{e}");
+    assert!(e.message().contains("No pinentry"), "{e}");
+    sb.git(&p, &["config", "gpg.program", hang.to_str().unwrap()]);
+    let mut req = CommitRequest::new("x");
+    req.timeout = Duration::from_secs(1);
+    let t0 = Instant::now();
+    let e = commit(&cli, &req, &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::TimedOut, "{e}");
+    assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    let cancel2 = Cancel::new();
+    let c2 = cancel2.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        c2.cancel();
+    });
+    let t0 = Instant::now();
+    let e = commit(&cli, &CommitRequest::new("x"), &cancel2).unwrap_err();
+    t.join().unwrap();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
+    assert!(t0.elapsed() < Duration::from_secs(10));
+    assert_eq!(sb.git(&p, &["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+/// Per-line facts from `git blame --line-porcelain` (every header repeated per line): an
+/// independent reading of git's answer.
+fn line_porcelain(sb: &Sandbox, p: &Path, file: &str, contents: Option<&str>) -> Vec<String> {
+    let mut c = Command::new("git");
+    c.current_dir(p).args(["blame", "--line-porcelain", "--no-textconv"]);
+    if contents.is_some() {
+        c.args(["--contents", "-"]);
+    }
+    c.args(["--", file]);
+    for (k, v) in sb.env() {
+        c.env(k, v);
+    }
+    c.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        if let Some(t) = contents {
+            stdin.write_all(t.as_bytes()).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut v = Vec::new();
+    let mut cur = (String::new(), String::new(), String::new(), String::new(), String::new());
+    for l in text.lines() {
+        if let Some(rest) = l.strip_prefix('\t') {
+            let _ = rest;
+            v.push(format!("{} {} {} {} {}", cur.0, cur.1, cur.2, cur.3, cur.4));
+        } else if let Some(x) = l.strip_prefix("author ") {
+            cur.2 = x.to_owned();
+        } else if let Some(x) = l.strip_prefix("summary ") {
+            cur.3 = x.to_owned();
+        } else if let Some(x) = l.strip_prefix("filename ") {
+            cur.4 = x.to_owned();
+        } else if l.len() > 40 && l.as_bytes()[40] == b' ' {
+            let f: Vec<&str> = l.split(' ').collect();
+            cur.0 = f[0].to_owned();
+            cur.1 = f[1].to_owned();
+        }
+    }
+    v
+}
+
+/// Acceptance: blame matches `git blame --porcelain`, with a rename and uncommitted lines.
+#[test]
+fn blame_matches_git_with_renames_and_uncommitted_lines() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-blame");
+    let p = sb.repo("r", &[("old/name.ex", &lines(40))]);
+    let mut text = lines(40);
+    for (i, who) in [(5, "Ada"), (17, "Grace"), (33, "Ada")] {
+        text = text.replace(&format!("line {i}\n"), &format!("changed {i} by {who}\n"));
+        write_file(&p, "old/name.ex", &text);
+        sb.git(
+            &p,
+            &[
+                "-c",
+                &format!("user.name={who}"),
+                "commit",
+                "-qam",
+                &format!("Change {i}"),
+            ],
+        );
+    }
+    std::fs::create_dir_all(p.join("lib")).unwrap();
+    sb.git(&p, &["mv", "old/name.ex", "lib/new_name.ex"]);
+    sb.git(&p, &["commit", "-qm", "Rename"]);
+    let more = text.replace("line 20\n", "line 20\nan unsaved line\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    for contents in [None, Some(more.as_str())] {
+        let b = blame(
+            &cli,
+            b"lib/new_name.ex".into(),
+            contents.map(str::as_bytes),
+            &cancel,
+        )
+        .unwrap();
+        let want = line_porcelain(&sb, &p, "lib/new_name.ex", contents);
+        let got: Vec<String> = b
+            .lines
+            .iter()
+            .map(|l| {
+                let c = &b.commits[l.commit as usize];
+                format!(
+                    "{} {} {} {} {}",
+                    c.id, l.orig_line, c.author, c.summary, b.paths[l.path as usize]
+                )
+            })
+            .collect();
+        assert_eq!(got, want, "contents: {}", contents.is_some());
+        // The rename is followed: old lines name the old path.
+        assert!(b.paths.iter().any(|x| x == "old/name.ex"), "{:?}", b.paths);
+        if contents.is_some() {
+            assert!(b.commit_of(20).unwrap().is_uncommitted());
+            assert_eq!(b.lines.len(), 41);
+        }
+    }
+}
+
+#[test]
+fn branches_switch_create_log_show_and_a_local_push() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-branches");
+    let remote = sb.path().join("remote.git");
+    sb.git(sb.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+    let p = sb.repo("r", &[("a.txt", "a\n")]);
+    sb.git(&p, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    sb.git(&p, &["push", "-q", "-u", "origin", "main"]);
+    write_file(&p, "a.txt", "b\n");
+    sb.git(&p, &["commit", "-qam", "Ahead"]);
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    let bs = ide_git::refs::branches(&cli, &cancel).unwrap();
+    let main = bs.iter().find(|b| b.name == "main").unwrap();
+    assert!(main.current && main.ahead == 1 && main.behind == 0);
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    assert!(bs.iter().any(|b| b.remote && b.name == "origin/main"));
+    assert!(ide_git::refs::check_branch_name(&cli, "bad..name", &cancel).is_err());
+    ide_git::refs::create_branch(&cli, "feature/x", true, &cancel).unwrap();
+    assert_eq!(sb.git(&p, &["branch", "--show-current"]).trim(), "feature/x");
+    ide_git::refs::switch(&cli, "main", false, &cancel).unwrap();
+    assert_eq!(sb.git(&p, &["branch", "--show-current"]).trim(), "main");
+    // A dirty file the switch would overwrite: git refuses and says why.
+    sb.git(&p, &["switch", "-q", "feature/x"]);
+    write_file(&p, "a.txt", "feature\n");
+    sb.git(&p, &["commit", "-qam", "On feature"]);
+    write_file(&p, "a.txt", "dirty\n");
+    let e = ide_git::refs::switch(&cli, "main", false, &cancel).unwrap_err();
+    assert!(e.message().contains("a.txt"), "{e}");
+    sb.git(&p, &["checkout", "-q", "--", "a.txt"]);
+    sb.git(&p, &["switch", "-q", "main"]);
+    let log = ide_git::refs::log(&cli, None, 10, &cancel).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].subject, "Ahead");
+    assert_eq!(log[0].author, "Iridis Test");
+    let file_log = ide_git::refs::log(&cli, Some(b"a.txt".into()), 10, &cancel).unwrap();
+    assert_eq!(file_log.len(), 2);
+    let shown = ide_git::refs::show(&cli, &log[0].id, &cancel).unwrap();
+    assert_eq!(shown.message, "Ahead");
+    assert!(shown.patch.starts_with("diff --git a/a.txt b/a.txt"), "{}", shown.patch);
+    assert!(shown.patch.contains("-a\n+b\n"));
+    // Push, as the terminal would run it (pipe mode here), to the local bare remote.
+    let remotes = ide_git::refs::remotes(&cli, &cancel).unwrap();
+    assert_eq!(remotes, ["origin"]);
+    let args = ide_git::refs::remote_args(ide_git::RemoteOp::Push, Some("main"), &remotes);
+    let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    let spec = cli
+        .terminal_spec(&args, &cancel)
+        .unwrap()
+        .stdin(ide_proc::StdioMode::Null);
+    let sup = ide_proc::Supervisor::new();
+    let mut proc = sup.spawn(&spec).unwrap();
+    let exit = proc.wait_timeout(Duration::from_secs(60)).unwrap();
+    assert_eq!(exit, Some(ide_proc::ExitInfo::Code(0)));
+    let bs = ide_git::refs::branches(&cli, &cancel).unwrap();
+    assert_eq!(bs.iter().find(|b| b.name == "main").unwrap().ahead, 0);
+}
+
+/// An external `git` command still refreshes the status (C-09 behaviour holds): the
+/// service sees ide-git's own commands like any other.
+#[test]
+fn the_service_sees_commands_run_through_ide_git() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("c09b-svc");
+    let p = sb.repo("r", &[("a.txt", "a\n")]);
+    write_file(&p, "a.txt", "b\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let svc = ide_git::GitService::start(repo.clone(), Default::default(), move |u| {
+        let _ = tx.send(u);
+    })
+    .unwrap();
+    let first = loop {
+        if let ide_git::GitUpdate::Status(s) = rx.recv_timeout(Duration::from_secs(60)).unwrap()
+        {
+            break s;
+        }
+    };
+    assert_eq!(first.counts().unstaged, 1);
+    write::stage_paths(&cli, &["a.txt".into()], &Cancel::new()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(ide_git::GitUpdate::Status(s)) if s.counts().staged == 1 => break,
+            Ok(_) => {}
+            Err(e) => panic!("no refresh after staging: {e}"),
+        }
+    }
+    drop(svc);
+}

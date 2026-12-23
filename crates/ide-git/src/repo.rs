@@ -19,22 +19,59 @@ use crate::markers::BaseLines;
 
 pub use gix::ObjectId;
 
-/// An error from the repository layer, flattened to a message (the GUI only shows it).
+/// An error from the repository layer, flattened to a message (the GUI only shows it),
+/// with a [`ErrorKind`] for the cases the GUI words differently (C-09b).
 #[derive(Debug, Clone)]
 pub struct GitError {
     message: String,
+    kind: ErrorKind,
+}
+
+/// What went wrong, where the GUI has something specific to say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// Anything else (the message says it).
+    #[default]
+    Other,
+    /// No usable `git` program was found, or it is older than [`crate::cli::MIN_VERSION`].
+    GitMissing,
+    /// The command ran longer than its timeout and was stopped.
+    TimedOut,
+    /// The user cancelled the command.
+    Cancelled,
+    /// Signing the commit failed (gpg, gpgsm or ssh-keygen, or their prompt).
+    Signing,
+    /// `git commit` found nothing staged.
+    NothingToCommit,
+    /// The file, the index or `HEAD` changed since the diff the request was made from.
+    Stale,
+    /// An untrusted folder's own git config names a program Iridis cannot neutralise.
+    Untrusted,
 }
 
 impl GitError {
     pub(crate) fn new(message: impl Into<String>) -> GitError {
         GitError {
             message: message.into(),
+            kind: ErrorKind::Other,
+        }
+    }
+
+    pub(crate) fn with_kind(kind: ErrorKind, message: impl Into<String>) -> GitError {
+        GitError {
+            message: message.into(),
+            kind,
         }
     }
 
     /// The message.
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// What kind of failure.
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
     }
 }
 
@@ -130,6 +167,9 @@ pub struct Base {
     pub side: BaseSide,
     /// Lines in worktree form (after `eol`/`autocrlf` conversion, BOM removed).
     pub lines: Arc<BaseLines>,
+    /// The worktree form started with a UTF-8 BOM, which `lines` leaves out (staging part
+    /// of a file puts it back, C-09b).
+    pub bom: bool,
 }
 
 /// The result of [`Repo::read_base`].
@@ -332,15 +372,45 @@ impl Repo {
                 out
             }
         };
-        let bytes = match bytes.strip_prefix(b"\xEF\xBB\xBF") {
-            Some(rest) => rest.to_vec(),
-            None => bytes,
+        let (bytes, bom) = match bytes.strip_prefix(b"\xEF\xBB\xBF") {
+            Some(rest) => (rest.to_vec(), true),
+            None => (bytes, false),
         };
         Ok(BaseRead::Text(Base {
             id,
             side,
             lines: Arc::new(BaseLines::new(Arc::from(bytes))),
+            bom,
         }))
+    }
+}
+
+impl Repo {
+    /// The stage-0 index entry of `rel`: its blob and mode (`0o100644`, `0o100755`, …).
+    /// `Ok(None)` when the path is not in the index (or only as a conflict).
+    pub fn index_entry(&self, rel: &BStr) -> Result<Option<(ObjectId, u32)>, GitError> {
+        let repo = self.local();
+        let index = repo.index_or_empty()?;
+        let Some(range) = index.entry_range(rel) else {
+            return Ok(None);
+        };
+        Ok(index.entries()[range]
+            .iter()
+            .find(|e| e.stage_raw() == 0)
+            .map(|e| (e.id, e.mode.bits())))
+    }
+
+    /// Whether `HEAD` points at a commit (false on a branch with no commits yet).
+    pub fn has_head(&self) -> bool {
+        self.local().head_id().is_ok()
+    }
+
+    /// The full message of the `HEAD` commit (for Amend), `None` without one.
+    pub fn head_message(&self) -> Option<String> {
+        let repo = self.local();
+        let commit = repo.head_commit().ok()?;
+        let raw = commit.message_raw().ok()?;
+        Some(raw.to_str_lossy().into_owned())
     }
 }
 

@@ -221,6 +221,26 @@ impl FileDiff {
         &self.lines
     }
 
+    /// The old text (worktree form, no BOM).
+    pub fn old_text(&self) -> &[u8] {
+        &self.old
+    }
+
+    /// The new text.
+    pub fn new_text(&self) -> &[u8] {
+        &self.new
+    }
+
+    /// The bytes of old line `n` (1-based), with its `\n` when it has one.
+    pub fn old_line(&self, n: u32) -> &[u8] {
+        Self::side_line(&self.old, &self.old_starts, n)
+    }
+
+    /// Old lines in all.
+    pub fn old_len(&self) -> u32 {
+        self.old_starts.len() as u32
+    }
+
     /// Whether either side is binary (no hunks computed).
     pub fn is_binary(&self) -> bool {
         self.binary

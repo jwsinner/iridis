@@ -20,6 +20,29 @@ use ide_git::{
 };
 use notify::Watcher;
 
+/// `git` for the read commands, with the global config isolated and an empty hooks folder
+/// outside the repository.
+fn read_cli(repo: &ide_git::Repo, trusted: bool, scratch: &Path) -> ide_git::GitCli {
+    let global = scratch.join("global.gitconfig");
+    std::fs::write(&global, "").unwrap();
+    let env = vec![
+        ("GIT_CONFIG_GLOBAL".into(), global.into_os_string()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+    ];
+    let sup = ide_proc::Supervisor::new();
+    let git = ide_git::Git::open(&sup, None, &env).unwrap();
+    ide_git::GitCli::new(
+        git,
+        sup,
+        repo,
+        ide_git::RunOptions {
+            trusted,
+            no_hooks_dir: Some(scratch.join("no-hooks")),
+            env,
+        },
+    )
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Meta {
     dir: bool,
@@ -257,6 +280,22 @@ fn nothing_ide_git_does_writes() {
     svc.paths_changed(vec![p.join(".gitignore")]);
     let _ = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     drop(svc);
+    // C-09b's read commands run `git` (blame, log, branches, show) and write nothing either,
+    // in both trust modes (the untrusted one reads the config first).
+    let scratch = TempDir::new("nowrite-cli");
+    for trusted in [false, true] {
+        let cli = read_cli(&repo, trusted, scratch.path());
+        let cancel = ide_git::Cancel::new();
+        ide_git::blame::blame(&cli, b"lib/b.ex".into(), None, &cancel).unwrap();
+        ide_git::blame::blame(&cli, b"lib/b.ex".into(), Some(b"x\n"), &cancel).unwrap();
+        let log = ide_git::refs::log(&cli, None, 10, &cancel).unwrap();
+        ide_git::refs::log(&cli, Some(b"lib/b.ex".into()), 10, &cancel).unwrap();
+        ide_git::refs::show(&cli, &log[0].id, &cancel).unwrap();
+        ide_git::refs::branches(&cli, &cancel).unwrap();
+        ide_git::refs::remotes(&cli, &cancel).unwrap();
+        ide_git::refs::check_branch_name(&cli, "feature/x", &cancel).unwrap();
+        let _ = cli.hooks_present(&cancel);
+    }
     std::thread::sleep(Duration::from_millis(300));
 
     let events: Vec<notify::Event> = erx.try_iter().collect();
