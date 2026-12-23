@@ -1,6 +1,6 @@
 Neovim import report
 Source: init.vim (read without Neovim)
-Mappings: 24 mapped to an action, 10 imported as keys, 3 skipped
+Mappings: 25 mapped to an action, 10 imported as keys, 2 skipped
 Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 0 select/terminal mode only, 0 options at Neovim's default
 
 ## Leader and options
@@ -30,6 +30,7 @@ Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 0 s
       replaces Iridis's default ToggleNavigator
 [x] n    <leader>f  → FormatDocument (visual: FormatSelection)  (init.vim:54)
 [x] n    <leader>g  → FindInProject  (init.vim:61)
+[x] n    <leader>gb  → ToggleBlame  (init.vim:65)
 [x] n    <leader>gs  → ShowChanges  (init.vim:64)
 [x] n    <leader>n  → ToggleNavigator  (init.vim:63)
 [x] n    <leader>rn  → RenameSymbol  (init.vim:52)
@@ -68,7 +69,6 @@ Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 0 s
 [x] i    kj  keys <Esc>  (init.vim:18)
 
 ## Skipped
-[ ] n    <leader>gb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  (init.vim:65)
 [ ] n    <leader>j  skipped: moves by screen line when lines wrap; Iridis does not wrap lines, so j and k already do this  (init.vim:73)
 [ ] n    <leader>z  skipped: runs Vim script (:call ToggleZen()), which Iridis does not run  (init.vim:72)
 

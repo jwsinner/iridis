@@ -15,6 +15,7 @@
 //! first-screen parse and parse whole in the background.
 
 mod adopt;
+mod blame;
 pub mod breadcrumbs;
 mod completion_keys;
 mod debug_marks;
@@ -173,6 +174,8 @@ pub struct Tab {
     gutter: Option<(LineDecorationCollection, Rc<lsp_sync::DiagGutter>)>,
     /// Git change markers against the index (C-09), once the base was read.
     git: Option<git_marks::GitMarks>,
+    /// The blame gutter's data while it is shown (C-09b).
+    blame: Option<blame::TabBlame>,
     /// The macro viewer's `unquote` marks and error underline (C-18).
     macro_marks: Option<RangeDecorationCollection>,
     macro_error: Option<gpui_kit::component::input::TextDecorationCollection>,
@@ -230,6 +233,8 @@ pub enum EditorsEvent {
     TabOpened(PathBuf),
     /// A click on a git change bar: open the file's diff at this one-based line (C-09).
     GitHunk(PathBuf, u32),
+    /// A click on the blame gutter: show this commit (full id), from this file (C-09b).
+    BlameCommit(PathBuf, String),
     /// "Compare" on the changed-on-disk banner: show the file on disk against the buffer
     /// (B-06, G8).
     Compare(PathBuf),
@@ -873,6 +878,7 @@ impl Editors {
             diags_moved: false,
             gutter: None,
             git: None,
+            blame: None,
             macro_marks: None,
             macro_error: None,
             live_error: None,
@@ -986,6 +992,7 @@ impl Editors {
         } else {
             self.git_follow_edits(ix, ev.edits(), cx);
         }
+        self.blame_follow_edits(ix, ev.edits());
         if snippet && let [(e, after)] = ev.edits() {
             let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
             self.select_snippet_placeholder(ix, e.start_byte, &inserted, cx);

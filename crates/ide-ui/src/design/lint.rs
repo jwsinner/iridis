@@ -25,7 +25,6 @@ const ALLOWED: &[(&str, usize)] = &[
     ("exunit_ui/failure.rs", 5),
     ("exunit_ui/nav.rs", 1),
     ("floor.rs", 4),
-    ("git_ui/changes.rs", 1),
     ("lsp/providers.rs", 1),
     ("outline/mod.rs", 4),
     ("picker.rs", 1),

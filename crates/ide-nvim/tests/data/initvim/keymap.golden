@@ -1,5 +1,5 @@
 # >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
-# Neovim 0.13.0 · 24 mapped to actions, 9 as keys, 2 options
+# Neovim 0.13.0 · 25 mapped to actions, 9 as keys, 2 options
 let mapleader = ','
 set shiftwidth=4
 set timeoutlen=500
@@ -13,6 +13,8 @@ nmap <leader>e ShowHover
 nmap <leader>f FormatDocument
 # init.vim:61
 nmap <leader>g FindInProject
+# init.vim:65
+nmap <leader>gb ToggleBlame
 # init.vim:64
 nmap <leader>gs ShowChanges
 # init.vim:23

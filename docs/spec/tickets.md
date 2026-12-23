@@ -1358,7 +1358,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - Ctrl+. shows Expert's quick fixes alongside Iridis's.
 
 ### C-09b — Git: stage, commit, blame, branches
-**Status:** ready (alpha; ADR 0711 widens VC-01) · **Depends on:** C-09 · **Crates:** `ide-git`, `ide-ui` · **Budgets:** status refresh unchanged; blame for a 10,000-line file p95 ≤ 300 ms off the UI thread
+**Status:** done on Linux, macOS and Windows checks pending (2026-12-23; ADRs 0810–0827; blame-10k p95 234 ms, `git.blame` budget and `blame-10k` fixture proposed in ADR 0815; status refresh unchanged in paired runs; LazyVim coverage 82/162; inline end-of-line blame not landed) · **Depends on:** C-09 · **Crates:** `ide-git`, `ide-ui` · **Budgets:** status refresh unchanged; blame for a 10,000-line file p95 ≤ 300 ms off the UI thread
 
 **Scope:**
 - **Changes view:**

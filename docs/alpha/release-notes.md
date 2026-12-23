@@ -75,6 +75,13 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   Ctrl+Shift+Enter (⇧⌘↩) to evaluate it in your running app or IEx; the result appears
   under the code. Trace Calls records each call to a function, with its arguments, result
   and caller, and stops by itself after 100 calls or 30 seconds.
+- **Git without leaving the editor.** CHANGES lists staged and unstaged files; stage or
+  discard a file, a hunk or a few lines (from the diff view's gutter or a selection, or at
+  the cursor), write a message and commit with Ctrl+Enter (⌘↩), or amend. Iridis runs your
+  installed `git`, so your hooks, signing and credential helpers work as in your terminal.
+  Toggle Blame shows who changed each line and when; click a line for its commit. Switch
+  and create branches with ahead/behind counts; Fetch, Pull and Push run in a TERMINAL tab.
+  In a folder you haven't trusted, git hooks don't run, and the commit box says so.
 - **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or
   `editor.vim on` in settings. Normal, insert, visual and replace modes; motions,
   operators, counts, dot-repeat, registers, macros, marks, `/` search and `:s`; Elixir

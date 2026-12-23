@@ -1,10 +1,20 @@
 # ide-git
 
-Read-only git integration: repository discovery, status (branch, upstream, file states),
-gutter change markers of the editor buffer against the index or `HEAD`, unified diff data,
-and refresh after external `git` commands (spec VC-01, ticket C-09). The terminal remains
-the path for stage/commit/merge: **ide-git never writes to the repository and never starts
-a process**. UI-independent (tickets §4); hot-crate rules apply (§3.4, ADR 0225, proposed).
+Git integration in two halves.
+
+- **In-process, read-only** (spec VC-01, ticket C-09): repository discovery, status
+  (branch, upstream, file states), gutter change markers of the editor buffer against the
+  index or `HEAD`, unified diff data, and refresh after external `git` commands. This half
+  never writes to the repository and never starts a process (ADR 0223).
+- **The installed `git`, on the user's command** (ticket C-09b): stage, unstage and
+  discard files, hunks and lines; commit and amend (hooks and signing as configured);
+  blame; branches (list with ahead/behind, switch, create); log and one commit's patch;
+  and the command lines the terminal runs for fetch, pull and push. Every process goes
+  through the caller's `ide_proc::Supervisor` (audit, stop on cancel or timeout), with
+  fixed arguments and no terminal; in an untrusted folder hooks point at an empty folder
+  and the repository's own programs are neutralised (`guard`). Nothing runs on a timer.
+
+UI-independent (tickets §4); hot-crate rules apply (§3.4, ADR 0225, proposed).
 
 Decisions: [0220](../../docs/adr/0220-git-backend.md) backend (gix),
 [0221](../../docs/adr/0221-git-markers-and-diff.md) markers and diff,
@@ -14,7 +24,15 @@ Decisions: [0220](../../docs/adr/0220-git-backend.md) backend (gix),
 [0225](../../docs/adr/0225-ide-git-hot-crate-proposal.md) hot crate,
 [0263](../../docs/adr/0263-git-untracked-from-project-tree.md) untracked files from the
 project tree (P-02), [0302](../../docs/adr/0302-git-index-stat-cache.md) stat data kept
-across refreshes and sessions (P-03).
+across refreshes and sessions (P-03); C-09b:
+[0810](../../docs/adr/0810-git-cli-runner.md) running git,
+[0811](../../docs/adr/0811-git-untrusted-guard.md) untrusted folders,
+[0812](../../docs/adr/0812-git-whole-file-operations.md) whole files,
+[0813](../../docs/adr/0813-git-partial-staging.md) hunks and lines,
+[0814](../../docs/adr/0814-git-commit-amend-signing.md) commit and signing,
+[0815](../../docs/adr/0815-git-blame-and-budget.md) blame (10k lines: p95 234 ms),
+[0816](../../docs/adr/0816-git-branches.md) branches,
+[0817](../../docs/adr/0817-git-remote-commands-in-the-terminal.md) fetch/pull/push.
 Performance: [docs/perf/c-09-git.md](../../docs/perf/c-09-git.md):
 - status takes 2.2 ms on a clean 1.5k-file checkout (git: 3.0 ms) and 11.5 ms on a
   stat-dirty one (git: 69 ms);
@@ -42,6 +60,14 @@ Performance: [docs/perf/c-09-git.md](../../docs/perf/c-09-git.md):
 | `ByteChange::from_edits(old_len, [(start, old_end, inserted_len)])`, `from_doc_edits` | The edit summary `update` takes |
 | `diff_file(&repo, abs, BaseSide, NewSide, DiffOptions)` → `FileDiff` | Diff-view data. `NewSide::{Worktree, Buffer(&Rope), Index}`. `hunks()`, `lines()` (kind plus 1-based old/new numbers), `text(line)`, `stats()`, `is_binary()`, `to_unified()` |
 | `classify_git_path`, `scope_paths` | The service's building blocks, public for custom drivers |
+| `Git::open(&sup, path, env)`, `Git::locate` | The installed `git` (absolute path; relative `PATH` entries and ones inside the repository skipped), version ≥ 2.26 checked |
+| `GitCli::new(git, sup, &repo, RunOptions{trusted, no_hooks_dir, env})` | Runs git for one repository: `run`/`run_ok` with stdin, timeout and `Cancel`; `prepare` reads the config once for the untrusted overrides; `terminal_spec` for a pty; `hooks_present` |
+| `write::{stage_paths, unstage_paths, discard_paths}` | Whole files (literal pathspecs on stdin) |
+| `write::{stage_selection, unstage_selection, discard_selection}`, `LineSelection`, `merge` | Hunks or lines of a `FileDiff`; `ErrorKind::Stale` when the index or file moved |
+| `commit::commit(&cli, &CommitRequest{message, amend, timeout}, &cancel)` → `Committed` | `git commit -F -`; `ErrorKind::{Signing, NothingToCommit, TimedOut, Cancelled}`; `skipped_hooks` when untrusted |
+| `blame::blame(&cli, rel, contents, &cancel)` → `Blame` | `git blame --porcelain` (buffer text with `--contents -`); `commits`, `lines`, `commit_of(row)` |
+| `refs::{branches, switch, create_branch, check_branch_name, log, show, remotes, remote_args}` | Branches with upstream and ahead/behind, history, one commit's patch, fetch/pull/push arguments |
+| `guard::overrides` | The untrusted-folder `-c` overrides from `git config --list --show-scope` |
 
 ## GUI integration checklist (in order)
 
@@ -141,9 +167,11 @@ the service gets `ServiceConfig::stat_cache` (P-03). Filter drivers follow trust
 |---|---|
 | `tests/status_parity.rs` | Results equal `git status --porcelain=v2` (git as oracle): changes, ignore rules, conflicts, detached/unborn, modes, symlinks, submodules, partial refreshes, ahead/behind |
 | `tests/untracked_tree.rs` | The project-tree path equals `git status` (git as oracle) on randomized repositories, both untracked modes; fallbacks (`.ignore` files, another root) |
-| `tests/no_writes.rs` | Every operation leaves mtimes, lengths and contents unchanged, and no file-system events occur; a sensitivity test shows plain `git status` writes |
+| `tests/no_writes.rs` | Every read operation (in-process, and git's blame, log, show, branches) leaves mtimes, lengths and contents unchanged, and no file-system events occur; a sensitivity test shows plain `git status` writes |
+| `tests/writes.rs` | Temporary repositories with a test identity and isolated config: stage a hunk and commit (status clears), lines, CRLF/BOM/new files, whole files, unstage before the first commit, amend, untrusted commits run no hooks or repository programs, signing failures and hangs, blame equals `git blame --line-porcelain` (rename, uncommitted lines), branches and a push to a local bare repository, the service sees the writes |
 | `tests/service.rs` | External `add`, `commit`, `checkout -b`, `stash`, `reset`, `fetch`, merge and foreign `git status` are picked up; linked worktree |
 | `tests/discovery.rs` | Repository kinds, bases (BOM, `eol=crlf`, binary, missing), filter drivers never run |
 | `tests/stat_cache.rs` | Whole passes mark checked files clean (a same-second edit is still found); saved stat data is used for the same index only, results equal `git status`; damaged files are deleted |
 | `tests/allocs.rs` | Zero allocations per marker update and paint |
 | `benches/instr_git.rs` | Instruction counts for the keystroke path |
+| `examples/blame_timing.rs` | Blame timing on the generated `blame-10k` fixture (ADR 0815) |
