@@ -7,6 +7,11 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 ## Not in the alpha yet
 
 - Debugger polish from DBG-05/07/10 [DBG-13]
+- Editor split groups [B-07]
+- Interactive supervision graph [E-06]
+- Git: stage, commit, blame, branches [C-09b]
+- Credo and Dialyzer in Problems [C-22]
+- Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
 - Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 - Attach to remote and distributed nodes [DBG-11]
