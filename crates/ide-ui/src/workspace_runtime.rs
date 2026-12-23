@@ -172,6 +172,8 @@ impl Workspace {
                 }
             }
             this.update_in(cx, |this, window, cx| {
+                // The graph gets the room the console had.
+                this.lsp_ui.bottom = None;
                 if let Some(Aux::Runtime { view, .. }) = &this.aux {
                     view.update(cx, |v, cx| v.drive_graph(mode, window, cx));
                 }

@@ -66,7 +66,10 @@ const KEY_ZOOM: f32 = 1.25;
 const WHEEL_LINE: f32 = 20.;
 /// Margin around the graph when fitting it.
 const FIT_MARGIN: f32 = 32.;
-const TOOLBAR_SEARCH_W: f32 = 240.;
+/// The graph opens fitted if that is at least this zoom, else at [`FIRST_ZOOM`].
+const FIRST_ZOOM_MIN: f32 = 0.6;
+const FIRST_ZOOM: f32 = 0.8;
+const TOOLBAR_SEARCH_W: f32 = 200.;
 const HOVER_W: f32 = 300.;
 const HOVER_OFFSET: f32 = 16.;
 /// Processes asked for in the links overlay (the selected one and its subtree's, at most).
@@ -273,6 +276,9 @@ pub struct GraphView {
     view_dirty: bool,
     pub model: GraphModel,
     view: ViewState,
+    auto_collapsed: std::collections::HashSet<u64>,
+    /// The run (by serial) Expand All was sent for.
+    expanded_for: Option<u64>,
     tidy: Tidy,
     laid: Option<(u64, Orientation, u64)>,
     target: Placement,
@@ -331,9 +337,7 @@ impl GraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search name, module, PID or application")
-        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the graph"));
         let subs = vec![
             cx.observe(&service, |this, _, cx| {
                 if this.active {
@@ -359,6 +363,8 @@ impl GraphView {
             view_dirty: true,
             model: GraphModel::default(),
             view: ViewState::default(),
+            auto_collapsed: Default::default(),
+            expanded_for: None,
             tidy: Tidy::default(),
             laid: None,
             target: Placement::default(),
@@ -449,11 +455,31 @@ impl GraphView {
     pub fn set_active(&mut self, on: bool, cx: &mut Context<Self>) {
         self.active = on;
         if on {
+            self.maybe_expand_all(cx);
             self.ensure_ticker(cx);
         } else {
             self.ticker = None;
         }
         cx.notify();
+    }
+
+    /// Opening the graph is asking for the picture: every supervisor the tree has not
+    /// listed yet is listed once per run (depth 8, 500 children each), as Expand All does
+    /// in the tree.
+    fn maybe_expand_all(&mut self, cx: &mut Context<Self>) {
+        let (serial, has_tree) = {
+            let svc = self.service.read(cx);
+            (
+                svc.slot.as_ref().map(|s| s.serial),
+                svc.client().is_some() && !svc.tree.tree.roots().is_empty() && !svc.tree.busy,
+            )
+        };
+        if has_tree && serial.is_some() && self.expanded_for != serial {
+            self.expanded_for = serial;
+            self.service.update(cx, |s, cx| {
+                s.tree_job(vec![TreeOp::ExpandAll], false, None, cx)
+            });
+        }
     }
 
     /// Selects the node of tree node `id` (the tree view's selection, kept across the
@@ -744,6 +770,9 @@ impl GraphView {
             }
         }
         if tp != self.tree_ptr || self.view_dirty {
+            if self.active && tp != self.tree_ptr {
+                self.maybe_expand_all(cx);
+            }
             self.tree_ptr = tp;
             self.view_dirty = false;
             self.rebuild(&tree, cx);
@@ -761,6 +790,19 @@ impl GraphView {
 
     fn rebuild(&mut self, tree: &SupervisionTree, cx: &mut Context<Self>) {
         let t0 = Instant::now();
+        // OTP's and Elixir's own applications start collapsed (once: the user's choice
+        // sticks), so the project's application is what the graph opens on.
+        for &r in tree.roots() {
+            if let Some(n) = tree.get(r) {
+                let name = tree.sym(n.label);
+                if SYSTEM_APPS.contains(&name) {
+                    let key = model::key_of(0, &[b"app", name.as_bytes()]);
+                    if self.auto_collapsed.insert(key) {
+                        self.view.collapsed.insert(key);
+                    }
+                }
+            }
+        }
         let old = std::mem::take(&mut self.model);
         let mut m = GraphModel::default();
         model::build(tree, &self.view, &mut m);
@@ -855,7 +897,7 @@ impl GraphView {
             self.shown.clone_from(&self.target);
         }
         if !self.fitted {
-            self.fit();
+            self.first_view();
         }
         self.paint.layout_changed();
         GraphStats::push(&mut self.stats.tidy_us, t0.elapsed());
@@ -1003,12 +1045,47 @@ impl GraphView {
         self.fitted = true;
     }
 
+    /// The camera the graph opens with: the whole graph if it fits at a readable zoom,
+    /// else reading distance from its start (the minimap shows the rest), and the
+    /// selection in view.
+    fn first_view(&mut self) {
+        if self.size.x <= 1. || self.model.is_empty() || self.shown.x.len() != self.model.len() {
+            return;
+        }
+        let b = self.shown.bounds;
+        let fit = Camera::fit(b, self.size, FIT_MARGIN, 1.);
+        if fit.zoom >= FIRST_ZOOM_MIN {
+            self.cam = fit;
+        } else {
+            let z = FIRST_ZOOM;
+            let m = FIT_MARGIN;
+            let along = |size: f32, start: f32, len: f32| {
+                if len * z + 2. * m <= size {
+                    size / 2. - (start + len / 2.) * z
+                } else {
+                    m - start * z
+                }
+            };
+            self.cam = Camera {
+                zoom: z,
+                pan: Pt {
+                    x: along(self.size.x, b.x, b.w),
+                    y: along(self.size.y, b.y, b.h),
+                },
+            };
+        }
+        self.fitted = true;
+        if let Some(v) = self.sel {
+            self.reveal(v);
+        }
+    }
+
     /// The canvas was laid out at `size` (prepaint): a first fit once there is a graph.
     pub fn resized(&mut self, size: Pt) {
         let changed = self.size != size;
         self.size = size;
         if (!self.fitted || changed && self.cam.zoom <= 0.) && !self.model.is_empty() {
-            self.fit();
+            self.first_view();
         }
     }
 
@@ -1911,11 +1988,13 @@ impl GraphView {
         let w3 = weak.clone();
         let auto_btn = Button::new("graph-auto")
             .label(match auto {
-                None => SharedString::from("Auto-refresh: off"),
-                Some(d) => SharedString::from(format!("Auto-refresh: {} s", d.as_secs())),
+                None => SharedString::from("Off"),
+                Some(d) => SharedString::from(format!("{} s", d.as_secs())),
             })
+            .icon(Icon::new(gpui_kit::component::IconName::RefreshCw))
             .ghost()
             .small()
+            .tooltip("Auto-refresh (incremental, while the graph is shown)")
             .dropdown_menu(move |mut menu, _, _| {
                 for (label, d) in [
                     ("Off", None),
@@ -1939,6 +2018,7 @@ impl GraphView {
         div()
             .h(design::size::TAB_STRIP)
             .flex_none()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(space::S1)
@@ -2002,7 +2082,7 @@ impl GraphView {
                         .text_color(p.text)
                         .cursor_pointer()
                         .child(format!("Focused on {label}"))
-                        .child(Icon::new(Lucide::X).size(icon::XS))
+                        .child(Icon::new(gpui_kit::component::IconName::Close).size(icon::XS))
                         .on_click(cx.listener(|this, _, _, cx| this.focus_subtree(None, cx)))
                         .test_support(),
                 )
