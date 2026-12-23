@@ -64,6 +64,7 @@ impl Workspace {
                 root,
                 fetch,
                 summary,
+                open,
             } => {
                 // The next New Project starts fresh.
                 self.new_project_ui.view = None;
@@ -77,6 +78,7 @@ impl Workspace {
                     .update(cx, |s, cx| s.notice(summary.clone(), cx));
                 let root = crate::paths::canonical(root);
                 let (store, at, fetch) = (self.trust.clone(), root.clone(), *fetch);
+                let open = open.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let r = cx
                         .background_executor()
@@ -93,6 +95,10 @@ impl Workspace {
                             this.new_project_ui.fetch_for = Some(root.clone());
                         }
                         this.open_folder(root, window, cx);
+                        // The Learn project's README and first exercise (N-01).
+                        for f in open {
+                            this.open_file(f, None, window, cx);
+                        }
                     })
                     .ok();
                 })

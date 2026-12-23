@@ -30,6 +30,7 @@ mod iterate;
 mod journey;
 mod keymap;
 mod languages;
+mod learn_ui;
 mod live_ui;
 mod logging;
 mod lsp;

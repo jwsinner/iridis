@@ -70,6 +70,9 @@ mod index_flow;
 mod iterate_flow;
 #[path = "workspace_journey.rs"]
 mod journey_flow;
+/// Apply Suggested Fix and Keys for This View (N-01).
+#[path = "learn_ui/workspace_glue.rs"]
+mod learn_flow;
 /// Evaluate and trace in the running app (C-20).
 #[path = "workspace_live.rs"]
 mod live_flow;
@@ -1229,7 +1232,7 @@ impl Workspace {
         });
     }
 
-    fn open_file(
+    pub(crate) fn open_file(
         &mut self,
         path: PathBuf,
         line: Option<u32>,
@@ -1942,6 +1945,7 @@ impl Render for Workspace {
                 }),
             )
             .map(|el| refactor_flow::on_actions(el, cx))
+            .map(|el| learn_flow::on_actions(el, cx))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
             // Formatting commands, like the editor commands below, give the editor its
             // focus back when they come from the palette.

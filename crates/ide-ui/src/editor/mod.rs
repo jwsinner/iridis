@@ -23,6 +23,7 @@ pub use debug_marks::DebugMark;
 pub use live_marks::TraceMark;
 mod deps;
 pub mod elixir;
+mod explain;
 pub mod format;
 mod git_marks;
 mod live_marks;
@@ -247,6 +248,8 @@ pub struct Editors {
     /// Session views for tabs being restored (B-06), applied as each tab opens.
     pending_views: std::collections::HashMap<PathBuf, String>,
     observe_active: Option<Subscription>,
+    /// The diagnostic popover last looked at for an explanation (its `Rc` address; N-01).
+    popover_seen: usize,
     scratch: String,
     /// Documents with a save in flight, and those a disk change touched meanwhile (checked
     /// again when the save ends: ide-fs's `Deferred`).
@@ -336,6 +339,7 @@ impl Editors {
             pending_recovery: Vec::new(),
             pending_views: std::collections::HashMap::new(),
             observe_active: None,
+            popover_seen: 0,
             scratch: String::new(),
             saving: Vec::new(),
             recheck: Vec::new(),
@@ -1343,6 +1347,7 @@ impl Editors {
             self.observe_active = Some(cx.observe(&state, |this, state, cx| {
                 this.update_cursor_facts(cx);
                 this.vim_caret_moved(&state, cx);
+                this.explain_popover(cx);
                 // The session keeps the cursor (B-06): say so only when it moved.
                 let at = (state.entity_id(), state.read(cx).cursor());
                 if this.session_cursor != Some(at) {

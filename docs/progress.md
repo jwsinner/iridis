@@ -1500,3 +1500,32 @@ Running log of ticket work, decisions and deviations, newest first.
 - DBG-06 and DBG-09 moved into the alpha.
 - Queue after V-01, N-01, DBG-13 and V-02: B-07, E-06, O-01 (readable output), O-02 (actionable errors), both added later the same day; C-09b, C-22, DBG-06, DBG-09, C-23. Then a hardening window with no new features.
 - Release notes: C-20 is no longer listed as missing, and has a headline entry. The DBG-06/09 items are no longer listed as missing either, since they are now alpha tickets; update the notes again if either slips.
+## 2026-12-23 — N-01: learn while you work
+
+- **N-01 done on Linux** (ADRs 0690–0702), for the alpha's tester, a Neovim user new to Elixir.
+  - **Learn Elixir in Iridis** (ADRs 0690–0692):
+    - A New Project card writes a project from embedded templates through `Staging`, offline, then opens `README.md` and the first exercise.
+    - It has eight exercises as failing tests: patterns, guards, pipes, maps, structs, `with`, a GenServer, and a Phoenix route behind a checkbox, fetched from the local Hex cache.
+    - Stubs call `LearnElixir.todo!/2`, whose message names the exercise, the file to edit and the guide. There are no type-checker warnings on 1.19 or 1.20.
+    - The gated `ide-mix --test learn` passes on Elixir 1.19.7 and 1.20.5: unsolved, every exercise fails helpfully; with the reference solutions (tests only), everything passes with no warnings, and Phoenix works with `HEX_OFFLINE=1`.
+  - **Plain-language errors** (ADRs 0693–0697):
+    - `ide_mix::explain` recognises 16 error kinds, the exception module first and stable compiler phrases second. Each kind has a stable key, and the record carries a list of fixes, shaped for O-02.
+    - It is tested against output captured from Elixir 1.19.7 and 1.20.5 (`crates/ide-mix/tests/explain/`, 28 and 29 records). A gated test captures again and compares.
+    - The diagnostic popover gains an "In plain words" part the first time it shows a diagnostic. TEST RESULTS gets a card under the failure, made off the UI thread.
+    - Safe fixes (a compiler-suggested function name, a full alias, `_unused`) are previewed and applied with **Apply Suggested Fix** (Alt+Enter / ⌥↩), as one undo step.
+    - TEST RESULTS now labels the values "left" and "right" (ADR 0698).
+  - **Progress in TESTS** (ADR 0699): "Learn Elixir · N of 8 solved", a bar, and the exercise list with guide and API links. Click an exercise to open its file.
+  - **Keys for This View** (ADR 0700):
+    - Open it with `?` outside text fields and the terminal, Ctrl/Cmd+K Ctrl/Cmd+S, or the palette.
+    - It shows the winning bindings for the focused contexts from the live keymap.
+    - `learn_ui::keys::register` takes a `KeysProvider`, the hook for V-01's Vim mode.
+  - **First-run sheet** (ADR 0701): an additive "New to Elixir?" section (two lines in `whats_new.rs`).
+  - **`docs/alpha/neovim.md`** (ADR 0702): "Neovim user? Start here". Items that need V-01 or V-02 are marked.
+  - **Tests:**
+    - ide-ui 165 pass (main had 158), plus 1 ignored.
+    - The workspace, without ide-ui, has 963 passing and 115 ignored.
+    - New: 3 explain unit tests, 2 + 1 gated fixture tests, 5 learn unit tests, 2 gated learn tests, and 7 ide-ui tests.
+  - **Open:**
+    - The Problems panel shows no explanations yet; only the popover and TEST RESULTS do.
+    - No screenshots: this machine has no display.
+    - `?` is not bound inside the editor. V-01's normal mode decides there.
