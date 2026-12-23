@@ -789,8 +789,8 @@ Please check on your Mac:
    link, and **+N frames in deps and Elixir** below it. Click the link: the editor opens
    at the line.
 3. Click **Raw**: the original text, line for line. Click **Readable** to go back.
-4. In a GenServer, add `def handle_cast(:crash, s), do: raise "crash"` and give it a
-   big state. Cast `:crash` from the runtime REPL. A crash card shows the name, reason,
+4. In a GenServer started with a `name:`, add
+   `def handle_cast(:crash, s), do: raise "crash"` and give it a big state. Cast `:crash` from the runtime REPL. A crash card shows the name, reason,
    last message and **state** folded. Click the state: a tree; type in its search.
    Click **Show Process**.
 5. Delete an `end` in a module and save. The first error is marked **likely cause**

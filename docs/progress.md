@@ -1797,7 +1797,7 @@ Running log of ticket work, decisions and deviations, newest first.
     - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
 - **Acceptance:**
   - The recordings of `fixtures/phoenix` (plus an overlay) on Elixir 1.19.7/OTP 28 and 1.20.5/OTP 29 give the expected entries, with raw text identical to the input (9 corpus tests): request error, GenServer crash with a large state, supervisor reports, a compile cascade from a missing `end`, Ecto N+1, log flood, warnings across recompiles, and test failures.
-  - The gated `log_elixir` test runs `phx.server` with the handler on both versions (2,410 lines, 413 records). Entries from records arriving first, records arriving late, and text alone have the same shape, with 0 mismatches. The crash comes from the handler, with its state.
+  - The gated `log_elixir` test runs `phx.server` with the handler on both versions (2,410 and 2,421 lines; 414 records, of which 413 aligned and 1 was a debug report never printed). Entries from records arriving first, records arriving late, and text alone have the same shape, with 0 mismatches. The crash comes from the handler, with its state.
   - An offline test checks that the same records give the same entries on both alignment paths.
   - No redaction canary appears in a card, tree, entry copy or handler term.
   - `log.flood` (50,000 lines at full speed, 5 paired runs): frame work p95 4.03 ms (worst run 4.77 ms; budget 8 ms). Line latency p95 at most 60.2 ms (budget 100 ms).
