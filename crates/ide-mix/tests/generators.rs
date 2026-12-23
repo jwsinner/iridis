@@ -567,7 +567,8 @@ fn scratch_setup_times() {
             )
             .unwrap();
             let s = Scratch::prepare(&root, &cache, "dev").unwrap();
-            assert_eq!(s.stats().copied, 1);
+            // The edited file, and the secret files copied for every run (ADR 1005).
+            assert_eq!(s.stats().copied, 1 + s.stats().secrets, "{:?}", s.stats());
             edit.push(s.stats().elapsed);
         }
         let med = |v: &mut Vec<Duration>| {

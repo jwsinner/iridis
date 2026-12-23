@@ -62,6 +62,26 @@ fn rel_of(root: &Path, p: &Path) -> Option<String> {
     Some(r.to_string_lossy().replace('\\', "/"))
 }
 
+/// The folders a move changed, outermost first, for the file tree to re-read now: a
+/// rename or its undo writes many files at once, and the watcher then rescans the whole
+/// tree, so Go to File listed the old path for about a second.
+fn moved_dirs(root: &Path, files: &[Written]) -> Vec<Option<PathBuf>> {
+    let mut dirs = BTreeSet::new();
+    for w in files.iter().filter(|w| w.before != w.after) {
+        for p in [&w.before, &w.after] {
+            for d in p.ancestors().skip(1) {
+                if !d.starts_with(root) {
+                    break;
+                }
+                dirs.insert(d.to_path_buf());
+            }
+        }
+    }
+    let mut dirs: Vec<PathBuf> = dirs.into_iter().collect();
+    dirs.sort_by_key(|d| d.components().count());
+    dirs.into_iter().map(Some).collect()
+}
+
 fn files(n: usize) -> String {
     if n == 1 {
         "1 file".to_owned()
@@ -518,6 +538,7 @@ impl Workspace {
                             log::debug!("refactor: {} in the editor: {r:?}", after.display());
                         }
                     });
+                    this.refresh_dirs(&moved_dirs(&applied.root, &written));
                     let moved = written.iter().filter(|w| w.before != w.after).count();
                     log::info!(
                         "refactor: applied {title}: {} ({moved} moved, {opened} open) in \
@@ -674,6 +695,8 @@ impl Workspace {
                         });
                         if let Some(l) = &mut this.refactor_ui.last {
                             l.undone = true;
+                            let dirs = moved_dirs(&l.applied.root, &l.files);
+                            this.refresh_dirs(&dirs);
                         }
                         let moved_back = rep.removed.len();
                         let mut m = format!("Undone: {} restored", files(rep.restored.len()));
@@ -699,5 +722,39 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Written, moved_dirs};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_move_refreshes_both_folders_outermost_first() {
+        let root = Path::new("/p");
+        let w = |b: &str, a: &str| Written {
+            before: root.join(b),
+            after: root.join(a),
+            unsaved: None,
+        };
+        let files = [
+            w("lib/app/accounts/orgs.ex", "lib/app/teams/teams.ex"),
+            w("lib/app/other.ex", "lib/app/other.ex"),
+        ];
+        let got: Vec<PathBuf> = moved_dirs(root, &files).into_iter().flatten().collect();
+        let want: Vec<PathBuf> = ["", "lib", "lib/app", "lib/app/accounts", "lib/app/teams"]
+            .iter()
+            .map(|d| {
+                if d.is_empty() {
+                    root.to_path_buf()
+                } else {
+                    root.join(d)
+                }
+            })
+            .collect();
+        assert_eq!(got, want);
+        // Nothing moved: nothing to re-read.
+        assert!(moved_dirs(root, &files[1..]).is_empty());
     }
 }

@@ -1063,13 +1063,13 @@ fn build_view(
         result: Some(result),
         console: None,
     };
-    Some(Ok(Arc::new(FailureView::build(
+    Some(Ok(Arc::new(failure::masked(FailureView::build(
         &model,
         &record,
         None,
         &ctx,
         &Limits::default(),
-    ))))
+    )))))
 }
 
 fn view_from_job(
@@ -1096,13 +1096,13 @@ fn view_from_job(
         return Err("The run has no result for this test".into());
     };
     let console = job.run().map(|r| r.console(0));
-    Ok(Arc::new(FailureView::build(
+    Ok(Arc::new(failure::masked(FailureView::build(
         model,
         rec,
         console,
         ctx,
         &Limits::default(),
-    )))
+    ))))
 }
 
 /// The probe's `Mix.Project.build_path()` (for `mix_env`), when it is not the default

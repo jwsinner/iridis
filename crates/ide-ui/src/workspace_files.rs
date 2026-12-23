@@ -339,7 +339,7 @@ impl Workspace {
     }
 
     /// Re-read these folders now (the watcher would, after its debounce).
-    fn refresh_dirs(&self, dirs: &[Option<PathBuf>]) {
+    pub(crate) fn refresh_dirs(&self, dirs: &[Option<PathBuf>]) {
         if let Some(fs) = &self.fs {
             for d in dirs.iter().flatten() {
                 fs.refresh(d.clone());

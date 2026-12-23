@@ -149,6 +149,12 @@ pub enum Command {
     RunMigrations,
     /// Open the Repo's configuration.
     ShowRepoConfig,
+    /// Rebuild a dependency Mix could not compile (ADR 1001): its generated parser and
+    /// lexer sources removed, then `mix deps.compile <dep> --force` (trusted folders only).
+    RebuildDependency {
+        /// The dependency (`erlex`).
+        dep: String,
+    },
 }
 
 /// What a fix does.
@@ -227,7 +233,9 @@ impl QuickFix {
     pub fn needs_trust(&self) -> bool {
         matches!(
             self.action,
-            Action::Command(Command::DepsGet | Command::RunMigrations)
+            Action::Command(
+                Command::DepsGet | Command::RunMigrations | Command::RebuildDependency { .. }
+            )
         )
     }
 }

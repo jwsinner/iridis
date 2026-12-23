@@ -1,0 +1,30 @@
+Compiling 1 file (.ex)
+Generated sample_bank app
+Running ExUnit with seed: 236558, max_cases: 32
+
+
+
+  1) test a short password (SampleBank.O02.SecretClauseTest)
+     test/o02/secret_clause_test.exs:4
+     ** (FunctionClauseError) no function clause matching in SampleBank.O02.Vault.unlock/1
+
+     The following arguments were given to SampleBank.O02.Vault.unlock/1:
+
+         # 1
+         %{user: "ada", password: "hunter2-O02SECRET"}
+
+     Attempted function clauses (showing 2 out of 2):
+
+         def unlock(%{user: user, password: password}) when -byte_size(password) >= 64-
+         def unlock(-%{user: _user, token: token}-) when -is_binary(token)-
+
+     code: assert {:ok, "ada"} = SampleBank.O02.Vault.unlock(%{user: "ada", password: String.reverse("TERCES20O-2retnuh")})
+     stacktrace:
+       (sample_bank 0.1.0) lib/sample_bank/o02/vault.ex:4: SampleBank.O02.Vault.unlock/1
+       test/o02/secret_clause_test.exs:5: (test)
+
+
+Finished in 0.00 seconds (0.00s async, 0.00s sync)
+
+Result: 0/1 passed
+Failed: 1 test

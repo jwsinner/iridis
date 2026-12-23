@@ -308,6 +308,38 @@ fn failure_cockpit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
     let mut a = App::start(&spec, 0)?;
     let r = (|| -> Res<()> {
         wait_open(&mut a, &project)?;
+        // Run All Tests as soon as the folder is trusted and its tests are listed, while the
+        // toolchain and the IDE's ExUnit formatter may still be getting ready: the run waits
+        // for them instead of being dropped (ADR 1002).
+        // The command is typed into the palette first and Enter is pressed as soon as the
+        // tests are listed (~0.2 s), well before the formatter is compiled (~0.8 s).
+        a.key("secondary-shift-p")?;
+        a.frames(2)?;
+        a.ok("type Run All Tests")?;
+        a.frames(3)?;
+        let st = a.wait_state("trusted, tests listed", 2 * MIN, |st| {
+            st["trusted"] == Value::Bool(true) && st["tests_ready"] == Value::Bool(true)
+        })?;
+        let blocked = st["tests_blocked"].clone();
+        a.key("enter")?;
+        let st = a.wait_state("Run All Tests queued or started", MIN, |st| {
+            !st["tests_queued"].is_null()
+                || st["tests_running"] == Value::Bool(true)
+                || tests_text(st).contains("passed")
+                || tests_text(st).contains("failing")
+        })?;
+        let queued = st["tests_queued"].clone();
+        notes.push(format!(
+            "Run All Tests at once: runs were {}; queued: {queued}",
+            if blocked.is_null() {
+                "ready (the formatter won the race)".to_owned()
+            } else {
+                format!("blocked ({blocked})")
+            },
+        ));
+        wait_tests(&mut a, "the early Run All Tests ran", 3 * MIN, |t| {
+            t.contains("passed") || t.contains("failing")
+        })?;
         wait_trusted_ready(&mut a)?;
         // A new function in Money with a bug, and a test that catches it.
         a.step("edit lib/sample_bank/money.ex: add a buggy function");
@@ -713,8 +745,7 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        // The tab follows the file back, and keeps the keyboard (Go to File is not used
-        // here: its list catches up with the moved-back file about a second later).
+        // The tab follows the file back, and keeps the keyboard.
         // The rename page stays open after Undo; Done closes it.
         a.click_when_enabled("rf-done", MIN)?;
         a.wait_state("the tab follows the file back, focused", MIN, |st| {
@@ -723,6 +754,15 @@ fn big_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
                 .is_some_and(|p| p.ends_with("lib/hexpm/accounts/organizations.ex"))
                 && st["focus"] == "editor"
         })?;
+        // Go to File lists the moved-back file at once: Undo re-reads the folders it
+        // changed instead of waiting for the watcher's rescan (ADR 1004). Another file
+        // first, so a stale list cannot pass by leaving the tab as it was.
+        go_to_file(&mut a, "mix.exs", "/mix.exs")?;
+        go_to_file(
+            &mut a,
+            "accounts/organizations.ex",
+            "lib/hexpm/accounts/organizations.ex",
+        )?;
         // Format a badly laid out function with the project's formatter.
         insert_after(
             &mut a,

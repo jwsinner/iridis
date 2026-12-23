@@ -306,6 +306,28 @@ fn corpus() {
                     a.fixes.iter().map(|f| &f.title).collect::<Vec<_>>()
                 ));
             }
+            // A secret in the arguments: in the evidence, never in what is shown (ADR 1000).
+            let secret = c.get("expect.secret");
+            if !secret.is_empty() {
+                match &a.clauses {
+                    Some(r) if r.args.iter().any(|x| x.contains(secret)) => {
+                        let m = r.masked();
+                        if m.args.iter().any(|x| x.contains(secret)) {
+                            problems.push(format!("{} {v}: shown args {:?}", c.id, m.args));
+                        }
+                    }
+                    other => problems.push(format!(
+                        "{} {v}: no clause args with the secret: {other:?}",
+                        c.id
+                    )),
+                }
+                for f in &a.fixes {
+                    if f.title.contains(secret) || f.edits().iter().any(|e| e.text.contains(secret))
+                    {
+                        problems.push(format!("{} {v}: fix `{}` writes it", c.id, f.title));
+                    }
+                }
+            }
             // Apply and undo: one step each way, byte-identical.
             for f in &a.fixes {
                 let mut by_file: BTreeMap<&str, Vec<&Edit>> = BTreeMap::new();

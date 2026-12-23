@@ -479,3 +479,40 @@ fn handler_records_give_the_same_entries() {
         });
     }
 }
+
+/// A crash whose reason and first frame carry the arguments (FunctionClauseError) or the
+/// value (MatchError): headlines, rows, copies and the explanation mask them (ADR 1000).
+#[test]
+fn crash_reasons_and_arguments_are_masked() {
+    let lines: Vec<String> = [
+        "05:41:45.287 [error] GenServer Shop.Auth terminating",
+        "** (FunctionClauseError) no function clause matching in Shop.Auth.check/1",
+        "    (shop 0.1.0) lib/shop/auth.ex:5: Shop.Auth.check(%{user: \"a\", password: \"O01CANARY-fce\"})",
+        "    (shop 0.1.0) lib/shop/auth.ex:12: Shop.Auth.handle_call/3",
+        "    (stdlib 8.1.3) gen_server.erl:2381: :gen_server.try_handle_call/4",
+        "Last message (from #PID<0.200.0>): {:check, %{user: \"a\", password: \"O01CANARY-msg\"}}",
+        "State: %{secret: \"O01CANARY-st\"}",
+        "Client #PID<0.200.0> is alive",
+        "05:41:46.287 [error] GenServer Shop.Auth terminating",
+        "** (MatchError) no match of right hand side value: %{token: \"O01CANARY-match\"}",
+        "    (shop 0.1.0) lib/shop/auth.ex:7: Shop.Auth.go/1",
+        "    (stdlib 8.1.3) gen_server.erl:2381: :gen_server.try_handle_call/4",
+        "Last message: :go",
+        "State: %{}",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let o = recognise(&lines);
+    assert_partition(&o, &lines);
+    assert_no_canary(&o, &lines, "masked crash");
+    let mut explained = 0;
+    for e in o.entries() {
+        if let Some(x) = display::explanation(e) {
+            explained += 1;
+            assert!(!x.title.contains(CANARY), "{}", x.title);
+            assert!(!x.body.contains(CANARY), "{}", x.body);
+        }
+    }
+    assert!(explained >= 1, "the MatchError is explained");
+}

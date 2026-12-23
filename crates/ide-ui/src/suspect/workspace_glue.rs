@@ -98,6 +98,8 @@ impl SuspectUi {
                     "args": r.args,
                     "count": r.clauses.len(),
                 })),
+                "mismatch": s.mismatch,
+                "notes": s.notes,
                 "offers": s.offers.iter().map(|o| serde_json::json!({
                     "title": o.title,
                     "badge": o.badge(),
@@ -354,7 +356,7 @@ fn notice_of(f: &Found) -> FailedNotice {
         text.push_str(": ");
         text.push_str(r);
     }
-    let msg = notice_message(&s.message);
+    let msg = ide_output::mask::mask_text(&notice_message(&s.message)).into_owned();
     if !msg.is_empty() {
         text.push_str(if reported.is_some() { ", " } else { ": " });
         text.push_str(&msg);
@@ -983,6 +985,21 @@ impl Workspace {
                 cx,
             ),
             Command::AddDependency { package } => self.open_package(package, window, cx),
+            Command::RebuildDependency { dep } => {
+                let Some(root) = self.root.clone() else {
+                    return;
+                };
+                let args = ide_mix::deps_build::rebuild_args(&dep).to_vec();
+                let hook = ide_mix::deps_build::rebuild_hook(&root, &dep);
+                self.run_mix_with(
+                    JobKind::DepsCompile,
+                    args,
+                    format!("Rebuild {dep}").into(),
+                    Some(hook),
+                    window,
+                    cx,
+                )
+            }
             Command::RunMigrations => self.run_mix(
                 JobKind::Task("ecto.migrate".into()),
                 Vec::new(),

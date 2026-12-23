@@ -348,6 +348,8 @@ pub enum SpecField {
     Table,
     /// A field (its index).
     Field(usize),
+    /// The field list as a whole (shown in the footer, not under a row).
+    Fields,
     /// The migration name.
     Migration,
     /// The task or its arguments.
@@ -552,6 +554,16 @@ impl GenSpec {
         if g.has_fields() {
             for FieldError { index, message } in fields::validate(&self.fields) {
                 errs.push(err(SpecField::Field(index), message));
+            }
+            // phx.gen.live, phx.gen.html and phx.gen.json stop with "No attributes
+            // provided" when given none, so say so before Preview copies the project.
+            if matches!(g, Generator::Live | Generator::Html | Generator::Json)
+                && self.fields.iter().all(fields::is_blank)
+            {
+                errs.push(err(
+                    SpecField::Fields,
+                    "Add at least one field, e.g. name:string".into(),
+                ));
             }
         }
         if matches!(g, Generator::Migration) {
@@ -760,6 +772,29 @@ mod tests {
                 "Admin"
             ]
         );
+    }
+
+    #[test]
+    fn a_resource_needs_a_field() {
+        let c = Checks::default();
+        for g in [Generator::Live, Generator::Html, Generator::Json] {
+            let mut s = live();
+            s.generator = g.clone();
+            s.fields = vec![Field::new("", "string")];
+            assert!(fields::is_blank(&s.fields[0]), "{g:?}");
+            let e = s.command(&c).unwrap_err();
+            assert_eq!(e.len(), 1, "{g:?}: {e:?}");
+            assert_eq!(e[0].field, SpecField::Fields);
+            s.fields.clear();
+            assert!(s.command(&c).is_err(), "{g:?} with no rows");
+        }
+        // A schema or a context alone may have no fields (Phoenix accepts that).
+        for g in [Generator::Schema, Generator::Context] {
+            let mut s = live();
+            s.generator = g.clone();
+            s.fields.clear();
+            assert!(s.command(&c).is_ok(), "{g:?}");
+        }
     }
 
     #[test]

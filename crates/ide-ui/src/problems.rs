@@ -223,6 +223,9 @@ pub enum ProblemsEvent {
     Run(Tool),
     /// Cancel the tool's run.
     Cancel(Tool),
+    /// Rebuild the dependency the tool's last run could not compile, then run it again
+    /// (ADR 1001).
+    Rebuild(Tool),
     /// Go to Suspect for the problem at this position (O-02): its message.
     Suspect(PathBuf, TextPos, SharedString),
 }
@@ -240,6 +243,9 @@ pub struct ToolState {
     pub failed: bool,
     /// Why it cannot run (untrusted, no toolchain).
     pub blocked: Option<SharedString>,
+    /// The last run failed on this dependency: (name, what happened, in plain words), for
+    /// the Rebuild button (ADR 1001).
+    pub rebuild: Option<(SharedString, SharedString)>,
 }
 
 /// The checks' own documentation, by module (`Credo.Check.Warning.IoInspect`,
@@ -493,6 +499,7 @@ impl ProblemsPanel {
                 "last": t.last.as_ref().map(|s| s.as_ref()),
                 "failed": t.failed,
                 "blocked": t.blocked.as_ref().map(|s| s.as_ref()),
+                "rebuild": t.rebuild.as_ref().map(|(d, _)| d.as_ref()),
             })
         };
         let by: serde_json::Map<String, serde_json::Value> = Producer::ALL
@@ -862,6 +869,20 @@ impl ProblemsPanel {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProblemsEvent::Run(tool)))),
             }
         };
+        // A dependency Mix could not compile: Rebuild it (ADR 1001), next to Run.
+        let rebuild = st
+            .rebuild
+            .as_ref()
+            .filter(|_| st.running.is_none() && st.blocked.is_none())
+            .map(|(dep, words)| {
+                Button::new(("problems-rebuild", id))
+                    .label(format!("Rebuild {dep}"))
+                    .icon(Icon::new(gpui_kit::assets::IconName::RotateCcw))
+                    .ghost()
+                    .xsmall()
+                    .tooltip(words.clone())
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProblemsEvent::Rebuild(tool))))
+            });
         div()
             .flex()
             .items_center()
@@ -879,6 +900,7 @@ impl ProblemsPanel {
                     .text_color(c)
                     .child(t)
             }))
+            .children(rebuild)
             .child(button)
             .into_any_element()
     }

@@ -1146,6 +1146,13 @@ Use a project that depends on `credo` and `dialyxir` (the fixture
     back on.
 11. Open a folder you have not trusted that depends on Credo. Saving runs nothing, and the
     Run buttons are disabled with "Trust this folder to run project code".
+12. **A first run cut short.** In a fresh copy of `lint_demo` with `mix deps.get` done but
+    nothing compiled, run **Run Credo** and force-quit Iridis (Activity Monitor → Force Quit) while the RUN
+    dock says it compiles the dependencies. Reopen the folder and run **Run Credo** again.
+    Either Credo finishes as usual, or the Credo row in Problems says "failed: the dependency
+    erlex did not compile" and has a **Rebuild erlex** button, whose tooltip says what was
+    left half written. Click it: the rebuild runs in the RUN dock, and Credo runs again
+    and lists `IoInspect`.
 
 - Screenshots from Linux, both themes: `img/c22-problems-*.png` (Credo and Dialyzer entries
   and the details pane), `img/c22-filter-*.png` (the Credo Filter menu),
@@ -1257,10 +1264,16 @@ the steps say (for example `cp -R crates/ide-suspect/tests/corpus/cases/unused_v
    Mix tasks".
 8. **Keys.** Up, Down, Enter and Escape work in the card. F4 (fn F4 on a laptop keyboard) with nothing to go to
    says so in the status bar.
+9. **Secrets stay masked.** Add `function_clause_secret`, open
+   `test/o02/secret_clause_test.exs` and run **Run Tests in Current File**. In TEST
+   RESULTS the failure shows `password: **masked**`, and **Go to Suspect** opens line 5
+   with a card whose arguments show `password: **masked**`. The fixes do not contain the
+   password either.
 
 - Screenshots from Linux, both themes:
   - `img/o02-ctrl-dot-*.png`: the list with quick fixes first;
   - `img/o02-function-clause-*.png`: the clauses, with the failing guard highlighted;
+  - `img/o02-function-clause-secret-*.png`: a `password:` argument masked on the card (ADR 1000);
   - `img/o02-recompile-failed-*.png` and `img/o02-recompile-suspect-*.png`: the banner, and
     its Go to Suspect;
   - `img/o02-missing-end-card-*.png`, `img/o02-fix-preview-*.png` and

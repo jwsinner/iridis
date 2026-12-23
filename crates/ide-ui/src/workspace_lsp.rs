@@ -65,6 +65,7 @@ impl LspUi {
                     }
                     ProblemsEvent::Run(tool) => this.lint_run(*tool, cx),
                     ProblemsEvent::Cancel(tool) => this.lint_cancel(Some(*tool), cx),
+                    ProblemsEvent::Rebuild(tool) => this.lint_rebuild(*tool, cx),
                     ProblemsEvent::Suspect(path, at, message) => {
                         this.suspect_problem(path.clone(), *at, message.to_string(), window, cx)
                     }

@@ -83,6 +83,27 @@ pub struct Shown {
     pub explanation: Option<Explanation>,
 }
 
+impl Shown {
+    /// What the card may show (ADR 1000): every runtime value masked by the rule the
+    /// debugger and O-01 use ([`ide_output::mask`]): the message and title, the clause
+    /// comparison's arguments ([`ClauseReport::masked`]), the value against its pattern, the
+    /// notes and the explanation. The suspect line, the heads and the fixes are the
+    /// project's own text. Masking twice changes nothing.
+    pub fn masked(mut self) -> Shown {
+        use ide_output::mask::{mask_explanation, mask_text};
+        let m = |s: &str| mask_text(s).into_owned();
+        self.title = m(&self.title).into();
+        self.message = m(&self.message).into();
+        self.clauses = self.clauses.as_ref().map(ClauseReport::masked);
+        self.mismatch = self.mismatch.map(|(p, v)| (m(&p), m(&v)));
+        for n in &mut self.notes {
+            *n = m(n);
+        }
+        self.explanation = self.explanation.map(mask_explanation);
+        self
+    }
+}
+
 /// What the card asks the workspace for.
 pub enum CardEvent {
     /// Closed.
@@ -110,8 +131,9 @@ impl Focusable for SuspectCard {
 }
 
 impl SuspectCard {
-    /// A card for `shown`.
+    /// A card for `shown` (masked: [`Shown::masked`]).
     pub fn new(shown: Shown, cx: &mut Context<Self>) -> Self {
+        let shown = shown.masked();
         Self {
             selected: first_enabled(&shown.offers),
             shown,
@@ -128,6 +150,7 @@ impl SuspectCard {
     /// Replaces what it shows (the helper's clause comparison arrived), keeping the choice
     /// when the offers are the same.
     pub fn set(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        let shown = shown.masked();
         if shown.offers.len() != self.shown.offers.len() {
             self.selected = first_enabled(&shown.offers);
         }

@@ -311,6 +311,9 @@ pub struct ProjectServices {
     formatter_status: SharedString,
     /// The ExUnit formatter is prepared (test runs can start), or why not.
     formatter_ready: Result<(), SharedString>,
+    /// The formatter is being prepared for a usable toolchain: runs asked for now can wait
+    /// for it (ADR 1002).
+    formatter_preparing: bool,
     semantic: bool,
     tasks: Vec<Task<()>>,
     poll: Option<Task<()>>,
@@ -366,6 +369,7 @@ impl ProjectServices {
             formatter_ready: Err(SharedString::new_static(
                 "Waiting for the project's toolchain",
             )),
+            formatter_preparing: false,
             semantic: false,
             tasks: Vec::new(),
             poll: None,
@@ -474,6 +478,7 @@ impl ProjectServices {
         self.expert_status = "stopped (trust revoked)".into();
         self.formatter_status = "—".into();
         self.formatter_ready = Err("Waiting for the project's toolchain".into());
+        self.formatter_preparing = false;
         cx.emit(ServicesEvent::Runnable);
         to_stop.len()
     }
@@ -528,6 +533,16 @@ impl ProjectServices {
             Ok(()) => Ok(ctx),
             Err(why) => Err(why.clone()),
         }
+    }
+
+    /// Whether test runs cannot start yet but will by themselves (ADR 1002): the folder is
+    /// trusted and its toolchain is being resolved, or the IDE's ExUnit formatter is being
+    /// prepared for a usable one. A run asked for now waits for it instead of being refused.
+    pub fn tests_coming(&self) -> bool {
+        self.trusted()
+            && self.root.is_some()
+            && self.formatter_ready.is_err()
+            && (self.toolchain.is_none() || self.formatter_preparing)
     }
 
     /// Lines for the About/Performance dialog.
@@ -611,6 +626,7 @@ impl ProjectServices {
         self.tasks.clear();
         self.reset_model_state();
         self.formatter_ready = Err("Waiting for the project's toolchain".into());
+        self.formatter_preparing = false;
         cx.emit(ServicesEvent::Runnable);
         let Some(token) = self.token.clone() else {
             self.set_expert(ExpertState::Off("folder not trusted".into()), cx);
@@ -694,6 +710,7 @@ impl ProjectServices {
             ElixirProbe::from_toolchain(&tc),
         )));
         self.formatter_ready = Err("Preparing the IDE's ExUnit formatter".into());
+        self.formatter_preparing = tc.is_usable();
         cx.emit(ServicesEvent::Runnable);
         if !tc.is_usable() {
             let why = tc.summary();
@@ -710,6 +727,7 @@ impl ProjectServices {
     /// `ttw.s4`: a `mix test` can start once the toolchain is resolved and the IDE's ExUnit
     /// formatter is compiled for it (ADR 0092).
     fn formatter_prepared(&mut self, r: Result<Prepared, String>, cx: &mut Context<Self>) {
+        self.formatter_preparing = false;
         match r {
             Ok(p) => {
                 let what = if p.compiled { "compiled" } else { "cached" };

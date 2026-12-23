@@ -1030,6 +1030,32 @@ pub struct ResultsPanel {
 impl EventEmitter<ResultsEvent> for ResultsPanel {}
 
 impl ResultsPanel {
+    /// What TEST RESULTS shows, for the journey probe (ADR 1000): the test, each failure's
+    /// message and sides, ExUnit's report, the captured log and console, and the notes.
+    pub fn journey_json(&self) -> serde_json::Value {
+        let Some(v) = &self.view else {
+            return serde_json::Value::Null;
+        };
+        serde_json::json!({
+            "module": v.module,
+            "name": v.name,
+            "failures": v.failures.iter().map(|f| serde_json::json!({
+                "exception": f.exception,
+                "message": f.message,
+                "left": f.assertion.as_ref().and_then(|a| a.assertion.left.clone()),
+                "right": f.assertion.as_ref().and_then(|a| a.assertion.right.clone()),
+                "expr": f.assertion.as_ref().and_then(|a| a.assertion.expr.clone()),
+            })).collect::<Vec<_>>(),
+            "formatted": v.formatted,
+            "logs": v.logs.text,
+            "console": v.console.as_ref().map(|c| c.text.clone()),
+            "notes": self.notes.iter().flatten().map(|n| serde_json::json!({
+                "title": n.e.title,
+                "body": n.e.body,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
     /// The failure shown, if the test failed (Go to Suspect, O-02).
     pub fn failure(&self) -> Option<View> {
         self.view.clone().filter(|v| !v.failures.is_empty())

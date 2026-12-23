@@ -132,7 +132,10 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   you mean", unused variables, aliases and imports, deprecations, a missing alias or
   `end`, a missing dependency, an error tuple that needs a `case`, a missing clause, a
   private function, and "use the actual value as expected" for a failed assertion. Each
-  fix opens a preview first and applies as one undo step. Ctrl+. (⌘.) now lists quick
+  fix opens a preview first and applies as one undo step. Values under a secret name
+  (`password:`, `token:`, `api_key:` and the like) are masked on the card, in TEST
+  RESULTS and on crash cards, as in the debugger. A value holding one is never written
+  into a test. Ctrl+. (⌘.) now lists quick
   fixes first, Iridis's and Expert's, then refactorings. No AI is involved: every
   suggestion comes from what Elixir printed, the stack, the parse or the index.
 - **Import from Neovim.** Bring your Neovim mappings, leader and options. Iridis runs
@@ -149,7 +152,8 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   view you're in. Coming from Neovim? See [neovim.md](neovim.md).
 - **Generators, previewed.** `phx.gen.*`, `ecto.gen.migration` and Igniter tasks run on a
   scratch copy first. You see the diff, untick files you don't want, and apply the rest
-  as one undoable step.
+  as one undoable step. The copy keeps your `.env` and `config/*.secret.exs` only while
+  a preview runs.
 - **New Project.** Mix, Phoenix and Igniter projects from a set of options, in the spirit
   of Spring Initializr. Iridis shows the exact command before it runs it.
 - **Hex packages.** Search Hex, read a package's docs, and add or remove a dependency.

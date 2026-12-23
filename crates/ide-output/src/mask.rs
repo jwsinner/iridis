@@ -100,6 +100,18 @@ pub fn mask_text(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// An N-01 explanation with the values it quotes masked (a `MatchError`'s "Here it was
+/// `…`" quotes the value; ADR 1000).
+pub fn mask_explanation(mut e: ide_mix::explain::Explanation) -> ide_mix::explain::Explanation {
+    if let Cow::Owned(t) = mask_text(&e.title) {
+        e.title = t;
+    }
+    if let Cow::Owned(b) = mask_text(&e.body) {
+        e.body = b;
+    }
+    e
+}
+
 /// A field name ending at a key separator that starts at `i`: `name: v` (an atom key),
 /// `"name" => v`, `name=v`. Returns the name and where the value starts.
 fn key_at(text: &str, i: usize) -> Option<(&str, usize)> {

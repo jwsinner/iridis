@@ -29,6 +29,11 @@
 //! - **Left out:** `.git` and `node_modules` anywhere; `_build`, `deps`, `doc`, `cover`,
 //!   `.elixir_ls`, `.expert` and `.lexical` in the project root and in umbrella apps.
 //!   Generators write sources; none of these.
+//! - **Secrets are copied for the run only** (ADR 1005): `.env`, `.env.*`, `.envrc` and
+//!   `*.secret.exs` are copied afresh by every prepare, are never recorded in `mirror`, and
+//!   are deleted when the [`Scratch`] is dropped (the preview's change set already holds
+//!   any bytes a generator wrote to them). Their paths are listed in `secrets` first, so
+//!   copies left by a crash mid-preview are deleted by the next prepare of any project.
 //! - The working directory is two levels below the cache entry, so a `mix.exs` Mix might
 //!   look for above the project (`../../mix.exs`, the umbrella check) is ours, and absent.
 
@@ -52,6 +57,13 @@ const SKIP_IN_MIX_ROOT: &[&str] = &[
     ".expert",
     ".lexical",
 ];
+
+/// Whether a project file holds secrets by its name (a dotenv file, direnv's `.envrc`, or
+/// Phoenix's `config/*.secret.exs`): the scratch keeps a copy only while a preview runs.
+pub fn holds_secrets(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name == ".env" || name.starts_with(".env.") || name == ".envrc" || name.ends_with(".secret.exs")
+}
 
 /// A scratch entry unused for this long is removed by the next [`Scratch::prepare`].
 pub const STALE_AFTER: Duration = Duration::from_secs(14 * 24 * 3600);
@@ -90,6 +102,8 @@ pub struct SetupStats {
     pub files: usize,
     /// Of those, copied this time (the rest were up to date).
     pub copied: usize,
+    /// Of the copied, files that hold secrets ([`holds_secrets`]): copied for every run.
+    pub secrets: usize,
     /// Bytes copied.
     pub bytes: u64,
     /// Scratch files removed (made by the last preview, or gone from the project).
@@ -127,6 +141,25 @@ pub struct Scratch {
     pub(crate) base: BTreeMap<String, Mirror>,
     stats: SetupStats,
     _lock: File,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Before the lock is released (fields drop after this).
+        remove_secrets(&self.entry, &self.dir);
+    }
+}
+
+/// Deletes the secret copies an entry lists in `secrets`, then the list.
+fn remove_secrets(entry: &Path, dir: &Path) {
+    let list = entry.join("secrets");
+    let Ok(text) = fs::read_to_string(&list) else {
+        return;
+    };
+    for rel in text.lines().filter(|l| !l.is_empty()) {
+        let _ = fs::remove_file(dir.join(rel));
+    }
+    let _ = fs::remove_file(&list);
 }
 
 /// What the walk found.
@@ -404,13 +437,24 @@ impl Scratch {
                 Err(_) => fs::create_dir_all(&p)?,
             }
         }
+        // Listed before they are copied, so a crash cannot leave a copy nobody deletes.
+        let secrets: Vec<&String> = src.files.keys().filter(|r| holds_secrets(r)).collect();
+        stats.secrets = secrets.len();
+        if !secrets.is_empty() {
+            let mut list = String::new();
+            for r in &secrets {
+                list.push_str(r);
+                list.push('\n');
+            }
+            fs::write(entry.join("secrets"), list)?;
+        }
         let mut base = BTreeMap::new();
         for (rel, meta) in &src.files {
             let from = project.join(rel);
             let to = dir.join(rel);
             let (len, mtime) = (meta.len(), meta.modified().ok());
             let cur = fs::symlink_metadata(&to).ok();
-            let up_to_date = match (old.get(rel), &cur) {
+            let up_to_date = match (old.get(rel).filter(|_| !holds_secrets(rel)), &cur) {
                 (Some(m), Some(c)) => {
                     m.len == len
                         && m.mtime == mtime
@@ -444,7 +488,12 @@ impl Scratch {
             );
         }
         stats.files = base.len();
-        write_mirror(&entry.join("mirror"), &base)?;
+        let kept: BTreeMap<String, Mirror> = base
+            .iter()
+            .filter(|(r, _)| !holds_secrets(r))
+            .map(|(r, m)| (r.clone(), *m))
+            .collect();
+        write_mirror(&entry.join("mirror"), &kept)?;
         link_deps(project, &dir, mix_env, &mut stats)?;
         stats.elapsed = t0.elapsed();
         Ok(Scratch {
@@ -564,6 +613,17 @@ fn sweep(cache: &Path, older: Duration) {
     for e in rd.flatten() {
         let lock = e.path().join("lock");
         let Ok(m) = fs::metadata(&lock) else { continue };
+        // Secret copies a crash left behind (an entry in use deletes its own on drop).
+        if e.path().join("secrets").is_file()
+            && let Ok(f) = File::open(&lock)
+            && f.try_lock().is_ok()
+        {
+            let w = e.path().join("w");
+            if let Some(dir) = fs::read_dir(&w).ok().and_then(|mut d| d.next()?.ok()) {
+                remove_secrets(&e.path(), &dir.path());
+            }
+            drop(f);
+        }
         let old = m
             .modified()
             .ok()
@@ -660,6 +720,58 @@ mod tests {
         // The project was never written.
         assert!(p.join("_build/dev/lib/p/ebin/p.app").is_file());
         assert!(!p.join("lib/new.ex").exists());
+    }
+
+    #[test]
+    fn secrets_are_copied_for_the_run_only() {
+        let d = TempDir::new("scratch-secrets");
+        let p = project(&d);
+        d.write("p/.env", "DB_PASSWORD=x\n");
+        d.write("p/config/prod.secret.exs", "import Config\n");
+        d.write("p/.env.example", "DB_PASSWORD=\n");
+        let cache = d.path().join("cache");
+        for (rel, yes) in [
+            (".env", true),
+            ("apps/a/.env.local", true),
+            (".envrc", true),
+            ("config/prod.secret.exs", true),
+            ("config/prod.exs", false),
+            ("lib/env.ex", false),
+        ] {
+            assert_eq!(holds_secrets(rel), yes, "{rel}");
+        }
+        let s = Scratch::prepare(&p, &cache, "dev").unwrap();
+        let (w, entry) = (s.dir().to_path_buf(), s.entry().to_path_buf());
+        // There while the generator runs, and part of what a change is compared with.
+        assert_eq!(
+            fs::read_to_string(w.join(".env")).unwrap(),
+            "DB_PASSWORD=x\n"
+        );
+        assert!(w.join("config/prod.secret.exs").is_file());
+        assert!(s.base.contains_key(".env"));
+        let mirror = fs::read_to_string(entry.join("mirror")).unwrap();
+        assert!(mirror.lines().any(|l| l.ends_with(" lib/p.ex")), "{mirror}");
+        assert!(
+            !mirror.contains(".env") && !mirror.contains("secret"),
+            "{mirror}"
+        );
+        drop(s);
+        for gone in [".env", ".env.example", "config/prod.secret.exs"] {
+            assert!(!w.join(gone).exists(), "{gone} kept after the preview");
+        }
+        assert!(!entry.join("secrets").exists());
+        assert!(w.join("lib/p.ex").is_file());
+        // Copied again for the next run.
+        let s = Scratch::prepare(&p, &cache, "dev").unwrap();
+        assert!(w.join(".env").is_file());
+        drop(s);
+        // What a crash mid-preview leaves (no drop): the next prepare of any project
+        // deletes it.
+        fs::write(w.join(".env"), "DB_PASSWORD=x\n").unwrap();
+        fs::write(entry.join("secrets"), ".env\n").unwrap();
+        sweep(&cache, STALE_AFTER);
+        assert!(!w.join(".env").exists());
+        assert!(w.join("lib/p.ex").is_file());
     }
 
     #[test]

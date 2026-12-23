@@ -74,6 +74,24 @@ pub struct ClauseReport {
 }
 
 impl ClauseReport {
+    /// The report as it may be shown (ADR 1000): every argument masked by the rule the
+    /// debugger and O-01 use ([`ide_output::mask`]): the values of secret-named fields
+    /// (`password: "…"`, `"api_key" => …`) and URL passwords; and an argument whose
+    /// parameter any clause names with a secret word (`def login(user, password)`, `secret
+    /// = %{}`) masked whole, like the debugger masks a variable by its name. The heads are
+    /// the source's text and stay as they are (their marks are ranges into them).
+    pub fn masked(&self) -> ClauseReport {
+        let mut r = self.clone();
+        for (i, a) in r.args.iter_mut().enumerate() {
+            if self.clauses.iter().any(|c| param_is_secret(&c.head, i)) {
+                *a = ide_output::mask::MASK.to_owned();
+            } else if let std::borrow::Cow::Owned(m) = ide_output::mask::mask_text(a) {
+                *a = m;
+            }
+        }
+        r
+    }
+
     /// Certain when every clause's comparison was complete.
     pub fn label(&self) -> Label {
         let who = match self.evidence {
@@ -93,6 +111,66 @@ impl ClauseReport {
             Label::certain(who)
         }
     }
+}
+
+/// Whether argument `i` of the clause head `head` (`def login(user, password)`) binds a
+/// variable with a secret name: the argument itself, or either side of a top-level `=`
+/// (`%{} = secret`, `token = %Tok{}`), leading underscores ignored.
+fn param_is_secret(head: &str, i: usize) -> bool {
+    let Some(open) = head.find('(') else {
+        return false;
+    };
+    let Some((args, _)) = split_args(head, open) else {
+        return false;
+    };
+    let Some(arg) = args.get(i).map(|r| &head[r.clone()]) else {
+        return false;
+    };
+    let names = match top_level_match(arg) {
+        Some((l, r)) => vec![l, r],
+        None => vec![arg],
+    };
+    names.into_iter().any(|n| {
+        let n = n.trim().trim_start_matches('_');
+        !n.is_empty()
+            && n.starts_with(|c: char| c.is_ascii_lowercase())
+            && n.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && ide_output::mask::is_secret_name(n)
+    })
+}
+
+/// The two sides of a top-level ` = ` in a pattern (not `==`, `=>`, `<=`, `>=`, `!=`).
+fn top_level_match(arg: &str) -> Option<(&str, &str)> {
+    let b = arg.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            match c {
+                b'\\' => i += 1,
+                b'"' => in_str = false,
+                _ => {}
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b'=' if depth == 0
+                    && b.get(i + 1)
+                        .is_none_or(|n| !matches!(n, b'=' | b'>' | b'~'))
+                    && (i == 0 || !matches!(b[i - 1], b'=' | b'<' | b'>' | b'!')) =>
+                {
+                    return Some((&arg[..i], &arg[i + 1..]));
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// What Elixir's blame says.
@@ -707,5 +785,28 @@ mod tests {
             "{after}"
         );
         assert_eq!(line, 7);
+    }
+
+    #[test]
+    fn shown_arguments_are_masked_like_the_debugger_masks_them() {
+        const LOGIN: &str = "no function clause matching in Shop.login/2\n\nThe following arguments were given to Shop.login/2:\n\n    # 1\n    %{email: \"a@b\", password: \"hunter2\"}\n\n    # 2\n    \"s3cr3t\"\n\nAttempted function clauses (showing 1 out of 1):\n\n    def login(%{email: email} = params, -nil-)\n";
+        let b = parse_blame(LOGIN).unwrap();
+        let r = from_blame(&b, None);
+        assert_eq!(r.args[0], "%{email: \"a@b\", password: \"hunter2\"}");
+        let m = r.masked();
+        assert_eq!(m.args[0], "%{email: \"a@b\", password: **masked**}");
+        assert_eq!(m.args[1], "\"s3cr3t\"", "the head names no secret here");
+        assert_eq!(m.clauses, r.clauses, "the heads are the source's");
+        // A parameter named like a secret masks its argument whole.
+        let mut named = r.clone();
+        named.clauses[0].head = "def login(params, _password)".into();
+        assert_eq!(named.masked().args[1], "**masked**");
+        named.clauses[0].head = "def login(params, %{} = api_token)".into();
+        assert_eq!(named.masked().args[1], "**masked**");
+        named.clauses[0].head = "def login(params, nil) when params == %{}".into();
+        assert_eq!(named.masked().args[1], "\"s3cr3t\"");
+        assert!(param_is_secret("def f(a, secret = %S{})", 1));
+        assert!(!param_is_secret("def f(a, x == 1)", 1));
+        assert!(!param_is_secret("Demo.add/2 at line 3", 0));
     }
 }

@@ -358,3 +358,90 @@ fn untrusted_runs_nothing_and_a_cancelled_run_stops() {
     );
     assert!(t0.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+#[ignore = "needs Elixir on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
+fn an_interrupted_dependency_build_is_named_and_rebuilt() {
+    use ide_mix::deps_build::{BuildState, failed_dependency, inspect, rebuild_request};
+    if !enabled() {
+        return;
+    }
+    let e = env("interrupted");
+    // The first Run Credo of a project whose dependencies were fetched, not compiled.
+    let _ = std::fs::remove_dir_all(e.root.join("_build"));
+    let src = e.root.join("deps/erlex/src");
+    let parser = src.join("erlex_parser.erl");
+    for f in ["erlex_parser.erl", "erlex_lexer.erl"] {
+        let _ = std::fs::remove_file(src.join(f));
+    }
+    let dep = e.linters.credo.as_ref().unwrap();
+    let h = e
+        .queue
+        .submit(&e.token, &e.tc, credo_request(dep, &Scope::Project))
+        .unwrap();
+    // Stopped as the IDE stops its jobs (SIGTERM, then SIGKILL after the grace period)
+    // while yecc writes the parser.
+    let deadline = Instant::now() + T;
+    while !parser.exists() && Instant::now() < deadline && h.wait(Duration::ZERO).is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.cancel();
+    let rec = h.wait(Duration::from_secs(10)).unwrap();
+    assert!(
+        matches!(rec.outcome, Outcome::Cancelled { .. }),
+        "{:?}",
+        rec.outcome
+    );
+    let state = inspect(&e.root, "erlex");
+    eprintln!("after the stop: {state:?}");
+    if state == BuildState::Unknown {
+        // The stop missed the write this time: leave the half-written parser it leaves
+        // when it lands (the first 36 KB of 130 KB, written, never marked finished).
+        let t = std::fs::read(&parser).unwrap_or_default();
+        std::fs::write(&parser, &t[..t.len().min(36_317)]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&parser)
+            .unwrap()
+            .set_modified({
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap();
+                std::time::UNIX_EPOCH + Duration::new(now.as_secs(), 123_456_789)
+            })
+            .unwrap();
+        let _ = std::fs::remove_file(e.root.join("_build/dev/lib/erlex/.mix/compile.yecc"));
+    }
+    assert_eq!(
+        inspect(&e.root, "erlex"),
+        BuildState::Interrupted(vec!["src/erlex_parser.erl".into()])
+    );
+    // Every later run fails, and says which dependency.
+    let h = e
+        .queue
+        .submit(&e.token, &e.tc, credo_request(dep, &Scope::Project))
+        .unwrap();
+    let rec = h.wait(T).unwrap();
+    let out = text(&h, None);
+    assert!(!rec.outcome.success(), "{out}");
+    assert_eq!(failed_dependency(&out).as_deref(), Some("erlex"), "{out}");
+    // The rebuild repairs it; Credo then runs.
+    let h = e
+        .queue
+        .submit(
+            &e.token,
+            &e.tc,
+            rebuild_request(&e.root, "erlex", &dep.mix_env),
+        )
+        .unwrap();
+    let rec = h.wait(T).unwrap();
+    assert!(rec.outcome.success(), "rebuild: {}", text(&h, None));
+    assert_eq!(inspect(&e.root, "erlex"), BuildState::Unknown);
+    let (issues, _) = run_credo(&e, Scope::Project);
+    assert!(
+        issues.iter().any(
+            |i| matches!(&i.kind, IssueKind::Credo { check, .. } if check.ends_with("IoInspect"))
+        ),
+        "{issues:?}"
+    );
+}
