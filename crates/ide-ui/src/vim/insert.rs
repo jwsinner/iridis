@@ -1,0 +1,572 @@
+//! Insert and replace mode (ADR 0672). The editor types ordinary keys itself (with its
+//! completion and auto-pairs); the engine handles Esc, the `<C-…>` keys Vim gives a meaning,
+//! and typing replayed keys. At Esc the session's text becomes an [`InsertRecord`] for `.`,
+//! a count's copies and a block insert's other lines go in, and the change collapses into
+//! one undo step.
+
+use ide_doc::Rope;
+
+use super::engine::{BlockInsert, Ctx, Dot, Effect, Input, InsertRecord, InsertSession, Mode, Vim};
+use super::indent;
+use super::keys::{Code, Key};
+use super::mapping::{Lookup, MapMode};
+use super::text::{Class, Text};
+
+/// Internal: apply a `.` replay's insert record (queued when the replay enters insert mode).
+pub(super) const APPLY_RECORD: Key = Key::special(Code::F(200));
+/// Internal: a `.` replay is over.
+pub(super) const DOT_END: Key = Key::special(Code::F(201));
+
+/// The `<C-…>` keys insert mode takes from the editor.
+const INSERT_CTRL: &str = "orwutdnph[";
+
+/// What changed between the session's start and now, around where typing began.
+pub(super) fn record(before: &Rope, after: &Rope, start: usize) -> InsertRecord {
+    let (s, ea, eb) = super::engine::diff(before, after);
+    if s == ea && s == eb {
+        return InsertRecord::default();
+    }
+    let start = start.min(before.len());
+    let lo = s.min(start);
+    let hi_a = ea.max(start);
+    let hi_b = (eb + (hi_a - ea)).min(after.len());
+    let tb = Text::new(before);
+    let ta = Text::new(after);
+    InsertRecord {
+        back: tb.slice(lo..start).chars().count(),
+        fwd: tb.slice(start..hi_a).chars().count(),
+        text: ta.slice(lo..hi_b),
+    }
+}
+
+/// The text of lines `first..=last` with `text` put in at a block insert's column: the
+/// span it replaces and the new text. `skip_first`: the first line has it already.
+fn block_lines(t: &Text, b: BlockInsert, text: &str, skip_first: bool) -> Option<(std::ops::Range<usize>, String)> {
+    let first = if skip_first { b.first + 1 } else { b.first };
+    let last = b.last.min(t.last_line());
+    if first > last {
+        return None;
+    }
+    let span = t.line_start(first)..t.line_end(last);
+    let mut out = String::new();
+    for l in first..=last {
+        if l > first {
+            out.push('\n');
+        }
+        let line = t.line_text(l);
+        let len = line.chars().count();
+        if b.to_eol {
+            out.push_str(&line);
+            out.push_str(text);
+        } else if len < b.col {
+            out.push_str(&line);
+            if b.append {
+                out.push_str(&" ".repeat(b.col - len));
+                out.push_str(text);
+            }
+        } else {
+            let at: usize = line.chars().take(b.col).map(char::len_utf8).sum();
+            out.push_str(&line[..at]);
+            out.push_str(text);
+            out.push_str(&line[at..]);
+        }
+    }
+    Some((span, out))
+}
+
+impl Vim {
+    /// Takes the text insert mode began with, once the command's effects are applied.
+    pub(super) fn snapshot(&mut self, text: &Rope) {
+        if matches!(self.mode, Mode::Insert | Mode::Replace)
+            && let Some(s) = &mut self.insert
+            && s.at_start.is_none()
+        {
+            s.at_start = Some(text.clone());
+        }
+    }
+
+    /// The fast path: an insert-mode key the editor types with nothing for Vim to do (no
+    /// mapping, not a key insert mode takes). The adapter lets it through untouched, so
+    /// typing costs what it costs with Vim off.
+    pub fn passthrough(&mut self, key: Key, text: &Rope) -> bool {
+        if self.mode != Mode::Insert || !self.queue.is_empty() || !self.held.is_empty() {
+            return false;
+        }
+        let Some(s) = &self.insert else {
+            return false;
+        };
+        if s.ctrl_r || key.is_escape() {
+            return false;
+        }
+        if key.ctrl && !key.alt && !key.cmd && key.char().is_some_and(|c| INSERT_CTRL.contains(c)) {
+            return false;
+        }
+        if self.mappings.any(MapMode::Insert) && !matches!(self.mappings.lookup(MapMode::Insert, &[key]), Lookup::None) {
+            return false;
+        }
+        self.snapshot(text);
+        if let Some((_, keys)) = &mut self.recording {
+            keys.push(key);
+        }
+        true
+    }
+
+    /// Enters insert mode at `at`; a count repeats what is typed (`3ifoo<Esc>`).
+    pub(super) fn start_insert(&mut self, ctx: &Ctx, at: usize) {
+        let count = self.pend.count().unwrap_or(1);
+        self.start_insert_with(ctx, at, count);
+    }
+
+    /// Enters insert mode at `at`, the text typed going in `count` times.
+    pub(super) fn start_insert_with(&mut self, ctx: &Ctx, at: usize, count: usize) {
+        self.begin_change(ctx);
+        self.mode = Mode::Insert;
+        self.cursor = at;
+        self.expected = Some(at);
+        self.curswant = None;
+        self.emit(Effect::Cursor(at));
+        self.insert = Some(InsertSession {
+            start: at,
+            at_start: None,
+            count: count.clamp(1, 10_000),
+            repeat_prefix: String::new(),
+            replaced: Vec::new(),
+            block: None,
+            one_command: false,
+            ctrl_r: false,
+        });
+        self.finish_command();
+        if self.dot_insert.is_some() {
+            // `.`: the recorded text goes in on the next step, against the text as it is
+            // then (after this command's own edits).
+            self.queue.push_front(Input {
+                key: APPLY_RECORD,
+                remap: false,
+                replay: true,
+                mapped: true,
+            });
+        }
+    }
+
+    /// `R`.
+    pub(super) fn start_replace(&mut self, ctx: &Ctx) {
+        self.start_insert(ctx, self.cursor);
+        self.mode = Mode::Replace;
+    }
+
+    /// `.`: the last change again, with a new count if one is typed.
+    pub(super) fn repeat(&mut self, ctx: &Ctx) {
+        let Some(dot) = self.dot.clone() else {
+            self.reset_pending();
+            return;
+        };
+        let count = self.pend.count().or(dot.count);
+        self.reset_pending();
+        let t = Text::new(ctx.text);
+        let mut keys = Vec::new();
+        if let Some(v) = dot.visual {
+            // The same amount of text from the cursor.
+            let l = t.line_of(self.cursor);
+            let last = (l + v.lines - 1).min(t.last_line());
+            let head = match v.kind {
+                super::engine::VisualKind::Line => t.line_start(last),
+                super::engine::VisualKind::Char if v.lines == 1 => {
+                    let mut h = self.cursor;
+                    for _ in 1..v.cols {
+                        if h >= t.last_char(l) {
+                            break;
+                        }
+                        h = t.next(h);
+                    }
+                    h
+                }
+                super::engine::VisualKind::Char => t.at_col(last, v.cols.saturating_sub(1)).min(t.last_char(last)),
+                super::engine::VisualKind::Block => {
+                    let c = t.col(self.cursor) + v.cols - 1;
+                    t.at_col(last, c).min(t.line_end(last))
+                }
+            };
+            self.visual = super::engine::Visual {
+                anchor: self.cursor,
+                head,
+                kind: v.kind,
+                to_eol: v.to_eol,
+            };
+            self.mode = Mode::Visual(v.kind);
+            self.dot_visual = Some(v);
+        } else if let Some(n) = count {
+            keys.extend(n.to_string().chars().map(Key::ch));
+        }
+        keys.extend(dot.keys.iter().copied());
+        keys.push(DOT_END);
+        self.dot_insert = dot.insert.clone();
+        self.replaying_dot = true;
+        for (i, k) in keys.into_iter().enumerate() {
+            self.queue.insert(
+                i,
+                Input {
+                    key: k,
+                    remap: false,
+                    replay: true,
+                    mapped: true,
+                },
+            );
+        }
+    }
+
+    /// A key in insert or replace mode.
+    pub(super) fn insert_key(&mut self, k: Key, ctx: &Ctx) {
+        if k == APPLY_RECORD {
+            self.apply_record(ctx);
+            return;
+        }
+        let t = Text::new(ctx.text);
+        // `<C-r>` waits for a register name.
+        if let Some(s) = &mut self.insert
+            && s.ctrl_r
+        {
+            s.ctrl_r = false;
+            if let Some(c) = k.char().filter(|_| !k.ctrl) {
+                let name = if c == '"' { None } else { Some(c) };
+                if let Some(r) = self.registers.get(name, self.options.unnamedplus, ctx.clipboard) {
+                    let text = r.text;
+                    self.type_text(ctx, &text);
+                }
+            }
+            return;
+        }
+        if k.is_escape() {
+            self.finish_insert(ctx);
+            return;
+        }
+        let engine = self.replaying || !ctx.native_insert || self.mode == Mode::Replace;
+        if k.ctrl && !k.alt && !k.cmd
+            && let Code::Char(c) = k.code
+        {
+            match c {
+                'o' => {
+                    // One normal-mode command, then back here.
+                    self.mode = Mode::Normal;
+                    self.return_to_insert = true;
+                    if let Some(s) = &mut self.insert {
+                        s.one_command = true;
+                    }
+                }
+                'r' => {
+                    if let Some(s) = &mut self.insert {
+                        s.ctrl_r = true;
+                    }
+                }
+                'w' | 'u' => self.delete_back(ctx, &t, c == 'w'),
+                't' | 'd' => self.shift_line(ctx, &t, c == 't'),
+                'n' => self.emit(Effect::Completion(1)),
+                'p' => self.emit(Effect::Completion(-1)),
+                'h' => {
+                    if engine {
+                        self.backspace(ctx, &t);
+                    } else {
+                        self.emit(Effect::Native(Key::special(Code::Backspace)));
+                    }
+                }
+                _ => self.emit(Effect::Native(k)),
+            }
+            return;
+        }
+        if !engine {
+            self.emit(Effect::Native(k));
+            return;
+        }
+        let plain = !k.ctrl && !k.alt && !k.cmd;
+        match k.code {
+            Code::Char(c) if plain => {
+                if self.mode == Mode::Replace {
+                    let l = t.line_of(self.cursor);
+                    if self.cursor < t.line_end(l) {
+                        let old = t.char_at(self.cursor);
+                        let r = self.cursor..t.next(self.cursor);
+                        self.edit(ctx, r.clone(), c.to_string());
+                        if let Some(s) = &mut self.insert {
+                            s.replaced.push(old);
+                        }
+                        self.cursor = r.start + c.len_utf8();
+                        self.expected = Some(self.cursor);
+                        return;
+                    }
+                    if let Some(s) = &mut self.insert {
+                        s.replaced.push(None);
+                    }
+                }
+                self.type_text(ctx, &c.to_string());
+            }
+            Code::Enter => {
+                let l = t.line_of(self.cursor);
+                let indent = if ctx.elixir {
+                    // As `o` would open it, from the line up to the cursor.
+                    let ls = t.line_start(l);
+                    let head = t.slice(ls..self.cursor);
+                    let rope = Rope::from(head.as_str());
+                    indent::after_line(&Text::new(&rope), 0, self.options.shiftwidth)
+                } else {
+                    t.indent(l)
+                };
+                self.type_text(ctx, &format!("\n{indent}"));
+            }
+            Code::Tab => {
+                let sw = self.options.shiftwidth.max(1);
+                let col = t.col(self.cursor);
+                self.type_text(ctx, &" ".repeat(sw - col % sw));
+            }
+            Code::Backspace => self.backspace(ctx, &t),
+            Code::Delete => {
+                if self.cursor < t.len() {
+                    let r = self.cursor..t.next(self.cursor);
+                    self.edit(ctx, r, String::new());
+                }
+            }
+            Code::Left => {
+                let l = t.line_of(self.cursor);
+                if self.cursor > t.line_start(l) {
+                    let c = t.prev(self.cursor);
+                    self.set_cursor(c, t.len());
+                }
+            }
+            Code::Right => {
+                let l = t.line_of(self.cursor);
+                if self.cursor < t.line_end(l) {
+                    let c = t.next(self.cursor);
+                    self.set_cursor(c, t.len());
+                }
+            }
+            Code::Home => {
+                let l = t.line_of(self.cursor);
+                self.set_cursor(t.line_start(l), t.len());
+            }
+            Code::End => {
+                let l = t.line_of(self.cursor);
+                self.set_cursor(t.line_end(l), t.len());
+            }
+            Code::Up | Code::Down => {
+                let l = t.line_of(self.cursor);
+                let target = if k.code == Code::Up { l.checked_sub(1) } else { (l < t.last_line()).then_some(l + 1) };
+                if let Some(tl) = target {
+                    let c = t.at_col(tl, t.col(self.cursor)).min(t.line_end(tl));
+                    self.set_cursor(c, t.len());
+                }
+            }
+            _ => self.emit(Effect::Native(k)),
+        }
+    }
+
+    /// Types `text` at the cursor (an engine edit).
+    fn type_text(&mut self, ctx: &Ctx, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let at = self.cursor.min(ctx.text.len());
+        self.edit(ctx, at..at, text.to_owned());
+        self.cursor = at + text.len();
+        self.expected = Some(self.cursor);
+        self.emit(Effect::Cursor(self.cursor));
+    }
+
+    fn backspace(&mut self, ctx: &Ctx, t: &Text) {
+        if self.cursor == 0 {
+            return;
+        }
+        let p = t.prev(self.cursor);
+        if self.mode == Mode::Replace {
+            // Put back what was replaced; before where `R` began, only move.
+            let restored = self.insert.as_mut().and_then(|s| s.replaced.pop());
+            match restored {
+                Some(Some(old)) => {
+                    self.edit(ctx, p..self.cursor, old.to_string());
+                    self.set_cursor(p, t.len());
+                }
+                Some(None) => {
+                    self.edit(ctx, p..self.cursor, String::new());
+                    self.set_cursor(p, t.len());
+                }
+                None => self.set_cursor(p, t.len()),
+            }
+            return;
+        }
+        self.edit(ctx, p..self.cursor, String::new());
+        self.cursor = p;
+        self.expected = Some(p);
+        self.emit(Effect::Cursor(p));
+    }
+
+    /// `<C-w>` (a word) and `<C-u>` (to the indent) before the cursor.
+    fn delete_back(&mut self, ctx: &Ctx, t: &Text, word: bool) {
+        let c = self.cursor.min(t.len());
+        let l = t.line_of(c);
+        let ls = t.line_start(l);
+        let s = if c == ls {
+            // At a line start: join the line above.
+            if c == 0 {
+                return;
+            }
+            t.prev(c)
+        } else if word {
+            let extra = Self::extra(ctx);
+            let mut b = c;
+            while b > ls && matches!(t.class(t.prev(b), extra), Class::Blank) {
+                b = t.prev(b);
+            }
+            if b > ls {
+                let class = t.class(t.prev(b), extra);
+                while b > ls && t.class(t.prev(b), extra) == class {
+                    b = t.prev(b);
+                }
+            }
+            b
+        } else {
+            let fnb = t.first_non_blank(l);
+            if c > fnb { fnb } else { ls }
+        };
+        if s < c {
+            self.edit(ctx, s..c, String::new());
+            self.cursor = s;
+            self.expected = Some(s);
+            self.emit(Effect::Cursor(s));
+        }
+    }
+
+    /// `<C-t>` / `<C-d>`: the line one shiftwidth in or out, the cursor kept on its text.
+    fn shift_line(&mut self, ctx: &Ctx, t: &Text, right: bool) {
+        let l = t.line_of(self.cursor);
+        let ls = t.line_start(l);
+        let old = t.indent(l);
+        let sw = self.options.shiftwidth;
+        let width = old.chars().map(|c| if c == '\t' { sw } else { 1 }).sum::<usize>();
+        let new_width = if right { (width / sw + 1) * sw } else { width.saturating_sub(1) / sw * sw };
+        let new = " ".repeat(new_width);
+        if new == old {
+            return;
+        }
+        let rel = self.cursor.saturating_sub(ls + old.len());
+        let in_text = self.cursor >= ls + old.len();
+        self.edit(ctx, ls..ls + old.len(), new.clone());
+        let c = if in_text { ls + new.len() + rel } else { ls + new.len() };
+        self.cursor = c;
+        self.expected = Some(c);
+        self.emit(Effect::Cursor(c));
+    }
+
+    /// Esc: the session's text becomes the record for `.`, a count's copies and a block's
+    /// other lines go in, and the cursor steps back one.
+    pub(super) fn finish_insert(&mut self, ctx: &Ctx) {
+        let replace = self.mode == Mode::Replace;
+        let Some(s) = self.insert.take() else {
+            self.mode = Mode::Normal;
+            return;
+        };
+        let t = Text::new(ctx.text);
+        let at_start = s.at_start.clone().unwrap_or_else(|| ctx.text.clone());
+        let rec = record(&at_start, ctx.text, s.start);
+        let mut cursor = self.cursor.min(t.len());
+        let mut last_typed: Option<char> = None;
+        if s.count > 1 && !rec.text.is_empty() && !replace {
+            let piece = format!("{}{}", s.repeat_prefix, rec.text);
+            let copies = piece.repeat(s.count - 1);
+            let at = if s.repeat_prefix.is_empty() { cursor } else { t.line_end(t.line_of(cursor)) };
+            self.edit(ctx, at..at, copies.clone());
+            cursor = at + copies.len();
+            last_typed = copies.chars().last();
+        }
+        if let Some(b) = s.block
+            && rec.back == 0
+            && rec.fwd == 0
+            && !rec.text.is_empty()
+            && !rec.text.contains('\n')
+            && let Some((span, new)) = block_lines(&t, b, &rec.text, true)
+        {
+            self.edit(ctx, span, new);
+        }
+        let prev = last_typed.or_else(|| (cursor > 0).then(|| t.char_at(t.prev(cursor))).flatten());
+        self.end_insert(ctx, &t, cursor, prev, s.block);
+        if !self.replaying_dot
+            && let Some((keys, count)) = self.pending_dot.take()
+            && !keys.is_empty()
+            && (self.change.as_ref().is_some_and(|c| c.steps + c.observed > 0) || !rec.text.is_empty())
+        {
+            self.dot = Some(Dot {
+                keys,
+                count,
+                insert: Some(rec.clone()),
+                visual: self.dot_visual.take(),
+            });
+        }
+        self.pending_dot = None;
+        self.dot_visual = None;
+        self.registers.last_insert = rec.text;
+        self.end_change();
+    }
+
+    /// Normal mode again: the cursor one character back (`prev`: the character before it),
+    /// or at a block insert's start.
+    fn end_insert(&mut self, ctx: &Ctx, t: &Text, cursor: usize, prev: Option<char>, block: Option<BlockInsert>) {
+        self.mode = Mode::Normal;
+        self.marks.insert((ctx.buffer, '^'), cursor);
+        self.marks.insert((ctx.buffer, '.'), cursor);
+        let c = match block {
+            Some(b) if !b.to_eol => t.at_col(b.first, b.col.min(t.line_text(b.first).chars().count())),
+            _ => match prev {
+                Some(p) if p != '\n' && cursor >= p.len_utf8() => cursor - p.len_utf8(),
+                _ => cursor,
+            },
+        };
+        self.cursor = c;
+        self.expected = Some(c);
+        self.curswant = None;
+        self.emit(Effect::Cursor(c));
+    }
+
+    /// A `.` replay's insert: the recorded text in one edit, then Esc.
+    fn apply_record(&mut self, ctx: &Ctx) {
+        let rec = self.dot_insert.take().unwrap_or_default();
+        let Some(s) = self.insert.take() else {
+            return;
+        };
+        let t = Text::new(ctx.text);
+        let c = self.cursor.min(t.len());
+        let mut lo = c;
+        for _ in 0..rec.back {
+            if lo == 0 {
+                break;
+            }
+            lo = t.prev(lo);
+        }
+        let mut hi = c;
+        for _ in 0..rec.fwd {
+            if hi >= t.len() {
+                break;
+            }
+            hi = t.next(hi);
+        }
+        let replace = self.mode == Mode::Replace;
+        let text = if s.count > 1 && !replace {
+            let mut x = rec.text.clone();
+            x.push_str(&format!("{}{}", s.repeat_prefix, rec.text).repeat(s.count - 1));
+            x
+        } else {
+            rec.text.clone()
+        };
+        let simple_block = s.block.filter(|_| rec.back == 0 && rec.fwd == 0 && !rec.text.is_empty() && !rec.text.contains('\n'));
+        let end = if let Some(b) = simple_block {
+            if let Some((span, new)) = block_lines(&t, b, &text, false) {
+                self.edit(ctx, span, new);
+            }
+            c + text.len()
+        } else {
+            if !(lo..hi).is_empty() || !text.is_empty() {
+                self.edit(ctx, lo..hi, text.clone());
+            }
+            lo + text.len()
+        };
+        let prev = text.chars().last().or_else(|| (lo > 0).then(|| t.char_at(t.prev(lo))).flatten());
+        self.end_insert(ctx, &t, end, prev, simple_block);
+        self.pending_dot = None;
+        self.end_change();
+    }
+}
