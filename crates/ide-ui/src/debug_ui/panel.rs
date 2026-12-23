@@ -1520,14 +1520,12 @@ impl DebugPanel {
     ) -> Vec<AnyElement> {
         let s = self.service.read(cx);
         let mut out = Vec::with_capacity(range.len());
-        let subs = |s: &DebugService| {
-            s.console
-                .entries
-                .iter()
-                .map(|e| console_key(e).map_or(0, |k| s.values.rows(k)))
-                .collect::<Vec<_>>()
-        };
-        let subs = subs(s);
+        let subs: Vec<usize> = s
+            .console
+            .entries
+            .iter()
+            .map(|e| console_key(e).map_or(0, |k| s.values.rows(k)))
+            .collect();
         for ix in range {
             let Some((item, sub)) = result_tree::locate(subs.iter().copied(), ix) else {
                 break;

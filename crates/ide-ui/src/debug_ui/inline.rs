@@ -238,6 +238,37 @@ end
         assert_eq!(h.iter().map(|x| x.0).collect::<Vec<_>>(), [3, 4]);
     }
 
+    /// DBG-13 item 3: stop at line 9 of the phoenix fixture's controller, click line 11,
+    /// Ctrl+F10. Line 6's `_params` must keep its value at both stops, and its hint must
+    /// be the same, so the editor's inlay for it does not change between them (variables as
+    /// the engine reports them at both stops; ADR 0654).
+    #[test]
+    fn run_to_cursor_from_line_9_to_11_keeps_line_6s_value() {
+        let src = include_str!(
+            "../../../../fixtures/phoenix/lib/shop_web/controllers/product_controller.ex"
+        );
+        let v = vars(&[
+            ("_params", "%{}"),
+            (
+                "conn",
+                "%Plug.Conn{adapter: {Bandit.Adapter, :...}, assigns: %{flash: %{}}}",
+            ),
+            (
+                "products",
+                "[%Shop.Catalog.Product{id: 1, name: \"Keyboard\"}]",
+            ),
+        ]);
+        let at9 = hints(src, 9, &v);
+        let at11 = hints(src, 11, &v);
+        assert_eq!(at9.iter().map(|h| h.0).collect::<Vec<_>>(), [5, 6, 8]);
+        assert_eq!(at11.iter().map(|h| h.0).collect::<Vec<_>>(), [5, 10]);
+        assert_eq!(at9[0], (5, "_params: %{}".to_owned()));
+        assert_eq!(at9[0], at11[0]);
+        // The resume between the stops clears them (no variables), and the stop at 11
+        // brings line 6's back.
+        assert!(hints(src, 11, &[]).is_empty());
+    }
+
     #[test]
     fn strings_comments_atoms_and_other_functions_are_skipped() {
         let v = vars(&[

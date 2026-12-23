@@ -727,7 +727,9 @@ debugger), so it needs Elixir on **OTP 29 or newer** and a trusted folder.
     (the tooltip names it);
   - a grey ring: unverified, with the reason in its tooltip
     (`docs/demo/img/dbg10-gutter-tooltip-dark.png`);
-  - an amber dashed ring: on its way, or waiting for its module to load.
+  - an amber dashed ring: on its way, or waiting for its module to load. A breakpoint set
+    before Debug waits like this while the app starts, without an error in the status bar
+    (DBG-13).
 
   Right-click a dot to edit it (`docs/demo/img/dbg10-breakpoint-editor-dark.png`). The
   condition, log message and hit count fields are there, but stay disabled until the
@@ -768,6 +770,9 @@ debugger), so it needs Elixir on **OTP 29 or newer** and a trusted folder.
     (`docs/demo/img/dbg05-console-dark.png`).
   - **Watches** tab: expressions evaluated in the top frame at every stop
     (`docs/demo/img/dbg05-watches-light.png`).
+  - A result or a watch value with parts opens as a tree: click its row (DBG-13). Its
+    levels open at once. "… 400 more" and cut parts load from the paused process when
+    clicked.
   - Right-click a breakpoint's dot to edit it:
     - **Condition:** stop only when it is true. The dot gets an `=`.
     - **Log Message:** log `#{expr}` and keep running. The dot becomes a diamond, and
@@ -819,6 +824,15 @@ Please check on your PC:
    fields now say the folder must be trusted. Hit Count still works.
 11. Tell us how the console, the watches and the breakpoint editor compare with IntelliJ's
     Evaluate Expression, Watches and breakpoint conditions and log points.
+12. Stop the app, keep a breakpoint on line 7 and press **F5**. While Mix starts, the dot
+    is an amber dashed ring and the status bar shows no "no such module" message. Once the
+    app is up, the dot turns red.
+13. While paused, evaluate `Enum.to_list(1..500)` and click its row. It opens with `[0] 1`
+    to `[99] 100` and "… 400 more". Click that row: 100 more load. Add the watch
+    `conn.req_headers`; at the next stop click its row to open the headers.
+14. Stop at line 9, click line 11 and press **Ctrl+F10**. Line 6 still shows
+    `_params: %{}` at its end (`docs/demo/img/dbg13-inline-after-click-dark.png`). If it
+    is ever missing, tell us what you did just before.
 
 ## Debugger: BEAM-only (DBG-07)
 
@@ -838,7 +852,8 @@ What only the BEAM can show, in the same Debug view (OTP 29, a trusted folder):
 - **Break on Raise** (the toolbar's lightning toggle): a process pauses where an
   exception is raised, with that line's variables, in modules that have breakpoints (or
   a recent step). Such a stop can only continue, and its row shows the exception. A raise
-  in your other modules shows a notice instead.
+  in your other modules shows a notice instead, also when the module loaded just before
+  the raise (DBG-13).
 - **Crashes:** when one of your processes crashes, a notice says so. Click it for the
   reason and the stack, and, when its history was recorded, its last calls.
 - **History** tab: **Record** keeps the last 1,000 calls, returns and exceptions of your

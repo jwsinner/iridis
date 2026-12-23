@@ -434,6 +434,10 @@ It works as described in README-windows.md ("Debugger"), with Xcode's keys:
   `dbg10-breakpoint-editor-light.png` (right-click a breakpoint). The breakpoint editor's
   Condition, Log Message and Hit Count, the Watches tab and the Console tab are DBG-05's
   (README-windows.md, "Debugger").
+- DBG-13: results and watch values open as trees, a breakpoint set before Debug waits
+  without an error while the app starts, and raise notices cover modules loaded just
+  before the raise. Check steps 12–14 of README-windows.md ("Debugger"), with ⌃⌘C for Run
+  to Cursor.
 - **IntelliJ keys instead:** add these lines to `keymap.txt` (*Open Keymap File*):
 
   ```
