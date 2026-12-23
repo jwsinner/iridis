@@ -1255,6 +1255,38 @@ pass or fail.
 7. Your own mappings go in keymap.txt in Vim notation (`imap jk <Esc>`). See
    docs/alpha/vim-mode.md for the list, and for what is not there yet.
 
+## Neovim import (V-02)
+
+You need Neovim (0.9 or later) with a config in `%LOCALAPPDATA%\nvim`. LazyVim or
+kickstart.nvim make a good test. Without Neovim, use step 6.
+
+1. Open the Command Palette (Ctrl+Shift+P) and run **Import from Neovim…**. On a first run, the
+   first-run sheet also has an "Import from Neovim…" link under "Use Vim keys?" when Iridis
+   finds Neovim or a config.
+2. The dialog shows the exact command it will run and your config folder, and says that
+   downloads are blocked, the folder is put back, and it stops after 10 seconds. Click
+   **Run Neovim**. Within a few seconds a report appears, listing:
+   - your leader;
+   - your options;
+   - mappings on an Iridis action (≈ marks the nearest action);
+   - mappings imported as keys;
+   - "Show the N skipped, and why".
+   Check that blocked downloads are listed under Notes for a LazyVim config.
+3. Untick a row or two, then click **Save N to keymap.txt**, with "Turn on Vim mode" ticked.
+   The status bar says how many mappings were imported, and Vim mode is on. With LazyVim,
+   `Space f f`, `Space s g` and `Space g g` work at once, with no restart.
+4. Run **Open Keymap File**. There is one block between `# >>> Imported from Neovim` and
+   `# <<< End of the Neovim import`. The rows you unticked are inside it as comments, and
+   your own lines are below it.
+5. Run the import again and save. The block is replaced and nothing else in the file
+   changes.
+6. Without Neovim: in the dialog, choose **Read init.lua**, **Paste Config…** or **Open
+   File…**. The report says it was read without Neovim.
+7. Optional, to see the time limit: copy your config to `%LOCALAPPDATA%\nvim-hang`, add
+   `while true do end` as the first line of its init.lua, start Iridis from a terminal
+   after `set NVIM_APPNAME=nvim-hang`, and import. After 10 seconds the report says Neovim
+   did not finish, and Iridis reads init.lua instead.
+
 ## Performance numbers to look at
 
 Open **About / Performance** from the palette after startup. It shows the time from process

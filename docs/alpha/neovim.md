@@ -1,8 +1,8 @@
 # Neovim user? Start here
 
 > **Status:** draft for the founder's review (N-01, ADR 0702; Vim mode rows updated by
-> V-01). Keys marked *Vim mode* need Vim mode turned on (below). Keys marked *coming with
-> the Neovim import* need V-02. Everything else works in this build.
+> V-01, the Neovim import by V-02). Keys marked *Vim mode* need Vim mode turned on
+> (below). Everything else works in this build.
 
 Iridis is an Elixir IDE with the usual IDE keys by default. This page maps the things
 you do in Neovim to where they are in Iridis. Keys are written for Windows and Linux,
@@ -22,7 +22,7 @@ with macOS in brackets. On macOS, Cmd takes the place of Ctrl in most shortcuts.
 |---|---|
 | Normal, insert and visual modes, motions, operators, text objects, `.` repeat, registers, macros, `:w` | **Vim mode**: run **Toggle Vim Mode** in the palette, say yes to "Use Vim keys?" on the first-run sheet, or put `editor.vim on` in settings.txt. Off by default. The status bar shows the mode. Elixir gets `ie`/`ae` for `do … end`. See [vim-mode.md](vim-mode.md) for the list. |
 | `jk` to leave insert mode, `nmap`-style mappings | **Vim mode**: `imap jk <Esc>`, `nmap <leader>x Action` and the other map commands go in the keymap file (below) |
-| Your own `init.lua` mappings and leader | *Coming with the Neovim import (V-02):* "Import from Neovim…" reads your config through `nvim --headless` and writes the result as plain lines in your keymap |
+| Your own `init.lua` mappings, leader and options | **Import from Neovim…** in the palette (or the first-run sheet's link). It runs your Neovim headless, after asking and showing the exact command, with downloads blocked, your config folder kept as it was, and a 10-second limit. Or it reads init.lua or init.vim without running anything. You tick what to keep, and it goes into your keymap as one block you can re-import. See [Importing your Neovim config](#importing-your-neovim-config). |
 
 ## Telescope
 
@@ -77,7 +77,7 @@ In Vim mode, Space is the leader, with LazyVim's defaults: `<leader>ff` files,
 `<leader>/` search, `<leader>e` the tree, `<leader>ca` code actions, `<leader>cr` rename,
 `<leader>cf` format, `<leader>bd` close the tab, `<leader>t…` tests and `<leader>d…` the
 debugger. Add your own in the keymap file in Vim notation (`nmap <leader>ff QuickOpen`).
-Importing your Neovim config is *coming with the Neovim import (V-02)*.
+To bring your own Neovim mappings, run **Import from Neovim…** (below).
 
 Today, the keymap file holds your own bindings: Command Palette → **Open Keymap File**.
 One line per binding: `<keys> <action> [context]`. For example:
@@ -90,6 +90,41 @@ secondary-p none
 
 Here `secondary-` is Cmd on macOS and Ctrl elsewhere, and `none` unbinds the keys. The
 file lists every action name. Changes apply at the next launch.
+
+
+## Importing your Neovim config
+
+Command Palette → **Import from Neovim…**. Nothing is saved until you click Save.
+
+- **Run Neovim** (recommended). Iridis runs `nvim --headless` with your config, so the
+  mappings plugins make come over too: LazyVim's, Telescope's, gitsigns', and your LSP
+  `on_attach` keys. Downloads are blocked during the run, and the report lists any plugin
+  that tried. If anything writes into your config folder, it is put back. After 10 seconds
+  it gives up and reads your init.lua instead.
+- **Read init.lua**, **Paste Config…** or **Open File…** run nothing. They read
+  `vim.keymap.set`, `map`/`nnoremap`, the leader, `vim.opt`/`set` and LazyVim
+  `keys = { … }` from the file and the files it requires.
+
+The report shows each mapping and what it becomes:
+- an Iridis action ("Find Files" → Go to File), with ≈ when it is the nearest Iridis has
+  ("Buffers" → Go to File, since there is no open-tabs picker yet);
+- keys, as written (`<C-h>` → `<C-w>h`, `jk` → `<Esc>`, `:noh`);
+- skipped, with the reason. Plugins Iridis has no counterpart for say which feature is
+  missing ("git blame comes with C-09b").
+
+It notes where a mapping replaces one of Vim mode's defaults or takes a key from the IDE
+(Ctrl+P). Untick what you don't want. The block goes near the top of keymap.txt, so your own
+lines below it still win. Run the import again after changing your Neovim config; it replaces
+only that block.
+
+Options: `shiftwidth`, `ignorecase`/`smartcase`, `hlsearch`, `incsearch`, `wrapscan`,
+`clipboard` and `timeoutlen` come over as `set` lines. `number`, `relativenumber`, `wrap`,
+`tabstop`, `expandtab`, `scrolloff` and `cursorline` are shown with what Iridis does instead.
+
+On a stock LazyVim, 71 of its 162 leader keys land on an Iridis action (48 exact and 23
+nearest), and 6 more come over as keys. The rest need features Iridis does not have yet:
+UI toggles, notifications, git blame and staging, bufferline's tab commands and some
+pickers. The report lists each one.
 
 ## New to Elixir too?
 

@@ -5005,6 +5005,7 @@ dependencies = [
  "ide-index",
  "ide-lsp",
  "ide-mix",
+ "ide-nvim",
  "ide-perf",
  "ide-proc",
  "ide-refactor",

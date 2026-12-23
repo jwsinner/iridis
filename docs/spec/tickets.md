@@ -1124,7 +1124,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - An experienced Vim user can edit a Phoenix controller without reaching for the mouse. The founder's tester is the real check.
 
 ### V-02 — Bring your Neovim: import mappings, leader and options
-**Status:** ready (alpha, 2026-12-22; founder: "What about their predefined shortcuts and bindings?") · **Depends on:** V-01 · **Crates:** `ide-ui` (`vim/`), a small `ide-nvim` · **Budgets:** none (an explicit, one-off import)
+**Status:** done on Linux, awaiting the lead's review, the founder's macOS and Windows check and the Neovim tester (2026-12-23; ADRs 0740–0750, `docs/alpha/neovim.md`). The three fixtures import as their goldens say; the import stops at 10 s with a report (checked on Neovim 0.9.5, 0.11.7 and 0.13.0); with no Neovim the static path imports every kickstart `vim.keymap.set` line. **Not met:** 71 of LazyVim's 162 leader mappings (43.8 %) land on an Iridis action, not 80 %: the 85 misses each name a missing Iridis feature (ADR 0750 lists them) · **Depends on:** V-01 · **Crates:** `ide-nvim` (new), `ide-ui` (`nvim_import/`, `vim/`) · **Budgets:** none (an explicit, one-off import)
 
 **Why:** a Neovim user's muscle memory is his own config: leader mappings, plugin keys (Telescope, the file tree, LSP, git) and options. Without them, even a good Vim mode feels foreign.
 

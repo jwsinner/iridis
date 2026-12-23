@@ -127,7 +127,10 @@ impl Guard {
             match &seen.bytes {
                 Some(b) => match std::fs::write(p, b) {
                     Ok(()) => out.push(format!("{} was changed and has been put back", rel(p))),
-                    Err(e) => out.push(format!("{} was changed and could not be put back: {e}", rel(p))),
+                    Err(e) => out.push(format!(
+                        "{} was changed and could not be put back: {e}",
+                        rel(p)
+                    )),
                 },
                 None => out.push(format!(
                     "{} was changed (too large to have been kept, so it could not be put back)",
@@ -142,7 +145,10 @@ impl Guard {
             }
             match std::fs::remove_file(&p) {
                 Ok(()) => out.push(format!("{} was created and has been removed", rel(&p))),
-                Err(e) => out.push(format!("{} was created and could not be removed: {e}", rel(&p))),
+                Err(e) => out.push(format!(
+                    "{} was created and could not be removed: {e}",
+                    rel(&p)
+                )),
             }
         }
         // New folders, deepest first, if empty now.
@@ -193,7 +199,10 @@ mod tests {
                 "new/ was created and has been removed",
             ]
         );
-        assert_eq!(std::fs::read(dir.join("lazy-lock.json")).unwrap(), b"{\"a\": 1}\n");
+        assert_eq!(
+            std::fs::read(dir.join("lazy-lock.json")).unwrap(),
+            b"{\"a\": 1}\n"
+        );
         assert!(!dir.join("new").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }

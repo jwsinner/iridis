@@ -15,7 +15,9 @@ pub struct Replica {
 }
 
 fn source(rel: &str) -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-ui/src").join(rel);
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ide-ui/src")
+        .join(rel);
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
@@ -37,7 +39,9 @@ fn pairs(text: &str, start: &str, end: &str) -> BTreeMap<String, String> {
 impl Replica {
     pub fn new() -> Self {
         let actions_rs = source("actions.rs");
-        let start = actions_rs.find("actions!(\n    iridis,").expect("actions! block");
+        let start = actions_rs
+            .find("actions!(\n    iridis,")
+            .expect("actions! block");
         let block = &actions_rs[start..];
         let block = &block[..block.find("]\n);").expect("end of actions!")];
         let actions = block

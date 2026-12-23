@@ -54,8 +54,14 @@ fn dump(name: &str) -> Dump {
 
 fn check(name: &str, prefix: &str, r: &Report) {
     let dir = data().join(name);
-    golden(&dir.join(format!("{prefix}report.golden")), &report::text(r));
-    golden(&dir.join(format!("{prefix}keymap.golden")), &report::block(r));
+    golden(
+        &dir.join(format!("{prefix}report.golden")),
+        &report::text(r),
+    );
+    golden(
+        &dir.join(format!("{prefix}keymap.golden")),
+        &report::block(r),
+    );
 }
 
 #[test]
@@ -120,7 +126,9 @@ fn coverage(r: &Report) -> String {
         .rows
         .iter()
         .filter(|x| x.kind == Kind::Mapping && x.lhs.starts_with("<leader>"))
-        .filter(|x| x.modes.is_empty() || x.modes.contains(&Mode::Normal) || x.modes == [Mode::Visual])
+        .filter(|x| {
+            x.modes.is_empty() || x.modes.contains(&Mode::Normal) || x.modes == [Mode::Visual]
+        })
         .collect();
     let mut lhs: Vec<&str> = leader.iter().map(|x| x.lhs.as_str()).collect();
     lhs.sort_unstable();
@@ -133,7 +141,9 @@ fn coverage(r: &Report) -> String {
             Outcome::Keys { .. } => 2,
             _ => 3,
         };
-        rows.min_by_key(|x| rank(&x.outcome)).map(|x| (rank(&x.outcome), *x)).unwrap()
+        rows.min_by_key(|x| rank(&x.outcome))
+            .map(|x| (rank(&x.outcome), *x))
+            .unwrap()
     };
     let total = lhs.len();
     let count = |k: usize| lhs.iter().filter(|l| best(l).0 == k).count();
@@ -197,10 +207,8 @@ fn recapture() {
     let homes = PathBuf::from(homes);
     let sup = ide_proc::Supervisor::new();
     for name in ["lazyvim", "kickstart", "initvim"] {
-        let scratch = std::env::temp_dir().join(format!(
-            "ide-nvim-recapture-{}-{name}",
-            std::process::id()
-        ));
+        let scratch =
+            std::env::temp_dir().join(format!("ide-nvim-recapture-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         let config = scratch.join("config/nvim");
         copy_dir(&data().join(name).join("config"), &config);
@@ -212,7 +220,8 @@ fn recapture() {
             ("XDG_STATE_HOME", scratch.join("state")),
             ("XDG_CACHE_HOME", scratch.join("cache")),
         ] {
-            req.env.push((k.to_owned(), v.to_string_lossy().into_owned()));
+            req.env
+                .push((k.to_owned(), v.to_string_lossy().into_owned()));
         }
         let run = ide_nvim::run::run(&sup, &req);
         let d = run

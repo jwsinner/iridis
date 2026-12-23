@@ -227,6 +227,44 @@ impl Default for Options {
     }
 }
 
+impl Options {
+    /// One `:set` item (`ic`, `noignorecase`, `sw=4`). `Ok(true)` when it turned the
+    /// search highlight off. The keymap's `set` lines (V-02) and `:set` share it.
+    pub fn set(&mut self, item: &str) -> Result<bool, String> {
+        let (name, value) = match item.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (item, None),
+        };
+        let (name, on) = match name.strip_prefix("no") {
+            Some(n) if value.is_none() && n != "ne" => (n, false),
+            _ => (name.trim_end_matches('!'), true),
+        };
+        match (name, value) {
+            ("ignorecase" | "ic", None) => self.ignorecase = on,
+            ("smartcase" | "scs", None) => self.smartcase = on,
+            ("hlsearch" | "hls", None) => {
+                self.hlsearch = on;
+                return Ok(!on);
+            }
+            ("incsearch" | "is", None) => self.incsearch = on,
+            ("wrapscan" | "ws", None) => self.wrapscan = on,
+            ("shiftwidth" | "sw", Some(v)) => match v.parse::<usize>() {
+                Ok(n) if (1..=16).contains(&n) => self.shiftwidth = n,
+                _ => return Err(format!("E487: Argument must be positive: {item}")),
+            },
+            ("clipboard" | "cb", Some(v)) => {
+                self.unnamedplus = v.split(',').any(|x| x == "unnamedplus" || x == "unnamed")
+            }
+            ("timeoutlen" | "tm", Some(v)) => match v.parse::<u64>() {
+                Ok(n) => self.timeoutlen = n.min(10_000),
+                _ => return Err(format!("E521: Number required after =: {item}")),
+            },
+            _ => return Err(format!("E518: Unknown option: {item}")),
+        }
+        Ok(false)
+    }
+}
+
 /// An operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {

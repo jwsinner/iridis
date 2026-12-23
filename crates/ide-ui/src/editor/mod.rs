@@ -37,6 +37,8 @@ mod test_menu;
 mod vim_keys;
 
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
+#[cfg(test)]
+pub(crate) use vim_keys::apply_keymap;
 pub use vim_keys::{VimKeymap, VimSetting, register_keys_provider};
 
 use crate::design::TypeScale as _;

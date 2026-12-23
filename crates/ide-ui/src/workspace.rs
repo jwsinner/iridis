@@ -82,6 +82,8 @@ mod lsp_ui;
 mod macro_flow;
 #[path = "new_project/workspace_glue.rs"]
 mod new_project_flow;
+#[path = "nvim_import/workspace_glue.rs"]
+mod nvim_flow;
 #[path = "refactor/workspace_glue.rs"]
 mod refactor_flow;
 #[path = "workspace_remove.rs"]
@@ -312,6 +314,7 @@ impl Workspace {
         // Last, so its lines win over every default above (ADR 0454).
         crate::keymap::apply(cx);
         crate::editor::register_keys_provider(cx);
+        crate::nvim_import::detect(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|cx| OutlineView::new(window, cx));
         let editors = cx.new(Editors::new);
@@ -2091,6 +2094,9 @@ impl Render for Workspace {
                     .update(cx, |e, cx| e.goto_diagnostic(false, window, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleVimMode, _, cx| this.toggle_vim(cx)))
+            .on_action(cx.listener(|this, _: &ImportFromNeovim, window, cx| {
+                this.import_from_neovim(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &RefreshGit, _, cx| this.git_refresh(cx)))
             .on_action(
                 cx.listener(|this, _: &ShowPackages, window, cx| this.show_packages(window, cx)),

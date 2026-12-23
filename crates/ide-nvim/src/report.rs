@@ -31,9 +31,7 @@ fn modes(m: &[Mode]) -> String {
 fn row_text(r: &Row) -> String {
     let tick = if r.on { "[x]" } else { "[ ]" };
     let what = match &r.outcome {
-        Outcome::Action {
-            action, visual, ..
-        } => match visual {
+        Outcome::Action { action, visual, .. } => match visual {
             Some(v) => format!("→ {action} (visual: {v})"),
             None => format!("→ {action}"),
         },
@@ -80,7 +78,8 @@ pub fn text(report: &Report) -> String {
         "Neovim import report\nSource: {}\nMappings: {a} mapped to an action, {k} imported as keys, {s} skipped\nLeft out: {} Neovim defaults, {} plugin-internal (<Plug>), {} which-key groups, {} select/terminal mode only, {} options at Neovim's default\n",
         report.source, h.defaults, h.internal, h.groups, h.other_modes, h.options
     );
-    let groups: [(&str, fn(&Row) -> bool); 4] = [
+    type Pick = fn(&Row) -> bool;
+    let groups: [(&str, Pick); 4] = [
         ("Leader and options", |r| r.kind != Kind::Mapping),
         ("Mapped to an Iridis action", |r| {
             r.kind == Kind::Mapping && matches!(r.outcome, Outcome::Action { .. })
@@ -89,8 +88,7 @@ pub fn text(report: &Report) -> String {
             r.kind == Kind::Mapping && matches!(r.outcome, Outcome::Keys { .. })
         }),
         ("Skipped", |r| {
-            r.kind == Kind::Mapping
-                && matches!(r.outcome, Outcome::Skipped(_) | Outcome::Same(_))
+            r.kind == Kind::Mapping && matches!(r.outcome, Outcome::Skipped(_) | Outcome::Same(_))
         }),
     ];
     for (title, pick) in groups {

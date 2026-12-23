@@ -59,16 +59,22 @@ pub struct Dump {
 /// Neovim's directories as the script saw them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Paths {
+    /// `stdpath("config")`.
     #[serde(default)]
     pub config: Option<String>,
+    /// `stdpath("data")` (plugins live here).
     #[serde(default)]
     pub data: Option<String>,
+    /// `stdpath("state")`.
     #[serde(default)]
     pub state: Option<String>,
+    /// `stdpath("cache")`.
     #[serde(default)]
     pub cache: Option<String>,
+    /// `$VIMRUNTIME`.
     #[serde(default)]
     pub runtime: Option<String>,
+    /// The home folder.
     #[serde(default)]
     pub home: Option<String>,
 }
@@ -81,12 +87,16 @@ pub struct RawMap {
     pub mode: String,
     /// The keys, in Neovim's notation, the leader already replaced (`" ff"`, `<C-H>`).
     pub lhs: String,
+    /// The keys or command it runs (none for a Lua callback).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rhs: Option<String>,
+    /// Its `desc`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
+    /// Not remapped (`noremap`).
     #[serde(default)]
     pub noremap: bool,
+    /// An `<expr>` mapping (its keys are computed when pressed).
     #[serde(default)]
     pub expr: bool,
     /// `global`, or the buffer-local kind: `lsp` (made on LspAttach), `git` (gitsigns'
@@ -117,8 +127,10 @@ pub struct Callback {
     /// `@/path/file.lua` (Lua), `=[C]` (C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The line it is defined on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<i64>,
+    /// `Lua`, `C` or `main` (`debug.getinfo`'s `what`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
     /// The function's first lines.
@@ -132,20 +144,32 @@ pub struct Callback {
 /// A key spec (lazy.nvim `keys = {…}`, LazyVim LSP keys).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeySpec {
+    /// The plugin whose spec it is.
     #[serde(default)]
     pub plugin: Option<String>,
+    /// The language server (LazyVim LSP keys; `*` for all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// The keys as written (`<leader>ff`).
     pub lhs: String,
+    /// The mode letters (`n` when none).
     #[serde(default)]
     pub mode: Option<String>,
+    /// Its `desc`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
+    /// The keys or command, when not a function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rhs: Option<String>,
+    /// The function, when one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback: Option<Callback>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "seq_or_empty")]
+    /// Only for these file types.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "seq_or_empty"
+    )]
     pub ft: Vec<String>,
 }
 
@@ -340,8 +364,8 @@ mod tests {
 
     #[test]
     fn empty_tables_and_missing_fields_parse() {
-        let d = Dump::parse(r#"{"format":1,"maps":{},"options":[],"keys":[],"plugins":{}}"#)
-            .unwrap();
+        let d =
+            Dump::parse(r#"{"format":1,"maps":{},"options":[],"keys":[],"plugins":{}}"#).unwrap();
         assert!(d.maps.is_empty() && d.options.is_empty() && d.plugins.is_empty());
         let d = Dump::parse(r#"{"maps":[{"mode":"n","lhs":"x"}]}"#).unwrap();
         assert_eq!(d.maps[0].scope, "global");

@@ -42,6 +42,7 @@ pub struct Request {
     pub nvim: PathBuf,
     /// The config folder to keep as it was (`None`: not watched).
     pub config: Option<PathBuf>,
+    /// When to give up (10 s for users).
     pub timeout: Duration,
     /// Extra environment (the fixture capture points `XDG_*` at a scratch home).
     pub env: Vec<(String, String)>,
@@ -76,7 +77,10 @@ pub struct Run {
     pub exit: Option<String>,
     /// Why there is no dump.
     pub error: Option<String>,
+    /// How long it took, start to cleanup.
     pub elapsed: Duration,
+    /// The time limit the run had.
+    pub limit: Duration,
 }
 
 impl Run {
@@ -85,8 +89,8 @@ impl Run {
         let mut v = Vec::new();
         if self.timed_out {
             v.push(format!(
-                "Neovim did not finish within {} s and was stopped.",
-                TIMEOUT.as_secs()
+                "Neovim did not finish within {} s and was stopped: something in your config waits (a prompt, a download or a loop). What it had read so far is below; the static reader can read init.lua instead.",
+                self.limit.as_secs().max(1)
             ));
         }
         if !self.network.is_empty() {
@@ -167,7 +171,8 @@ fn refuse(mut c: TcpStream) -> Option<String> {
     let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
     let mut buf = [0u8; 1024];
     let n = c.read(&mut buf).unwrap_or(0);
-    let _ = c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ =
+        c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let line = String::from_utf8_lossy(&buf[..n]);
     let target = line.lines().next()?.split_whitespace().nth(1)?.to_owned();
     // `http://host:port/path` or `host:port`.
@@ -193,7 +198,10 @@ pub fn command_line(nvim: &Path) -> String {
 /// Runs Neovim (blocking: call it off the UI thread).
 pub fn run(sup: &Supervisor, req: &Request) -> Run {
     let t0 = Instant::now();
-    let mut out = Run::default();
+    let mut out = Run {
+        limit: req.timeout,
+        ..Run::default()
+    };
     let dir = std::env::temp_dir().join(format!(
         "iridis-nvim-import-{}-{}",
         std::process::id(),
@@ -258,13 +266,16 @@ pub fn run(sup: &Supervisor, req: &Request) -> Run {
     match sup.spawn(&spec) {
         Err(e) => out.error = Some(format!("Could not start Neovim: {e}")),
         Ok(mut p) => {
-            let err = p.take_stderr().map(|r| {
+            // A grandchild that left the process group could hold stderr open: never wait
+            // on the reader for long.
+            let (tx, rx) = std::sync::mpsc::channel();
+            if let Some(r) = p.take_stderr() {
                 std::thread::spawn(move || {
                     let mut b = Vec::new();
                     let _ = r.take(STDERR_CAP).read_to_end(&mut b);
-                    String::from_utf8_lossy(&b).into_owned()
-                })
-            });
+                    let _ = tx.send(String::from_utf8_lossy(&b).into_owned());
+                });
+            }
             let exit = p.wait_timeout(req.timeout).ok().flatten();
             // Reap the tree either way: plugin managers leave git and curl behind.
             let _ = p.stop(StopOptions::with_grace(Duration::ZERO));
@@ -273,7 +284,9 @@ pub fn run(sup: &Supervisor, req: &Request) -> Run {
                 ExitInfo::Code(c) => format!("exit code {c}"),
                 other => format!("{other:?}"),
             });
-            let stderr = err.and_then(|h| h.join().ok()).unwrap_or_default();
+            let stderr = rx
+                .recv_timeout(Duration::from_millis(500))
+                .unwrap_or_default();
             out.stderr = tail(&strip_ansi(&stderr), 20);
         }
     }
@@ -358,7 +371,8 @@ mod tests {
         let _ = c.read_to_string(&mut answer);
         assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
         let mut c = TcpStream::connect(("127.0.0.1", p.port)).unwrap();
-        c.write_all(b"GET http://example.org/x HTTP/1.1\r\n\r\n").unwrap();
+        c.write_all(b"GET http://example.org/x HTTP/1.1\r\n\r\n")
+            .unwrap();
         let _ = c.read_to_string(&mut answer);
         assert_eq!(p.finish(), vec!["example.org", "github.com"]);
     }
@@ -382,6 +396,94 @@ mod tests {
             },
         );
         assert!(r.dump.is_none());
-        assert!(r.error.as_deref().unwrap().starts_with("Could not start Neovim"));
+        assert!(
+            r.error
+                .as_deref()
+                .unwrap()
+                .starts_with("Could not start Neovim")
+        );
+    }
+
+    /// A Neovim that never ends is stopped at the limit, with a report.
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_nvim_is_stopped_at_the_limit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ide-nvim-hang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("nvim");
+        std::fs::write(&fake, "#!/bin/sh\necho 'waiting for input' >&2\nsleep 60\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t0 = Instant::now();
+        let r = run(
+            &Supervisor::new(),
+            &Request {
+                nvim: fake,
+                config: None,
+                timeout: Duration::from_secs(1),
+                env: Vec::new(),
+            },
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(t0.elapsed() < Duration::from_secs(4), "{:?}", t0.elapsed());
+        assert!(r.timed_out);
+        assert!(r.dump.is_none());
+        assert!(
+            r.notes()[0].starts_with("Neovim did not finish within 1 s"),
+            "{:?}",
+            r.notes()
+        );
+        assert_eq!(r.stderr, vec!["waiting for input"]);
+    }
+
+    /// With a real Neovim (`IRIDIS_NVIM`): a config that loops forever is stopped within the
+    /// 10 s limit, and a config that writes into its folder is put back.
+    #[test]
+    fn real_nvim_hang_and_guard() {
+        let Some(nvim) = std::env::var_os("IRIDIS_NVIM") else {
+            eprintln!("IRIDIS_NVIM not set, skipped");
+            return;
+        };
+        let home = std::env::temp_dir().join(format!("ide-nvim-real-{}", std::process::id()));
+        let config = home.join("config/nvim");
+        std::fs::create_dir_all(&config).unwrap();
+        let env = |h: &Path| {
+            [
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "XDG_CACHE_HOME",
+            ]
+            .iter()
+            .zip(["config", "data", "state", "cache"])
+            .map(|(k, d)| ((*k).to_owned(), h.join(d).to_string_lossy().into_owned()))
+            .collect::<Vec<_>>()
+        };
+        let mut req = Request::new(PathBuf::from(&nvim), Some(config.clone()));
+        req.env = env(&home);
+        std::fs::write(config.join("init.lua"), "while true do end\n").unwrap();
+        let t0 = Instant::now();
+        let r = run(&Supervisor::new(), &req);
+        assert!(r.timed_out, "{r:?}");
+        assert!(
+            t0.elapsed() < TIMEOUT + Duration::from_secs(2),
+            "{:?}",
+            t0.elapsed()
+        );
+        std::fs::write(
+            config.join("init.lua"),
+            "vim.fn.writefile({'x'}, vim.fn.stdpath('config') .. '/junk.txt')\nvim.g.mapleader = ','\nvim.keymap.set('n', '<leader>w', '<cmd>w<cr>')\n",
+        )
+        .unwrap();
+        let r = run(&Supervisor::new(), &req);
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!r.timed_out, "{r:?}");
+        assert_eq!(
+            r.restored,
+            vec!["junk.txt was created and has been removed"]
+        );
+        let d = r.dump.unwrap();
+        assert_eq!(d.leader.as_deref(), Some(","));
+        assert!(d.maps.iter().any(|m| m.lhs == ",w"));
     }
 }

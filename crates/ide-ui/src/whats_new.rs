@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::input;
-use gpui_kit::component::{Icon, WindowExt as _};
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::*;
@@ -399,6 +400,20 @@ fn vim_row(cx: &App) -> Div {
                      Off by default; Toggle Vim Mode in the palette changes it later.",
                 )),
         )
+        // Coming from Neovim (found on this machine): bring its mappings, leader and
+        // options (V-02).
+        .when(crate::nvim_import::found(), |d| {
+            d.child(
+                Button::new("whats-new-nvim")
+                    .label("Import from Neovim…")
+                    .ghost()
+                    .small()
+                    .on_click(|_, window, cx| {
+                        window.close_dialog(cx);
+                        window.dispatch_action(Box::new(crate::actions::ImportFromNeovim), cx);
+                    }),
+            )
+        })
         .child(
             Switch::new("whats-new-vim")
                 .checked(on)

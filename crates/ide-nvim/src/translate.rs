@@ -11,10 +11,15 @@ use crate::table::{Facts, To, squash};
 /// Vim mode's modes (V-01): the ones a keymap.txt line can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mode {
+    /// `n`.
     Normal,
+    /// `x` (Neovim's `v` is visual and select).
     Visual,
+    /// `o`.
     OpPending,
+    /// `i`.
     Insert,
+    /// `c`.
     Cmdline,
 }
 
@@ -56,13 +61,20 @@ pub trait Target {
 pub enum Outcome {
     /// Runs an Iridis action (`visual`: another one in visual mode).
     Action {
+        /// The action's name (`QuickOpen`).
         action: String,
+        /// The one for visual mode, when another.
         visual: Option<String>,
         /// The action is the nearest Iridis has, not the same thing.
         approx: Option<String>,
     },
     /// Keys, as Neovim has them (or an Ex command Vim mode has).
-    Keys { keys: String, noremap: bool },
+    Keys {
+        /// In Iridis's notation.
+        keys: String,
+        /// Not remapped.
+        noremap: bool,
+    },
     /// An option set as in Iridis already: nothing to write.
     Same(String),
     /// Not imported, and why.
@@ -79,14 +91,18 @@ impl Outcome {
 /// A row's kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// `mapleader`.
     Leader,
+    /// A `set` option.
     Option,
+    /// A mapping.
     Mapping,
 }
 
 /// One row of the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    /// Leader, option or mapping.
     pub kind: Kind,
     /// The modes (mappings), in V-01's order.
     pub modes: Vec<Mode>,
@@ -96,6 +112,7 @@ pub struct Row {
     pub desc: Option<String>,
     /// Where it comes from: `LazyVim`, `snacks.nvim`, `init.lua:186`, `Neovim options`.
     pub from: String,
+    /// What it becomes.
     pub outcome: Outcome,
     /// Conflicts with Iridis's defaults and the IDE's keys, the user's own lines, and what
     /// an approximate action does instead.
@@ -127,7 +144,9 @@ pub struct Hidden {
 pub struct Report {
     /// `Neovim 0.13.0 · lazy.nvim · 32 plugins`, or the file the static reader read.
     pub source: String,
+    /// Leader, options, then mappings.
     pub rows: Vec<Row>,
+    /// What was left out, counted.
     pub hidden: Hidden,
     /// What happened around the run: downloads blocked, files put back, errors Neovim
     /// printed, what the static reader could not read.
@@ -269,13 +288,12 @@ fn single_command(rhs: &str) -> Option<String> {
     let lower = rhs.to_ascii_lowercase();
     let body = if lower.starts_with("<cmd>") {
         &rhs[5..]
-    } else if let Some(r) = rhs.strip_prefix(':') {
+    } else {
+        let r = rhs.strip_prefix(':')?;
         r.strip_prefix("<C-U>")
             .or_else(|| r.strip_prefix("<c-u>"))
             .or_else(|| r.strip_prefix("<C-u>"))
             .unwrap_or(r)
-    } else {
-        return None;
     };
     let lb = body.to_ascii_lowercase();
     let end = lb.find("<cr>")?;
@@ -429,7 +447,10 @@ pub fn translate(dump: &Dump, target: &dyn Target) -> Report {
         let lhs = spec_lhs(k, &leader_raw);
         let norm = notation::normalize(&lhs);
         let mode = k.mode.clone().unwrap_or_else(|| "n".to_owned());
-        if modes_of(&mode).iter().any(|m| seen.contains(&(*m, norm.clone()))) {
+        if modes_of(&mode)
+            .iter()
+            .any(|m| seen.contains(&(*m, norm.clone())))
+        {
             continue;
         }
         for m in modes_of(&mode) {
@@ -502,7 +523,9 @@ pub fn translate(dump: &Dump, target: &dyn Target) -> Report {
             render(r);
         }
     }
-    report.notes.extend(dump.notes.iter().map(|n| format!("Neovim: {n}")));
+    report
+        .notes
+        .extend(dump.notes.iter().map(|n| format!("Neovim: {n}")));
     if let Some(e) = &dump.error {
         report.notes.push(format!("The dump failed: {e}"));
     }
@@ -555,8 +578,7 @@ fn entry(
         let prefix = all_lhs
             .iter()
             .any(|l| l.len() > norm.len() && l.starts_with(&norm));
-        if m.desc.as_deref().is_some_and(|d| d.starts_with('+')) || (m.desc.is_some() && prefix)
-        {
+        if m.desc.as_deref().is_some_and(|d| d.starts_with('+')) || (m.desc.is_some() && prefix) {
             hidden.groups += 1;
             return None;
         }
@@ -660,7 +682,8 @@ fn classify(
             "moves by screen line when lines wrap; Iridis does not wrap lines, so j and k already do this"
                 .to_owned()
         } else if rhs.contains("searchforward") {
-            "keeps n and N in one direction with Vim script; Iridis's n and N work as in Vim".to_owned()
+            "keeps n and N in one direction with Vim script; Iridis's n and N work as in Vim"
+                .to_owned()
         } else {
             "an <expr> mapping computes its keys in Vim script or Lua, which Iridis does not run"
                 .to_owned()
@@ -673,7 +696,12 @@ fn classify(
             To::Keys(k) => {
                 let normal: Vec<Mode> = modes.into_iter().filter(|m| *m == Mode::Normal).collect();
                 if normal.is_empty() {
-                    return skipped(e, lhs, Vec::new(), "only in a mode this command does not run in");
+                    return skipped(
+                        e,
+                        lhs,
+                        Vec::new(),
+                        "only in a mode this command does not run in",
+                    );
                 }
                 return Row {
                     kind: Kind::Mapping,
@@ -709,7 +737,12 @@ fn classify(
                     .filter(|m| matches!(m, Mode::Normal | Mode::Visual | Mode::Insert))
                     .collect();
                 if kept.is_empty() {
-                    return skipped(e, lhs, modes, "an action cannot run in operator-pending or command-line mode");
+                    return skipped(
+                        e,
+                        lhs,
+                        modes,
+                        "an action cannot run in operator-pending or command-line mode",
+                    );
                 }
                 let mut notes = Vec::new();
                 if let Some(why) = approx {
@@ -791,14 +824,24 @@ fn classify(
         );
     }
     if low.starts_with("v:lua.") || low.contains("<sid>") || low.contains("<snr>") {
-        return skipped(e, lhs, modes, "calls a script function, which Iridis does not run");
+        return skipped(
+            e,
+            lhs,
+            modes,
+            "calls a script function, which Iridis does not run",
+        );
     }
     let cmds = commands_in(rhs);
     let mut modes = modes;
     let mut notes = Vec::new();
     for c in &cmds {
         if let Some(lang) = scripted(c) {
-            return skipped(e, lhs, modes, format!("runs {lang} (:{c}), which Iridis does not run"));
+            return skipped(
+                e,
+                lhs,
+                modes,
+                format!("runs {lang} (:{c}), which Iridis does not run"),
+            );
         }
         if !target.ex(c) {
             return skipped(
@@ -817,7 +860,12 @@ fn classify(
         let all = modes.clone();
         modes.retain(|m| *m == Mode::Normal);
         if modes.is_empty() {
-            return skipped(e, lhs, all, "uses <Cmd> outside normal mode, which Iridis does not support");
+            return skipped(
+                e,
+                lhs,
+                all,
+                "uses <Cmd> outside normal mode, which Iridis does not support",
+            );
         }
         if modes.len() < before {
             notes.push("normal mode only (<Cmd> in other modes is not supported)".to_owned());
@@ -898,7 +946,8 @@ fn resolve_remaps(rows: &mut [Row], leader: &str) {
         {
             r.outcome = o.clone();
             r.notes.push(format!("through {via}"));
-            r.modes.retain(|m| matches!(m, Mode::Normal | Mode::Visual | Mode::Insert));
+            r.modes
+                .retain(|m| matches!(m, Mode::Normal | Mode::Visual | Mode::Insert));
         }
     }
 }
@@ -977,7 +1026,9 @@ fn leader_row(d: &Dump, raw: &str) -> Row {
                 keys: notation::leader_key(Some(raw)),
                 noremap: true,
             },
-            vec!["Iridis's default is Space; its <leader> mappings move to this key too".to_owned()],
+            vec![
+                "Iridis's default is Space; its <leader> mappings move to this key too".to_owned(),
+            ],
         ),
         None => (
             Outcome::Skipped(format!("the leader {raw:?} is not one key")),
@@ -1043,7 +1094,7 @@ fn option_rows(d: &Dump) -> (Vec<Row>, usize) {
         chosen.options.retain(|k, v| {
             !NVIM_DEFAULTS
                 .iter()
-                .any(|(n, def)| n == k && v.to_string() == *def)
+                .any(|(n, def)| n == k && serde_json::to_string(v).is_ok_and(|s| s == *def))
         });
     }
     let at_default = d.options.len() - chosen.options.len();
@@ -1133,7 +1184,12 @@ fn option_rows(d: &Dump) -> (Vec<Row>, usize) {
             rows.push(row(name, v.to_string(), o));
         }
     };
-    flag("number", true, "Iridis always shows line numbers", &mut rows);
+    flag(
+        "number",
+        true,
+        "Iridis always shows line numbers",
+        &mut rows,
+    );
     flag(
         "relativenumber",
         false,
@@ -1162,7 +1218,9 @@ fn option_rows(d: &Dump) -> (Vec<Row>, usize) {
         let o = if ts == 2 {
             Outcome::Same("same as Elixir's 2".to_owned())
         } else {
-            Outcome::Skipped("Iridis shows tabs as 2 columns; Elixir files follow mix format".to_owned())
+            Outcome::Skipped(
+                "Iridis shows tabs as 2 columns; Elixir files follow mix format".to_owned(),
+            )
         };
         rows.push(row("tabstop", ts.to_string(), o));
     }
@@ -1209,7 +1267,8 @@ fn render(r: &mut Row) {
                 r.lines.push(format!("{nore} {} {keys}", r.lhs));
             } else {
                 for &m in &r.modes {
-                    r.lines.push(format!("{}{nore} {} {keys}", m.letter(), r.lhs));
+                    r.lines
+                        .push(format!("{}{nore} {} {keys}", m.letter(), r.lhs));
                 }
             }
         }
@@ -1239,7 +1298,10 @@ mod tests {
             commands_in("o<Esc>Vcx<Esc><Cmd>normal gcc<CR>fxa<BS>"),
             vec!["normal gcc"]
         );
-        assert_eq!(origin("@$DATA/lazy/snacks.nvim/lua/snacks/x.lua", Some(3)), "snacks.nvim");
+        assert_eq!(
+            origin("@$DATA/lazy/snacks.nvim/lua/snacks/x.lua", Some(3)),
+            "snacks.nvim"
+        );
         assert_eq!(
             origin("@$DATA/site/pack/core/opt/telescope.nvim/lua/t.lua", None),
             "telescope.nvim"

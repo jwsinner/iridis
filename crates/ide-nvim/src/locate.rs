@@ -75,7 +75,11 @@ pub fn init_file(config: &Path) -> Option<PathBuf> {
 
 /// The user's environment as Neovim reads it, from the process environment.
 pub fn from_env() -> (Option<PathBuf>, Option<PathBuf>) {
-    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let var = |n: &str| {
+        std::env::var_os(n)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
     let lad = var("LOCALAPPDATA");
     let nvim = find_nvim(
@@ -118,7 +122,12 @@ mod tests {
         );
         if cfg!(windows) {
             assert_eq!(
-                config_dir(None, None, Some(Path::new(r"C:\Users\u\AppData\Local")), None),
+                config_dir(
+                    None,
+                    None,
+                    Some(Path::new(r"C:\Users\u\AppData\Local")),
+                    None
+                ),
                 Some(PathBuf::from(r"C:\Users\u\AppData\Local\nvim"))
             );
         }
@@ -131,7 +140,10 @@ mod tests {
         std::fs::write(dir.join(EXE), b"").unwrap();
         let path = std::env::join_paths([Path::new("/nonexistent"), &dir]).unwrap();
         assert_eq!(find_nvim(Some(&path), &[]), Some(dir.join(EXE)));
-        assert_eq!(find_nvim(None, std::slice::from_ref(&dir)), Some(dir.join(EXE)));
+        assert_eq!(
+            find_nvim(None, std::slice::from_ref(&dir)),
+            Some(dir.join(EXE))
+        );
         assert_eq!(find_nvim(Some(OsStr::new("")), &[]), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }

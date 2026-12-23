@@ -27,7 +27,9 @@ const BODY_CHARS: usize = 600;
 /// The result: a dump (no Neovim version) and what could not be read.
 #[derive(Debug, Default)]
 pub struct Read {
+    /// What was read, as a dump (no Neovim version).
     pub dump: Dump,
+    /// What could not be read, for the report.
     pub notes: Vec<String>,
     /// Files read (relative to the config folder).
     pub files: Vec<String>,
@@ -54,8 +56,8 @@ struct Tok {
 }
 
 const PUNCT: &[&str] = &[
-    "...", "..", "==", "~=", "<=", ">=", "::", "//", "<<", ">>", "(", ")", "{", "}", "[", "]",
-    ",", "=", ".", ":", ";", "+", "-", "*", "/", "%", "^", "#", "<", ">", "&", "|", "~",
+    "...", "..", "==", "~=", "<=", ">=", "::", "//", "<<", ">>", "(", ")", "{", "}", "[", "]", ",",
+    "=", ".", ":", ";", "+", "-", "*", "/", "%", "^", "#", "<", ">", "&", "|", "~",
 ];
 
 /// The level of a long bracket at `s` (`[[` → 0, `[==[` → 2).
@@ -141,7 +143,10 @@ fn lex(src: &str) -> Vec<Tok> {
             if let Some(level) = long_open(&s[i + 2..]) {
                 let from = i + 2 + level + 2;
                 let end = long_close(s, from, level).map_or(s.len(), |e| e + level + 2);
-                line += s[i..end.min(s.len())].iter().filter(|b| **b == b'\n').count() as u32;
+                line += s[i..end.min(s.len())]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count() as u32;
                 i = end;
             } else {
                 while i < s.len() && s[i] != b'\n' {
@@ -312,7 +317,10 @@ impl<'a> Lua<'a> {
     }
 
     fn text(&self, span: &Span) -> String {
-        match (self.toks.get(span.start), self.toks.get(span.end.wrapping_sub(1))) {
+        match (
+            self.toks.get(span.start),
+            self.toks.get(span.end.wrapping_sub(1)),
+        ) {
             (Some(a), Some(b)) if span.end > span.start => {
                 self.src.get(a.start..b.end).unwrap_or("").to_owned()
             }
@@ -592,12 +600,10 @@ impl<'a> Lua<'a> {
                 {
                     h.lhs = lhs;
                     h.rhs = rhs;
-                    match args.first() {
-                        Some(s) => match param(s) {
-                            Some(m) => h.mode = Some(m),
-                            None => h.default_mode = self.modes(s).or(h.default_mode.take()),
-                        },
-                        None => return None,
+                    let s = args.first()?;
+                    match param(s) {
+                        Some(m) => h.mode = Some(m),
+                        None => h.default_mode = self.modes(s).or(h.default_mode.take()),
                     }
                     if let Some(o) = args.get(3)
                         && let Some((_, named)) = self.fields(o)
@@ -649,7 +655,8 @@ impl<'a> Lua<'a> {
     }
 
     fn run(&mut self, out: &mut Read, requires: &mut Vec<String>) {
-        self.helpers.insert("vim.keymap.set".into(), Helper::standard());
+        self.helpers
+            .insert("vim.keymap.set".into(), Helper::standard());
         self.helpers
             .insert("vim.api.nvim_set_keymap".into(), Helper::standard());
         self.helpers
@@ -723,7 +730,11 @@ impl<'a> Lua<'a> {
             if let Some((callee, after)) = self.dotted(i) {
                 // `require("config.keymaps")`, `require 'x'`.
                 if callee == "require" {
-                    let s = if self.is(after, "(") { after + 1 } else { after };
+                    let s = if self.is(after, "(") {
+                        after + 1
+                    } else {
+                        after
+                    };
                     if let Some(Tok { t: T::Str(m), .. }) = self.toks.get(s) {
                         requires.push(m.clone());
                     }
@@ -744,7 +755,11 @@ impl<'a> Lua<'a> {
                     && let Some(s) = self.str_at(&span)
                 {
                     let cur = out.dump.str_option(name).unwrap_or_default();
-                    let v = if cur.is_empty() { s } else { format!("{cur},{s}") };
+                    let v = if cur.is_empty() {
+                        s
+                    } else {
+                        format!("{cur},{s}")
+                    };
                     out.dump
                         .options
                         .insert(name.to_owned(), serde_json::Value::String(v));
@@ -798,7 +813,18 @@ impl<'a> Lua<'a> {
                     || self.is(*j, "}")
                     || matches!(
                         self.name(*j),
-                        Some("end" | "else" | "elseif" | "local" | "if" | "return" | "then" | "do" | "for" | "while")
+                        Some(
+                            "end"
+                                | "else"
+                                | "elseif"
+                                | "local"
+                                | "if"
+                                | "return"
+                                | "then"
+                                | "do"
+                                | "for"
+                                | "while"
+                        )
                     )
             })
             .unwrap_or(self.toks.len());
@@ -830,9 +856,10 @@ impl<'a> Lua<'a> {
                 Some(v) => {
                     out.dump.options.insert((*name).to_owned(), v);
                 }
-                None => out
-                    .notes
-                    .push(format!("{}: `{target}` is computed, so it was not read", self.file)),
+                None => out.notes.push(format!(
+                    "{}: `{target}` is computed, so it was not read",
+                    self.file
+                )),
             },
             _ => {}
         }
@@ -991,10 +1018,17 @@ fn vimscript(text: &str, file: &str, first_line: u32, leader: &mut Option<String
         let mut scope = "global";
         loop {
             let low = rest.to_ascii_lowercase();
-            let Some(sp) = ["<silent>", "<buffer>", "<nowait>", "<unique>", "<expr>", "<script>", "<special>"]
-                .into_iter()
-                .find(|s| low.starts_with(s))
-            else {
+            let Some(sp) = [
+                "<silent>",
+                "<buffer>",
+                "<nowait>",
+                "<unique>",
+                "<expr>",
+                "<script>",
+                "<special>",
+            ]
+            .into_iter()
+            .find(|s| low.starts_with(s)) else {
                 break;
             };
             match sp {
@@ -1271,7 +1305,11 @@ vim.cmd [[
         assert_eq!(d.int_option("shiftwidth"), Some(4));
         assert_eq!(d.str_option("clipboard").as_deref(), Some("unnamedplus"));
         assert_eq!(d.bool_option("ignorecase"), Some(true));
-        let lhs: Vec<(&str, &str)> = d.maps.iter().map(|m| (m.mode.as_str(), m.lhs.as_str())).collect();
+        let lhs: Vec<(&str, &str)> = d
+            .maps
+            .iter()
+            .map(|m| (m.mode.as_str(), m.lhs.as_str()))
+            .collect();
         assert_eq!(
             lhs,
             [
@@ -1292,7 +1330,11 @@ vim.cmd [[
         assert_eq!(d.maps[3].desc.as_deref(), Some("LSP: [R]e[n]ame"));
         assert_eq!(d.maps[3].scope, "buffer");
         assert_eq!(d.maps[6].rhs.as_deref(), Some("<Esc>"));
-        assert!(r.notes.iter().any(|n| n.contains("1 mapping call")), "{:?}", r.notes);
+        assert!(
+            r.notes.iter().any(|n| n.contains("1 mapping call")),
+            "{:?}",
+            r.notes
+        );
     }
 
     #[test]
@@ -1314,7 +1356,15 @@ return {
         assert_eq!(m[0].lhs, "\\ff", "no leader set: Vim's backslash");
         assert_eq!(m[0].rhs.as_deref(), Some("<cmd>Telescope find_files<cr>"));
         assert_eq!(m[2].mode, "x");
-        assert!(m[2].callback.as_ref().unwrap().body.as_deref().unwrap().contains("live_grep"));
+        assert!(
+            m[2].callback
+                .as_ref()
+                .unwrap()
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("live_grep")
+        );
         let vim = "let mapleader = \",\"\nset nu rnu ts=4 sw=4 et\nnnoremap <silent> <leader>w :w<CR>\ninoremap jk <Esc>\n\" a comment\nnmap <expr> j v:count ? 'j' : 'gj'\nset clipboard+=unnamedplus\n";
         let r = read_text("init.vim", vim);
         let d = &r.dump;

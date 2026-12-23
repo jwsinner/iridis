@@ -91,6 +91,29 @@ pub(super) struct VimKeys {
 }
 
 impl Editors {
+    /// Applies keymap.txt's Vim lines again (the Neovim import saved them): the mappings,
+    /// the leader and the options start from the defaults, so a removed line is gone too.
+    /// Registers, marks and the mode stay.
+    pub fn reload_vim_keymap(&mut self, cx: &mut Context<Self>) {
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
+        let lines = cx
+            .try_global::<VimKeymap>()
+            .map(|k| k.0.clone())
+            .unwrap_or_default();
+        let actions: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .map(|n| n.strip_prefix("iridis::").unwrap_or(n))
+            .collect();
+        vim.options = Default::default();
+        for e in apply_keymap(vim, &lines, &actions) {
+            log::warn!("{}: {e}", crate::keymap::FILE);
+        }
+        cx.notify();
+    }
+
     /// Turns Vim mode on or off (the keymap's Vim lines apply when it turns on).
     pub fn set_vim(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.vim.vim.is_some() {
@@ -778,6 +801,13 @@ pub fn apply_keymap(vim: &mut Vim, lines: &[String], actions: &[&str]) -> Vec<St
             Ok(Some(Line::Unmap(modes, lhs))) => {
                 for mode in modes {
                     maps.remove(mode, &lhs);
+                }
+            }
+            Ok(Some(Line::Set(items))) => {
+                for item in items.split_whitespace() {
+                    if let Err(e) = vim.options.set(item) {
+                        errors.push(format!("`{}`: {e}", line.trim()));
+                    }
                 }
             }
             Ok(None) => {}
