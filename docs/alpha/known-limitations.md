@@ -7,7 +7,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 ## Not in the alpha yet
 
 - Debugger polish from DBG-05/07/10 [DBG-13]
-- Vim mode: modal editing that a Neovim user accepts [V-01]
 - Bring your Neovim: import mappings, leader and options [V-02]
 - Editor split groups [B-07]
 - Interactive supervision graph [E-06]
@@ -30,6 +29,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Live macro expansion viewer [C-18]
 - Safe refactoring: rename and restructure with preview [C-19]
 - Evaluate and trace in the running app [C-20]
+- Vim mode: modal editing that a Neovim user accepts [V-01]
 - New to Elixir: learn while you work [N-01]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
@@ -41,6 +41,18 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Visual design pass: a polished native feel [U-01]
 
 ## Open items by feature
+
+### Vim mode: modal editing that a Neovim user accepts [V-01]
+
+- Split editors for `:sp`/`:vsp`/`<C-w>` (B-07 builds them on the hook).
+- The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+- No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+- No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+- No cursor movement inside the command line.
+- `<C-o>` in insert mode splits that insert into two undo steps.
+- `d%` backward from an `end` leaves part of the token.
+- The block cursor does not show on an empty line.
+- Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
 
 ### New to Elixir: learn while you work [N-01]
 
