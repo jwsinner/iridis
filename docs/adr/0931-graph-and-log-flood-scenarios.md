@@ -1,6 +1,6 @@
 # 0931 — perf-e2e scenarios for the supervision graph and the log flood
 
-**Status:** accepted (the drivers' samples output and the e2e stop). The two scenarios and
+**Status:** accepted (the drivers' samples output and the e2e stop). The two scenarios and Lead note (2026-12-23, batch A merge): the proposed `perf/e2e.toml`, `perf/budgets.toml` and `fixtures/manifest.toml` changes were applied as written.
 the manifest lines below are proposals for the lead: `perf/e2e.toml` and
 `fixtures/manifest.toml` are protected.
 **Date:** 2026-12-23 · **Decided by:** implementing agent for hardening batch A, under spec §13.0 · **Tickets:** hardening A item 2, E-06, O-01 · **Related:** ADRs 0346, 0724, 0730, 0733, 0800, 0801, 0808, 0930, 0936
