@@ -596,3 +596,10 @@ decision and the Gate A record. Other decisions start at 0005.
 | [1023](1023-settings-file-documents-every-setting.md) | `settings.txt` ends with a commented list of every setting, its default and its palette command, Toggle Debugger on Launch included (DBG-09) | accepted |
 | [1024](1024-welcome-vim-choice-first.md) | The welcome sheet asks about Vim keys first, so the choice is visible at 1280×720 | accepted |
 | [1025](1025-about-wraps-and-scrolls.md) | About / Performance wraps long values in a fixed label column and scrolls inside the window | accepted |
+| [1040](1040-headers-drop-whole-fields.md) | Crowded headers (Runtime, the Application outline's summary) drop whole fields, last first, never a cut word; "…" and the tooltip carry the rest | accepted |
+| [1041](1041-views-know-restricted-mode.md) | Views know Restricted Mode up front: Debug's idle state, the Tests view, the Run dock and Test Results offer Trust Folder…, and disabled run buttons look disabled | accepted |
+| [1042](1042-debugger-side-tabs-overflow.md) | The debugger's side tabs keep scrolling, keep the selected tab in view, and show a ▾ menu of all tabs when they overflow | accepted |
+| [1043](1043-dock-empty-states.md) | Dock panels' empty states are centred with the next action and its key (Run, Test Results before a run, Console, Problems, References); Changes says "No Changes" once | accepted |
+| [1044](1044-show-commands-move-focus.md) | Show commands and clicks on a sidebar icon or a dock tab move the keyboard into the panel (IntelliJ, VS Code, Zed); References keeps the editor's focus | accepted |
+| [1045](1045-icon-button-tooltips.md) | Every icon-only control has a tooltip with its key where it has one; tree disclosure chevrons excluded | accepted |
+| [1046](1046-packages-row-actions-on-hover.md) | Packages rows show Open Source, Docs and Remove on hover, so the requirement and the lock are readable | accepted |

@@ -100,10 +100,17 @@ pub struct RunDock {
     readable: Option<DockReadable>,
     follow: bool,
     ticker: Option<Task<()>>,
+    focus: FocusHandle,
     _sub: Subscription,
 }
 
 impl EventEmitter<DockEvent> for RunDock {}
+
+impl Focusable for RunDock {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl RunDock {
     /// The readable output's model, when the dock shows one (Go to Suspect, O-02).
@@ -137,6 +144,7 @@ impl RunDock {
             readable: None,
             follow: true,
             ticker: None,
+            focus: cx.focus_handle(),
             _sub: sub,
         }
     }
@@ -527,15 +535,7 @@ impl RunDock {
         }
         items.sort_by_key(|it| std::cmp::Reverse(it.when));
         let mut col = div().flex().flex_col();
-        if items.is_empty() {
-            col = col.child(
-                div()
-                    .p_2()
-                    .text_small()
-                    .text_color(muted)
-                    .child("No runs yet. Run tests from the Tests view or the gutter, or Mix tasks from the Command Palette."),
-            );
-        }
+
         for (i, it) in items.into_iter().enumerate() {
             let on = current == Some(it.sel);
             let sel = it.sel;
@@ -814,6 +814,29 @@ impl RunDock {
 impl Render for RunDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current();
+        if current.is_none() {
+            // Nothing has run (ADR 1043): a centred empty state with the next action.
+            let (trusted, blocked) = {
+                let t = self.tests.read(cx);
+                (t.trusted(), t.blocked())
+            };
+            let body = format!(
+                "Test runs and Mix tasks show here. Run tests from the gutter or the Tests \
+                 view, and Mix tasks from the Command Palette ({}).",
+                crate::actions::shortcut_label("Ctrl+Shift+P")
+            );
+            return div()
+                .track_focus(&self.focus)
+                .size_full()
+                .child(crate::design::ui::dock_empty_state(
+                    IconName::Play,
+                    "Nothing Has Run Yet",
+                    body,
+                    Some(run_all_button("run-dock-run-all", trusted, blocked, cx)),
+                    cx,
+                ))
+                .into_any_element();
+        }
         let list = self.list(current, cx);
         let detail = match current {
             Some(sel) => self.detail(sel, cx),
@@ -822,6 +845,7 @@ impl Render for RunDock {
         let muted = cx.theme().muted_foreground;
         let yields = job_queue().user_work_running() > 0;
         div()
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -843,6 +867,41 @@ impl Render for RunDock {
                     .child(list)
                     .child(detail),
             )
+            .into_any_element()
+    }
+}
+
+/// An empty state's next action: Run All Tests, or Trust Folder… in Restricted Mode (ADR
+/// 1041), or Run All Tests disabled with the reason in its tooltip.
+fn run_all_button(
+    id: &'static str,
+    trusted: bool,
+    blocked: Option<SharedString>,
+    _cx: &App,
+) -> AnyElement {
+    use gpui_kit::component::Disableable as _;
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    if !trusted {
+        return Button::new(id)
+            .label("Trust Folder…")
+            .primary()
+            .small()
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::actions::TrustFolder), cx)
+            })
+            .into_any_element();
+    }
+    let b = Button::new(id).label("Run All Tests").primary().small();
+    match blocked {
+        Some(why) => b
+            .disabled(true)
+            .tooltip(format!("Disabled: {why}"))
+            .into_any_element(),
+        None => b
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::actions::RunAllTests), cx)
+            })
+            .into_any_element(),
     }
 }
 
@@ -1024,10 +1083,17 @@ pub struct ResultsPanel {
     loading: bool,
     /// The results version the view was built at (rebuild when the node's result changes).
     built_at: u64,
+    focus: FocusHandle,
     _sub: Subscription,
 }
 
 impl EventEmitter<ResultsEvent> for ResultsPanel {}
+
+impl Focusable for ResultsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl ResultsPanel {
     /// What TEST RESULTS shows, for the journey probe (ADR 1000): the test, each failure's
@@ -1076,6 +1142,7 @@ impl ResultsPanel {
             error: None,
             loading: false,
             built_at: 0,
+            focus: cx.focus_handle(),
             _sub: sub,
         }
     }
@@ -1189,11 +1256,34 @@ impl ResultsPanel {
 impl Render for ResultsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let (failing, blocked) = {
+        let (failing, blocked, trusted, ran) = {
             let t = self.tests.read(cx);
+            // `active_run` locks `shared` itself: read it before taking the lock (a second
+            // lock on this thread hangs the window, ADR 0957).
+            let active = t.active_run().is_some();
             let s = lock(&t.shared);
-            (s.catalog.failures().count(), t.blocked())
+            (
+                s.catalog.failures().count(),
+                t.blocked(),
+                t.trusted(),
+                active || !s.catalog.runs().is_empty(),
+            )
         };
+        // Before any run (ADR 1043): an empty state with the next action, not "0 failing
+        // tests" over an empty panel.
+        if !ran && self.view.is_none() && self.error.is_none() && !self.loading {
+            return div()
+                .track_focus(&self.focus)
+                .size_full()
+                .child(crate::design::ui::dock_empty_state(
+                    IconName::FlaskConical,
+                    "No Test Results Yet",
+                    "Each failure shows here with its assertion, both sides and the log.",
+                    Some(run_all_button("results-run-all", trusted, blocked, cx)),
+                    cx,
+                ))
+                .into_any_element();
+        }
         let header = div()
             .flex()
             .items_center()
@@ -1202,10 +1292,11 @@ impl Render for ResultsPanel {
             .h(px(26.))
             .text_small()
             .text_color(muted)
-            .child(format!(
-                "{failing} failing test{}",
-                if failing == 1 { "" } else { "s" }
-            ))
+            .child(match failing {
+                0 => "No failing tests".to_owned(),
+                1 => "1 failing test".to_owned(),
+                n => format!("{n} failing tests"),
+            })
             .child(div().flex_1())
             .when(failing > 0, |d| {
                 let tip: SharedString = match &blocked {
@@ -1272,22 +1363,31 @@ impl Render for ResultsPanel {
                 .text_color(muted)
                 .child(e.clone())
                 .into_any_element(),
-            (None, None) => div()
+            (None, None) if self.loading => div()
                 .p_3()
                 .text_ui()
                 .text_color(muted)
-                .child(if self.loading {
-                    "Loading…"
-                } else {
-                    "Select a test in the Tests view to see its latest result."
-                })
+                .child("Loading…")
+                .into_any_element(),
+            (None, None) => div()
+                .flex_1()
+                .min_h_0()
+                .child(crate::design::ui::dock_empty_state(
+                    IconName::MousePointerClick,
+                    "No Test Selected",
+                    "Select a test in the Tests view to see its latest result.",
+                    None,
+                    cx,
+                ))
                 .into_any_element(),
         };
         div()
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .child(header)
             .child(body)
+            .into_any_element()
     }
 }

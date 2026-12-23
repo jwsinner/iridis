@@ -1121,6 +1121,9 @@ impl ReadableView {
                 .text_color(p.text_subtle)
                 .hover(move |s| s.bg(p.hover).text_color(p.text))
                 .child(Icon::new(IconName::Copy).size(icon::XS))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Copy the entry").build(window, cx)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.copy_entry(id, cx)

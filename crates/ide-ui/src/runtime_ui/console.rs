@@ -142,6 +142,18 @@ impl ConsoleView {
         }
     }
 
+    /// Show Console (ADR 1044): the keyboard goes to what the console shows, the output's
+    /// list, the IEx terminal, or the empty state.
+    pub fn focus_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_slot = self.service.read(cx).slot.is_some();
+        let f = match &self.term {
+            Some((_, view, _)) if has_slot => view.read(cx).focus_handle().clone(),
+            _ if has_slot => self.readable.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        window.focus(&f, cx);
+    }
+
     /// Focuses the IEx terminal, now or as soon as the run starts.
     pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.term {
@@ -477,22 +489,43 @@ impl ConsoleView {
 
 impl Render for ConsoleView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let svc = self.service.read(cx);
         let starting = svc.starting;
         let Some(console) = svc.slot.as_ref().map(|s| s.console.clone()) else {
-            let text = match starting {
-                Some(k) => format!("Starting ({})…", k.label()),
-                None => "Nothing is running. Start the app with Run, Run in IEx or Run Plain \
-                         (the toolbar, the Command Palette or the Runtime view)."
-                    .to_owned(),
+            // Centred, with the next action (ADR 1043).
+            let (icon, title, body, action) = match starting {
+                Some(k) => (
+                    gpui_kit::assets::IconName::LoaderCircle,
+                    "Starting the App",
+                    format!("{}: its output shows here once the VM is up.", k.label()),
+                    None,
+                ),
+                None => (
+                    gpui_kit::assets::IconName::SquareTerminal,
+                    "Nothing Running",
+                    format!(
+                        "The app's output shows here. Run in IEx and Run Plain are in the \
+                         Command Palette ({}).",
+                        crate::actions::shortcut_label("Ctrl+Shift+P")
+                    ),
+                    Some({
+                        use gpui_kit::component::Sizable as _;
+                        gpui_kit::component::button::Button::new("console-run")
+                            .label("Run the App")
+                            .small()
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::RunApp), cx)
+                            })
+                            .into_any_element()
+                    }),
+                ),
             };
             return div()
+                .track_focus(&self.focus)
                 .size_full()
-                .p_3()
-                .text_small()
-                .text_color(muted)
-                .child(text)
+                .child(crate::design::ui::dock_empty_state(
+                    icon, title, body, action, cx,
+                ))
                 .into_any_element();
         };
         let header = self.header(cx);

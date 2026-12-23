@@ -214,6 +214,42 @@ pub fn empty_state_content(
         )
 }
 
+/// A dock panel's empty state (ADR 1043): [`empty_state`]'s icon, title and one line of help
+/// with the next action under it, centred, with padding that fits the 220 px dock. `action`
+/// is a button (its label names the action) or a key hint.
+pub fn dock_empty_state(
+    icon_name: impl Into<Icon>,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    action: Option<gpui_kit::AnyElement>,
+    cx: &App,
+) -> Div {
+    let p = colors(cx);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(space::S2)
+        .p(space::S4)
+        .text_center()
+        .child(
+            Icon::new(icon_name)
+                .size(icon::LG)
+                .text_color(p.text_subtle),
+        )
+        .child(div().text_title().text_color(p.text).child(title.into()))
+        .child(
+            div()
+                .max_w(gpui_kit::rems(32.))
+                .text_ui()
+                .text_color(p.text_muted)
+                .child(body.into()),
+        )
+        .children(action.map(|a| div().pt(space::S1).child(a)))
+}
+
 /// An empty state on one row (the title, then a short hint cut to fit), for a box too
 /// short for [`empty_state`].
 pub fn empty_state_row(

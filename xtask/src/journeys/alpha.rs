@@ -721,12 +721,9 @@ fn learn_elixir(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
             .chars()
             .take_while(char::is_ascii_digit)
             .collect();
-        // `?` in the TESTS view (Show Tests leaves the editor focused, where `?` types a
-        // character): a click in TESTS gives it the keyboard; then Keys for This View
-        // names the view it is for.
-        a.step("click the progress strip (TESTS takes the keyboard; the list opens)");
-        a.click_left("learn-progress")?;
-        a.wait_state("TESTS has the keyboard", MIN, |st| {
+        // `?` in the Tests view: Show Tests gives it the keyboard (ADR 1044), so `?` opens
+        // Keys for This View there and names the view it is for.
+        a.wait_state("the Tests view has the keyboard", MIN, |st| {
             st["focus"] == "in-workspace"
         })?;
         type_q(a, "?")?;
@@ -1377,6 +1374,9 @@ fn credo(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res
                 .is_some_and(|t| t.contains("Credo"))
                 || st["problems"]["credo"]["last"].as_str().is_some()
         })?;
+        // Toggle Problems gives Problems the keyboard (ADR 1044); Escape gives it back.
+        a.key("escape")?;
+        a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
         check_views_clean(env, a, notes, "in Problems")?;
         // Apply Suggested Fix on the line: Credo's disable comment above it; one undo.
         go_to_line(a, inspect_line - 1)?;

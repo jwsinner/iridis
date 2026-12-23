@@ -89,6 +89,12 @@ pub struct TestsNav {
 
 impl EventEmitter<NavEvent> for TestsNav {}
 
+impl Focusable for TestsNav {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl TestsNav {
     /// An empty navigator over `shared`.
     pub fn new(shared: SharedRef, cx: &mut Context<Self>) -> Self {
@@ -668,6 +674,8 @@ impl TestsNav {
                 .rounded(radius::MD)
                 .text_small()
                 .text_color(if off { muted } else { fg })
+                // Disabled reads as disabled (ADR 1041), not as a muted label.
+                .when(off, |d| d.opacity(crate::design::opacity::DISABLED))
                 .when(!off, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
                 .child(
                     Icon::new(icon)
@@ -807,11 +815,34 @@ impl TestsNav {
                             ),
                     ),
             )
+            // Restricted Mode: the trust action, not Run buttons a click would refuse
+            // (ADR 1041).
             .when(!self.trusted, |d| {
-                d.child(div().px_3().pb_1().text_small().text_color(muted).child(
-                    "Restricted Mode: the tree is read from files. Trust this \
-                             folder to run tests.",
-                ))
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .pb_1p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_small()
+                                .text_color(muted)
+                                .child("Restricted Mode: the tree is read from files."),
+                        )
+                        .child(
+                            gpui_kit::component::button::Button::new("tests-trust")
+                                .label("Trust Folder…")
+                                .small()
+                                .on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(crate::actions::TrustFolder), cx)
+                                }),
+                        ),
+                )
             })
     }
 }

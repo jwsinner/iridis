@@ -1269,6 +1269,7 @@ impl Render for RefactorView {
         let p = *design::colors(cx);
         let header = ui::panel_header(cx)
             .text_ui()
+            .font_weight(FontWeight::NORMAL)
             .text_color(p.text)
             .child(Icon::new(self.spec.icon()).size(icon::SM))
             .child(div().text_title().child(self.spec.title()))

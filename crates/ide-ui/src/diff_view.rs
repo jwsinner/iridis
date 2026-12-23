@@ -580,6 +580,10 @@ impl DiffView {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
                     .child(Icon::new(IconName::Close).small())
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Close (Escape)")
+                            .build(window, cx)
+                    })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DiffViewEvent::Close))),
             )
     }

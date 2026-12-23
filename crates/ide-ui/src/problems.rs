@@ -342,6 +342,12 @@ pub struct ProblemsPanel {
 
 impl EventEmitter<ProblemsEvent> for ProblemsPanel {}
 
+impl Focusable for ProblemsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl ProblemsPanel {
     /// Empty.
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -629,22 +635,47 @@ impl Render for ProblemsPanel {
             && self.by_producer[Producer::Dialyzer as usize] > 0;
         let rows = self.rows.clone();
         let list = if rows.is_empty() {
-            let msg = if self.counts.total() > 0 {
-                SharedString::new_static(
-                    "Every problem is filtered out. Show the hidden ones from the toolbar.",
+            // Centred, saying what fills the list and how (ADR 1043).
+            let credo = self.credo.available;
+            use gpui_kit::assets::IconName as Lucide;
+            let (icon, title, body): (Lucide, &str, SharedString) = if self.counts.total() > 0 {
+                (
+                    Lucide::Funnel,
+                    "Every Problem Is Hidden",
+                    "The toolbar's filters hide them all. Turn a filter off to see them.".into(),
+                )
+            } else if let Some(why) = self.unavailable.clone() {
+                (Lucide::TriangleAlert, "Problems Are Not Available", why)
+            } else if credo {
+                (
+                    Lucide::CircleCheck,
+                    "No Problems",
+                    "Expert checks each file as you edit. Run Credo for style and design \
+                     issues."
+                        .into(),
                 )
             } else {
-                self.unavailable
-                    .clone()
-                    .unwrap_or_else(|| "No problems reported.".into())
+                (
+                    Lucide::CircleCheck,
+                    "No Problems",
+                    "Expert checks each file as you edit; its errors and warnings show here."
+                        .into(),
+                )
             };
+            let action =
+                (credo && self.counts.total() == 0 && self.unavailable.is_none()).then(|| {
+                    Button::new("problems-empty-credo")
+                        .label("Run Credo")
+                        .small()
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::RunCredo), cx)
+                        })
+                        .into_any_element()
+                });
             div()
                 .flex_1()
                 .min_w_0()
-                .p_3()
-                .text_ui()
-                .text_color(p.text_muted)
-                .child(msg)
+                .child(ui::dock_empty_state(icon, title, body, action, cx))
                 .into_any_element()
         } else {
             let n = rows.len();
