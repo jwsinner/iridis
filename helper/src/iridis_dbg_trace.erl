@@ -258,14 +258,15 @@ arm(#h{tick = undefined} = H) ->
 arm(H) ->
     H.
 
-%% Call trace events (tagged with their trace's Id), then the history's: they are the bulk.
+%% Call trace events, then the history's: they are the bulk. Which session sent an event is
+%% told by its shape, never guessed (DBG-14, ADR 0761): call traces' meta events carry
+%% `{Mega, Sec, Micro}` timestamps (and calls their trace's Id), the history's are integers
+%% (`monotonic_timestamp`), and raise notices have none (`{trace, ...}`).
 handle({trace_ts, Pid, call, {M, F, Args}, {Id, Caller}, Ts}, H) when is_integer(Id) ->
     calls_guard(calls_call(Id, Pid, {M, F, length(Args)}, Args, Caller, Ts, H));
-handle({trace_ts, Pid, return_from, MFA, Value, Ts}, #h{stacks = St} = H)
-  when is_map_key(Pid, St) ->
+handle({trace_ts, Pid, return_from, MFA, Value, Ts}, H) when is_tuple(Ts) ->
     calls_guard(calls_return(Pid, MFA, {return, Value}, Ts, H));
-handle({trace_ts, Pid, exception_from, MFA, {Class, Value}, Ts}, #h{stacks = St} = H)
-  when is_map_key(Pid, St) ->
+handle({trace_ts, Pid, exception_from, MFA, {Class, Value}, Ts}, H) when is_tuple(Ts) ->
     calls_guard(calls_return(Pid, MFA, {exception, Class, Value}, Ts, H));
 handle({trace_ts, Pid, call, {M, F, Args}, Ts}, H) ->
     history(Pid, Ts, call, {M, F, length(Args)}, Args, H);
@@ -355,7 +356,7 @@ event(Kind, Map, #h{owner = Owner, agent = Agent}) ->
     ok.
 
 shutdown(H) ->
-    _ = crash_off(H),
+    _ = H#h.crash andalso crash_off(H),
     [?TRY(trace:session_destroy(S)) || S <- [H#h.hist, H#h.raise], S =/= undefined],
     [?TRY(trace:session_destroy(S)) || #{session := S} <- maps:values(H#h.calls),
                                         S =/= undefined],
@@ -763,7 +764,7 @@ crash_on(H) ->
     H#h{crash = true}.
 
 crash_off(H) ->
-    _ = iridis_dbg_crash:remove(),
+    _ = iridis_dbg_crash:remove(self()),
     H#h{crash = false}.
 
 %% A report from the logger handler (sent from the crashing process, before it exits).
@@ -1070,7 +1071,8 @@ caller_view(_) ->
     undefined.
 
 %% A return or exception of a traced call: the innermost awaited call of the process (calls
-%% nest strictly: traced returns keep their frames). Not one of ours: the history's.
+%% nest strictly: traced returns keep their frames). One with no awaited call (its trace
+%% stopped, or its process's stack was dropped) is nobody's.
 calls_return(Pid, MFA, Result, Ts, H) ->
     case maps:get(Pid, H#h.stacks, []) of
         [{Id, MFA, Seq, T0} | Rest] ->
@@ -1099,10 +1101,7 @@ calls_return(Pid, MFA, Result, Ts, H) ->
                 _ -> H1
             end;
         _ ->
-            case Result of
-                {return, V} -> history(Pid, Ts, return, MFA, V, H);
-                {exception, Class, V} -> history(Pid, Ts, exception, MFA, {Class, V}, H)
-            end
+            H
     end.
 
 result_view({return, V}, Bytes) ->
