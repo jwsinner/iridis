@@ -1253,7 +1253,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - N-01's learning project gets an exercise that uses the graph: kill a worker, watch the restart, read the strategy.
 
 ### O-01 — Readable output: errors, crash reports and logs without the flood
-**Status:** ready (alpha; founder, 2026-12-23; ADR 0711) · **Crates:** `ide-ui` (`runtime_ui/log.rs`, the job output pane), `helper/` (a Logger handler), `ide-runtime` (hot: additive only) · **Budgets:** console append cost unchanged; new, proposed in an ADR: `log.flood`: 50,000 lines at full speed keep frame work p95 ≤ 8 ms, and new lines show within 100 ms
+**Status:** done on Linux, macOS and Windows checks pending (2026-12-23; alpha; founder, 2026-12-23; ADR 0711; ADRs 0790–0809, `docs/perf/o-01-readable-output.md`; `log.flood` frame p95 4.0 ms and latency p95 60 ms, append cost unchanged in paired runs; budgets and the `log-flood-50k` fixture proposed in ADR 0808 for the lead; see the progress entry's "Not landed") · **Crates:** `ide-ui` (`runtime_ui/log.rs`, the job output pane), `helper/` (a Logger handler), `ide-runtime` (hot: additive only) · **Budgets:** console append cost unchanged; new, proposed in an ADR: `log.flood`: 50,000 lines at full speed keep frame work p95 ≤ 8 ms, and new lines show within 100 ms
 
 **Why:** Elixir's output is honest but loud. A Phoenix request prints a dozen lines. A GenServer crash prints the whole state and the last message. One missing `end` cascades into many compile errors. Newcomers drown in it, and experienced developers scroll past the one line that matters.
 

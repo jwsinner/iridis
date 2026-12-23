@@ -10,20 +10,19 @@
 //! user job runs, "Expert yields to your build" says why completions may be slower.
 //!
 //! Output is bounded at the source (the queue's ring, [`super::shared::OUTPUT_CAP`] for
-//! test runs) and drawn with a `uniform_list` over its lines: only the visible lines are
-//! laid out, and the line index is rebuilt only when the output changed (once per frame at
-//! most while it streams). The dock follows the end unless the user scrolled up.
+//! test runs) and shown as readable output (O-01, ADR 0804): the bytes that arrived since
+//! the last frame go to a feed thread that recognises entries, and a
+//! [`ReadableView`](crate::readable::ReadableView) draws the visible rows (Raw shows the
+//! lines). The dock follows the end unless the user scrolled up.
 //!
 //! **TEST RESULTS** shows one test's [`FailureView`](ide_exunit::FailureView), built off
 //! the UI thread by [`super::TestsService::failure_view`] ([`super::failure`] draws it).
 
 use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -35,8 +34,6 @@ use super::failure::{self, PanelAction};
 use super::shared::{OutputTail, RunPhase, SharedRef, View, lock};
 use super::{TestsService, fmt_duration};
 use crate::services::job_queue;
-
-const LINE_H: f32 = 18.;
 
 /// What the dock asks the workspace for.
 pub enum DockEvent {
@@ -79,12 +76,17 @@ enum Sel {
     Mix(JobId),
 }
 
-/// The selected entry's output, split into lines (ANSI escapes removed).
-struct Lines {
-    key: (Sel, u64),
-    text: String,
-    starts: Vec<u32>,
-    dropped: u64,
+/// The selected entry's readable output (O-01).
+struct DockReadable {
+    sel: Sel,
+    view: Entity<crate::readable::ReadableView>,
+    feed: crate::readable::feed::BytesFeed,
+    /// Output bytes fed so far (dropped ones included).
+    fed: u64,
+    /// The output's version when last fed.
+    version: u64,
+    finished: bool,
+    _sub: Subscription,
 }
 
 /// The RUN tab. See the module docs.
@@ -93,8 +95,7 @@ pub struct RunDock {
     shared: SharedRef,
     mix: Vec<MixEntry>,
     selected: Option<Sel>,
-    lines: Option<Rc<Lines>>,
-    scroll: UniformListScrollHandle,
+    readable: Option<DockReadable>,
     follow: bool,
     ticker: Option<Task<()>>,
     _sub: Subscription,
@@ -124,8 +125,7 @@ impl RunDock {
             shared,
             mix: Vec::new(),
             selected: None,
-            lines: None,
-            scroll: UniformListScrollHandle::new(),
+            readable: None,
             follow: true,
             ticker: None,
             _sub: sub,
@@ -142,7 +142,7 @@ impl RunDock {
         }
         self.mix.clear();
         self.selected = None;
-        self.lines = None;
+        self.readable = None;
         cx.notify();
     }
 
@@ -368,106 +368,83 @@ impl RunDock {
         }
     }
 
-    /// The selected entry's line index, rebuilt only when its output changed.
-    fn lines_of(&mut self, sel: Sel) -> Rc<Lines> {
-        let (version, bytes, dropped) = match sel {
+    /// The selected entry's readable view, fed with the output that arrived since the
+    /// last frame (copied under the lock: what arrived, not the whole buffer).
+    fn readable_of(
+        &mut self,
+        sel: Sel,
+        cwd: &std::path::Path,
+        over: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::readable::ReadableView> {
+        use crate::readable::model::{Readable, classifier_for};
+        if self.readable.as_ref().is_none_or(|r| r.sel != sel) {
+            let model = Readable::shared(classifier_for(Some(cwd), None));
+            let (tx, rx) = async_channel::bounded::<()>(1);
+            let feed = crate::readable::feed::BytesFeed::start(model.clone(), tx);
+            let view = cx.new(|cx| crate::readable::ReadableView::new(model, rx, cx));
+            let sub = cx.subscribe(
+                &view,
+                |_, _, ev: &crate::readable::ReadableEvent, cx| match ev {
+                    crate::readable::ReadableEvent::Link(t, l) => {
+                        cx.emit(DockEvent::Link(t.clone(), l.clone()))
+                    }
+                    crate::readable::ReadableEvent::Notice(n) => {
+                        cx.emit(DockEvent::Notice(n.clone()))
+                    }
+                    crate::readable::ReadableEvent::ShowProcess(_) => {}
+                },
+            );
+            self.readable = Some(DockReadable {
+                sel,
+                view,
+                feed,
+                fed: 0,
+                version: u64::MAX,
+                finished: false,
+                _sub: sub,
+            });
+        }
+        let r = self.readable.as_mut().expect("just set");
+        let mut take = |bytes: &[u8], dropped: u64, version: u64| {
+            if version == r.version {
+                return;
+            }
+            r.version = version;
+            let total = dropped + bytes.len() as u64;
+            // Bytes the bound dropped before we read them are gone.
+            let from = r.fed.max(dropped);
+            if total > from {
+                r.feed.push(bytes[(from - dropped) as usize..].to_vec());
+            }
+            r.fed = total;
+        };
+        match sel {
             Sel::Test(id) => {
                 let s = lock(&self.shared);
-                match s.run(id) {
-                    Some(r) => {
-                        let v = r.output.version();
-                        if self.lines.as_ref().is_some_and(|l| l.key == (sel, v)) {
-                            return self.lines.clone().unwrap();
-                        }
-                        (v, r.output.bytes().to_vec(), r.output.dropped())
-                    }
-                    None => (0, Vec::new(), 0),
+                if let Some(run) = s.run(id) {
+                    take(
+                        run.output.bytes(),
+                        run.output.dropped(),
+                        run.output.version(),
+                    );
                 }
             }
-            Sel::Mix(id) => match self.mix.iter().find(|m| m.handle.id() == id) {
-                Some(m) => {
-                    let v = m.output.version();
-                    if self.lines.as_ref().is_some_and(|l| l.key == (sel, v)) {
-                        return self.lines.clone().unwrap();
-                    }
-                    (
-                        v,
-                        m.output.bytes().to_vec(),
-                        m.output.dropped() + m.ring_dropped,
-                    )
+            Sel::Mix(id) => {
+                if let Some(m) = self.mix.iter().find(|m| m.handle.id() == id) {
+                    take(m.output.bytes(), m.output.dropped(), m.output.version());
                 }
-                None => (0, Vec::new(), 0),
-            },
-        };
-        let text = failure::strip_ansi(&String::from_utf8_lossy(&bytes)).replace('\r', "");
-        let mut starts = vec![0u32];
-        starts.extend(
-            text.bytes()
-                .enumerate()
-                .filter(|(_, b)| *b == b'\n')
-                .map(|(i, _)| i as u32 + 1),
-        );
-        if starts.len() > 1 && *starts.last().unwrap() as usize == text.len() {
-            starts.pop();
+            }
         }
-        let l = Rc::new(Lines {
-            key: (sel, version),
-            text,
-            starts,
-            dropped,
-        });
-        self.lines = Some(l.clone());
-        l
-    }
-
-    fn render_lines(
-        &mut self,
-        range: std::ops::Range<usize>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let Some(l) = self.lines.clone() else {
-            return Vec::new();
-        };
-        let theme = cx.theme();
-        let (fg, warn, link) = (theme.foreground, theme.warning, theme.link);
-        let mono = theme.mono_font_family.clone();
-        let extra = usize::from(l.dropped > 0);
-        let me = cx.entity().downgrade();
-        range
-            .map(|i| {
-                let row = div()
-                    .h(px(LINE_H))
-                    .px_2()
-                    .font_family(mono.clone())
-                    .text_small()
-                    .whitespace_nowrap();
-                if extra == 1 && i == 0 {
-                    let text: SharedString =
-                        format!("[... {} bytes of earlier output truncated ...]", l.dropped).into();
-                    return row.text_color(warn).child(text).into_any_element();
-                }
-                let j = i - extra;
-                let a = l.starts[j] as usize;
-                let b = l
-                    .starts
-                    .get(j + 1)
-                    .map_or(l.text.len(), |&e| e as usize - 1);
-                let text: SharedString = l.text[a..b.max(a)].to_owned().into();
-                let me = me.clone();
-                row.text_color(fg)
-                    .child(crate::terminal::linked_text(
-                        ("dock-line", i),
-                        text,
-                        link,
-                        move |text, l, _, cx| {
-                            me.update(cx, |_, cx| cx.emit(DockEvent::Link(text, l)))
-                                .ok();
-                        },
-                    ))
-                    .into_any_element()
-            })
-            .collect()
+        if over && !r.finished {
+            r.feed.finish();
+            r.finished = true;
+        }
+        let view = r.view.clone();
+        if std::mem::take(&mut self.follow) {
+            view.update(cx, |v, cx| v.follow_end(cx));
+        }
+        view
     }
 
     fn list(&self, current: Option<Sel>, cx: &mut Context<Self>) -> AnyElement {
@@ -806,41 +783,8 @@ impl RunDock {
             head = head.child(div().text_color(muted).truncate().child(line));
         }
         // Output.
-        let lines = self.lines_of(sel);
-        let count = lines.starts.len() + usize::from(lines.dropped > 0);
-        let empty = lines.text.is_empty();
-        if self.follow && count > 0 {
-            self.scroll.scroll_to_bottom();
-        }
-        let body = if empty {
-            div()
-                .p_2()
-                .text_small()
-                .text_color(muted)
-                .child(if d.over {
-                    "No output."
-                } else {
-                    "No output yet."
-                })
-                .into_any_element()
-        } else {
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    uniform_list("run-output", count, cx.processor(Self::render_lines))
-                        .size_full()
-                        .track_scroll(&self.scroll),
-                )
-                .vertical_scrollbar(&self.scroll)
-                .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                    // Follow again once the user is back at the end.
-                    this.follow = this.scroll.is_scrolled_to_end().unwrap_or(true);
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
+        let view = self.readable_of(sel, &d.cwd, d.over, cx);
+        let body = div().flex_1().min_h_0().child(view).into_any_element();
         div()
             .flex_1()
             .min_w_0()
@@ -1049,6 +993,8 @@ pub enum ResultsEvent {
     RerunFailed,
     /// A transient message.
     Notice(SharedString),
+    /// Show a test's log as readable output (O-01).
+    Readable(SharedString, &'static str),
 }
 
 /// The TEST RESULTS tab: one test's failure cockpit.
@@ -1252,6 +1198,9 @@ impl Render for ResultsPanel {
                             PanelAction::Copy(text, what) => {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                                 cx.emit(ResultsEvent::Notice(what.into()));
+                            }
+                            PanelAction::Readable(text, title) => {
+                                cx.emit(ResultsEvent::Readable(text, title))
                             }
                         })
                         .ok();

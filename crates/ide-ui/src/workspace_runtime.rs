@@ -63,6 +63,12 @@ impl RuntimeUi {
                     ConsoleEvent::Notice(n) => {
                         this.status.update(cx, |s, cx| s.notice(n.clone(), cx))
                     }
+                    ConsoleEvent::ShowProcess(name) => {
+                        this.show_runtime(window, cx);
+                        if let Some(Aux::Runtime { view, .. }) = &this.aux {
+                            view.update(cx, |v, cx| v.show_process(name, window, cx));
+                        }
+                    }
                     ConsoleEvent::Recompile => {
                         let key = this
                             .runtime

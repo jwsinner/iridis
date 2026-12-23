@@ -47,6 +47,7 @@ mod perf_edit;
 mod picker;
 mod prefetch;
 mod problems;
+mod readable;
 mod recovery;
 mod refactor;
 mod references;

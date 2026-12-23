@@ -279,3 +279,14 @@ licence = "LazyVim starter Apache-2.0; kickstart.nvim MIT; callback excerpts Apa
 size = "29 files, 520 KB"
 budgets = []
 produced_by = "committed"
+
+[[fixture]]
+name = "log-flood-50k"
+kind = "committed"
+path = "crates/ide-output/tests/corpus/elixir-1.20.5"
+spec = "O-01 log.flood"
+description = "log_flood_sample.log (a real phx.server flood on Elixir 1.20.5: requests, Ecto queries, two exceptions; 2,036 lines) repeated to 50,000 lines (3.89 MB, sha256 d73541e7cb35c5cd348d18a6fe6ba572b447f6f39fc1c3c6466c6c3738fafb28)"
+licence = "LicenseRef-Proprietary (Iridis)"
+size = "2,036 lines committed; 50,000 lines, 3.89 MB as driven"
+budgets = ["log.flood.frame", "log.flood.latency"]
+produced_by = "IRIDIS_PERF_LOG_FLOOD=crates/ide-output/tests/corpus/elixir-1.20.5/log_flood_sample.log IRIDIS_PERF_LOG_FLOOD_LINES=50000 target/release/iridis fixtures/library (equal to: for i in $(seq 25); do cat <sample>; done | head -n 50000)"

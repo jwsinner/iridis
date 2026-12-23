@@ -1,0 +1,26 @@
+Compiling 1 file (.ex)
+    error: undefined variable "topic"
+    │
+ 43 │       Phoenix.PubSub.broadcast(Shop.PubSub, topic, {:product_created, product})
+    │                                             ^^^^^
+    │
+    └─ lib/shop/catalog.ex:43:45: Shop.Catalog.create_product/1
+
+    error: undefined variable "product_id"
+    │
+ 33 │     Agent.get(__MODULE__, &Map.get(&1, product_id)) || raise Shop.Catalog.NotFound, id: id
+    │                                        ^^^^^^^^^^
+    │
+    └─ lib/shop/catalog.ex:33:40: Shop.Catalog.get_product!/1
+
+    error: undefined variable "sort_order"
+    │
+ 28 │     |> Enum.sort_by(& &1.name, sort_order)
+    │                                ^^^^^^^^^^
+    │
+    └─ lib/shop/catalog.ex:28:32: Shop.Catalog.list_products/0
+
+
+== Compilation error in file lib/shop/catalog.ex ==
+** (CompileError) lib/shop/catalog.ex: cannot compile module Shop.Catalog (errors have been logged)
+

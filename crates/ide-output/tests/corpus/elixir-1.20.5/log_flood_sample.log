@@ -1,0 +1,2036 @@
+05:38:45.783 [error] `inotify-tools` is needed to run `file_system` for your system, check https://github.com/rvoicilas/inotify-tools/wiki for more information about how to install it. If it's already installed but not be found, appoint executable file with `config.exs` or `FILESYSTEM_FSINOTIFY_EXECUTABLE_FILE` env.
+05:38:45.788 [warning] Not able to start file_system worker, reason: {:error, :fs_inotify_bootstrap_error}
+05:38:45.788 [warning] Could not start Phoenix live-reload because we cannot listen to the file system.
+You don't need to worry! This is an optional feature used during development to
+refresh your browser when you save files and it does not affect production.
+
+05:38:45.806 request_id=F04000001BF72 [info] GET /api/products/1
+05:38:45.806 request_id=F04000001BF72 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.806 request_id=F0100000112DF [info] GET /api/products/1
+05:38:45.806 request_id=F03000001C88A [info] GET /api/products/1
+05:38:45.806 request_id=F0200000156B8 [info] GET /api/products/1
+05:38:45.806 request_id=F04000001BF72 [debug] cache lookup products:1 miss=false
+05:38:45.806 request_id=F0100000112DF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.806 request_id=F03000001C88A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.806 request_id=F0200000156B8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.806 request_id=F0200000156B8 [debug] cache lookup products:1 miss=false
+05:38:45.806 request_id=F04000001BF72 [info] Sent 200 in 137µs
+05:38:45.806 request_id=F0200000156B8 [info] Sent 200 in 137µs
+05:38:45.807 request_id=F020000029F36 [info] GET /api/products/2
+05:38:45.806 request_id=F03000001C88A [debug] cache lookup products:1 miss=false
+05:38:45.807 request_id=F020000029F36 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.806 request_id=F0100000112DF [debug] cache lookup products:1 miss=false
+05:38:45.807 request_id=F020000029F36 [debug] cache lookup products:2 miss=false
+05:38:45.807 request_id=F0100000112DF [info] Sent 200 in 137µs
+05:38:45.808 [notice] Handler :default switched from :async to :drop mode
+05:38:45.807 request_id=F01000002284E [info] GET /api/products/2
+05:38:45.807 request_id=F020000029F36 [info] Sent 200 in 174µs
+05:38:45.807 request_id=F0200000382CF [info] GET /api/products/3
+05:38:45.807 request_id=F01000002284E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0200000382CF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0200000382CF [debug] cache lookup products:3 miss=false
+05:38:45.807 request_id=F01000002284E [debug] cache lookup products:2 miss=false
+05:38:45.807 request_id=F0200000382CF [info] Sent 200 in 211µs
+05:38:45.807 request_id=F04000002569D [info] GET /api/products/2
+05:38:45.807 request_id=F02000004A5DC [info] GET /api/products/4
+05:38:45.807 request_id=F02000004A5DC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F02000004A5DC [debug] cache lookup products:4 miss=true
+05:38:45.807 request_id=F03000001C88A [info] Sent 200 in 137µs
+05:38:45.807 request_id=F02000004A5DC [info] Sent 200 in 248µs
+05:38:45.807 request_id=F01000002284E [info] Sent 200 in 174µs
+05:38:45.807 request_id=F02000005B05A [info] GET /api/products/5
+05:38:45.807 request_id=F02000005B05A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F02000005B05A [debug] cache lookup products:5 miss=false
+05:38:45.807 request_id=F04000002569D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F02000005B05A [info] Sent 200 in 285µs
+05:38:45.807 request_id=F02000006E9F4 [info] GET /api/products/6
+05:38:45.807 request_id=F03000002B658 [info] GET /api/products/2
+05:38:45.807 request_id=F02000006E9F4 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F01000003C316 [info] GET /api/products/3
+05:38:45.807 request_id=F02000006E9F4 [debug] cache lookup products:6 miss=false
+05:38:45.807 request_id=F04000002569D [debug] cache lookup products:2 miss=false
+05:38:45.807 request_id=F02000006E9F4 [info] Sent 200 in 322µs
+05:38:45.807 request_id=F03000002B658 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0200000768CB [info] GET /api/products/7
+05:38:45.807 request_id=F0200000768CB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F03000002B658 [debug] cache lookup products:2 miss=false
+05:38:45.807 request_id=F0200000768CB [debug] cache lookup products:7 miss=false
+05:38:45.807 request_id=F03000002B658 [info] Sent 200 in 174µs
+05:38:45.807 request_id=F0200000768CB [info] Sent 200 in 359µs
+05:38:45.807 request_id=F0300000307EE [info] GET /api/products/3
+05:38:45.807 request_id=F0200000866AC [info] GET /api/products/8
+05:38:45.807 request_id=F0300000307EE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F01000003C316 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0200000866AC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F04000002569D [info] Sent 200 in 174µs
+05:38:45.807 request_id=F0300000307EE [debug] cache lookup products:3 miss=false
+05:38:45.807 request_id=F0400000355DA [info] GET /api/products/3
+05:38:45.813 [notice] Handler :default switched from :drop to :sync mode
+05:38:45.807 request_id=F0300000307EE [info] Sent 200 in 211µs
+05:38:45.807 request_id=F01000003C316 [debug] cache lookup products:3 miss=false
+05:38:45.807 request_id=F0400000355DA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0200000866AC [debug] cache lookup products:8 miss=true
+05:38:45.807 request_id=F0400000355DA [debug] cache lookup products:3 miss=false
+05:38:45.807 request_id=F0300000498CD [info] GET /api/products/4
+05:38:45.807 request_id=F01000003C316 [info] Sent 200 in 211µs
+05:38:45.807 request_id=F0400000355DA [info] Sent 200 in 211µs
+05:38:45.807 request_id=F0200000866AC [info] Sent 200 in 396µs
+05:38:45.807 request_id=F0300000498CD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F02000009AF7B [info] GET /api/products/9
+05:38:45.807 request_id=F040000047AC7 [info] GET /api/products/4
+05:38:45.807 request_id=F0300000498CD [debug] cache lookup products:4 miss=true
+05:38:45.807 request_id=F010000046185 [info] GET /api/products/4
+05:38:45.807 request_id=F0300000498CD [info] Sent 200 in 248µs
+05:38:45.807 request_id=F010000046185 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F03000005FCB1 [info] GET /api/products/5
+05:38:45.807 request_id=F010000046185 [debug] cache lookup products:4 miss=true
+05:38:45.807 request_id=F03000005FCB1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F010000046185 [info] Sent 200 in 248µs
+05:38:45.807 request_id=F010000056719 [info] GET /api/products/5
+05:38:45.807 request_id=F03000005FCB1 [debug] cache lookup products:5 miss=false
+05:38:45.807 request_id=F02000009AF7B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F03000005FCB1 [info] Sent 200 in 285µs
+05:38:45.807 request_id=F02000009AF7B [debug] cache lookup products:9 miss=false
+05:38:45.807 request_id=F030000060A62 [info] GET /api/products/6
+05:38:45.807 request_id=F040000047AC7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F030000060A62 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F040000047AC7 [debug] cache lookup products:4 miss=true
+05:38:45.807 request_id=F030000060A62 [debug] cache lookup products:6 miss=false
+05:38:45.807 request_id=F010000056719 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F02000009AF7B [info] Sent 200 in 433µs
+05:38:45.807 request_id=F030000060A62 [info] Sent 200 in 322µs
+05:38:45.807 request_id=F040000047AC7 [info] Sent 200 in 248µs
+05:38:45.807 request_id=F04000005D1EF [info] GET /api/products/5
+05:38:45.807 request_id=F03000007D75D [info] GET /api/products/7
+05:38:45.807 request_id=F03000007D75D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F04000005D1EF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F03000007D75D [debug] cache lookup products:7 miss=false
+05:38:45.807 request_id=F03000007D75D [info] Sent 200 in 359µs
+05:38:45.807 request_id=F010000056719 [debug] cache lookup products:5 miss=false
+05:38:45.807 request_id=F0200000AC2CE [info] GET /api/products/10
+05:38:45.807 request_id=F04000005D1EF [debug] cache lookup products:5 miss=false
+05:38:45.807 request_id=F010000056719 [info] Sent 200 in 285µs
+05:38:45.807 request_id=F0200000AC2CE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F04000005D1EF [info] Sent 200 in 285µs
+05:38:45.807 request_id=F030000089C95 [info] GET /api/products/8
+05:38:45.807 request_id=F010000063E21 [info] GET /api/products/6
+05:38:45.807 request_id=F04000006C7FF [info] GET /api/products/6
+05:38:45.807 request_id=F0200000AC2CE [debug] cache lookup products:10 miss=false
+05:38:45.807 request_id=F04000006C7FF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F030000089C95 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F010000063E21 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F030000089C95 [debug] cache lookup products:8 miss=true
+05:38:45.807 request_id=F04000006C7FF [debug] cache lookup products:6 miss=false
+05:38:45.807 request_id=F010000063E21 [debug] cache lookup products:6 miss=false
+05:38:45.807 request_id=F0200000AC2CE [info] Sent 200 in 470µs
+05:38:45.807 request_id=F04000006C7FF [info] Sent 200 in 322µs
+05:38:45.807 request_id=F030000089C95 [info] Sent 200 in 396µs
+05:38:45.807 request_id=F010000063E21 [info] Sent 200 in 322µs
+05:38:45.807 request_id=F03000009D6D7 [info] GET /api/products/9
+05:38:45.807 request_id=F040000076078 [info] GET /api/products/7
+05:38:45.807 request_id=F0200000B8019 [info] GET /api/products/11
+05:38:45.807 request_id=F03000009D6D7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0100000784E8 [info] GET /api/products/7
+05:38:45.807 request_id=F040000076078 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0200000B8019 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0100000784E8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F03000009D6D7 [debug] cache lookup products:9 miss=false
+05:38:45.807 request_id=F0200000B8019 [debug] cache lookup products:11 miss=false
+05:38:45.807 request_id=F03000009D6D7 [info] Sent 200 in 433µs
+05:38:45.807 request_id=F040000076078 [debug] cache lookup products:7 miss=false
+05:38:45.807 request_id=F0100000784E8 [debug] cache lookup products:7 miss=false
+05:38:45.807 request_id=F0200000B8019 [info] Sent 200 in 507µs
+05:38:45.807 request_id=F0300000AFD2B [info] GET /api/products/10
+05:38:45.807 request_id=F040000076078 [info] Sent 200 in 359µs
+05:38:45.807 request_id=F0300000AFD2B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0100000784E8 [info] Sent 200 in 359µs
+05:38:45.807 request_id=F0300000AFD2B [debug] cache lookup products:10 miss=false
+05:38:45.807 request_id=F010000088277 [info] GET /api/products/8
+05:38:45.807 request_id=F0300000AFD2B [info] Sent 200 in 470µs
+05:38:45.807 request_id=F010000088277 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0200000C8444 [info] GET /api/products/12
+05:38:45.807 request_id=F0300000BACCC [info] GET /api/products/11
+05:38:45.807 request_id=F040000089F77 [info] GET /api/products/8
+05:38:45.807 request_id=F0300000BACCC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F010000088277 [debug] cache lookup products:8 miss=true
+05:38:45.807 request_id=F010000088277 [info] Sent 200 in 396µs
+05:38:45.807 request_id=F0300000BACCC [debug] cache lookup products:11 miss=false
+05:38:45.807 request_id=F0300000BACCC [info] Sent 200 in 507µs
+05:38:45.807 request_id=F0100000992B5 [info] GET /api/products/9
+05:38:45.807 request_id=F0200000C8444 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0300000C54B7 [info] GET /api/products/12
+05:38:45.807 request_id=F040000089F77 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0300000C54B7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0100000992B5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F0300000C54B7 [debug] cache lookup products:12 miss=true
+05:38:45.807 request_id=F0100000992B5 [debug] cache lookup products:9 miss=false
+05:38:45.808 request_id=F0100000992B5 [info] Sent 200 in 433µs
+05:38:45.807 request_id=F0300000C54B7 [info] Sent 200 in 544µs
+05:38:45.808 request_id=F0300000DF7EE [info] GET /api/products/13
+05:38:45.807 request_id=F0200000C8444 [debug] cache lookup products:12 miss=true
+05:38:45.808 request_id=F0200000C8444 [info] Sent 200 in 544µs
+05:38:45.808 request_id=F0300000DF7EE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0300000DF7EE [debug] cache lookup products:13 miss=false
+05:38:45.808 request_id=F0200000D2499 [info] GET /api/products/13
+05:38:45.808 request_id=F0300000DF7EE [info] Sent 200 in 581µs
+05:38:45.808 request_id=F0200000D2499 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.807 request_id=F040000089F77 [debug] cache lookup products:8 miss=true
+05:38:45.808 request_id=F0300000E0FD9 [info] GET /api/products/14
+05:38:45.808 request_id=F0100000A4BBE [info] GET /api/products/10
+05:38:45.808 request_id=F0300000E0FD9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000A4BBE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0300000E0FD9 [debug] cache lookup products:14 miss=false
+05:38:45.808 request_id=F0200000D2499 [debug] cache lookup products:13 miss=false
+05:38:45.808 request_id=F0300000E0FD9 [info] Sent 200 in 618µs
+05:38:45.808 request_id=F0300000F1A45 [info] GET /api/products/15
+05:38:45.808 request_id=F040000089F77 [info] Sent 200 in 396µs
+05:38:45.808 request_id=F0200000D2499 [info] Sent 200 in 581µs
+05:38:45.808 request_id=F0100000A4BBE [debug] cache lookup products:10 miss=false
+05:38:45.808 request_id=F0300000F1A45 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F04000009E729 [info] GET /api/products/9
+05:38:45.808 request_id=F0200000EF006 [info] GET /api/products/14
+05:38:45.808 request_id=F04000009E729 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000A4BBE [info] Sent 200 in 470µs
+05:38:45.808 request_id=F0300000F1A45 [debug] cache lookup products:15 miss=false
+05:38:45.808 request_id=F0200000EF006 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F04000009E729 [debug] cache lookup products:9 miss=false
+05:38:45.808 request_id=F0300000F1A45 [info] Sent 200 in 655µs
+05:38:45.808 request_id=F0200000EF006 [debug] cache lookup products:14 miss=false
+05:38:45.808 request_id=F04000009E729 [info] Sent 200 in 433µs
+05:38:45.808 request_id=F03000010E6E9 [info] GET /api/products/16
+05:38:45.808 request_id=F0400000ADACD [info] GET /api/products/10
+05:38:45.808 request_id=F0100000BA1C3 [info] GET /api/products/11
+05:38:45.808 request_id=F03000010E6E9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F03000010E6E9 [debug] cache lookup products:16 miss=true
+05:38:45.808 request_id=F0400000ADACD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0200000EF006 [info] Sent 200 in 618µs
+05:38:45.808 request_id=F0100000BA1C3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0400000ADACD [debug] cache lookup products:10 miss=false
+05:38:45.808 request_id=F0400000ADACD [info] Sent 200 in 470µs
+05:38:45.808 request_id=F0100000BA1C3 [debug] cache lookup products:11 miss=false
+05:38:45.808 request_id=F0200000FAAF6 [info] GET /api/products/15
+05:38:45.808 request_id=F03000010E6E9 [info] Sent 200 in 692µs
+05:38:45.808 request_id=F0200000FAAF6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000BA1C3 [info] Sent 200 in 507µs
+05:38:45.808 request_id=F0300001140D1 [info] GET /api/products/17
+05:38:45.808 request_id=F0200000FAAF6 [debug] cache lookup products:15 miss=false
+05:38:45.808 request_id=F0100000CCEF1 [info] GET /api/products/12
+05:38:45.808 request_id=F0200000FAAF6 [info] Sent 200 in 655µs
+05:38:45.808 request_id=F0300001140D1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000CCEF1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0300001140D1 [debug] cache lookup products:17 miss=false
+05:38:45.808 request_id=F0200001097CE [info] GET /api/products/16
+05:38:45.808 request_id=F0100000CCEF1 [debug] cache lookup products:12 miss=true
+05:38:45.808 request_id=F0300001140D1 [info] Sent 200 in 729µs
+05:38:45.808 request_id=F0100000CCEF1 [info] Sent 200 in 544µs
+05:38:45.808 request_id=F0300001225EC [info] GET /api/products/18
+05:38:45.808 request_id=F0200001097CE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000D6E38 [info] GET /api/products/13
+05:38:45.808 request_id=F0300001225EC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000D6E38 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0200001097CE [debug] cache lookup products:16 miss=true
+05:38:45.808 request_id=F0300001225EC [debug] cache lookup products:18 miss=false
+05:38:45.808 request_id=F0400000B1FF9 [info] GET /api/products/11
+05:38:45.808 request_id=F0300001225EC [info] Sent 200 in 766µs
+05:38:45.808 request_id=F0100000D6E38 [debug] cache lookup products:13 miss=false
+05:38:45.808 request_id=F0400000B1FF9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F03000013576F [info] GET /api/products/19
+05:38:45.808 request_id=F0100000D6E38 [info] Sent 200 in 581µs
+05:38:45.808 request_id=F0400000B1FF9 [debug] cache lookup products:11 miss=false
+05:38:45.808 request_id=F03000013576F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0200001097CE [info] Sent 200 in 692µs
+05:38:45.808 request_id=F03000013576F [debug] cache lookup products:19 miss=false
+05:38:45.808 request_id=F0100000E4B8E [info] GET /api/products/14
+05:38:45.808 request_id=F02000011E4DF [info] GET /api/products/17
+05:38:45.808 request_id=F03000013576F [info] Sent 200 in 803µs
+05:38:45.808 request_id=F0400000B1FF9 [info] Sent 200 in 507µs
+05:38:45.808 request_id=F02000011E4DF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000E4B8E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0400000C0693 [info] GET /api/products/12
+05:38:45.808 request_id=F0300001431AD [info] GET /api/products/20
+05:38:45.808 request_id=F02000011E4DF [debug] cache lookup products:17 miss=false
+05:38:45.808 request_id=F0400000C0693 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000E4B8E [debug] cache lookup products:14 miss=false
+05:38:45.808 request_id=F02000011E4DF [info] Sent 200 in 729µs
+05:38:45.808 request_id=F0300001431AD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000E4B8E [info] Sent 200 in 618µs
+05:38:45.808 request_id=F02000012A182 [info] GET /api/products/18
+05:38:45.808 request_id=F0300001431AD [debug] cache lookup products:20 miss=true
+05:38:45.808 request_id=F02000012A182 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0100000F6231 [info] GET /api/products/15
+05:38:45.808 request_id=F0400000C0693 [debug] cache lookup products:12 miss=true
+05:38:45.808 request_id=F02000012A182 [debug] cache lookup products:18 miss=false
+05:38:45.808 request_id=F0300001431AD [info] Sent 200 in 840µs
+05:38:45.808 request_id=F0400000C0693 [info] Sent 200 in 544µs
+05:38:45.808 request_id=F0100000F6231 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.808 request_id=F0400000D3A0A [info] GET /api/products/13
+05:38:45.808 request_id=F0100000F6231 [debug] cache lookup products:15 miss=false
+05:38:45.808 request_id=F03000015F207 [info] GET /api/products/21
+05:38:45.813 request_id=F04000054A842 [info] Sent 200 in 508µs
+05:38:45.813 request_id=F0200004B0E11 [info] Sent 200 in 175µs
+05:38:45.813 request_id=F0100004B51F0 [debug] cache lookup products:75 miss=false
+05:38:45.813 request_id=F0300005C7405 [debug] cache lookup products:92 miss=true
+05:38:45.815 request_id=F0100004B51F0 [warning] slow upstream inventory call took 175ms (worker 1)
+05:38:45.815 request_id=F04000055CCEB [info] GET /api/products/85
+05:38:45.815 request_id=F0100004B51F0 [info] Sent 200 in 175µs
+05:38:45.815 request_id=F0200004CED31 [info] GET /api/products/76
+05:38:45.815 request_id=F0300005C7405 [info] Sent 200 in 804µs
+05:38:45.815 request_id=F04000055CCEB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0200004CED31 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0300005DC82B [info] GET /api/products/93
+05:38:45.815 request_id=F0100004C151E [info] GET /api/products/76
+05:38:45.815 request_id=F04000055CCEB [debug] cache lookup products:85 miss=false
+05:38:45.815 request_id=F0200004CED31 [debug] cache lookup products:76 miss=true
+05:38:45.815 request_id=F0100004C151E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000055CCEB [info] Sent 200 in 545µs
+05:38:45.815 request_id=F04000056DB95 [info] GET /api/products/86
+05:38:45.815 request_id=F0100004C151E [debug] cache lookup products:76 miss=true
+05:38:45.815 request_id=F0200004CED31 [info] Sent 200 in 212µs
+05:38:45.815 request_id=F0300005DC82B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000056DB95 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0300005DC82B [debug] cache lookup products:93 miss=false
+05:38:45.815 request_id=F04000056DB95 [debug] cache lookup products:86 miss=false
+05:38:45.815 request_id=F0200004D0657 [info] GET /api/products/77
+05:38:45.815 request_id=F04000056DB95 [info] Sent 200 in 582µs
+05:38:45.815 request_id=F0100004C151E [info] Sent 200 in 212µs
+05:38:45.815 request_id=F0200004D0657 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000057A42D [info] GET /api/products/87
+05:38:45.815 request_id=F04000057A42D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0100004D26D5 [info] GET /api/products/77
+05:38:45.815 request_id=F0300005DC82B [info] Sent 200 in 841µs
+05:38:45.815 request_id=F04000057A42D [debug] cache lookup products:87 miss=false
+05:38:45.815 request_id=F04000057A42D [info] Sent 200 in 619µs
+05:38:45.815 request_id=F0200004D0657 [debug] cache lookup products:77 miss=false
+05:38:45.815 request_id=F0100004D26D5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0300005E0096 [info] GET /api/products/94
+05:38:45.815 request_id=F0300005E0096 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000058B7FE [info] GET /api/products/88
+05:38:45.815 request_id=F0200004D0657 [info] Sent 200 in 249µs
+05:38:45.815 request_id=F0300005E0096 [debug] cache lookup products:94 miss=false
+05:38:45.815 request_id=F0100004D26D5 [debug] cache lookup products:77 miss=false
+05:38:45.815 request_id=F0200004E4663 [info] GET /api/products/78
+05:38:45.815 request_id=F0300005E0096 [info] Sent 200 in 878µs
+05:38:45.815 request_id=F04000058B7FE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0200004E4663 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000058B7FE [debug] cache lookup products:88 miss=true
+05:38:45.815 request_id=F0100004D26D5 [info] Sent 200 in 249µs
+05:38:45.815 request_id=F0200004E4663 [debug] cache lookup products:78 miss=false
+05:38:45.815 request_id=F0300005F8EAB [info] GET /api/products/95
+05:38:45.815 request_id=F0100004E92BA [info] GET /api/products/78
+05:38:45.815 request_id=F04000058B7FE [info] Sent 200 in 656µs
+05:38:45.815 request_id=F0200004E4663 [info] Sent 200 in 286µs
+05:38:45.815 request_id=F0100004E92BA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000059D1A4 [info] GET /api/products/89
+05:38:45.815 request_id=F0300005F8EAB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000059D1A4 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0100004E92BA [debug] cache lookup products:78 miss=false
+05:38:45.815 request_id=F0200004F2F5E [info] GET /api/products/79
+05:38:45.815 request_id=F0100004E92BA [info] Sent 200 in 286µs
+05:38:45.815 request_id=F0300005F8EAB [debug] cache lookup products:95 miss=false
+05:38:45.815 request_id=F0200004F2F5E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F04000059D1A4 [debug] cache lookup products:89 miss=false
+05:38:45.815 request_id=F0100004F734B [info] GET /api/products/79
+05:38:45.815 request_id=F0300005F8EAB [info] Sent 200 in 915µs
+05:38:45.815 request_id=F0200004F2F5E [debug] cache lookup products:79 miss=false
+05:38:45.815 request_id=F04000059D1A4 [info] Sent 200 in 693µs
+05:38:45.815 request_id=F030000602694 [info] GET /api/products/96
+05:38:45.815 request_id=F0200004F2F5E [info] Sent 200 in 323µs
+05:38:45.815 request_id=F0100004F734B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0400005A9EF0 [info] GET /api/products/90
+05:38:45.815 request_id=F030000602694 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F020000509EC7 [info] GET /api/products/80
+05:38:45.815 request_id=F0100004F734B [debug] cache lookup products:79 miss=false
+05:38:45.815 request_id=F0400005A9EF0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F020000509EC7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F020000509EC7 [debug] cache lookup products:80 miss=true
+05:38:45.815 request_id=F030000602694 [debug] cache lookup products:96 miss=true
+05:38:45.815 request_id=F0100004F734B [info] Sent 200 in 323µs
+05:38:45.815 request_id=F0400005A9EF0 [debug] cache lookup products:90 miss=false
+05:38:45.815 request_id=F020000509EC7 [info] Sent 200 in 360µs
+05:38:45.815 request_id=F0400005A9EF0 [info] Sent 200 in 730µs
+05:38:45.815 request_id=F010000500A93 [info] GET /api/products/80
+05:38:45.815 request_id=F02000051B541 [info] GET /api/products/81
+05:38:45.815 request_id=F030000602694 [info] Sent 200 in 952µs
+05:38:45.815 request_id=F010000500A93 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F0400005BED0F [info] GET /api/products/91
+05:38:45.815 request_id=F02000051B541 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.815 request_id=F030000611971 [info] GET /api/products/97
+05:38:45.815 request_id=F010000500A93 [debug] cache lookup products:80 miss=true
+05:38:45.816 request_id=F010000500A93 [info] Sent 200 in 360µs
+05:38:45.816 request_id=F02000051B541 [debug] cache lookup products:81 miss=false
+05:38:45.816 request_id=F030000611971 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400005BED0F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.817 [notice] Handler :default switched from :async to :drop mode
+05:38:45.816 request_id=F030000611971 [debug] cache lookup products:97 miss=false
+05:38:45.816 request_id=F02000051B541 [info] Sent 200 in 397µs
+05:38:45.816 request_id=F0400005BED0F [debug] cache lookup products:91 miss=false
+05:38:45.816 request_id=F0400005BED0F [info] Sent 200 in 767µs
+05:38:45.816 request_id=F020000522368 [info] GET /api/products/82
+05:38:45.816 request_id=F030000611971 [info] Sent 200 in 989µs
+05:38:45.816 request_id=F010000514151 [info] GET /api/products/81
+05:38:45.816 request_id=F0400005CE5D7 [info] GET /api/products/92
+05:38:45.816 request_id=F020000522368 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400005CE5D7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F03000062D23E [info] GET /api/products/98
+05:38:45.816 request_id=F010000514151 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F020000522368 [debug] cache lookup products:82 miss=false
+05:38:45.816 request_id=F010000514151 [debug] cache lookup products:81 miss=false
+05:38:45.816 request_id=F03000062D23E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F010000514151 [info] Sent 200 in 397µs
+05:38:45.816 request_id=F0400005CE5D7 [debug] cache lookup products:92 miss=true
+05:38:45.816 request_id=F020000522368 [info] Sent 200 in 434µs
+05:38:45.816 request_id=F01000052679F [info] GET /api/products/82
+05:38:45.816 request_id=F0400005CE5D7 [info] Sent 200 in 804µs
+05:38:45.816 request_id=F03000062D23E [debug] cache lookup products:98 miss=false
+05:38:45.816 request_id=F01000052679F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F02000053A9DB [info] GET /api/products/83
+05:38:45.816 request_id=F03000062D23E [info] Sent 200 in 126µs
+05:38:45.816 request_id=F030000635FED [info] GET /api/products/99
+05:38:45.816 request_id=F01000052679F [debug] cache lookup products:82 miss=false
+05:38:45.816 request_id=F0400005DFBCC [info] GET /api/products/93
+05:38:45.816 request_id=F01000052679F [info] Sent 200 in 434µs
+05:38:45.816 request_id=F030000635FED [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F010000534A9E [info] GET /api/products/83
+05:38:45.816 request_id=F02000053A9DB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400005DFBCC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F010000534A9E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F030000635FED [debug] cache lookup products:99 miss=false
+05:38:45.820 [notice] Handler :default switched from :drop to :sync mode
+05:38:45.816 request_id=F02000053A9DB [debug] cache lookup products:83 miss=false
+05:38:45.820 [notice] Handler :default switched from :sync to :drop mode
+05:38:45.816 request_id=F010000534A9E [debug] cache lookup products:83 miss=false
+05:38:45.816 request_id=F0400005DFBCC [debug] cache lookup products:93 miss=false
+05:38:45.816 request_id=F02000053A9DB [info] Sent 200 in 471µs
+05:38:45.820 [notice] Handler :default switched from :drop to :sync mode
+05:38:45.816 request_id=F030000635FED [info] Sent 200 in 163µs
+05:38:45.816 request_id=F02000054B2FB [info] GET /api/products/84
+05:38:45.816 request_id=F010000534A9E [info] Sent 200 in 471µs
+05:38:45.816 request_id=F030000645502 [info] GET /api/products/100
+05:38:45.816 request_id=F01000054A7C2 [info] GET /api/products/84
+05:38:45.816 request_id=F02000054B2FB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F01000054A7C2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400005DFBCC [info] Sent 200 in 841µs
+05:38:45.816 request_id=F030000645502 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F01000054A7C2 [debug] cache lookup products:84 miss=true
+05:38:45.816 request_id=F02000054B2FB [debug] cache lookup products:84 miss=true
+05:38:45.816 request_id=F0400005EDCCC [info] GET /api/products/94
+05:38:45.816 request_id=F02000054B2FB [info] Sent 200 in 508µs
+05:38:45.816 request_id=F030000645502 [debug] cache lookup products:100 miss=true
+05:38:45.816 request_id=F0400005EDCCC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F01000054A7C2 [info] Sent 200 in 508µs
+05:38:45.816 request_id=F0400005EDCCC [debug] cache lookup products:94 miss=false
+05:38:45.816 request_id=F010000556738 [info] GET /api/products/85
+05:38:45.816 request_id=F030000645502 [warning] slow upstream inventory call took 200ms (worker 3)
+05:38:45.816 request_id=F02000055BB1E [info] GET /api/products/85
+05:38:45.816 request_id=F010000556738 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400005EDCCC [info] Sent 200 in 878µs
+05:38:45.816 request_id=F030000645502 [info] Sent 200 in 200µs
+05:38:45.816 request_id=F0400005FCE83 [info] GET /api/products/95
+05:38:45.816 request_id=F02000055BB1E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400005FCE83 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F02000055BB1E [debug] cache lookup products:85 miss=false
+05:38:45.816 request_id=F010000556738 [debug] cache lookup products:85 miss=false
+05:38:45.816 request_id=F0400005FCE83 [debug] cache lookup products:95 miss=false
+05:38:45.816 request_id=F02000055BB1E [info] Sent 200 in 545µs
+05:38:45.816 request_id=F030000656BCA [info] GET /api/products/101
+05:38:45.816 request_id=F02000056B750 [info] GET /api/products/86
+05:38:45.816 request_id=F030000656BCA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400005FCE83 [info] Sent 200 in 915µs
+05:38:45.816 request_id=F02000056B750 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F030000656BCA [debug] cache lookup products:101 miss=false
+05:38:45.816 request_id=F040000604606 [info] GET /api/products/96
+05:38:45.816 request_id=F02000056B750 [debug] cache lookup products:86 miss=false
+05:38:45.816 request_id=F030000656BCA [info] Sent 200 in 237µs
+05:38:45.816 request_id=F040000604606 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0300006693AA [info] GET /api/products/102
+05:38:45.816 request_id=F02000056B750 [info] Sent 200 in 582µs
+05:38:45.816 request_id=F040000604606 [debug] cache lookup products:96 miss=true
+05:38:45.816 request_id=F010000556738 [info] Sent 200 in 545µs
+05:38:45.816 request_id=F040000604606 [info] Sent 200 in 952µs
+05:38:45.816 request_id=F020000578B9C [info] GET /api/products/87
+05:38:45.816 request_id=F0300006693AA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F020000578B9C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F04000061C0F1 [info] GET /api/products/97
+05:38:45.816 request_id=F020000578B9C [debug] cache lookup products:87 miss=false
+05:38:45.816 request_id=F0300006693AA [debug] cache lookup products:102 miss=false
+05:38:45.816 request_id=F020000578B9C [info] Sent 200 in 619µs
+05:38:45.816 request_id=F0300006693AA [info] Sent 200 in 274µs
+05:38:45.816 request_id=F010000568CB8 [info] GET /api/products/86
+05:38:45.816 request_id=F0300006771DB [info] GET /api/products/103
+05:38:45.816 request_id=F010000568CB8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F04000061C0F1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F010000568CB8 [debug] cache lookup products:86 miss=false
+05:38:45.816 request_id=F0300006771DB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F020000581A71 [info] GET /api/products/88
+05:38:45.816 request_id=F010000568CB8 [info] Sent 200 in 582µs
+05:38:45.816 request_id=F04000061C0F1 [debug] cache lookup products:97 miss=false
+05:38:45.816 request_id=F020000581A71 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F010000573E1D [info] GET /api/products/87
+05:38:45.816 request_id=F0300006771DB [debug] cache lookup products:103 miss=false
+05:38:45.816 request_id=F010000573E1D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F04000061C0F1 [info] Sent 200 in 989µs
+05:38:45.816 request_id=F0400006207D3 [info] GET /api/products/98
+05:38:45.816 request_id=F0300006771DB [info] Sent 200 in 311µs
+05:38:45.816 request_id=F0400006207D3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F0400006207D3 [debug] cache lookup products:98 miss=false
+05:38:45.816 request_id=F020000581A71 [debug] cache lookup products:88 miss=true
+05:38:45.816 request_id=F03000068377D [info] GET /api/products/104
+05:38:45.816 request_id=F0400006207D3 [info] Sent 200 in 126µs
+05:38:45.816 request_id=F010000573E1D [debug] cache lookup products:87 miss=false
+05:38:45.816 request_id=F03000068377D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F040000636A18 [info] GET /api/products/99
+05:38:45.816 request_id=F040000636A18 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F020000581A71 [info] Sent 200 in 656µs
+05:38:45.816 request_id=F03000068377D [debug] cache lookup products:104 miss=true
+05:38:45.816 request_id=F040000636A18 [debug] cache lookup products:99 miss=false
+05:38:45.816 request_id=F010000573E1D [info] Sent 200 in 619µs
+05:38:45.816 request_id=F03000068377D [info] Sent 200 in 348µs
+05:38:45.816 request_id=F040000636A18 [info] Sent 200 in 163µs
+05:38:45.817 request_id=F010000580E48 [info] GET /api/products/88
+05:38:45.817 request_id=F03000069D33E [info] GET /api/products/105
+05:38:45.817 request_id=F04000064B9D8 [info] GET /api/products/100
+05:38:45.817 request_id=F010000580E48 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.816 request_id=F020000593656 [info] GET /api/products/89
+05:38:45.817 request_id=F03000069D33E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.817 request_id=F020000593656 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.817 request_id=F04000064B9D8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.817 request_id=F03000069D33E [debug] cache lookup products:105 miss=false
+05:38:45.817 request_id=F03000069D33E [info] Sent 200 in 385µs
+05:38:45.817 request_id=F020000593656 [debug] cache lookup products:89 miss=false
+05:38:45.817 request_id=F010000580E48 [debug] cache lookup products:88 miss=true
+05:38:45.817 request_id=F0300006ACEDC [info] GET /api/products/106
+05:38:45.817 request_id=F04000064B9D8 [debug] cache lookup products:100 miss=true
+05:38:45.817 request_id=F020000593656 [info] Sent 200 in 693µs
+05:38:45.817 request_id=F010000580E48 [info] Sent 200 in 656µs
+05:38:45.817 request_id=F0300006ACEDC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:45.817 request_id=F0200005A41C0 [info] GET /api/products/90
+05:38:45.817 request_id=F04000064B9D8 [warning] slow upstream inventory call took 200ms (worker 4)
+05:38:45.817 request_id=F0100005914CD [info] GET /api/products/89
+05:38:45.817 request_id=F0300006ACEDC [debug] cache lookup products:106 miss=false
+05:38:46.754 request_id=F040025CC12F7 [debug] cache lookup products:9676 miss=true
+05:38:46.754 request_id=F020025FA1D00 [info] Sent 200 in 714µs
+05:38:46.754 request_id=F010025E4E4C8 [debug] cache lookup products:9700 miss=true
+05:38:46.754 request_id=F020025FBEEB2 [info] GET /api/products/9723
+05:38:46.754 request_id=F010025E4E4C8 [warning] slow upstream inventory call took 200ms (worker 1)
+05:38:46.754 request_id=F010025E4E4C8 [info] Sent 200 in 800µs
+05:38:46.754 request_id=F040025CC12F7 [info] Sent 200 in 812µs
+05:38:46.754 request_id=F030026032891 [info] GET /api/products/9731
+05:38:46.754 request_id=F040025CD0863 [info] GET /api/products/9677
+05:38:46.754 request_id=F040025CD0863 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F020025FBEEB2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F010025E58C7F [info] GET /api/products/9701
+05:38:46.754 request_id=F040025CD0863 [debug] cache lookup products:9677 miss=false
+05:38:46.754 request_id=F020025FBEEB2 [debug] cache lookup products:9723 miss=false
+05:38:46.754 request_id=F040025CD0863 [info] Sent 200 in 849µs
+05:38:46.754 request_id=F010025E58C7F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F030026032891 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F010025E58C7F [debug] cache lookup products:9701 miss=false
+05:38:46.754 request_id=F040025CE2FDB [info] GET /api/products/9678
+05:38:46.754 request_id=F030026032891 [debug] cache lookup products:9731 miss=false
+05:38:46.754 request_id=F010025E58C7F [info] Sent 200 in 837µs
+05:38:46.754 request_id=F040025CE2FDB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F030026032891 [info] Sent 200 in 147µs
+05:38:46.754 request_id=F040025CE2FDB [debug] cache lookup products:9678 miss=false
+05:38:46.754 request_id=F010025E619A0 [info] GET /api/products/9702
+05:38:46.754 request_id=F03002604E8A1 [info] GET /api/products/9732
+05:38:46.754 request_id=F040025CE2FDB [info] Sent 200 in 886µs
+05:38:46.754 request_id=F040025CFFD44 [info] GET /api/products/9679
+05:38:46.754 request_id=F010025E619A0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F020025FBEEB2 [info] Sent 200 in 751µs
+05:38:46.754 request_id=F03002604E8A1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F040025CFFD44 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F020025FC8D6A [info] GET /api/products/9724
+05:38:46.754 request_id=F03002604E8A1 [debug] cache lookup products:9732 miss=true
+05:38:46.754 request_id=F010025E619A0 [debug] cache lookup products:9702 miss=false
+05:38:46.754 request_id=F03002604E8A1 [info] Sent 200 in 184µs
+05:38:46.754 request_id=F040025CFFD44 [debug] cache lookup products:9679 miss=false
+05:38:46.754 request_id=F020025FC8D6A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F010025E619A0 [info] Sent 200 in 874µs
+05:38:46.754 request_id=F03002605395F [info] GET /api/products/9733
+05:38:46.754 request_id=F020025FC8D6A [debug] cache lookup products:9724 miss=true
+05:38:46.754 request_id=F010025E7B07C [info] GET /api/products/9703
+05:38:46.754 request_id=F040025CFFD44 [info] Sent 200 in 923µs
+05:38:46.754 request_id=F020025FC8D6A [info] Sent 200 in 788µs
+05:38:46.754 request_id=F010025E7B07C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F040025D0FB7D [info] GET /api/products/9680
+05:38:46.754 request_id=F020025FDAC28 [info] GET /api/products/9725
+05:38:46.754 request_id=F040025D0FB7D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F010025E7B07C [debug] cache lookup products:9703 miss=false
+05:38:46.754 request_id=F020025FDAC28 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F03002605395F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F010025E7B07C [info] Sent 200 in 911µs
+05:38:46.754 request_id=F040025D0FB7D [debug] cache lookup products:9680 miss=true
+05:38:46.754 request_id=F020025FDAC28 [debug] cache lookup products:9725 miss=false
+05:38:46.754 request_id=F03002605395F [debug] cache lookup products:9733 miss=false
+05:38:46.754 request_id=F040025D0FB7D [info] Sent 200 in 960µs
+05:38:46.754 request_id=F020025FDAC28 [warning] slow upstream inventory call took 225ms (worker 2)
+05:38:46.754 request_id=F03002605395F [info] Sent 200 in 221µs
+05:38:46.754 request_id=F040025D11435 [info] GET /api/products/9681
+05:38:46.754 request_id=F020025FDAC28 [info] Sent 200 in 825µs
+05:38:46.754 request_id=F0300260693E1 [info] GET /api/products/9734
+05:38:46.754 request_id=F010025E8166D [info] GET /api/products/9704
+05:38:46.754 request_id=F0300260693E1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F040025D11435 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F0300260693E1 [debug] cache lookup products:9734 miss=false
+05:38:46.754 request_id=F020025FE86AA [info] GET /api/products/9726
+05:38:46.754 request_id=F010025E8166D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.754 request_id=F0300260693E1 [info] Sent 200 in 258µs
+05:38:46.754 request_id=F040025D11435 [debug] cache lookup products:9681 miss=false
+05:38:46.754 request_id=F020025FE86AA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F03002607EFDC [info] GET /api/products/9735
+05:38:46.755 request_id=F010025E8166D [debug] cache lookup products:9704 miss=true
+05:38:46.755 request_id=F040025D11435 [info] Sent 200 in 997µs
+05:38:46.755 request_id=F010025E8166D [info] Sent 200 in 948µs
+05:38:46.755 request_id=F020025FE86AA [debug] cache lookup products:9726 miss=false
+05:38:46.755 request_id=F010025E9FDA5 [info] GET /api/products/9705
+05:38:46.755 request_id=F03002607EFDC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025E9FDA5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D2D197 [info] GET /api/products/9682
+05:38:46.755 request_id=F020025FE86AA [info] Sent 200 in 862µs
+05:38:46.755 request_id=F020025FFD8E2 [info] GET /api/products/9727
+05:38:46.755 request_id=F040025D2D197 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025E9FDA5 [debug] cache lookup products:9705 miss=false
+05:38:46.755 request_id=F03002607EFDC [debug] cache lookup products:9735 miss=false
+05:38:46.755 request_id=F040025D2D197 [debug] cache lookup products:9682 miss=false
+05:38:46.755 request_id=F010025E9FDA5 [info] Sent 200 in 985µs
+05:38:46.755 request_id=F040025D2D197 [info] Sent 200 in 134µs
+05:38:46.755 request_id=F010025EA04A9 [info] GET /api/products/9706
+05:38:46.755 request_id=F020025FFD8E2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F03002607EFDC [info] Sent 200 in 295µs
+05:38:46.755 request_id=F040025D3C840 [info] GET /api/products/9683
+05:38:46.755 request_id=F03002608FEB2 [info] GET /api/products/9736
+05:38:46.755 request_id=F010025EA04A9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F020025FFD8E2 [debug] cache lookup products:9727 miss=false
+05:38:46.755 request_id=F040025D3C840 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F03002608FEB2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D3C840 [debug] cache lookup products:9683 miss=false
+05:38:46.755 request_id=F010025EA04A9 [debug] cache lookup products:9706 miss=false
+05:38:46.755 request_id=F010025EA04A9 [info] Sent 200 in 122µs
+05:38:46.755 request_id=F020025FFD8E2 [info] Sent 200 in 899µs
+05:38:46.755 request_id=F03002608FEB2 [debug] cache lookup products:9736 miss=true
+05:38:46.755 request_id=F040025D3C840 [info] Sent 200 in 171µs
+05:38:46.755 request_id=F010025EBECDD [info] GET /api/products/9707
+05:38:46.755 request_id=F03002608FEB2 [info] Sent 200 in 332µs
+05:38:46.755 request_id=F020026005BC6 [info] GET /api/products/9728
+05:38:46.755 request_id=F010025EBECDD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D4AA9A [info] GET /api/products/9684
+05:38:46.755 request_id=F020026005BC6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025EBECDD [debug] cache lookup products:9707 miss=false
+05:38:46.755 request_id=F0300260933E9 [info] GET /api/products/9737
+05:38:46.755 request_id=F020026005BC6 [debug] cache lookup products:9728 miss=true
+05:38:46.755 request_id=F010025EBECDD [info] Sent 200 in 159µs
+05:38:46.755 request_id=F0300260933E9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F020026005BC6 [info] Sent 200 in 936µs
+05:38:46.755 request_id=F010025ECCB2D [info] GET /api/products/9708
+05:38:46.755 request_id=F0300260933E9 [debug] cache lookup products:9737 miss=false
+05:38:46.755 request_id=F0300260933E9 [info] Sent 200 in 369µs
+05:38:46.755 request_id=F010025ECCB2D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D4AA9A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025ECCB2D [debug] cache lookup products:9708 miss=true
+05:38:46.755 request_id=F02002601ABCC [info] GET /api/products/9729
+05:38:46.755 request_id=F040025D4AA9A [debug] cache lookup products:9684 miss=true
+05:38:46.755 request_id=F010025ECCB2D [info] Sent 200 in 196µs
+05:38:46.755 request_id=F02002601ABCC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F0300260A1A00 [info] GET /api/products/9738
+05:38:46.755 request_id=F02002601ABCC [debug] cache lookup products:9729 miss=false
+05:38:46.755 request_id=F0300260A1A00 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025EDAE66 [info] GET /api/products/9709
+05:38:46.755 request_id=F040025D4AA9A [info] Sent 200 in 208µs
+05:38:46.755 request_id=F0300260A1A00 [debug] cache lookup products:9738 miss=false
+05:38:46.755 request_id=F010025EDAE66 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D58BFB [info] GET /api/products/9685
+05:38:46.755 request_id=F02002601ABCC [info] Sent 200 in 973µs
+05:38:46.755 request_id=F010025EDAE66 [debug] cache lookup products:9709 miss=false
+05:38:46.755 request_id=F0300260A1A00 [info] Sent 200 in 406µs
+05:38:46.755 request_id=F010025EDAE66 [info] Sent 200 in 233µs
+05:38:46.755 request_id=F0300260B849D [info] GET /api/products/9739
+05:38:46.755 request_id=F040025D58BFB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025EEE33C [info] GET /api/products/9710
+05:38:46.755 request_id=F040025D58BFB [debug] cache lookup products:9685 miss=false
+05:38:46.755 request_id=F0300260B849D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D58BFB [info] Sent 200 in 245µs
+05:38:46.755 request_id=F010025EEE33C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F0300260B849D [debug] cache lookup products:9739 miss=false
+05:38:46.755 request_id=F010025EEE33C [debug] cache lookup products:9710 miss=false
+05:38:46.755 request_id=F02002602D2B5 [info] GET /api/products/9730
+05:38:46.755 request_id=F0300260B849D [info] Sent 200 in 443µs
+05:38:46.755 request_id=F040025D6D935 [info] GET /api/products/9686
+05:38:46.755 request_id=F010025EEE33C [info] Sent 200 in 270µs
+05:38:46.755 request_id=F02002602D2B5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F0300260C2E52 [info] GET /api/products/9740
+05:38:46.755 request_id=F010025EFD679 [info] GET /api/products/9711
+05:38:46.755 request_id=F040025D6D935 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F02002602D2B5 [debug] cache lookup products:9730 miss=false
+05:38:46.755 request_id=F010025EFD679 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F0300260C2E52 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F02002602D2B5 [info] Sent 200 in 110µs
+05:38:46.755 request_id=F010025EFD679 [debug] cache lookup products:9711 miss=false
+05:38:46.755 request_id=F0300260C2E52 [debug] cache lookup products:9740 miss=true
+05:38:46.755 request_id=F020026039B0B [info] GET /api/products/9731
+05:38:46.755 request_id=F0300260C2E52 [info] Sent 200 in 480µs
+05:38:46.755 request_id=F040025D6D935 [debug] cache lookup products:9686 miss=false
+05:38:46.755 request_id=F040025D6D935 [info] Sent 200 in 282µs
+05:38:46.755 request_id=F010025EFD679 [info] Sent 200 in 307µs
+05:38:46.755 request_id=F0300260DC783 [info] GET /api/products/9741
+05:38:46.755 request_id=F020026039B0B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F0300260DC783 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025F040CF [info] GET /api/products/9712
+05:38:46.755 request_id=F040025D7DB7E [info] GET /api/products/9687
+05:38:46.755 request_id=F0300260DC783 [debug] cache lookup products:9741 miss=false
+05:38:46.755 request_id=F020026039B0B [debug] cache lookup products:9731 miss=false
+05:38:46.755 request_id=F0300260DC783 [info] Sent 200 in 517µs
+05:38:46.755 request_id=F010025F040CF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F020026039B0B [info] Sent 200 in 147µs
+05:38:46.755 request_id=F010025F040CF [debug] cache lookup products:9712 miss=true
+05:38:46.755 request_id=F02002604209D [info] GET /api/products/9732
+05:38:46.755 request_id=F02002604209D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025F040CF [info] Sent 200 in 344µs
+05:38:46.755 request_id=F0300260E4C60 [info] GET /api/products/9742
+05:38:46.755 request_id=F040025D7DB7E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025F1C739 [info] GET /api/products/9713
+05:38:46.755 request_id=F02002604209D [debug] cache lookup products:9732 miss=true
+05:38:46.755 request_id=F040025D7DB7E [debug] cache lookup products:9687 miss=false
+05:38:46.755 request_id=F0300260E4C60 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025F1C739 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F010025F1C739 [debug] cache lookup products:9713 miss=false
+05:38:46.755 request_id=F040025D7DB7E [info] Sent 200 in 319µs
+05:38:46.755 request_id=F0300260E4C60 [debug] cache lookup products:9742 miss=false
+05:38:46.755 request_id=F0300260E4C60 [info] Sent 200 in 554µs
+05:38:46.755 request_id=F040025D85953 [info] GET /api/products/9688
+05:38:46.755 request_id=F010025F1C739 [info] Sent 200 in 381µs
+05:38:46.755 request_id=F02002604209D [info] Sent 200 in 184µs
+05:38:46.755 request_id=F010025F22CBF [info] GET /api/products/9714
+05:38:46.755 request_id=F040025D85953 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F0300260F6FC1 [info] GET /api/products/9743
+05:38:46.755 request_id=F040025D85953 [debug] cache lookup products:9688 miss=true
+05:38:46.755 request_id=F010025F22CBF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F02002605597D [info] GET /api/products/9733
+05:38:46.755 request_id=F0300260F6FC1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D85953 [info] Sent 200 in 356µs
+05:38:46.755 request_id=F0300260F6FC1 [debug] cache lookup products:9743 miss=false
+05:38:46.755 request_id=F02002605597D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.755 request_id=F040025D9E793 [info] GET /api/products/9689
+05:38:46.755 request_id=F010025F22CBF [debug] cache lookup products:9714 miss=false
+05:38:46.755 request_id=F0300260F6FC1 [info] Sent 200 in 591µs
+05:38:46.756 request_id=F040025D9E793 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F02002605597D [debug] cache lookup products:9733 miss=false
+05:38:46.756 request_id=F040025D9E793 [debug] cache lookup products:9689 miss=false
+05:38:46.756 request_id=F0300261013DC [info] GET /api/products/9744
+05:38:46.756 request_id=F02002605597D [info] Sent 200 in 221µs
+05:38:46.756 request_id=F010025F22CBF [info] Sent 200 in 418µs
+05:38:46.756 request_id=F0300261013DC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F040025D9E793 [info] Sent 200 in 393µs
+05:38:46.756 request_id=F0300261013DC [debug] cache lookup products:9744 miss=true
+05:38:46.756 request_id=F010025F3C9A2 [info] GET /api/products/9715
+05:38:46.756 request_id=F0300261013DC [info] Sent 200 in 628µs
+05:38:46.756 request_id=F040025DAE5A7 [info] GET /api/products/9690
+05:38:46.756 request_id=F020026060358 [info] GET /api/products/9734
+05:38:46.756 request_id=F030026110743 [info] GET /api/products/9745
+05:38:46.756 request_id=F030026110743 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F040025DAE5A7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F010025F3C9A2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F020026060358 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F040025DAE5A7 [debug] cache lookup products:9690 miss=false
+05:38:46.756 request_id=F010025F3C9A2 [debug] cache lookup products:9715 miss=false
+05:38:46.756 request_id=F020026060358 [debug] cache lookup products:9734 miss=false
+05:38:46.756 request_id=F030026110743 [debug] cache lookup products:9745 miss=false
+05:38:46.756 request_id=F010025F3C9A2 [info] Sent 200 in 455µs
+05:38:46.756 request_id=F040025DAE5A7 [info] Sent 200 in 430µs
+05:38:46.756 request_id=F020026060358 [info] Sent 200 in 258µs
+05:38:46.756 request_id=F010025F4CF14 [info] GET /api/products/9716
+05:38:46.756 request_id=F030026110743 [info] Sent 200 in 665µs
+05:38:46.756 request_id=F020026076E98 [info] GET /api/products/9735
+05:38:46.756 request_id=F010025F4CF14 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F040025DBB8A1 [info] GET /api/products/9691
+05:38:46.756 request_id=F010025F4CF14 [debug] cache lookup products:9716 miss=true
+05:38:46.756 request_id=F020026076E98 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F040025DBB8A1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F020026076E98 [debug] cache lookup products:9735 miss=false
+05:38:46.756 request_id=F010025F4CF14 [info] Sent 200 in 492µs
+05:38:46.756 request_id=F0300261222F7 [info] GET /api/products/9746
+05:38:46.756 request_id=F040025DBB8A1 [debug] cache lookup products:9691 miss=false
+05:38:46.756 request_id=F020026076E98 [info] Sent 200 in 295µs
+05:38:46.756 request_id=F040025DBB8A1 [info] Sent 200 in 467µs
+05:38:46.756 request_id=F0300261222F7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F02002608EA02 [info] GET /api/products/9736
+05:38:46.756 request_id=F010025F56AC4 [info] GET /api/products/9717
+05:38:46.756 request_id=F02002608EA02 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F010025F56AC4 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F0300261222F7 [debug] cache lookup products:9746 miss=false
+05:38:46.756 request_id=F040025DC9C43 [info] GET /api/products/9692
+05:38:46.756 request_id=F010025F56AC4 [debug] cache lookup products:9717 miss=false
+05:38:46.756 request_id=F040025DC9C43 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F010025F56AC4 [info] Sent 200 in 529µs
+05:38:46.756 request_id=F0300261222F7 [info] Sent 200 in 702µs
+05:38:46.756 request_id=F02002608EA02 [debug] cache lookup products:9736 miss=true
+05:38:46.756 request_id=F02002608EA02 [info] Sent 200 in 332µs
+05:38:46.756 request_id=F03002613039E [info] GET /api/products/9747
+05:38:46.756 request_id=F040025DC9C43 [debug] cache lookup products:9692 miss=true
+05:38:46.756 request_id=F03002613039E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F010025F619C6 [info] GET /api/products/9718
+05:38:46.756 request_id=F040025DC9C43 [info] Sent 200 in 504µs
+05:38:46.756 request_id=F03002613039E [debug] cache lookup products:9747 miss=false
+05:38:46.756 request_id=F040025DD8A50 [info] GET /api/products/9693
+05:38:46.756 request_id=F040025DD8A50 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F020026092C52 [info] GET /api/products/9737
+05:38:46.756 request_id=F03002613039E [info] Sent 200 in 739µs
+05:38:46.756 request_id=F010025F619C6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F020026092C52 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F040025DD8A50 [debug] cache lookup products:9693 miss=false
+05:38:46.756 request_id=F010025F619C6 [debug] cache lookup products:9718 miss=false
+05:38:46.756 request_id=F0300261443B7 [info] GET /api/products/9748
+05:38:46.756 request_id=F020026092C52 [debug] cache lookup products:9737 miss=false
+05:38:46.756 request_id=F0300261443B7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.756 request_id=F040025DD8A50 [info] Sent 200 in 541µs
+05:38:46.756 request_id=F010025F619C6 [info] Sent 200 in 566µs
+05:38:46.757 request_id=F020026092C52 [info] Sent 200 in 369µs
+05:38:46.759 [notice] Handler :default switched from :async to :drop mode
+05:38:46.757 request_id=F040025DEC748 [info] GET /api/products/9694
+05:38:46.757 request_id=F010025F782D9 [info] GET /api/products/9719
+05:38:46.757 request_id=F0200260A0A6F [info] GET /api/products/9738
+05:38:46.757 request_id=F010025F782D9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F040025DEC748 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F0300261443B7 [debug] cache lookup products:9748 miss=true
+05:38:46.757 request_id=F010025F782D9 [debug] cache lookup products:9719 miss=false
+05:38:46.757 request_id=F0200260A0A6F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F0300261443B7 [info] Sent 200 in 776µs
+05:38:46.757 request_id=F010025F782D9 [info] Sent 200 in 603µs
+05:38:46.757 request_id=F040025DEC748 [debug] cache lookup products:9694 miss=false
+05:38:46.757 request_id=F03002615C3EA [info] GET /api/products/9749
+05:38:46.757 request_id=F040025DEC748 [info] Sent 200 in 578µs
+05:38:46.757 request_id=F03002615C3EA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F010025F831EA [info] GET /api/products/9720
+05:38:46.757 request_id=F0200260A0A6F [debug] cache lookup products:9738 miss=false
+05:38:46.757 request_id=F03002615C3EA [debug] cache lookup products:9749 miss=false
+05:38:46.757 request_id=F010025F831EA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F0200260A0A6F [info] Sent 200 in 406µs
+05:38:46.757 request_id=F040025DF1DC6 [info] GET /api/products/9695
+05:38:46.757 request_id=F040025DF1DC6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F010025F831EA [debug] cache lookup products:9720 miss=true
+05:38:46.757 request_id=F0200260B43C9 [info] GET /api/products/9739
+05:38:46.757 request_id=F03002615C3EA [info] Sent 200 in 813µs
+05:38:46.757 request_id=F0200260B43C9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F040025DF1DC6 [debug] cache lookup products:9695 miss=false
+05:38:46.757 request_id=F03002616AEE8 [info] GET /api/products/9750
+05:38:46.757 request_id=F010025F831EA [info] Sent 200 in 640µs
+05:38:46.757 request_id=F0200260B43C9 [debug] cache lookup products:9739 miss=false
+05:38:46.757 request_id=F040025DF1DC6 [info] Sent 200 in 615µs
+05:38:46.757 request_id=F010025F972B5 [info] GET /api/products/9721
+05:38:46.757 request_id=F040025E02EBF [info] GET /api/products/9696
+05:38:46.757 request_id=F0200260B43C9 [info] Sent 200 in 443µs
+05:38:46.757 request_id=F010025F972B5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F03002616AEE8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F0200260C2678 [info] GET /api/products/9740
+05:38:46.757 request_id=F040025E02EBF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F03002616AEE8 [debug] cache lookup products:9750 miss=false
+05:38:46.757 request_id=F010025F972B5 [debug] cache lookup products:9721 miss=false
+05:38:46.757 request_id=F040025E02EBF [debug] cache lookup products:9696 miss=true
+05:38:46.757 request_id=F0200260C2678 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F03002616AEE8 [warning] slow upstream inventory call took 250ms (worker 3)
+05:38:46.757 request_id=F040025E02EBF [info] Sent 200 in 652µs
+05:38:46.762 [notice] Handler :default switched from :drop to :sync mode
+05:38:46.757 request_id=F03002616AEE8 [info] Sent 200 in 850µs
+05:38:46.757 request_id=F010025F972B5 [info] Sent 200 in 677µs
+05:38:46.757 request_id=F040025E1E83D [info] GET /api/products/9697
+05:38:46.757 request_id=F040025E1E83D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F0200260C2678 [debug] cache lookup products:9740 miss=true
+05:38:46.757 request_id=F0300261728E3 [info] GET /api/products/9751
+05:38:46.757 request_id=F010025FA3923 [info] GET /api/products/9722
+05:38:46.757 request_id=F040025E1E83D [debug] cache lookup products:9697 miss=false
+05:38:46.757 request_id=F0300261728E3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F040025E1E83D [info] Sent 200 in 689µs
+05:38:46.757 request_id=F0200260C2678 [info] Sent 200 in 480µs
+05:38:46.757 request_id=F010025FA3923 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F040025E23F52 [info] GET /api/products/9698
+05:38:46.757 request_id=F0200260D3DC5 [info] GET /api/products/9741
+05:38:46.757 request_id=F010025FA3923 [debug] cache lookup products:9722 miss=false
+05:38:46.757 request_id=F0200260D3DC5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F0300261728E3 [debug] cache lookup products:9751 miss=false
+05:38:46.757 request_id=F010025FA3923 [info] Sent 200 in 714µs
+05:38:46.758 request_id=F0300261728E3 [info] Sent 200 in 887µs
+05:38:46.758 request_id=F010025FB43F3 [info] GET /api/products/9723
+05:38:46.758 request_id=F030026181965 [info] GET /api/products/9752
+05:38:46.758 request_id=F010025FB43F3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.757 request_id=F040025E23F52 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0200260D3DC5 [debug] cache lookup products:9741 miss=false
+05:38:46.758 request_id=F010025FB43F3 [debug] cache lookup products:9723 miss=false
+05:38:46.758 request_id=F030026181965 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025E23F52 [debug] cache lookup products:9698 miss=false
+05:38:46.758 request_id=F0200260D3DC5 [info] Sent 200 in 517µs
+05:38:46.758 request_id=F030026181965 [debug] cache lookup products:9752 miss=true
+05:38:46.758 request_id=F010025FB43F3 [info] Sent 200 in 751µs
+05:38:46.758 request_id=F0200260EF703 [info] GET /api/products/9742
+05:38:46.758 request_id=F030026181965 [info] Sent 200 in 924µs
+05:38:46.758 request_id=F0200260EF703 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025E23F52 [info] Sent 200 in 726µs
+05:38:46.758 request_id=F030026197F88 [info] GET /api/products/9753
+05:38:46.758 request_id=F040025E37DC0 [info] GET /api/products/9699
+05:38:46.758 request_id=F0200260EF703 [debug] cache lookup products:9742 miss=false
+05:38:46.758 request_id=F010025FC77DE [info] GET /api/products/9724
+05:38:46.758 request_id=F040025E37DC0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F010025FC77DE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F030026197F88 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F010025FC77DE [debug] cache lookup products:9724 miss=true
+05:38:46.758 request_id=F030026197F88 [debug] cache lookup products:9753 miss=false
+05:38:46.758 request_id=F010025FC77DE [info] Sent 200 in 788µs
+05:38:46.758 request_id=F030026197F88 [info] Sent 200 in 961µs
+05:38:46.758 request_id=F0200260EF703 [info] Sent 200 in 554µs
+05:38:46.758 request_id=F040025E37DC0 [debug] cache lookup products:9699 miss=false
+05:38:46.758 request_id=F0300261A13BF [info] GET /api/products/9754
+05:38:46.758 request_id=F040025E37DC0 [info] Sent 200 in 763µs
+05:38:46.758 request_id=F0200260F1BA8 [info] GET /api/products/9743
+05:38:46.758 request_id=F0300261A13BF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0200260F1BA8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0300261A13BF [debug] cache lookup products:9754 miss=false
+05:38:46.758 request_id=F0200260F1BA8 [debug] cache lookup products:9743 miss=false
+05:38:46.758 request_id=F010025FD5574 [info] GET /api/products/9725
+05:38:46.758 request_id=F0300261A13BF [info] Sent 200 in 998µs
+05:38:46.758 request_id=F0200260F1BA8 [info] Sent 200 in 591µs
+05:38:46.758 request_id=F0300261BC56D [info] GET /api/products/9755
+05:38:46.758 request_id=F040025E4725C [info] GET /api/products/9700
+05:38:46.758 request_id=F0300261BC56D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0300261BC56D [debug] cache lookup products:9755 miss=false
+05:38:46.758 request_id=F010025FD5574 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F02002610EBA8 [info] GET /api/products/9744
+05:38:46.758 request_id=F0300261BC56D [info] Sent 200 in 135µs
+05:38:46.758 request_id=F040025E4725C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F010025FD5574 [debug] cache lookup products:9725 miss=false
+05:38:46.758 request_id=F040025E4725C [debug] cache lookup products:9700 miss=true
+05:38:46.758 request_id=F0300261C0931 [info] GET /api/products/9756
+05:38:46.758 request_id=F010025FD5574 [warning] slow upstream inventory call took 225ms (worker 1)
+05:38:46.758 request_id=F02002610EBA8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025E4725C [warning] slow upstream inventory call took 200ms (worker 4)
+05:38:46.758 request_id=F02002610EBA8 [debug] cache lookup products:9744 miss=true
+05:38:46.758 request_id=F02002610EBA8 [info] Sent 200 in 628µs
+05:38:46.758 request_id=F0300261C0931 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F02002611AABE [info] GET /api/products/9745
+05:38:46.758 request_id=F010025FD5574 [info] Sent 200 in 825µs
+05:38:46.758 request_id=F0300261C0931 [debug] cache lookup products:9756 miss=true
+05:38:46.758 request_id=F040025E4725C [info] Sent 200 in 800µs
+05:38:46.758 request_id=F0300261C0931 [info] Sent 200 in 172µs
+05:38:46.758 request_id=F040025E5C3A7 [info] GET /api/products/9701
+05:38:46.758 request_id=F02002611AABE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F010025FE5ADB [info] GET /api/products/9726
+05:38:46.758 request_id=F040025E5C3A7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F02002611AABE [debug] cache lookup products:9745 miss=false
+05:38:46.758 request_id=F010025FE5ADB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F02002611AABE [info] Sent 200 in 665µs
+05:38:46.758 request_id=F040025E5C3A7 [debug] cache lookup products:9701 miss=false
+05:38:46.758 request_id=F0300261DE750 [info] GET /api/products/9757
+05:38:46.758 request_id=F040025E5C3A7 [info] Sent 200 in 837µs
+05:38:46.758 request_id=F02002612055E [info] GET /api/products/9746
+05:38:46.758 request_id=F040025E6D081 [info] GET /api/products/9702
+05:38:46.758 request_id=F0300261DE750 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0300261DE750 [debug] cache lookup products:9757 miss=false
+05:38:46.758 request_id=F040025E6D081 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F010025FE5ADB [debug] cache lookup products:9726 miss=false
+05:38:46.758 request_id=F040025E6D081 [debug] cache lookup products:9702 miss=false
+05:38:46.758 request_id=F0300261DE750 [info] Sent 200 in 209µs
+05:38:46.758 request_id=F0300261E6896 [info] GET /api/products/9758
+05:38:46.758 request_id=F040025E6D081 [info] Sent 200 in 874µs
+05:38:46.758 request_id=F010025FE5ADB [info] Sent 200 in 862µs
+05:38:46.758 request_id=F040025E7724F [info] GET /api/products/9703
+05:38:46.758 request_id=F0300261E6896 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F02002612055E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F010025FF9F8D [info] GET /api/products/9727
+05:38:46.758 request_id=F040025E7724F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025E7724F [debug] cache lookup products:9703 miss=false
+05:38:46.758 request_id=F0300261E6896 [debug] cache lookup products:9758 miss=false
+05:38:46.758 request_id=F010025FF9F8D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F02002612055E [debug] cache lookup products:9746 miss=false
+05:38:46.758 request_id=F010025FF9F8D [debug] cache lookup products:9727 miss=false
+05:38:46.758 request_id=F0300261E6896 [info] Sent 200 in 246µs
+05:38:46.758 request_id=F040025E7724F [info] Sent 200 in 911µs
+05:38:46.758 request_id=F0300261F9C5C [info] GET /api/products/9759
+05:38:46.758 request_id=F010025FF9F8D [info] Sent 200 in 899µs
+05:38:46.758 request_id=F0300261F9C5C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025E82CE7 [info] GET /api/products/9704
+05:38:46.758 request_id=F0300261F9C5C [debug] cache lookup products:9759 miss=false
+05:38:46.758 request_id=F040025E82CE7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0300261F9C5C [info] Sent 200 in 283µs
+05:38:46.758 request_id=F02002612055E [info] Sent 200 in 702µs
+05:38:46.758 request_id=F040025E82CE7 [debug] cache lookup products:9704 miss=true
+05:38:46.758 request_id=F0300262051D6 [info] GET /api/products/9760
+05:38:46.758 request_id=F040025E82CE7 [info] Sent 200 in 948µs
+05:38:46.758 request_id=F0300262051D6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025E91241 [info] GET /api/products/9705
+05:38:46.758 request_id=F01002600AEFE [info] GET /api/products/9728
+05:38:46.758 request_id=F0200261372E0 [info] GET /api/products/9747
+05:38:46.758 request_id=F040025E91241 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0300262051D6 [debug] cache lookup products:9760 miss=true
+05:38:46.758 request_id=F0200261372E0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025E91241 [debug] cache lookup products:9705 miss=false
+05:38:46.758 request_id=F01002600AEFE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0300262051D6 [info] Sent 200 in 320µs
+05:38:46.758 request_id=F01002600AEFE [debug] cache lookup products:9728 miss=true
+05:38:46.758 request_id=F040025E91241 [info] Sent 200 in 985µs
+05:38:46.758 request_id=F01002600AEFE [info] Sent 200 in 936µs
+05:38:46.758 request_id=F030026215D45 [info] GET /api/products/9761
+05:38:46.758 request_id=F01002601C51F [info] GET /api/products/9729
+05:38:46.758 request_id=F040025EA9C55 [info] GET /api/products/9706
+05:38:46.758 request_id=F01002601C51F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F030026215D45 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F01002601C51F [debug] cache lookup products:9729 miss=false
+05:38:46.758 request_id=F0200261372E0 [debug] cache lookup products:9747 miss=false
+05:38:46.758 request_id=F040025EA9C55 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F030026215D45 [debug] cache lookup products:9761 miss=false
+05:38:46.758 request_id=F01002601C51F [info] Sent 200 in 973µs
+05:38:46.758 request_id=F030026215D45 [info] Sent 200 in 357µs
+05:38:46.758 request_id=F0200261372E0 [info] Sent 200 in 739µs
+05:38:46.758 request_id=F010026027A7B [info] GET /api/products/9730
+05:38:46.758 request_id=F03002622B028 [info] GET /api/products/9762
+05:38:46.758 request_id=F010026027A7B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025EA9C55 [debug] cache lookup products:9706 miss=false
+05:38:46.758 request_id=F010026027A7B [debug] cache lookup products:9730 miss=false
+05:38:46.758 request_id=F040025EA9C55 [info] Sent 200 in 122µs
+05:38:46.758 request_id=F03002622B028 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F0200261489AD [info] GET /api/products/9748
+05:38:46.758 request_id=F03002622B028 [debug] cache lookup products:9762 miss=false
+05:38:46.758 request_id=F010026027A7B [info] Sent 200 in 110µs
+05:38:46.758 request_id=F0200261489AD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F040025EB1B7B [info] GET /api/products/9707
+05:38:46.758 request_id=F03002622B028 [info] Sent 200 in 394µs
+05:38:46.758 request_id=F0200261489AD [debug] cache lookup products:9748 miss=true
+05:38:46.758 request_id=F040025EB1B7B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F010026037985 [info] GET /api/products/9731
+05:38:46.758 request_id=F0200261489AD [info] Sent 200 in 776µs
+05:38:46.759 request_id=F010026037985 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.759 request_id=F020026158757 [info] GET /api/products/9749
+05:38:46.759 request_id=F040025EB1B7B [debug] cache lookup products:9707 miss=false
+05:38:46.759 request_id=F020026158757 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.758 request_id=F03002623D5A6 [info] GET /api/products/9763
+05:38:46.759 request_id=F040025EB1B7B [info] Sent 200 in 159µs
+05:38:46.759 request_id=F010026037985 [debug] cache lookup products:9731 miss=false
+05:38:46.759 request_id=F020026158757 [debug] cache lookup products:9749 miss=false
+05:38:46.759 request_id=F010026037985 [info] Sent 200 in 147µs
+05:38:46.759 request_id=F040025ECA918 [info] GET /api/products/9708
+05:38:46.759 request_id=F03002623D5A6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.759 request_id=F020026158757 [info] Sent 200 in 813µs
+05:38:46.759 request_id=F040025ECA918 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:46.759 request_id=F03002623D5A6 [debug] cache lookup products:9763 miss=false
+05:38:46.759 request_id=F01002604D8C2 [info] GET /api/products/9732
+05:38:46.759 request_id=F040025ECA918 [debug] cache lookup products:9708 miss=true
+05:38:47.754 request_id=F02004C3AFFEC [info] GET /api/products/19514
+05:38:47.754 request_id=F03004F5EF5C8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F02004C3AFFEC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F01004EC9314E [info] Sent 200 in 253µs
+05:38:47.754 request_id=F01004ECA9BF5 [info] GET /api/products/20170
+05:38:47.754 request_id=F04004EC574C3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F5EF5C8 [debug] cache lookup products:20318 miss=false
+05:38:47.754 request_id=F02004C3AFFEC [debug] cache lookup products:19514 miss=false
+05:38:47.754 request_id=F01004ECA9BF5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F5EF5C8 [info] Sent 200 in 366µs
+05:38:47.754 request_id=F01004ECA9BF5 [debug] cache lookup products:20170 miss=false
+05:38:47.754 request_id=F03004F5F1344 [info] GET /api/products/20319
+05:38:47.754 request_id=F03004F5F1344 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F04004EC574C3 [debug] cache lookup products:20165 miss=false
+05:38:47.754 request_id=F02004C3AFFEC [info] Sent 200 in 318µs
+05:38:47.754 request_id=F04004EC574C3 [info] Sent 200 in 105µs
+05:38:47.754 request_id=F01004ECA9BF5 [info] Sent 200 in 290µs
+05:38:47.754 request_id=F04004EC68BD1 [info] GET /api/products/20166
+05:38:47.754 request_id=F03004F5F1344 [debug] cache lookup products:20319 miss=false
+05:38:47.754 request_id=F04004EC68BD1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F02004C3B3E67 [info] GET /api/products/19515
+05:38:47.754 request_id=F04004EC68BD1 [debug] cache lookup products:20166 miss=false
+05:38:47.754 request_id=F01004ECB12D9 [info] GET /api/products/20171
+05:38:47.754 request_id=F03004F5F1344 [info] Sent 200 in 403µs
+05:38:47.754 request_id=F02004C3B3E67 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F04004EC68BD1 [info] Sent 200 in 142µs
+05:38:47.754 request_id=F01004ECB12D9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F60B335 [info] GET /api/products/20320
+05:38:47.754 request_id=F04004EC71B1D [info] GET /api/products/20167
+05:38:47.754 request_id=F02004C3B3E67 [debug] cache lookup products:19515 miss=false
+05:38:47.754 request_id=F03004F60B335 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F01004ECB12D9 [debug] cache lookup products:20171 miss=false
+05:38:47.754 request_id=F04004EC71B1D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F60B335 [debug] cache lookup products:20320 miss=true
+05:38:47.754 request_id=F01004ECB12D9 [info] Sent 200 in 327µs
+05:38:47.754 request_id=F04004EC71B1D [debug] cache lookup products:20167 miss=false
+05:38:47.754 request_id=F03004F60B335 [info] Sent 200 in 440µs
+05:38:47.754 request_id=F01004ECCC80B [info] GET /api/products/20172
+05:38:47.754 request_id=F04004EC71B1D [info] Sent 200 in 179µs
+05:38:47.754 request_id=F03004F61682C [info] GET /api/products/20321
+05:38:47.754 request_id=F01004ECCC80B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F04004EC80AA5 [info] GET /api/products/20168
+05:38:47.754 request_id=F03004F61682C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F01004ECCC80B [debug] cache lookup products:20172 miss=true
+05:38:47.754 request_id=F02004C3B3E67 [error] ** (FunctionClauseError) no function clause matching in Shop.Pricing.line_total/1
+    (shop 0.1.0) lib/shop/orders.ex:4: Shop.Pricing.line_total(%{price_cents: 19515, qty: nil})
+    (shop 0.1.0) lib/shop/flood.ex:38: Shop.Flood.request/3
+    (shop 0.1.0) lib/shop/flood.ex:23: Shop.Flood.worker/4
+    (elixir 1.20.5) lib/task/supervised.ex:105: Task.Supervised.invoke_mfa/2
+    (elixir 1.20.5) lib/task/supervised.ex:40: Task.Supervised.reply/4
+
+05:38:47.754 request_id=F04004EC80AA5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F61682C [debug] cache lookup products:20321 miss=false
+05:38:47.754 request_id=F01004ECCC80B [info] Sent 200 in 364µs
+05:38:47.754 request_id=F02004C3B3E67 [info] Sent 200 in 355µs
+05:38:47.754 request_id=F04004EC80AA5 [debug] cache lookup products:20168 miss=true
+05:38:47.754 request_id=F01004ECD1C44 [info] GET /api/products/20173
+05:38:47.754 request_id=F03004F61682C [info] Sent 200 in 477µs
+05:38:47.754 request_id=F04004EC80AA5 [info] Sent 200 in 216µs
+05:38:47.754 request_id=F02004C3C60D6 [info] GET /api/products/19516
+05:38:47.754 request_id=F01004ECD1C44 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F04004EC999A8 [info] GET /api/products/20169
+05:38:47.754 request_id=F03004F623079 [info] GET /api/products/20322
+05:38:47.754 request_id=F02004C3C60D6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F623079 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F02004C3C60D6 [debug] cache lookup products:19516 miss=true
+05:38:47.754 request_id=F02004C3C60D6 [info] Sent 200 in 392µs
+05:38:47.754 request_id=F03004F623079 [debug] cache lookup products:20322 miss=false
+05:38:47.754 request_id=F03004F623079 [info] Sent 200 in 514µs
+05:38:47.754 request_id=F02004C3DEDB1 [info] GET /api/products/19517
+05:38:47.754 request_id=F03004F63EAB0 [info] GET /api/products/20323
+05:38:47.754 request_id=F02004C3DEDB1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F01004ECD1C44 [debug] cache lookup products:20173 miss=false
+05:38:47.754 request_id=F01004ECD1C44 [info] Sent 200 in 401µs
+05:38:47.754 request_id=F03004F63EAB0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F04004EC999A8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F63EAB0 [debug] cache lookup products:20323 miss=false
+05:38:47.754 request_id=F04004EC999A8 [debug] cache lookup products:20169 miss=false
+05:38:47.754 request_id=F04004EC999A8 [info] Sent 200 in 253µs
+05:38:47.754 request_id=F03004F63EAB0 [info] Sent 200 in 551µs
+05:38:47.754 request_id=F02004C3DEDB1 [debug] cache lookup products:19517 miss=false
+05:38:47.754 request_id=F01004ECEEE54 [info] GET /api/products/20174
+05:38:47.754 request_id=F02004C3DEDB1 [info] Sent 200 in 429µs
+05:38:47.754 request_id=F01004ECEEE54 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F02004C3EE38B [info] GET /api/products/19518
+05:38:47.754 request_id=F01004ECEEE54 [debug] cache lookup products:20174 miss=false
+05:38:47.754 request_id=F02004C3EE38B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F04004ECA4C6A [info] GET /api/products/20170
+05:38:47.754 request_id=F02004C3EE38B [debug] cache lookup products:19518 miss=false
+05:38:47.754 request_id=F03004F64E0B6 [info] GET /api/products/20324
+05:38:47.754 request_id=F02004C3EE38B [info] Sent 200 in 466µs
+05:38:47.754 request_id=F01004ECEEE54 [info] Sent 200 in 438µs
+05:38:47.754 request_id=F02004C3FDC3B [info] GET /api/products/19519
+05:38:47.754 request_id=F04004ECA4C6A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F02004C3FDC3B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F03004F64E0B6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F02004C3FDC3B [debug] cache lookup products:19519 miss=false
+05:38:47.754 request_id=F01004ECF37FF [info] GET /api/products/20175
+05:38:47.754 request_id=F03004F64E0B6 [debug] cache lookup products:20324 miss=true
+05:38:47.754 request_id=F04004ECA4C6A [debug] cache lookup products:20170 miss=false
+05:38:47.754 request_id=F03004F64E0B6 [info] Sent 200 in 588µs
+05:38:47.754 request_id=F04004ECA4C6A [info] Sent 200 in 290µs
+05:38:47.754 request_id=F04004ECB9EE4 [info] GET /api/products/20171
+05:38:47.754 request_id=F03004F656B5E [info] GET /api/products/20325
+05:38:47.754 request_id=F02004C3FDC3B [info] Sent 200 in 503µs
+05:38:47.754 request_id=F02004C4085EF [info] GET /api/products/19520
+05:38:47.754 request_id=F03004F656B5E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F01004ECF37FF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F01004ECF37FF [debug] cache lookup products:20175 miss=false
+05:38:47.754 request_id=F03004F656B5E [debug] cache lookup products:20325 miss=false
+05:38:47.754 request_id=F04004ECB9EE4 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F04004ECB9EE4 [debug] cache lookup products:20171 miss=false
+05:38:47.754 request_id=F02004C4085EF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.754 request_id=F01004ECF37FF [warning] slow upstream inventory call took 275ms (worker 1)
+05:38:47.754 request_id=F03004F656B5E [warning] slow upstream inventory call took 425ms (worker 3)
+05:38:47.755 request_id=F02004C4085EF [debug] cache lookup products:19520 miss=true
+05:38:47.755 request_id=F03004F656B5E [info] Sent 200 in 625µs
+05:38:47.755 request_id=F01004ECF37FF [info] Sent 200 in 475µs
+05:38:47.755 request_id=F03004F66A971 [info] GET /api/products/20326
+05:38:47.756 [notice] Handler :default switched from :sync to :drop mode
+05:38:47.755 request_id=F02004C4085EF [info] Sent 200 in 540µs
+05:38:47.755 request_id=F04004ECB9EE4 [info] Sent 200 in 327µs
+05:38:47.755 request_id=F01004ED035DD [info] GET /api/products/20176
+05:38:47.755 request_id=F04004ECCF0D8 [info] GET /api/products/20172
+05:38:47.755 request_id=F03004F66A971 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F04004ECCF0D8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F02004C41878B [info] GET /api/products/19521
+05:38:47.755 request_id=F04004ECCF0D8 [debug] cache lookup products:20172 miss=true
+05:38:47.755 request_id=F01004ED035DD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 [notice] Handler :default switched from :drop to :sync mode
+05:38:47.755 request_id=F04004ECCF0D8 [info] Sent 200 in 364µs
+05:38:47.755 request_id=F01004ED035DD [debug] cache lookup products:20176 miss=true
+05:38:47.755 request_id=F03004F66A971 [debug] cache lookup products:20326 miss=false
+05:38:47.755 request_id=F04004ECD938B [info] GET /api/products/20173
+05:38:47.755 request_id=F03004F66A971 [info] Sent 200 in 662µs
+05:38:47.755 request_id=F04004ECD938B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F03004F67B0A3 [info] GET /api/products/20327
+05:38:47.755 request_id=F03004F67B0A3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F04004ECD938B [debug] cache lookup products:20173 miss=false
+05:38:47.755 request_id=F02004C41878B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F04004ECD938B [info] Sent 200 in 401µs
+05:38:47.755 request_id=F02004C41878B [debug] cache lookup products:19521 miss=false
+05:38:47.755 request_id=F02004C41878B [info] Sent 200 in 577µs
+05:38:47.755 request_id=F04004ECED0A9 [info] GET /api/products/20174
+05:38:47.755 request_id=F01004ED035DD [info] Sent 200 in 512µs
+05:38:47.755 request_id=F04004ECED0A9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F01004ED1E33C [info] GET /api/products/20177
+05:38:47.755 request_id=F04004ECED0A9 [debug] cache lookup products:20174 miss=false
+05:38:47.755 request_id=F01004ED1E33C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F01004ED1E33C [debug] cache lookup products:20177 miss=false
+05:38:47.755 request_id=F04004ECED0A9 [info] Sent 200 in 438µs
+05:38:47.755 request_id=F01004ED1E33C [info] Sent 200 in 549µs
+05:38:47.755 request_id=F04004ECFE222 [info] GET /api/products/20175
+05:38:47.755 request_id=F03004F67B0A3 [debug] cache lookup products:20327 miss=false
+05:38:47.755 request_id=F01004ED29E89 [info] GET /api/products/20178
+05:38:47.755 request_id=F04004ECFE222 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F04004ECFE222 [debug] cache lookup products:20175 miss=false
+05:38:47.755 request_id=F01004ED29E89 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.755 request_id=F02004C421D38 [info] GET /api/products/19522
+05:38:47.756 request_id=F04004ECFE222 [warning] slow upstream inventory call took 275ms (worker 4)
+05:38:47.756 request_id=F01004ED29E89 [debug] cache lookup products:20178 miss=false
+05:38:47.756 request_id=F02004C421D38 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ECFE222 [info] Sent 200 in 475µs
+05:38:47.755 request_id=F03004F67B0A3 [info] Sent 200 in 699µs
+05:38:47.756 request_id=F02004C421D38 [debug] cache lookup products:19522 miss=false
+05:38:47.756 request_id=F03004F6827D6 [info] GET /api/products/20328
+05:38:47.756 request_id=F02004C421D38 [info] Sent 200 in 614µs
+05:38:47.756 request_id=F04004ED058E3 [info] GET /api/products/20176
+05:38:47.756 request_id=F01004ED29E89 [info] Sent 200 in 586µs
+05:38:47.756 request_id=F03004F6827D6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ED058E3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F6827D6 [debug] cache lookup products:20328 miss=true
+05:38:47.756 request_id=F01004ED36265 [info] GET /api/products/20179
+05:38:47.756 request_id=F02004C43BBA4 [info] GET /api/products/19523
+05:38:47.756 request_id=F04004ED058E3 [debug] cache lookup products:20176 miss=true
+05:38:47.756 request_id=F02004C43BBA4 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F6827D6 [info] Sent 200 in 736µs
+05:38:47.756 request_id=F01004ED36265 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F02004C43BBA4 [debug] cache lookup products:19523 miss=false
+05:38:47.756 request_id=F02004C43BBA4 [info] Sent 200 in 651µs
+05:38:47.756 request_id=F04004ED058E3 [info] Sent 200 in 512µs
+05:38:47.756 request_id=F01004ED36265 [debug] cache lookup products:20179 miss=false
+05:38:47.756 request_id=F02004C44A995 [info] GET /api/products/19524
+05:38:47.756 request_id=F04004ED113F0 [info] GET /api/products/20177
+05:38:47.756 request_id=F03004F69AE36 [info] GET /api/products/20329
+05:38:47.756 request_id=F01004ED36265 [info] Sent 200 in 623µs
+05:38:47.756 request_id=F04004ED113F0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F69AE36 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED43894 [info] GET /api/products/20180
+05:38:47.756 request_id=F04004ED113F0 [debug] cache lookup products:20177 miss=false
+05:38:47.756 request_id=F02004C44A995 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED43894 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ED113F0 [info] Sent 200 in 549µs
+05:38:47.756 request_id=F01004ED43894 [debug] cache lookup products:20180 miss=true
+05:38:47.756 request_id=F03004F69AE36 [debug] cache lookup products:20329 miss=false
+05:38:47.756 request_id=F04004ED26B53 [info] GET /api/products/20178
+05:38:47.756 request_id=F01004ED43894 [info] Sent 200 in 660µs
+05:38:47.756 request_id=F02004C44A995 [debug] cache lookup products:19524 miss=true
+05:38:47.756 request_id=F01004ED5717B [info] GET /api/products/20181
+05:38:47.756 request_id=F04004ED26B53 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F69AE36 [info] Sent 200 in 773µs
+05:38:47.756 request_id=F04004ED26B53 [debug] cache lookup products:20178 miss=false
+05:38:47.756 request_id=F02004C44A995 [info] Sent 200 in 688µs
+05:38:47.756 request_id=F01004ED5717B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ED26B53 [info] Sent 200 in 586µs
+05:38:47.756 request_id=F02004C45679B [info] GET /api/products/19525
+05:38:47.756 request_id=F03004F6A26AD [info] GET /api/products/20330
+05:38:47.756 request_id=F04004ED3A8C1 [info] GET /api/products/20179
+05:38:47.756 request_id=F02004C45679B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED5717B [debug] cache lookup products:20181 miss=false
+05:38:47.756 request_id=F02004C45679B [debug] cache lookup products:19525 miss=false
+05:38:47.756 request_id=F03004F6A26AD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ED3A8C1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F02004C45679B [warning] slow upstream inventory call took 425ms (worker 2)
+05:38:47.756 request_id=F03004F6A26AD [debug] cache lookup products:20330 miss=false
+05:38:47.756 request_id=F01004ED5717B [info] Sent 200 in 697µs
+05:38:47.756 request_id=F03004F6A26AD [info] Sent 200 in 810µs
+05:38:47.756 request_id=F04004ED3A8C1 [debug] cache lookup products:20179 miss=false
+05:38:47.756 request_id=F02004C45679B [info] Sent 200 in 725µs
+05:38:47.756 request_id=F03004F6B36EA [info] GET /api/products/20331
+05:38:47.756 request_id=F01004ED66ED2 [info] GET /api/products/20182
+05:38:47.756 request_id=F03004F6B36EA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED66ED2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED66ED2 [debug] cache lookup products:20182 miss=false
+05:38:47.756 request_id=F03004F6B36EA [debug] cache lookup products:20331 miss=false
+05:38:47.756 request_id=F04004ED3A8C1 [info] Sent 200 in 623µs
+05:38:47.756 request_id=F01004ED66ED2 [info] Sent 200 in 734µs
+05:38:47.756 request_id=F03004F6B36EA [info] Sent 200 in 847µs
+05:38:47.756 request_id=F04004ED4E841 [info] GET /api/products/20180
+05:38:47.756 request_id=F01004ED7FF7C [info] GET /api/products/20183
+05:38:47.756 request_id=F03004F6C77D9 [info] GET /api/products/20332
+05:38:47.756 request_id=F01004ED7FF7C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F02004C46C628 [info] GET /api/products/19526
+05:38:47.756 request_id=F03004F6C77D9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED7FF7C [debug] cache lookup products:20183 miss=false
+05:38:47.756 request_id=F04004ED4E841 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F6C77D9 [debug] cache lookup products:20332 miss=true
+05:38:47.756 request_id=F02004C46C628 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED7FF7C [info] Sent 200 in 771µs
+05:38:47.756 request_id=F03004F6C77D9 [info] Sent 200 in 884µs
+05:38:47.756 request_id=F03004F6D38D8 [info] GET /api/products/20333
+05:38:47.756 request_id=F04004ED4E841 [debug] cache lookup products:20180 miss=true
+05:38:47.756 request_id=F02004C46C628 [debug] cache lookup products:19526 miss=false
+05:38:47.756 request_id=F03004F6D38D8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F02004C46C628 [info] Sent 200 in 762µs
+05:38:47.756 request_id=F01004ED8C6EE [info] GET /api/products/20184
+05:38:47.756 request_id=F03004F6D38D8 [debug] cache lookup products:20333 miss=false
+05:38:47.756 request_id=F02004C470066 [info] GET /api/products/19527
+05:38:47.756 request_id=F03004F6D38D8 [info] Sent 200 in 921µs
+05:38:47.756 request_id=F03004F6EFCA0 [info] GET /api/products/20334
+05:38:47.756 request_id=F04004ED4E841 [info] Sent 200 in 660µs
+05:38:47.756 request_id=F02004C470066 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED8C6EE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F6EFCA0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F02004C470066 [debug] cache lookup products:19527 miss=false
+05:38:47.756 request_id=F01004ED8C6EE [debug] cache lookup products:20184 miss=true
+05:38:47.756 request_id=F02004C470066 [info] Sent 200 in 799µs
+05:38:47.756 request_id=F03004F6EFCA0 [debug] cache lookup products:20334 miss=false
+05:38:47.756 request_id=F01004ED8C6EE [info] Sent 200 in 808µs
+05:38:47.756 request_id=F02004C48C63A [info] GET /api/products/19528
+05:38:47.756 request_id=F01004ED91120 [info] GET /api/products/20185
+05:38:47.756 request_id=F03004F6EFCA0 [info] Sent 200 in 958µs
+05:38:47.756 request_id=F02004C48C63A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED91120 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F6F8392 [info] GET /api/products/20335
+05:38:47.756 request_id=F02004C48C63A [debug] cache lookup products:19528 miss=true
+05:38:47.756 request_id=F01004ED91120 [debug] cache lookup products:20185 miss=false
+05:38:47.756 request_id=F04004ED5C3AF [info] GET /api/products/20181
+05:38:47.756 request_id=F02004C48C63A [info] Sent 200 in 836µs
+05:38:47.756 request_id=F03004F6F8392 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ED5C3AF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F02004C4947DC [info] GET /api/products/19529
+05:38:47.756 request_id=F03004F6F8392 [debug] cache lookup products:20335 miss=false
+05:38:47.756 request_id=F03004F6F8392 [info] Sent 200 in 995µs
+05:38:47.756 request_id=F02004C4947DC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004ED91120 [info] Sent 200 in 845µs
+05:38:47.756 request_id=F04004ED5C3AF [debug] cache lookup products:20181 miss=false
+05:38:47.756 request_id=F04004ED5C3AF [info] Sent 200 in 697µs
+05:38:47.756 request_id=F02004C4947DC [debug] cache lookup products:19529 miss=false
+05:38:47.756 request_id=F01004EDA1376 [info] GET /api/products/20186
+05:38:47.756 request_id=F04004ED65897 [info] GET /api/products/20182
+05:38:47.756 request_id=F02004C4947DC [info] Sent 200 in 873µs
+05:38:47.756 request_id=F01004EDA1376 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F02004C4AC1E1 [info] GET /api/products/19530
+05:38:47.756 request_id=F04004ED65897 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004EDA1376 [debug] cache lookup products:20186 miss=false
+05:38:47.756 request_id=F03004F70B914 [info] GET /api/products/20336
+05:38:47.756 request_id=F01004EDA1376 [info] Sent 200 in 882µs
+05:38:47.756 request_id=F02004C4AC1E1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F70B914 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ED65897 [debug] cache lookup products:20182 miss=false
+05:38:47.756 request_id=F02004C4AC1E1 [debug] cache lookup products:19530 miss=false
+05:38:47.756 request_id=F01004EDB016E [info] GET /api/products/20187
+05:38:47.756 request_id=F03004F70B914 [debug] cache lookup products:20336 miss=true
+05:38:47.756 request_id=F01004EDB016E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F04004ED65897 [info] Sent 200 in 734µs
+05:38:47.756 request_id=F01004EDB016E [debug] cache lookup products:20187 miss=false
+05:38:47.756 request_id=F03004F70B914 [info] Sent 200 in 132µs
+05:38:47.756 request_id=F01004EDB016E [info] Sent 200 in 919µs
+05:38:47.756 request_id=F04004ED7B835 [info] GET /api/products/20183
+05:38:47.756 request_id=F01004EDC539C [info] GET /api/products/20188
+05:38:47.756 request_id=F03004F712EA0 [info] GET /api/products/20337
+05:38:47.756 request_id=F04004ED7B835 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F712EA0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004EDC539C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F712EA0 [debug] cache lookup products:20337 miss=false
+05:38:47.756 request_id=F03004F712EA0 [info] Sent 200 in 169µs
+05:38:47.756 request_id=F04004ED7B835 [debug] cache lookup products:20183 miss=false
+05:38:47.756 request_id=F01004EDC539C [debug] cache lookup products:20188 miss=true
+05:38:47.756 request_id=F04004ED7B835 [info] Sent 200 in 771µs
+05:38:47.756 request_id=F03004F72E768 [info] GET /api/products/20338
+05:38:47.756 request_id=F04004ED8F298 [info] GET /api/products/20184
+05:38:47.756 request_id=F04004ED8F298 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004EDC539C [info] Sent 200 in 956µs
+05:38:47.756 request_id=F03004F72E768 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004EDD20DF [info] GET /api/products/20189
+05:38:47.756 request_id=F04004ED8F298 [debug] cache lookup products:20184 miss=true
+05:38:47.756 request_id=F01004EDD20DF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F03004F72E768 [debug] cache lookup products:20338 miss=false
+05:38:47.756 request_id=F01004EDD20DF [debug] cache lookup products:20189 miss=false
+05:38:47.756 request_id=F04004ED8F298 [info] Sent 200 in 808µs
+05:38:47.756 request_id=F02004C4AC1E1 [error] ** (FunctionClauseError) no function clause matching in Shop.Pricing.line_total/1
+    (shop 0.1.0) lib/shop/orders.ex:4: Shop.Pricing.line_total(%{price_cents: 19530, qty: nil})
+    (shop 0.1.0) lib/shop/flood.ex:38: Shop.Flood.request/3
+    (shop 0.1.0) lib/shop/flood.ex:23: Shop.Flood.worker/4
+    (elixir 1.20.5) lib/task/supervised.ex:105: Task.Supervised.invoke_mfa/2
+    (elixir 1.20.5) lib/task/supervised.ex:40: Task.Supervised.reply/4
+
+05:38:47.756 request_id=F04004ED9682B [info] GET /api/products/20185
+05:38:47.756 request_id=F03004F72E768 [info] Sent 200 in 206µs
+05:38:47.756 request_id=F01004EDD20DF [info] Sent 200 in 993µs
+05:38:47.756 request_id=F03004F73FF00 [info] GET /api/products/20339
+05:38:47.756 request_id=F02004C4AC1E1 [info] Sent 200 in 910µs
+05:38:47.756 request_id=F04004ED9682B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.756 request_id=F01004EDE4223 [info] GET /api/products/20190
+05:38:47.756 request_id=F03004F73FF00 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 [notice] Handler :default switched from :async to :drop mode
+05:38:47.758 request_id=F02004C4B0684 [info] GET /api/products/19531
+05:38:47.758 request_id=F01004EDE4223 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F01004EDE4223 [debug] cache lookup products:20190 miss=false
+05:38:47.758 request_id=F02004C4B0684 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004ED9682B [debug] cache lookup products:20185 miss=false
+05:38:47.758 request_id=F01004EDE4223 [info] Sent 200 in 130µs
+05:38:47.758 request_id=F04004ED9682B [info] Sent 200 in 845µs
+05:38:47.758 request_id=F04004EDA41BF [info] GET /api/products/20186
+05:38:47.758 request_id=F01004EDFCACC [info] GET /api/products/20191
+05:38:47.758 request_id=F04004EDA41BF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F02004C4B0684 [debug] cache lookup products:19531 miss=false
+05:38:47.758 request_id=F04004EDA41BF [debug] cache lookup products:20186 miss=false
+05:38:47.758 request_id=F01004EDFCACC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EDA41BF [info] Sent 200 in 882µs
+05:38:47.758 request_id=F02004C4B0684 [info] Sent 200 in 947µs
+05:38:47.758 request_id=F01004EDFCACC [debug] cache lookup products:20191 miss=false
+05:38:47.758 request_id=F04004EDB8205 [info] GET /api/products/20187
+05:38:47.758 request_id=F01004EDFCACC [info] Sent 200 in 167µs
+05:38:47.758 request_id=F04004EDB8205 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F01004EE0EDB0 [info] GET /api/products/20192
+05:38:47.758 request_id=F02004C4C83FB [info] GET /api/products/19532
+05:38:47.758 request_id=F01004EE0EDB0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EDB8205 [debug] cache lookup products:20187 miss=false
+05:38:47.758 request_id=F02004C4C83FB [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EDB8205 [info] Sent 200 in 919µs
+05:38:47.758 request_id=F02004C4C83FB [debug] cache lookup products:19532 miss=true
+05:38:47.758 request_id=F02004C4C83FB [info] Sent 200 in 984µs
+05:38:47.758 request_id=F01004EE0EDB0 [debug] cache lookup products:20192 miss=true
+05:38:47.758 request_id=F02004C4D6D91 [info] GET /api/products/19533
+05:38:47.758 request_id=F04004EDCF18B [info] GET /api/products/20188
+05:38:47.765 [notice] Handler :default switched from :drop to :sync mode
+05:38:47.758 request_id=F02004C4D6D91 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F02004C4D6D91 [debug] cache lookup products:19533 miss=false
+05:38:47.758 request_id=F01004EE0EDB0 [info] Sent 200 in 204µs
+05:38:47.758 request_id=F02004C4D6D91 [info] Sent 200 in 121µs
+05:38:47.758 request_id=F02004C4EA2F4 [info] GET /api/products/19534
+05:38:47.758 request_id=F01004EE13627 [info] GET /api/products/20193
+05:38:47.758 request_id=F02004C4EA2F4 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EDCF18B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F02004C4EA2F4 [debug] cache lookup products:19534 miss=false
+05:38:47.758 request_id=F04004EDCF18B [debug] cache lookup products:20188 miss=true
+05:38:47.758 request_id=F02004C4EA2F4 [info] Sent 200 in 158µs
+05:38:47.758 request_id=F04004EDCF18B [info] Sent 200 in 956µs
+05:38:47.758 request_id=F02004C4F2F2C [info] GET /api/products/19535
+05:38:47.758 request_id=F04004EDDF801 [info] GET /api/products/20189
+05:38:47.758 request_id=F01004EE13627 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EDDF801 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F01004EE13627 [debug] cache lookup products:20193 miss=false
+05:38:47.758 request_id=F04004EDDF801 [debug] cache lookup products:20189 miss=false
+05:38:47.758 request_id=F01004EE13627 [info] Sent 200 in 241µs
+05:38:47.758 request_id=F04004EDDF801 [info] Sent 200 in 993µs
+05:38:47.758 request_id=F02004C4F2F2C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EDED98E [info] GET /api/products/20190
+05:38:47.758 request_id=F04004EDED98E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F02004C4F2F2C [debug] cache lookup products:19535 miss=false
+05:38:47.758 request_id=F04004EDED98E [debug] cache lookup products:20190 miss=false
+05:38:47.758 request_id=F01004EE2F132 [info] GET /api/products/20194
+05:38:47.758 request_id=F04004EDED98E [info] Sent 200 in 130µs
+05:38:47.758 request_id=F02004C4F2F2C [info] Sent 200 in 195µs
+05:38:47.758 request_id=F04004EDF7BD0 [info] GET /api/products/20191
+05:38:47.758 request_id=F02004C50E186 [info] GET /api/products/19536
+05:38:47.758 request_id=F04004EDF7BD0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F01004EE2F132 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F01004EE2F132 [debug] cache lookup products:20194 miss=false
+05:38:47.758 request_id=F04004EDF7BD0 [debug] cache lookup products:20191 miss=false
+05:38:47.758 request_id=F02004C50E186 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EDF7BD0 [info] Sent 200 in 167µs
+05:38:47.758 request_id=F01004EE2F132 [info] Sent 200 in 278µs
+05:38:47.758 request_id=F02004C50E186 [debug] cache lookup products:19536 miss=true
+05:38:47.758 request_id=F01004EE32C6D [info] GET /api/products/20195
+05:38:47.758 request_id=F04004EE0CBC7 [info] GET /api/products/20192
+05:38:47.758 request_id=F02004C50E186 [info] Sent 200 in 232µs
+05:38:47.758 request_id=F02004C512C85 [info] GET /api/products/19537
+05:38:47.758 request_id=F01004EE32C6D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.758 request_id=F04004EE0CBC7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C512C85 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE0CBC7 [debug] cache lookup products:20192 miss=true
+05:38:47.759 request_id=F01004EE32C6D [debug] cache lookup products:20195 miss=false
+05:38:47.759 request_id=F02004C512C85 [debug] cache lookup products:19537 miss=false
+05:38:47.759 request_id=F04004EE0CBC7 [info] Sent 200 in 204µs
+05:38:47.759 request_id=F02004C512C85 [info] Sent 200 in 269µs
+05:38:47.759 request_id=F01004EE32C6D [info] Sent 200 in 315µs
+05:38:47.759 request_id=F04004EE10EC5 [info] GET /api/products/20193
+05:38:47.759 request_id=F02004C52765E [info] GET /api/products/19538
+05:38:47.759 request_id=F01004EE44AAC [info] GET /api/products/20196
+05:38:47.759 request_id=F04004EE10EC5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C52765E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F01004EE44AAC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C52765E [debug] cache lookup products:19538 miss=false
+05:38:47.759 request_id=F04004EE10EC5 [debug] cache lookup products:20193 miss=false
+05:38:47.759 request_id=F01004EE44AAC [debug] cache lookup products:20196 miss=true
+05:38:47.759 request_id=F04004EE10EC5 [info] Sent 200 in 241µs
+05:38:47.759 request_id=F02004C52765E [info] Sent 200 in 306µs
+05:38:47.759 request_id=F04004EE25ED4 [info] GET /api/products/20194
+05:38:47.759 request_id=F02004C53C1C8 [info] GET /api/products/19539
+05:38:47.759 request_id=F01004EE44AAC [info] Sent 200 in 352µs
+05:38:47.759 request_id=F02004C53C1C8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE25ED4 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F01004EE592C0 [info] GET /api/products/20197
+05:38:47.759 request_id=F02004C53C1C8 [debug] cache lookup products:19539 miss=false
+05:38:47.759 request_id=F04004EE25ED4 [debug] cache lookup products:20194 miss=false
+05:38:47.759 request_id=F01004EE592C0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C53C1C8 [info] Sent 200 in 343µs
+05:38:47.759 request_id=F04004EE25ED4 [info] Sent 200 in 278µs
+05:38:47.759 request_id=F01004EE592C0 [debug] cache lookup products:20197 miss=false
+05:38:47.759 request_id=F04004EE387CA [info] GET /api/products/20195
+05:38:47.759 request_id=F02004C540879 [info] GET /api/products/19540
+05:38:47.759 request_id=F01004EE592C0 [info] Sent 200 in 389µs
+05:38:47.759 request_id=F02004C540879 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE387CA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C540879 [debug] cache lookup products:19540 miss=true
+05:38:47.759 request_id=F04004EE387CA [debug] cache lookup products:20195 miss=false
+05:38:47.759 request_id=F01004EE66EF2 [info] GET /api/products/20198
+05:38:47.759 request_id=F01004EE66EF2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C540879 [info] Sent 200 in 380µs
+05:38:47.759 request_id=F04004EE387CA [info] Sent 200 in 315µs
+05:38:47.759 request_id=F02004C550448 [info] GET /api/products/19541
+05:38:47.759 request_id=F01004EE66EF2 [debug] cache lookup products:20198 miss=false
+05:38:47.759 request_id=F04004EE4C913 [info] GET /api/products/20196
+05:38:47.759 request_id=F02004C550448 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE4C913 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F01004EE66EF2 [info] Sent 200 in 426µs
+05:38:47.759 request_id=F04004EE4C913 [debug] cache lookup products:20196 miss=true
+05:38:47.759 request_id=F02004C550448 [debug] cache lookup products:19541 miss=false
+05:38:47.759 request_id=F04004EE4C913 [info] Sent 200 in 352µs
+05:38:47.759 request_id=F02004C550448 [info] Sent 200 in 417µs
+05:38:47.759 request_id=F01004EE768C8 [info] GET /api/products/20199
+05:38:47.759 request_id=F04004EE5818F [info] GET /api/products/20197
+05:38:47.759 request_id=F02004C56E3F7 [info] GET /api/products/19542
+05:38:47.759 request_id=F02004C56E3F7 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE5818F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F01004EE768C8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE5818F [debug] cache lookup products:20197 miss=false
+05:38:47.759 request_id=F01004EE768C8 [debug] cache lookup products:20199 miss=false
+05:38:47.759 request_id=F02004C56E3F7 [debug] cache lookup products:19542 miss=false
+05:38:47.759 request_id=F01004EE768C8 [info] Sent 200 in 463µs
+05:38:47.759 request_id=F04004EE5818F [info] Sent 200 in 389µs
+05:38:47.759 request_id=F02004C56E3F7 [info] Sent 200 in 454µs
+05:38:47.759 request_id=F04004EE657ED [info] GET /api/products/20198
+05:38:47.759 request_id=F01004EE8D2B5 [info] GET /api/products/20200
+05:38:47.759 request_id=F04004EE657ED [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C57B921 [info] GET /api/products/19543
+05:38:47.759 request_id=F01004EE8D2B5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE657ED [debug] cache lookup products:20198 miss=false
+05:38:47.759 request_id=F02004C57B921 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F01004EE8D2B5 [debug] cache lookup products:20200 miss=true
+05:38:47.759 request_id=F04004EE657ED [info] Sent 200 in 426µs
+05:38:47.759 request_id=F01004EE8D2B5 [warning] slow upstream inventory call took 300ms (worker 1)
+05:38:47.759 request_id=F02004C57B921 [debug] cache lookup products:19543 miss=false
+05:38:47.759 request_id=F04004EE76D80 [info] GET /api/products/20199
+05:38:47.759 request_id=F01004EE8D2B5 [info] Sent 200 in 500µs
+05:38:47.759 request_id=F02004C57B921 [info] Sent 200 in 491µs
+05:38:47.759 request_id=F04004EE76D80 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C582FF0 [info] GET /api/products/19544
+05:38:47.759 request_id=F01004EE93EA0 [info] GET /api/products/20201
+05:38:47.759 request_id=F04004EE76D80 [debug] cache lookup products:20199 miss=false
+05:38:47.759 request_id=F02004C582FF0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE76D80 [info] Sent 200 in 463µs
+05:38:47.759 request_id=F01004EE93EA0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C582FF0 [debug] cache lookup products:19544 miss=true
+05:38:47.759 request_id=F04004EE874A6 [info] GET /api/products/20200
+05:38:47.759 request_id=F02004C582FF0 [info] Sent 200 in 528µs
+05:38:47.759 request_id=F04004EE874A6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F01004EE93EA0 [debug] cache lookup products:20201 miss=false
+05:38:47.759 request_id=F02004C59837B [info] GET /api/products/19545
+05:38:47.759 request_id=F01004EE93EA0 [info] Sent 200 in 537µs
+05:38:47.759 request_id=F04004EE874A6 [debug] cache lookup products:20200 miss=true
+05:38:47.759 request_id=F02004C59837B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F02004C59837B [debug] cache lookup products:19545 miss=false
+05:38:47.759 request_id=F01004EEABDC5 [info] GET /api/products/20202
+05:38:47.759 request_id=F04004EE874A6 [warning] slow upstream inventory call took 300ms (worker 4)
+05:38:47.759 request_id=F04004EE874A6 [info] Sent 200 in 500µs
+05:38:47.759 request_id=F01004EEABDC5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE92363 [info] GET /api/products/20201
+05:38:47.759 request_id=F01004EEABDC5 [debug] cache lookup products:20202 miss=false
+05:38:47.759 request_id=F01004EEABDC5 [info] Sent 200 in 574µs
+05:38:47.759 request_id=F04004EE92363 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:47.759 request_id=F04004EE92363 [debug] cache lookup products:20201 miss=false
+05:38:47.759 request_id=F01004EEB1F91 [info] GET /api/products/20203
+05:38:47.759 request_id=F04004EE92363 [info] Sent 200 in 537µs
+05:38:48.754 request_id=F0400710A8349 [info] Sent 200 in 706µs
+05:38:48.754 request_id=F02006D08C443 [info] Sent 200 in 544µs
+05:38:48.754 request_id=F0400710B9DB8 [info] GET /api/products/28939
+05:38:48.754 request_id=F02006D09B01E [info] GET /api/products/27913
+05:38:48.754 request_id=F030071AA68AA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D09B01E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D09B01E [debug] cache lookup products:27913 miss=false
+05:38:48.754 request_id=F030071AA68AA [debug] cache lookup products:29098 miss=false
+05:38:48.754 request_id=F02006D09B01E [info] Sent 200 in 581µs
+05:38:48.754 request_id=F02006D0A831C [info] GET /api/products/27914
+05:38:48.754 request_id=F0100714EDE19 [info] GET /api/products/29006
+05:38:48.754 request_id=F02006D0A831C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D0A831C [debug] cache lookup products:27914 miss=false
+05:38:48.754 request_id=F0400710B9DB8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D0A831C [info] Sent 200 in 618µs
+05:38:48.754 request_id=F030071AA68AA [info] Sent 200 in 326µs
+05:38:48.754 request_id=F02006D0B1310 [info] GET /api/products/27915
+05:38:48.754 request_id=F02006D0B1310 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F030071AB1467 [info] GET /api/products/29099
+05:38:48.754 request_id=F02006D0B1310 [debug] cache lookup products:27915 miss=false
+05:38:48.754 request_id=F02006D0B1310 [info] Sent 200 in 655µs
+05:38:48.754 request_id=F02006D0C6ACA [info] GET /api/products/27916
+05:38:48.754 request_id=F02006D0C6ACA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D0C6ACA [debug] cache lookup products:27916 miss=true
+05:38:48.754 request_id=F02006D0C6ACA [info] Sent 200 in 692µs
+05:38:48.754 request_id=F0400710B9DB8 [debug] cache lookup products:28939 miss=false
+05:38:48.754 request_id=F02006D0DED8A [info] GET /api/products/27917
+05:38:48.754 request_id=F0100714EDE19 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D0DED8A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F0100714EDE19 [debug] cache lookup products:29006 miss=false
+05:38:48.754 request_id=F02006D0DED8A [debug] cache lookup products:27917 miss=false
+05:38:48.754 request_id=F030071AB1467 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D0DED8A [info] Sent 200 in 729µs
+05:38:48.754 request_id=F030071AB1467 [debug] cache lookup products:29099 miss=false
+05:38:48.754 request_id=F02006D0E3A99 [info] GET /api/products/27918
+05:38:48.754 request_id=F02006D0E3A99 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F030071AB1467 [info] Sent 200 in 363µs
+05:38:48.754 request_id=F02006D0E3A99 [debug] cache lookup products:27918 miss=false
+05:38:48.754 request_id=F030071AC7E3C [info] GET /api/products/29100
+05:38:48.754 request_id=F02006D0E3A99 [info] Sent 200 in 766µs
+05:38:48.754 request_id=F030071AC7E3C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D0F7357 [info] GET /api/products/27919
+05:38:48.754 request_id=F030071AC7E3C [debug] cache lookup products:29100 miss=true
+05:38:48.754 request_id=F02006D0F7357 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D0F7357 [debug] cache lookup products:27919 miss=false
+05:38:48.754 request_id=F0400710B9DB8 [info] Sent 200 in 743µs
+05:38:48.754 request_id=F02006D0F7357 [info] Sent 200 in 803µs
+05:38:48.754 request_id=F02006D10300D [info] GET /api/products/27920
+05:38:48.754 request_id=F0100714EDE19 [info] Sent 200 in 522µs
+05:38:48.754 request_id=F02006D10300D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D10300D [debug] cache lookup products:27920 miss=true
+05:38:48.754 request_id=F0100714F7F8F [info] GET /api/products/29007
+05:38:48.754 request_id=F02006D10300D [info] Sent 200 in 840µs
+05:38:48.754 request_id=F030071AC7E3C [warning] slow upstream inventory call took 400ms (worker 3)
+05:38:48.754 request_id=F0100714F7F8F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D11C969 [info] GET /api/products/27921
+05:38:48.754 request_id=F030071AC7E3C [info] Sent 200 in 400µs
+05:38:48.754 request_id=F0400710CBA15 [info] GET /api/products/28940
+05:38:48.754 request_id=F030071ADA8B5 [info] GET /api/products/29101
+05:38:48.754 request_id=F0100714F7F8F [debug] cache lookup products:29007 miss=false
+05:38:48.754 request_id=F030071ADA8B5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D11C969 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F0400710CBA15 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F030071ADA8B5 [debug] cache lookup products:29101 miss=false
+05:38:48.754 request_id=F0100714F7F8F [info] Sent 200 in 559µs
+05:38:48.754 request_id=F030071ADA8B5 [info] Sent 200 in 437µs
+05:38:48.754 request_id=F030071AEDB00 [info] GET /api/products/29102
+05:38:48.754 request_id=F0400710CBA15 [debug] cache lookup products:28940 miss=true
+05:38:48.754 request_id=F010071508323 [info] GET /api/products/29008
+05:38:48.754 request_id=F02006D11C969 [debug] cache lookup products:27921 miss=false
+05:38:48.754 request_id=F0400710CBA15 [info] Sent 200 in 780µs
+05:38:48.754 request_id=F030071AEDB00 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D11C969 [info] Sent 200 in 877µs
+05:38:48.754 request_id=F0400710D9416 [info] GET /api/products/28941
+05:38:48.754 request_id=F02006D12EE26 [info] GET /api/products/27922
+05:38:48.754 request_id=F0400710D9416 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F010071508323 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F0400710D9416 [debug] cache lookup products:28941 miss=false
+05:38:48.754 request_id=F02006D12EE26 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F0400710D9416 [info] Sent 200 in 817µs
+05:38:48.754 request_id=F02006D12EE26 [debug] cache lookup products:27922 miss=false
+05:38:48.754 request_id=F0400710E0F2D [info] GET /api/products/28942
+05:38:48.754 request_id=F030071AEDB00 [debug] cache lookup products:29102 miss=false
+05:38:48.754 request_id=F010071508323 [debug] cache lookup products:29008 miss=true
+05:38:48.754 request_id=F02006D12EE26 [info] Sent 200 in 914µs
+05:38:48.754 request_id=F030071AEDB00 [info] Sent 200 in 474µs
+05:38:48.754 request_id=F0400710E0F2D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D13CB47 [info] GET /api/products/27923
+05:38:48.754 request_id=F030071AF975A [info] GET /api/products/29103
+05:38:48.754 request_id=F010071508323 [info] Sent 200 in 596µs
+05:38:48.754 request_id=F02006D13CB47 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F030071AF975A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F01007151A34C [info] GET /api/products/29009
+05:38:48.754 request_id=F02006D13CB47 [debug] cache lookup products:27923 miss=false
+05:38:48.754 request_id=F0400710E0F2D [debug] cache lookup products:28942 miss=false
+05:38:48.754 request_id=F02006D13CB47 [info] Sent 200 in 951µs
+05:38:48.754 request_id=F030071AF975A [debug] cache lookup products:29103 miss=false
+05:38:48.754 request_id=F01007151A34C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D144DE0 [info] GET /api/products/27924
+05:38:48.754 request_id=F030071AF975A [info] Sent 200 in 511µs
+05:38:48.754 request_id=F0400710E0F2D [info] Sent 200 in 854µs
+05:38:48.754 request_id=F02006D144DE0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F01007151A34C [debug] cache lookup products:29009 miss=false
+05:38:48.754 request_id=F0400710F5B6E [info] GET /api/products/28943
+05:38:48.754 request_id=F030071B0726B [info] GET /api/products/29104
+05:38:48.754 request_id=F01007151A34C [info] Sent 200 in 633µs
+05:38:48.754 request_id=F02006D144DE0 [debug] cache lookup products:27924 miss=true
+05:38:48.754 request_id=F030071B0726B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F02006D144DE0 [info] Sent 200 in 988µs
+05:38:48.754 request_id=F0400710F5B6E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F030071B0726B [debug] cache lookup products:29104 miss=true
+05:38:48.754 request_id=F010071522320 [info] GET /api/products/29010
+05:38:48.754 request_id=F010071522320 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.754 request_id=F030071B0726B [info] Sent 200 in 548µs
+05:38:48.754 request_id=F0400710F5B6E [debug] cache lookup products:28943 miss=false
+05:38:48.754 request_id=F02006D159638 [info] GET /api/products/27925
+05:38:48.755 request_id=F0400710F5B6E [info] Sent 200 in 891µs
+05:38:48.754 request_id=F010071522320 [debug] cache lookup products:29010 miss=false
+05:38:48.754 request_id=F030071B1ACA0 [info] GET /api/products/29105
+05:38:48.755 request_id=F04007110A63C [info] GET /api/products/28944
+05:38:48.755 request_id=F010071522320 [info] Sent 200 in 670µs
+05:38:48.755 request_id=F02006D159638 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F030071B1ACA0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F01007153B20D [info] GET /api/products/29011
+05:38:48.755 request_id=F04007110A63C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F02006D159638 [debug] cache lookup products:27925 miss=false
+05:38:48.755 request_id=F04007110A63C [debug] cache lookup products:28944 miss=true
+05:38:48.755 request_id=F01007153B20D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F030071B1ACA0 [debug] cache lookup products:29105 miss=false
+05:38:48.755 request_id=F02006D159638 [warning] slow upstream inventory call took 425ms (worker 2)
+05:38:48.755 request_id=F030071B1ACA0 [info] Sent 200 in 585µs
+05:38:48.755 request_id=F02006D159638 [info] Sent 200 in 125µs
+05:38:48.755 request_id=F01007153B20D [debug] cache lookup products:29011 miss=false
+05:38:48.755 request_id=F030071B2A2A5 [info] GET /api/products/29106
+05:38:48.755 request_id=F02006D167FF9 [info] GET /api/products/27926
+05:38:48.755 request_id=F030071B2A2A5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F04007110A63C [info] Sent 200 in 928µs
+05:38:48.755 request_id=F02006D167FF9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F030071B2A2A5 [debug] cache lookup products:29106 miss=false
+05:38:48.755 request_id=F04007111EB36 [info] GET /api/products/28945
+05:38:48.755 request_id=F02006D167FF9 [debug] cache lookup products:27926 miss=false
+05:38:48.755 request_id=F030071B2A2A5 [info] Sent 200 in 622µs
+05:38:48.755 request_id=F04007111EB36 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F02006D167FF9 [info] Sent 200 in 162µs
+05:38:48.755 request_id=F030071B3D4D6 [info] GET /api/products/29107
+05:38:48.755 request_id=F030071B3D4D6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F01007153B20D [info] Sent 200 in 707µs
+05:38:48.755 request_id=F04007111EB36 [debug] cache lookup products:28945 miss=false
+05:38:48.755 request_id=F030071B3D4D6 [debug] cache lookup products:29107 miss=false
+05:38:48.755 request_id=F02006D176A20 [info] GET /api/products/27927
+05:38:48.755 request_id=F04007111EB36 [info] Sent 200 in 965µs
+05:38:48.755 request_id=F01007154F13C [info] GET /api/products/29012
+05:38:48.755 request_id=F01007154F13C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F030071B3D4D6 [info] Sent 200 in 659µs
+05:38:48.755 request_id=F04007112803A [info] GET /api/products/28946
+05:38:48.755 request_id=F02006D176A20 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.755 request_id=F01007154F13C [debug] cache lookup products:29012 miss=true
+05:38:48.755 request_id=F030071B4E34B [info] GET /api/products/29108
+05:38:48.755 request_id=F04007112803A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D176A20 [debug] cache lookup products:27927 miss=false
+05:38:48.756 request_id=F02006D176A20 [info] Sent 200 in 199µs
+05:38:48.756 request_id=F02006D184437 [info] GET /api/products/27928
+05:38:48.756 request_id=F02006D184437 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D184437 [debug] cache lookup products:27928 miss=true
+05:38:48.756 request_id=F02006D184437 [info] Sent 200 in 236µs
+05:38:48.756 request_id=F02006D1955B6 [info] GET /api/products/27929
+05:38:48.756 request_id=F02006D1955B6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D1955B6 [debug] cache lookup products:27929 miss=false
+05:38:48.756 request_id=F01007154F13C [info] Sent 200 in 744µs
+05:38:48.756 request_id=F01007155E8F0 [info] GET /api/products/29013
+05:38:48.756 request_id=F02006D1955B6 [info] Sent 200 in 273µs
+05:38:48.756 request_id=F02006D1AC6AD [info] GET /api/products/27930
+05:38:48.756 request_id=F04007112803A [debug] cache lookup products:28946 miss=false
+05:38:48.756 request_id=F01007155E8F0 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F030071B4E34B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F04007112803A [info] Sent 200 in 102µs
+05:38:48.756 request_id=F02006D1AC6AD [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F030071B4E34B [debug] cache lookup products:29108 miss=true
+05:38:48.758 [notice] Handler :default switched from :async to :drop mode
+05:38:48.756 request_id=F040071130464 [info] GET /api/products/28947
+05:38:48.756 request_id=F02006D1AC6AD [debug] cache lookup products:27930 miss=false
+05:38:48.756 request_id=F030071B4E34B [info] Sent 200 in 696µs
+05:38:48.756 request_id=F02006D1AC6AD [info] Sent 200 in 310µs
+05:38:48.756 request_id=F01007155E8F0 [debug] cache lookup products:29013 miss=false
+05:38:48.756 request_id=F02006D1B5346 [info] GET /api/products/27931
+05:38:48.756 request_id=F040071130464 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F01007155E8F0 [info] Sent 200 in 781µs
+05:38:48.756 request_id=F030071B5FAD6 [info] GET /api/products/29109
+05:38:48.756 request_id=F02006D1B5346 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F040071130464 [debug] cache lookup products:28947 miss=false
+05:38:48.756 request_id=F01007156D56F [info] GET /api/products/29014
+05:38:48.756 request_id=F030071B5FAD6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D1B5346 [debug] cache lookup products:27931 miss=false
+05:38:48.756 request_id=F01007156D56F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D1B5346 [info] Sent 200 in 347µs
+05:38:48.756 request_id=F040071130464 [info] Sent 200 in 139µs
+05:38:48.756 request_id=F040071147332 [info] GET /api/products/28948
+05:38:48.756 request_id=F02006D1CD017 [info] GET /api/products/27932
+05:38:48.756 request_id=F030071B5FAD6 [debug] cache lookup products:29109 miss=false
+05:38:48.756 request_id=F02006D1CD017 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F01007156D56F [debug] cache lookup products:29014 miss=false
+05:38:48.756 request_id=F040071147332 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F040071147332 [debug] cache lookup products:28948 miss=true
+05:38:48.756 request_id=F01007156D56F [info] Sent 200 in 818µs
+05:38:48.756 request_id=F030071B5FAD6 [info] Sent 200 in 733µs
+05:38:48.756 request_id=F010071573D38 [info] GET /api/products/29015
+05:38:48.756 request_id=F02006D1CD017 [debug] cache lookup products:27932 miss=true
+05:38:48.756 request_id=F010071573D38 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D1CD017 [info] Sent 200 in 384µs
+05:38:48.756 request_id=F010071573D38 [debug] cache lookup products:29015 miss=false
+05:38:48.756 request_id=F010071573D38 [info] Sent 200 in 855µs
+05:38:48.756 request_id=F040071147332 [info] Sent 200 in 176µs
+05:38:48.756 request_id=F030071B69806 [info] GET /api/products/29110
+05:38:48.756 request_id=F02006D1DF2B3 [info] GET /api/products/27933
+05:38:48.756 request_id=F040071156A7B [info] GET /api/products/28949
+05:38:48.756 request_id=F0100715832CC [info] GET /api/products/29016
+05:38:48.756 request_id=F030071B69806 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F040071156A7B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D1DF2B3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F030071B69806 [debug] cache lookup products:29110 miss=false
+05:38:48.761 [notice] Handler :default switched from :drop to :sync mode
+05:38:48.756 request_id=F0100715832CC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.761 [notice] Handler :default switched from :sync to :drop mode
+05:38:48.756 request_id=F040071156A7B [debug] cache lookup products:28949 miss=false
+05:38:48.756 request_id=F02006D1DF2B3 [debug] cache lookup products:27933 miss=false
+05:38:48.756 request_id=F0100715832CC [debug] cache lookup products:29016 miss=true
+05:38:48.761 [notice] Handler :default switched from :drop to :sync mode
+05:38:48.756 request_id=F030071B69806 [info] Sent 200 in 770µs
+05:38:48.756 request_id=F030071B762F8 [info] GET /api/products/29111
+05:38:48.756 request_id=F02006D1DF2B3 [info] Sent 200 in 421µs
+05:38:48.756 request_id=F0100715832CC [info] Sent 200 in 892µs
+05:38:48.756 request_id=F02006D1E45BC [info] GET /api/products/27934
+05:38:48.756 request_id=F040071156A7B [info] Sent 200 in 213µs
+05:38:48.756 request_id=F04007116237A [info] GET /api/products/28950
+05:38:48.756 request_id=F02006D1E45BC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F030071B762F8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D1E45BC [debug] cache lookup products:27934 miss=false
+05:38:48.756 request_id=F030071B762F8 [debug] cache lookup products:29111 miss=false
+05:38:48.756 request_id=F030071B762F8 [info] Sent 200 in 807µs
+05:38:48.756 request_id=F02006D1E45BC [info] Sent 200 in 458µs
+05:38:48.756 request_id=F01007159FB1D [info] GET /api/products/29017
+05:38:48.756 request_id=F04007116237A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F01007159FB1D [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F02006D1F8995 [info] GET /api/products/27935
+05:38:48.756 request_id=F030071B8B1C2 [info] GET /api/products/29112
+05:38:48.756 request_id=F030071B8B1C2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F01007159FB1D [debug] cache lookup products:29017 miss=false
+05:38:48.756 request_id=F02006D1F8995 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.756 request_id=F04007116237A [debug] cache lookup products:28950 miss=false
+05:38:48.756 request_id=F030071B8B1C2 [debug] cache lookup products:29112 miss=true
+05:38:48.756 request_id=F01007159FB1D [info] Sent 200 in 929µs
+05:38:48.756 request_id=F02006D1F8995 [debug] cache lookup products:27935 miss=false
+05:38:48.757 request_id=F04007116237A [warning] slow upstream inventory call took 250ms (worker 4)
+05:38:48.757 request_id=F030071B8B1C2 [info] Sent 200 in 844µs
+05:38:48.757 request_id=F02006D1F8995 [info] Sent 200 in 495µs
+05:38:48.757 request_id=F0100715A8AD2 [info] GET /api/products/29018
+05:38:48.757 request_id=F02006D2079C5 [info] GET /api/products/27936
+05:38:48.757 request_id=F030071B93A59 [info] GET /api/products/29113
+05:38:48.757 request_id=F04007116237A [info] Sent 200 in 250µs
+05:38:48.757 request_id=F02006D2079C5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F04007117C5D9 [info] GET /api/products/28951
+05:38:48.757 request_id=F0100715A8AD2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071B93A59 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D2079C5 [debug] cache lookup products:27936 miss=true
+05:38:48.757 request_id=F0100715A8AD2 [debug] cache lookup products:29018 miss=false
+05:38:48.757 request_id=F04007117C5D9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D2079C5 [info] Sent 200 in 532µs
+05:38:48.757 request_id=F030071B93A59 [debug] cache lookup products:29113 miss=false
+05:38:48.757 request_id=F0100715A8AD2 [info] Sent 200 in 966µs
+05:38:48.757 request_id=F04007117C5D9 [debug] cache lookup products:28951 miss=false
+05:38:48.757 request_id=F02006D210ABE [info] GET /api/products/27937
+05:38:48.757 request_id=F030071B93A59 [info] Sent 200 in 881µs
+05:38:48.757 request_id=F030071BAB36E [info] GET /api/products/29114
+05:38:48.757 request_id=F0100715B1792 [info] GET /api/products/29019
+05:38:48.757 request_id=F02006D210ABE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D210ABE [debug] cache lookup products:27937 miss=false
+05:38:48.757 request_id=F04007117C5D9 [info] Sent 200 in 287µs
+05:38:48.757 request_id=F030071BAB36E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F040071183975 [info] GET /api/products/28952
+05:38:48.757 request_id=F0100715B1792 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F040071183975 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D210ABE [info] Sent 200 in 569µs
+05:38:48.757 request_id=F040071183975 [debug] cache lookup products:28952 miss=true
+05:38:48.757 request_id=F02006D220ABE [info] GET /api/products/27938
+05:38:48.757 request_id=F02006D220ABE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F040071183975 [info] Sent 200 in 324µs
+05:38:48.757 request_id=F0400711987C2 [info] GET /api/products/28953
+05:38:48.757 request_id=F030071BAB36E [debug] cache lookup products:29114 miss=false
+05:38:48.757 request_id=F0100715B1792 [debug] cache lookup products:29019 miss=false
+05:38:48.757 request_id=F02006D220ABE [debug] cache lookup products:27938 miss=false
+05:38:48.757 request_id=F030071BAB36E [info] Sent 200 in 918µs
+05:38:48.757 request_id=F0400711987C2 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071BBE9DC [info] GET /api/products/29115
+05:38:48.757 request_id=F0100715B1792 [info] Sent 200 in 103µs
+05:38:48.757 request_id=F030071BBE9DC [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D220ABE [info] Sent 200 in 606µs
+05:38:48.757 request_id=F030071BBE9DC [debug] cache lookup products:29115 miss=false
+05:38:48.757 request_id=F0400711987C2 [debug] cache lookup products:28953 miss=false
+05:38:48.757 request_id=F030071BBE9DC [info] Sent 200 in 955µs
+05:38:48.757 request_id=F0100715C0A83 [info] GET /api/products/29020
+05:38:48.757 request_id=F030071BCA6B1 [info] GET /api/products/29116
+05:38:48.757 request_id=F0100715C0A83 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071BCA6B1 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0100715C0A83 [debug] cache lookup products:29020 miss=true
+05:38:48.757 request_id=F02006D233496 [info] GET /api/products/27939
+05:38:48.757 request_id=F030071BCA6B1 [debug] cache lookup products:29116 miss=true
+05:38:48.757 request_id=F0400711987C2 [info] Sent 200 in 361µs
+05:38:48.757 request_id=F030071BCA6B1 [info] Sent 200 in 992µs
+05:38:48.757 request_id=F0100715C0A83 [info] Sent 200 in 140µs
+05:38:48.757 request_id=F030071BDA284 [info] GET /api/products/29117
+05:38:48.757 request_id=F02006D233496 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071BDA284 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D233496 [debug] cache lookup products:27939 miss=false
+05:38:48.757 request_id=F030071BDA284 [debug] cache lookup products:29117 miss=false
+05:38:48.757 request_id=F02006D233496 [info] Sent 200 in 643µs
+05:38:48.757 request_id=F030071BDA284 [info] Sent 200 in 129µs
+05:38:48.757 request_id=F02006D245D4E [info] GET /api/products/27940
+05:38:48.757 request_id=F0400711A1B1F [info] GET /api/products/28954
+05:38:48.757 request_id=F030071BEFA60 [info] GET /api/products/29118
+05:38:48.757 request_id=F030071BEFA60 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0400711A1B1F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071BEFA60 [debug] cache lookup products:29118 miss=false
+05:38:48.757 request_id=F030071BEFA60 [info] Sent 200 in 166µs
+05:38:48.757 request_id=F0100715DED16 [info] GET /api/products/29021
+05:38:48.757 request_id=F030071BF8A63 [info] GET /api/products/29119
+05:38:48.757 request_id=F02006D245D4E [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0400711A1B1F [debug] cache lookup products:28954 miss=false
+05:38:48.757 request_id=F0100715DED16 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D245D4E [debug] cache lookup products:27940 miss=true
+05:38:48.757 request_id=F030071BF8A63 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D245D4E [info] Sent 200 in 680µs
+05:38:48.757 request_id=F030071BF8A63 [debug] cache lookup products:29119 miss=false
+05:38:48.757 request_id=F0100715DED16 [debug] cache lookup products:29021 miss=false
+05:38:48.757 request_id=F02006D250AC9 [info] GET /api/products/27941
+05:38:48.757 request_id=F0100715DED16 [info] Sent 200 in 177µs
+05:38:48.757 request_id=F0400711A1B1F [info] Sent 200 in 398µs
+05:38:48.757 request_id=F030071BF8A63 [info] Sent 200 in 203µs
+05:38:48.757 request_id=F0100715EAF4F [info] GET /api/products/29022
+05:38:48.757 request_id=F0400711B0965 [info] GET /api/products/28955
+05:38:48.757 request_id=F0400711B0965 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071C0E9E8 [info] GET /api/products/29120
+05:38:48.757 request_id=F030071C0E9E8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0400711B0965 [debug] cache lookup products:28955 miss=false
+05:38:48.757 request_id=F0100715EAF4F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D250AC9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0100715EAF4F [debug] cache lookup products:29022 miss=false
+05:38:48.757 request_id=F030071C0E9E8 [debug] cache lookup products:29120 miss=true
+05:38:48.757 request_id=F0100715EAF4F [info] Sent 200 in 214µs
+05:38:48.757 request_id=F030071C0E9E8 [info] Sent 200 in 240µs
+05:38:48.757 request_id=F0400711B0965 [info] Sent 200 in 435µs
+05:38:48.757 request_id=F02006D250AC9 [debug] cache lookup products:27941 miss=false
+05:38:48.757 request_id=F030071C14C98 [info] GET /api/products/29121
+05:38:48.757 request_id=F0100715F8EF8 [info] GET /api/products/29023
+05:38:48.757 request_id=F0100715F8EF8 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071C14C98 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0400711C5147 [info] GET /api/products/28956
+05:38:48.757 request_id=F0100715F8EF8 [debug] cache lookup products:29023 miss=false
+05:38:48.757 request_id=F02006D250AC9 [info] Sent 200 in 717µs
+05:38:48.757 request_id=F0400711C5147 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0400711C5147 [debug] cache lookup products:28956 miss=true
+05:38:48.757 request_id=F02006D26C3AF [info] GET /api/products/27942
+05:38:48.757 request_id=F0100715F8EF8 [info] Sent 200 in 251µs
+05:38:48.757 request_id=F010071609840 [info] GET /api/products/29024
+05:38:48.757 request_id=F0400711C5147 [info] Sent 200 in 472µs
+05:38:48.757 request_id=F030071C14C98 [debug] cache lookup products:29121 miss=false
+05:38:48.757 request_id=F0400711D639C [info] GET /api/products/28957
+05:38:48.757 request_id=F02006D26C3AF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F010071609840 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F0400711D639C [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F010071609840 [debug] cache lookup products:29024 miss=true
+05:38:48.757 request_id=F0400711D639C [debug] cache lookup products:28957 miss=false
+05:38:48.757 request_id=F0400711D639C [info] Sent 200 in 509µs
+05:38:48.757 request_id=F010071609840 [info] Sent 200 in 288µs
+05:38:48.757 request_id=F030071C14C98 [info] Sent 200 in 277µs
+05:38:48.757 request_id=F010071616CDA [info] GET /api/products/29025
+05:38:48.757 request_id=F030071C2ACEE [info] GET /api/products/29122
+05:38:48.757 request_id=F0400711EFBDF [info] GET /api/products/28958
+05:38:48.757 request_id=F030071C2ACEE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F010071616CDA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D26C3AF [debug] cache lookup products:27942 miss=false
+05:38:48.757 request_id=F030071C2ACEE [debug] cache lookup products:29122 miss=false
+05:38:48.757 request_id=F010071616CDA [debug] cache lookup products:29025 miss=false
+05:38:48.757 request_id=F02006D26C3AF [info] Sent 200 in 754µs
+05:38:48.757 request_id=F0400711EFBDF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D27274F [info] GET /api/products/27943
+05:38:48.757 request_id=F010071616CDA [warning] slow upstream inventory call took 325ms (worker 1)
+05:38:48.757 request_id=F0400711EFBDF [debug] cache lookup products:28958 miss=false
+05:38:48.757 request_id=F010071616CDA [info] Sent 200 in 325µs
+05:38:48.757 request_id=F02006D27274F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071C2ACEE [info] Sent 200 in 314µs
+05:38:48.757 request_id=F0100716204B6 [info] GET /api/products/29026
+05:38:48.757 request_id=F0400711EFBDF [info] Sent 200 in 546µs
+05:38:48.757 request_id=F02006D27274F [debug] cache lookup products:27943 miss=false
+05:38:48.757 request_id=F02006D27274F [info] Sent 200 in 791µs
+05:38:48.757 request_id=F0100716204B6 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071C36A84 [info] GET /api/products/29123
+05:38:48.757 request_id=F0100716204B6 [debug] cache lookup products:29026 miss=false
+05:38:48.757 request_id=F030071C36A84 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F02006D28F4AE [info] GET /api/products/27944
+05:38:48.757 request_id=F0400711FF4C3 [info] GET /api/products/28959
+05:38:48.757 request_id=F02006D28F4AE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071C36A84 [debug] cache lookup products:29123 miss=false
+05:38:48.757 request_id=F0100716204B6 [info] Sent 200 in 362µs
+05:38:48.757 request_id=F02006D28F4AE [debug] cache lookup products:27944 miss=true
+05:38:48.757 request_id=F030071C36A84 [info] Sent 200 in 351µs
+05:38:48.757 request_id=F030071C4AD49 [info] GET /api/products/29124
+05:38:48.757 request_id=F02006D28F4AE [info] Sent 200 in 828µs
+05:38:48.757 request_id=F0400711FF4C3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F01007163186A [info] GET /api/products/29027
+05:38:48.757 request_id=F02006D29F368 [info] GET /api/products/27945
+05:38:48.757 request_id=F02006D29F368 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F01007163186A [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F030071C4AD49 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.757 request_id=F01007163186A [debug] cache lookup products:29027 miss=false
+05:38:48.757 request_id=F0400711FF4C3 [debug] cache lookup products:28959 miss=false
+05:38:48.757 request_id=F030071C4AD49 [debug] cache lookup products:29124 miss=true
+05:38:48.757 request_id=F0400711FF4C3 [info] Sent 200 in 583µs
+05:38:48.757 request_id=F01007163186A [info] Sent 200 in 399µs
+05:38:48.757 request_id=F040071202060 [info] GET /api/products/28960
+05:38:48.757 request_id=F030071C4AD49 [info] Sent 200 in 388µs
+05:38:48.757 request_id=F02006D29F368 [debug] cache lookup products:27945 miss=false
+05:38:48.758 request_id=F02006D29F368 [info] Sent 200 in 865µs
+05:38:48.758 request_id=F030071C5E768 [info] GET /api/products/29125
+05:38:48.761 request_id=F02006D5AC459 [info] Sent 200 in 878µs
+05:38:48.761 request_id=F030072018CDF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.761 request_id=F04007156F149 [info] Sent 200 in 818µs
+05:38:48.761 request_id=F01007196103B [info] GET /api/products/29078
+05:38:48.763 request_id=F0400715793FE [info] GET /api/products/29015
+05:38:48.763 request_id=F01007196103B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F030072018CDF [debug] cache lookup products:29185 miss=false
+05:38:48.763 request_id=F01007196103B [debug] cache lookup products:29078 miss=false
+05:38:48.763 request_id=F030072018CDF [info] Sent 200 in 845µs
+05:38:48.763 request_id=F0400715793FE [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F02006D5B3D68 [info] GET /api/products/27995
+05:38:48.765 [notice] Handler :default switched from :async to :drop mode
+05:38:48.763 request_id=F0400715793FE [debug] cache lookup products:29015 miss=false
+05:38:48.763 request_id=F0300720246FF [info] GET /api/products/29186
+05:38:48.763 request_id=F01007196103B [info] Sent 200 in 486µs
+05:38:48.763 request_id=F0300720246FF [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0400715793FE [info] Sent 200 in 855µs
+05:38:48.763 request_id=F01007197A652 [info] GET /api/products/29079
+05:38:48.763 request_id=F02006D5B3D68 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0300720246FF [debug] cache lookup products:29186 miss=false
+05:38:48.763 request_id=F04007158591F [info] GET /api/products/29016
+05:38:48.763 request_id=F02006D5B3D68 [debug] cache lookup products:27995 miss=false
+05:38:48.763 request_id=F01007197A652 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0300720246FF [info] Sent 200 in 882µs
+05:38:48.763 request_id=F04007158591F [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F04007158591F [debug] cache lookup products:29016 miss=true
+05:38:48.763 request_id=F01007197A652 [debug] cache lookup products:29079 miss=false
+05:38:48.763 request_id=F02006D5B3D68 [info] Sent 200 in 915µs
+05:38:48.763 request_id=F030072037D26 [info] GET /api/products/29187
+05:38:48.763 request_id=F030072037D26 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F01007197A652 [info] Sent 200 in 523µs
+05:38:48.763 request_id=F04007158591F [info] Sent 200 in 892µs
+05:38:48.763 request_id=F04007159B6A5 [info] GET /api/products/29017
+05:38:48.763 request_id=F02006D5CC254 [info] GET /api/products/27996
+05:38:48.763 request_id=F010071982F68 [info] GET /api/products/29080
+05:38:48.763 request_id=F030072037D26 [debug] cache lookup products:29187 miss=false
+05:38:48.763 request_id=F04007159B6A5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F010071982F68 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F02006D5CC254 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F030072037D26 [info] Sent 200 in 919µs
+05:38:48.763 request_id=F04007159B6A5 [debug] cache lookup products:29017 miss=false
+05:38:48.763 request_id=F0300720465D5 [info] GET /api/products/29188
+05:38:48.763 request_id=F02006D5CC254 [debug] cache lookup products:27996 miss=true
+05:38:48.763 request_id=F04007159B6A5 [info] Sent 200 in 929µs
+05:38:48.763 request_id=F010071982F68 [debug] cache lookup products:29080 miss=true
+05:38:48.763 request_id=F02006D5CC254 [info] Sent 200 in 952µs
+05:38:48.763 request_id=F0400715AC7CA [info] GET /api/products/29018
+05:38:48.763 request_id=F0300720465D5 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F010071982F68 [info] Sent 200 in 560µs
+05:38:48.763 request_id=F02006D5D5992 [info] GET /api/products/27997
+05:38:48.763 request_id=F0300720465D5 [debug] cache lookup products:29188 miss=true
+05:38:48.763 request_id=F01007199CEE3 [info] GET /api/products/29081
+05:38:48.763 request_id=F0400715AC7CA [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F01007199CEE3 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0300720465D5 [info] Sent 200 in 956µs
+05:38:48.763 request_id=F02006D5D5992 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0400715AC7CA [debug] cache lookup products:29018 miss=false
+05:38:48.763 request_id=F0300720506D9 [info] GET /api/products/29189
+05:38:48.763 request_id=F01007199CEE3 [debug] cache lookup products:29081 miss=false
+05:38:48.763 request_id=F0400715AC7CA [info] Sent 200 in 966µs
+05:38:48.763 request_id=F02006D5D5992 [debug] cache lookup products:27997 miss=false
+05:38:48.763 request_id=F0300720506D9 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.771 [notice] Handler :default switched from :drop to :sync mode
+05:38:48.763 request_id=F0400715B0B00 [info] GET /api/products/29019
+05:38:48.763 request_id=F01007199CEE3 [info] Sent 200 in 597µs
+05:38:48.763 request_id=F0400715B0B00 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0300720506D9 [debug] cache lookup products:29189 miss=false
+05:38:48.763 request_id=F02006D5D5992 [info] Sent 200 in 989µs
+05:38:48.763 request_id=F0100719A5035 [info] GET /api/products/29082
+05:38:48.763 request_id=F0400715B0B00 [debug] cache lookup products:29019 miss=false
+05:38:48.763 request_id=F0300720506D9 [info] Sent 200 in 993µs
+05:38:48.763 request_id=F0100719A5035 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0400715B0B00 [info] Sent 200 in 103µs
+05:38:48.763 request_id=F02006D5EA210 [info] GET /api/products/27998
+05:38:48.763 request_id=F0400715C6D2B [info] GET /api/products/29020
+05:38:48.763 request_id=F030072065635 [info] GET /api/products/29190
+05:38:48.763 request_id=F0100719A5035 [debug] cache lookup products:29082 miss=false
+05:38:48.763 request_id=F0400715C6D2B [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F02006D5EA210 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0400715C6D2B [debug] cache lookup products:29020 miss=true
+05:38:48.763 request_id=F0100719A5035 [info] Sent 200 in 634µs
+05:38:48.763 request_id=F02006D5EA210 [debug] cache lookup products:27998 miss=false
+05:38:48.763 request_id=F030072065635 [debug] Processing with ShopWeb.ProductController.show/2
+05:38:48.763 request_id=F0400715C6D2B [info] Sent 200 in 140µs

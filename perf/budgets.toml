@@ -404,3 +404,22 @@ fixture = "otp-lab-10k"
 percentile = 95
 unit = "ms"
 threshold = 4.0
+
+# Readable output under a 50,000-line flood (O-01, ADRs 0800, 0801, 0808), release build:
+# the readable view's own work per frame (render + the visible rows' layout) while the
+# fixture is appended at full speed. Measured by IRIDIS_PERF_LOG_FLOOD=<fixture file>.
+[[budget]]
+metric = "log.flood.frame"
+fixture = "log-flood-50k"
+percentile = 95
+unit = "ms"
+threshold = 8.0
+
+# Same driver: from a chunk's append to the first frame that shows its last line,
+# recognised and in the rows.
+[[budget]]
+metric = "log.flood.latency"
+fixture = "log-flood-50k"
+percentile = 95
+unit = "ms"
+threshold = 100.0

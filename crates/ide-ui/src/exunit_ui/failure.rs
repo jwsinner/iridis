@@ -32,6 +32,8 @@ pub enum PanelAction {
     Rerun(RerunCommand, SharedString),
     /// Put this text on the clipboard.
     Copy(SharedString, &'static str),
+    /// Show this text as readable output (O-01), titled.
+    Readable(SharedString, &'static str),
 }
 
 /// Renders `v`; `act` turns a panel action into a click handler. `notes` are the plain-
@@ -326,7 +328,25 @@ pub fn render(
 
     // Logs and console.
     if !v.logs.text.is_empty() {
-        col = col.child(div().text_small().text_color(muted).child("Captured log"));
+        col = col.child(
+            div()
+                .flex()
+                .gap_2()
+                .text_small()
+                .text_color(muted)
+                .child("Captured log")
+                .child(
+                    div()
+                        .id("failure-log-readable")
+                        .text_color(link)
+                        .cursor_pointer()
+                        .child("Open as Readable Output")
+                        .on_click(act(PanelAction::Readable(
+                            v.logs.text.clone().into(),
+                            "Captured Log",
+                        ))),
+                ),
+        );
         if let Some(m) = v.logs.marker() {
             col = col.child(div().text_small().text_color(warn).child(m));
         }
@@ -345,6 +365,17 @@ pub fn render(
                 .text_small()
                 .text_color(muted)
                 .child("Console output while it ran")
+                .child(
+                    div()
+                        .id("failure-console-readable")
+                        .text_color(link)
+                        .cursor_pointer()
+                        .child("Open as Readable Output")
+                        .on_click(act(PanelAction::Readable(
+                            c.text.clone().into(),
+                            "Test Console Output",
+                        ))),
+                )
                 .when(!v.console_exclusive, |d| {
                     d.child(
                         div()

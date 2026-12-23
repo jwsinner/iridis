@@ -1897,3 +1897,62 @@ Running log of ticket work, decisions and deviations, newest first.
   - fmt, check-budgets (40), xtask (72), check-hot, known-limitations, deny, check-macos;
   - ide-ui clippy and tests in Docker: 247 passed, 2 ignored.
 - ide-nvim failed once (19 of 20), then passed 70 runs in a row. The suspect is the "text file busy" race in `a_hanging_nvim_is_stopped_at_the_limit`, fixed in the next commit.
+
+## 2026-12-23 — O-01: readable output
+
+- **O-01 done on Linux** (ADRs 0790–0809, `docs/perf/o-01-readable-output.md`). Errors, crash reports and logs are shown as entries, not lines. The raw text is kept as it came and is one click away (**Raw**) or one copy away.
+  - **`ide-output`, a new GPUI-free crate** (ADRs 0790–0796):
+    - Entries partition the raw lines, as line ranges into a capped text, so Raw and copies are exact.
+    - A per-line state machine recognises Logger lines, exceptions, crash and supervisor reports, compile errors and warnings (old and new formats), test failures and Phoenix/Ecto lines.
+    - Stack frames are classified with D-03's `FrameContext`: project frames are shown and linked, the rest fold to "+N frames in deps and Elixir", and the first project frame is the entry's link.
+    - `inspect` output is parsed into a `TermPart` and shown in TermView, with search inside. Changesets read `field: message`.
+    - DBG-07's masking applies to every row, tree and copy; only Raw is unmasked.
+    - Identical entries collapse with a count and first and last time. Repeated compile warnings show once. In a compile cascade the first error is marked **likely cause**, and the rest are grouped under it.
+    - Phoenix requests are grouped by `request_id` (with no request IDs, nothing is grouped). Each row has the verb, path, status, time, query count and DB time, and opens to params, logs and queries. A request that raised is red and opens its error. A query repeated in one request gets an N+1 hint.
+    - Rows are flat and uniform, with tail-incremental layout. The recogniser does 0.54–0.65 µs a line.
+  - **Logger handler `iridis_helper_log`** (ADRs 0797–0799):
+    - LOG_START, LOG_READ (a long poll) and LOG_STOP (0x03E0–0x03E2), with capability bit 9 (512). Events 0x04E0–0x04EF are reserved; none are sent.
+    - The handler formats with the default handler's formatter at log time, so the records' text matches the console's. Crash terms are bounded and masked on the VM.
+    - Records are aligned to text entries, whether the record arrives first or late. In an instrumented run the structure comes from the handler.
+  - **Where it applies** (ADRs 0801, 0804, 0805):
+    - The runtime console: the reader threads are unchanged, and a feed thread recognises off the UI thread.
+    - The RUN dock, and the generators' and New Project's job output. C-17's 32-line limit is gone.
+    - Test logs: **Open as Readable Output** on a failure's captured log and console output.
+    - The terminal keeps its `file:line` links and gains **Open Last Error in Readable View**. **Paste as Readable Output** opens copied text.
+  - **Filters and navigation** (ADR 0806): level, errors only, application, text search, a **Saved** marker on each save (and **Recompiled** on each recompile), **Show Only New**, Pause (with a count of what arrived) and Follow. Every control is in the palette (`Output: …`).
+  - **Crash cards** (ADR 0795): process and name, reason, last message, the state folded, the stack, restarts attached ("restarted N times"), and **Show Process** while the app runs.
+  - **N-01 explanations** under errors, in the problem popover's format.
+  - **Not landed:**
+    - The append-cost A/B compares Raw against Readable in one binary, not against a build of main, because main has no `log.flood` driver (ADR 0809).
+    - **Show Process** searches the process table by the crash's registered name. A crash of an unnamed process has no Show Process.
+    - The explanation card under an error is mouse-only. Its text is also in the problem popover and in TEST RESULTS.
+    - Test logs open in a readable tab in the editor area, not inline in TEST RESULTS.
+    - The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
+    - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
+    - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
+- **Acceptance:**
+  - The recordings of `fixtures/phoenix` (plus an overlay) on Elixir 1.19.7/OTP 28 and 1.20.5/OTP 29 give the expected entries, with raw text identical to the input (9 corpus tests): request error, GenServer crash with a large state, supervisor reports, a compile cascade from a missing `end`, Ecto N+1, log flood, warnings across recompiles, and test failures.
+  - The gated `log_elixir` test runs `phx.server` with the handler on both versions (2,410 and 2,421 lines; 414 records, of which 413 aligned and 1 was a debug report never printed). Entries from records arriving first, records arriving late, and text alone have the same shape, with 0 mismatches. The crash comes from the handler, with its state.
+  - An offline test checks that the same records give the same entries on both alignment paths.
+  - No redaction canary appears in a card, tree, entry copy or handler term.
+  - `log.flood` (50,000 lines at full speed, 5 paired runs): frame work p95 4.03 ms (worst run 4.77 ms; budget 8 ms). Line latency p95 at most 60.2 ms (budget 100 ms).
+  - The console's append cost is unchanged in paired Raw/Readable runs: 12.9 against 12.6 µs per 4 KiB chunk at full speed, and 51.6 against 53.6 µs when paced.
+  - Feed batches went from 2,048 to 256 lines per hold of the lock, after one run's frame reached 8.4 ms waiting for it.
+  - The budget and fixture TOML are proposed in ADR 0808, for the lead.
+- **Screenshots:** `docs/demo/img/o01-{crash-card,folded-trace,request,compile-cascade}-{dark,light}.png`.
+- **Tests:**
+  - ide-ui 246 pass and 2 are ignored (main: 240 and 2).
+  - ide-output has 10 unit tests, 9 corpus tests and 1 gated test.
+  - The workspace without ide-ui has 1,011 passing and 116 ignored.
+- **Checks:** fmt, workspace clippy and tests, check-hot, `perf check-budgets` (40, valid), xtask tests (73), `cargo deny`, known-limitations, `helper --check` (OTP 27), the gated `log_elixir` on 1.19.7 and 1.20.5, the gated `ide-runtime` `live_elixir` (3) on 1.20.5, check-macos, ide-ui clippy and tests in Docker, and `cargo xwin clippy` for ide-ui all pass.
+
+## 2026-12-23 — Lead: O-01 merged
+
+- **O-01 merged** (ADRs 0790–0809): readable output. It adds the new crate `ide-output`, the Logger handler `iridis_helper_log.erl` (methods 0x03E0–0x03E2, capability bit 9) and the readable console, RUN dock and job output.
+- Applied from ADR 0808, unchanged: fixture `log-flood-50k`, and budgets `log.flood.frame` (p95 ≤ 8 ms) and `log.flood.latency` (p95 ≤ 100 ms). There are now 42 budgets. The ticket's single `log.flood` budget is split into those two.
+  - Re-measure on an unshared host in the hardening window.
+  - A perf-e2e scenario is a follow-up.
+- Checks on the merged tree:
+  - fmt, check-budgets (42), xtask (73), check-hot, known-limitations, deny, ide-output tests, `helper --check`, check-macos;
+  - ide-ui clippy and tests in Docker: 253 passed, 2 ignored;
+  - gated `ide-runtime` `live_elixir`: 3 of 3, plus the ide-runtime unit tests.

@@ -215,6 +215,8 @@ pub struct NewProjectView {
     /// Redraws twice a second while something runs (the elapsed time).
     ticker: Option<Task<()>>,
     log: VecDeque<SharedString>,
+    /// The output as readable output (O-01): every line, scrollable.
+    log_pane: crate::readable::LogPane,
     /// When the view was asked for (the first frame logs the open time).
     opened_at: Option<Instant>,
     _subs: Vec<Subscription>,
@@ -309,6 +311,7 @@ impl NewProjectView {
             run: Run::Idle,
             ticker: None,
             log: VecDeque::new(),
+            log_pane: crate::readable::LogPane::new(cx),
             opened_at: None,
             _subs: subs,
         };
@@ -734,6 +737,7 @@ impl NewProjectView {
         }
         let cancel = Cancel::new();
         self.log.clear();
+        self.log_pane.clear(cx);
         self.run = Run::Busy {
             title: title.clone(),
             command: cmd.display().into(),
@@ -803,6 +807,7 @@ impl NewProjectView {
         if self.log.len() == LOG_LINES {
             self.log.pop_front();
         }
+        self.log_pane.push_line(&l);
         self.log.push_back(l.into());
     }
 
@@ -821,6 +826,7 @@ impl NewProjectView {
         };
         let cancel = Cancel::new();
         self.log.clear();
+        self.log_pane.clear(cx);
         self.run = Run::Busy {
             title: format!("Creating {}", plan.folder).into(),
             command: plan.generate.display().into(),
@@ -884,6 +890,7 @@ impl NewProjectView {
                     Ok(root) => {
                         this.run = Run::Idle;
                         this.log.clear();
+                        this.log_pane.clear(cx);
                         let summary = format!(
                             "Created {} in {:.1} s",
                             root.display(),
@@ -1071,8 +1078,9 @@ fn package_facts(name: &str) -> (String, Result<(String, String, bool), String>)
 const SETTINGS_WIDTH: Pixels = px(460.);
 /// The width of a field label in the Project section ("Location").
 const FIELD_LABEL: Rems = rems(4.5);
-/// Output lines shown on the page (the newest).
-const SHOWN_LINES: usize = 32;
+/// The output box's height (it scrolls: every line is kept, O-01 lifted the last-32-lines
+/// limit, ADR 0804).
+const LOG_BOX_H: Rems = rems(20.);
 /// One level of indentation in the predicted file tree.
 const TREE_INDENT: f32 = 0.875;
 
@@ -2051,21 +2059,16 @@ impl NewProjectView {
             }
             Run::Idle => {}
         }
-        let mut log = div()
+        let log = div()
+            .h(LOG_BOX_H)
+            .flex_none()
             .flex()
             .flex_col()
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_small()
-            .p(space::S2)
+            .overflow_hidden()
             .rounded(radius::MD)
-            .bg(p.inset)
             .border_1()
-            .border_color(p.border);
-        // The newest lines, few enough to stay in view while it runs.
-        let skip = self.log.len().saturating_sub(SHOWN_LINES);
-        for l in self.log.iter().skip(skip) {
-            log = log.child(div().child(l.clone()));
-        }
+            .border_color(p.border)
+            .child(self.log_pane.view.clone());
         s.child(log).into_any_element()
     }
 

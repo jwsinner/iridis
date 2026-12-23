@@ -629,6 +629,14 @@ impl Emu {
         self.term.selection = Some(s);
     }
 
+    /// Everything retained (history and screen) as text, soft-wrapped rows joined; the
+    /// selection is left alone (Open Last Error in Readable View, O-01).
+    pub fn all_text(&self) -> String {
+        let top = Point::new(self.term.topmost_line(), Column(0));
+        let bottom = Point::new(self.term.bottommost_line(), self.term.last_column());
+        self.term.bounds_to_string(top, bottom)
+    }
+
     /// Removes the selection.
     pub fn select_clear(&mut self) {
         self.term.selection = None;

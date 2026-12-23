@@ -6,7 +6,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Readable output: errors, crash reports and logs without the flood [O-01]
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Git: stage, commit, blame, branches [C-09b]
 - Credo and Dialyzer in Problems [C-22]
@@ -30,6 +29,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Bring your Neovim: import mappings, leader and options [V-02]
 - New to Elixir: learn while you work [N-01]
 - Editor split groups [B-08]
+- Readable output: errors, crash reports and logs without the flood [O-01]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
@@ -77,6 +77,15 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Mirrors show the owner's gutter and git bars, but not its squiggles, bracket-pair frames or inline values. Hover and completion work in the focused group only.
 - Events that notify the whole editor area (opening a file, new diagnostics, a tab turning dirty) repaint every group once.
 - An older build that reads a split session opens each file once, in one group.
+
+### Readable output: errors, crash reports and logs without the flood [O-01]
+
+- **Show Process** searches the process table by the crash's registered name. A crash of an unnamed process has no Show Process.
+- The explanation card under an error is mouse-only. Its text is also in the problem popover and in TEST RESULTS.
+- Test logs open in a readable tab in the editor area, not inline in TEST RESULTS.
+- The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
+- Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
+- Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
 
 ### End-to-end journeys, soak and crash recovery [F-03a]
 

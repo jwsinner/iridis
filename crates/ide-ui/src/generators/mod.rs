@@ -56,9 +56,11 @@ const FIELD_LABEL: Rems = rems(4.5);
 const TYPE_WIDTH: Rems = rems(8.5);
 /// The changed-files list's height before it scrolls.
 const FILES_MAX_H: Rems = rems(12.);
-/// Output lines kept, and shown while it runs.
+/// Output lines kept.
 const LOG_LINES: usize = 2_000;
-const SHOWN_LINES: usize = 14;
+/// The output box's height on the Running and Failed pages (it scrolls; O-01 lifted the
+/// last-14-lines limit, ADR 0804).
+const LOG_BOX_H: Rems = rems(18.);
 /// How often the elapsed time repaints while it runs.
 const TICK: Duration = Duration::from_millis(500);
 
@@ -196,6 +198,8 @@ pub struct GenerateView {
     phase: Phase,
     tab: Tab,
     log: VecDeque<SharedString>,
+    /// The output as readable output (O-01): every line, scrollable.
+    log_pane: crate::readable::LogPane,
     answer: Entity<InputState>,
     ticker: Option<Task<()>>,
     opened_at: Option<Instant>,
@@ -291,6 +295,7 @@ impl GenerateView {
             phase: Phase::Idle,
             tab: Tab::Changes,
             log: VecDeque::new(),
+            log_pane: crate::readable::LogPane::new(cx),
             answer,
             ticker: None,
             opened_at: None,
@@ -558,6 +563,7 @@ impl GenerateView {
     /// The workspace started the run.
     pub fn running(&mut self, command: &MixCommand, control: Arc<Control>, cx: &mut Context<Self>) {
         self.log.clear();
+        self.log_pane.clear(cx);
         self.tab = Tab::Changes;
         self.phase = Phase::Running(Running {
             command: command.display().into(),
@@ -590,6 +596,7 @@ impl GenerateView {
                 if self.log.len() == LOG_LINES {
                     self.log.pop_front();
                 }
+                self.log_pane.push_line(&l);
                 self.log.push_back(l.into());
             }
             PreviewEvent::Prompt(q) => r.prompt = Some(q.into()),
@@ -609,6 +616,7 @@ impl GenerateView {
         r.control.answer(t.clone());
         r.prompt = None;
         let shown = format!("> {t}");
+        self.log_pane.push_line(&shown);
         self.log.push_back(shown.into());
         self.answer.update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
@@ -632,6 +640,7 @@ impl GenerateView {
         self.ticker = None;
         if !output.is_empty() {
             self.log = output.into_iter().map(SharedString::from).collect();
+            self.refill_log_pane(cx);
         }
         self.phase = match failure {
             Some((title, message)) => {
@@ -652,6 +661,7 @@ impl GenerateView {
             .cloned()
             .map(SharedString::from)
             .collect();
+        self.refill_log_pane(cx);
         let routes = preview.steps.iter().find_map(|s| {
             s.actions.iter().find_map(|a| match a {
                 StepAction::Routes {
@@ -1639,27 +1649,35 @@ impl GenerateView {
                     ),
             );
         }
-        let skip = self.log.len().saturating_sub(SHOWN_LINES);
-        col.when(!self.log.is_empty(), |d| d.child(self.log_box(skip, cx)))
-            .into_any_element()
+        col.when(!self.log.is_empty(), |d| {
+            d.child(self.log_box(Some(LOG_BOX_H), cx))
+        })
+        .into_any_element()
     }
 
-    fn log_box(&self, skip: usize, cx: &App) -> Div {
+    /// The output (every line, as readable output), `height` tall or filling its parent.
+    fn log_box(&self, height: Option<Rems>, cx: &App) -> Div {
         let p = *design::colors(cx);
-        let mut log = div()
+        div()
             .flex()
             .flex_col()
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_small()
-            .p(space::S2)
+            .overflow_hidden()
             .rounded(radius::MD)
-            .bg(p.inset)
             .border_1()
-            .border_color(p.border);
-        for l in self.log.iter().skip(skip) {
-            log = log.child(div().child(l.clone()));
+            .border_color(p.border)
+            .map(|d| match height {
+                Some(h) => d.h(h).flex_none(),
+                None => d.flex_1().min_h_0(),
+            })
+            .child(self.log_pane.view.clone())
+    }
+
+    /// The pane shows what `log` holds now (a finished run's captured output).
+    fn refill_log_pane(&mut self, cx: &mut Context<Self>) {
+        self.log_pane.clear(cx);
+        for l in &self.log {
+            self.log_pane.push_line(l);
         }
-        log
     }
 
     fn render_changes(&self, r: &Ready, cx: &mut Context<Self>) -> AnyElement {
@@ -1995,7 +2013,7 @@ impl GenerateView {
                             .child(error_text(message.clone(), cx))
                             .child(hint("Nothing in the project was changed.", cx)),
                     )
-                    .when(!self.log.is_empty(), |d| d.child(self.log_box(0, cx)))
+                    .when(!self.log.is_empty(), |d| d.child(self.log_box(Some(LOG_BOX_H), cx)))
                     .into_any_element()
             }
             Phase::Ready(r) => {
@@ -2010,9 +2028,10 @@ impl GenerateView {
                     Tab::Output => div()
                         .id("gen-output")
                         .size_full()
-                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
                         .p(space::S4)
-                        .child(self.log_box(0, cx))
+                        .child(self.log_box(None, cx))
                         .into_any_element(),
                 };
                 div()
@@ -2117,6 +2136,7 @@ impl GenerateView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.phase = Phase::Idle;
                                 this.log.clear();
+                                this.log_pane.clear(cx);
                                 cx.notify();
                             })),
                     )

@@ -129,6 +129,13 @@ impl TestsUi {
                     ResultsEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                     }
+                    ResultsEvent::Readable(text, title) => this.open_readable(
+                        text.to_string(),
+                        SharedString::from(*title),
+                        false,
+                        window,
+                        cx,
+                    ),
                 },
             ),
         ];
