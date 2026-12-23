@@ -1,0 +1,117 @@
+Neovim import report
+Source: Neovim 0.13.0 · vim.pack · 19 plugins
+Mappings: 26 mapped to an action, 4 imported as keys, 54 skipped
+Left out: 82 Neovim defaults, 35 plugin-internal (<Plug>), 0 which-key groups, 1 select/terminal mode only, 8 options at Neovim's default
+
+## Leader and options
+[x] leader Space  let mapleader = ' '
+      same as Iridis's default
+[ ] option ignorecase=true  = same as Iridis's default
+[ ] option smartcase=true  = same as Iridis's default
+[ ] option clipboard="unnamedplus"  = same as Iridis's default (yanks go to the system clipboard)
+[ ] option timeoutlen=300  = same as Iridis's default
+[ ] option number=true  = Iridis always shows line numbers
+[ ] option cursorline=true  = Iridis highlights the current line
+[ ] option scrolloff=10  skipped: Iridis has no scroll margin setting yet
+
+## Mapped to an Iridis action
+[x] n    <leader><Space>  → QuickOpen  "[ ] Find existing buffers"  (telescope.nvim)
+      ≈ Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)
+      same as Iridis's default
+[x] nx   <leader>f  → FormatDocument (visual: FormatSelection)  "[F]ormat buffer"  (init.lua:852)
+[x] n    <leader>hD  → OpenChanges  "git [D]iff against last commit"  (init.lua:394)
+[x] n    <leader>hQ  → ShowChanges  "git hunk [Q]uickfix list (all files in repo)"  (init.lua:395)
+      ≈ Changes lists the changed files
+[x] n    <leader>hd  → OpenChanges  "git [d]iff against index"  (gitsigns.nvim)
+[x] n    <leader>hi  → OpenChanges  "git preview hunk [i]nline"  (gitsigns.nvim)
+[x] n    <leader>hp  → OpenChanges  "git [p]review hunk"  (gitsigns.nvim)
+[x] n    <leader>hq  → ShowChanges  "git hunk [q]uickfix list (all changes in this file)"  (gitsigns.nvim)
+      ≈ Changes lists the changed files
+[x] n    <leader>q  → ToggleProblems  "Open diagnostic [Q]uickfix list"  (Neovim)
+[x] n    <leader>s.  → QuickOpen  "[S]earch Recent Files ("." for repeat)"  (telescope.nvim)
+      ≈ Go to File: Iridis has no recent-files list yet
+[x] n    <leader>s/  → FindInProject  "[S]earch [/] in Open Files"  (init.lua:615)
+      ≈ Find in Project searches every file, not only the open ones
+[x] n    <leader>sc  → CommandPalette  "[S]earch [C]ommands"  (telescope.nvim)
+[x] n    <leader>sd  → ToggleProblems  "[S]earch [D]iagnostics"  (telescope.nvim)
+      same as Iridis's default
+[x] n    <leader>sf  → QuickOpen  "[S]earch [F]iles"  (telescope.nvim)
+[x] n    <leader>sg  → FindInProject  "[S]earch by [G]rep"  (telescope.nvim)
+      same as Iridis's default
+[x] n    <leader>sk  → KeysForThisView  "[S]earch [K]eymaps"  (telescope.nvim)
+      same as Iridis's default
+[x] nx   <leader>sw  → FindInProject  "[S]earch current [W]ord"  (telescope.nvim)
+      ≈ Find in Project: type or paste the word (it does not search the word under the cursor yet)
+[x] n    [c  → PreviousChange  "Jump to previous git [c]hange"  (init.lua:374)
+      same as Iridis's default
+[x] n    ]c  → NextChange  "Jump to next git [c]hange"  (init.lua:366)
+      same as Iridis's default
+[x] n    gO  → GoToSymbol  "Open Document Symbols"  (telescope.nvim)
+[x] n    gW  → GoToSymbol  "Open Workspace Symbols"  (telescope.nvim)
+[x] n    grD  → GoToDefinition  "LSP: [G]oto [D]eclaration"  (Neovim)
+[x] nx   gra  → RefactorThis  "LSP: [G]oto Code [A]ction"  (Neovim)
+[x] n    grd  → GoToDefinition  "[G]oto [D]efinition"  (telescope.nvim)
+[x] n    grn  → RenameSymbol  "LSP: [R]e[n]ame"  (Neovim)
+[x] n    grr  → FindReferences  "[G]oto [R]eferences"  (telescope.nvim)
+
+## Imported as keys
+[x] n    <C-h>  keys <C-w>h  "Move focus to the left window"  (init.lua)
+[x] n    <C-j>  keys <C-w>j  "Move focus to the lower window"  (init.lua)
+[x] n    <C-k>  keys <C-w>k  "Move focus to the upper window"  (init.lua)
+[x] n    <C-l>  keys <C-w>l  "Move focus to the right window"  (init.lua)
+
+## Skipped
+[ ] n    <leader>/  skipped: Iridis has no fuzzy search in the current file; use / in Vim mode  "[/] Fuzzily search in current buffer"  (init.lua:602)
+[ ] n    <leader>hR  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [R]eset buffer"  (gitsigns.nvim)
+[ ] n    <leader>hS  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [S]tage buffer"  (gitsigns.nvim)
+[ ] n    <leader>hb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "git [b]lame line"  (init.lua:392)
+[ ] n    <leader>hr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [r]eset hunk"  (gitsigns.nvim)
+[ ] x    <leader>hr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [r]eset hunk"  (init.lua:384)
+[ ] n    <leader>hs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [s]tage hunk"  (gitsigns.nvim)
+[ ] x    <leader>hs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [s]tage hunk"  (init.lua:383)
+[ ] n    <leader>sh  skipped: Neovim's help; Iridis's docs are in the hover and the Elixir guides  "[S]earch [H]elp"  (telescope.nvim)
+[ ] n    <leader>sn  skipped: searches your Neovim config files  "[S]earch [N]eovim files"  (init.lua:625)
+[ ] n    <leader>sr  skipped: Iridis's pickers do not resume yet  "[S]earch [R]esume"  (telescope.nvim)
+[ ] n    <leader>ss  skipped: a picker Iridis has no equivalent for  "[S]earch [S]elect Telescope"  (telescope.nvim)
+[ ] n    <leader>tb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "[T]oggle git show [b]lame line"  (gitsigns.nvim)
+[ ] n    <leader>tw  skipped: Iridis has no setting for this gitsigns display yet  "[T]oggle git intra-line [w]ord diff"  (gitsigns.nvim)
+[ ] c    <C-Space>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Show"  (blink.cmp)
+[ ] c    <C-e>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Cancel"  (blink.cmp)
+[ ] c    <C-n>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Select Next"  (blink.cmp)
+[ ] c    <C-p>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Select Prev"  (blink.cmp)
+[ ] c    <C-y>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Select And Accept"  (blink.cmp)
+[ ] c    <End>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Hide"  (blink.cmp)
+[ ] n    <Esc>  skipped: Esc stays Iridis's: it leaves insert mode and closes popups (Vim mode's :noh clears the search highlight)  (init.lua)
+[ ] c    <Left>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Select Prev"  (blink.cmp)
+[ ] c    <Right>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Select Next"  (blink.cmp)
+[ ] c    <S-Tab>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: <Custom Fn>, Select Prev"  (blink.cmp)
+[ ] c    <Tab>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Show And Insert Or Accept Single, Select Next"  (blink.cmp)
+[ ] xo   a  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Around textobject"  (mini.nvim)
+[ ] xo   aa  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Around next textobject"  (mini.nvim)
+[ ] xo   al  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Around last textobject"  (mini.nvim)
+[ ] nxo  g[  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Move to left "around""  (mini.nvim)
+[ ] nxo  g]  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Move to right "around""  (mini.nvim)
+[ ] n    gri  skipped: Iridis has no Go to Implementation yet (Elixir behaviours: use Go to Definition on the callback)  "[G]oto [I]mplementation"  (telescope.nvim)
+[ ] n    grt  skipped: Iridis has no Go to Type Definition yet  "[G]oto [T]ype Definition"  (telescope.nvim)
+[ ] xo   i  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Inside textobject"  (mini.nvim)
+[ ] xo   ih  skipped: Iridis has no hunk text object yet  "text object [i]nside [h]unk"  (gitsigns.nvim)
+[ ] xo   ii  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Inside next textobject"  (mini.nvim)
+[ ] xo   il  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Inside last textobject"  (mini.nvim)
+[ ] nxo  s  skipped: turns the key off for a plugin's longer mappings, which did not come over  (init.lua)
+[ ] nxo  sF  skipped: Iridis has no surround operator yet  "Find left surrounding"  (mini.nvim)
+[ ] nxo  sFl  skipped: Iridis has no surround operator yet  "Find previous left surrounding"  (mini.nvim)
+[ ] nxo  sFn  skipped: Iridis has no surround operator yet  "Find next left surrounding"  (mini.nvim)
+[ ] n    sa  skipped: Iridis has no surround operator yet  "Add surrounding"  (mini.nvim)
+[ ] x    sa  skipped: Iridis has no surround operator yet  "Add surrounding to selection"  (init.lua)
+[ ] n    sd  skipped: Iridis has no surround operator yet  "Delete surrounding"  (mini.nvim)
+[ ] n    sdl  skipped: Iridis has no surround operator yet  "Delete previous surrounding"  (mini.nvim)
+[ ] n    sdn  skipped: Iridis has no surround operator yet  "Delete next surrounding"  (mini.nvim)
+[ ] nxo  sf  skipped: Iridis has no surround operator yet  "Find right surrounding"  (mini.nvim)
+[ ] nxo  sfl  skipped: Iridis has no surround operator yet  "Find previous right surrounding"  (mini.nvim)
+[ ] nxo  sfn  skipped: Iridis has no surround operator yet  "Find next right surrounding"  (mini.nvim)
+[ ] n    sh  skipped: Iridis has no surround operator yet  "Highlight surrounding"  (mini.nvim)
+[ ] n    shl  skipped: Iridis has no surround operator yet  "Highlight previous surrounding"  (mini.nvim)
+[ ] n    shn  skipped: Iridis has no surround operator yet  "Highlight next surrounding"  (mini.nvim)
+[ ] n    sr  skipped: Iridis has no surround operator yet  "Replace surrounding"  (mini.nvim)
+[ ] n    srl  skipped: Iridis has no surround operator yet  "Replace previous surrounding"  (mini.nvim)
+[ ] n    srn  skipped: Iridis has no surround operator yet  "Replace next surrounding"  (mini.nvim)

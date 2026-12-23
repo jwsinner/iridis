@@ -43,6 +43,20 @@ pub struct Request {
     /// The config folder to keep as it was (`None`: not watched).
     pub config: Option<PathBuf>,
     pub timeout: Duration,
+    /// Extra environment (the fixture capture points `XDG_*` at a scratch home).
+    pub env: Vec<(String, String)>,
+}
+
+impl Request {
+    /// The user's Neovim, his config folder watched, the 10 s limit.
+    pub fn new(nvim: PathBuf, config: Option<PathBuf>) -> Request {
+        Request {
+            nvim,
+            config,
+            timeout: TIMEOUT,
+            env: Vec::new(),
+        }
+    }
 }
 
 /// What happened.
@@ -238,6 +252,9 @@ pub fn run(sup: &Supervisor, req: &Request) -> Run {
     ] {
         spec = spec.env(name, &proxy_url);
     }
+    for (k, v) in &req.env {
+        spec = spec.env(k, v);
+    }
     match sup.spawn(&spec) {
         Err(e) => out.error = Some(format!("Could not start Neovim: {e}")),
         Ok(mut p) => {
@@ -361,6 +378,7 @@ mod tests {
                 nvim: PathBuf::from("/nonexistent/nvim"),
                 config: None,
                 timeout: Duration::from_secs(1),
+                env: Vec::new(),
             },
         );
         assert!(r.dump.is_none());

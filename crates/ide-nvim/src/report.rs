@@ -77,8 +77,8 @@ pub fn text(report: &Report) -> String {
     let (a, k, s) = report.counts();
     let h = report.hidden;
     let mut out = format!(
-        "Neovim import report\nSource: {}\nMappings: {a} mapped to an action, {k} imported as keys, {s} skipped\nLeft out: {} Neovim defaults, {} plugin-internal (<Plug>), {} which-key groups, {} select/terminal mode only\n",
-        report.source, h.defaults, h.internal, h.groups, h.other_modes
+        "Neovim import report\nSource: {}\nMappings: {a} mapped to an action, {k} imported as keys, {s} skipped\nLeft out: {} Neovim defaults, {} plugin-internal (<Plug>), {} which-key groups, {} select/terminal mode only, {} options at Neovim's default\n",
+        report.source, h.defaults, h.internal, h.groups, h.other_modes, h.options
     );
     let groups: [(&str, fn(&Row) -> bool); 4] = [
         ("Leader and options", |r| r.kind != Kind::Mapping),

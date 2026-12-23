@@ -88,6 +88,7 @@ const GIT_LOG: &str = "Iridis has no git log view yet";
 /// The rules, most specific first.
 pub const RULES: &[Rule] = &[
     // --- Things that look like a match below but are not -------------------------------
+    r(&["~blame line", "~git blame", "snacks.git.blame_line", "=git blame", "=gitsigns blame_line", "=gitsigns blame"], miss(BLAME)),
     r(&["snacks.picker.git_log", "=telescope git_commits", "=telescope git_bcommits", "builtin.git_commits", "builtin.git_bcommits", "=fzflua git_commits", "=fzflua git_bcommits", "=gclog", "=git log"], miss(GIT_LOG)),
     r(&["snacks.picker.git_branches", "builtin.git_branches", "=telescope git_branches", "=fzflua git_branches"], miss("switching branches comes with C-09b")),
     r(&["snacks.picker.git_stash", "builtin.git_stash", "=telescope git_stash"], miss("Iridis has no git stash view")),
@@ -97,12 +98,17 @@ pub const RULES: &[Rule] = &[
     r(&["snacks.bufdelete.invisible", "=bufferlinecloseleft", "=bufferlinecloseright", "=bufferlinegroupclose", "=bufferlinetogglepin", "=bufferlinepick", "=bufferlinemove", "=bufferlinesort"], miss("bufferline's tab management has no Iridis equivalent")),
     r(&["~toggle auto format", "~toggle autoformat", "~toggle format on save"], approx("ToggleFormatOnSave", "Format on Save, for every file")),
     r(&["~dark background", "~toggle background"], a("ToggleTheme")),
+    r(&["~keywordprg"], approx("ShowHover", "Iridis shows the hover docs (Neovim runs keywordprg)")),
+    r(&["snacks.toggle.profiler_highlights", "~profiler highlights"], miss("Neovim's profiler; Iridis's is About Performance")),
+    r(&["snacks.profiler.toggle", "snacks.profiler.scratch", "snacks.toggle.profiler'", "~toggle profiler"], approx("AboutPerformance", "About Performance is Iridis's own profiler view")),
+    r(&["=e #", "=edit #", "=e#", "=b#", "=b #", "=buffer #"], miss("Vim mode has no alternate file (:e #) yet")),
+    r(&["persistence'.select", "persistence.select"], approx("OpenFolder", "Iridis reopens folders, not sessions")),
     r(&["noice.lsp'.scroll", "noice.lsp.scroll"], miss("scrolls Noice's LSP popups; Ctrl-f and Ctrl-b keep scrolling the editor")),
     r(&["~stage hunk", "~reset hunk", "~stage buffer", "~reset buffer", "~undo stage"], miss(STAGE)),
     r(&["builtin.grep_string", "snacks.picker.grep_word", "lazyvim.pick.grep_word", "=telescope grep_string", "=fzflua grep_cword", "=fzflua grep_cWORD", "=fzflua grep_visual"], approx("FindInProject", "Find in Project: type or paste the word (it does not search the word under the cursor yet)")),
     r(&["snacks.picker.grep_buffers", "=fzflua lines", "builtin.live_grepgrep_open_files", "grep_open_files=true"], approx("FindInProject", "Find in Project searches every file, not only the open ones")),
     r(&["snacks.picker.lines", "builtin.current_buffer_fuzzy_find", "=telescope current_buffer_fuzzy_find", "=fzflua blines", "=blines", "=lines"], miss("Iridis has no fuzzy search in the current file; use / in Vim mode")),
-    r(&["builtin.find_filescwd=vim.fn.stdpath'config'", "stdpath'config'", "lazyvim.pick.config_files", "=telescope find_filescwd=~/.config/nvim"], miss("searches your Neovim config files")),
+    r(&["~find config file", "builtin.find_filescwd=vim.fn.stdpath'config'", "stdpath'config'", "lazyvim.pick.config_files", "=telescope find_filescwd=~/.config/nvim"], miss("searches your Neovim config files")),
     r(&["snacks.picker.lsp_config", "=lspinfo", "=checkhealthlsp", "=checkhealth vim.lsp", "=lsp info"], a("ExpertDetails")),
     r(&["=lsprestart", "=lsp restart"], a("RestartExpert")),
     // --- Pickers: files ---------------------------------------------------------------
@@ -191,7 +197,7 @@ pub const RULES: &[Rule] = &[
     r(&["=nohlsearch|diffupdate|normal!<c-l>", "=noh", "=nohlsearch", "=nohl"], To::Keys(":noh<CR>")),
     // --- Known plugins with no Iridis equivalent ---------------------------------------
     r(&["=lazy", "snacks.picker.lazy", "lazyvim.news", "=lazyextras", "=lazyhealth"], miss("lazy.nvim and LazyVim's own windows: Iridis has no plugins")),
-    r(&["=mason", "=masoninstall"], miss("Mason installs language servers; Iridis installs Expert itself (Toolchain Doctor checks the rest)")),
+    r(&["=mason", "=masoninstall"], approx("ToolchainDoctor", "Iridis installs Expert itself; Toolchain Doctor checks Elixir, Erlang and the rest")),
     r(&["persistence", "=sessionmanager", "=autosession", "resession"], miss("Iridis restores the last session itself")),
     r(&["noice", "snacks.notifier", "snacks.picker.notifications", "=notifications", "notify'.dismiss"], miss("Iridis has no notification history")),
     r(&["snacks.zen", "=zenmode", "=twilight", "=goyo", "snacks.toggle.zoom", "=maximizertoggle"], miss("Iridis has no zen or zoom mode yet")),
@@ -206,12 +212,14 @@ pub const RULES: &[Rule] = &[
     r(&["blink.cmp", "cmp.mapping", "'cmp'", "luasnip", "copilot", "codeium", "supermaven"], miss("completion and snippet keys stay Iridis's (its completion menu handles them)")),
     r(&["snacks.picker.help", "builtin.help_tags", "=telescope help_tags", "=fzflua helptags", "=helptags", "=help", "=h"], miss("Neovim's help; Iridis's docs are in the hover and the Elixir guides")),
     r(&["snacks.picker.undo", "=undotreetoggle", "=undotree", "=telescope undo"], miss("Iridis has no undo tree")),
-    r(&["snacks.picker.qflist", "snacks.picker.loclist", "builtin.quickfix", "builtin.loclist", "=copen", "=lopen", "=cnext", "=cprev", "=cprevious", "=lnext", "=lprev", "vim.cmd.cprev", "vim.cmd.cnext", "=trouble qflist", "=trouble loclist", "vim.fn.getqflist", "vim.fn.getloclist", "trouble'.next", "trouble'.prev"], miss("Iridis has no quickfix or location list (Problems and Find in Project instead)")),
+    r(&["snacks.picker.qflist", "snacks.picker.loclist", "builtin.quickfix", "builtin.loclist", "=copen", "=lopen", "=trouble qflist", "=trouble loclist", "vim.fn.getqflist", "vim.fn.getloclist"], approx("ToggleProblems", "Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics")),
+    r(&["trouble'.prev", "=cprev", "=cprevious", "=lprev", "vim.cmd.cprev", "vim.cmd.lprev"], approx("PreviousDiagnostic", "Iridis has no quickfix list; this moves to the previous problem")),
+    r(&["trouble'.next", "=cnext", "=lnext", "vim.cmd.cnext", "vim.cmd.lnext"], approx("NextDiagnostic", "Iridis has no quickfix list; this moves to the next problem")),
     r(&["snacks.picker.command_history", "snacks.picker.search_history", "builtin.command_history", "builtin.search_history", "=fzflua command_history"], miss("Iridis has no command or search history picker")),
     r(&["snacks.picker.resume", "builtin.resume", "=telescope resume", "=fzflua resume"], miss("Iridis's pickers do not resume yet")),
-    r(&["snacks.picker.colorschemes", "builtin.colorscheme", "=telescope colorscheme", "=fzflua colorschemes"], miss("Iridis has light and dark themes (Toggle Theme), no colour schemes")),
+    r(&["snacks.picker.colorschemes", "builtin.colorscheme", "=telescope colorscheme", "=fzflua colorschemes"], approx("ToggleTheme", "Iridis has a light and a dark theme, no colour schemes")),
+    r(&["todo-comments", "todo_comments", "=trouble todo", "=todotrouble", "=todotelescope", "=todoquickfix"], miss("Iridis has no TODO comment list yet")),
     r(&["snacks.picker", "builtin.", "=telescope", "=fzflua", "fzf-lua"], miss("a picker Iridis has no equivalent for")),
-    r(&["todo-comments", "=todotrouble", "=todotelescope", "=todoquickfix"], miss("Iridis has no TODO comment list yet")),
     r(&["vim.treesitter.inspect", "vim.show_pos", "=inspect", "=inspecttree", "=tsplayground"], miss("Neovim's syntax inspector")),
     r(&["snacks.toggle", "=set wrap!", "=set nu!", "=set rnu!", "=set spell!", "=set list!"], miss("Iridis has no setting for this toggle yet")),
     // --- Last resort: what the description says ------------------------------------
@@ -312,7 +320,7 @@ fn squash_cmd_args(got: &[&str]) -> bool {
                 | "edit"
                 | "floaterm"
         )
-    )
+    ) || got.first().is_some_and(|c| c.starts_with("bufferline"))
 }
 
 /// Whether `hay` contains `words` as whole words, in order.

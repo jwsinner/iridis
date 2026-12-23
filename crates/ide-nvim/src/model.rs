@@ -273,6 +273,10 @@ impl Dump {
         };
         d.keys.sort_by_key(key);
         d.lsp_keys.sort_by_key(key);
+        // The blocking proxy's port changes every run.
+        for m in &mut d.messages {
+            *m = scrub_port(m);
+        }
         let mut s = serde_json::to_string_pretty(&d).unwrap_or_default();
         s.push('\n');
         s
@@ -309,6 +313,25 @@ impl Dump {
             _ => None,
         }
     }
+}
+
+/// `127.0.0.1 port 41234` and `127.0.0.1:41234` as `127.0.0.1 port <proxy>`.
+fn scrub_port(s: &str) -> String {
+    let mut out = s.to_owned();
+    for pat in ["127.0.0.1 port ", "127.0.0.1:"] {
+        let mut from = 0;
+        while let Some(i) = out[from..].find(pat) {
+            let at = from + i + pat.len();
+            let digits = out[at..].chars().take_while(char::is_ascii_digit).count();
+            if digits == 0 {
+                from = at;
+                continue;
+            }
+            out.replace_range(at..at + digits, "<proxy>");
+            from = at + "<proxy>".len();
+        }
+    }
+    out
 }
 
 #[cfg(test)]

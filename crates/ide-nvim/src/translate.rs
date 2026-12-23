@@ -42,9 +42,10 @@ pub trait Target {
     fn keys_ok(&self, keys: &str) -> Result<(), String>;
     /// Vim mode's default for `lhs` (Iridis notation, `<leader>` as written) in `mode`.
     fn default_mapping(&self, mode: Mode, lhs: &str) -> Option<String>;
-    /// The IDE command that `lhs` runs today and a Vim mapping would take from it
-    /// (`<C-p>` in normal mode → "Go to File"); `None` when Vim mode owns the key already.
-    fn ide_key(&self, mode: Mode, lhs: &str) -> Option<String>;
+    /// The IDE command that `lhs` runs today and a Vim mapping would take from it, as the
+    /// action and its name (`<C-p>` in normal mode → `QuickOpen`, "Go to File"); `None`
+    /// when Vim mode owns the key already.
+    fn ide_key(&self, mode: Mode, lhs: &str) -> Option<(String, String)>;
     /// The line of the user's own keymap.txt (outside the import block) that maps `lhs`
     /// in `mode`.
     fn user_line(&self, mode: Mode, lhs: &str) -> Option<usize>;
@@ -117,6 +118,8 @@ pub struct Hidden {
     pub groups: usize,
     /// Select and terminal mode only, which Iridis's Vim mode does not have.
     pub other_modes: usize,
+    /// Options at Neovim's own default, which the config did not choose.
+    pub options: usize,
 }
 
 /// The import report.
@@ -394,7 +397,9 @@ pub fn translate(dump: &Dump, target: &dyn Target) -> Report {
         ..Report::default()
     };
     report.rows.push(leader_row(dump, &leader_raw));
-    report.rows.extend(option_rows(dump));
+    let (options, at_default) = option_rows(dump);
+    report.rows.extend(options);
+    report.hidden.options = at_default;
 
     // Key specs by (mode letter, keys normalized), for lazy-loading stubs.
     let mut specs: BTreeMap<(Mode, String), &KeySpec> = BTreeMap::new();
@@ -565,11 +570,18 @@ fn entry(
             .map(|s| origin(s, cb.line))
             .unwrap_or_else(|| "Lua".to_owned()),
         (None, Some(s)) => origin(s, m.lnum.map(i64::from)),
-        (None, None) => "your config".to_owned(),
+        (None, None) => match m.scope.as_str() {
+            "git" => "gitsigns (when a file opens)".to_owned(),
+            "lsp" => "LSP (when a server attaches)".to_owned(),
+            _ => "your config".to_owned(),
+        },
     };
+    let mut expr = m.expr;
     if let Some(cb) = &m.callback
         && is_lazy_stub(cb)
     {
+        // lazy.nvim's stub is an <expr> map so it can replay the keys; the real one is not.
+        expr = false;
         let norm = notation::normalize(&m.lhs);
         if let Some(spec) = modes_of(&m.mode)
             .into_iter()
@@ -597,7 +609,7 @@ fn entry(
         rhs,
         desc: m.desc.clone(),
         noremap: m.noremap,
-        expr: m.expr,
+        expr,
         callback,
         from,
     })
@@ -802,9 +814,10 @@ fn classify(
         // `<Cmd>x<CR>` runs without leaving the mode; `:x<CR>` is the same in normal mode
         // only.
         let before = modes.len();
+        let all = modes.clone();
         modes.retain(|m| *m == Mode::Normal);
         if modes.is_empty() {
-            return skipped(e, lhs, Vec::new(), "uses <Cmd> outside normal mode, which Iridis does not support");
+            return skipped(e, lhs, all, "uses <Cmd> outside normal mode, which Iridis does not support");
         }
         if modes.len() < before {
             notes.push("normal mode only (<Cmd> in other modes is not supported)".to_owned());
@@ -914,7 +927,9 @@ fn annotate(r: &mut Row, target: &dyn Target) {
                 notes.push(n);
             }
         }
-        if let Some(k) = target.ide_key(m, &r.lhs) {
+        if let Some((action, k)) = target.ide_key(m, &r.lhs)
+            && mine.as_deref() != Some(action.as_str())
+        {
             let n = format!("takes these keys from the IDE's {k}");
             if !notes.contains(&n) {
                 notes.push(n);
@@ -1000,7 +1015,39 @@ fn leader_row(d: &Dump, raw: &str) -> Row {
 
 /// The options Iridis reads (V-01's `:set` options, ADR 0744), and the ones it does not
 /// have, said so.
-fn option_rows(d: &Dump) -> Vec<Row> {
+/// Neovim's defaults for the options the import reads (unchanged since 0.5; `:h vim-differences`).
+const NVIM_DEFAULTS: &[(&str, &str)] = &[
+    ("ignorecase", "false"),
+    ("smartcase", "false"),
+    ("hlsearch", "true"),
+    ("incsearch", "true"),
+    ("wrapscan", "true"),
+    ("shiftwidth", "8"),
+    ("tabstop", "8"),
+    ("expandtab", "false"),
+    ("clipboard", "\"\""),
+    ("timeoutlen", "1000"),
+    ("number", "false"),
+    ("relativenumber", "false"),
+    ("wrap", "true"),
+    ("cursorline", "false"),
+    ("scrolloff", "0"),
+];
+
+/// The option rows, and how many options were left at Neovim's default. A running
+/// Neovim reports every option, so one at Neovim's default is not the config's choice and
+/// is left out; the static reader only sees options the config sets.
+fn option_rows(d: &Dump) -> (Vec<Row>, usize) {
+    let mut chosen = d.clone();
+    if !d.nvim.is_empty() {
+        chosen.options.retain(|k, v| {
+            !NVIM_DEFAULTS
+                .iter()
+                .any(|(n, def)| n == k && v.to_string() == *def)
+        });
+    }
+    let at_default = d.options.len() - chosen.options.len();
+    let d = &chosen;
     let mut rows = Vec::new();
     let row = |name: &str, value: String, outcome: Outcome| Row {
         kind: Kind::Option,
@@ -1128,7 +1175,7 @@ fn option_rows(d: &Dump) -> Vec<Row> {
             Outcome::Skipped("Iridis has no scroll margin setting yet".to_owned()),
         ));
     }
-    rows
+    (rows, at_default)
 }
 
 /// A row's keymap lines (none when it imports nothing).

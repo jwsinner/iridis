@@ -112,7 +112,12 @@ pub fn normalize_tok(t: &Tok) -> String {
     let mut mods = String::new();
     let mut rest = inner;
     while rest.len() > 2 && rest.as_bytes()[1] == b'-' {
-        mods.push(rest.as_bytes()[0].to_ascii_uppercase() as char);
+        // Alt is Meta in Neovim (`<A-j>` is `<M-j>`).
+        let m = match rest.as_bytes()[0].to_ascii_uppercase() {
+            b'A' => 'M',
+            c => c as char,
+        };
+        mods.push(m);
         mods.push('-');
         rest = &rest[2..];
     }
@@ -208,6 +213,7 @@ mod tests {
         assert_eq!(texts, ["<C-W>", "<NL>", "x", "<lt>", "<", " "]);
         assert_eq!(normalize("<C-W><NL>"), "<C-w><C-j>");
         assert_eq!(normalize("<C-H>"), "<C-h>");
+        assert_eq!(normalize("<A-j>"), "<M-j>");
         assert_eq!(normalize("<C-S-h>"), "<C-S-h>");
         assert_eq!(normalize("<M-j>"), "<M-j>");
         assert_eq!(normalize("<c-space>"), "<C-Space>");

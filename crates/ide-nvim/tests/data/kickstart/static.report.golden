@@ -1,0 +1,85 @@
+Neovim import report
+Source: init.lua (read without Neovim)
+Mappings: 26 mapped to an action, 4 imported as keys, 19 skipped
+Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 1 select/terminal mode only, 0 options at Neovim's default
+
+## Leader and options
+[x] leader Space  let mapleader = ' '
+      same as Iridis's default
+[ ] option ignorecase=true  = same as Iridis's default
+[ ] option smartcase=true  = same as Iridis's default
+[ ] option clipboard="unnamedplus"  = same as Iridis's default (yanks go to the system clipboard)
+[ ] option timeoutlen=300  = same as Iridis's default
+[ ] option number=true  = Iridis always shows line numbers
+[ ] option cursorline=true  = Iridis highlights the current line
+[ ] option scrolloff=10  skipped: Iridis has no scroll margin setting yet
+
+## Mapped to an Iridis action
+[x] n    <leader><Space>  → QuickOpen  "[ ] Find existing buffers"  (init.lua:565)
+      ≈ Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)
+      same as Iridis's default
+[x] nx   <leader>f  → FormatDocument (visual: FormatSelection)  "[F]ormat buffer"  (init.lua:852)
+[x] n    <leader>hD  → OpenChanges  "git [D]iff against last commit"  (init.lua:394)
+[x] n    <leader>hQ  → ShowChanges  "git hunk [Q]uickfix list (all files in repo)"  (init.lua:395)
+      ≈ Changes lists the changed files
+[x] n    <leader>hd  → OpenChanges  "git [d]iff against index"  (init.lua:393)
+[x] n    <leader>hi  → OpenChanges  "git preview hunk [i]nline"  (init.lua:391)
+[x] n    <leader>hp  → OpenChanges  "git [p]review hunk"  (init.lua:390)
+[x] n    <leader>hq  → ShowChanges  "git hunk [q]uickfix list (all changes in this file)"  (init.lua:396)
+      ≈ Changes lists the changed files
+[x] n    <leader>q  → ToggleProblems  "Open diagnostic [Q]uickfix list"  (init.lua:212)
+[x] n    <leader>s.  → QuickOpen  "[S]earch Recent Files ("." for repeat)"  (init.lua:563)
+      ≈ Go to File: Iridis has no recent-files list yet
+[x] n    <leader>s/  → FindInProject  "[S]earch [/] in Open Files"  (init.lua:612)
+      ≈ Find in Project searches every file, not only the open ones
+[x] n    <leader>sc  → CommandPalette  "[S]earch [C]ommands"  (init.lua:564)
+[x] n    <leader>sd  → ToggleProblems  "[S]earch [D]iagnostics"  (init.lua:561)
+      same as Iridis's default
+[x] n    <leader>sf  → QuickOpen  "[S]earch [F]iles"  (init.lua:557)
+[x] n    <leader>sg  → FindInProject  "[S]earch by [G]rep"  (init.lua:560)
+      same as Iridis's default
+[x] n    <leader>sk  → KeysForThisView  "[S]earch [K]eymaps"  (init.lua:556)
+      same as Iridis's default
+[x] nx   <leader>sw  → FindInProject  "[S]earch current [W]ord"  (init.lua:559)
+      ≈ Find in Project: type or paste the word (it does not search the word under the cursor yet)
+[x] n    [c  → PreviousChange  "Jump to previous git [c]hange"  (init.lua:374)
+      same as Iridis's default
+[x] n    ]c  → NextChange  "Jump to next git [c]hange"  (init.lua:366)
+      same as Iridis's default
+[x] n    gO  → GoToSymbol  "Open Document Symbols"  (init.lua:588)
+[x] n    gW  → GoToSymbol  "Open Workspace Symbols"  (init.lua:592)
+[x] n    grD  → GoToDefinition  "LSP: [G]oto [D]eclaration"  (init.lua:690)
+[x] nx   gra  → RefactorThis  "LSP: [G]oto Code [A]ction"  (init.lua:686)
+[x] n    grd  → GoToDefinition  "[G]oto [D]efinition"  (init.lua:584)
+[x] n    grn  → RenameSymbol  "LSP: [R]e[n]ame"  (init.lua:682)
+[x] n    grr  → FindReferences  "[G]oto [R]eferences"  (init.lua:575)
+
+## Imported as keys
+[x] n    <C-h>  keys <C-w>h  "Move focus to the left window"  (init.lua:232)
+[x] n    <C-j>  keys <C-w>j  "Move focus to the lower window"  (init.lua:234)
+[x] n    <C-k>  keys <C-w>k  "Move focus to the upper window"  (init.lua:235)
+[x] n    <C-l>  keys <C-w>l  "Move focus to the right window"  (init.lua:233)
+
+## Skipped
+[ ] n    <leader>/  skipped: Iridis has no fuzzy search in the current file; use / in Vim mode  "[/] Fuzzily search in current buffer"  (init.lua:602)
+[ ] n    <leader>hR  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [R]eset buffer"  (init.lua:389)
+[ ] n    <leader>hS  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [S]tage buffer"  (init.lua:388)
+[ ] n    <leader>hb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "git [b]lame line"  (init.lua:392)
+[ ] n    <leader>hr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [r]eset hunk"  (init.lua:387)
+[ ] x    <leader>hr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [r]eset hunk"  (init.lua:384)
+[ ] n    <leader>hs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [s]tage hunk"  (init.lua:386)
+[ ] x    <leader>hs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [s]tage hunk"  (init.lua:383)
+[ ] n    <leader>sh  skipped: Neovim's help; Iridis's docs are in the hover and the Elixir guides  "[S]earch [H]elp"  (init.lua:555)
+[ ] n    <leader>sn  skipped: searches your Neovim config files  "[S]earch [N]eovim files"  (init.lua:625)
+[ ] n    <leader>sr  skipped: Iridis's pickers do not resume yet  "[S]earch [R]esume"  (init.lua:562)
+[ ] n    <leader>ss  skipped: a picker Iridis has no equivalent for  "[S]earch [S]elect Telescope"  (init.lua:558)
+[ ] n    <leader>tb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "[T]oggle git show [b]lame line"  (init.lua:398)
+[ ] n    <leader>th  skipped: Expert shows no code lenses or inlay hints in Iridis yet  "LSP: [T]oggle Inlay [H]ints"  (init.lua:726)
+[ ] n    <leader>tw  skipped: Iridis has no setting for this gitsigns display yet  "[T]oggle git intra-line [w]ord diff"  (init.lua:399)
+[ ] n    <Esc>  skipped: Esc stays Iridis's: it leaves insert mode and closes popups (Vim mode's :noh clears the search highlight)  (init.lua:186)
+[ ] n    gri  skipped: Iridis has no Go to Implementation yet (Elixir behaviours: use Go to Definition on the callback)  "[G]oto [I]mplementation"  (init.lua:579)
+[ ] n    grt  skipped: Iridis has no Go to Type Definition yet  "[G]oto [T]ype Definition"  (init.lua:597)
+[ ] xo   ih  skipped: Iridis has no hunk text object yet  "text object [i]nside [h]unk"  (init.lua:401)
+
+## Notes
+- Read without running Neovim: only mappings, the leader and options written out in these files came over. Mappings that plugins make themselves (LazyVim's defaults, a plugin's on_attach) need Neovim: install it and import again for those.

@@ -1,0 +1,74 @@
+# >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
+# init.vim (read without Neovim) · 20 mapped to actions, 14 as keys, 2 options
+let mapleader = ','
+set shiftwidth=4
+set timeoutlen=500
+# init.vim:62
+nmap <leader>b QuickOpen
+# init.vim:53
+nmap <leader>ca RefactorThis
+# init.vim:57
+nmap <leader>e ShowHover
+# init.vim:54
+nmap <leader>f FormatDocument
+# init.vim:61
+nmap <leader>g FindInProject
+# init.vim:64
+nmap <leader>gs ShowChanges
+# init.vim:23
+nnoremap <leader>h :noh<CR>
+# init.vim:63
+nmap <leader>n ToggleNavigator
+# init.vim:22
+nnoremap <leader>q :q<CR>
+# init.vim:52
+nmap <leader>rn RenameSymbol
+# init.vim:30
+nnoremap <leader>v :vsplit<CR>
+# init.vim:21
+nmap <leader>w Save
+# init.vim:35
+nmap <leader>x CloseTab
+# init.vim:26
+nnoremap <C-h> <C-w>h
+# init.vim:27
+nnoremap <C-j> <C-w>j
+# init.vim:28
+nnoremap <C-k> <C-w>k
+# init.vim:29
+nnoremap <C-l> <C-w>l
+# init.vim:60
+nmap <C-p> QuickOpen
+# init.vim:45
+nnoremap <M-j> :m<Space>.+1<CR>==
+# init.vim:46
+nnoremap <M-k> :m<Space>.-2<CR>==
+# init.vim:34
+nmap <S-Tab> PreviousTab
+# init.vim:33
+nmap <Tab> NextTab
+# init.vim:38
+xnoremap <lt> <lt>gv
+# init.vim:39
+xnoremap > >gv
+# init.vim:51
+nmap K ShowHover
+# init.vim:42
+nnoremap Y y$
+# init.vim:55
+nmap [d PreviousDiagnostic
+# init.vim:69
+nmap \T RunTestFile
+# init.vim:68
+nmap \t RunTestAtCursor
+# init.vim:56
+nmap ]d NextDiagnostic
+# init.vim:49
+nmap gd GoToDefinition
+# init.vim:50
+nmap gr FindReferences
+# init.vim:17
+inoremap jk <Esc>
+# init.vim:18
+inoremap kj <Esc>
+# <<< End of the Neovim import

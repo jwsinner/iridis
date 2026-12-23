@@ -1,0 +1,226 @@
+# >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
+# Neovim 0.13.0 · lazy.nvim · 32 plugins · 95 mapped to actions, 12 as keys, 0 options
+let mapleader = ' '
+# Buffers · LazyVim
+nmap <leader>, QuickOpen
+# Split Window Below · init.lua
+nnoremap <leader>- <C-w>s
+# Grep (Root Dir) · LazyVim
+nmap <leader>/ FindInProject
+# Find Files (Root Dir) · LazyVim
+nmap <leader><Space> QuickOpen
+# New Tab · init.lua
+nmap <leader><Tab><Tab> NewFile
+# Previous Tab · init.lua
+nmap <leader><Tab>[ PreviousTab
+# Next Tab · init.lua
+nmap <leader><Tab>] NextTab
+# Close Tab · init.lua
+nmap <leader><Tab>d CloseTab
+# Buffer Keymaps (which-key) · LazyVim
+nmap <leader>? KeysForThisView
+# Explorer Snacks (cwd) · init.lua
+nmap <leader>E ToggleNavigator
+# Keywordprg · init.lua
+nmap <leader>K ShowHover
+# Delete Buffer and Window · init.lua
+nmap <leader>bD CloseTab
+# Delete Buffer · LazyVim
+nmap <leader>bd CloseTab
+# Source Action · LazyVim (LSP)
+nmap <leader>cA RefactorThis
+# Format Injected Langs · conform.nvim (LazyVim)
+nmap <leader>cF FormatDocument
+xmap <leader>cF FormatSelection
+# LSP references/definitions/... (Trouble) · init.lua
+nmap <leader>cS FindReferences
+# Code Action · Neovim (LSP)
+nmap <leader>ca RefactorThis
+xmap <leader>ca RefactorThis
+# Line Diagnostics · Neovim
+nmap <leader>cd ShowHover
+# Format · LazyVim
+nmap <leader>cf FormatDocument
+xmap <leader>cf FormatSelection
+# Lsp Info · LazyVim (LSP)
+nmap <leader>cl ExpertDetails
+# Mason · init.lua
+nmap <leader>cm ToolchainDoctor
+# Organize Imports · LazyVim (LSP)
+nmap <leader>co RefactorThis
+# Rename · Neovim (LSP)
+nmap <leader>cr RenameSymbol
+# Symbols (Trouble) · init.lua
+nmap <leader>cs ShowOutline
+# Toggle Profiler · snacks.nvim
+nmap <leader>dpp AboutPerformance
+# Profiler Scratch Buffer · LazyVim
+nmap <leader>dps AboutPerformance
+# Explorer Snacks (root dir) · init.lua
+nmap <leader>e ToggleNavigator
+# Buffers (all) · LazyVim
+nmap <leader>fB QuickOpen
+# Explorer Snacks (cwd) · LazyVim
+nmap <leader>fE ToggleNavigator
+# Find Files (cwd) · LazyVim
+nmap <leader>fF QuickOpen
+# Recent (cwd) · LazyVim
+nmap <leader>fR QuickOpen
+# Terminal (cwd) · LazyVim
+nmap <leader>fT ShowTerminal
+# Buffers · LazyVim
+nmap <leader>fb QuickOpen
+# Explorer Snacks (root dir) · LazyVim
+nmap <leader>fe ToggleNavigator
+# Find Files (Root Dir) · LazyVim
+nmap <leader>ff QuickOpen
+# Find Files (git-files) · LazyVim
+nmap <leader>fg QuickOpen
+# New File · init.lua
+nmap <leader>fn NewFile
+# Projects · LazyVim
+nmap <leader>fp OpenFolder
+# Recent · LazyVim
+nmap <leader>fr QuickOpen
+# Terminal (Root Dir) · LazyVim
+nmap <leader>ft ShowTerminal
+# Git Diff (origin) · LazyVim
+nmap <leader>gD ShowChanges
+# Git Diff (hunks) · LazyVim
+nmap <leader>gd ShowChanges
+# Diff This ~ · LazyVim
+nmap <leader>ghD OpenChanges
+# Diff This · gitsigns.nvim
+nmap <leader>ghd OpenChanges
+# Preview Hunk Inline · gitsigns.nvim
+nmap <leader>ghp OpenChanges
+# Git Status · LazyVim
+nmap <leader>gs ShowChanges
+# Select Session · persistence.nvim (LazyVim)
+nmap <leader>qS OpenFolder
+# Quit All · init.lua
+nmap <leader>qq Quit
+# Registers · LazyVim
+nnoremap <leader>s" :registers<CR>
+# Grep Open Buffers · LazyVim
+nmap <leader>sB FindInProject
+# Commands · LazyVim
+nmap <leader>sC CommandPalette
+# Buffer Diagnostics · LazyVim
+nmap <leader>sD ToggleProblems
+# Grep (cwd) · LazyVim
+nmap <leader>sG FindInProject
+# LSP Workspace Symbols · LazyVim (LSP)
+nmap <leader>sS GoToSymbol
+# Visual selection or word (cwd) · LazyVim
+nmap <leader>sW FindInProject
+xmap <leader>sW FindInProject
+# Diagnostics · LazyVim
+nmap <leader>sd ToggleProblems
+# Grep (Root Dir) · LazyVim
+nmap <leader>sg FindInProject
+# Keymaps · LazyVim
+nmap <leader>sk KeysForThisView
+# Location List · LazyVim
+nmap <leader>sl ToggleProblems
+# Marks · LazyVim
+nnoremap <leader>sm :marks<CR>
+# Quickfix List · LazyVim
+nmap <leader>sq ToggleProblems
+# Search and Replace · grug-far.nvim (LazyVim)
+nmap <leader>sr FindInProject
+xmap <leader>sr FindInProject
+# LSP Symbols · LazyVim (LSP)
+nmap <leader>ss GoToSymbol
+# Visual selection or word (Root Dir) · LazyVim
+nmap <leader>sw FindInProject
+xmap <leader>sw FindInProject
+# Colorschemes · LazyVim
+nmap <leader>uC ToggleTheme
+# Toggle Auto Format (Buffer) · snacks.nvim
+nmap <leader>uF ToggleFormatOnSave
+# Toggle Dark Background · snacks.nvim
+nmap <leader>ub ToggleTheme
+# Toggle Auto Format (Global) · snacks.nvim
+nmap <leader>uf ToggleFormatOnSave
+# Redraw / Clear hlsearch / Diff Update · init.lua
+nnoremap <leader>ur :noh<CR>
+# Delete Window · init.lua
+nnoremap <leader>wd <C-w>c
+# Location List (Trouble) · init.lua
+nmap <leader>xL ToggleProblems
+# Quickfix List (Trouble) · init.lua
+nmap <leader>xQ ToggleProblems
+# Buffer Diagnostics (Trouble) · init.lua
+nmap <leader>xX ToggleProblems
+# Location List · LazyVim
+nmap <leader>xl ToggleProblems
+# Quickfix List · LazyVim
+nmap <leader>xq ToggleProblems
+# Diagnostics (Trouble) · init.lua
+nmap <leader>xx ToggleProblems
+# Split Window Right · init.lua
+nnoremap <leader>| <C-w>v
+# Terminal (Root Dir) · LazyVim
+nmap <C-/> ShowTerminal
+# which_key_ignore · LazyVim
+nmap <C-_> ShowTerminal
+# Go to Left Window · init.lua
+nnoremap <C-h> <C-w>h
+# Go to Lower Window · init.lua
+nnoremap <C-j> <C-w>j
+# Go to Upper Window · init.lua
+nnoremap <C-k> <C-w>k
+# Go to Right Window · init.lua
+nnoremap <C-l> <C-w>l
+# Save File · init.lua
+nmap <C-s> Save
+xmap <C-s> Save
+imap <C-s> Save
+# Window Hydra Mode (which-key) · LazyVim
+nmap <C-w><Space> KeysForThisView
+# init.lua
+xnoremap <lt> <lt>gv
+# init.lua
+xnoremap > >gv
+# Prev Buffer · init.lua
+nmap H PreviousTab
+# Hover · LazyVim (LSP)
+nmap K ShowHover
+# Next Buffer · init.lua
+nmap L NextTab
+# Prev Buffer · init.lua
+nmap [b PreviousTab
+# Prev Diagnostic · LazyVim
+nmap [d PreviousDiagnostic
+# Prev Error · LazyVim
+nmap [e PreviousDiagnostic
+# Prev Hunk · LazyVim
+nmap [h PreviousChange
+# Previous Trouble/Quickfix Item · LazyVim
+nmap [q PreviousDiagnostic
+# Prev Warning · LazyVim
+nmap [w PreviousDiagnostic
+# Next Buffer · init.lua
+nmap ]b NextTab
+# Next Diagnostic · LazyVim
+nmap ]d NextDiagnostic
+# Next Error · LazyVim
+nmap ]e NextDiagnostic
+# Next Hunk · LazyVim
+nmap ]h NextChange
+# Next Trouble/Quickfix Item · LazyVim
+nmap ]q NextDiagnostic
+# Next Warning · LazyVim
+nmap ]w NextDiagnostic
+# Goto Declaration · Neovim (LSP)
+nmap gD GoToDefinition
+# Add Comment Above · init.lua
+nmap gcO ToggleComment
+# Add Comment Below · init.lua
+nmap gco ToggleComment
+# Goto Definition · LazyVim (LSP)
+nmap gd GoToDefinition
+# References · LazyVim (LSP)
+nmap gr FindReferences
+# <<< End of the Neovim import

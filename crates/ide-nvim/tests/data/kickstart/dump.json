@@ -1,0 +1,3618 @@
+{
+  "format": 1,
+  "nvim": "0.13.0",
+  "leader": " ",
+  "localleader": " ",
+  "options": {
+    "clipboard": "unnamedplus",
+    "colorcolumn": "",
+    "cursorline": true,
+    "expandtab": false,
+    "hlsearch": true,
+    "ignorecase": true,
+    "incsearch": true,
+    "list": true,
+    "mouse": "a",
+    "number": true,
+    "relativenumber": false,
+    "scrolloff": 10,
+    "shiftwidth": 8,
+    "sidescrolloff": 0,
+    "signcolumn": "yes",
+    "smartcase": true,
+    "softtabstop": 0,
+    "spell": false,
+    "splitbelow": true,
+    "splitright": true,
+    "tabstop": 8,
+    "textwidth": 0,
+    "timeoutlen": 300,
+    "undofile": true,
+    "wrap": true,
+    "wrapscan": true
+  },
+  "maps": [
+    {
+      "mode": "n",
+      "lhs": " hD",
+      "desc": "git [D]iff against last commit",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 394,
+        "what": "Lua",
+        "body": "      vim.keymap.set('n', '<leader>hD', function() gitsigns.diffthis '~' end, { desc = 'git [D]iff against last commit', buf = bufnr })"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hQ",
+      "desc": "git hunk [Q]uickfix list (all files in repo)",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 395,
+        "what": "Lua",
+        "body": "      vim.keymap.set('n', '<leader>hQ', function() gitsigns.setqflist 'all' end, { desc = 'git hunk [Q]uickfix list (all files in repo)', buf = bufnr })"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hR",
+      "desc": "git [R]eset buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 426,
+        "what": "Lua",
+        "body": "function M.reset_buffer()\n  local bufnr = current_buf()\n  local bcache = cache[bufnr]\n  if not bcache then\n    return\n  end\n\n  local hunks = bcache.hunks"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hS",
+      "desc": "git [S]tage buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 495,
+        "what": "Lua",
+        "body": "function M.stage_buffer(callback)\n  async_run(callback, function()\n    local bufnr = current_buf()\n    local bcache = cache[bufnr]\n    if not bcache then\n      return\n    end\n"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hb",
+      "desc": "git [b]lame line",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 392,
+        "what": "Lua",
+        "body": "      vim.keymap.set('n', '<leader>hb', function() gitsigns.blame_line { full = true } end, { desc = 'git [b]lame line', buf = bufnr })"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hd",
+      "desc": "git [d]iff against index",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 896,
+        "what": "Lua",
+        "body": "function M.diffthis(base, opts, callback)\n  --- @cast opts Gitsigns.DiffthisOpts\n  -- TODO(lewis6991): can't pass numbers as strings from the command line\n  if base ~= nil then\n    base = tostring(base)\n  end\n  opts = opts or {}\n  if opts.vertical == nil then"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hi",
+      "desc": "git preview hunk [i]nline",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 632,
+        "what": "Lua",
+        "body": "function M.preview_hunk_inline(callback)\n  async_run(callback, function()\n    require('gitsigns.actions.preview').preview_hunk_inline()\n  end)\nend"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hp",
+      "desc": "git [p]review hunk",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 626,
+        "what": "Lua",
+        "body": "function M.preview_hunk()\n  require('gitsigns.actions.preview').preview_hunk()\nend"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hq",
+      "desc": "git hunk [q]uickfix list (all changes in this file)",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 1241,
+        "what": "Lua",
+        "body": "function M.setqflist(target, opts, callback)\n  async_run(callback, require('gitsigns.actions.qflist').setqflist, target, opts)\nend"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hr",
+      "desc": "git [r]eset hunk",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/repeat.lua",
+        "line": 4,
+        "what": "Lua",
+        "body": "  return function(...)\n    local args = { ... }\n    local nargs = select('#', ...)\n    vim.go.operatorfunc = \"v:lua.require'gitsigns.repeat'.repeat_action\"\n\n    M.repeat_action = function()\n      fn(unpack(args, 1, nargs))\n      if vim.fn.exists('*repeat#set') == 1 then"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " hs",
+      "desc": "git [s]tage hunk",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/repeat.lua",
+        "line": 4,
+        "what": "Lua",
+        "body": "  return function(...)\n    local args = { ... }\n    local nargs = select('#', ...)\n    vim.go.operatorfunc = \"v:lua.require'gitsigns.repeat'.repeat_action\"\n\n    M.repeat_action = function()\n      fn(unpack(args, 1, nargs))\n      if vim.fn.exists('*repeat#set') == 1 then"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " tb",
+      "desc": "[T]oggle git show [b]lame line",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 238,
+        "what": "Lua",
+        "body": "function M.toggle_current_line_blame(value)\n  if value ~= nil then\n    config.current_line_blame = value\n  else\n    config.current_line_blame = not config.current_line_blame\n  end\n  return config.current_line_blame\nend"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " tw",
+      "desc": "[T]oggle git intra-line [w]ord diff",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 222,
+        "what": "Lua",
+        "body": "function M.toggle_word_diff(value)\n  if value ~= nil then\n    config.word_diff = value\n  else\n    config.word_diff = not config.word_diff\n  end\n  -- Don't use refresh() to avoid flicker\n  api.nvim__redraw({ buf = 0, range = { vim.fn.line('w0') - 1, vim.fn.line('w$') } })"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "[c",
+      "desc": "Jump to previous git [c]hange",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 374,
+        "what": "Lua",
+        "body": "      vim.keymap.set('n', '[c', function()\n        if vim.wo.diff then\n          vim.cmd.normal { '[c', bang = true }\n        else\n          gitsigns.nav_hunk 'prev'\n        end\n      end, { desc = 'Jump to previous git [c]hange', buf = bufnr })"
+      },
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "]c",
+      "desc": "Jump to next git [c]hange",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 366,
+        "what": "Lua",
+        "body": "      vim.keymap.set('n', ']c', function()\n        if vim.wo.diff then\n          vim.cmd.normal { ']c', bang = true }\n        else\n          gitsigns.nav_hunk 'next'\n        end\n      end, { desc = 'Jump to next git [c]hange', buf = bufnr })"
+      },
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "ih",
+      "desc": "text object [i]nside [h]unk",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 641,
+        "what": "Lua",
+        "body": "function M.select_hunk(opts)\n  local bufnr = current_buf()\n  local bcache = cache[bufnr]\n  if not bcache then\n    return\n  end\n\n  opts = opts or {}"
+      },
+      "default": false
+    },
+    {
+      "mode": "v",
+      "lhs": " hr",
+      "desc": "git [r]eset hunk",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 384,
+        "what": "Lua",
+        "body": "      vim.keymap.set('v', '<leader>hr', function() gitsigns.reset_hunk { vim.fn.line '.', vim.fn.line 'v' } end, { desc = 'git [r]eset hunk', buf = bufnr })"
+      },
+      "default": false
+    },
+    {
+      "mode": "v",
+      "lhs": " hs",
+      "desc": "git [s]tage hunk",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 383,
+        "what": "Lua",
+        "body": "      vim.keymap.set('v', '<leader>hs', function() gitsigns.stage_hunk { vim.fn.line '.', vim.fn.line 'v' } end, { desc = 'git [s]tage hunk', buf = bufnr })"
+      },
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "ih",
+      "desc": "text object [i]nside [h]unk",
+      "noremap": true,
+      "expr": false,
+      "scope": "git",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/gitsigns.nvim/lua/gitsigns/actions.lua",
+        "line": 641,
+        "what": "Lua",
+        "body": "function M.select_hunk(opts)\n  local bufnr = current_buf()\n  local bcache = cache[bufnr]\n  if not bcache then\n    return\n  end\n\n  opts = opts or {}"
+      },
+      "default": false
+    },
+    {
+      "mode": " ",
+      "lhs": "<Plug>luasnip-expand-repeat",
+      "desc": "LuaSnip: Repeat last node expansion",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 35,
+        "what": "Lua",
+        "body": "silent_map(\"\", \"<Plug>luasnip-expand-repeat\", function()\n\trequire(\"luasnip\").expand_repeat()\nend, \"LuaSnip: Repeat last node expansion\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "!",
+      "lhs": "<Plug>luasnip-delete-check",
+      "desc": "LuaSnip: Removes current snippet from jumplist",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 31,
+        "what": "Lua",
+        "body": "silent_map(\"!\", \"<Plug>luasnip-delete-check\", function()\n\trequire(\"luasnip\").unlink_current_if_deleted()\nend, \"LuaSnip: Removes current snippet from jumplist\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "!",
+      "lhs": "<Plug>luasnip-expand-repeat",
+      "desc": "LuaSnip: Repeat last node expansion",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 38,
+        "what": "Lua",
+        "body": "silent_map(\"!\", \"<Plug>luasnip-expand-repeat\", function()\n\trequire(\"luasnip\").expand_repeat()\nend, \"LuaSnip: Repeat last node expansion\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<C-E>",
+      "desc": "blink.cmp: Cancel",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<C-N>",
+      "desc": "blink.cmp: Select Next",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<C-P>",
+      "desc": "blink.cmp: Select Prev",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<C-Space>",
+      "desc": "blink.cmp: Show",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<C-Y>",
+      "desc": "blink.cmp: Select And Accept",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<End>",
+      "desc": "blink.cmp: Hide",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<Left>",
+      "desc": "blink.cmp: Select Prev",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<Plug>(TelescopeFuzzyCommandSearch)",
+      "rhs": "<C-\\>e \"lua require('telescope.builtin').command_history { default_text = [=[\" . escape(getcmdline(), '\"') . \"]=] }\"<CR><CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$DATA/site/pack/core/opt/telescope.nvim/plugin/telescope.lua",
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<Right>",
+      "desc": "blink.cmp: Select Next",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<S-Tab>",
+      "desc": "blink.cmp: <Custom Fn>, Select Prev",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "c",
+      "lhs": "<Tab>",
+      "desc": "blink.cmp: Show And Insert Or Accept Single, Select Next",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/blink.cmp/lua/blink/cmp/keymap/apply.lua",
+        "line": 164,
+        "what": "Lua",
+        "body": "    apply.set('c', key, function()\n      for _, command in ipairs(commands) do\n        if command == 'fallback' or command == 'fallback_to_mappings' then\n          return fallback(command == 'fallback_to_mappings')\n\n        -- run user defined functions\n        elseif type(command) == 'function' then\n          if command(require('blink.cmp')) then return end"
+      },
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "<C-S>",
+      "desc": "vim.lsp.buf.signature_help()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 251,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<C-U>",
+      "rhs": "<C-G>u<C-U>",
+      "desc": ":help i_CTRL-U-default",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<C-W>",
+      "rhs": "<C-G>u<C-W>",
+      "desc": ":help i_CTRL-W-default",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<Plug>luasnip-expand-or-jump",
+      "desc": "LuaSnip: Expand or jump in the current snippet",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 9,
+        "what": "Lua",
+        "body": "silent_map(\"i\", \"<Plug>luasnip-expand-or-jump\", function()\n\trequire(\"luasnip\").expand_or_jump()\nend, \"LuaSnip: Expand or jump in the current snippet\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "<Plug>luasnip-expand-snippet",
+      "desc": "LuaSnip: Expand the current snippet",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 12,
+        "what": "Lua",
+        "body": "silent_map(\"i\", \"<Plug>luasnip-expand-snippet\", function()\n\trequire(\"luasnip\").expand()\nend, \"LuaSnip: Expand the current snippet\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "<Plug>luasnip-jump-next",
+      "desc": "LuaSnip: Jump to the next node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 21,
+        "what": "Lua",
+        "body": "silent_map(\"i\", \"<Plug>luasnip-jump-next\", function()\n\trequire(\"luasnip\").jump(1)\nend, \"LuaSnip: Jump to the next node\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "<Plug>luasnip-jump-prev",
+      "desc": "LuaSnip: Jump to the previous node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 24,
+        "what": "Lua",
+        "body": "silent_map(\"i\", \"<Plug>luasnip-jump-prev\", function()\n\trequire(\"luasnip\").jump(-1)\nend, \"LuaSnip: Jump to the previous node\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "<Plug>luasnip-next-choice",
+      "desc": "LuaSnip: Change to the next choice from the choiceNode",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 15,
+        "what": "Lua",
+        "body": "silent_map(\"i\", \"<Plug>luasnip-next-choice\", function()\n\trequire(\"luasnip\").change_choice(1)\nend, \"LuaSnip: Change to the next choice from the choiceNode\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "<Plug>luasnip-prev-choice",
+      "desc": "LuaSnip: Change to the previous choice from the choiceNode",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 18,
+        "what": "Lua",
+        "body": "silent_map(\"i\", \"<Plug>luasnip-prev-choice\", function()\n\trequire(\"luasnip\").change_choice(-1)\nend, \"LuaSnip: Change to the previous choice from the choiceNode\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "<S-Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <S-Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<S-Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "  ",
+      "desc": "[ ] Find existing buffers",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "buffers"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " /",
+      "desc": "[/] Fuzzily search in current buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 602,
+        "what": "Lua",
+        "body": "  vim.keymap.set('n', '<leader>/', function()\n    -- You can pass additional configuration to Telescope to change the theme, layout, etc.\n    builtin.current_buffer_fuzzy_find(require('telescope.themes').get_dropdown {\n      winblend = 10,\n      previewer = false,\n    })\n  end, { desc = '[/] Fuzzily search in current buffer' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " f",
+      "desc": "[F]ormat buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 852,
+        "what": "Lua",
+        "body": "  vim.keymap.set({ 'n', 'v' }, '<leader>f', function() require('conform').format { async = true } end, { desc = '[F]ormat buffer' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " q",
+      "desc": "Open diagnostic [Q]uickfix list",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/lua/vim/diagnostic.lua",
+        "line": 915,
+        "what": "Lua",
+        "body": "function M.setloclist(opts)\n  return set_list(true, opts)\nend"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " s.",
+      "desc": "[S]earch Recent Files (\".\" for repeat)",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "oldfiles"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " s/",
+      "desc": "[S]earch [/] in Open Files",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 615,
+        "what": "Lua",
+        "body": "    function()\n      builtin.live_grep {\n        grep_open_files = true,\n        prompt_title = 'Live Grep in Open Files',\n      }\n    end,"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sc",
+      "desc": "[S]earch [C]ommands",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "commands"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sd",
+      "desc": "[S]earch [D]iagnostics",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "diagnostics"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sf",
+      "desc": "[S]earch [F]iles",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "find_files"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sg",
+      "desc": "[S]earch by [G]rep",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "live_grep"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sh",
+      "desc": "[S]earch [H]elp",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "help_tags"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sk",
+      "desc": "[S]earch [K]eymaps",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "keymaps"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sn",
+      "desc": "[S]earch [N]eovim files",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 625,
+        "what": "Lua",
+        "body": "  vim.keymap.set('n', '<leader>sn', function() builtin.find_files { cwd = vim.fn.stdpath 'config', follow = true } end, { desc = '[S]earch [N]eovim files' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sr",
+      "desc": "[S]earch [R]esume",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "resume"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " ss",
+      "desc": "[S]earch [S]elect Telescope",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "builtin"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": " sw",
+      "desc": "[S]earch current [W]ord",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "grep_string"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "%",
+      "rhs": "<Plug>(MatchitNormalForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 70,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "&",
+      "rhs": ":&&<CR>",
+      "desc": ":help &-default",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-H>",
+      "rhs": "<C-W><C-H>",
+      "desc": "Move focus to the left window",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-J>",
+      "rhs": "<C-W><NL>",
+      "desc": "Move focus to the lower window",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-K>",
+      "rhs": "<C-W><C-K>",
+      "desc": "Move focus to the upper window",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-L>",
+      "rhs": "<C-W><C-L>",
+      "desc": "Move focus to the right window",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-W><C-D>",
+      "rhs": "<C-W>d",
+      "desc": "Show diagnostics under the cursor",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-W>d",
+      "desc": "Show diagnostics under the cursor",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 298,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "<Esc>",
+      "rhs": "<Cmd>nohlsearch<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalBackward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',0,'n')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 51,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalForward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',1,'n')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 50,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalMultiBackward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"bW\", \"n\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 59,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalMultiForward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"W\",  \"n\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 60,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-dir-open)",
+      "desc": "Open directory entry",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/dir.lua",
+        "line": 9,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-dir-open)', function()\n  require('nvim.dir')._open_entry()\nend, { silent = true, desc = 'Open directory entry' })"
+      },
+      "script": "$VIMRUNTIME/plugin/dir.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-dir-reload)",
+      "desc": "Reload directory",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/dir.lua",
+        "line": 30,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-dir-reload)', function()\n  require('nvim.dir')._reload()\nend, { silent = true, desc = 'Reload directory' })"
+      },
+      "script": "$VIMRUNTIME/plugin/dir.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-dir-up)",
+      "desc": "Open parent directory",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/dir.lua",
+        "line": 13,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-dir-up)', function()\n  if vim.v.count == 1 then\n    -- Edits global CWD\n    api.nvim_cmd({\n      cmd = 'edit',\n      args = { vim.fn.getcwd(-1, -1, -1) },\n      mods = { keepalt = vim.b.nvim_dir ~= nil },\n      magic = { file = false, bar = false },"
+      },
+      "script": "$VIMRUNTIME/plugin/dir.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-zip-extract)",
+      "desc": "Extract zip archive entry",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/zip.lua",
+        "line": 76,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-zip-extract)', function()\n  require('nvim.zip')._extract()\nend, { silent = true, desc = 'Extract zip archive entry' })"
+      },
+      "script": "$VIMRUNTIME/plugin/zip.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>PlenaryTestFile",
+      "rhs": ":lua require('plenary.test_harness').test_file(vim.fn.expand(\"%:p\"))<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$DATA/site/pack/core/opt/plenary.nvim/plugin/plenary.vim",
+      "lnum": 9,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>luasnip-delete-check",
+      "desc": "LuaSnip: Removes current snippet from jumplist",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 28,
+        "what": "Lua",
+        "body": "silent_map(\"n\", \"<Plug>luasnip-delete-check\", function()\n\trequire(\"luasnip\").unlink_current_if_deleted()\nend, \"LuaSnip: Removes current snippet from jumplist\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "Y",
+      "rhs": "y$",
+      "desc": ":help Y-default",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[ ",
+      "desc": "Add empty line above cursor",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 458,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[%",
+      "rhs": "<Plug>(MatchitNormalMultiBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 78,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "[<C-L>",
+      "desc": ":lpfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 363,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[<C-Q>",
+      "desc": ":cpfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 338,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[<C-T>",
+      "desc": ":ptprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 422,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[A",
+      "desc": ":rewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 381,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[B",
+      "desc": ":brewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 441,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[D",
+      "desc": "Jump to the first diagnostic in the current buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 294,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[L",
+      "desc": ":lrewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 355,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[Q",
+      "desc": ":crewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 330,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[T",
+      "desc": ":trewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 408,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[a",
+      "desc": ":previous",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 372,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[b",
+      "desc": ":bprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 433,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[d",
+      "desc": "Jump to the previous diagnostic in the current buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 286,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[l",
+      "desc": ":lprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 347,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[q",
+      "desc": ":cprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 322,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[t",
+      "desc": ":tprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 398,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "] ",
+      "desc": "Add empty line below cursor",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 463,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]%",
+      "rhs": "<Plug>(MatchitNormalMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 79,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "]<C-L>",
+      "desc": ":lnfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 367,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]<C-Q>",
+      "desc": ":cnfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 342,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]<C-T>",
+      "desc": ":ptnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 427,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]A",
+      "desc": ":last",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 389,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]B",
+      "desc": ":blast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 449,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]D",
+      "desc": "Jump to the last diagnostic in the current buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 290,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]L",
+      "desc": ":llast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 359,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]Q",
+      "desc": ":clast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 334,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]T",
+      "desc": ":tlast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 413,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]a",
+      "desc": ":next",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 376,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]b",
+      "desc": ":bnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 437,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]d",
+      "desc": "Jump to the next diagnostic in the current buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 282,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]l",
+      "desc": ":lnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 351,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]q",
+      "desc": ":cnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 326,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]t",
+      "desc": ":tnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 403,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "g%",
+      "rhs": "<Plug>(MatchitNormalBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 71,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gO",
+      "desc": "vim.lsp.buf.document_symbol()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 247,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "g[",
+      "desc": "Move to left \"around\"",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1306,
+        "what": "Lua",
+        "body": "  m({ 'n', 'x', 'o' }, maps.goto_left,  function() return H.expr_motion('left') end,   { desc = 'Move to left \"around\"' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "g]",
+      "desc": "Move to right \"around\"",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1307,
+        "what": "Lua",
+        "body": "  m({ 'n', 'x', 'o' }, maps.goto_right, function() return H.expr_motion('right') end,  { desc = 'Move to right \"around\"' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gc",
+      "desc": "Toggle comment",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 199,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gcc",
+      "desc": "Toggle comment line",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 204,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gra",
+      "desc": "vim.lsp.buf.code_action()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 227,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gri",
+      "desc": "vim.lsp.buf.implementation()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 239,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grn",
+      "desc": "vim.lsp.buf.rename()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 223,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grr",
+      "desc": "vim.lsp.buf.references()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 235,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grt",
+      "desc": "vim.lsp.buf.type_definition()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 243,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grx",
+      "desc": "vim.lsp.codelens.run()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 231,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gx",
+      "desc": "Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 176,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "s",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sF",
+      "desc": "Find left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sFl",
+      "desc": "Find previous left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "prev",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sFn",
+      "desc": "Find next left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "next",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sa",
+      "desc": "Add surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1263,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then\n      -- Using `<Esc>` helps to stop moving cursor caused by current\n      -- implementation detail of adding `' '` inside expression mapping\n      return [[\\<Esc>]]\n    end\n\n    H.cache = { count = vim.v.count1, search_method = search_method }",
+        "upvalues": [
+          "add"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sd",
+      "desc": "Delete surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1263,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then\n      -- Using `<Esc>` helps to stop moving cursor caused by current\n      -- implementation detail of adding `' '` inside expression mapping\n      return [[\\<Esc>]]\n    end\n\n    H.cache = { count = vim.v.count1, search_method = search_method }",
+        "upvalues": [
+          "delete"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sdl",
+      "desc": "Delete previous surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1263,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then\n      -- Using `<Esc>` helps to stop moving cursor caused by current\n      -- implementation detail of adding `' '` inside expression mapping\n      return [[\\<Esc>]]\n    end\n\n    H.cache = { count = vim.v.count1, search_method = search_method }",
+        "upvalues": [
+          "prev",
+          "delete"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sdn",
+      "desc": "Delete next surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1263,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then\n      -- Using `<Esc>` helps to stop moving cursor caused by current\n      -- implementation detail of adding `' '` inside expression mapping\n      return [[\\<Esc>]]\n    end\n\n    H.cache = { count = vim.v.count1, search_method = search_method }",
+        "upvalues": [
+          "next",
+          "delete"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sf",
+      "desc": "Find right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sfl",
+      "desc": "Find previous right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "prev",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sfn",
+      "desc": "Find next right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "next",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sh",
+      "desc": "Highlight surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "highlight"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "shl",
+      "desc": "Highlight previous surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "prev",
+          "highlight"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "shn",
+      "desc": "Highlight next surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "next",
+          "highlight"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "sr",
+      "desc": "Replace surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1263,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then\n      -- Using `<Esc>` helps to stop moving cursor caused by current\n      -- implementation detail of adding `' '` inside expression mapping\n      return [[\\<Esc>]]\n    end\n\n    H.cache = { count = vim.v.count1, search_method = search_method }",
+        "upvalues": [
+          "replace"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "srl",
+      "desc": "Replace previous surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1263,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then\n      -- Using `<Esc>` helps to stop moving cursor caused by current\n      -- implementation detail of adding `' '` inside expression mapping\n      return [[\\<Esc>]]\n    end\n\n    H.cache = { count = vim.v.count1, search_method = search_method }",
+        "upvalues": [
+          "prev",
+          "replace"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "srn",
+      "desc": "Replace next surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1263,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then\n      -- Using `<Esc>` helps to stop moving cursor caused by current\n      -- implementation detail of adding `' '` inside expression mapping\n      return [[\\<Esc>]]\n    end\n\n    H.cache = { count = vim.v.count1, search_method = search_method }",
+        "upvalues": [
+          "next",
+          "replace"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "%",
+      "rhs": "<Plug>(MatchitOperationForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 74,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationBackward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',0,'o')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 56,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationForward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',1,'o')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 55,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationMultiBackward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"bW\", \"o\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 63,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationMultiForward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"W\",  \"o\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 64,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "[%",
+      "rhs": "<Plug>(MatchitOperationMultiBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 82,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "]%",
+      "rhs": "<Plug>(MatchitOperationMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 83,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "a",
+      "desc": "Around textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "o",
+          "a"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "aa",
+      "desc": "Around next textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "o",
+          "a",
+          "next"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "al",
+      "desc": "Around last textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "o",
+          "a",
+          "prev"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "an",
+      "desc": "Select parent (outer) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 487,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "o",
+      "lhs": "g%",
+      "rhs": "<Plug>(MatchitOperationBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 75,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "g[",
+      "desc": "Move to left \"around\"",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1306,
+        "what": "Lua",
+        "body": "  m({ 'n', 'x', 'o' }, maps.goto_left,  function() return H.expr_motion('left') end,   { desc = 'Move to left \"around\"' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "g]",
+      "desc": "Move to right \"around\"",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1307,
+        "what": "Lua",
+        "body": "  m({ 'n', 'x', 'o' }, maps.goto_right, function() return H.expr_motion('right') end,  { desc = 'Move to right \"around\"' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "gc",
+      "desc": "Comment textobject",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 209,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "o",
+      "lhs": "i",
+      "desc": "Inside textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "o",
+          "i"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "ii",
+      "desc": "Inside next textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "o",
+          "i",
+          "next"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "il",
+      "desc": "Inside last textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "o",
+          "i",
+          "prev"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "in",
+      "desc": "Select child (inner) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 495,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "o",
+      "lhs": "s",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "sF",
+      "desc": "Find left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "sFl",
+      "desc": "Find previous left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "prev",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "sFn",
+      "desc": "Find next left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "next",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "sf",
+      "desc": "Find right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "sfl",
+      "desc": "Find previous right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "prev",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "sfn",
+      "desc": "Find next right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "next",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "s",
+      "lhs": "<C-S>",
+      "desc": "vim.lsp.buf.signature_help()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 251,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "s",
+      "lhs": "<Plug>luasnip-expand-or-jump",
+      "desc": "LuaSnip: Expand or jump in the current snippet",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 42,
+        "what": "Lua",
+        "body": "silent_map(\"s\", \"<Plug>luasnip-expand-or-jump\", function()\n\trequire(\"luasnip\").expand_or_jump()\nend, \"LuaSnip: Expand or jump in the current snippet\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "s",
+      "lhs": "<Plug>luasnip-expand-snippet",
+      "desc": "LuaSnip: Expand the current snippet",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 45,
+        "what": "Lua",
+        "body": "silent_map(\"s\", \"<Plug>luasnip-expand-snippet\", function()\n\trequire(\"luasnip\").expand()\nend, \"LuaSnip: Expand the current snippet\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "s",
+      "lhs": "<Plug>luasnip-jump-next",
+      "desc": "LuaSnip: Jump to the next node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 54,
+        "what": "Lua",
+        "body": "silent_map(\"s\", \"<Plug>luasnip-jump-next\", function()\n\trequire(\"luasnip\").jump(1)\nend, \"LuaSnip: Jump to the next node\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "s",
+      "lhs": "<Plug>luasnip-jump-prev",
+      "desc": "LuaSnip: Jump to the previous node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 57,
+        "what": "Lua",
+        "body": "silent_map(\"s\", \"<Plug>luasnip-jump-prev\", function()\n\trequire(\"luasnip\").jump(-1)\nend, \"LuaSnip: Jump to the previous node\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "s",
+      "lhs": "<Plug>luasnip-next-choice",
+      "desc": "LuaSnip: Change to the next choice from the choiceNode",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 48,
+        "what": "Lua",
+        "body": "silent_map(\"s\", \"<Plug>luasnip-next-choice\", function()\n\trequire(\"luasnip\").change_choice(1)\nend, \"LuaSnip: Change to the next choice from the choiceNode\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "s",
+      "lhs": "<Plug>luasnip-prev-choice",
+      "desc": "LuaSnip: Change to the previous choice from the choiceNode",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+        "line": 51,
+        "what": "Lua",
+        "body": "silent_map(\"s\", \"<Plug>luasnip-prev-choice\", function()\n\trequire(\"luasnip\").change_choice(-1)\nend, \"LuaSnip: Change to the previous choice from the choiceNode\")"
+      },
+      "script": "$DATA/site/pack/core/opt/LuaSnip/plugin/luasnip.lua",
+      "default": false
+    },
+    {
+      "mode": "s",
+      "lhs": "<S-Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <S-Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<S-Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "s",
+      "lhs": "<Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "t",
+      "lhs": "<Esc><Esc>",
+      "rhs": "<C-\\><C-N>",
+      "desc": "Exit terminal mode",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "v",
+      "lhs": " f",
+      "desc": "[F]ormat buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$CONFIG/init.lua",
+        "line": 852,
+        "what": "Lua",
+        "body": "  vim.keymap.set({ 'n', 'v' }, '<leader>f', function() require('conform').format { async = true } end, { desc = '[F]ormat buffer' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "v",
+      "lhs": " sw",
+      "desc": "[S]earch current [W]ord",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "grep_string"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "#",
+      "desc": ":help v_#-default",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 114,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "%",
+      "rhs": "<Plug>(MatchitVisualForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 72,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "*",
+      "desc": ":help v_star-default",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 111,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualBackward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',0,'v')<CR>m'gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 54,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualForward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',1,'v')<CR>:if line(\"''\") != line(\".\") || col(\"''\") != col(\"$\") | exe \":normal! m'\" | endif<CR>gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 52,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualMultiBackward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"bW\", \"n\")<CR>m'gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 61,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualMultiForward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"W\",  \"n\")<CR>m'gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 62,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualTextObject)",
+      "rhs": "<Plug>(MatchitVisualMultiBackward)o<Plug>(MatchitVisualMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 67,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "@",
+      "rhs": "mode() ==# 'V' ? ':normal! @'.getcharstr().'<CR>' : '@'",
+      "desc": ":help v_@-default",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "[%",
+      "rhs": "<Plug>(MatchitVisualMultiBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 80,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "[N",
+      "desc": "Select previous sibling node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 479,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "[n",
+      "desc": "Select previous node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 471,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "]%",
+      "rhs": "<Plug>(MatchitVisualMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 81,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "]N",
+      "desc": "Select next sibling node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 483,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "]n",
+      "desc": "Select next node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 475,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "a",
+      "desc": "Around textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "x",
+          "a"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "a%",
+      "rhs": "<Plug>(MatchitVisualTextObject)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 86,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "aa",
+      "desc": "Around next textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "x",
+          "a",
+          "next"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "al",
+      "desc": "Around last textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "x",
+          "a",
+          "prev"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "an",
+      "desc": "Select parent (outer) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 487,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "g%",
+      "rhs": "<Plug>(MatchitVisualBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 73,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "g[",
+      "desc": "Move to left \"around\"",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1306,
+        "what": "Lua",
+        "body": "  m({ 'n', 'x', 'o' }, maps.goto_left,  function() return H.expr_motion('left') end,   { desc = 'Move to left \"around\"' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "g]",
+      "desc": "Move to right \"around\"",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1307,
+        "what": "Lua",
+        "body": "  m({ 'n', 'x', 'o' }, maps.goto_right, function() return H.expr_motion('right') end,  { desc = 'Move to right \"around\"' })"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "gc",
+      "desc": "Toggle comment",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 199,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "gra",
+      "desc": "vim.lsp.buf.code_action()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 227,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "gx",
+      "desc": "Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 184,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "i",
+      "desc": "Inside textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "x",
+          "i"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "ii",
+      "desc": "Inside next textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "x",
+          "i",
+          "next"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "il",
+      "desc": "Inside last textobject",
+      "noremap": false,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/ai.lua",
+        "line": 1310,
+        "what": "Lua",
+        "body": "    return function() return H.expr_textobject(mode, ai_type, { search_method = search_method }) end",
+        "upvalues": [
+          "x",
+          "i",
+          "prev"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "in",
+      "desc": "Select child (inner) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 495,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "s",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "sF",
+      "desc": "Find left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "sFl",
+      "desc": "Find previous left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "prev",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "sFn",
+      "desc": "Find next left surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "left",
+          "next",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "sa",
+      "rhs": ":<C-U>lua MiniSurround.add(\"visual\")<CR>",
+      "desc": "Add surrounding to selection",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "sf",
+      "desc": "Find right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "sfl",
+      "desc": "Find previous right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "prev",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "sfn",
+      "desc": "Find next right surrounding",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/mini.nvim/lua/mini/surround.lua",
+        "line": 1284,
+        "what": "Lua",
+        "body": "  return function()\n    if H.is_disabled() then return '<Esc>' end\n    H.cache = { count = vim.v.count1, direction = direction, search_method = search_method }\n    return '<Cmd>lua MiniSurround.' .. task .. '()<CR>'\n  end",
+        "upvalues": [
+          "right",
+          "next",
+          "find"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gO",
+      "desc": "Open Document Symbols",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "lsp_document_symbols"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gW",
+      "desc": "Open Workspace Symbols",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "lsp_dynamic_workspace_symbols"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "grD",
+      "desc": "LSP: [G]oto [D]eclaration",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$VIMRUNTIME/lua/vim/lsp/buf.lua",
+        "line": 380,
+        "what": "Lua",
+        "body": "function M.declaration(opts)\n  validate('opts', opts, 'table', true)\n  get_locations('textDocument/declaration', nil, opts)\nend"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gra",
+      "desc": "LSP: [G]oto Code [A]ction",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$VIMRUNTIME/lua/vim/lsp/buf.lua",
+        "line": 1392,
+        "what": "Lua",
+        "body": "function M.code_action(opts)\n  validate('options', opts, 'table', true)\n  opts = opts or {}\n  -- Detect old API call code_action(context) which should now be\n  -- code_action({ context = context} )\n  --- @diagnostic disable-next-line:undefined-field\n  if opts.diagnostics or opts.only then\n    opts = { options = opts }"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "grd",
+      "desc": "[G]oto [D]efinition",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "lsp_definitions"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gri",
+      "desc": "[G]oto [I]mplementation",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "lsp_implementations"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "grn",
+      "desc": "LSP: [R]e[n]ame",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$VIMRUNTIME/lua/vim/lsp/buf.lua",
+        "line": 780,
+        "what": "Lua",
+        "body": "function M.rename(new_name, opts)\n  validate('new_name', new_name, 'string', true)\n  validate('opts', opts, 'table', true)\n\n  opts = opts or {}\n  local bufnr = vim._resolve_bufnr(opts.bufnr)\n  local clients = lsp.get_clients({\n    bufnr = bufnr,"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "grr",
+      "desc": "[G]oto [R]eferences",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "lsp_references"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "grt",
+      "desc": "[G]oto [T]ype Definition",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$DATA/site/pack/core/opt/telescope.nvim/lua/telescope/builtin/init.lua",
+        "line": 675,
+        "what": "Lua",
+        "body": "    mod[k] = function(opts)\n      local pickers_conf = require(\"telescope.config\").pickers\n\n      opts = opts or {}\n      opts.bufnr = opts.bufnr or vim.api.nvim_get_current_buf()\n      opts.winnr = opts.winnr or vim.api.nvim_get_current_win()\n      local pconf = pickers_conf[k] or {}\n      local defaults = (function()",
+        "upvalues": [
+          "lsp_type_definitions"
+        ]
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "gra",
+      "desc": "LSP: [G]oto Code [A]ction",
+      "noremap": true,
+      "expr": false,
+      "scope": "lsp",
+      "callback": {
+        "source": "@$VIMRUNTIME/lua/vim/lsp/buf.lua",
+        "line": 1392,
+        "what": "Lua",
+        "body": "function M.code_action(opts)\n  validate('options', opts, 'table', true)\n  opts = opts or {}\n  -- Detect old API call code_action(context) which should now be\n  -- code_action({ context = context} )\n  --- @diagnostic disable-next-line:undefined-field\n  if opts.diagnostics or opts.only then\n    opts = { options = opts }"
+      },
+      "script": "$CONFIG/init.lua",
+      "default": false
+    }
+  ],
+  "keys": [],
+  "lsp_keys": [],
+  "manager": "vim.pack",
+  "plugins": [
+    "LuaSnip",
+    "blink.cmp",
+    "conform.nvim",
+    "fidget.nvim",
+    "gitsigns.nvim",
+    "guess-indent.nvim",
+    "mason-lspconfig.nvim",
+    "mason-tool-installer.nvim",
+    "mason.nvim",
+    "mini.nvim",
+    "nvim-lspconfig",
+    "nvim-treesitter",
+    "plenary.nvim",
+    "telescope-fzf-native.nvim",
+    "telescope-ui-select.nvim",
+    "telescope.nvim",
+    "todo-comments.nvim",
+    "tokyonight.nvim",
+    "which-key.nvim"
+  ],
+  "messages": [
+    "[nvim-treesitter/install/markdown] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "[nvim-treesitter/install/luadoc] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "[nvim-treesitter/install/lua] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "[nvim-treesitter/install/html] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "[nvim-treesitter/install/diff] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "[nvim-treesitter/install/query] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "[nvim-treesitter/install/vimdoc] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "[nvim-treesitter/install/markdown_inline] error: Error during download: curl: (22) The requested URL returned error: 403",
+    "",
+    "lua-language-server: installing",
+    "stylua: installing",
+    "stylua: failed to install",
+    "lua-language-server: failed to install"
+  ],
+  "notes": [],
+  "error": null,
+  "elapsed_ms": null
+}

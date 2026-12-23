@@ -1,0 +1,67 @@
+# >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
+# init.lua (read without Neovim) · 26 mapped to actions, 4 as keys, 0 options
+let mapleader = ' '
+# [ ] Find existing buffers · init.lua:565
+nmap <leader><Space> QuickOpen
+# [F]ormat buffer · init.lua:852
+nmap <leader>f FormatDocument
+xmap <leader>f FormatSelection
+# git [D]iff against last commit · init.lua:394
+nmap <leader>hD OpenChanges
+# git hunk [Q]uickfix list (all files in repo) · init.lua:395
+nmap <leader>hQ ShowChanges
+# git [d]iff against index · init.lua:393
+nmap <leader>hd OpenChanges
+# git preview hunk [i]nline · init.lua:391
+nmap <leader>hi OpenChanges
+# git [p]review hunk · init.lua:390
+nmap <leader>hp OpenChanges
+# git hunk [q]uickfix list (all changes in this file) · init.lua:396
+nmap <leader>hq ShowChanges
+# Open diagnostic [Q]uickfix list · init.lua:212
+nmap <leader>q ToggleProblems
+# [S]earch Recent Files ("." for repeat) · init.lua:563
+nmap <leader>s. QuickOpen
+# [S]earch [/] in Open Files · init.lua:612
+nmap <leader>s/ FindInProject
+# [S]earch [C]ommands · init.lua:564
+nmap <leader>sc CommandPalette
+# [S]earch [D]iagnostics · init.lua:561
+nmap <leader>sd ToggleProblems
+# [S]earch [F]iles · init.lua:557
+nmap <leader>sf QuickOpen
+# [S]earch by [G]rep · init.lua:560
+nmap <leader>sg FindInProject
+# [S]earch [K]eymaps · init.lua:556
+nmap <leader>sk KeysForThisView
+# [S]earch current [W]ord · init.lua:559
+nmap <leader>sw FindInProject
+xmap <leader>sw FindInProject
+# Move focus to the left window · init.lua:232
+nnoremap <C-h> <C-w>h
+# Move focus to the lower window · init.lua:234
+nnoremap <C-j> <C-w>j
+# Move focus to the upper window · init.lua:235
+nnoremap <C-k> <C-w>k
+# Move focus to the right window · init.lua:233
+nnoremap <C-l> <C-w>l
+# Jump to previous git [c]hange · init.lua:374
+nmap [c PreviousChange
+# Jump to next git [c]hange · init.lua:366
+nmap ]c NextChange
+# Open Document Symbols · init.lua:588
+nmap gO GoToSymbol
+# Open Workspace Symbols · init.lua:592
+nmap gW GoToSymbol
+# LSP: [G]oto [D]eclaration · init.lua:690
+nmap grD GoToDefinition
+# LSP: [G]oto Code [A]ction · init.lua:686
+nmap gra RefactorThis
+xmap gra RefactorThis
+# [G]oto [D]efinition · init.lua:584
+nmap grd GoToDefinition
+# LSP: [R]e[n]ame · init.lua:682
+nmap grn RenameSymbol
+# [G]oto [R]eferences · init.lua:575
+nmap grr FindReferences
+# <<< End of the Neovim import
