@@ -36,6 +36,8 @@ pub enum Payload {
     EvalTarget(u8),
     /// A branch, Create Branch… or a commit of the log (C-09b).
     Git(crate::git_ui::GitPick),
+    /// Ctrl+.'s quick fix `i` (O-02), kept by the workspace.
+    QuickFix(usize),
 }
 
 /// One row.
@@ -251,7 +253,7 @@ impl Picker {
             PickerMode::Files => "Go to file…",
             PickerMode::Commands => "Type a command…",
             PickerMode::Symbols => "Go to module or function…  (e.g. acc dep)",
-            PickerMode::Refactor => "Refactor…",
+            PickerMode::Refactor => "Quick fixes and refactorings…",
             PickerMode::EvalTarget => "Evaluate Selection runs in…",
             PickerMode::Branches => "Switch to branch…",
             PickerMode::GitLog => "Show commit…",
@@ -548,7 +550,9 @@ impl Render for Picker {
                                 PickerMode::Files => "files",
                                 PickerMode::Commands => "commands",
                                 PickerMode::Symbols => "symbols · syntactic",
-                                PickerMode::Refactor => "refactorings at the cursor",
+                                PickerMode::Refactor => {
+                                    "quick fixes, then refactorings at the cursor"
+                                }
                                 PickerMode::EvalTarget => "evaluation targets",
                                 PickerMode::Branches => "branches",
                                 PickerMode::GitLog => "commits",

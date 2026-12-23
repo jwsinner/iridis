@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix run -e 'SampleBank.O02.Settings.crash()'
+select: contains:MatchError
+expect.kind: match
+expect.suspect: lib/sample_bank/o02/settings.ex:17
+expect.label: certain
+expect.fix: 
+check: none

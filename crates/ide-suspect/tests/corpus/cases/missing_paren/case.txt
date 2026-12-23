@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: first-error
+expect.kind: 
+expect.suspect: lib/sample_bank/o02/report.ex:5
+expect.label: likely
+expect.fix: Close it with `)` at the end of line 5
+check: compile

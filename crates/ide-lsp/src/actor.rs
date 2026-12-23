@@ -137,6 +137,11 @@ pub(crate) enum ReqKind {
         version: i32,
         options: crate::types::FormatOptions,
     },
+    CodeActions {
+        path: PathBuf,
+        version: i32,
+        range: crate::pos::TextRange,
+    },
     Raw {
         method: String,
         params: serde_json::Value,
@@ -150,6 +155,7 @@ pub(crate) enum Reply {
     Completion(Sender<Result<CompletionList, LspError>>),
     References(Sender<Result<Vec<Location>, LspError>>),
     Formatting(Sender<Result<Option<String>, LspError>>),
+    CodeActions(Sender<Result<Vec<crate::types::CodeAction>, LspError>>),
     Raw(Sender<Result<serde_json::Value, LspError>>),
 }
 
@@ -162,6 +168,7 @@ impl Reply {
             Reply::Completion(t) => drop(t.send(Err(e))),
             Reply::References(t) => drop(t.send(Err(e))),
             Reply::Formatting(t) => drop(t.send(Err(e))),
+            Reply::CodeActions(t) => drop(t.send(Err(e))),
             Reply::Raw(t) => drop(t.send(Err(e))),
         }
     }
@@ -175,6 +182,7 @@ enum Kind {
     Completion,
     References,
     Formatting,
+    CodeActions,
 }
 
 struct PendingReq {
@@ -240,6 +248,7 @@ pub(crate) fn spawn(
                 restarts: 0,
                 restart_at: None,
                 docs: HashMap::new(),
+                published: HashMap::new(),
                 pending: HashMap::new(),
                 next_id: 0,
                 caps: None,
@@ -271,6 +280,9 @@ struct Actor {
     restarts: u32,
     restart_at: Option<Instant>,
     docs: HashMap<PathBuf, Doc>,
+    /// The server's last diagnostics per file, as it sent them: a code-action request's
+    /// context (ADR 0860).
+    published: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
     pending: HashMap<i64, PendingReq>,
     next_id: i64,
     caps: Option<Arc<Capabilities>>,
@@ -475,7 +487,15 @@ impl Actor {
                         },
                         "contextSupport": true
                     },
-                    "publishDiagnostics": {"versionSupport": true, "relatedInformation": false}
+                    "publishDiagnostics": {"versionSupport": true, "relatedInformation": false},
+                    "codeAction": {
+                        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                            "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                            "refactor.rewrite", "source", "source.organizeImports"
+                        ]}},
+                        "isPreferredSupport": true,
+                        "disabledSupport": true
+                    }
                 }
             }
         })
@@ -929,6 +949,47 @@ impl Actor {
             Option<Kind>,
         ) = match r.kind {
             ReqKind::Raw { method, params } => (method, params, None, None),
+            ReqKind::CodeActions {
+                path,
+                version,
+                range,
+            } => match self.docs.get(&path) {
+                None => return r.reply.fail(LspError::NotOpen(path)),
+                Some(d) if d.version != version => return r.reply.fail(LspError::Stale),
+                Some(d) => {
+                    let a = d.index.text_pos_to_lsp(&d.text, range.start, self.encoding);
+                    let b = d.index.text_pos_to_lsp(&d.text, range.end, self.encoding);
+                    let (a, b) = ((a.line, a.character), (b.line, b.character));
+                    // The server's diagnostics touching the range (Expert's quick fixes
+                    // read them from the context).
+                    let diagnostics: Vec<&lsp::Diagnostic> = self
+                        .published
+                        .get(&path)
+                        .map(|ds| {
+                            ds.iter()
+                                .filter(|x| {
+                                    let s = (x.range.start.line, x.range.start.character);
+                                    let e = (x.range.end.line, x.range.end.character);
+                                    s <= b && a <= e
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (
+                        "textDocument/codeAction".into(),
+                        json!({
+                            "textDocument": {"uri": uri::path_to_uri(&path)},
+                            "range": {
+                                "start": {"line": a.0, "character": a.1},
+                                "end": {"line": b.0, "character": b.1}
+                            },
+                            "context": {"diagnostics": diagnostics, "triggerKind": 1}
+                        }),
+                        Some((path, version)),
+                        Some(Kind::CodeActions),
+                    )
+                }
+            },
             ReqKind::References {
                 path,
                 version,
@@ -1150,6 +1211,9 @@ impl Actor {
                 };
                 let _ = tx.send(r);
             }
+            Reply::CodeActions(tx) => {
+                let _ = tx.send(convert::code_actions(raw, &mut ctx));
+            }
             Reply::Raw(tx) => {
                 let _ = tx.send(
                     serde_json::from_str(raw.get()).map_err(|e| LspError::Decode(e.to_string())),
@@ -1228,6 +1292,7 @@ impl Actor {
                 {
                     return; // older than the document: discard (spec LS-03)
                 }
+                self.published.insert(path.clone(), p.diagnostics.clone());
                 let mut ctx = Ctx::new(self.encoding, &self.docs);
                 let diagnostics = convert::diagnostics(&path, p.diagnostics, &mut ctx);
                 self.emit(Event::Diagnostics(FileDiagnostics {

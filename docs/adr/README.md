@@ -497,6 +497,24 @@ decision and the Gate A record. Other decisions start at 0005.
 | [0840](0840-lint-status-item.md) | A status-bar item while a Credo or Dialyzer run lasts (PLT progress), kept as a warning after a failure, hidden after a success | accepted |
 | [0841](0841-lint-demo-fixture.md) | `lint_demo` fixture (one Credo issue, one Dialyzer warning, offline lock) and gated tests; `fixtures/manifest.toml` entry proposed for the lead | accepted |
 | [0842](0842-c22-not-landed.md) | Not landed in C-22 (Dialyzer on save, a strict toggle, multi-line disables, persisted filters, an IDE perf scenario) and what O-02 can build on | accepted |
+| [0850](0850-actionable-errors-architecture.md) | Actionable errors (O-02): a pure `ide-suspect` crate, every suspect and fix labelled certain or likely with why, analysed only when asked | accepted |
+| [0851](0851-frames-with-spaced-arguments.md) | A stack frame without a file may carry arguments with spaces (`ide-output`'s frame parser) | accepted |
+| [0852](0852-sources-and-offers.md) | What the analysis reads (`Sources`: buffers, disk, the index, `mix.exs`) and one `Offer` type for every fix, from Iridis, N-01 or Expert | accepted |
+| [0853](0853-block-scanner.md) | A lexical block scanner (`do`/`end`, `fn`, brackets, strings, sigils, heredocs) instead of a parser | accepted |
+| [0854](0854-missing-end-and-brackets.md) | Where a missing `end` goes (indentation), an extra `end`, an unclosed bracket; all likely, with why | accepted |
+| [0855](0855-compiler-hint-fixes.md) | Compiler hints as fixes (did you mean, `_unused`, remove alias/import, deprecations, add alias, missing dependency) and a fixed table of Hex packages | accepted |
+| [0856](0856-runtime-error-suspects.md) | Runtime errors: the first project frame is the suspect; the help per exception (clauses, value against pattern, keys, arities, Make Public, nil, Ecto) | accepted |
+| [0857](0857-clause-comparison.md) | The clause comparison: Elixir's blame first, its marks kept by Iridis's ExUnit formatter, colour-only blame noticed and handed to the helper | accepted |
+| [0858](0858-helper-clause-matcher.md) | The helper's CLAUSE_MATCH (0x0400, capability bit 10): pure, bounded (term size, time), no atoms created, no code loaded or run | accepted |
+| [0859](0859-test-failure-suspects.md) | Test failures: the suspect is the first project frame below the test; "Use Actual Value as Expected" with the diff first | accepted |
+| [0860](0860-lsp-code-actions.md) | Expert's code actions: typed, with the published diagnostics as context, edits as byte columns | accepted |
+| [0861](0861-ctrl-dot-and-go-to-suspect.md) | Ctrl+. lists quick fixes first (Iridis's and Expert's), then refactorings; Go to Suspect is F4 and a button on every error surface | accepted |
+| [0862](0862-suspect-card.md) | The suspect card over the editor: where, how sure, clauses, value against pattern, fixes and N-01's plain words | accepted |
+| [0863](0863-fix-preview-and-apply.md) | Fixes are previewed with C-19's preview, applied as one edit per buffer (one undo step), never automatically | accepted |
+| [0864](0864-actionable-errors-corpus.md) | The actionable-errors corpus: 33 cases on Elixir 1.19.7 and 1.20.5, certain 50/50, likely 16/16 (in-sample), 22/22 fixes compile or pass | accepted |
+| [0865](0865-failed-recompile-notice.md) | The failed-recompile banner: where, how sure, Go to Suspect and Fix…; the app keeps its old code | accepted |
+| [0866](0866-problems-explanations-and-laziness.md) | Problems explains Expert's diagnostics (N-01's open item); what O-02 computes when, and its measured cost | accepted |
+| [0867](0867-o02-not-landed.md) | Not landed in O-02 (LiveView assigns, nil clauses, Ecto end to end, colour-only marks, TERMINAL-tab recompiles, server commands, an inline popover) | accepted |
 | [0870](0870-debug-line-fidelity-pass.md) | Line fidelity is one pass (`iridis_dbg_lines`) over an Elixir module's Erlang forms before `sys_coverage`, on the debug copy only; per-function fallback; `no_iridis_lines` turns it off | accepted |
 | [0871](0871-debug-pipeline-stages-forms-rewrite.md) | Pipeline stages: an Erlang-forms rewrite binds the head and each stage's result to `_iridis@pN` in evaluation order (chosen over an Elixir-AST rewrite through `:elixir_erl`); stages found by position | accepted |
 | [0872](0872-debug-clause-heads-and-else-branches.md) | Clause heads (`case`, `cond`, `with … else`, `receive`, `try`, multi-line `fn`) breakable through a dropped `generated` marker; `if`/`else` bodies; `x =` above a branch takes the branch's line | accepted |

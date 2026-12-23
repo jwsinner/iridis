@@ -44,6 +44,8 @@ pub enum DockEvent {
     /// A `path:line` link in the output was clicked (C-06, ADR 0413): the line's text and
     /// the link, resolved by the workspace against the project.
     Link(String, ide_term::links::Link),
+    /// Go to Suspect for an entry of the output (O-02).
+    Suspect(crate::readable::model::Shared, ide_output::EntryId),
 }
 
 /// A Mix job the user started from the palette (C-05 step 3).
@@ -104,6 +106,13 @@ pub struct RunDock {
 impl EventEmitter<DockEvent> for RunDock {}
 
 impl RunDock {
+    /// The readable output's model, when the dock shows one (Go to Suspect, O-02).
+    pub fn readable_model(&self, cx: &App) -> Option<crate::readable::model::Shared> {
+        self.readable
+            .as_ref()
+            .map(|r| r.view.read(cx).model().clone())
+    }
+
     /// The dock over `tests`' runs.
     pub fn new(tests: Entity<TestsService>, cx: &mut Context<Self>) -> Self {
         let shared = tests.read(cx).shared();
@@ -383,18 +392,23 @@ impl RunDock {
             let (tx, rx) = async_channel::bounded::<()>(1);
             let feed = crate::readable::feed::BytesFeed::start(model.clone(), tx);
             let view = cx.new(|cx| crate::readable::ReadableView::new(model, rx, cx));
-            let sub = cx.subscribe(
-                &view,
-                |_, _, ev: &crate::readable::ReadableEvent, cx| match ev {
-                    crate::readable::ReadableEvent::Link(t, l) => {
-                        cx.emit(DockEvent::Link(t.clone(), l.clone()))
-                    }
-                    crate::readable::ReadableEvent::Notice(n) => {
-                        cx.emit(DockEvent::Notice(n.clone()))
-                    }
-                    crate::readable::ReadableEvent::ShowProcess(_) => {}
-                },
-            );
+            let sub =
+                cx.subscribe(
+                    &view,
+                    |_, view, ev: &crate::readable::ReadableEvent, cx| match ev {
+                        crate::readable::ReadableEvent::Link(t, l) => {
+                            cx.emit(DockEvent::Link(t.clone(), l.clone()))
+                        }
+                        crate::readable::ReadableEvent::Notice(n) => {
+                            cx.emit(DockEvent::Notice(n.clone()))
+                        }
+                        crate::readable::ReadableEvent::ShowProcess(_) => {}
+                        crate::readable::ReadableEvent::Suspect(id) => {
+                            let model = view.read(cx).model().clone();
+                            cx.emit(DockEvent::Suspect(model, *id))
+                        }
+                    },
+                );
             self.readable = Some(DockReadable {
                 sel,
                 view,
@@ -995,6 +1009,8 @@ pub enum ResultsEvent {
     Notice(SharedString),
     /// Show a test's log as readable output (O-01).
     Readable(SharedString, &'static str),
+    /// Go to Suspect for this failure (O-02).
+    Suspect(View),
 }
 
 /// The TEST RESULTS tab: one test's failure cockpit.
@@ -1014,6 +1030,11 @@ pub struct ResultsPanel {
 impl EventEmitter<ResultsEvent> for ResultsPanel {}
 
 impl ResultsPanel {
+    /// The failure shown, if the test failed (Go to Suspect, O-02).
+    pub fn failure(&self) -> Option<View> {
+        self.view.clone().filter(|v| !v.failures.is_empty())
+    }
+
     /// The panel over `tests`.
     pub fn new(tests: Entity<TestsService>, cx: &mut Context<Self>) -> Self {
         let sub = cx.subscribe(&tests, |this, _, ev: &super::TestsEvent, cx| {
@@ -1192,7 +1213,7 @@ impl Render for ResultsPanel {
                     let weak = weak.clone();
                     Box::new(move |_, _, cx: &mut App| {
                         let a = a.clone();
-                        weak.update(cx, |_, cx| match a {
+                        weak.update(cx, |this, cx| match a {
                             PanelAction::Open(p, l) => cx.emit(ResultsEvent::Open(p, l)),
                             PanelAction::Rerun(c, t) => cx.emit(ResultsEvent::Rerun(c, t)),
                             PanelAction::Copy(text, what) => {
@@ -1201,6 +1222,11 @@ impl Render for ResultsPanel {
                             }
                             PanelAction::Readable(text, title) => {
                                 cx.emit(ResultsEvent::Readable(text, title))
+                            }
+                            PanelAction::Suspect => {
+                                if let Some(v) = this.view.clone() {
+                                    cx.emit(ResultsEvent::Suspect(v))
+                                }
                             }
                         })
                         .ok();

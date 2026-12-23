@@ -57,6 +57,7 @@ mod search_panel;
 mod services;
 mod settings;
 mod status;
+mod suspect;
 mod terminal;
 mod theme;
 mod toolchain_ui;

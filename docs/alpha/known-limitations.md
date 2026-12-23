@@ -6,7 +6,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 - Attach to remote and distributed nodes [DBG-11]
 - `:int` fallback for OTP 27/28, after the alpha [DBG-12]
@@ -26,6 +25,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - New to Elixir: learn while you work [N-01]
 - Editor split groups [B-08]
 - Readable output: errors, crash reports and logs without the flood [O-01]
+- Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Git: stage, commit, blame, branches [C-09b]
 - Credo and Dialyzer in Problems [C-22]
 - Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
@@ -86,6 +86,18 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
 - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
 - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
+
+### Actionable errors: jump to the suspect line, offer the fix [O-02]
+
+- A missing-LiveView-assign fix for KeyError.
+- A guard or nil clause for Protocol.UndefinedError (`x || default` is offered)
+- An end-to-end Ecto test against a database (unit-tested on recorded text)
+- Reading colour-only blame marks in a terminal (the helper is asked instead)
+- A banner for recompiles typed in a TERMINAL tab's own IEx (F4 still finds them)
+- Running Expert's command-only code actions.
+- An inline popover anchored at the line (the card sits at the editor's top right)
+- A GUI test of F4 with Vim mode on.
+- The likely-suspect accuracy on real alpha errors: add the cases the alpha meets.
 
 ### Git: stage, commit, blame, branches [C-09b]
 

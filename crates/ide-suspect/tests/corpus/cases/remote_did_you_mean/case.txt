@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: contains:upcse
+expect.kind: undefined_function
+expect.suspect: lib/sample_bank/o02/shout.ex:4
+expect.label: certain
+expect.fix: Use String.upcase/1
+check: compile

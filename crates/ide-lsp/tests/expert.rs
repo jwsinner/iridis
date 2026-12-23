@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use ide_lsp::{
     CompletionTrigger, DownloadConsent, Event, Feature, LspError, ProvisionOptions, Session,
-    SessionConfig, Severity, StartError, Status, TextChange, TextPos,
+    SessionConfig, Severity, StartError, Status, TextChange, TextPos, TextRange,
 };
 use ide_mix::toolchain::{MethodConfig, Request};
 use ide_proc::{CommandSpec, Supervisor};
@@ -872,4 +872,62 @@ fn macro_generated_symbols() {
     }
     assert!(s.stop_and_wait(Duration::from_secs(30)));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// O-02 (ADR 0860): Expert's quick fixes come back from `textDocument/codeAction` with the
+/// diagnostics as context, with edits, so Ctrl+. can show them next to Iridis's.
+#[test]
+fn expert_quick_fixes() {
+    if !enabled() {
+        return;
+    }
+    let sup = Supervisor::new();
+    let root = fixture_copy("o02-actions");
+    let file = root.join("lib/sample_bank/o02_actions.ex");
+    let text = "defmodule SampleBank.O02Actions do\n  def total(amount) do\n    discount = 5\n    amount\n  end\nend\n";
+    std::fs::write(&file, text).unwrap();
+    let (mut s, mut ev, _) = start(&sup, &root);
+    wait_ready(&mut ev);
+    s.open(&file, 1, text);
+    s.save(&file);
+    let d = ev.wait(
+        "unused variable warning",
+        Duration::from_secs(180),
+        |e| match e {
+            Event::Diagnostics(d) if d.path == file => d
+                .diagnostics
+                .iter()
+                .find(|x| x.message.contains("discount"))
+                .cloned(),
+            _ => None,
+        },
+    );
+    eprintln!("diagnostic: {:?} at {:?}", d.message, d.range);
+    let range = TextRange {
+        start: d.range.start,
+        end: d.range.end,
+    };
+    // Expert may need a moment after the diagnostic; poll briefly.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let acts = loop {
+        let acts = s.code_actions(&file, 1, range).wait(LONG).unwrap();
+        if acts.iter().any(|a| a.is_quickfix()) || Instant::now() > deadline {
+            break acts;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    for a in &acts {
+        eprintln!("action: {:?} {:?} edits={:?}", a.title, a.kind, a.edits);
+    }
+    let fix = acts
+        .iter()
+        .find(|a| {
+            a.is_quickfix()
+                && a.edits
+                    .iter()
+                    .any(|f| f.edits.iter().any(|e| e.new_text.contains("_discount")))
+        })
+        .unwrap_or_else(|| panic!("no underscore quick fix in {acts:?}"));
+    assert_eq!(fix.edits[0].path, file);
+    let _ = s.stop_and_wait(Duration::from_secs(10));
 }

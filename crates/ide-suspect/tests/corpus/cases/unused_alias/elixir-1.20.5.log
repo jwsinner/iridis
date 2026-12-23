@@ -1,0 +1,9 @@
+Compiling 1 file (.ex)
+    warning: unused alias Ledger
+    │
+  4 │   alias SampleBank.{Ledger, Money}
+    │   ~
+    │
+    └─ lib/sample_bank/o02/wallet.ex:4:3
+
+Generated sample_bank app

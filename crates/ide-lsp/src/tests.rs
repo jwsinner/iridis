@@ -543,6 +543,78 @@ fn formatting_applies_edits_in_utf16_and_handles_null_and_stale() {
     assert!(matches!(pending.wait(T), Err(LspError::Stale)));
 }
 
+/// O-02 (ADR 0860): code actions carry the server's overlapping diagnostics as context;
+/// answers come back as byte columns, from `documentChanges` and `changes`; bare commands
+/// are dropped; an edit in flight makes the answer stale.
+#[test]
+fn code_actions_with_context_edits_and_staleness() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "codeActionProvider": true}));
+        let mut uri = String::new();
+        let mut n = 0;
+        while let Some(m) = c.recv() {
+            match m["method"].as_str() {
+                Some("textDocument/didOpen") => {
+                    uri = m["params"]["textDocument"]["uri"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let d = json!([
+                        {"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}, "message": "variable \"y\" is unused", "severity": 2, "source": "Elixir"},
+                        {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "elsewhere", "severity": 2}
+                    ]);
+                    c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 1, "diagnostics": d}}));
+                }
+                Some("textDocument/codeAction") => {
+                    n += 1;
+                    let ctx = &m["params"]["context"]["diagnostics"];
+                    assert_eq!(ctx.as_array().unwrap().len(), 1, "{ctx}");
+                    assert_eq!(ctx[0]["message"], "variable \"y\" is unused");
+                    if n == 2 {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    c.reply(&m, json!([
+                        {"title": "Rename to _y", "kind": "quickfix", "isPreferred": true,
+                         "diagnostics": [ctx[0]],
+                         "edit": {"documentChanges": [{"textDocument": {"uri": uri, "version": 1},
+                            "edits": [{"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}, "newText": "_y"}]}]}},
+                        {"title": "Organize aliases", "kind": "source.organizeImports",
+                         "edit": {"changes": {uri.clone(): [{"range": {"start": {"line": 0, "character": 10}, "end": {"line": 0, "character": 10}}, "newText": " "}]}}},
+                        {"title": "Run a server command", "command": "x.y", "arguments": []}
+                    ]));
+                }
+                _ => {}
+            }
+        }
+    });
+    let p = h.path("a.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    h.wait_for("diagnostics", |e| matches!(e, Event::Diagnostics(_)));
+    let range = TextRange {
+        start: TextPos::new(1, 0),
+        end: TextPos::new(1, 1),
+    };
+    let acts = h.session.code_actions(&p, 1, range).wait(T).unwrap();
+    assert_eq!(acts.len(), 2, "{acts:?}");
+    assert!(acts[0].is_quickfix() && acts[0].preferred);
+    assert_eq!(acts[0].fixes, vec!["variable \"y\" is unused".to_owned()]);
+    assert_eq!(acts[0].edits[0].path, p);
+    assert_eq!(acts[0].edits[0].version, Some(1));
+    assert_eq!(acts[0].edits[0].edits[0].new_text, "_y");
+    assert!(!acts[1].is_quickfix());
+    // UTF-16 column 10 (after the emoji) is byte column 12.
+    assert_eq!(acts[1].edits[0].edits[0].range.start, TextPos::new(0, 12));
+    // An edit while the request is in flight: stale.
+    let pending = h.session.code_actions(&p, 1, range);
+    h.session.change(&p, 2, vec![TextChange::insert(0, "#\n")]);
+    assert!(matches!(pending.wait(T), Err(LspError::Stale)));
+    assert!(matches!(
+        h.session.code_actions(&p, 1, range).wait(T),
+        Err(LspError::Stale)
+    ));
+}
+
 #[test]
 fn timeout_diagnostics_progress_and_server_requests() {
     let mut o = opts();

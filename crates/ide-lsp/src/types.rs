@@ -371,3 +371,51 @@ pub enum FileChange {
     /// Deleted.
     Deleted = 3,
 }
+
+/// One edit in a file: replace `range` with `new_text` (positions as UTF-8 byte columns).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    /// What to replace (empty for an insert).
+    pub range: crate::pos::TextRange,
+    /// The new text.
+    pub new_text: String,
+}
+
+/// A code action's edits in one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEdits {
+    /// The file.
+    pub path: std::path::PathBuf,
+    /// The document version the server meant, when it said (`documentChanges`).
+    pub version: Option<i32>,
+    /// The edits, in the order given; positions refer to the text before any of them.
+    pub edits: Vec<TextEdit>,
+}
+
+/// A code action the server offers (`textDocument/codeAction`; O-02, ADR 0860).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeAction {
+    /// The title (`Replace with _x`).
+    pub title: String,
+    /// The kind (`quickfix`, `refactor.rewrite`, `source.organizeImports`), if given.
+    pub kind: Option<String>,
+    /// The server marks it as the preferred fix.
+    pub preferred: bool,
+    /// Why it cannot be applied now, if the server says so.
+    pub disabled: Option<String>,
+    /// The edits (empty when the action is only a command, which this client does not run).
+    pub edits: Vec<FileEdits>,
+    /// It also carries a command (run by the server; not run by this client).
+    pub has_command: bool,
+    /// Messages of the diagnostics it fixes.
+    pub fixes: Vec<String>,
+}
+
+impl CodeAction {
+    /// A quick fix (`quickfix` or `quickfix.*`).
+    pub fn is_quickfix(&self) -> bool {
+        self.kind
+            .as_deref()
+            .is_some_and(|k| k == "quickfix" || k.starts_with("quickfix."))
+    }
+}

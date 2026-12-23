@@ -1,0 +1,24 @@
+Compiling 1 file (.ex)
+Generated sample_bank app
+Running ExUnit with seed: 830469, max_cases: 32
+
+
+
+  1) test no entries (SampleBank.O02.NilTest)
+     test/o02/nil_test.exs:4
+     ** (Protocol.UndefinedError) protocol Enumerable not implemented for Atom. This protocol is implemented for: Date.Range, File.Stream, Function, GenEvent.Stream, HashDict, HashSet, IO.Stream, List, Map, MapSet, Range, Stream
+
+     Got value:
+
+         nil
+
+     code: assert SampleBank.O02.Sums.total(nil) == 0
+     stacktrace:
+       (elixir 1.19.7) lib/enum.ex:5: Enumerable.impl_for!/1
+       (elixir 1.19.7) lib/enum.ex:170: Enumerable.reduce/3
+       (elixir 1.19.7) lib/enum.ex:4570: Enum.sum/1
+       test/o02/nil_test.exs:5: (test)
+
+
+Finished in 0.01 seconds (0.01s async, 0.00s sync)
+1 test, 1 failure

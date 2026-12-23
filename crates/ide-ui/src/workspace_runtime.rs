@@ -69,6 +69,19 @@ impl RuntimeUi {
                             view.update(cx, |v, cx| v.show_process(name, window, cx));
                         }
                     }
+                    ConsoleEvent::Suspect(id) => {
+                        let model = this
+                            .runtime
+                            .console
+                            .read(cx)
+                            .readable()
+                            .read(cx)
+                            .model()
+                            .clone();
+                        this.suspect_entry(model, *id, window, cx)
+                    }
+                    ConsoleEvent::RecompileSuspect => this.suspect_recompile(false, window, cx),
+                    ConsoleEvent::RecompileFix => this.suspect_recompile(true, window, cx),
                     ConsoleEvent::Recompile => {
                         let key = this
                             .runtime

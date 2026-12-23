@@ -1,0 +1,8 @@
+base: library
+run: mix test test/o02/case_test.exs
+select: first-error
+expect.kind: case_clause
+expect.suspect: lib/sample_bank/o02/kinds.ex:5
+expect.label: certain
+expect.fix: Add a clause for `:brokerage`
+check: compile

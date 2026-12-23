@@ -62,6 +62,8 @@ ide-debug = { path = "../ide-debug" }
 ide-term = { path = "../ide-term" }
 # Readable output (O-01; ADRs 0790-0809): entries, folded traces, crash cards, requests.
 ide-output = { path = "../ide-output" }
+# Actionable errors (O-02; ADRs 0850-0869): suspects and evidence-labelled quick fixes.
+ide-suspect = { path = "../ide-suspect" }
 # Phase markers are always compiled in and recorded (ADR 0110): ~20 marks per launch at
 # ~110 instructions each, read by the About dialog and, with IRIDIS_TRACE, written out.
 ide-perf = { path = "../ide-perf", features = ["trace"] }

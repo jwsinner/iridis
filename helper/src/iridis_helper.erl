@@ -33,6 +33,7 @@
 %% (macro viewer, iridis_helper_scratch, ADR 0500). 256 = evaluate and trace (C-20,
 %% iridis_helper_live, ADR 0640): OTP 27+ trace sessions, every VM, no `+D` needed.
 %% 512 = readable output's Logger handler (O-01, iridis_helper_log, ADR 0797): every VM.
+%% 1024 = the clause matcher (O-02, iridis_helper_clause, ADR 0858): every VM.
 -define(CAPS, 63).
 -define(CAP_DEBUG, 64).
 %% Largest payload accepted from the host. Requests are small maps.
@@ -68,6 +69,7 @@
 %% 0x0360-0x036F are evaluate and trace (C-20; iridis_helper_live), not the debugger's.
 -define(IS_LIVE(M), (M >= 16#0360 andalso M =< 16#036F)).
 -define(IS_LOG(M), (M >= 16#03E0 andalso M =< 16#03EF)).
+-define(IS_CLAUSE(M), (M >= 16#0400 andalso M =< 16#040F)).
 -define(IS_DEBUG(M), (M >= 16#0301 andalso M =< 16#03FF andalso not ?IS_LIVE(M)
                       andalso not ?IS_LOG(M))).
 
@@ -146,11 +148,12 @@ modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term, iridis_helpe
               iridis_dbg_step, iridis_dbg_lines, iridis_dbg_eval, iridis_dbg_beam, iridis_dbg_watch,
               iridis_dbg_trace, iridis_dbg_crash, iridis_dbg_channel_beam,
               iridis_dbg_channel,
-              iridis_dbg_capture, iridis_helper_live, iridis_helper_log].
+              iridis_dbg_capture, iridis_helper_live, iridis_helper_log,
+              iridis_helper_clause].
 
 caps() ->
     Base = ?CAPS bor iridis_helper_scratch:caps() bor iridis_helper_live:caps()
-        bor iridis_helper_log:caps(),
+        bor iridis_helper_log:caps() bor iridis_helper_clause:caps(),
     case catch iridis_dbg:available() of
         true -> Base bor ?CAP_DEBUG;
         _ -> Base
@@ -391,6 +394,8 @@ inline(Method, _Params) when ?IS_LIVE(Method) ->
     iridis_helper_live:inline(Method);
 inline(Method, _Params) when ?IS_LOG(Method) ->
     iridis_helper_log:inline(Method);
+inline(Method, _Params) when ?IS_CLAUSE(Method) ->
+    iridis_helper_clause:inline(Method);
 inline(Method, Params) ->
     iridis_helper_ops:inline(Method, Params).
 
@@ -400,6 +405,8 @@ run(Method, Params, _HostMax, Cache) when ?IS_LIVE(Method) ->
     iridis_helper_live:run(Method, Params, Cache);
 run(Method, Params, _HostMax, Cache) when ?IS_LOG(Method) ->
     iridis_helper_log:run(Method, Params, Cache);
+run(Method, Params, _HostMax, Cache) when ?IS_CLAUSE(Method) ->
+    iridis_helper_clause:run(Method, Params, Cache);
 run(Method, Params, HostMax, Cache) ->
     iridis_helper_ops:run(Method, Params, HostMax, Cache).
 
@@ -409,6 +416,8 @@ deadline(Method, Params) when ?IS_LIVE(Method) ->
     iridis_helper_live:deadline(Method, Params);
 deadline(Method, Params) when ?IS_LOG(Method) ->
     iridis_helper_log:deadline(Method, Params);
+deadline(Method, Params) when ?IS_CLAUSE(Method) ->
+    iridis_helper_clause:deadline(Method, Params);
 deadline(Method, Params) ->
     iridis_helper_ops:deadline(Method, Params).
 %% DEBUG methods (ADR 0525): the debug engine's agent holds the breakpoint state, so it

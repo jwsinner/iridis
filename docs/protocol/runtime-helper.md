@@ -12,7 +12,7 @@ Decisions: ADRs 0100–0106 and 0291–0295 (Phase E additions). Host implementa
 | Environment | `IRIDIS_RUNTIME_PORT`, `IRIDIS_RUNTIME_TOKEN` (unset by the helper after reading), `IRIDIS_RUNTIME_ERL_AFLAGS` (restore value, ADR 0105) |
 | HELLO protocol / version | 2 / 1 |
 | HELLO encoding | ETF (ADR 0100); the host accepts no other |
-| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525); bit 7 scratch methods (C-18, ADR 0500), sent only by a helper started with `IRIDIS_RUNTIME_SCRATCH=1` (the macro viewer's scratch VM), never in the user's own runs; bit 8 live methods (evaluate and trace, C-20, ADR 0640), sent on OTP 27+ (trace sessions) in every VM the IDE starts, without `+D`; bit 9 log methods (readable output, O-01, ADR 0797), sent in every VM the IDE starts. The host uses an operation only if the bit is in both sides' sets |
+| HELLO capabilities | bit 0 node events, bit 1 state snapshots, bit 2 process metadata (helper 0.1.0 sends 7); bit 3 incremental refresh (CHILDREN `if_unchanged`, PROCESSES `delta`), bit 4 SOURCE, bit 5 STATE `path`/`offset` (helper 0.2.0 sends 63); bit 6 DEBUG methods, sent only on OTP 29+ with `+D` (DBG-02, ADR 0525); bit 7 scratch methods (C-18, ADR 0500), sent only by a helper started with `IRIDIS_RUNTIME_SCRATCH=1` (the macro viewer's scratch VM), never in the user's own runs; bit 8 live methods (evaluate and trace, C-20, ADR 0640), sent on OTP 27+ (trace sessions) in every VM the IDE starts, without `+D`; bit 9 log methods (readable output, O-01, ADR 0797), sent in every VM the IDE starts; bit 10 the clause matcher (O-02, ADR 0858), sent in every VM the IDE starts. The host uses an operation only if the bit is in both sides' sets |
 | HELLO agent | `iridis_helper/<vsn> OTP-<release>` |
 | Reconnect | not allowed (a new attach is a new listener and token) |
 | Overflow policy (host → GUI) | drop newest with DROPPED markers; responses are never dropped |
@@ -125,6 +125,27 @@ request worker, so deadlines and CANCEL apply (LOG_READ's deadline is its `wait`
 
 `0x03E3`–`0x03EF` are reserved. Events `0x04E0`–`0x04EF` are reserved for log events and
 not sent: reads are polled.
+
+### Clause methods (bit 10, ADR 0858)
+
+The clause matcher (O-02): for a `FunctionClauseError` the output did not explain (a
+GenServer crash, a request), which clause head failed for the printed arguments, and which
+argument or the guard made it fail. It runs in a request worker whose heap is capped
+(4,000,000 words, killed beyond) with a 3 s deadline. It runs no code of the app: the
+module must already be loaded (nothing is loaded, so no `on_load` runs); its clauses come
+from the `.beam`'s debug info, translated only by `elixir_erl` or `erl_abstract_code`;
+patterns are matched and guards evaluated by the helper's own three-valued matcher, which
+calls only `erlang` guard BIFs, type tests and operators, on values with no opaque part. It
+creates no atoms: the arguments are read with `Code.string_to_quoted/2` and a static atoms
+encoder, and an atom that does not exist matches only a variable. The host sends it only
+for a trusted folder (`RuntimeClient::clause_match` takes the grant).
+
+| ID | Name | Params | Response |
+|---|---|---|---|
+| `0x0400` | CLAUSE_MATCH | `module` (binary, `Shop.Cart` or `:lists`), `function` (binary), `args` (≤ 32 binaries of ≤ 16 KiB: the arguments as Elixir printed them) | `#{status => ok, clauses => [#{line, args => [true \| false \| unknown], guard => true \| false \| unknown, has_guard}]}`, one entry per clause in order (`guard` is `true` without one, `unknown` when an argument failed). Or `#{status => not_loaded \| stale \| no_debug_info \| no_elixir}` (`stale`: the `.beam` on disk is not the loaded code), or `#{status => no_function, arities => [..]}`. Values it cannot read (`#PID<…>`, `...`, sigils, more than 20,000 nodes) are opaque: they match a variable and make anything else `unknown` |
+
+`0x0401`–`0x040F` are reserved. Events `0x0500`–`0x050F` are reserved for O-02 and not
+sent.
 
 ### DEBUG methods and events
 

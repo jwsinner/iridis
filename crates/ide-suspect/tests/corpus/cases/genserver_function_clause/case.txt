@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix run -e 'SampleBank.O02.Counter.crash()'
+select: contains:FunctionClauseError
+expect.kind: function_clause
+expect.suspect: lib/sample_bank/o02/counter.ex:16
+expect.label: certain
+expect.fix: Add a clause of `bump/2` for these arguments
+check: compile

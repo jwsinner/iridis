@@ -24,13 +24,15 @@ use std::time::{Duration, Instant};
 use ide_mix::toolchain::{LoginShell, MethodConfig, Request, Trust, resolve};
 use ide_mix::{ToolKind, Toolchain, TrustStore, TrustedProject};
 use ide_proc::{OwnedProcess, StdioMode, StopOptions, Supervisor};
+use ide_runtime::helper::clause::{ClauseMatch, ClauseResult};
 use ide_runtime::helper::inspect::TermView;
 use ide_runtime::helper::live::{
     CallLog, CallResult, EvalErrorKind, EvalOutcome, EvalRequest, StopReason, TraceSpec,
     TraceState, ValueBounds,
 };
 use ide_runtime::helper::{
-    CAP_LIVE, HelperDist, PathStep, RunOptions, RunState, RuntimeClient, RuntimeError, RuntimeRun,
+    CAP_CLAUSE, CAP_LIVE, HelperDist, PathStep, RunOptions, RunState, RuntimeClient, RuntimeError,
+    RuntimeRun,
 };
 
 const T: Duration = Duration::from_secs(120);
@@ -616,4 +618,161 @@ fn untrusted_folder_runs_nothing() {
     assert!(matches!(o, EvalOutcome::Value(_)), "{o:?}");
     assert!(marker.exists());
     let _ = std::fs::remove_file(&marker);
+}
+
+fn clause_match(app: &App, grant: &TrustedProject, m: &str, f: &str, args: &[&str]) -> ClauseMatch {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    app.client()
+        .clause_match(grant, m, f, &args)
+        .unwrap()
+        .wait()
+        .unwrap()
+}
+
+/// O-02 (ADR 0858): the clause matcher says which clause head failed for printed
+/// arguments, in the running app, without running its code or creating atoms; refused for
+/// a revoked grant.
+#[test]
+#[ignore = "needs Elixir on PATH and IRIDIS_ELIXIR_TESTS=1"]
+fn clause_match_in_the_running_app() {
+    if !enabled() {
+        return;
+    }
+    let s = shop();
+    let mut store = TrustStore::in_memory();
+    let grant = store.trust(&s.dir, None).unwrap();
+    let app = launch_in(&s.dir, &grant).unwrap();
+    assert!(
+        app.client().capabilities() & CAP_CLAUSE != 0,
+        "no CAP_CLAUSE"
+    );
+    // The matcher loads nothing (no `on_load` runs): a module that never ran is not
+    // loaded in a dev VM, so the test loads it, as raising would have.
+    assert_eq!(
+        clause_match(
+            &app,
+            &grant,
+            "ShopWeb.ProductLive.Index",
+            "handle_event",
+            &["1", "2", "3"]
+        ),
+        ClauseMatch::NotLoaded
+    );
+    eval(
+        &app,
+        &EvalRequest::new("Code.ensure_loaded!(ShopWeb.ProductLive.Index)"),
+    );
+    let socket = "#Phoenix.LiveView.Socket<id: \"phx-F\", endpoint: ShopWeb.Endpoint, assigns: %{__changed__: %{}, ...}, ...>";
+
+    // `handle_event("validate", %{"product" => params}, socket)` and `("save", …)`: an
+    // unknown event fails the first argument of both heads.
+    let started = Instant::now();
+    let m = clause_match(
+        &app,
+        &grant,
+        "ShopWeb.ProductLive.Index",
+        "handle_event",
+        &["\"delete\"", "%{\"id\" => \"1\"}", socket],
+    );
+    eprintln!(
+        "PERF clause.match {:.1}",
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    let ClauseMatch::Clauses(cs) = m else {
+        panic!("{m:?}")
+    };
+    assert_eq!(cs.len(), 2, "{cs:?}");
+    for c in &cs {
+        assert_eq!(c.args[0], Some(false), "{c:?}");
+        assert_eq!(
+            c.args[2],
+            Some(true),
+            "an opaque value matches a variable: {c:?}"
+        );
+    }
+    // "save" with the wrong map: the second argument fails the second head.
+    let m = clause_match(
+        &app,
+        &grant,
+        "ShopWeb.ProductLive.Index",
+        "handle_event",
+        &["\"save\"", "%{\"item\" => %{}}", socket],
+    );
+    let ClauseMatch::Clauses(cs) = m else {
+        panic!("{m:?}")
+    };
+    assert_eq!(
+        cs[1],
+        ClauseResult {
+            line: cs[1].line,
+            args: vec![Some(true), Some(false), Some(true)],
+            guard: Some(true),
+            has_guard: false
+        }
+    );
+    assert!(cs[1].line > cs[0].line);
+
+    // An Erlang module (OTP ships debug info), a guard, and other answers.
+    let m = clause_match(&app, &grant, ":lists", "seq", &["1", ":a"]);
+    assert!(
+        matches!(m, ClauseMatch::Clauses(ref cs) if cs.iter().any(|c| c.has_guard && c.guard == Some(false))),
+        "{m:?}"
+    );
+    assert_eq!(
+        clause_match(&app, &grant, "No.Such.Module.O02", "f", &["1"]),
+        ClauseMatch::NotLoaded
+    );
+    let m = clause_match(
+        &app,
+        &grant,
+        "ShopWeb.ProductLive.Index",
+        "handle_event",
+        &["1"],
+    );
+    assert!(
+        matches!(m, ClauseMatch::NoFunction(ref a) if a.contains(&3)),
+        "{m:?}"
+    );
+
+    // No atoms are created: a name nobody has used is read as text.
+    let count = |app: &App| -> u64 {
+        value_text(&eval(
+            app,
+            &EvalRequest::new(":erlang.system_info(:atom_count)"),
+        ))
+        .trim()
+        .parse()
+        .unwrap()
+    };
+    // Warm up (the first calls may load toolchain modules, whose atoms count), then 100
+    // calls with 300 fresh names (an atom, a key, an alias each) must add none of them: the
+    // count evaluations themselves add a constant few (3 here, with 50 calls or 100).
+    let round = |app: &App, tag: &str, n: usize| {
+        for i in 0..n {
+            let a = format!(":o02_{tag}_never_seen_{i}");
+            let k = format!("%{{o02_{tag}_key_{i}: 1}}");
+            let m = format!("O02.{tag}.Never{i}");
+            let _ = clause_match(
+                app,
+                &grant,
+                "ShopWeb.ProductLive.Index",
+                "handle_event",
+                &[&a, &k, &m],
+            );
+        }
+    };
+    round(&app, "warm", 5);
+    let before = count(&app);
+    round(&app, "fresh", 100);
+    let after = count(&app);
+    assert!(
+        after < before + 10,
+        "atoms were created: {before} -> {after}"
+    );
+
+    store.revoke(&s.dir).unwrap();
+    let r = app
+        .client()
+        .clause_match(&grant, "ShopWeb.ProductLive.Index", "handle_event", &[]);
+    assert!(matches!(r, Err(RuntimeError::Untrusted)), "{r:?}");
 }

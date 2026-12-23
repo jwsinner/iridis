@@ -1,0 +1,9 @@
+base: phoenix
+run: 
+log: ide-output:request_error
+select: contains:line_total/1
+expect.kind: function_clause
+expect.suspect: lib/shop/orders.ex:31
+expect.label: certain
+expect.fix: Add a clause of `line_total/1` for these arguments
+check: none

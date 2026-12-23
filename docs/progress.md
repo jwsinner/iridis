@@ -2236,3 +2236,96 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-index and ide-mix clippy and tests (302 passed);
   - ide-ui clippy and tests in Docker: 273 passed, 2 ignored.
   - The gated `phoenix_ecto` suite was not rerun here, because it needs a Postgres container. The agent passed it on 1.19.7 / OTP 28.5 and 1.20.5 / OTP 29.2, and the only change merged under it since (DBG-06) touches neither ide-index nor ide-mix.
+
+## 2026-12-23 — O-02: actionable errors (implementing agent)
+
+- **O-02 done on Linux** (ADRs 0850–0867), on branch `ticket/o-02-actionable-errors`. It is awaiting the lead's review and the founder's macOS and Windows check.
+  - **`ide-suspect`** (new, pure, no GPUI; ADRs 0850, 0852):
+    - Suspects and fixes from evidence only. Each carries a label: **certain** (the compiler or runtime said so) or **likely**, with why.
+    - A lexical block scanner (ADR 0853) finds a missing `end`, an extra `end` and an unclosed bracket (ADR 0854).
+    - Compiler hints become fixes (ADR 0855): did you mean, unused variable → `_`, unused alias or import → remove, deprecated → the stated replacement, an undefined module the index has → `alias`, and a missing dependency → Add Dependency or Mix: Get Dependencies.
+    - Runtime errors (ADR 0856): the top project frame is the suspect.
+      - FunctionClauseError: each clause against the arguments, with a stub clause or the clauses to look at.
+      - MatchError, CaseClauseError and WithClauseError: the value against the pattern, a new clause, or the `{:error, _}` → `case` rewrite.
+      - KeyError: the nearest key.
+      - UndefinedFunctionError: the arities that exist, Make Public.
+      - Protocol.UndefinedError for nil: `x || default`.
+      - Ecto: NoResultsError → `get` with a nil branch; a missing table → Run Pending Migrations; connection refused → a reachability probe and Show Repo Config.
+    - Test failures (ADR 0859): the suspect is the first project frame below the test. "Use Actual Value as Expected" shows the diff first.
+  - **Clause comparison** (ADRs 0857, 0858):
+    - Elixir's own blame comes first. Iridis's ExUnit formatter now keeps the `-…-` marks of `:blame_diff`.
+    - When blame has no marks (colours in a terminal), or there is no blame (Logger), the helper's **CLAUSE_MATCH (0x0400, capability bit 10)** compares the clauses purely:
+      - it reads the debug info, parses the arguments without creating atoms, and evaluates guard BIFs only;
+      - each argument is capped at 16 KiB, and a request at 32 arguments and 20,000 nodes;
+      - the heap is capped at 4 M words, with a 3 s deadline;
+      - it loads and runs no app code.
+    - Events 0x0500–0x050F stay reserved and unused.
+  - **UI** (ADRs 0861–0863, 0865):
+    - **Go to Suspect** (F4, and a button) on output entries, crash cards, the RUN dock, TEST RESULTS, the Problems details pane, the terminal, the IEx console and the failed-recompile banner. It opens the line and a card: where, how sure and why, the clauses with the failing argument or guard highlighted, value against pattern, notes, fixes, and N-01's plain words.
+    - **Ctrl+. (⌘.)** lists quick fixes first (Iridis's, N-01's and Expert's typed code actions with the published diagnostics as context; ADR 0860), then refactorings, then Expert's other actions.
+    - Every edit fix opens C-19's preview with N-01's "why it works". It applies as one edit per buffer (one undo step) and never applies by itself.
+    - The console shows a **"Recompile failed: lib/…:9, missing `end` (likely after line 6)"** banner, with "The app keeps running its old code until a compile succeeds.", Go to Suspect and Fix….
+    - Untrusted folders get explanations and compiler-hint fixes. Mix commands are disabled with the reason, and the helper is never asked.
+  - **N-01's open item:** Problems shows N-01's explanation for Expert's diagnostics (ADR 0866).
+  - **Acceptance:**
+    - **Corpus** (ADR 0864): 33 cases (24 on `fixtures/library`, 9 on `fixtures/phoenix`), each recorded on Elixir 1.19.7 and 1.20.5, redacted.
+      - Certain suspects: 50/50 right.
+      - Likely suspects: 16/16 right, no misses. This is in-sample: the same agent wrote the cases and the heuristics.
+      - Every expected fix is offered, and apply then undo gives the original bytes (66/66).
+      - **22/22 library fixes**, applied with Elixir 1.20.5, compile with `--warnings-as-errors` or make the failing test pass.
+    - **In the app** (Xvfb, both themes, `docs/demo/img/o02-*.png`):
+      - the Ctrl+. list puts "Rename to _discount · certain · compiler" first, then Expert's quick fix, then the refactorings;
+      - a FunctionClauseError from TEST RESULTS shows both `subtract/2` clauses, "the guard is false", with the guard highlighted (including a `when` on the head's second line);
+      - `mix compile` in a TERMINAL tab, then F4, gives the missing-`end` card, the preview and Apply; one Ctrl+Z restores the file;
+      - a failed IEx recompile shows the banner, and Go to Suspect opens the card.
+    - The clause match runs no app code (ADR 0858; the gated `live_elixir` test checks that a module the app hasn't loaded is answered "not loaded" rather than loaded, and that 100 calls with 300 fresh names create no atoms).
+  - **Perf** (ADR 0866, `docs/perf/o-02-actionable-errors.md`):
+    - One analysis takes 0.7–19.9 ms on a worker. CLAUSE_MATCH takes about 2.4 ms. The Ctrl+. list appeared after 17.2 ms including Expert.
+    - **`edit.input` is unchanged:** 8 order-swapped paired release runs of main bbc8798 and the branch. Work p95 median 6.07 vs 6.12 ms, 0.36 vs 0.37 frames, 0 lost frames, the same text hash.
+    - Nothing runs per keystroke.
+  - **Tests:**
+    - workspace without ide-ui: 1085 passed, 123 ignored;
+    - ide-ui (Docker): 275 passed, 2 ignored (main 267 + 2);
+    - ide-suspect: 29 unit tests plus the corpus;
+    - xtask: 73.
+  - **Gated tests:**
+    - ide-suspect `fixes_compile_or_pass` (22 fixes);
+    - ide-exunit `elixir` 7/7 on 1.19.7 / OTP 28 and on 1.20.5 / OTP 29 (after the formatter change).
+    - Earlier on the branch, with ide-runtime and ide-lsp unchanged since: ide-runtime `live_elixir` and `helper_elixir`, and ide-lsp's Expert quick-fix test.
+  - **Checks:** all pass.
+    - fmt;
+    - clippy `-D warnings`: the workspace without ide-ui on the host, ide-ui in Docker, ide-ui for Windows with xwin;
+    - `check-hot`; `perf check-budgets` (43, valid); `cargo deny check`; `known-limitations` (regenerated); `helper --check`; `check-macos`.
+  - **Not landed** (ADR 0867):
+    - a missing-LiveView-assign fix for KeyError;
+    - a guard or nil clause for Protocol.UndefinedError (`x || default` is offered);
+    - an end-to-end Ecto test against a database (unit-tested on recorded text);
+    - reading colour-only blame marks in a terminal (the helper is asked instead);
+    - a banner for recompiles typed in a TERMINAL tab's own IEx (F4 still finds them);
+    - running Expert's command-only code actions;
+    - an inline popover anchored at the line (the card sits at the editor's top right);
+    - a GUI test of F4 with Vim mode on.
+  - **Open:**
+    - The founder's macOS and Windows check (`README-macos.md` and `README-windows.md`, "Actionable errors").
+    - The likely-suspect accuracy on real alpha errors: add the cases the alpha meets.
+  - **No protected-file changes are proposed.**
+
+## 2026-12-23 — Lead: O-02 merged
+
+- **O-02 merged** (ADRs 0850–0867): Go to Suspect (F4) from output entries, crash cards, the RUN dock, TEST RESULTS, Problems, TERMINAL, IEx and the "Recompile failed" banner. It opens the line and a card that says how sure it is, and why. Fixes are previewed and applied as one undo step. Ctrl+. (⌘.) lists quick fixes first. The new crate `ide-suspect` has no GPUI. The helper's CLAUSE_MATCH (0x0400, capability bit 10) compares clauses without running app code.
+- Merge fixes:
+  - `ide-runtime`'s `BEAMS` now has 22 entries (DBG-06 and O-02 each added one), and the helper beams were rebuilt from the merged sources.
+  - `assets.rs` lists both C-23's and O-02's icons.
+  - The `Aux::Phoenix` and `Aux::FixPreview` arms are both kept.
+- The accuracy figures are in-sample: certain 50/50, likely 16/16. Add the cases alpha testers hit to `crates/ide-suspect/tests/corpus`.
+- O-02's screenshots also lack the default gpui-kit icons (same cause as C-22, ADR 0908). Hardening batch A re-shoots C-22; re-shoot O-02 the same way.
+- Checks on the merged tree:
+  - fmt, check-budgets (43), xtask (73), check-hot, known-limitations (regenerated), deny, `helper --check`, check-macos;
+  - workspace clippy, and tests without ide-ui: 1107 passed, 0 failed, 126 ignored;
+  - ide-ui clippy and tests in Docker: 281 passed, 2 ignored;
+  - Windows xwin clippy for ide-suspect, ide-runtime and ide-ui.
+- Gated suites, release build, Elixir 1.20.5 / OTP 29:
+  - ide-runtime: live_elixir 4, helper_elixir 13;
+  - ide-debug: lines_elixir 2, beam_elixir 2;
+  - ide-exunit: elixir 7;
+  - ide-suspect: corpus fixes 1 (22 of 22 fixes compile or pass).

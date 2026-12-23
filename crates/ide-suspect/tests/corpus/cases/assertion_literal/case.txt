@@ -1,0 +1,8 @@
+base: library
+run: mix test test/o02/assert_test.exs
+select: first-error
+expect.kind: assertion
+expect.suspect: test/o02/assert_test.exs:5
+expect.label: certain
+expect.fix: Use Actual Value as Expected
+check: test

@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: contains:module Jason is not available
+expect.kind: undefined_module
+expect.suspect: lib/sample_bank/o02/export.ex:4
+expect.label: certain
+expect.fix: Add Dependency `jason`…
+check: none

@@ -102,6 +102,9 @@ impl TestsUi {
                     }
                     DockEvent::CancelWarmUp => this.warm_cancel(cx),
                     DockEvent::Link(text, l) => this.open_link(text.clone(), l.clone(), window, cx),
+                    DockEvent::Suspect(model, id) => {
+                        this.suspect_entry(model.clone(), *id, window, cx)
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -129,6 +132,7 @@ impl TestsUi {
                     ResultsEvent::Notice(msg) => {
                         this.status.update(cx, |s, cx| s.notice(msg.clone(), cx))
                     }
+                    ResultsEvent::Suspect(v) => this.suspect_failure(v.clone(), window, cx),
                     ResultsEvent::Readable(text, title) => this.open_readable(
                         text.to_string(),
                         SharedString::from(*title),

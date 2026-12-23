@@ -6,8 +6,9 @@
 //! diamond (DBG-05), the BEAM-only parts' raise, record and history icons (DBG-07), and
 //! Help's question mark, sparkles, keyboard, archive, text file and shield (F-05a), and
 //! the learning tools' graduation cap and light bulb (N-01), the supervision graph's
-//! filter funnel and links waypoints (E-06), the pinned tab's pin (B-08), and the Phoenix
-//! view's route, database and table (C-23). Each
+//! filter funnel and links waypoints (E-06), the pinned tab's pin (B-08), the Phoenix
+//! view's route, database and table (C-23), and Go to Suspect's crosshair, the fix wrench
+//! and the clause comparison's check and cross (O-02). Each
 //! extra icon is a few hundred bytes of SVG embedded at compile
 //! time; `AllAssets` would embed all 1,830 (about 1 MiB). The debugger's gutter glyphs (`iridis/*.svg`) are drawn for Iridis
 //! (`debug_ui::gutter::SVGS`).
@@ -31,6 +32,7 @@ gpui_kit::assets::icon_assets!(
         BugPlay,
         ChevronsRight,
         Circle,
+        CircleCheck,
         CircleDashed,
         CircleDot,
         CircleQuestionMark,
@@ -38,8 +40,10 @@ gpui_kit::assets::icon_assets!(
         CirclePause,
         CirclePlay,
         CircleStop,
+        CircleX,
         Clock,
         CornerDownLeft,
+        Crosshair,
         Database,
         Diamond,
         Disc,
@@ -89,6 +93,7 @@ gpui_kit::assets::icon_assets!(
         Variable,
         WandSparkles,
         Waypoints,
+        Wrench,
         Zap,
     ]
 );

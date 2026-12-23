@@ -1,0 +1,8 @@
+Compiling 1 file (.ex)
+    warning: unused import Bitwise
+    │
+  4 │   import Bitwise
+    │   ~
+    │
+    └─ lib/sample_bank/o02/listing.ex:4:3
+

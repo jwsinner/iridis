@@ -60,6 +60,8 @@ pub enum ReadableEvent {
     ShowProcess(String),
     /// A message for the status bar.
     Notice(SharedString),
+    /// Go to Suspect for an entry (O-02): its suspect line and fixes.
+    Suspect(EntryId),
 }
 
 /// See the module docs.
@@ -1088,6 +1090,26 @@ impl ReadableView {
             );
         }
         let id = e.id;
+        // Go to Suspect (O-02): errors, crashes, failed tests and compiler diagnostics.
+        if strong || e.kind == Kind::Compile {
+            right = right.child(
+                div()
+                    .id(("ro-suspect", i))
+                    .flex()
+                    .items_center()
+                    .gap(space::S0_5)
+                    .text_caption()
+                    .text_color(p.link)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(Icon::new(Lucide::Crosshair).size(icon::XS))
+                    .child("Go to Suspect")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ReadableEvent::Suspect(id))
+                    })),
+            );
+        }
         right = right.child(
             div()
                 .id(("ro-copy", i))

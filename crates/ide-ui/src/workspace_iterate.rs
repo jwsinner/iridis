@@ -359,6 +359,8 @@ impl Workspace {
 
     fn iterate_refresh(&mut self, cx: &mut Context<Self>) {
         let mut notices: Vec<SharedString> = Vec::new();
+        // The RUNTIME run's compile failed or recovered: its notice over CONSOLE (O-02).
+        let mut recompile: Option<bool> = None;
         for i in 0..self.iterate.sessions.len() {
             let st = self.iterate.sessions[i].iter.status();
             if self.iterate.sessions[i].shown.as_ref() == Some(&st) {
@@ -370,6 +372,9 @@ impl Workspace {
                 .map_or(Level::Idle, |s| s.level);
             if st.level != was && matches!(st.level, Level::Ok | Level::Error) {
                 notices.push(st.detail.clone().into());
+                if matches!(self.iterate.sessions[i].key, SessionKey::Runtime(_)) {
+                    recompile = Some(st.level == Level::Error);
+                }
             }
             let s = &mut self.iterate.sessions[i];
             s.shown = Some(st.clone());
@@ -387,6 +392,9 @@ impl Workspace {
         }
         for n in notices {
             self.status.update(cx, |s, cx| s.notice(n, cx));
+        }
+        if let Some(failed) = recompile {
+            self.suspect_recompile_failed(failed, cx);
         }
     }
 

@@ -116,6 +116,7 @@ impl Workspace {
             Aux::Diagnostics { .. } => "diagnostics",
             Aux::Readable { .. } => "readable",
             Aux::Phoenix { .. } => "phoenix",
+            Aux::FixPreview { .. } => "fix_preview",
         });
         let reload = self
             .runtime
