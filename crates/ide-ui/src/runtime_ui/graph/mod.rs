@@ -73,6 +73,8 @@ const TOOLBAR_SEARCH_W: f32 = 200.;
 const HOVER_W: f32 = 300.;
 const HOVER_OFFSET: f32 = 16.;
 /// Processes asked for in the links overlay (the selected one and its subtree's, at most).
+/// Models of graphs this large are built on a worker on refresh.
+const ASYNC_MIN: usize = 1500;
 const OVERLAY_PIDS: usize = 32;
 
 /// OTP's and Elixir's own applications: Kill is refused there (killing one of their
@@ -244,12 +246,15 @@ pub struct Satellite {
 pub struct GraphStats {
     /// Prepaint + paint of the canvas per frame, µs (the first 8,192 after a reset).
     pub frame_us: Vec<u32>,
-    /// Model build per new tree, µs.
+    /// Model build per new tree, µs (on a worker for large graphs).
+    pub build_us: Vec<u32>,
+    /// Adopting a new model (flashes, fades, animation, selection), µs.
     pub layout_us: Vec<u32>,
     /// The tidy layout and placement per relayout, µs.
     pub tidy_us: Vec<u32>,
-    /// A new tree to its new places (build, layout, colours, search), µs: the
-    /// `runtime.graph.layout` metric (ADR 0730).
+    /// UI-thread work from a new tree to its new places (adopting, layout, colours,
+    /// search; the build too for small graphs), µs: the `runtime.graph.layout` metric
+    /// (ADR 0730).
     pub refresh_us: Vec<u32>,
     /// Quads and text lines painted in the last frame.
     pub quads: u32,
@@ -287,6 +292,10 @@ pub struct GraphView {
     expanded_for: Option<u64>,
     /// The model before the current one: its buffers are the next build's.
     spare: GraphModel,
+    /// A worker is building the model of this tree (by pointer).
+    building: Option<usize>,
+    /// Bumped by every build made here: a worker's older result is dropped.
+    generation: u64,
     /// Strings shared by the builds (labels, modules, search text).
     intern: model::Intern,
     /// The first view is taken again when that Expand All arrives (the tree, by pointer,
@@ -379,6 +388,8 @@ impl GraphView {
             auto_collapsed: Default::default(),
             expanded_for: None,
             spare: GraphModel::default(),
+            building: None,
+            generation: 0,
             intern: model::Intern::default(),
             refit: None,
             tidy: Tidy::default(),
@@ -616,7 +627,44 @@ impl GraphView {
         wait(1500).await;
         let mut out = String::from("{\n");
         let nodes = this.update(cx, |this, _| this.model.len()).unwrap_or(0);
-        out.push_str(&format!("  \"nodes\": {nodes},\n  \"phases\": [\n"));
+        // The same tree as the tree view: every process row of the list is a node of the
+        // graph, except under the applications the graph folded.
+        let (rows, missing, folded) = this
+            .update(cx, |this, cx| {
+                let svc = this.service.read(cx);
+                let tree = &svc.tree.tree;
+                let (mut rows, mut missing, mut folded) = (0, 0, 0);
+                for r in svc.tree.rows.iter() {
+                    let rows::TreeRow::Node { id, .. } = *r else {
+                        continue;
+                    };
+                    rows += 1;
+                    if this.model.of_tree(id).is_some() {
+                        continue;
+                    }
+                    let mut app = Some(id);
+                    while let Some(a) = app.and_then(|a| tree.get(a)).and_then(|n| n.parent) {
+                        app = Some(a);
+                    }
+                    let under_folded = app
+                        .and_then(|a| this.model.of_tree(a))
+                        .is_some_and(|v| this.model.nodes[v as usize].collapsed);
+                    if under_folded {
+                        folded += 1;
+                    } else {
+                        missing += 1;
+                    }
+                }
+                (rows, missing, folded)
+            })
+            .unwrap_or_default();
+        log::info!(
+            "perf: graph: tree view rows {rows}: {} in the graph, {folded} under folded applications, {missing} missing",
+            rows - missing - folded
+        );
+        out.push_str(&format!(
+            "  \"nodes\": {nodes},\n  \"tree_rows\": {rows},\n  \"rows_missing\": {missing},\n  \"rows_folded\": {folded},\n  \"phases\": [\n"
+        ));
         for (i, &(name, _, _)) in driver::PHASES.iter().enumerate() {
             this.update(cx, |this, cx| {
                 this.stats.frame_us.clear();
@@ -665,6 +713,7 @@ impl GraphView {
         out.push_str("  ],\n");
         for kind in ["fifty", "subtree"] {
             this.update(cx, |this, _| {
+                this.stats.build_us.clear();
                 this.stats.layout_us.clear();
                 this.stats.tidy_us.clear();
                 this.stats.refresh_us.clear();
@@ -699,9 +748,10 @@ impl GraphView {
                 // the subtree rounds are 8 s apart.
                 wait(if kind == "fifty" { 900 } else { 8000 }).await;
             }
-            let (rb, tidy, all, n) = this
+            let (bu, rb, tidy, all, n) = this
                 .update(cx, |this, _| {
                     (
+                        driver::summary(&this.stats.build_us),
                         driver::summary(&this.stats.layout_us),
                         driver::summary(&this.stats.tidy_us),
                         driver::summary(&this.stats.refresh_us),
@@ -710,19 +760,24 @@ impl GraphView {
                 })
                 .unwrap_or_default();
             log::info!(
-                "perf: graph: {kind}: {n} refreshes: new tree to new places p50 {} µs, p95 {} µs, \
-                 max {} µs (build p95 {} µs, relayout p95 {} µs)",
+                "perf: graph: {kind}: {n} refreshes: UI thread p50 {} µs, p95 {} µs, max {} µs \
+                 (adopt p95 {} µs, relayout p95 {} µs); build on a worker p50 {} µs, p95 {} µs",
                 all.0,
                 all.1,
                 all.2,
                 rb.1,
-                tidy.1
+                tidy.1,
+                bu.0,
+                bu.1
             );
             out.push_str(&format!(
-                "  \"{kind}\": {{\"refreshes\": {n}, \"refresh_us\": [{}, {}, {}], \"rebuild_us\": [{}, {}, {}], \"relayout_us\": [{}, {}, {}]}}{}\n",
+                "  \"{kind}\": {{\"refreshes\": {n}, \"ui_us\": [{}, {}, {}], \"build_us\": [{}, {}, {}], \"adopt_us\": [{}, {}, {}], \"relayout_us\": [{}, {}, {}]}}{}\n",
                 all.0,
                 all.1,
                 all.2,
+                bu.0,
+                bu.1,
+                bu.2,
                 rb.0,
                 rb.1,
                 rb.2,
@@ -815,15 +870,36 @@ impl GraphView {
         }
         let t0 = Instant::now();
         let fresh_tree = tp != self.tree_ptr;
-        if tp != self.tree_ptr || self.view_dirty {
-            if self.active && tp != self.tree_ptr {
-                self.maybe_expand_all(cx);
-            }
+        if self.active && fresh_tree {
+            self.maybe_expand_all(cx);
+        }
+        if self.view_dirty || (fresh_tree && self.model.len() < ASYNC_MIN) {
+            // The user changed the view (or the graph is small): built here, now.
             self.tree_ptr = tp;
             self.view_dirty = false;
-            self.rebuild(&tree, cx);
+            // Anything built elsewhere is older than this.
+            self.generation += 1;
+            self.auto_collapse(&tree);
+            let t1 = Instant::now();
+            let mut m = std::mem::take(&mut self.spare);
+            model::build_with(&tree, &self.view, &mut m, &mut self.intern);
+            GraphStats::push(&mut self.stats.build_us, t1.elapsed());
+            self.adopt(m, &tree, cx);
             relight = true;
+        } else if fresh_tree && self.building.is_none() {
+            // A refresh of a large graph: the model is built on a worker and adopted when
+            // it is ready (`adopt_built`); this frame keeps the current one.
+            self.build_elsewhere(tree, tp, cx);
         }
+        self.settle(tp, relight, cx);
+        if fresh_tree && tp == self.tree_ptr && !self.model.is_empty() {
+            GraphStats::push(&mut self.stats.refresh_us, t0.elapsed());
+        }
+    }
+
+    /// After a model change: relayout if the structure changed, the first view's refit,
+    /// colours and search.
+    fn settle(&mut self, tp: usize, relight: bool, cx: &mut Context<Self>) {
         let laid = (self.model.structure, self.orientation, self.pins_rev);
         if self.laid != Some(laid) && !self.model.is_empty() {
             self.relayout(laid);
@@ -837,15 +913,11 @@ impl GraphView {
             self.remetric();
             self.relight(cx);
         }
-        if fresh_tree && !self.model.is_empty() {
-            GraphStats::push(&mut self.stats.refresh_us, t0.elapsed());
-        }
     }
 
-    fn rebuild(&mut self, tree: &SupervisionTree, cx: &mut Context<Self>) {
-        let t0 = Instant::now();
-        // OTP's and Elixir's own applications start collapsed (once: the user's choice
-        // sticks), so the project's application is what the graph opens on.
+    /// OTP's and Elixir's own applications start collapsed (once: the user's choice
+    /// sticks), so the project's application is what the graph opens on.
+    fn auto_collapse(&mut self, tree: &SupervisionTree) {
         for &r in tree.roots() {
             if let Some(n) = tree.get(r) {
                 let name = tree.sym(n.label);
@@ -857,11 +929,66 @@ impl GraphView {
                 }
             }
         }
-        // Built into last time's buffers.
+    }
+
+    /// Builds the model of `tree` on a worker, with the view as it is now; the result is
+    /// adopted unless the view changed (or a newer tree was built here) in between.
+    fn build_elsewhere(&mut self, tree: Arc<SupervisionTree>, tp: usize, cx: &mut Context<Self>) {
+        self.auto_collapse(&tree);
+        self.building = Some(tp);
+        let generation = self.generation;
+        let view = self.view.clone();
         let mut m = std::mem::take(&mut self.spare);
-        model::build_with(tree, &self.view, &mut m, &mut self.intern);
+        let mut intern = std::mem::take(&mut self.intern);
+        let task = cx.background_spawn(async move {
+            let t0 = Instant::now();
+            model::build_with(&tree, &view, &mut m, &mut intern);
+            (tree, m, intern, t0.elapsed())
+        });
+        cx.spawn(async move |this, cx| {
+            let (tree, m, intern, took) = task.await;
+            this.update(cx, |this, cx| {
+                this.adopt_built(tp, generation, &tree, m, intern, took, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn adopt_built(
+        &mut self,
+        tp: usize,
+        generation: u64,
+        tree: &SupervisionTree,
+        m: GraphModel,
+        intern: model::Intern,
+        took: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.building = None;
+        self.intern = intern;
+        if generation != self.generation {
+            // The view changed meanwhile: built again on the next sync.
+            self.spare = m;
+            cx.notify();
+            return;
+        }
+        let t0 = Instant::now();
+        GraphStats::push(&mut self.stats.build_us, took);
+        self.tree_ptr = tp;
+        self.adopt(m, tree, cx);
+        self.settle(tp, true, cx);
+        GraphStats::push(&mut self.stats.refresh_us, t0.elapsed());
+        // A newer tree may be waiting (the next sync builds it).
+        cx.notify();
+    }
+
+    /// Makes `m` (built from `tree`) the model: restart flashes, fading cards of nodes that
+    /// left, the move animation, the selection by key, exit reasons.
+    fn adopt(&mut self, m: GraphModel, tree: &SupervisionTree, cx: &mut Context<Self>) {
+        let t0 = Instant::now();
         let old = std::mem::replace(&mut self.model, m);
-        let built = t0.elapsed();
         // Restarts seen by this refresh (same key, more restarts): flash them.
         let now = Instant::now();
         if !old.is_empty() {
@@ -913,21 +1040,17 @@ impl GraphView {
         self.sel = self.selected.and_then(|k| self.model.of_key(k));
         self.hover = None;
         self.menu_target = None;
-        let diffed = t0.elapsed();
         self.scan_reasons(cx);
         let refresh_overlay = self.overlay.on && self.overlay.for_key.is_some();
         let took = t0.elapsed();
         GraphStats::push(&mut self.stats.layout_us, took);
         if driver::mode() == Some(driver::Mode::Measure) {
             log::info!(
-                "perf: graph: rebuild {} µs: build {} µs, diff {} µs, reasons {} µs ({} nodes, was {}, refresh {})",
+                "perf: graph: adopted the model of refresh {} in {} µs ({} nodes, was {})",
+                tree.refreshes(),
                 took.as_micros(),
-                built.as_micros(),
-                (diffed - built).as_micros(),
-                (took - diffed).as_micros(),
                 self.model.len(),
                 old.len(),
-                tree.refreshes()
             );
         }
         self.spare = old;
