@@ -1,6 +1,6 @@
 defmodule LearnElixirWeb.HelloController do
   @moduledoc """
-  Exercise 8: the action behind `GET /hello/:name`.
+  Exercise 9: the action behind `GET /hello/:name`.
 
   An action takes the connection and the request's params, and returns the connection
   with a response. `text(conn, "Hi")` sends plain text with status 200.

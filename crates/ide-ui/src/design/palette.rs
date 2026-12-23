@@ -89,6 +89,30 @@ fn ca(hex: u32, alpha: f32) -> Hsla {
     h
 }
 
+/// The supervision graph's metric ramp (E-06, ADR 0727): five steps from low to high, a
+/// sequential cool-to-warm ramp that reads on both themes' cards and stays distinct from the
+/// status colours where it matters (the top step is redder than `warning`, the bottom one
+/// bluer than `info`). Lightness rises with the value in dark, falls with it in light.
+pub fn heat(dark: bool) -> [Hsla; 5] {
+    if dark {
+        [
+            c(0x3F5F96),
+            c(0x2F8C9A),
+            c(0x7FAE4A),
+            c(0xDDA03C),
+            c(0xEE5F55),
+        ]
+    } else {
+        [
+            c(0xA9C5EE),
+            c(0x63B5BF),
+            c(0x93BF4E),
+            c(0xE59A2E),
+            c(0xD3443B),
+        ]
+    }
+}
+
 impl Palette {
     /// The dark theme.
     pub fn dark() -> Palette {

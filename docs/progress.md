@@ -1701,3 +1701,64 @@ Running log of ticket work, decisions and deviations, newest first.
 - Checks on the merged tree:
   - fmt, check-budgets (38), xtask (72), check-hot, known-limitations, deny, ide-nvim (26), check-macos;
   - ide-ui clippy and tests in Docker: 219 passed, 1 ignored.
+
+## 2026-12-23 — E-06: interactive supervision graph
+
+- **E-06 done on Linux** (ADRs 0720–0733, `docs/perf/e-06-graph.md`). The founder asked for "another view of the supervisor tree … as a graph or interactive tree people could move stuff around in or filter and search".
+  - **A second view of the same models** (ADR 0720):
+    - SUPERVISION has a **Tree | Graph** switch, and switching keeps the selection.
+    - The graph reads E-02's `SupervisionTree` and `ProcessTable` and adds no helper load. Its only own requests are explicit actions: Links, colouring, Kill.
+    - On first opening it expands all, folds OTP's and Elixir's own applications, and fits the graph (or opens at 80 % on the project's application).
+  - **Layout** (ADRs 0721–0723):
+    - A linear-time Buchheim tidy tree, left to right or top down.
+    - Stable keys come from the application and child ID (the PID only for `:undefined` children), so a refresh relays out only when the structure changed. Moves animate in 260 ms, and cards fade in and out.
+    - Supervisors with more than 32 children become group nodes with a count and an activity strip, opened in pages of 50.
+  - **Painting** (ADR 0724): one custom GPUI element.
+    - Linear culling, then three levels of detail: dots, cards, text.
+    - Text is cached per size step, and dimming is drawn as a scrim.
+    - It has a minimap. Steady frames allocate nothing (a test asserts it).
+  - **Interaction** (ADRs 0725, 0731):
+    - Pan, wheel and pinch zoom, and keys (arrows along the tree, Enter, Space, `/`, `+`, `-`, `0`, `F`, and an Escape cascade).
+    - Drag a card to move it with its subtree. Pins are saved per project by key, and survive restarts. There is a Reset Layout.
+    - Focus This Subtree. Cards in view are accessible tree items.
+  - **Search** by name, registered name, module, PID or application, with matches lit and the rest dimmed.
+  - **Filters** by application, kind, mailbox above N, and restarted in the last 5 minutes.
+  - **Colour by** memory, reductions/s or mailbox, with a legend (ADR 0727).
+  - **Links and monitors overlay**, with outside processes placed by a small force layout (ADR 0726).
+  - **Live** (ADR 0729):
+    - A restart flashes amber, with "restarted · was <previous PID>".
+    - Crashed cards turn red, and hovering shows the exit reason from the console's Logger reports.
+    - Auto-refresh is off by default, every 1, 2 or 5 s, incremental, and only while the graph is shown.
+  - **Kill Process…** (ADR 0728): dev runs in trusted folders only, never OTP's own apps, confirmed, through C-20's evaluate (`:c.pid(0, …)`, local VM only).
+  - **Speed** (ADRs 0730, 0733):
+    - Models of 1,500 or more nodes are built on a worker on refresh.
+    - Builds share sibling strings and reuse buffers, which made the 10,000-node build cost a third less.
+    - A failed refresh keeps the children it listed, instead of dropping 10,000 cards for one refresh.
+  - **Learn Elixir exercise 8, "Supervisors"** (ADR 0732): a `:rest_for_one` bakery, killed from the graph. Phoenix becomes exercise 9.
+  - **Driver:** `IRIDIS_PERF_GRAPH=overview|search|metric|flash|measure` sets up the screenshots and measures at 10,000.
+- **Acceptance on the 10,000-worker lab:**
+  - The graph matches the tree view: 10,048 rows; 10,017 are nodes and 31 are under folded system applications.
+  - Killing `OtpLab.Config` flashes exactly one restart, with the previous PID (`perf: graph: flash: 1 restart(s), previous <0.218.0>`).
+  - Pins are keyed by application and child ID, so they survive restarts (unit tests). Search and filter relight in the same frame.
+  - Proposed `runtime.graph.frame`: the worst camera phase's p95 is 0.74 ms (≤ 8 ms).
+  - Proposed `runtime.graph.layout`: a refresh that changes 50 nodes costs p95 3.7 ms on the UI thread (CPU 2.5 ms; ≤ 4 ms), at load 43 → 22. The ADR 0730 TOML is for the lead.
+- **Screenshots:** `docs/demo/img/e06-{overview,search,metric,flash}-{dark,light}.png`.
+- **Tests:**
+  - ide-ui 186 pass and 2 are ignored (main: 165 and 1).
+  - The workspace without ide-ui has 1,035 passing and 115 ignored.
+  - The gated learn tests (unsolved/solved on 1.19.7 and 1.20.5, and Phoenix offline) pass.
+- **Open:**
+  - The budgets should be confirmed on an unshared host; this one was at load 20–80. They also need a perf-e2e scenario around the driver.
+  - macOS and Windows have been type-checked and pass clippy, but have not been tried by hand.
+  - The links overlay covers the selected node and up to 31 of its children, not a whole large subtree.
+
+## 2026-12-23 — Lead: E-06 merged
+
+- **E-06 merged** (ADRs 0720–0733): the interactive supervision graph.
+- **Budgets applied from ADR 0730**, unchanged: `runtime.graph.frame` (p95 ≤ 8 ms) and `runtime.graph.layout` (p95 ≤ 4 ms), on `otp-lab-10k`. The fixture's manifest entry lists both. There are now 40 budgets.
+  - `runtime.graph.layout` measured p95 3.7 ms against 4.0 on a host at load 20–80, so the margin is thin. Re-measure on an unshared host in the hardening window.
+  - A perf-e2e scenario that runs `IRIDIS_PERF_GRAPH=measure` is a follow-up.
+- Resolved append conflicts in progress, the ADR index and release notes. The "New to Elixir?" entry now says nine exercises, as E-06 adds a supervisors one.
+- Checks on the merged tree:
+  - fmt, check-budgets (40), xtask (72), check-hot, known-limitations, deny, ide-mix tests, check-macos;
+  - ide-ui clippy and tests in Docker: 240 passed, 2 ignored.

@@ -56,6 +56,11 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
 - **Runtime view.** Browse the running app's supervision tree and process table, which
   update incrementally, and inspect a process's state. Jump from a process to its
   source.
+- **Supervision graph.** Switch the runtime view's supervision tree to a graph you can
+  pan, zoom, search and filter, colour by memory, reductions or mailbox, and rearrange
+  (your layout is saved with the project). Restarts flash with the old PID, crashed
+  processes turn red with the reason, and big DynamicSupervisors fold into one card.
+  Kill a worker from the context menu and watch its supervisor bring it back.
 - **Evaluate and trace in the running app.** Select an expression and press
   Ctrl+Shift+Enter (⇧⌘↩) to evaluate it in your running app or IEx; the result appears
   under the code. Trace Calls records each call to a function, with its arguments, result
@@ -72,9 +77,9 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   as one block you can re-import. LazyVim, Telescope, fzf-lua, snacks, neo-tree, oil,
   gitsigns, trouble, conform, neotest and the built-in LSP keys map to Iridis's actions.
   Details: [neovim.md](neovim.md#importing-your-neovim-config).
-- **New to Elixir?** New Project → Learn Elixir creates a small project of eight
-  exercises (patterns, guards, pipes, maps, structs, `with`, a GenServer and, optionally, a
-  Phoenix route) as failing tests; TESTS shows how many you've solved. Common errors
+- **New to Elixir?** New Project → Learn Elixir creates a small project of nine
+  exercises (patterns, guards, pipes, maps, structs, `with`, a GenServer, a supervisor
+  and, optionally, a Phoenix route) as failing tests; TESTS shows how many you've solved. Common errors
   carry a plain-language explanation in the problem popover and under each test failure,
   and Alt+Enter (⌥↩) applies a safe fix where there is one. Press `?` for the keys of the
   view you're in. Coming from Neovim? See [neovim.md](neovim.md).

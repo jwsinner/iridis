@@ -17,6 +17,7 @@ use crate::perf::{self, Phase};
 use crate::runtime_ui::console::{ConsoleEvent, ConsoleView};
 use crate::runtime_ui::view::{RuntimeView, RuntimeViewEvent};
 use crate::runtime_ui::{RunKind, RuntimeEvent, RuntimeService};
+use ide_runtime::helper::model::PidKey;
 
 /// Where the perf driver is (ADR 0346).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub(super) struct RuntimeUi {
     pub service: Entity<RuntimeService>,
     pub console: Entity<ConsoleView>,
     driver: Driver,
+    /// The graph driver (E-06) started its Run.
+    graph_driver: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -77,6 +80,7 @@ impl RuntimeUi {
             service,
             console,
             driver: Driver::Idle,
+            graph_driver: false,
             _subs: subs,
         }
     }
@@ -136,12 +140,74 @@ impl Workspace {
                     this.lsp_ui.bottom = Some(Bottom::Console);
                     cx.notify();
                 }
+                RuntimeViewEvent::Kill { pid, label } => this.runtime_kill(*pid, label.clone(), cx),
+                RuntimeViewEvent::DriverEval(src) => {
+                    if crate::runtime_ui::graph::driver::mode().is_some()
+                        && let Some(grant) = this.services.read(cx).trust_token()
+                    {
+                        let src = src.clone();
+                        this.runtime
+                            .service
+                            .update(cx, |s, cx| s.driver_eval(grant, src, cx));
+                    }
+                }
             },
         );
+        let root = self.root.clone();
+        view.update(cx, |v, cx| v.set_root(root, cx));
         let f = view.read(cx).focus_handle().clone();
         self.aux = Some(Aux::Runtime { view, _sub: sub });
         window.focus(&f, cx);
         cx.notify();
+    }
+
+    /// The graph driver: once the first look at the tree is in, the graph's scenario.
+    fn graph_drive(
+        &mut self,
+        mode: crate::runtime_ui::graph::driver::Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let svc = self.runtime.service.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..600 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let ready = svc.update(cx, |s, _| {
+                    s.tree.tree.refreshes() > 0 && !s.tree.busy && !s.tree.rows.is_empty()
+                });
+                if ready {
+                    break;
+                }
+            }
+            this.update_in(cx, |this, window, cx| {
+                // The graph gets the room the console had.
+                this.lsp_ui.bottom = None;
+                this.nav_visible = false;
+                if let Some(Aux::Runtime { view, .. }) = &this.aux {
+                    view.update(cx, |v, cx| v.drive_graph(mode, window, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The graph's Kill (confirmed there): only with the folder's trust token (G9).
+    fn runtime_kill(&mut self, pid: PidKey, label: SharedString, cx: &mut Context<Self>) {
+        let Some(grant) = self.services.read(cx).trust_token() else {
+            self.status.update(cx, |s, cx| {
+                s.notice(
+                    "This folder is not trusted: trust it to change its app".into(),
+                    cx,
+                )
+            });
+            return;
+        };
+        self.runtime
+            .service
+            .update(cx, |s, cx| s.kill(grant, pid, label, cx));
     }
 
     fn runtime_runnable_state(&self, cx: &App) -> (bool, Option<SharedString>) {
@@ -163,6 +229,16 @@ impl Workspace {
         self.maybe_drive_app(window, cx);
         self.debug_perf_start(window, cx);
         self.live_perf_start(window, cx);
+        if crate::runtime_ui::graph::driver::mode().is_some()
+            && !self.runtime.graph_driver
+            && trusted
+            && blocked.is_none()
+        {
+            log::info!("perf: graph driver: starting an instrumented Run");
+            self.runtime.graph_driver = true;
+            self.show_runtime(window, cx);
+            self.run_app(RunKind::Run, window, cx);
+        }
         if perf::runtime_driver()
             && self.runtime.driver == Driver::Idle
             && trusted
@@ -287,6 +363,11 @@ impl Workspace {
             }
             RuntimeEvent::Ready => {
                 self.iterate_runtime_ready(window, cx);
+                if let Some(mode) = crate::runtime_ui::graph::driver::mode()
+                    && self.runtime.graph_driver
+                {
+                    self.graph_drive(mode, window, cx);
+                }
                 if self.runtime.driver == Driver::Started {
                     // The project's application (its 10,000 workers) runs: the first,
                     // full refresh.

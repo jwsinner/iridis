@@ -380,3 +380,27 @@ metric = "trace.overhead"
 fixture = "phoenix"
 unit = "x-floor"
 threshold = 1.15
+
+# Interactive supervision graph (E-06, ADRs 0724, 0730, 0733) on the 10,000-worker lab VM
+# (fixtures/otp with OTP_LAB_WORKERS=10000), release build: the graph canvas's prepaint +
+# paint + render per frame, every group page open, worst of four scripted camera phases
+# (dots, cards, text, a level-of-detail sweep; 240 frames each). Measured by
+# IRIDIS_PERF_GRAPH=measure (IRIDIS_PERF_GRAPH_CHILDREN=10000); E-06 measured p95 0.74 ms
+# (worst phase) on a shared host.
+[[budget]]
+metric = "runtime.graph.frame"
+fixture = "otp-lab-10k"
+percentile = 95
+unit = "ms"
+threshold = 8.0
+
+# Same VM and driver: UI-thread work from a refreshed tree to its new places (adopting the
+# model, tidy layout and placement, colours and search; the model build runs on a worker,
+# ADR 0733), over 30 refreshes that each start or stop 50 workers. E-06 measured p50 1.6 ms
+# and p95 3.7 ms (CPU p95 2.5 ms) on a shared host; to be confirmed on an unshared one.
+[[budget]]
+metric = "runtime.graph.layout"
+fixture = "otp-lab-10k"
+percentile = 95
+unit = "ms"
+threshold = 4.0

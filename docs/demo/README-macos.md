@@ -627,6 +627,66 @@ Please check on your Mac:
    the folder is not trusted, and nothing runs (no new `beam.smp` process).
 10. Tell us how this compares with evaluating in the Xcode debugger console or a playground.
 
+## Interactive supervision graph (E-06)
+
+The runtime view's SUPERVISION tab has a **Tree | Graph** switch. The graph shows the
+same supervision tree as the list, laid out as a tidy tree you can pan, zoom, search,
+filter, colour and rearrange. Switching between them keeps the selection.
+
+- **Moving around:** drag the background, or scroll on a trackpad, to pan. The mouse
+  wheel, a pinch, ⌘scroll or `=` / `-` zoom, and `0` fits the tree. The minimap
+  (bottom right) shows where you are: click or drag in it. The arrow keys move along the
+  tree (to the parent, the first child, the siblings). Space opens or closes a
+  supervisor, Enter opens the state inspector, `F` focuses the selected subtree, and
+  Escape steps back (search, then focus, then selection).
+- **Big supervisors:** a supervisor with 32 or more children (WorkerSup when the lab runs
+  with `OTP_LAB_WORKERS=10000`) shows them as one stacked card with the count and an
+  activity strip. Double-click it (or press Space) to open the first 50; **More…** opens
+  the next 50.
+- **Search and filter:** press `/` and type a name, registered name, module, PID or
+  application. Matches are highlighted, everything else is dimmed, and Enter jumps to the
+  first match. **Filter** hides nodes by application, kind (supervisor / worker), mailbox
+  over 10, 100 or 1,000, or "restarted in the last 5 minutes".
+- **Colour:** colours the cards by memory, reductions per second or mailbox length,
+  with a legend. It reads the process table (one PROCESSES request).
+- **Rearrange:** drag a card (and its subtree) where you want it. Positions are saved
+  for the project, by application and child ID, so they survive a restart of the app and
+  of Iridis. **Reset Layout** (toolbar) puts everything back; right-click → *Unpin* does
+  it for one card. The orientation button switches top-down / left-to-right.
+- **Links:** the Links button draws the selected node's links (blue) and monitors
+  (amber), with processes outside the tree placed around it.
+- **Live:** when a child restarts, its card flashes amber with "restarted · was
+  <previous PID>" (and the count from the second restart on). A crashed child is red,
+  and holding the mouse over it shows the exit reason from the console. **Auto-refresh** (toolbar, off by default) refreshes every 1,
+  2 or 5 seconds while the graph is on screen.
+- **Actions:** click selects (the details pane follows), Enter or a double-click on a
+  worker opens the state inspector, a double-click on a supervisor opens or closes it.
+  Right-click for *Copy PID*, *Go to Source*, *Focus This Subtree* and *Kill
+  Process…*. Kill asks first, and only works for an app started with **Run** in `dev`
+  in a trusted folder.
+- Screenshots from Linux, in both themes: `img/e06-overview-*.png`,
+  `img/e06-search-*.png`, `img/e06-metric-*.png` and `img/e06-flash-*.png`.
+
+Please check on your Mac:
+1. Open `fixtures/otp` (trusted) and press **Run**. Open **Show Runtime**, then
+   SUPERVISION, select `OtpLab.Config` in the list and click **Graph**. `otp_lab` is
+   open, the system applications are folded ("+1"), and `OtpLab.Config` is still
+   selected.
+2. Pinch, and scroll with two fingers: the graph zooms and pans smoothly; labels appear
+   when you zoom in. Press `0` to fit. Click in the minimap to jump.
+3. Press `/` and type `vault`: `OtpLab.Vault` is highlighted and the rest is dimmed.
+   Press Enter, then Escape: the search is cleared and `OtpLab.Vault` stays selected.
+4. **Colour → Memory**: the cards are tinted, `OtpLab.Big` is the hottest, and the
+   legend shows the range.
+5. Right-click `OtpLab.Config` → *Kill Process…* → **Kill**. The card flashes once with
+   "restarted · was <0.…>" (its old PID), and the badge shows `↻ 1`.
+6. Drag `OtpLab.Machine` to the side. Stop the app, press **Run** again and open the
+   graph: the card is where you left it. Click **Reset Layout**: it goes back.
+7. Select `OtpLab.Mailbox` and click **Links**: its links and monitors are drawn.
+8. With VoiceOver on (⌘F5), move with the arrow keys: VoiceOver reads each node's name,
+   kind and position.
+9. Tell us how it compares with Observer's Applications tab.
+
 ## Learn while you work (N-01)
 
 For people new to Elixir: a practice project, plain-language explanations of common
@@ -634,11 +694,12 @@ errors, and a sheet of the keys that work where you are. If you come from Neovim
 with `docs/alpha/neovim.md`.
 
 - **Learn Elixir project:** *File → New Project* has a **Learn Elixir** card below the
-  generators. It writes a small project with eight exercises: pattern matching, guards,
-  pipes, maps, structs, `with`, a GenServer and, with **Phoenix route exercise** checked,
-  a Phoenix route. Each exercise is a failing test. The project needs no network; the
+  generators. It writes a small project with nine exercises: pattern matching, guards,
+  pipes, maps, structs, `with`, a GenServer, a supervisor (done in the supervision graph)
+  and, with **Phoenix route exercise** checked, a Phoenix route. Each exercise is a
+  failing test. The project needs no network; the
   Phoenix exercise uses the packages already in your Hex cache.
-- **Progress:** TESTS shows **Learn Elixir · N of 8 solved** with a bar. Click it for
+- **Progress:** TESTS shows **Learn Elixir · N of 9 solved** with a bar. Click it for
   the list: each exercise with its state, and links to its guide and API pages. Click
   an exercise to open the file to edit.
 - **In plain words:** hold the mouse over an error's squiggle. Below the compiler's
@@ -659,13 +720,13 @@ Please check on your Mac:
    Leave **Phoenix route exercise** checked if it is enabled. Click **Create**. The
    project opens with `README.md` and `lib/learn_elixir/patterns.ex` in tabs. With
    Phoenix, dependencies are fetched first.
-2. Open TESTS. It shows **Learn Elixir · 0 of 8 solved** (7 without Phoenix). Click
+2. Open TESTS. It shows **Learn Elixir · 0 of 9 solved** (8 without Phoenix). Click
    **Run All**. Every exercise fails. Click a failed test: TEST RESULTS says
    "exercise 1 (Pattern matching) is not solved yet", the file to edit and the guide.
 3. In `patterns.ex`, replace the body of `greet/1` with
    `def greet(%{name: name}), do: "Hello, #{name}!"`. Write `swap/1` and `first/1` the
    same way, using the hints in the file. Save, then run the file's tests again
-   (the ▷ in the gutter). The strip says **1 of 8 solved**, and exercise 1 has a green
+   (the ▷ in the gutter). The strip says **1 of 9 solved**, and exercise 1 has a green
    check.
 4. In any function, type `String.upcse("a")` and save. Hold the mouse over the
    squiggle: the popover says **In plain words: `String.upcse/1` doesn't exist**, and

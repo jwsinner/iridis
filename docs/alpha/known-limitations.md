@@ -8,7 +8,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 - Regression: held callers not released after resume on Phoenix; Watches layout [DBG-14]
 - Editor split groups [B-08]
-- Interactive supervision graph [E-06]
 - Readable output: errors, crash reports and logs without the flood [O-01]
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Git: stage, commit, blame, branches [C-09b]
