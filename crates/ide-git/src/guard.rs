@@ -203,7 +203,10 @@ pub fn overrides(
                 o.set(&e.key, user_value(entries, &e.key).unwrap_or(""));
             }
             ("remote", Some(_), "uploadpack") => {
-                o.set(&e.key, user_value(entries, &e.key).unwrap_or("git-upload-pack"));
+                o.set(
+                    &e.key,
+                    user_value(entries, &e.key).unwrap_or("git-upload-pack"),
+                );
             }
             ("remote", Some(_), "receivepack") => {
                 o.set(
@@ -242,9 +245,8 @@ pub fn overrides(
             ("core", None, "gitproxy" | "alternaterefscommand")
             | ("gpg", Some("ssh"), "defaultkeycommand") => {
                 if user_value(entries, &e.key).is_none() {
-                    let mut m = String::from(
-                        "This folder is not trusted, and its own git config sets ",
-                    );
+                    let mut m =
+                        String::from("This folder is not trusted, and its own git config sets ");
                     m.push_str(&e.key);
                     m.push_str(
                         ", which Iridis cannot switch off safely. Trust the folder to run \
@@ -290,7 +292,10 @@ mod tests {
         assert_eq!(e[1], entry(Scope::Global, "user.name", "Iridis Test"));
         assert_eq!(e[2].value, None);
         assert_eq!(e[3].key, "filter.LFS.clean");
-        assert_eq!(split_key("filter.LFS.clean"), ("filter", Some("LFS"), "clean"));
+        assert_eq!(
+            split_key("filter.LFS.clean"),
+            ("filter", Some("LFS"), "clean")
+        );
         assert_eq!(
             split_key("credential.https://x.example/a.b.helper"),
             ("credential", Some("https://x.example/a.b"), "helper")

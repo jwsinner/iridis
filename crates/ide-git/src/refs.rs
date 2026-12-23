@@ -109,7 +109,9 @@ pub fn parse_branches(out: &[u8]) -> Vec<Branch> {
 /// git's reason.
 pub fn check_branch_name(cli: &GitCli, name: &str, cancel: &Cancel) -> Result<(), GitError> {
     if name.trim().is_empty() || name.starts_with('-') {
-        return Err(GitError::new("a branch name cannot be empty or start with '-'"));
+        return Err(GitError::new(
+            "a branch name cannot be empty or start with '-'",
+        ));
     }
     cli.run_ok(
         Access::Read,

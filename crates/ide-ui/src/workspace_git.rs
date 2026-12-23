@@ -6,8 +6,9 @@
 //! The service's thread posts every `GitUpdate` to an async channel; one UI task drains
 //! it, keeps the newest status, and asks for one background job that turns the snapshot
 //! into badges and rows. Nothing proportional to the tree runs per frame or on the UI
-//! thread. Read-only: ide-git never writes to the repository or spawns git (ADR 0223), so
-//! this runs in untrusted folders too; clean/smudge filter drivers run only when trusted.
+//! thread. Status is read in-process (ADR 0223), so it runs in untrusted folders too;
+//! clean/smudge filter drivers run only when trusted. The writes, blame and history run
+//! the installed git on the user's command (`workspace_git_ops`, C-09b).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +17,7 @@ use gpui_kit::*;
 use ide_fs::ProjectTree;
 use ide_fs::watch::FsBatch;
 use ide_git::{
-    BaseRead, BaseSide, Discovery, GitService, GitUpdate, NewSide, OpenOptions, Repo,
-    ServiceConfig, Status,
+    BaseRead, BaseSide, Discovery, GitService, GitUpdate, OpenOptions, Repo, ServiceConfig, Status,
 };
 
 use super::Workspace;
@@ -44,6 +44,8 @@ pub(super) struct GitUi {
     watch_noted: bool,
     /// The CHANGES navigator.
     pub changes: Entity<ChangesPanel>,
+    /// Git writes and history (C-09b).
+    pub(super) ops: super::git_ops_flow::GitOps,
     _sub: Subscription,
 }
 
@@ -60,6 +62,14 @@ impl GitUi {
                 ChangesEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
                 ChangesEvent::Reveal(path) => this.reveal_in_files(path.clone(), window, cx),
                 ChangesEvent::Refresh => this.git_refresh(cx),
+                ChangesEvent::Stage(t) => this.git_stage(t.clone(), window, cx),
+                ChangesEvent::Unstage(t) => this.git_unstage(t.clone(), window, cx),
+                ChangesEvent::Discard(t) => this.git_discard_files(t.clone(), window, cx),
+                ChangesEvent::Commit { message, amend } => {
+                    this.git_commit(message.clone(), *amend, window, cx)
+                }
+                ChangesEvent::AmendToggled(on) => this.git_amend_toggled(*on, window, cx),
+                ChangesEvent::Cancel => this.git_cancel(),
             },
         );
         GitUi {
@@ -74,6 +84,7 @@ impl GitUi {
             view_again: false,
             watch_noted: false,
             changes,
+            ops: Default::default(),
             _sub: sub,
         }
     }
@@ -85,6 +96,10 @@ impl Workspace {
     pub(super) fn git_open(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.git_close(cx);
         let generation = self.git.generation;
+        let trusted = self.trust_ui.trusted;
+        self.git
+            .changes
+            .update(cx, |c, cx| c.set_trusted(trusted, cx));
         // Filter drivers (clean/smudge) are project-configured programs: trusted only
         // (ADR 0223; the C-09 README step 1).
         let options = OpenOptions {
@@ -388,10 +403,12 @@ impl Workspace {
                     let prefix = repo.info().project_prefix.clone();
                     let badges = Badges::build(&status, &tree, &prefix);
                     let rows = change_rows(&status, &repo.info().workdir, &prefix);
+                    let items = crate::git_ui::changes::items(&rows);
                     let view = GitView {
                         status,
                         badges: Arc::new(badges),
                         rows: Arc::from(rows),
+                        items: Arc::from(items),
                     };
                     (view, std::time::Instant::now())
                 })
@@ -428,9 +445,9 @@ impl Workspace {
             .update(cx, |s, cx| s.set_git(Some((branch.clone(), dirty)), cx));
         self.file_tree
             .update(cx, |t, cx| t.set_git(Some(view.badges), cx));
-        self.git
-            .changes
-            .update(cx, |c, cx| c.set_rows(branch, counts, view.rows, cx));
+        self.git.changes.update(cx, |c, cx| {
+            c.set_rows(branch, counts, view.rows, view.items, cx)
+        });
         if std::mem::take(&mut self.git.view_again) {
             self.git_rebuild_view(cx);
         }
@@ -501,16 +518,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo) = self.git.repo.clone() else {
+        if self.git.repo.is_none() {
             self.status
                 .update(cx, |s, cx| s.notice("Not in a git repository".into(), cx));
             return;
-        };
+        }
         let rel = self.rel_display(&path);
-        let rope = match kind {
-            DiffKind::Unstaged => self.editors.read(cx).rope_of(&path),
-            DiffKind::Staged => None,
-        };
         let view_kind = match kind {
             DiffKind::Unstaged => Kind::Unstaged,
             DiffKind::Staged => Kind::Staged,
@@ -519,30 +532,7 @@ impl Workspace {
         if let Some(l) = line {
             view.update(cx, |v, cx| v.reveal_line(l as usize, cx));
         }
-        let weak = view.downgrade();
-        let names = (format!("a/{rel}"), format!("b/{rel}"));
-        cx.spawn(async move |_, cx| {
-            let r = cx
-                .background_executor()
-                .spawn(async move {
-                    let (old, new) = match kind {
-                        DiffKind::Unstaged => (
-                            BaseSide::Index,
-                            match &rope {
-                                Some(r) => NewSide::Buffer(r),
-                                None => NewSide::Worktree,
-                            },
-                        ),
-                        DiffKind::Staged => (BaseSide::Head, NewSide::Index),
-                    };
-                    ide_git::diff_file(&repo, &path, old, new, ide_git::DiffOptions::default())
-                        .map(|d| Computed::from_diff(&d, &names.0, &names.1))
-                        .map_err(|e| e.to_string())
-                })
-                .await;
-            weak.update(cx, |v, cx| v.set_computed(r, cx)).ok();
-        })
-        .detach();
+        self.git_compute_diff(&view, path, kind, cx);
         self.show_diff_view(view, window, cx);
     }
 
@@ -583,7 +573,7 @@ impl Workspace {
         self.show_diff_view(view, window, cx);
     }
 
-    fn show_diff_view(
+    pub(super) fn show_diff_view(
         &mut self,
         view: Entity<DiffView>,
         window: &mut Window,
@@ -611,6 +601,12 @@ impl Workspace {
                     this.editors
                         .update(cx, |e, cx| e.resolve_conflict_for(&p, false, window, cx));
                 }
+                DiffViewEvent::Apply {
+                    op,
+                    path,
+                    diff,
+                    sel,
+                } => this.git_apply_lines(*op, path.clone(), diff.clone(), sel.clone(), window, cx),
             },
         );
         let focus = view.focus_handle(cx);

@@ -3,9 +3,12 @@
 //! thread once per (status, tree) pair; the views only look entries up.
 //!
 //! Nothing here writes to the repository or starts a process: `ide-git` reads it in-process
-//! (gix), which the trust model allows in untrusted folders (spec §9.2 "Git status").
+//! (gix), which the trust model allows in untrusted folders (spec §9.2 "Git status"). The
+//! writes (C-09b) run from `workspace_git_ops` on the user's command.
 
+pub mod blame;
 pub mod changes;
+mod commit_box;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -186,6 +189,10 @@ pub struct ChangeRow {
     pub from: Option<SharedString>,
     /// The file.
     pub abs: PathBuf,
+    /// The path it was renamed from, absolute (unstaging a rename takes both).
+    pub from_abs: Option<PathBuf>,
+    /// Not tracked (discarding deletes it).
+    pub untracked: bool,
     /// Summary state.
     pub state: FileState,
     /// Changed in the index (against `HEAD`).
@@ -214,7 +221,12 @@ pub fn change_rows(status: &Status, workdir: &std::path::Path, prefix: &str) -> 
             SharedString::from(o.strip_prefix(prefix).unwrap_or(&o).to_owned())
         });
         let unstaged = e.unstaged.is_some() || !matches!(e.kind, EntryKind::Tracked);
+        let from_abs = e
+            .orig_path
+            .map(|o| workdir.join(String::from_utf8_lossy(o).as_ref()));
         out.push(ChangeRow {
+            from_abs,
+            untracked: matches!(e.kind, EntryKind::Untracked | EntryKind::UntrackedDir),
             xy: SharedString::from(String::from_utf8_lossy(&xy).into_owned()),
             name: SharedString::from(name.to_owned()),
             dir: SharedString::from(dir.to_owned()),
@@ -236,6 +248,8 @@ pub struct GitView {
     pub badges: Arc<Badges>,
     /// CHANGES rows.
     pub rows: Arc<[ChangeRow]>,
+    /// The CHANGES list: its sections and their rows.
+    pub items: Arc<[changes::Item]>,
 }
 
 /// The status bar's branch text: `main`, `a1b2c3d` (detached), `main (no commits)`, plus
@@ -355,4 +369,77 @@ mod tests {
         assert!(names.contains(&(".M".into(), "one.ex".into())), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A picker row's git payload (C-09b).
+#[derive(Clone, Debug)]
+pub enum GitPick {
+    /// Switch to the branch picker's `branches[i]`.
+    Branch(u32),
+    /// Ask for a new branch's name.
+    CreateBranch,
+    /// Show the log picker's `log[i]`.
+    Commit(u32),
+}
+
+/// A small icon button for list rows and section titles (muted until hovered).
+pub fn row_button(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: impl Into<gpui_kit::component::Icon>,
+    tooltip: &'static str,
+    cx: &App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    use crate::design::{radius, size};
+    use gpui_kit::prelude::*;
+    let p = crate::design::colors(cx);
+    let (hover, pressed, fg, muted) = (p.hover, p.pressed, p.text, p.text_muted);
+    gpui_kit::div()
+        .id(id)
+        .size(size::ICON_BUTTON_SM)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::SM)
+        .cursor_pointer()
+        .text_color(muted)
+        .hover(move |s| s.bg(hover).text_color(fg))
+        .active(move |s| s.bg(pressed))
+        .child(gpui_kit::component::Icon::new(icon).size(crate::design::icon::SM))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+        })
+}
+
+/// A section title's count chip.
+pub fn count_badge(n: u32, cx: &App) -> gpui_kit::Div {
+    crate::design::ui::badge(SharedString::from(n.to_string()), None, cx)
+}
+
+/// The CHANGES header's "More Actions" menu: branches, remotes, history and the bulk
+/// stage commands, each the palette's action (so its shortcut shows and Vim keys reach it).
+pub fn more_menu(focus: gpui_kit::FocusHandle, _cx: &App) -> impl gpui_kit::IntoElement {
+    use crate::actions::*;
+    use gpui_kit::component::Sizable as _;
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::menu::DropdownMenu as _;
+    Button::new("changes-more")
+        .icon(gpui_kit::component::IconName::Ellipsis)
+        .ghost()
+        .xsmall()
+        .tooltip("More Git Actions")
+        .dropdown_menu(move |menu, _, _| {
+            menu.action_context(focus.clone())
+                .menu("Switch Branch…", Box::new(SwitchBranch))
+                .menu("Create Branch…", Box::new(CreateBranch))
+                .separator()
+                .menu("Fetch", Box::new(GitFetch))
+                .menu("Pull", Box::new(GitPull))
+                .menu("Push", Box::new(GitPush))
+                .separator()
+                .menu("Git Log", Box::new(GitLog))
+                .menu("Stage All Changes", Box::new(StageAll))
+                .menu("Unstage All", Box::new(UnstageAll))
+                .menu("Amend Last Commit", Box::new(GitAmend))
+        })
 }

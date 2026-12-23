@@ -73,16 +73,15 @@ fn main() {
         let cancel = Cancel::new();
         for contents in [None, Some(buffer.as_bytes())] {
             // Warm the page cache and git's pack index once.
-            let b = ide_git::blame::blame(&cli, blame_fixture::FILE.into(), contents, &cancel)
-                .unwrap();
+            let b =
+                ide_git::blame::blame(&cli, blame_fixture::FILE.into(), contents, &cancel).unwrap();
             let lines = b.lines.len();
             let mut v = Vec::with_capacity(runs);
             let mut parse = Vec::with_capacity(runs);
             for _ in 0..runs {
                 let t = Instant::now();
-                let b =
-                    ide_git::blame::blame(&cli, blame_fixture::FILE.into(), contents, &cancel)
-                        .unwrap();
+                let b = ide_git::blame::blame(&cli, blame_fixture::FILE.into(), contents, &cancel)
+                    .unwrap();
                 v.push(t.elapsed());
                 assert_eq!(b.lines.len(), lines);
             }
@@ -90,7 +89,13 @@ fn main() {
             let out = std::process::Command::new(git.program())
                 .current_dir(&dir)
                 .envs(env.iter().map(|(k, v)| (k, v)))
-                .args(["blame", "--porcelain", "--no-textconv", "--", blame_fixture::FILE])
+                .args([
+                    "blame",
+                    "--porcelain",
+                    "--no-textconv",
+                    "--",
+                    blame_fixture::FILE,
+                ])
                 .output()
                 .unwrap();
             for _ in 0..runs {

@@ -169,7 +169,10 @@ pub fn parse_porcelain(out: &[u8]) -> Result<Blame, GitError> {
             if !(id.len() == 40 || id.len() == 64) || !id.iter().all(u8::is_ascii_hexdigit) {
                 return Err(bad("a header without a commit id"));
             }
-            let orig = f.next().and_then(num).ok_or_else(|| bad("an original line"))?;
+            let orig = f
+                .next()
+                .and_then(num)
+                .ok_or_else(|| bad("an original line"))?;
             let fin = f.next().and_then(num).ok_or_else(|| bad("a final line"))?;
             if fin != final_expected {
                 return Err(bad("lines out of order"));
@@ -272,7 +275,11 @@ previous f089164da1ca0d7fef8d97dec1612e103360bffa g.txt\nfilename g.txt\n\tB\n\
         assert!(b.commit_of(3).unwrap().is_uncommitted());
         assert_eq!(b.paths[b.lines[3].path as usize], "g.txt");
         assert_eq!(
-            b.commit_of(1).unwrap().previous.as_ref().map(|p| p.1.as_str()),
+            b.commit_of(1)
+                .unwrap()
+                .previous
+                .as_ref()
+                .map(|p| p.1.as_str()),
             Some("g.txt")
         );
     }

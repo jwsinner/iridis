@@ -74,7 +74,13 @@ pub fn base_text(lines: usize) -> String {
 pub fn build(dir: &Path, scratch: &Path, lines: usize, commits: usize) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, scratch, &["init", "-q", "-b", "main"], None, None);
-    git(dir, scratch, &["config", "user.name", "Iridis Test"], None, None);
+    git(
+        dir,
+        scratch,
+        &["config", "user.name", "Iridis Test"],
+        None,
+        None,
+    );
     git(
         dir,
         scratch,
@@ -82,7 +88,13 @@ pub fn build(dir: &Path, scratch: &Path, lines: usize, commits: usize) -> PathBu
         None,
         None,
     );
-    git(dir, scratch, &["config", "core.autocrlf", "false"], None, None);
+    git(
+        dir,
+        scratch,
+        &["config", "core.autocrlf", "false"],
+        None,
+        None,
+    );
     let mut text: Vec<String> = base_text(lines).lines().map(str::to_owned).collect();
     let mut path = FIRST_NAME.to_owned();
     let write = |path: &str, text: &[String]| {
@@ -95,7 +107,13 @@ pub fn build(dir: &Path, scratch: &Path, lines: usize, commits: usize) -> PathBu
     write(&path, &text);
     let t0 = 1_798_000_000i64;
     git(dir, scratch, &["add", "-A"], None, None);
-    git(dir, scratch, &["commit", "-q", "-m", "Generated"], Some(t0), Some(0));
+    git(
+        dir,
+        scratch,
+        &["commit", "-q", "-m", "Generated"],
+        Some(t0),
+        Some(0),
+    );
     for k in 1..=commits {
         if k == commits / 2 {
             std::fs::create_dir_all(dir.join("lib/big")).unwrap();

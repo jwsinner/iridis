@@ -56,7 +56,10 @@ impl Sandbox {
                 self.path().join("global.gitconfig").into_os_string(),
             ),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ("GNUPGHOME".into(), self.path().join("gnupg").into_os_string()),
+            (
+                "GNUPGHOME".into(),
+                self.path().join("gnupg").into_os_string(),
+            ),
         ]
     }
 
@@ -215,8 +218,14 @@ fn lines_stage_unstage_and_discard() {
     let cli = sb.cli(&repo, true);
     let abs = p.join("a.txt");
     let cancel = Cancel::new();
-    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
-        .unwrap();
+    let diff = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
     // Stage only the added "e" (new line 5).
     let mut sel = LineSelection::new();
     sel.add_new(5);
@@ -226,14 +235,33 @@ fn lines_stage_unstage_and_discard() {
     let e = write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Stale);
     // Unstage it again from the staged diff.
-    let staged =
-        diff_file(&repo, &abs, BaseSide::Head, NewSide::Index, Default::default()).unwrap();
-    write::unstage_selection(&cli, &repo, &abs, &staged, &LineSelection::all(&staged), &cancel)
-        .unwrap();
+    let staged = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Head,
+        NewSide::Index,
+        Default::default(),
+    )
+    .unwrap();
+    write::unstage_selection(
+        &cli,
+        &repo,
+        &abs,
+        &staged,
+        &LineSelection::all(&staged),
+        &cancel,
+    )
+    .unwrap();
     assert_eq!(sb.git(&p, &["show", ":a.txt"]), "a\nb\nc\nd\n");
     // Discard the B change only; the file keeps D and e.
-    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
-        .unwrap();
+    let diff = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
     let mut sel = LineSelection::new();
     sel.add_old(2);
     sel.add_new(2);
@@ -259,8 +287,14 @@ fn crlf_bom_and_new_files_stage_by_line() {
     let cli = sb.cli(&repo, false);
     let cancel = Cancel::new();
     let abs = p.join("w.txt");
-    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
-        .unwrap();
+    let diff = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
     let mut sel = LineSelection::new();
     sel.add_new(3);
     write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap();
@@ -268,18 +302,40 @@ fn crlf_bom_and_new_files_stage_by_line() {
     assert_eq!(staged, "\u{feff}one\r\ntwo\r\nthree\r\n");
     // A new file, partly.
     let abs = p.join("new.txt");
-    let diff = diff_file(&repo, &abs, BaseSide::Index, NewSide::Worktree, Default::default())
-        .unwrap();
+    let diff = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
     let mut sel = LineSelection::new();
     sel.add_new(1);
     write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap();
     assert_eq!(sb.git(&p, &["show", ":new.txt"]), "x\n");
-    assert!(sb.git(&p, &["ls-files", "-s", "new.txt"]).starts_with("100644 "));
+    assert!(
+        sb.git(&p, &["ls-files", "-s", "new.txt"])
+            .starts_with("100644 ")
+    );
     // Unstaging all of a new file's lines unstages the file.
-    let staged =
-        diff_file(&repo, &abs, BaseSide::Head, NewSide::Index, Default::default()).unwrap();
-    write::unstage_selection(&cli, &repo, &abs, &staged, &LineSelection::all(&staged), &cancel)
-        .unwrap();
+    let staged = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Head,
+        NewSide::Index,
+        Default::default(),
+    )
+    .unwrap();
+    write::unstage_selection(
+        &cli,
+        &repo,
+        &abs,
+        &staged,
+        &LineSelection::all(&staged),
+        &cancel,
+    )
+    .unwrap();
     assert!(sb.git(&p, &["ls-files", "new.txt"]).is_empty());
 }
 
@@ -307,9 +363,15 @@ fn whole_files_stage_unstage_and_discard() {
     write::stage_paths(&cli, &paths, &cancel).unwrap();
     let st = status(&repo);
     assert!(st.contains(&("gone.txt".into(), "D.".into())), "{st:?}");
-    assert!(st.contains(&("dir/new file*.txt".into(), "A.".into())), "{st:?}");
+    assert!(
+        st.contains(&("dir/new file*.txt".into(), "A.".into())),
+        "{st:?}"
+    );
     // The literal pathspec did not pick up dir/other.txt.
-    assert!(st.contains(&("dir/other.txt".into(), "??".into())), "{st:?}");
+    assert!(
+        st.contains(&("dir/other.txt".into(), "??".into())),
+        "{st:?}"
+    );
     write::unstage_paths(&cli, &repo, &paths, &cancel).unwrap();
     let st = status(&repo);
     assert!(st.contains(&("mod.txt".into(), ".M".into())), "{st:?}");
@@ -366,7 +428,10 @@ fn amend_replaces_the_last_commit() {
         parent,
         "amend kept the parent"
     );
-    assert_eq!(sb.git(&p, &["log", "-1", "--format=%B"]), "First\n\nWith a body.\n\n");
+    assert_eq!(
+        sb.git(&p, &["log", "-1", "--format=%B"]),
+        "First\n\nWith a body.\n\n"
+    );
     assert_eq!(sb.git(&p, &["rev-list", "--count", "HEAD"]).trim(), "2");
     // Nothing staged: a clear error, no commit.
     let e = commit(&cli, &CommitRequest::new("Empty"), &cancel).unwrap_err();
@@ -382,7 +447,10 @@ fn untrusted_commits_run_no_hooks_and_no_repository_programs() {
         return;
     }
     let sb = Sandbox::new("c09b-hooks");
-    let p = sb.repo("r", &[("a.txt", "a\n"), (".gitattributes", "*.txt filter=evil\n")]);
+    let p = sb.repo(
+        "r",
+        &[("a.txt", "a\n"), (".gitattributes", "*.txt filter=evil\n")],
+    );
     let marks = sb.path().join("marks");
     std::fs::create_dir_all(&marks).unwrap();
     let hooks = p.join(".git/hooks");
@@ -478,7 +546,8 @@ fn signing_failures_and_hangs_are_reported() {
 /// independent reading of git's answer.
 fn line_porcelain(sb: &Sandbox, p: &Path, file: &str, contents: Option<&str>) -> Vec<String> {
     let mut c = Command::new("git");
-    c.current_dir(p).args(["blame", "--line-porcelain", "--no-textconv"]);
+    c.current_dir(p)
+        .args(["blame", "--line-porcelain", "--no-textconv"]);
     if contents.is_some() {
         c.args(["--contents", "-"]);
     }
@@ -500,7 +569,13 @@ fn line_porcelain(sb: &Sandbox, p: &Path, file: &str, contents: Option<&str>) ->
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     let mut v = Vec::new();
-    let mut cur = (String::new(), String::new(), String::new(), String::new(), String::new());
+    let mut cur = (
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    );
     for l in text.lines() {
         if let Some(rest) = l.strip_prefix('\t') {
             let _ = rest;
@@ -587,7 +662,17 @@ fn branches_switch_create_log_show_and_a_local_push() {
     }
     let sb = Sandbox::new("c09b-branches");
     let remote = sb.path().join("remote.git");
-    sb.git(sb.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+    sb.git(
+        sb.path(),
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            remote.to_str().unwrap(),
+        ],
+    );
     let p = sb.repo("r", &[("a.txt", "a\n")]);
     sb.git(&p, &["remote", "add", "origin", remote.to_str().unwrap()]);
     sb.git(&p, &["push", "-q", "-u", "origin", "main"]);
@@ -603,7 +688,10 @@ fn branches_switch_create_log_show_and_a_local_push() {
     assert!(bs.iter().any(|b| b.remote && b.name == "origin/main"));
     assert!(ide_git::refs::check_branch_name(&cli, "bad..name", &cancel).is_err());
     ide_git::refs::create_branch(&cli, "feature/x", true, &cancel).unwrap();
-    assert_eq!(sb.git(&p, &["branch", "--show-current"]).trim(), "feature/x");
+    assert_eq!(
+        sb.git(&p, &["branch", "--show-current"]).trim(),
+        "feature/x"
+    );
     ide_git::refs::switch(&cli, "main", false, &cancel).unwrap();
     assert_eq!(sb.git(&p, &["branch", "--show-current"]).trim(), "main");
     // A dirty file the switch would overwrite: git refuses and says why.
@@ -623,7 +711,11 @@ fn branches_switch_create_log_show_and_a_local_push() {
     assert_eq!(file_log.len(), 2);
     let shown = ide_git::refs::show(&cli, &log[0].id, &cancel).unwrap();
     assert_eq!(shown.message, "Ahead");
-    assert!(shown.patch.starts_with("diff --git a/a.txt b/a.txt"), "{}", shown.patch);
+    assert!(
+        shown.patch.starts_with("diff --git a/a.txt b/a.txt"),
+        "{}",
+        shown.patch
+    );
     assert!(shown.patch.contains("-a\n+b\n"));
     // Push, as the terminal would run it (pipe mode here), to the local bare remote.
     let remotes = ide_git::refs::remotes(&cli, &cancel).unwrap();
@@ -660,8 +752,7 @@ fn the_service_sees_commands_run_through_ide_git() {
     })
     .unwrap();
     let first = loop {
-        if let ide_git::GitUpdate::Status(s) = rx.recv_timeout(Duration::from_secs(60)).unwrap()
-        {
+        if let ide_git::GitUpdate::Status(s) = rx.recv_timeout(Duration::from_secs(60)).unwrap() {
             break s;
         }
     };

@@ -76,6 +76,42 @@ impl LineSelection {
         self.normalise();
     }
 
+    /// The changed lines an editor selection of new-side lines `first..=last` (1-based)
+    /// touches: the added lines in the range, and the removed lines that sat right above,
+    /// inside or right below it (a deletion between lines 4 and 5 goes with either).
+    pub fn rows(diff: &FileDiff, first: u32, last: u32) -> LineSelection {
+        let (first, last) = (first.min(last), first.max(last));
+        let mut s = LineSelection::new();
+        for h in diff.hunks() {
+            // The new line above the current position (0: the top of the file); git puts a
+            // deletion-only hunk's `new_start` on the line before it.
+            let mut above = if h.new_len == 0 {
+                h.new_start
+            } else {
+                h.new_start.saturating_sub(1)
+            };
+            for l in diff.lines().get(h.lines.clone()).unwrap_or_default() {
+                match (l.kind, l.old_line, l.new_line) {
+                    (LineKind::Added, _, Some(n)) => {
+                        if (first..=last).contains(&n) {
+                            s.new.push(n);
+                        }
+                        above = n;
+                    }
+                    (LineKind::Removed, Some(o), _) => {
+                        if above + 1 >= first && above <= last {
+                            s.old.push(o);
+                        }
+                    }
+                    (_, _, Some(n)) => above = n,
+                    _ => {}
+                }
+            }
+        }
+        s.normalise();
+        s
+    }
+
     /// Adds old line `n` (when it is a removed line, it takes part).
     pub fn add_old(&mut self, n: u32) {
         self.old.push(n);
@@ -133,6 +169,29 @@ pub fn hunk_at_new_line(diff: &FileDiff, row: u32) -> Option<usize> {
             hs.iter()
                 .position(|h| h.new_len == 0 && (row == h.new_start || row == h.new_start + 1))
         })
+}
+
+/// The old-side line that new-side line `row` (1-based) stands for: the same line moved by
+/// the hunks above it, or the hunk's first old line when `row` is one of its added lines
+/// (an editor line → its line in the index, to find the staged hunk there).
+pub fn old_line_of(diff: &FileDiff, row: u32) -> u32 {
+    let mut delta: i64 = 0;
+    for h in diff.hunks() {
+        let new_end = h.new_start + h.new_len;
+        if h.new_len > 0 && row >= h.new_start && row < new_end {
+            return h.old_start.max(1);
+        }
+        let past = if h.new_len == 0 {
+            row > h.new_start
+        } else {
+            row >= new_end
+        };
+        if !past {
+            break;
+        }
+        delta += i64::from(h.old_len) - i64::from(h.new_len);
+    }
+    (i64::from(row) + delta).max(1) as u32
 }
 
 /// The old text with the chosen changes applied (`invert = false`: what staging the
@@ -267,13 +326,7 @@ pub fn unstage_selection(
         let r = rel.to_str_lossy();
         // `-f`: only the index entry goes (`--cached`), whatever the file holds.
         let args = ["rm", "--cached", "-f", "-q", "--", r.as_ref()];
-        cli.run_ok(
-            Access::Write,
-            &literal(&args),
-            None,
-            WRITE_TIMEOUT,
-            cancel,
-        )?;
+        cli.run_ok(Access::Write, &literal(&args), None, WRITE_TIMEOUT, cancel)?;
         return Ok(());
     }
     let mut text = text;
@@ -470,12 +523,7 @@ pub fn stage_paths(cli: &GitCli, paths: &[BString], cancel: &Cancel) -> Result<(
     if paths.is_empty() {
         return Ok(());
     }
-    let args = literal(&[
-        "add",
-        "-A",
-        "--pathspec-from-file=-",
-        "--pathspec-file-nul",
-    ]);
+    let args = literal(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]);
     cli.run_ok(
         Access::Write,
         &args,
@@ -576,6 +624,34 @@ mod tests {
     }
 
     #[test]
+    fn new_lines_map_to_old_ones() {
+        let diff = d("1\n2\n3\n5\n6\n", "1\nTWO\n3\n4\n6\n", 0);
+        assert_eq!(old_line_of(&diff, 3), 3);
+        assert_eq!(old_line_of(&diff, 5), 5);
+        let diff = d("a\nb\n", "a\nx\ny\nb\n", 0);
+        assert_eq!(old_line_of(&diff, 4), 2);
+        assert_eq!(old_line_of(&diff, 2), 1);
+        let diff = d("a\nx\ny\nb\n", "a\nb\n", 0);
+        assert_eq!(old_line_of(&diff, 2), 4);
+        assert_eq!(old_line_of(&diff, 1), 1);
+    }
+
+    #[test]
+    fn editor_rows_pick_their_changes() {
+        // Line 2 changed, line 4 inserted, old line 5 deleted (between new 5 and 6).
+        let diff = d("1\n2\n3\n5\n6\n", "1\nTWO\n3\n4\n6\n", 0);
+        let s = LineSelection::rows(&diff, 2, 2);
+        assert_eq!(m(&diff, &s, false), "1\nTWO\n3\n5\n6\n");
+        let s = LineSelection::rows(&diff, 4, 4);
+        assert_eq!(m(&diff, &s, false), "1\n2\n3\n4\n6\n");
+        // Line 1 alone touches the removal of old 2 (right below it), nothing else.
+        let s = LineSelection::rows(&diff, 1, 1);
+        assert_eq!(m(&diff, &s, false), "1\n3\n5\n6\n");
+        let s = LineSelection::rows(&diff, 5, 1);
+        assert_eq!(m(&diff, &s, false), "1\nTWO\n3\n4\n6\n");
+    }
+
+    #[test]
     fn all_or_nothing_gives_either_side() {
         for (old, new) in [
             ("a\nb\nc\n", "a\nB\nc\nd\n"),
@@ -583,7 +659,10 @@ mod tests {
             ("x\ny\n", ""),
             ("x", "x\n"),
             ("a\nb", "a\nc"),
-            ("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", "0\n1\n2\n3\n4\nfive\n6\n7\n8\n9\n10\n11\n"),
+            (
+                "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+                "0\n1\n2\n3\n4\nfive\n6\n7\n8\n9\n10\n11\n",
+            ),
         ] {
             for ctx in [0, 3] {
                 let diff = d(old, new, ctx);

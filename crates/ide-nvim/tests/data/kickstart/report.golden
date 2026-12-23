@@ -1,6 +1,6 @@
 Neovim import report
 Source: Neovim 0.13.0 · vim.pack · 19 plugins
-Mappings: 26 mapped to an action, 4 imported as keys, 54 skipped
+Mappings: 34 mapped to an action, 4 imported as keys, 46 skipped
 Left out: 82 Neovim defaults, 35 plugin-internal (<Plug>), 0 which-key groups, 1 select/terminal mode only, 8 options at Neovim's default
 
 ## Leader and options
@@ -22,11 +22,19 @@ Left out: 82 Neovim defaults, 35 plugin-internal (<Plug>), 0 which-key groups, 1
 [x] n    <leader>hD  → OpenChanges  "git [D]iff against last commit"  (init.lua:394)
 [x] n    <leader>hQ  → ShowChanges  "git hunk [Q]uickfix list (all files in repo)"  (init.lua:395)
       ≈ Changes lists the changed files
+[x] n    <leader>hR  → DiscardFile  "git [R]eset buffer"  (gitsigns.nvim)
+[x] n    <leader>hS  → StageFile  "git [S]tage buffer"  (gitsigns.nvim)
+[x] n    <leader>hb  → BlameLine  "git [b]lame line"  (init.lua:392)
+      ≈ opens the commit that last changed the line (message and diff), not a popup
 [x] n    <leader>hd  → OpenChanges  "git [d]iff against index"  (gitsigns.nvim)
 [x] n    <leader>hi  → OpenChanges  "git preview hunk [i]nline"  (gitsigns.nvim)
 [x] n    <leader>hp  → OpenChanges  "git [p]review hunk"  (gitsigns.nvim)
 [x] n    <leader>hq  → ShowChanges  "git hunk [q]uickfix list (all changes in this file)"  (gitsigns.nvim)
       ≈ Changes lists the changed files
+[x] n    <leader>hr  → DiscardHunk  "git [r]eset hunk"  (gitsigns.nvim)
+[x] x    <leader>hr  → DiscardHunk  "git [r]eset hunk"  (init.lua:384)
+[x] n    <leader>hs  → StageHunk  "git [s]tage hunk"  (gitsigns.nvim)
+[x] x    <leader>hs  → StageHunk  "git [s]tage hunk"  (init.lua:383)
 [x] n    <leader>q  → ToggleProblems  "Open diagnostic [Q]uickfix list"  (Neovim)
 [x] n    <leader>s.  → QuickOpen  "[S]earch Recent Files ("." for repeat)"  (telescope.nvim)
       ≈ Go to File: Iridis has no recent-files list yet
@@ -42,6 +50,8 @@ Left out: 82 Neovim defaults, 35 plugin-internal (<Plug>), 0 which-key groups, 1
       same as Iridis's default
 [x] nx   <leader>sw  → FindInProject  "[S]earch current [W]ord"  (telescope.nvim)
       ≈ Find in Project: type or paste the word (it does not search the word under the cursor yet)
+[x] n    <leader>tb  → ToggleBlame  "[T]oggle git show [b]lame line"  (gitsigns.nvim)
+      ≈ shows the blame of every line in a gutter, not the cursor line's at its end
 [x] n    [c  → PreviousChange  "Jump to previous git [c]hange"  (init.lua:374)
       same as Iridis's default
 [x] n    ]c  → NextChange  "Jump to next git [c]hange"  (init.lua:366)
@@ -62,18 +72,10 @@ Left out: 82 Neovim defaults, 35 plugin-internal (<Plug>), 0 which-key groups, 1
 
 ## Skipped
 [ ] n    <leader>/  skipped: Iridis has no fuzzy search in the current file; use / in Vim mode  "[/] Fuzzily search in current buffer"  (init.lua:602)
-[ ] n    <leader>hR  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [R]eset buffer"  (gitsigns.nvim)
-[ ] n    <leader>hS  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [S]tage buffer"  (gitsigns.nvim)
-[ ] n    <leader>hb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "git [b]lame line"  (init.lua:392)
-[ ] n    <leader>hr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [r]eset hunk"  (gitsigns.nvim)
-[ ] x    <leader>hr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [r]eset hunk"  (init.lua:384)
-[ ] n    <leader>hs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [s]tage hunk"  (gitsigns.nvim)
-[ ] x    <leader>hs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "git [s]tage hunk"  (init.lua:383)
 [ ] n    <leader>sh  skipped: Neovim's help; Iridis's docs are in the hover and the Elixir guides  "[S]earch [H]elp"  (telescope.nvim)
 [ ] n    <leader>sn  skipped: searches your Neovim config files  "[S]earch [N]eovim files"  (init.lua:625)
 [ ] n    <leader>sr  skipped: Iridis's pickers do not resume yet  "[S]earch [R]esume"  (telescope.nvim)
 [ ] n    <leader>ss  skipped: a picker Iridis has no equivalent for  "[S]earch [S]elect Telescope"  (telescope.nvim)
-[ ] n    <leader>tb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "[T]oggle git show [b]lame line"  (gitsigns.nvim)
 [ ] n    <leader>tw  skipped: Iridis has no setting for this gitsigns display yet  "[T]oggle git intra-line [w]ord diff"  (gitsigns.nvim)
 [ ] c    <C-Space>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Show"  (blink.cmp)
 [ ] c    <C-e>  skipped: completion and snippet keys stay Iridis's (its completion menu handles them)  "blink.cmp: Cancel"  (blink.cmp)

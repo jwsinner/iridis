@@ -62,6 +62,8 @@ pub use format_flow::set_vim_setting;
 mod generators_flow;
 #[path = "workspace_git.rs"]
 mod git_flow;
+#[path = "workspace_git_ops.rs"]
+mod git_ops_flow;
 #[path = "workspace_hex.rs"]
 mod hex_flow;
 #[path = "workspace_index.rs"]
@@ -304,6 +306,7 @@ impl Workspace {
     ) -> Self {
         crate::file_tree::bind_keys(cx);
         crate::diff_view::bind_keys(cx);
+        crate::git_ui::changes::bind_keys(cx);
         crate::hex_ui::detail::bind_keys(cx);
         crate::hex_ui::fetch::bind_keys(cx);
         crate::hex_ui::remove::bind_keys(cx);
@@ -418,6 +421,7 @@ impl Workspace {
                         this.hex_file_changed(path, cx);
                         this.fetch_saved(path, window, cx);
                         this.iterate_saved(path, cx);
+                        this.git_blame_saved(path, window, cx);
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -460,6 +464,9 @@ impl Workspace {
                         window,
                         cx,
                     ),
+                    EditorsEvent::BlameCommit(path, id) => {
+                        this.git_show_commit(id.clone(), Some(path.clone()), window, cx)
+                    }
                     EditorsEvent::Compare(path) => this.open_compare(path.clone(), window, cx),
                     EditorsEvent::SessionChanged => {
                         this.save_session(cx);
@@ -1459,6 +1466,8 @@ impl Workspace {
             PickerMode::Refactor => return,
             // Built from the targets (`live_flow`).
             PickerMode::EvalTarget => return,
+            // Read from git off the UI thread (`git_ops_flow`).
+            PickerMode::Branches | PickerMode::GitLog => return,
         };
         self.show_picker(mode, source, window, cx);
     }
@@ -1479,8 +1488,13 @@ impl Workspace {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
                 PickerEvent::Disabled(why) => {
                     // In a restricted folder the reason is trust: ask (ADR 0455).
-                    if !matches!(mode, PickerMode::Refactor | PickerMode::EvalTarget)
-                        && !this.trust_ui.trusted
+                    if !matches!(
+                        mode,
+                        PickerMode::Refactor
+                            | PickerMode::EvalTarget
+                            | PickerMode::Branches
+                            | PickerMode::GitLog
+                    ) && !this.trust_ui.trusted
                         && this.root.is_some()
                     {
                         this.close_picker(window, cx);
@@ -1519,6 +1533,7 @@ impl Workspace {
                 self.open_file(path.to_path_buf(), Some(line), window, cx)
             }
             Payload::EvalTarget(i) => self.live_pick_target(i, window, cx),
+            Payload::Git(pick) => self.git_pick(pick, window, cx),
             Payload::Command(i) => {
                 let action = (actions::COMMANDS[i].action)();
                 // Dispatch from the workspace root so the handlers below see it regardless of
@@ -1950,6 +1965,7 @@ impl Render for Workspace {
                 }),
             )
             .map(|el| refactor_flow::on_actions(el, cx))
+            .map(|el| git_ops_flow::on_actions(el, cx))
             .map(|el| learn_flow::on_actions(el, cx))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
             // Formatting commands, like the editor commands below, give the editor its

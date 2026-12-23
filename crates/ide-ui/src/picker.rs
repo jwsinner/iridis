@@ -34,6 +34,8 @@ pub enum Payload {
     Symbol(Arc<Path>, u32),
     /// Evaluate Selection's target (C-20): 0 automatic, then the targets in order.
     EvalTarget(u8),
+    /// A branch, Create Branch… or a commit of the log (C-09b).
+    Git(crate::git_ui::GitPick),
 }
 
 /// One row.
@@ -197,6 +199,10 @@ pub enum PickerMode {
     Refactor,
     /// Where Evaluate Selection runs (C-20).
     EvalTarget,
+    /// Git: Switch Branch… (C-09b).
+    Branches,
+    /// Git: Log and File History (C-09b).
+    GitLog,
 }
 
 /// Emitted to the workspace.
@@ -247,6 +253,8 @@ impl Picker {
             PickerMode::Symbols => "Go to module or function…  (e.g. acc dep)",
             PickerMode::Refactor => "Refactor…",
             PickerMode::EvalTarget => "Evaluate Selection runs in…",
+            PickerMode::Branches => "Switch to branch…",
+            PickerMode::GitLog => "Show commit…",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(
@@ -542,6 +550,8 @@ impl Render for Picker {
                                 PickerMode::Symbols => "symbols · syntactic",
                                 PickerMode::Refactor => "refactorings at the cursor",
                                 PickerMode::EvalTarget => "evaluation targets",
+                                PickerMode::Branches => "branches",
+                                PickerMode::GitLog => "commits",
                             })
                             .child(div().ml_auto().child(if matching > count {
                                 format!("top {count} of {matching} matches · {total}")

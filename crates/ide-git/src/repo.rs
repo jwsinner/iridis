@@ -50,7 +50,8 @@ pub enum ErrorKind {
 }
 
 impl GitError {
-    pub(crate) fn new(message: impl Into<String>) -> GitError {
+    /// An error with `message` ([`ErrorKind::Other`]).
+    pub fn new(message: impl Into<String>) -> GitError {
         GitError {
             message: message.into(),
             kind: ErrorKind::Other,

@@ -13,27 +13,29 @@ pub mod guard;
 mod lines;
 pub mod markers;
 mod myers;
+pub mod refs;
 mod repo;
 pub mod service;
 pub mod statcache;
 pub mod status;
 mod untracked;
-pub mod refs;
 pub mod write;
 
-pub use diff::{DiffOptions, FileDiff, NewSide, diff_file};
-pub use markers::{BaseLines, ByteChange, Hunk, LineMarkers, Marker, MarkerKind};
 pub use blame::{Blame, BlameCommit, BlameLine};
 pub use cli::{Cancel, Git, GitCli, RunOptions};
 pub use commit::{CommitRequest, Committed};
+pub use diff::{DiffOptions, FileDiff, NewSide, diff_file};
+/// Repository-relative paths are byte strings (git does not require UTF-8 names).
+pub use gix::bstr::{BStr, BString};
+pub use markers::{BaseLines, ByteChange, Hunk, LineMarkers, Marker, MarkerKind};
 pub use refs::{Branch, CommitDetail, LogEntry, RemoteOp};
-pub use write::LineSelection;
 pub use repo::{
-    Base, BaseRead, BaseSide, Discovery, ErrorKind, GitError, MAX_BASE_BYTES, ObjectId, OpenOptions, Repo,
-    RepoInfo, RepoKind,
+    Base, BaseRead, BaseSide, Discovery, ErrorKind, GitError, MAX_BASE_BYTES, ObjectId,
+    OpenOptions, Repo, RepoInfo, RepoKind,
 };
 pub use service::{GitService, GitUpdate, ServiceConfig};
 pub use status::{
     Change, Conflict, Counts, Entry, EntryKind, FileState, Head, Operation, Refresh, Status,
     StatusEngine, StatusOptions, Submodules, Untracked, Upstream,
 };
+pub use write::LineSelection;

@@ -242,6 +242,54 @@ impl Editors {
         self.tabs.iter().map(|t| t.path.clone()).collect()
     }
 
+    /// The open file at `path` has unsaved edits.
+    pub fn tab_dirty(&self, path: &Path) -> bool {
+        self.tabs.iter().any(|t| t.path == path && t.dirty)
+    }
+
+    /// The active tab's selected lines, one-based and inclusive (the cursor's line twice
+    /// without a selection; a selection ending at a line's start leaves that line out).
+    pub fn selected_rows(&self, cx: &App) -> Option<(u32, u32)> {
+        let tab = self.active()?;
+        let s = tab.state.read(cx);
+        let rope = s.text();
+        let sel = s.selected_range();
+        let lt = ide_doc::ropey::LineType::LF;
+        let first = rope.byte_to_line_idx(sel.start.min(rope.len()), lt);
+        let mut last = rope.byte_to_line_idx(sel.end.min(rope.len()), lt);
+        if sel.end > sel.start && last > first && rope.line_to_byte_idx(last, lt) == sel.end {
+            last -= 1;
+        }
+        Some((first as u32 + 1, last as u32 + 1))
+    }
+
+    /// Replaces `range` of the open file at `path` with `text` as one edit (one undo step),
+    /// if its text is still `expected`. Discard Hunk in the editor (C-09b).
+    pub fn replace_in(
+        &mut self,
+        path: &Path,
+        expected: &Rope,
+        range: std::ops::Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.path == path) else {
+            return false;
+        };
+        if tab.read_only || self.store.get(tab.doc).is_none_or(|d| d.rope() != expected) {
+            return false;
+        }
+        let state = tab.state.clone();
+        let caret = range.start;
+        state.update(cx, |s, cx| {
+            s.set_selected_range(range, cx);
+            s.replace(text.to_owned(), window, cx);
+            s.set_selected_range(caret..caret, cx);
+        });
+        true
+    }
+
     /// "Next Change" / "Previous Change" in the active tab (wrapping around). Returns
     /// whether there was one.
     pub fn goto_change(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {

@@ -92,37 +92,66 @@ pub fn squash(s: &str) -> String {
 const OPEN_TABS: &str =
     "Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)";
 const RECENT: &str = "Go to File: Iridis has no recent-files list yet";
-const BLAME: &str = "git blame comes with C-09b (git: stage, commit, blame, branches)";
-const STAGE: &str = "staging hunks comes with C-09b (git: stage, commit, blame, branches)";
-const GIT_LOG: &str = "Iridis has no git log view yet";
+const BLAME_LINE: &str =
+    "opens the commit that last changed the line (message and diff), not a popup";
+const LOG_LINE: &str = "opens the commit that last changed the line, not the line's whole log";
+const UNDO_STAGE: &str = "unstages the hunk at the cursor, not the last one staged";
 
 /// The rules, most specific first.
 pub const RULES: &[Rule] = &[
     // --- Things that look like a match below but are not -------------------------------
+    // Git (C-09b; ADR 0827): the line's log and blame before the plain log and blame.
+    r(
+        &["snacks.picker.git_log_line"],
+        approx("BlameLine", LOG_LINE),
+    ),
+    r(
+        &["toggle_current_line_blame"],
+        approx(
+            "ToggleBlame",
+            "shows the blame of every line in a gutter, not the cursor line's at its end",
+        ),
+    ),
     r(
         &[
             "~blame line",
-            "~git blame",
             "snacks.git.blame_line",
-            "=git blame",
+            "blame_line",
             "=gitsigns blame_line",
-            "=gitsigns blame",
         ],
-        miss(BLAME),
+        approx("BlameLine", BLAME_LINE),
+    ),
+    r(
+        &[
+            "~blame buffer",
+            "~git blame",
+            "gs.blame",
+            "gitsigns.blame",
+            "=git blame",
+            "=gitsigns blame",
+            "=gblame",
+        ],
+        a("ToggleBlame"),
+    ),
+    r(
+        &[
+            "snacks.picker.git_log_file",
+            "=telescope git_bcommits",
+            "builtin.git_bcommits",
+            "=fzflua git_bcommits",
+        ],
+        a("FileHistory"),
     ),
     r(
         &[
             "snacks.picker.git_log",
             "=telescope git_commits",
-            "=telescope git_bcommits",
             "builtin.git_commits",
-            "builtin.git_bcommits",
             "=fzflua git_commits",
-            "=fzflua git_bcommits",
             "=gclog",
             "=git log",
         ],
-        miss(GIT_LOG),
+        a("GitLog"),
     ),
     r(
         &[
@@ -131,7 +160,7 @@ pub const RULES: &[Rule] = &[
             "=telescope git_branches",
             "=fzflua git_branches",
         ],
-        miss("switching branches comes with C-09b"),
+        a("SwitchBranch"),
     ),
     r(
         &[
@@ -218,16 +247,11 @@ pub const RULES: &[Rule] = &[
         &["noice.lsp'.scroll", "noice.lsp.scroll"],
         miss("scrolls Noice's LSP popups; Ctrl-f and Ctrl-b keep scrolling the editor"),
     ),
-    r(
-        &[
-            "~stage hunk",
-            "~reset hunk",
-            "~stage buffer",
-            "~reset buffer",
-            "~undo stage",
-        ],
-        miss(STAGE),
-    ),
+    r(&["~undo stage"], approx("UnstageHunk", UNDO_STAGE)),
+    r(&["~stage hunk"], a("StageHunk")),
+    r(&["~reset hunk"], a("DiscardHunk")),
+    r(&["~stage buffer"], a("StageFile")),
+    r(&["~reset buffer"], a("DiscardFile")),
     r(
         &[
             "builtin.grep_string",
@@ -631,26 +655,33 @@ pub const RULES: &[Rule] = &[
         &["nav_hunk'first'", "nav_hunk'last'"],
         miss("Iridis has no first/last change jump; use ]h and [h"),
     ),
+    r(&["undo_stage_hunk"], approx("UnstageHunk", UNDO_STAGE)),
+    r(&["stage_hunk", "=gitsigns stage_hunk"], a("StageHunk")),
+    r(&["reset_hunk", "=gitsigns reset_hunk"], a("DiscardHunk")),
+    r(
+        &["stage_buffer", "=gitsigns stage_buffer", "=gwrite"],
+        a("StageFile"),
+    ),
+    r(
+        &["reset_buffer", "=gitsigns reset_buffer", "=gread"],
+        a("DiscardFile"),
+    ),
+    r(&["=git commit"], a("GitCommit")),
+    r(&["=git push"], a("GitPush")),
+    r(&["=git pull"], a("GitPull")),
+    r(&["=git fetch"], a("GitFetch")),
     r(
         &[
-            "stage_hunk",
-            "reset_hunk",
-            "stage_buffer",
-            "reset_buffer",
-            "undo_stage_hunk",
             "=gitsigns stage",
             "=gitsigns reset",
-            "=gwrite",
-            "=gread",
             "=git add",
-            "=git commit",
-            "=git push",
-            "=git pull",
             "=git checkout",
         ],
-        miss(STAGE),
+        miss(
+            "a fugitive or gitsigns command line; the Git: commands in the palette stage, discard and switch",
+        ),
     ),
-    r(&["blame", "=git blame", "=gblame"], miss(BLAME)),
+    r(&["blame", "=git blame", "=gblame"], a("ToggleBlame")),
     r(&["select_hunk"], miss("Iridis has no hunk text object yet")),
     r(
         &[
@@ -1207,7 +1238,7 @@ pub const RULES: &[Rule] = &[
         miss("Iridis has no setting for this toggle yet"),
     ),
     // --- Last resort: what the description says ------------------------------------
-    r(&["~blame"], miss(BLAME)),
+    r(&["~blame"], a("ToggleBlame")),
     r(
         &[
             "~find files",
@@ -1449,10 +1480,18 @@ mod tests {
         assert_eq!(action(&cmd("Neotree toggle")), Some("ToggleNavigator"));
         assert_eq!(action(&cmd("Neotree reveal")), Some("RevealActiveFile"));
         assert_eq!(action(&cmd("Git")), Some("ShowChanges"));
-        assert!(matches!(
-            cmd("Git blame").rule().unwrap().to,
-            To::Missing(_)
-        ));
+        // `:Git` alone is CHANGES; `:Git blame` is not taken by it (C-09b: the blame gutter).
+        assert_eq!(action(&cmd("Git blame")), Some("ToggleBlame"));
+        assert_eq!(
+            action(&code("Snacks.picker.git_log_line()")),
+            Some("BlameLine")
+        );
+        assert_eq!(
+            action(&code("Snacks.picker.git_log_file()")),
+            Some("FileHistory")
+        );
+        assert_eq!(action(&code("Snacks.picker.git_log()")), Some("GitLog"));
+        assert_eq!(action(&cmd("Gitsigns stage_hunk")), Some("StageHunk"));
         assert_eq!(
             action(&cmd("Trouble diagnostics toggle")),
             Some("ToggleProblems")

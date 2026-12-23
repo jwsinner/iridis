@@ -1,5 +1,5 @@
 # >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
-# Neovim 0.13.0 · lazy.nvim · 32 plugins · 95 mapped to actions, 12 as keys, 0 options
+# Neovim 0.13.0 · lazy.nvim · 32 plugins · 106 mapped to actions, 12 as keys, 0 options
 let mapleader = ' '
 # Buffers · LazyVim
 nmap <leader>, QuickOpen
@@ -86,14 +86,38 @@ nmap <leader>fr QuickOpen
 nmap <leader>ft ShowTerminal
 # Git Diff (origin) · LazyVim
 nmap <leader>gD ShowChanges
+# Git Log (cwd) · LazyVim
+nmap <leader>gL GitLog
+# Git Blame Line · LazyVim
+nmap <leader>gb BlameLine
 # Git Diff (hunks) · LazyVim
 nmap <leader>gd ShowChanges
+# Git Current File History · LazyVim
+nmap <leader>gf FileHistory
+# Blame Buffer · LazyVim
+nmap <leader>ghB ToggleBlame
 # Diff This ~ · LazyVim
 nmap <leader>ghD OpenChanges
+# Reset Buffer · gitsigns.nvim
+nmap <leader>ghR DiscardFile
+# Stage Buffer · gitsigns.nvim
+nmap <leader>ghS StageFile
+# Blame Line · LazyVim
+nmap <leader>ghb BlameLine
 # Diff This · gitsigns.nvim
 nmap <leader>ghd OpenChanges
 # Preview Hunk Inline · gitsigns.nvim
 nmap <leader>ghp OpenChanges
+# Reset Hunk · gitsigns (when a file opens)
+nmap <leader>ghr DiscardHunk
+xmap <leader>ghr DiscardHunk
+# Stage Hunk · gitsigns (when a file opens)
+nmap <leader>ghs StageHunk
+xmap <leader>ghs StageHunk
+# Undo Stage Hunk · gitsigns.nvim
+nmap <leader>ghu UnstageHunk
+# Git Log · LazyVim
+nmap <leader>gl GitLog
 # Git Status · LazyVim
 nmap <leader>gs ShowChanges
 # Select Session · persistence.nvim (LazyVim)

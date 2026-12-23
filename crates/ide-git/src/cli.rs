@@ -691,10 +691,7 @@ mod tests {
             v("git version 2.39.3 (Apple Git-145)").map(|v| v.minor),
             Some(39)
         );
-        assert_eq!(
-            v("git version 2.45.1.windows.1").map(|v| v.patch),
-            Some(1)
-        );
+        assert_eq!(v("git version 2.45.1.windows.1").map(|v| v.patch), Some(1));
         assert_eq!(v("git version 2.30"), v("git version 2.30.0"));
         assert!(v("git version 2.25.1").unwrap() < MIN_VERSION);
         assert_eq!(v("nope"), None);

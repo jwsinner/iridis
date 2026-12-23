@@ -1,6 +1,6 @@
 Neovim import report
 Source: Neovim 0.13.0 · lazy.nvim · 32 plugins
-Mappings: 95 mapped to an action, 12 imported as keys, 162 skipped
+Mappings: 106 mapped to an action, 12 imported as keys, 151 skipped
 Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6 select/terminal mode only, 3 options at Neovim's default
 
 ## Leader and options
@@ -83,11 +83,25 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
 [x] n    <leader>ft  → ShowTerminal  "Terminal (Root Dir)"  (LazyVim)
       same as Iridis's default
 [x] n    <leader>gD  → ShowChanges  "Git Diff (origin)"  (LazyVim)
+[x] n    <leader>gL  → GitLog  "Git Log (cwd)"  (LazyVim)
+[x] n    <leader>gb  → BlameLine  "Git Blame Line"  (LazyVim)
+      ≈ opens the commit that last changed the line, not the line's whole log
 [x] n    <leader>gd  → ShowChanges  "Git Diff (hunks)"  (LazyVim)
       replaces Iridis's default OpenChanges
+[x] n    <leader>gf  → FileHistory  "Git Current File History"  (LazyVim)
+[x] n    <leader>ghB  → ToggleBlame  "Blame Buffer"  (LazyVim)
 [x] n    <leader>ghD  → OpenChanges  "Diff This ~"  (LazyVim)
+[x] n    <leader>ghR  → DiscardFile  "Reset Buffer"  (gitsigns.nvim)
+[x] n    <leader>ghS  → StageFile  "Stage Buffer"  (gitsigns.nvim)
+[x] n    <leader>ghb  → BlameLine  "Blame Line"  (LazyVim)
+      ≈ opens the commit that last changed the line (message and diff), not a popup
 [x] n    <leader>ghd  → OpenChanges  "Diff This"  (gitsigns.nvim)
 [x] n    <leader>ghp  → OpenChanges  "Preview Hunk Inline"  (gitsigns.nvim)
+[x] nx   <leader>ghr  → DiscardHunk  "Reset Hunk"  (gitsigns (when a file opens))
+[x] nx   <leader>ghs  → StageHunk  "Stage Hunk"  (gitsigns (when a file opens))
+[x] n    <leader>ghu  → UnstageHunk  "Undo Stage Hunk"  (gitsigns.nvim)
+      ≈ unstages the hunk at the cursor, not the last one staged
+[x] n    <leader>gl  → GitLog  "Git Log"  (LazyVim)
 [x] n    <leader>gs  → ShowChanges  "Git Status"  (LazyVim)
 [x] n    <leader>qS  → OpenFolder  "Select Session"  (persistence.nvim (LazyVim))
       ≈ Iridis reopens folders, not sessions
@@ -214,21 +228,10 @@ Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6
 [ ] n    <leader>fc  skipped: searches your Neovim config files  "Find Config File"  (LazyVim)
 [ ] nx   <leader>gB  skipped: Iridis cannot open a file on the git host yet  "Git Browse (open)"  (LazyVim)
 [ ] n    <leader>gI  skipped: Iridis has no GitHub pull request or issue view  "GitHub Issues (all)"  (LazyVim)
-[ ] n    <leader>gL  skipped: Iridis has no git log view yet  "Git Log (cwd)"  (LazyVim)
 [ ] n    <leader>gP  skipped: Iridis has no GitHub pull request or issue view  "GitHub Pull Requests (all)"  (LazyVim)
 [ ] n    <leader>gS  skipped: Iridis has no git stash view  "Git Stash"  (LazyVim)
 [ ] nx   <leader>gY  skipped: Iridis cannot open a file on the git host yet  "Git Browse (copy)"  (LazyVim)
-[ ] n    <leader>gb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "Git Blame Line"  (LazyVim)
-[ ] n    <leader>gf  skipped: Iridis has no git log view yet  "Git Current File History"  (LazyVim)
-[ ] n    <leader>ghB  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "Blame Buffer"  (LazyVim)
-[ ] n    <leader>ghR  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Reset Buffer"  (gitsigns.nvim)
-[ ] n    <leader>ghS  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Stage Buffer"  (gitsigns.nvim)
-[ ] n    <leader>ghb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "Blame Line"  (LazyVim)
-[ ] nx   <leader>ghr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Reset Hunk"  (gitsigns (when a file opens))
-[ ] nx   <leader>ghs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Stage Hunk"  (gitsigns (when a file opens))
-[ ] n    <leader>ghu  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Undo Stage Hunk"  (gitsigns.nvim)
 [ ] n    <leader>gi  skipped: Iridis has no GitHub pull request or issue view  "GitHub Issues (open)"  (LazyVim)
-[ ] n    <leader>gl  skipped: Iridis has no git log view yet  "Git Log"  (LazyVim)
 [ ] n    <leader>gp  skipped: Iridis has no GitHub pull request or issue view  "GitHub Pull Requests (open)"  (LazyVim)
 [ ] n    <leader>l  skipped: lazy.nvim and LazyVim's own windows: Iridis has no plugins  "Lazy"  (init.lua)
 [ ] n    <leader>n  skipped: Iridis has no notification history  "Notification History"  (LazyVim)
