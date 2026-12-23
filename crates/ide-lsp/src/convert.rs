@@ -281,6 +281,89 @@ pub(crate) fn diagnostics(
         .collect()
 }
 
+/// `(Command | CodeAction)[] | null` → code actions with their edits as byte columns
+/// (`changes` or `documentChanges`; file operations in `documentChanges` are skipped, and
+/// an action that has only those is returned without edits). Bare commands are dropped:
+/// this client runs no server command (ADR 0860).
+pub(crate) fn code_actions(
+    raw: &RawValue,
+    ctx: &mut Ctx<'_>,
+) -> Result<Vec<crate::types::CodeAction>, LspError> {
+    use crate::types::{CodeAction, FileEdits, TextEdit};
+    let r: Option<Vec<lsp::CodeActionOrCommand>> = parse(raw)?;
+    let mut out = Vec::new();
+    for a in r.unwrap_or_default() {
+        let lsp::CodeActionOrCommand::CodeAction(a) = a else {
+            continue;
+        };
+        let mut files: Vec<FileEdits> = Vec::new();
+        let mut push =
+            |u: &lsp::Uri, version: Option<i32>, edits: Vec<lsp::TextEdit>, ctx: &mut Ctx<'_>| {
+                let Some(path) = uri::uri_to_path(u.as_str()) else {
+                    return;
+                };
+                let edits = edits
+                    .into_iter()
+                    .map(|e| TextEdit {
+                        range: ctx.range(&path, e.range),
+                        new_text: e.new_text,
+                    })
+                    .collect();
+                files.push(FileEdits {
+                    path,
+                    version,
+                    edits,
+                });
+            };
+        if let Some(w) = a.edit {
+            if let Some(dc) = w.document_changes {
+                let edits: Vec<lsp::TextDocumentEdit> = match dc {
+                    lsp::DocumentChanges::Edits(es) => es,
+                    lsp::DocumentChanges::Operations(ops) => ops
+                        .into_iter()
+                        .filter_map(|o| match o {
+                            lsp::DocumentChangeOperation::Edit(e) => Some(e),
+                            lsp::DocumentChangeOperation::Op(_) => None,
+                        })
+                        .collect(),
+                };
+                for e in edits {
+                    let plain = e
+                        .edits
+                        .into_iter()
+                        .map(|x| match x {
+                            lsp::OneOf::Left(t) => t,
+                            lsp::OneOf::Right(t) => t.text_edit,
+                        })
+                        .collect();
+                    push(&e.text_document.uri, e.text_document.version, plain, ctx);
+                }
+            } else if let Some(ch) = w.changes {
+                let mut ch: Vec<_> = ch.into_iter().collect();
+                ch.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+                for (u, es) in ch {
+                    push(&u, None, es, ctx);
+                }
+            }
+        }
+        out.push(CodeAction {
+            title: a.title,
+            kind: a.kind.map(|k| k.as_str().to_owned()),
+            preferred: a.is_preferred.unwrap_or(false),
+            disabled: a.disabled.map(|d| d.reason),
+            edits: files,
+            has_command: a.command.is_some(),
+            fixes: a
+                .diagnostics
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| d.message)
+                .collect(),
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
