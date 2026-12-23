@@ -148,19 +148,31 @@ impl ParsedFile {
     pub fn do_blocks_at(&self, byte: usize, out: &mut Vec<DoBlock>) {
         out.clear();
         let byte = byte.min(self.text().len());
-        let mut node = self.tree().root_node().descendant_for_byte_range(byte, byte);
+        let mut node = self
+            .tree()
+            .root_node()
+            .descendant_for_byte_range(byte, byte);
         while let Some(n) = node {
             let block = match n.kind() {
                 "call" => {
                     let mut cursor = n.walk();
-                    let found = n.named_children(&mut cursor).find(|c| c.kind() == "do_block");
-                    found.and_then(|db| keyword_block(db, "do").map(|inner| (n.start_byte(), inner, db.end_byte())))
+                    let found = n
+                        .named_children(&mut cursor)
+                        .find(|c| c.kind() == "do_block");
+                    found.and_then(|db| {
+                        keyword_block(db, "do").map(|inner| (n.start_byte(), inner, db.end_byte()))
+                    })
                 }
-                "anonymous_function" => keyword_block(n, "fn").map(|inner| (n.start_byte(), inner, n.end_byte())),
+                "anonymous_function" => {
+                    keyword_block(n, "fn").map(|inner| (n.start_byte(), inner, n.end_byte()))
+                }
                 _ => None,
             };
             if let Some((start, inner, end)) = block {
-                out.push(DoBlock { outer: start..end, inner });
+                out.push(DoBlock {
+                    outer: start..end,
+                    inner,
+                });
             }
             node = n.parent();
         }
@@ -409,7 +421,11 @@ mod tests {
         assert!(outer[2].starts_with("def f(x) do"));
         assert!(outer[3].starts_with("defmodule A do"));
         assert_eq!(out.len(), 4);
-        assert_eq!(&SRC[out[2].inner.clone()], &SRC[SRC.find("def f(x) do").unwrap() + 11..SRC.find("\n  end\n\n  def g").unwrap() + 3]);
+        assert_eq!(
+            &SRC[out[2].inner.clone()],
+            &SRC[SRC.find("def f(x) do").unwrap() + 11
+                ..SRC.find("\n  end\n\n  def g").unwrap() + 3]
+        );
         // On `def` itself: that def's block (the call starts there), not just the module.
         p.do_blocks_at(SRC.find("def g(n)").unwrap(), &mut out);
         assert!(SRC[out[0].outer.clone()].starts_with("def g(n) when n > 1 do"));

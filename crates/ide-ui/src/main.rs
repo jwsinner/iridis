@@ -57,6 +57,7 @@ mod terminal;
 mod theme;
 mod toolchain_ui;
 mod trust;
+mod vim;
 mod whats_new;
 mod windex;
 mod window_fit;

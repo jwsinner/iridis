@@ -55,10 +55,16 @@ impl Vim {
                     let c = self.cmdline.origin.min(t.len());
                     let (mut s, mut e) = (c, c);
                     let l = t.line_of(c);
-                    while s > t.line_start(l) && t.char_at(t.prev(s)).is_some_and(|x| super::motion::is_word_char(x, extra)) {
+                    while s > t.line_start(l)
+                        && t.char_at(t.prev(s))
+                            .is_some_and(|x| super::motion::is_word_char(x, extra))
+                    {
                         s = t.prev(s);
                     }
-                    while e < t.line_end(l) && t.char_at(e).is_some_and(|x| super::motion::is_word_char(x, extra)) {
+                    while e < t.line_end(l)
+                        && t.char_at(e)
+                            .is_some_and(|x| super::motion::is_word_char(x, extra))
+                    {
                         e = t.next(e);
                     }
                     Some(t.slice(s..e))
@@ -68,7 +74,10 @@ impl Vim {
                     match c {
                         '/' => Some(self.registers.last_search.clone()),
                         ':' => Some(self.registers.last_cmd.clone()),
-                        _ => self.registers.get(name, self.options.unnamedplus, ctx.clipboard).map(|r| r.text),
+                        _ => self
+                            .registers
+                            .get(name, self.options.unnamedplus, ctx.clipboard)
+                            .map(|r| r.text),
                     }
                 }
                 _ => None,
@@ -94,8 +103,14 @@ impl Vim {
                     let s = &mut self.cmdline.text;
                     let trimmed = s.trim_end().len();
                     s.truncate(trimmed);
-                    let cut = s.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-                    let cut = if cut == s.len() { s.len().saturating_sub(1) } else { cut };
+                    let cut = s
+                        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .map_or(0, |i| i + 1);
+                    let cut = if cut == s.len() {
+                        s.len().saturating_sub(1)
+                    } else {
+                        cut
+                    };
                     while !s.is_char_boundary(cut.min(s.len())) {
                         s.pop();
                     }
@@ -154,7 +169,11 @@ impl Vim {
     }
 
     fn history_move(&mut self, kind: CmdKind, back: bool) {
-        let hist = if kind == CmdKind::Ex { &self.history } else { &self.search_history };
+        let hist = if kind == CmdKind::Ex {
+            &self.history
+        } else {
+            &self.search_history
+        };
         if hist.is_empty() {
             return;
         }
@@ -171,7 +190,12 @@ impl Vim {
     }
 
     /// The line range a command's addresses name, 0-based (`None`: an address is bad).
-    fn resolve(&mut self, ctx: &Ctx, range: &LineRange, default_all: bool) -> Option<(usize, usize)> {
+    fn resolve(
+        &mut self,
+        ctx: &Ctx,
+        range: &LineRange,
+        default_all: bool,
+    ) -> Option<(usize, usize)> {
         let t = Text::new(ctx.text);
         let cur = t.line_of(self.cmdline_origin_or_cursor());
         let one = |me: &mut Self, s: &Spec| -> Option<usize> {
@@ -222,7 +246,14 @@ impl Vim {
                     .flatten()
                     .and_then(|p| {
                         let hay = search::flat(ctx.text);
-                        search::find(&hay, &p, origin, kind == CmdKind::SearchBackward, self.options.wrapscan).map(|(r, _)| (p, r))
+                        search::find(
+                            &hay,
+                            &p,
+                            origin,
+                            kind == CmdKind::SearchBackward,
+                            self.options.wrapscan,
+                        )
+                        .map(|(r, _)| (p, r))
                     });
                 match found {
                     Some((p, r)) => {
@@ -252,7 +283,10 @@ impl Vim {
                     self.restore_highlight();
                     return;
                 };
-                let Cmd::Substitute { pattern: Some(p), .. } = &parsed.cmd else {
+                let Cmd::Substitute {
+                    pattern: Some(p), ..
+                } = &parsed.cmd
+                else {
                     self.restore_highlight();
                     return;
                 };
@@ -263,7 +297,8 @@ impl Vim {
                 self.cursor = self.cmdline.origin;
                 let lines = self.resolve(ctx, &parsed.range, false);
                 self.cursor = saved;
-                let (Some((l1, l2)), Some(pat)) = (lines, search::compile(p, self.case_rules())) else {
+                let (Some((l1, l2)), Some(pat)) = (lines, search::compile(p, self.case_rules()))
+                else {
                     return;
                 };
                 let t = Text::new(ctx.text);
@@ -293,17 +328,38 @@ impl Vim {
             };
             let cands: Vec<String> = if head.is_empty() {
                 let w = word.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
-                ex::NAMES.iter().filter(|n| n.starts_with(w)).map(|n| n.to_string()).collect()
+                ex::NAMES
+                    .iter()
+                    .filter(|n| n.starts_with(w))
+                    .map(|n| n.to_string())
+                    .collect()
             } else {
                 let cmd = head.trim();
-                if matches!(cmd, "e" | "e!" | "edit" | "edit!" | "sp" | "vsp" | "split" | "vsplit") {
+                if matches!(
+                    cmd,
+                    "e" | "e!" | "edit" | "edit!" | "sp" | "vsp" | "split" | "vsplit"
+                ) {
                     (ctx.paths)(word)
                 } else if matches!(cmd, "set" | "se") {
                     const OPTS: &[&str] = &[
-                        "ignorecase", "noignorecase", "smartcase", "nosmartcase", "hlsearch", "nohlsearch", "incsearch",
-                        "noincsearch", "wrapscan", "nowrapscan", "shiftwidth=", "clipboard=", "timeoutlen=",
+                        "ignorecase",
+                        "noignorecase",
+                        "smartcase",
+                        "nosmartcase",
+                        "hlsearch",
+                        "nohlsearch",
+                        "incsearch",
+                        "noincsearch",
+                        "wrapscan",
+                        "nowrapscan",
+                        "shiftwidth=",
+                        "clipboard=",
+                        "timeoutlen=",
                     ];
-                    OPTS.iter().filter(|o| o.starts_with(word)).map(|o| o.to_string()).collect()
+                    OPTS.iter()
+                        .filter(|o| o.starts_with(word))
+                        .map(|o| o.to_string())
+                        .collect()
                 } else {
                     Vec::new()
                 }
@@ -332,7 +388,10 @@ impl Vim {
             (Some(i), false) => (i + n - 1) % n,
         };
         self.cmdline.completion_ix = Some(ix);
-        self.cmdline.text = format!("{}{}", self.cmdline.completion_prefix, self.cmdline.completions[ix]);
+        self.cmdline.text = format!(
+            "{}{}",
+            self.cmdline.completion_prefix, self.cmdline.completions[ix]
+        );
     }
 
     /// Enter.
@@ -424,7 +483,11 @@ impl Vim {
         let t = Text::new(ctx.text);
         let _ = from_visual;
         match p.cmd {
-            Cmd::Write { all } => self.emit(Effect::Ex(if all { ExEffect::SaveAll } else { ExEffect::Save })),
+            Cmd::Write { all } => self.emit(Effect::Ex(if all {
+                ExEffect::SaveAll
+            } else {
+                ExEffect::Save
+            })),
             Cmd::Quit { force, all } => {
                 if all {
                     self.emit(Effect::Ex(ExEffect::Quit { force }));
@@ -457,7 +520,11 @@ impl Vim {
                 self.emit(Effect::Highlight(None));
             }
             Cmd::Split => self.message("Iridis has no split editors yet (:sp and :vsp)"),
-            Cmd::Substitute { pattern, replacement, flags } => {
+            Cmd::Substitute {
+                pattern,
+                replacement,
+                flags,
+            } => {
                 let Some((l1, l2)) = self.resolve(ctx, &p.range, false) else {
                     return;
                 };
@@ -470,7 +537,11 @@ impl Vim {
                 self.run_substitute(ctx, l1, l2, None, None, String::new());
             }
             Cmd::Delete { reg } | Cmd::Yank { reg } => {
-                let op = if matches!(p.cmd, Cmd::Delete { .. }) { Op::Delete } else { Op::Yank };
+                let op = if matches!(p.cmd, Cmd::Delete { .. }) {
+                    Op::Delete
+                } else {
+                    Op::Yank
+                };
                 let Some((l1, l2)) = self.resolve(ctx, &p.range, false) else {
                     return;
                 };
@@ -519,7 +590,15 @@ impl Vim {
                     .registers
                     .list()
                     .into_iter()
-                    .map(|(c, text)| format!("\"{c} {}", text.replace('\n', "^J").chars().take(40).collect::<String>()))
+                    .map(|(c, text)| {
+                        format!(
+                            "\"{c} {}",
+                            text.replace('\n', "^J")
+                                .chars()
+                                .take(40)
+                                .collect::<String>()
+                        )
+                    })
                     .collect();
                 if list.is_empty() {
                     self.message("No registers set");
@@ -537,7 +616,13 @@ impl Vim {
                 marks.sort();
                 let list: Vec<String> = marks
                     .into_iter()
-                    .map(|(c, p)| format!("{c} {}:{}", t.line_of(p.min(t.len())) + 1, t.col(p.min(t.len()))))
+                    .map(|(c, p)| {
+                        format!(
+                            "{c} {}:{}",
+                            t.line_of(p.min(t.len())) + 1,
+                            t.col(p.min(t.len()))
+                        )
+                    })
                     .collect();
                 if list.is_empty() {
                     self.message("No marks set");
@@ -554,7 +639,8 @@ impl Vim {
                     self.emit(Effect::Ex(ExEffect::Close { force }));
                 }
             }
-            Cmd::Help => self.message("Vim mode: see the Vim mode page in the docs (Help → Keys for this view)"),
+            Cmd::Help => self
+                .message("Vim mode: see the Vim mode page in the docs (Help → Keys for this view)"),
         }
     }
 
@@ -570,7 +656,8 @@ impl Vim {
             }
         };
         let at = insert_line_start(after);
-        let ends_without_newline = at == t.len() && t.len() > 0 && t.char_at(t.len() - 1) != Some('\n');
+        let ends_without_newline =
+            at == t.len() && !t.is_empty() && t.char_at(t.len() - 1) != Some('\n');
         let ins = if ends_without_newline {
             format!("\n{}", block.trim_end_matches('\n'))
         } else {
@@ -579,14 +666,21 @@ impl Vim {
         if copy {
             self.edit(ctx, at..at, ins.clone());
             let first = if ends_without_newline { at + 1 } else { at };
-            let last_line_start = first + ins.trim_end_matches('\n').rfind('\n').map_or(0, |i| i + 1) - usize::from(ends_without_newline);
+            let last_line_start = first
+                + ins.trim_end_matches('\n').rfind('\n').map_or(0, |i| i + 1)
+                - usize::from(ends_without_newline);
             self.set_cursor(last_line_start.max(first), usize::MAX);
             return;
         }
         // A move: rebuild the span from the first line touched to the last.
         let lines: Vec<String> = (0..=t.last_line()).map(|l| t.line_text(l)).collect();
         let moved: Vec<String> = lines[l1..=l2].to_vec();
-        let mut rest: Vec<String> = lines.iter().enumerate().filter(|(i, _)| *i < l1 || *i > l2).map(|(_, s)| s.clone()).collect();
+        let mut rest: Vec<String> = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i < l1 || *i > l2)
+            .map(|(_, s)| s.clone())
+            .collect();
         let pos = match after {
             None => 0,
             Some(d) if d < l1 => d + 1,
@@ -609,7 +703,8 @@ impl Vim {
             }
             b += l.len() + 1;
         }
-        let lead = rest[pos + moved.len() - 1].len() - rest[pos + moved.len() - 1].trim_start().len();
+        let lead =
+            rest[pos + moved.len() - 1].len() - rest[pos + moved.len() - 1].trim_start().len();
         self.set_cursor(b + lead, usize::MAX);
     }
 
@@ -640,7 +735,9 @@ impl Vim {
                     Ok(n) if (1..=16).contains(&n) => o.shiftwidth = n,
                     _ => self.error(format!("E487: Argument must be positive: {item}")),
                 },
-                ("clipboard" | "cb", Some(v)) => o.unnamedplus = v.split(',').any(|x| x == "unnamedplus" || x == "unnamed"),
+                ("clipboard" | "cb", Some(v)) => {
+                    o.unnamedplus = v.split(',').any(|x| x == "unnamedplus" || x == "unnamed")
+                }
                 ("timeoutlen" | "tm", Some(v)) => match v.parse::<u64>() {
                     Ok(n) => o.timeoutlen = n.min(10_000),
                     _ => self.error(format!("E521: Number required after =: {item}")),
@@ -652,7 +749,15 @@ impl Vim {
 
     /// `:s` and `&`: lines `l1..=l2`. `None`s take the last substitution's pattern and
     /// replacement; an empty pattern is the last search.
-    pub(super) fn run_substitute(&mut self, ctx: &Ctx, l1: usize, l2: usize, pat: Option<String>, rep: Option<String>, flags: String) {
+    pub(super) fn run_substitute(
+        &mut self,
+        ctx: &Ctx,
+        l1: usize,
+        l2: usize,
+        pat: Option<String>,
+        rep: Option<String>,
+        flags: String,
+    ) {
         let t = Text::new(ctx.text);
         let last = self.last_sub.clone();
         let pattern = match pat {
@@ -720,7 +825,11 @@ impl Vim {
             return;
         }
         if count_only {
-            self.message(format!("{n} match{} on {lines} line{}", if n == 1 { "" } else { "es" }, if lines == 1 { "" } else { "s" }));
+            self.message(format!(
+                "{n} match{} on {lines} line{}",
+                if n == 1 { "" } else { "es" },
+                if lines == 1 { "" } else { "s" }
+            ));
             return;
         }
         let start = span.start;
@@ -748,7 +857,10 @@ impl Vim {
         let lead = line.len() - line.trim_start().len();
         self.set_cursor(start + changed_last + lead, usize::MAX);
         if n > 2 {
-            self.message(format!("{n} substitutions on {lines} line{}", if lines == 1 { "" } else { "s" }));
+            self.message(format!(
+                "{n} substitutions on {lines} line{}",
+                if lines == 1 { "" } else { "s" }
+            ));
         }
     }
 }

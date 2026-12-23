@@ -89,7 +89,9 @@ impl Sim {
         let mut m = self.vim.mappings().clone();
         let mut leader = self.vim.leader();
         for l in lines {
-            match mapping::parse_line(l, leader, &|a| a.chars().next().is_some_and(char::is_uppercase)) {
+            match mapping::parse_line(l, leader, &|a| {
+                a.chars().next().is_some_and(char::is_uppercase)
+            }) {
                 Ok(Some(Line::Leader(k))) => leader = k,
                 Ok(Some(Line::Map(modes, mp))) => {
                     for md in modes {
@@ -127,8 +129,10 @@ impl Sim {
     fn run(&mut self) {
         loop {
             let effects = {
-                let parsed = self.parse.then(|| ide_index::ParsedFile::new(self.text.to_string()));
-                let syn = parsed.as_ref().map(syntax::Parsed);
+                let parsed = self
+                    .parse
+                    .then(|| ide_index::ParsedFile::new(self.text.to_string()));
+                let syn = parsed.as_ref().map(syntax::Parsed::new);
                 let clip = &self.clip;
                 let read_clip = || clip.borrow().clone();
                 let paths = |typed: &str| -> Vec<String> {
@@ -182,7 +186,11 @@ impl Sim {
     }
 
     fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
-        assert!(range.start <= range.end && range.end <= self.text.len(), "bad edit {range:?} on {:?}", self.text.to_string());
+        assert!(
+            range.start <= range.end && range.end <= self.text.len(),
+            "bad edit {range:?} on {:?}",
+            self.text.to_string()
+        );
         let mut s = self.text.to_string();
         assert!(s.is_char_boundary(range.start) && s.is_char_boundary(range.end));
         s.replace_range(range.clone(), text);
@@ -204,8 +212,21 @@ impl Sim {
                 assert!(c <= self.text.len(), "cursor {c} past {}", self.text.len());
                 self.cursor = c;
             }
-            Effect::Select { .. } => {
-                self.cursor = self.vim.expected.unwrap_or(self.cursor);
+            Effect::Select {
+                anchor,
+                head,
+                kind,
+                to_eol,
+            } => {
+                // The editor's caret for the selection the adapter makes.
+                let sels = super::engine::visual_selections(&self.text, anchor, head, kind, to_eol);
+                let (r, rev) = &sels[0];
+                self.cursor = if *rev { r.start } else { r.end };
+                assert!(
+                    self.vim.expects(self.cursor),
+                    "visual caret {} is not the expected one",
+                    self.cursor
+                );
             }
             Effect::Collapse { before, cap } => {
                 let fin = self.text.clone();
@@ -279,7 +300,9 @@ impl Sim {
     /// The editor typing a key (coalescing into one undo step, as the editor does).
     fn type_native(&mut self, k: Key) {
         let (range, text) = match k.code {
-            keys::Code::Char(c) if !k.ctrl && !k.alt && !k.cmd => (self.cursor..self.cursor, c.to_string()),
+            keys::Code::Char(c) if !k.ctrl && !k.alt && !k.cmd => {
+                (self.cursor..self.cursor, c.to_string())
+            }
             keys::Code::Enter => (self.cursor..self.cursor, "\n".to_owned()),
             keys::Code::Backspace if self.cursor > 0 => {
                 let s = self.text.to_string();
@@ -329,30 +352,48 @@ fn run_cases(cases: &[Case], setup: &dyn Fn(Sim) -> Sim) -> usize {
         sim.keys(keys);
         let got = sim.state();
         if got != *after {
-            failures.push(format!("{name}: {keys:?}\n    before {before:?}\n    want   {after:?}\n    got    {got:?}"));
+            failures.push(format!(
+                "{name}: {keys:?}\n    before {before:?}\n    want   {after:?}\n    got    {got:?}"
+            ));
             continue;
         }
         if sim.failed_collapses > 0 {
-            failures.push(format!("{name}: a collapse could not reach the text before the change"));
+            failures.push(format!(
+                "{name}: a collapse could not reach the text before the change"
+            ));
         }
         // One Vim change, one undo step; and `u` gives the text back.
-        let several = ["u", ".", "<C-r>", "@", "q", ":"].iter().any(|k| keys.contains(k))
+        let several = ["u", ".", "<C-r>", "@", "q", ":"]
+            .iter()
+            .any(|k| keys.contains(k))
             || keys.matches("<Esc>").count() > 1
             || keys.contains("Vj>.")
             || name.starts_with("multi:");
-        let changed = sim.text.to_string() != orig;
+        let changed = sim.text != orig;
         if changed && !several && sim.vim.mode() == Mode::Normal {
             if sim.undo.len() != 1 {
-                failures.push(format!("{name}: {} undo steps for one change", sim.undo.len()));
+                failures.push(format!(
+                    "{name}: {} undo steps for one change",
+                    sim.undo.len()
+                ));
                 continue;
             }
             sim.keys("u");
-            if sim.text.to_string() != orig {
-                failures.push(format!("{name}: undo gave {:?}, not {orig:?}", sim.text.to_string()));
+            if sim.text != orig {
+                failures.push(format!(
+                    "{name}: undo gave {:?}, not {orig:?}",
+                    sim.text.to_string()
+                ));
             }
         }
     }
-    assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), cases.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases failed:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
     cases.len()
 }
 
@@ -366,17 +407,32 @@ const MOTIONS: &[Case] = &[
     ("l", "¦abc", "l", "a¦bc"),
     ("l stops on the last character", "ab¦c", "l", "ab¦c"),
     ("j keeps the column", "ab¦cd\nefgh", "j", "abcd\nef¦gh"),
-    ("j remembers the column over a short line", "abc¦d\nef\nghij", "jj", "abcd\nef\nghi¦j"),
+    (
+        "j remembers the column over a short line",
+        "abc¦d\nef\nghij",
+        "jj",
+        "abcd\nef\nghi¦j",
+    ),
     ("k", "abc\nd¦ef", "k", "a¦bc\ndef"),
     ("3j", "¦a\nb\nc\nd", "3j", "a\nb\nc\n¦d"),
     ("j on the last line", "a\n¦b", "j", "a\n¦b"),
-    ("$ then j sticks to the end", "a¦b\nlonger", "$j", "ab\nlonge¦r"),
+    (
+        "$ then j sticks to the end",
+        "a¦b\nlonger",
+        "$j",
+        "ab\nlonge¦r",
+    ),
     ("w", "¦foo bar", "w", "foo ¦bar"),
     ("w stops at punctuation", "¦foo.bar", "w", "foo¦.bar"),
     ("W skips punctuation", "¦foo.bar baz", "W", "foo.bar ¦baz"),
     ("3w", "¦a b c d", "3w", "a b c ¦d"),
     ("w crosses lines", "fo¦o\n  bar", "w", "foo\n  ¦bar"),
-    ("w stops on an empty line", "fo¦o\n\nbar", "w", "foo\n¦\nbar"),
+    (
+        "w stops on an empty line",
+        "fo¦o\n\nbar",
+        "w",
+        "foo\n¦\nbar",
+    ),
     ("b", "foo ba¦r", "b", "foo ¦bar"),
     ("2b", "foo bar ¦baz", "2b", "¦foo bar baz"),
     ("B", "a foo.ba¦r", "B", "a ¦foo.bar"),
@@ -395,7 +451,12 @@ const MOTIONS: &[Case] = &[
     ("}", "¦a\nb\n\nc", "}", "a\nb\n¦\nc"),
     ("{", "a\n\nb\n¦c", "{", "a\n¦\nb\nc"),
     ("%", "¦(a [b] c)", "%", "(a [b] c¦)"),
-    ("% finds the bracket after the cursor", "f¦oo(bar)", "%", "foo(bar¦)"),
+    (
+        "% finds the bracket after the cursor",
+        "f¦oo(bar)",
+        "%",
+        "foo(bar¦)",
+    ),
     ("% back", "(a [b] c¦)", "%", "¦(a [b] c)"),
     ("fc", "¦abcabc", "fc", "ab¦cabc"),
     ("2fc", "¦abcabc", "2fc", "abcab¦c"),
@@ -405,7 +466,12 @@ const MOTIONS: &[Case] = &[
     ("f fails: stays", "¦abc", "fz", "¦abc"),
     ("; repeats f", "¦a,b,c,d", "f,;", "a,b¦,c,d"),
     (", reverses", "¦a,b,c,d", "f,;;,", "a,b¦,c,d"),
-    ("; after t skips the adjacent match", "¦a,b,c", "t,;", "a,¦b,c"),
+    (
+        "; after t skips the adjacent match",
+        "¦a,b,c",
+        "t,;",
+        "a,¦b,c",
+    ),
     ("H", "a\nb\n¦c", "H", "¦a\nb\nc"),
     ("L", "¦a\nb\nc", "L", "a\nb\n¦c"),
     ("M", "¦a\nb\nc", "M", "a\n¦b\nc"),
@@ -416,8 +482,18 @@ const MOTIONS: &[Case] = &[
     ("|", "¦abcd", "3|", "ab¦cd"),
     ("*", "¦foo bar foo", "*", "foo bar ¦foo"),
     ("#", "foo bar ¦foo", "#", "¦foo bar foo"),
-    ("* matches whole words", "¦foo foobar foo", "*", "foo foobar ¦foo"),
-    ("g* matches inside words", "¦foo foobar foo", "g*", "foo ¦foobar foo"),
+    (
+        "* matches whole words",
+        "¦foo foobar foo",
+        "*",
+        "foo foobar ¦foo",
+    ),
+    (
+        "g* matches inside words",
+        "¦foo foobar foo",
+        "g*",
+        "foo ¦foobar foo",
+    ),
     ("/", "¦abc xyz abc", "/xyz<CR>", "abc ¦xyz abc"),
     ("n", "¦a x a x a", "/a<CR>n", "a x a x ¦a"),
     ("N", "¦a x a x a", "/a<CR>N", "¦a x a x a"),
@@ -440,7 +516,12 @@ const MOTIONS: &[Case] = &[
 
 const OPERATORS: &[Case] = &[
     ("dw", "foo ¦bar baz", "dw", "foo ¦baz"),
-    ("dw on the line's last word", "foo ¦bar\nbaz", "dw", "foo¦ \nbaz"),
+    (
+        "dw on the line's last word",
+        "foo ¦bar\nbaz",
+        "dw",
+        "foo¦ \nbaz",
+    ),
     ("d2w", "¦a b c", "d2w", "¦c"),
     ("2dw", "¦a b c", "2dw", "¦c"),
     ("2d2w", "¦a b c d e", "2d2w", "¦e"),
@@ -455,7 +536,12 @@ const OPERATORS: &[Case] = &[
     ("dd", "a\n¦b\nc", "dd", "a\n¦c"),
     ("dd on the last line", "a\nb\n¦c", "dd", "a\n¦b"),
     ("dd on the only line", "¦abc", "dd", "¦"),
-    ("dd to the next line's first non-blank", "¦a\n  b", "dd", "  ¦b"),
+    (
+        "dd to the next line's first non-blank",
+        "¦a\n  b",
+        "dd",
+        "  ¦b",
+    ),
     ("3dd", "¦a\nb\nc\nd", "3dd", "¦d"),
     ("dj", "¦a\nb\nc", "dj", "¦c"),
     ("dk", "a\nb\n¦c", "dk", "¦a"),
@@ -479,7 +565,12 @@ const OPERATORS: &[Case] = &[
     ("cw keeps the space", "¦foo bar", "cw<Esc>", "¦ bar"),
     ("c2w", "¦a b c", "c2wx<Esc>", "¦x c"),
     ("ce", "¦foo bar", "ceX<Esc>", "¦X bar"),
-    ("cc keeps the indent", "  fo¦o\nb", "ccbar<Esc>", "  ba¦r\nb"),
+    (
+        "cc keeps the indent",
+        "  fo¦o\nb",
+        "ccbar<Esc>",
+        "  ba¦r\nb",
+    ),
     ("C", "fo¦o bar", "CX<Esc>", "fo¦X"),
     ("s", "¦abc", "sX<Esc>", "¦Xbc"),
     ("3s", "¦abcd", "3sX<Esc>", "¦Xd"),
@@ -498,21 +589,46 @@ const OPERATORS: &[Case] = &[
     ("multi: dd p swaps lines", "¦a\nb", "ddp", "b\n¦a"),
     ("multi: xp swaps characters", "¦ab", "xp", "b¦a"),
     ("3p", "¦a", "yl3p", "aaa¦a"),
-    ("p a multi-line charwise yank", "¦ab\ncd", "vjy$p", "ab¦ab\nc\ncd"),
-    ("multi: gp leaves the cursor after", "¦a\nb", "yygpix<Esc>", "a\na\n¦xb"),
+    (
+        "p a multi-line charwise yank",
+        "¦ab\ncd",
+        "vjy$p",
+        "ab¦ab\nc\ncd",
+    ),
+    (
+        "multi: gp leaves the cursor after",
+        "¦a\nb",
+        "yygpix<Esc>",
+        "a\na\n¦xb",
+    ),
     ("named register", "¦foo bar", "\"ayiww\"aP", "foo fo¦obar"),
     ("uppercase appends", "¦a b", "\"ayiww\"Ayiw\"ap", "a ba¦b"),
     ("multi: black hole", "¦a b", "yiww\"_dwP", "a¦a "),
     ("multi: 0 keeps the yank", "¦a b", "yiwwdiw\"0P", "a¦a "),
-    ("multi: 1 gets line deletes", "¦a\nb\nc", "dddd\"2p", "c\n¦a"),
+    (
+        "multi: 1 gets line deletes",
+        "¦a\nb\nc",
+        "dddd\"2p",
+        "c\n¦a",
+    ),
     (">>", "¦a\nb", ">>", "  ¦a\nb"),
     ("3>>", "¦a\nb\nc", "3>>", "  ¦a\n  b\n  c"),
     ("<<", "    ¦a", "<<", "  ¦a"),
     (">j", "¦a\nb\nc", ">j", "  ¦a\n  b\nc"),
     (">ip", "¦a\nb\n\nc", ">ip", "  ¦a\n  b\n\nc"),
     (">> leaves blank lines", "¦a\n\nb", "3>>", "  ¦a\n\n  b"),
-    ("== indents the line", "def f do\n¦x\nend", "==", "def f do\n  ¦x\nend"),
-    ("=G indents the rest", "¦def f do\nx\ncase x do\n1 -> :a\nend\nend", "=G", "¦def f do\n  x\n  case x do\n    1 -> :a\n  end\nend"),
+    (
+        "== indents the line",
+        "def f do\n¦x\nend",
+        "==",
+        "def f do\n  ¦x\nend",
+    ),
+    (
+        "=G indents the rest",
+        "¦def f do\nx\ncase x do\n1 -> :a\nend\nend",
+        "=G",
+        "¦def f do\n  x\n  case x do\n    1 -> :a\n  end\nend",
+    ),
     ("gUiw", "¦foo bar", "gUiw", "¦FOO bar"),
     ("guu", "¦FOO Bar", "guu", "¦foo bar"),
     ("gUU to the line start", "f¦oo", "gUU", "¦FOO"),
@@ -530,7 +646,12 @@ const OPERATORS: &[Case] = &[
     ("J before )", "¦foo(\n)", "J", "foo(¦)"),
     ("<C-a>", "x ¦9 y", "<C-a>", "x 1¦0 y"),
     ("<C-x> to a negative", "¦x 1", "3<C-x>", "x -¦2"),
-    ("<C-a> finds the number after the cursor", "¦abc 41", "<C-a>", "abc 4¦2"),
+    (
+        "<C-a> finds the number after the cursor",
+        "¦abc 41",
+        "<C-a>",
+        "abc 4¦2",
+    ),
     ("gcc comments the line", "  ¦x = 1", "gcc", "  ¦# x = 1"),
     ("gcc uncomments", "  ¦# x = 1", "gcc", "  ¦x = 1"),
     ("gcj", "¦a\nb\nc", "gcj", "¦# a\n# b\nc"),
@@ -552,7 +673,12 @@ const INSERT: &[Case] = &[
     ("Backspace", "¦", "iab<BS>c<Esc>", "a¦c"),
     ("<C-h>", "¦", "iab<C-h>c<Esc>", "a¦c"),
     ("<C-w>", "¦", "ifoo bar<C-w>x<Esc>", "foo ¦x"),
-    ("<C-u> deletes what was typed", "¦x", "Afoo<C-u>y<Esc>", "x¦y"),
+    (
+        "<C-u> deletes what was typed",
+        "¦x",
+        "Afoo<C-u>y<Esc>",
+        "x¦y",
+    ),
     ("<C-r> puts a register", "¦ab", "yiwA<C-r>\"<Esc>", "aba¦b"),
     ("<C-r>a", "¦ab", "\"ayiwA-<C-r>a<Esc>", "ab-a¦b"),
     ("<C-o> runs one command", "¦ab", "A<C-o>0X<Esc>", "¦Xab"),
@@ -568,7 +694,12 @@ const INSERT: &[Case] = &[
     ("Tab inserts spaces", "¦", "i<Tab>x<Esc>", "  ¦x"),
     ("left arrow in insert", "¦ab", "A<Left>x<Esc>", "a¦xb"),
     ("insert stays insert", "¦a", "ix", "x¦a <INSERT>"),
-    ("gi inserts where insert stopped", "¦a\nb", "Ax<Esc>jgiy<Esc>", "ax¦y\nb"),
+    (
+        "gi inserts where insert stopped",
+        "¦a\nb",
+        "Ax<Esc>jgiy<Esc>",
+        "ax¦y\nb",
+    ),
 ];
 
 const DOT: &[Case] = &[
@@ -607,13 +738,23 @@ const DOT: &[Case] = &[
     ("gcc.", "¦a\nb", "gccj.", "# a\n¦# b"),
     ("d/x<CR>.", "¦a x b x c", "d/x<CR>l.", "x¦x c"),
     ("<C-v>I.", "¦ab\ncd", "<C-v>jIX<Esc>l.", "X¦Xab\nXXcd"),
-    ("cw with a count, then .", "¦a b c d e", "c2wx<Esc>w.", "x ¦x e"),
+    (
+        "cw with a count, then .",
+        "¦a b c d e",
+        "c2wx<Esc>w.",
+        "x ¦x e",
+    ),
 ];
 
 const OBJECTS: &[Case] = &[
     ("diw", "foo b¦ar baz", "diw", "foo ¦ baz"),
     ("daw", "foo b¦ar baz", "daw", "foo ¦baz"),
-    ("daw at the end takes the space before", "foo b¦ar", "daw", "fo¦o"),
+    (
+        "daw at the end takes the space before",
+        "foo b¦ar",
+        "daw",
+        "fo¦o",
+    ),
     ("diw on spaces", "a ¦  b", "diw", "a¦b"),
     ("d2aw", "¦a b c", "d2aw", "¦c"),
     ("diW", "a foo.b¦ar b", "diW", "a ¦ b"),
@@ -626,13 +767,33 @@ const OBJECTS: &[Case] = &[
     ("ci{", "%{a: ¦1}", "ci{x<Esc>", "%{¦x}"),
     ("di[", "[1, ¦2]", "di[", "[¦]"),
     ("di<", "<a ¦b>", "di<", "<¦>"),
-    ("di( over lines is linewise", "f(\n  ¦a,\n  b\n)", "di(", "f(\n¦)"),
-    ("ci( takes the innermost", "f(g(¦x))", "ci(y<Esc>", "f(g(¦y))"),
+    (
+        "di( over lines is linewise",
+        "f(\n  ¦a,\n  b\n)",
+        "di(",
+        "f(\n¦)",
+    ),
+    (
+        "ci( takes the innermost",
+        "f(g(¦x))",
+        "ci(y<Esc>",
+        "f(g(¦y))",
+    ),
     ("2di(", "f(g(¦x))", "2di(", "f(¦)"),
     ("di\"", "s = \"he¦llo\"", "di\"", "s = \"¦\""),
-    ("da\" takes the space after", "s = \"he¦llo\" x", "da\"", "s = ¦x"),
+    (
+        "da\" takes the space after",
+        "s = \"he¦llo\" x",
+        "da\"",
+        "s = ¦x",
+    ),
     ("di'", "'a¦b'", "di'", "'¦'"),
-    ("ci\" finds the string after the cursor", "¦x = \"ab\"", "ci\"z<Esc>", "x = \"¦z\""),
+    (
+        "ci\" finds the string after the cursor",
+        "¦x = \"ab\"",
+        "ci\"z<Esc>",
+        "x = \"¦z\"",
+    ),
     ("di` ", "`a¦b`", "di`", "`¦`"),
     ("di\" skips escaped quotes", "\"a\\\"¦b\"", "di\"", "\"¦\""),
     ("dit", "<a>he¦llo</a>", "dit", "<a>¦</a>"),
@@ -649,28 +810,108 @@ const OBJECTS: &[Case] = &[
 const ELIXIR_SRC: &str = "defmodule A do\n  def f do\n    ¦:ok\n  end\n\n  def g, do: 1\nend";
 
 const ELIXIR: &[Case] = &[
-    ("dae deletes the def", ELIXIR_SRC, "dae", "defmodule A do\n¦\n  def g, do: 1\nend"),
-    ("die deletes the body", ELIXIR_SRC, "die", "defmodule A do\n  def f do\n  ¦end\n\n  def g, do: 1\nend"),
+    (
+        "dae deletes the def",
+        ELIXIR_SRC,
+        "dae",
+        "defmodule A do\n¦\n  def g, do: 1\nend",
+    ),
+    (
+        "die deletes the body",
+        ELIXIR_SRC,
+        "die",
+        "defmodule A do\n  def f do\n  ¦end\n\n  def g, do: 1\nend",
+    ),
     ("2dae deletes the module", ELIXIR_SRC, "2dae", "¦"),
-    ("cie changes the body", "def f do\n  ¦:ok\nend", "cie:error<Esc>", "def f do\n  :erro¦r\nend"),
-    ("vae selects the def", ELIXIR_SRC, "vaed", "defmodule A do\n¦\n  def g, do: 1\nend"),
+    (
+        "cie changes the body",
+        "def f do\n  ¦:ok\nend",
+        "cie:error<Esc>",
+        "def f do\n  :erro¦r\nend",
+    ),
+    (
+        "vae selects the def",
+        ELIXIR_SRC,
+        "vaed",
+        "defmodule A do\n¦\n  def g, do: 1\nend",
+    ),
     ("vaeae grows to the module", ELIXIR_SRC, "vaeaed", "¦"),
-    ("yae p", "¦def f do\n  1\nend", "yaeGp", "def f do\n  1\nend\n¦def f do\n  1\nend"),
+    (
+        "yae p",
+        "¦def f do\n  1\nend",
+        "yaeGp",
+        "def f do\n  1\nend\n¦def f do\n  1\nend",
+    ),
     ("dae on an fn", "x = fn a -> ¦a end", "dae", "x =¦ "),
-    ("die on a one-line fn", "x = fn a -> ¦a end", "die", "x = fn ¦ end"),
-    ("dae on case", "def f do\n  case x do\n    ¦1 -> :a\n  end\nend", "dae", "def f do\n¦end"),
-    ("dae from the def line", "¦def f do\n  1\nend\nx", "dae", "¦x"),
-    ("dae skips do: one-liners", "def m do\n  def g, do: ¦1\nend", "dae", "¦"),
-    ("dae ignores end in strings", "def f do\n  ¦\"end\"\nend\nx", "dae", "¦x"),
-    ("o after do indents", "def f d¦o\nend", "ox<Esc>", "def f do\n  ¦x\nend"),
-    ("Enter after do indents", "  def f d¦o", "A<CR>x<Esc>", "  def f do\n    ¦x"),
-    ("o after -> indents", "case x do\n  1 -¦>", "o:a<Esc>", "case x do\n  1 ->\n    :¦a"),
+    (
+        "die on a one-line fn",
+        "x = fn a -> ¦a end",
+        "die",
+        "x = fn ¦ end",
+    ),
+    (
+        "dae on case",
+        "def f do\n  case x do\n    ¦1 -> :a\n  end\nend",
+        "dae",
+        "def f do\n¦end",
+    ),
+    (
+        "dae from the def line",
+        "¦def f do\n  1\nend\nx",
+        "dae",
+        "¦x",
+    ),
+    (
+        "dae skips do: one-liners",
+        "def m do\n  def g, do: ¦1\nend",
+        "dae",
+        "¦",
+    ),
+    (
+        "dae ignores end in strings",
+        "def f do\n  ¦\"end\"\nend\nx",
+        "dae",
+        "¦x",
+    ),
+    (
+        "o after do indents",
+        "def f d¦o\nend",
+        "ox<Esc>",
+        "def f do\n  ¦x\nend",
+    ),
+    (
+        "Enter after do indents",
+        "  def f d¦o",
+        "A<CR>x<Esc>",
+        "  def f do\n    ¦x",
+    ),
+    (
+        "o after -> indents",
+        "case x do\n  1 -¦>",
+        "o:a<Esc>",
+        "case x do\n  1 ->\n    :¦a",
+    ),
 ];
 
 const ELIXIR_TREE_ONLY: &[Case] = &[
-    ("% on do jumps to end", "def f ¦do\n  1\nend", "%", "def f do\n  1\n¦end"),
-    ("% on end jumps to do", "def f do\n  1\n¦end", "%", "def f ¦do\n  1\nend"),
-    ("d% over do…end", "x = 1\ndef f ¦do\n  1\nend", "d%", "x = 1\ndef f¦ "),
+    (
+        "% on do jumps to end",
+        "def f ¦do\n  1\nend",
+        "%",
+        "def f do\n  1\n¦end",
+    ),
+    (
+        "% on end jumps to do",
+        "def f do\n  1\n¦end",
+        "%",
+        "def f ¦do\n  1\nend",
+    ),
+    (
+        "d% over do…end",
+        "x = 1\ndef f ¦do\n  1\nend",
+        "d%",
+        "x = 1\ndef f¦ ",
+    ),
 ];
 
 const VISUAL: &[Case] = &[
@@ -680,7 +921,12 @@ const VISUAL: &[Case] = &[
     ("Vj d", "¦a\nb\nc", "Vjd", "¦c"),
     ("v y p", "¦ab", "vly$p", "aba¦b"),
     ("v p replaces", "¦foo bar", "yiwwviwp", "foo fo¦o"),
-    ("multi: v p then p puts the replaced text", "¦foo bar", "yiwwviwp0viwp", "ba¦r foo"),
+    (
+        "multi: v p then p puts the replaced text",
+        "¦foo bar",
+        "yiwwviwp0viwp",
+        "ba¦r foo",
+    ),
     ("v ~", "¦ab", "vl~", "¦AB"),
     ("v U", "¦ab", "vlU", "¦AB"),
     ("v u", "¦AB", "vlu", "¦ab"),
@@ -709,7 +955,12 @@ const VISUAL: &[Case] = &[
     ("block I", "¦abc\ndef", "<C-v>jIX<Esc>", "¦Xabc\nXdef"),
     ("block A", "¦abc\ndef", "<C-v>jAX<Esc>", "a¦Xbc\ndXef"),
     ("block $A", "¦ab\nc", "<C-v>j$AX<Esc>", "ab¦X\ncX"),
-    ("block A pads short lines", "¦abc\nd\nabc", "<C-v>jjlAX<Esc>", "ab¦Xc\nd X\nabXc"),
+    (
+        "block A pads short lines",
+        "¦abc\nd\nabc",
+        "<C-v>jjlAX<Esc>",
+        "ab¦Xc\nd X\nabXc",
+    ),
     ("block c", "¦abc\ndef", "<C-v>jlcX<Esc>", "¦Xc\nXf"),
     ("block r", "¦ab\ncd", "<C-v>jlrx", "¦xx\nxx"),
     ("block y p", "¦ab\ncd", "<C-v>jy$p", "ab¦a\ncdc"),
@@ -724,11 +975,21 @@ const UNDO: &[Case] = &[
     ("u undoes cw in one step", "¦a b", "cwxyz<Esc>u", "¦a b"),
     ("<C-r> redoes", "¦a b", "dwu<C-r>", "¦b"),
     ("u undoes 3ia in one step", "¦", "3ia<Esc>u", "¦"),
-    ("u undoes a block insert in one step", "¦a\nb", "<C-v>jIX<Esc>u", "¦a\nb"),
+    (
+        "u undoes a block insert in one step",
+        "¦a\nb",
+        "<C-v>jIX<Esc>u",
+        "¦a\nb",
+    ),
     ("u undoes o in one step", "¦a", "oxyz<Esc>u", "¦a"),
     ("u undoes . in one step", "¦a b c", "cwx<Esc>w.u", "x ¦b c"),
     ("2u", "¦abc", "xxx2u", "¦bc"),
-    ("u undoes a macro's changes one by one", "¦abc", "qaxq@au", "¦bc"),
+    (
+        "u undoes a macro's changes one by one",
+        "¦abc",
+        "qaxq@au",
+        "¦bc",
+    ),
 ];
 
 const EX: &[Case] = &[
@@ -739,12 +1000,22 @@ const EX: &[Case] = &[
     (":s g", "¦foo foo", ":s/foo/bar/g<CR>", "¦bar bar"),
     (":%s", "¦a\na", ":%s/a/b/<CR>", "b\n¦b"),
     (":s &", "¦ab", ":s/a/[&]/<CR>", "¦[a]b"),
-    (":s groups", "¦foo bar", ":s/\\(\\w\\+\\) \\(\\w\\+\\)/\\2 \\1/<CR>", "¦bar foo"),
+    (
+        ":s groups",
+        "¦foo bar",
+        ":s/\\(\\w\\+\\) \\(\\w\\+\\)/\\2 \\1/<CR>",
+        "¦bar foo",
+    ),
     (":s \\u", "¦foo", ":s/f/\\u&/<CR>", "¦Foo"),
     (":s other delimiter", "¦a/b", ":s#/#-#<CR>", "¦a-b"),
     (":s i flag", "¦A a", ":s/a/x/gI<CR>", "¦A x"),
     ("& repeats :s", "¦a a\na", ":s/a/b/<CR>j&", "b a\n¦b"),
-    (":%s with an empty pattern uses the search", "¦x y x", "/x<CR>:%s//z/g<CR>", "¦z y z"),
+    (
+        ":%s with an empty pattern uses the search",
+        "¦x y x",
+        "/x<CR>:%s//z/g<CR>",
+        "¦z y z",
+    ),
     (":d", "¦a\nb", ":d<CR>", "¦b"),
     (":2,3d", "¦a\nb\nc\nd", ":2,3d<CR>", "a\n¦d"),
     (":m$", "¦a\nb\nc", ":m$<CR>", "b\nc\n¦a"),
@@ -756,7 +1027,12 @@ const EX: &[Case] = &[
     (":y then p", "¦a\nb", ":y<CR>jp", "a\nb\n¦a"),
     (":set sw=4", "¦a", ":set sw=4<CR>>>", "    ¦a"),
     (":'a,'bd", "¦a\nb\nc\nd", "maj:'a,.d<CR>", "¦c\nd"),
-    (": history with Up", "¦a\nb\nc", ":2<CR>:<Up><CR>", "a\n¦b\nc"),
+    (
+        ": history with Up",
+        "¦a\nb\nc",
+        ":2<CR>:<Up><CR>",
+        "a\n¦b\nc",
+    ),
     (": Esc does nothing", "¦a\nb", ":2<Esc>", "¦a\nb"),
     (": Backspace", "¦a\nb\nc", ":23<BS><CR>", "a\n¦b\nc"),
     ("@: repeats", "¦a\nb\nc", ":d<CR>@:", "¦c"),
@@ -766,10 +1042,25 @@ const MACROS: &[Case] = &[
     ("q and @", "¦a\nb\nc", "qaA;<Esc>jq@a@@", "a;\nb;\nc¦;"),
     ("3@a", "¦1\n2\n3\n4", "qaA.<Esc>jq3@a", "1.\n2.\n3.\n4¦."),
     ("a macro with a count inside", "¦a b c d", "qadwq2@a", "¦d"),
-    ("a macro with a search", "¦x a x a", "qa/a<CR>rbq@a", "x b x ¦b"),
+    (
+        "a macro with a search",
+        "¦x a x a",
+        "qa/a<CR>rbq@a",
+        "x b x ¦b",
+    ),
     ("a macro that inserts", "¦a\nb", "qaIx<Esc>jq@a", "xa\n¦xb"),
-    ("marks move with edits", "a\n¦b", "mbggOx<Esc>'b", "x\na\n¦b"),
-    ("mark in a deleted line goes away", "¦a\nb\nc", "jmakdd'a", "¦b\nc"),
+    (
+        "marks move with edits",
+        "a\n¦b",
+        "mbggOx<Esc>'b",
+        "x\na\n¦b",
+    ),
+    (
+        "mark in a deleted line goes away",
+        "¦a\nb\nc",
+        "jmakdd'a",
+        "¦b\nc",
+    ),
 ];
 
 #[test]
@@ -833,8 +1124,16 @@ fn macros_and_marks() {
 #[test]
 fn native_typing() {
     // Enter, Tab and the arrows are the editor's own there (its indent and completion).
-    let editor_keys = ["Enter keeps the indent", "Tab inserts spaces", "left arrow in insert"];
-    let insert: Vec<Case> = INSERT.iter().filter(|c| !editor_keys.contains(&c.0)).copied().collect();
+    let editor_keys = [
+        "Enter keeps the indent",
+        "Tab inserts spaces",
+        "left arrow in insert",
+    ];
+    let insert: Vec<Case> = INSERT
+        .iter()
+        .filter(|c| !editor_keys.contains(&c.0))
+        .copied()
+        .collect();
     run_cases(&insert, &Sim::native);
     run_cases(DOT, &Sim::native);
     run_cases(UNDO, &Sim::native);
@@ -844,10 +1143,22 @@ fn native_typing() {
 /// Counts: the suite has the 150+ cases the ticket asks for.
 #[test]
 fn case_count() {
-    let n = [MOTIONS, OPERATORS, INSERT, DOT, OBJECTS, ELIXIR, ELIXIR_TREE_ONLY, VISUAL, UNDO, EX, MACROS]
-        .iter()
-        .map(|c| c.len())
-        .sum::<usize>();
+    let n = [
+        MOTIONS,
+        OPERATORS,
+        INSERT,
+        DOT,
+        OBJECTS,
+        ELIXIR,
+        ELIXIR_TREE_ONLY,
+        VISUAL,
+        UNDO,
+        EX,
+        MACROS,
+    ]
+    .iter()
+    .map(|c| c.len())
+    .sum::<usize>();
     assert!(n >= 150, "{n} cases");
 }
 
@@ -856,7 +1167,10 @@ fn case_count() {
 #[test]
 fn dot_repeat_matrix() {
     let ops = ["d", "c", "y", ">", "<", "gU", "gu", "g~", "gc"];
-    let motions = ["w", "e", "b", "$", "0", "j", "k", "fx", "tx", "iw", "aw", "i(", "a\"", "ip", "}", "G", "l", "h"];
+    let motions = [
+        "w", "e", "b", "$", "0", "j", "k", "fx", "tx", "iw", "aw", "i(", "a\"", "ip", "}", "G",
+        "l", "h",
+    ];
     let text = "a(b) \"q\" x\n  foo bar x\n\nbaz qux x\nlast line";
     let mut failures = Vec::new();
     let mut n = 0;
@@ -864,7 +1178,7 @@ fn dot_repeat_matrix() {
         for m in motions {
             n += 1;
             let ins = if op == "c" { "Z<Esc>" } else { "" };
-            let start = format!("¦{}", &text[..]);
+            let start = format!("¦{text}");
             let start = start.replacen("¦", "", 1);
             let at = text.find("foo").unwrap();
             let mut before = start.clone();
@@ -882,9 +1196,12 @@ fn dot_repeat_matrix() {
             // A yank is not a change: `.` does nothing.
             let want = if op == "y" { after_one } else { twice.state() };
             if dot.state() != want {
-                failures.push(format!("{keys_once} then .: {:?}, want {want:?}", dot.state()));
+                failures.push(format!(
+                    "{keys_once} then .: {:?}, want {want:?}",
+                    dot.state()
+                ));
             }
-            if op != "y" && dot.text.to_string() != text && steps_after_one > 1 {
+            if op != "y" && dot.text != text && steps_after_one > 1 {
                 failures.push(format!("{keys_once}: {steps_after_one} undo steps"));
             }
             if dot.failed_collapses > 0 {
@@ -892,7 +1209,12 @@ fn dot_repeat_matrix() {
             }
         }
     }
-    assert!(failures.is_empty(), "{} of {n} failed:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {n} failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -901,7 +1223,16 @@ fn ide_actions_and_leader() {
     s.keys("gdgrK]d[d<Space>ff<Space>ca<Space>cr");
     assert_eq!(
         s.actions,
-        ["GoToDefinition", "FindReferences", "ShowHover", "NextDiagnostic", "PreviousDiagnostic", "QuickOpen", "RefactorThis", "RenameSymbol"]
+        [
+            "GoToDefinition",
+            "FindReferences",
+            "ShowHover",
+            "NextDiagnostic",
+            "PreviousDiagnostic",
+            "QuickOpen",
+            "RefactorThis",
+            "RenameSymbol"
+        ]
     );
     assert_eq!(s.state(), "¦x");
 }
@@ -941,7 +1272,10 @@ fn cmdline_completion() {
     s.keys(":e lib/app<Tab>");
     assert_eq!(s.vim.status().cmdline, Some((':', "e lib/app.ex".into())));
     s.keys("<Tab>");
-    assert_eq!(s.vim.status().cmdline, Some((':', "e lib/app_web.ex".into())));
+    assert_eq!(
+        s.vim.status().cmdline,
+        Some((':', "e lib/app_web.ex".into()))
+    );
     s.keys("<Esc>:noh<Tab>");
     assert_eq!(s.vim.status().cmdline, Some((':', "nohlsearch".into())));
     s.keys("<CR>");
@@ -1002,7 +1336,11 @@ fn user_mappings() {
     // Recursion stops.
     let mut s = Sim::new("¦a").map(&["nmap x y", "nmap y x"]);
     s.keys("x");
-    assert!(s.errors.iter().any(|e| e.starts_with("E223")), "{:?}", s.errors);
+    assert!(
+        s.errors.iter().any(|e| e.starts_with("E223")),
+        "{:?}",
+        s.errors
+    );
     // The leader waits (no timeout) when nothing shorter is mapped.
     let mut s = Sim::new("¦a");
     s.keys("<Space>f");

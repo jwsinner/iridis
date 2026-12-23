@@ -15,8 +15,6 @@ use regex::Regex;
 /// A compiled search pattern.
 #[derive(Clone, Debug)]
 pub struct Pattern {
-    /// The pattern as typed.
-    pub source: String,
     pub regex: Regex,
 }
 
@@ -139,8 +137,23 @@ fn push_literal(out: &mut String, c: char) {
 fn regex_syntax_meta(c: char) -> bool {
     matches!(
         c,
-        '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '#'
-            | '&' | '-' | '~'
+        '\\' | '.'
+            | '+'
+            | '*'
+            | '?'
+            | '('
+            | ')'
+            | '|'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '^'
+            | '$'
+            | '#'
+            | '&'
+            | '-'
+            | '~'
     )
 }
 
@@ -159,10 +172,7 @@ pub fn compile(p: &str, rules: CaseRules) -> Option<Pattern> {
     } else {
         format!("(?m){re}")
     };
-    Regex::new(&src).ok().map(|regex| Pattern {
-        source: p.to_owned(),
-        regex,
-    })
+    Regex::new(&src).ok().map(|regex| Pattern { regex })
 }
 
 /// The rope as one string (no copy when it is a single chunk).

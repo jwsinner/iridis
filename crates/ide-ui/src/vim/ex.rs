@@ -37,28 +37,56 @@ pub enum LineRange {
 /// A parsed command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cmd {
-    Write { all: bool },
-    Quit { force: bool, all: bool },
-    WriteQuit { all: bool, if_changed: bool },
-    Edit { path: Option<String>, force: bool },
+    Write {
+        all: bool,
+    },
+    Quit {
+        force: bool,
+        all: bool,
+    },
+    WriteQuit {
+        all: bool,
+        if_changed: bool,
+    },
+    Edit {
+        path: Option<String>,
+        force: bool,
+    },
     /// A range with no command: go to its last line.
     Goto,
     NoHighlight,
     Split,
-    Substitute { pattern: Option<String>, replacement: Option<String>, flags: String },
+    Substitute {
+        pattern: Option<String>,
+        replacement: Option<String>,
+        flags: String,
+    },
     RepeatSubstitute,
-    Delete { reg: Option<char> },
-    Yank { reg: Option<char> },
-    Move { dest: Spec },
-    Copy { dest: Spec },
-    Shift { right: bool, times: usize },
+    Delete {
+        reg: Option<char>,
+    },
+    Yank {
+        reg: Option<char>,
+    },
+    Move {
+        dest: Spec,
+    },
+    Copy {
+        dest: Spec,
+    },
+    Shift {
+        right: bool,
+        times: usize,
+    },
     Join,
     Set(String),
     Registers,
     Marks,
     NextTab,
     PrevTab,
-    CloseTab { force: bool },
+    CloseTab {
+        force: bool,
+    },
     Help,
 }
 
@@ -71,9 +99,31 @@ pub struct Parsed {
 
 /// The command names `:` completes.
 pub const NAMES: &[&str] = &[
-    "write", "quit", "wq", "xit", "wall", "qall", "wqall", "xall", "edit", "nohlsearch",
-    "split", "vsplit", "substitute", "delete", "yank", "move", "copy", "join", "set",
-    "registers", "marks", "bnext", "bprevious", "bdelete", "help",
+    "write",
+    "quit",
+    "wq",
+    "xit",
+    "wall",
+    "qall",
+    "wqall",
+    "xall",
+    "edit",
+    "nohlsearch",
+    "split",
+    "vsplit",
+    "substitute",
+    "delete",
+    "yank",
+    "move",
+    "copy",
+    "join",
+    "set",
+    "registers",
+    "marks",
+    "bnext",
+    "bprevious",
+    "bdelete",
+    "help",
 ];
 
 fn parse_spec(s: &str) -> Option<(Option<Addr>, &str)> {
@@ -100,8 +150,14 @@ fn spec(s: &str) -> Option<(Option<Spec>, &str)> {
     let mut any = addr.is_some();
     while let Some(c) = rest.chars().next().filter(|c| *c == '+' || *c == '-') {
         let after = &rest[1..];
-        let end = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
-        let n: isize = if end == 0 { 1 } else { after[..end].parse().ok()? };
+        let end = after
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after.len());
+        let n: isize = if end == 0 {
+            1
+        } else {
+            after[..end].parse().ok()?
+        };
         offset += if c == '+' { n } else { -n };
         rest = &after[end..];
         any = true;
@@ -160,7 +216,11 @@ pub fn parse(line: &str) -> Result<Parsed, String> {
     }
     let args = args.trim();
     let is = |full: &str, min: usize| name.len() >= min && full.starts_with(name);
-    let reg = || args.chars().next().filter(|c| super::register::Registers::valid(*c));
+    let reg = || {
+        args.chars()
+            .next()
+            .filter(|c| super::register::Registers::valid(*c))
+    };
     let cmd = if name.is_empty() {
         match rest.chars().next() {
             Some('&') => Cmd::RepeatSubstitute,
@@ -324,11 +384,21 @@ pub fn expand_replacement(rep: &str, caps: &regex::Captures<'_>) -> String {
     let mut chars = rep.chars();
     while let Some(c) = chars.next() {
         match c {
-            '&' => push(&mut out, caps.get(0).map_or("", |m| m.as_str()), &mut one, run),
+            '&' => push(
+                &mut out,
+                caps.get(0).map_or("", |m| m.as_str()),
+                &mut one,
+                run,
+            ),
             '\\' => match chars.next() {
                 Some(d @ '0'..='9') => {
                     let i = (d as u8 - b'0') as usize;
-                    push(&mut out, caps.get(i).map_or("", |m| m.as_str()), &mut one, run);
+                    push(
+                        &mut out,
+                        caps.get(i).map_or("", |m| m.as_str()),
+                        &mut one,
+                        run,
+                    );
                 }
                 Some('n') | Some('r') => out.push('\n'),
                 Some('t') => out.push('\t'),
@@ -386,7 +456,13 @@ mod tests {
     #[test]
     fn parses_commands_and_ranges() {
         assert_eq!(parse("w").unwrap().cmd, Cmd::Write { all: false });
-        assert_eq!(parse("q!").unwrap().cmd, Cmd::Quit { force: true, all: false });
+        assert_eq!(
+            parse("q!").unwrap().cmd,
+            Cmd::Quit {
+                force: true,
+                all: false
+            }
+        );
         assert_eq!(
             parse("x").unwrap().cmd,
             Cmd::WriteQuit {
@@ -418,11 +494,22 @@ mod tests {
         assert!(matches!(p.cmd, Cmd::Substitute { pattern: Some(ref a), .. } if a == "a/b"));
         let p = parse(".,+2d a").unwrap();
         assert_eq!(p.cmd, Cmd::Delete { reg: Some('a') });
-        assert!(matches!(parse("e lib/a.ex").unwrap().cmd, Cmd::Edit { path: Some(_), .. }));
+        assert!(matches!(
+            parse("e lib/a.ex").unwrap().cmd,
+            Cmd::Edit { path: Some(_), .. }
+        ));
         assert_eq!(parse("vsp").unwrap().cmd, Cmd::Split);
         assert_eq!(parse("noh").unwrap().cmd, Cmd::NoHighlight);
         assert!(parse("frobnicate").is_err());
-        assert_eq!(parse("m 0").unwrap().cmd, Cmd::Move { dest: Spec { addr: Addr::Line(0), offset: 0 } });
+        assert_eq!(
+            parse("m 0").unwrap().cmd,
+            Cmd::Move {
+                dest: Spec {
+                    addr: Addr::Line(0),
+                    offset: 0
+                }
+            }
+        );
     }
 
     #[test]
@@ -433,7 +520,10 @@ mod tests {
         let re = Regex::new("a").unwrap();
         assert_eq!(substitute("aaa", &re, "b", false).0, "baa");
         let re = Regex::new("(\\w+) (\\w+)").unwrap();
-        assert_eq!(substitute("hello world", &re, "\\u\\2 \\U\\1", false).0, "World HELLO");
+        assert_eq!(
+            substitute("hello world", &re, "\\u\\2 \\U\\1", false).0,
+            "World HELLO"
+        );
         let re = Regex::new(",").unwrap();
         assert_eq!(substitute("a,b", &re, "\\r", true).0, "a\nb");
     }

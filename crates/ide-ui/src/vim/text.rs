@@ -96,15 +96,6 @@ impl<'a> Text<'a> {
         self.line_start(l) == self.line_end(l)
     }
 
-    /// Whether line `l` holds only blanks.
-    pub fn line_blank(&self, l: usize) -> bool {
-        let (s, e) = (self.line_start(l), self.line_end(l));
-        self.rope
-            .slice(s..e)
-            .chars()
-            .all(|c| c == ' ' || c == '\t')
-    }
-
     /// The last character of line `l` (its start when the line is empty): where a normal
     /// mode cursor may go at most.
     pub fn last_char(&self, l: usize) -> usize {
@@ -224,7 +215,10 @@ mod tests {
         let r = Rope::from_str("ab\ncd\n");
         let t = Text::new(&r);
         assert_eq!(t.line_count(), 2);
-        assert_eq!((t.line_start(1), t.line_end(1), t.line_end_incl(1)), (3, 5, 6));
+        assert_eq!(
+            (t.line_start(1), t.line_end(1), t.line_end_incl(1)),
+            (3, 5, 6)
+        );
         assert_eq!(t.last_char(1), 4);
         assert_eq!(t.line_of(6), 1);
         let e = Rope::from_str("");

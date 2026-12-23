@@ -16,7 +16,10 @@ pub enum Region {
     /// Lines `first..=last`.
     Lines(usize, usize),
     /// A block: lines and character columns (inclusive; `usize::MAX`: to each line's end).
-    Block { lines: (usize, usize), cols: (usize, usize) },
+    Block {
+        lines: (usize, usize),
+        cols: (usize, usize),
+    },
 }
 
 /// The byte range of columns `c1..=c2` on line `l` (clamped to the line).
@@ -54,7 +57,10 @@ fn change_case(s: &str, op: Op) -> String {
 impl Vim {
     fn store_reg(&mut self, reg: Reg, why: Why) {
         let name = self.pend.reg;
-        if let Some(clip) = self.registers.store(name, reg, why, self.options.unnamedplus) {
+        if let Some(clip) = self
+            .registers
+            .store(name, reg, why, self.options.unnamedplus)
+        {
             self.emit(Effect::Clipboard(clip));
         }
     }
@@ -267,7 +273,15 @@ impl Vim {
     }
 
     /// `>`, `<`, `=`, `gc` on lines `l1..=l2`.
-    pub(super) fn line_op(&mut self, op: Op, l1: usize, l2: usize, times: usize, ctx: &Ctx, t: &Text) {
+    pub(super) fn line_op(
+        &mut self,
+        op: Op,
+        l1: usize,
+        l2: usize,
+        times: usize,
+        ctx: &Ctx,
+        t: &Text,
+    ) {
         let sw = self.options.shiftwidth;
         let span = t.line_start(l1)..t.line_end(l2);
         let old = t.slice(span.clone());
@@ -330,7 +344,10 @@ impl Vim {
     pub(super) fn put(&mut self, ctx: &Ctx, after: bool, gp: bool) {
         let t = Text::new(ctx.text);
         let count = self.pend.count().unwrap_or(1);
-        let Some(reg) = self.registers.get(self.pend.reg, self.options.unnamedplus, ctx.clipboard) else {
+        let Some(reg) = self
+            .registers
+            .get(self.pend.reg, self.options.unnamedplus, ctx.clipboard)
+        else {
             self.error("E353: Nothing in register");
             self.reset_pending();
             return;
@@ -345,7 +362,11 @@ impl Vim {
             self.mode = Mode::Normal;
             let (range, replaced, linewise_sel) = match &region {
                 Region::Chars(r) => (r.clone(), t.slice(r.clone()), false),
-                Region::Lines(a, b) => (t.line_start(*a)..t.line_end_incl(*b), lines_text(&t, *a, *b), true),
+                Region::Lines(a, b) => (
+                    t.line_start(*a)..t.line_end_incl(*b),
+                    lines_text(&t, *a, *b),
+                    true,
+                ),
                 Region::Block { lines, .. } => {
                     let r = t.line_start(lines.0)..t.line_end(lines.1);
                     (r.clone(), t.slice(r), false)
@@ -361,9 +382,19 @@ impl Vim {
             }
             // `p` keeps what was replaced in the unnamed register; `P` does not.
             if after {
-                let kind = if linewise_sel { RegKind::Linewise } else { RegKind::Charwise };
+                let kind = if linewise_sel {
+                    RegKind::Linewise
+                } else {
+                    RegKind::Charwise
+                };
                 self.pend.reg = None;
-                self.store_reg(Reg { text: replaced, kind }, Why::Delete);
+                self.store_reg(
+                    Reg {
+                        text: replaced,
+                        kind,
+                    },
+                    Why::Delete,
+                );
             }
             let start = range.start;
             self.edit(ctx, range, text.clone());
@@ -379,7 +410,11 @@ impl Vim {
         let l = t.line_of(self.cursor);
         match reg.kind {
             RegKind::Charwise => {
-                let at = if after && !t.line_empty(l) { t.next(self.cursor) } else { self.cursor };
+                let at = if after && !t.line_empty(l) {
+                    t.next(self.cursor)
+                } else {
+                    self.cursor
+                };
                 let text = reg.text.repeat(count);
                 self.edit(ctx, at..at, text.clone());
                 let c = if gp {
@@ -395,7 +430,7 @@ impl Vim {
                 let mut text = reg.text.repeat(count);
                 let (at, first) = if after {
                     let e = t.line_end_incl(l);
-                    if e == t.len() && !(t.len() > 0 && t.char_at(t.len() - 1) == Some('\n')) {
+                    if e == t.len() && !(!t.is_empty() && t.char_at(t.len() - 1) == Some('\n')) {
                         // After the last line, which has no line break.
                         text.pop();
                         text.insert(0, '\n');
@@ -413,15 +448,15 @@ impl Vim {
                     .take_while(|c| *c == ' ' || *c == '\t')
                     .count();
                 self.edit(ctx, at..at, text.clone());
-                let c = if gp {
-                    at + text.len()
-                } else {
-                    first + lead
-                };
+                let c = if gp { at + text.len() } else { first + lead };
                 self.set_cursor(c, usize::MAX);
             }
             RegKind::Blockwise => {
-                let col = if after && !t.line_empty(l) { t.col(self.cursor) + 1 } else { t.col(self.cursor) };
+                let col = if after && !t.line_empty(l) {
+                    t.col(self.cursor) + 1
+                } else {
+                    t.col(self.cursor)
+                };
                 let rows: Vec<&str> = reg.text.split('\n').collect();
                 let width = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
                 let last_needed = l + rows.len() - 1;
@@ -434,7 +469,11 @@ impl Vim {
                     if i > 0 {
                         out.push('\n');
                     }
-                    let line = if li <= last { t.line_text(li) } else { String::new() };
+                    let line = if li <= last {
+                        t.line_text(li)
+                    } else {
+                        String::new()
+                    };
                     let chars: Vec<char> = line.chars().collect();
                     let mut s: String = chars.iter().take(col).collect();
                     while s.chars().count() < col {
@@ -530,7 +569,11 @@ impl Vim {
         if let Mode::Visual(_) = self.mode {
             let region = self.visual_region(ctx);
             self.mode = Mode::Normal;
-            let map = |s: &str| s.chars().map(|x| if x == '\n' { x } else { c }).collect::<String>();
+            let map = |s: &str| {
+                s.chars()
+                    .map(|x| if x == '\n' { x } else { c })
+                    .collect::<String>()
+            };
             let (span, new, start) = match region {
                 Region::Chars(r) => (r.clone(), map(&t.slice(r.clone())), r.start),
                 Region::Lines(a, b) => {
@@ -584,14 +627,31 @@ impl Vim {
     }
 
     /// Visual block `I` / `A`.
-    pub(super) fn block_insert(&mut self, ctx: &Ctx, lines: (usize, usize), cols: (usize, usize), append: bool) {
+    pub(super) fn block_insert(
+        &mut self,
+        ctx: &Ctx,
+        lines: (usize, usize),
+        cols: (usize, usize),
+        append: bool,
+    ) {
         let to_eol = append && cols.1 == usize::MAX;
-        let col = if append { cols.1.saturating_add(1) } else { cols.0 };
+        let col = if append {
+            cols.1.saturating_add(1)
+        } else {
+            cols.0
+        };
         self.block_insert_at(ctx, lines, col, append, to_eol);
     }
 
     /// Starts an insert on the first line of a block; Esc copies it to the other lines.
-    pub(super) fn block_insert_at(&mut self, ctx: &Ctx, lines: (usize, usize), col: usize, append: bool, to_eol: bool) {
+    pub(super) fn block_insert_at(
+        &mut self,
+        ctx: &Ctx,
+        lines: (usize, usize),
+        col: usize,
+        append: bool,
+        to_eol: bool,
+    ) {
         let t = Text::new(ctx.text);
         let l = lines.0;
         let line_len = t.line_text(l).chars().count();

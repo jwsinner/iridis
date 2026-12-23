@@ -82,10 +82,11 @@ pub fn select(
         Kind::Quote(q) => quote(t, p, q, around),
         Kind::Tag => tag(t, p, around, count),
         Kind::Block => {
-            let blocks = match syntax {
-                Some(s) => s.blocks_at(p),
-                None => blocks_by_keywords(t, p),
-            };
+            // The parse's blocks; the keyword scanner when there is none (or it is stale).
+            let blocks = syntax
+                .map(|s| s.blocks_at(p))
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| blocks_by_keywords(t, p));
             let b = blocks.get(count - 1)?;
             Some(block_obj(t, b, around))
         }
@@ -344,7 +345,11 @@ fn quote(t: &Text, p: usize, q: char, around: bool) -> Option<Obj> {
         }
         b = t.next(b);
     }
-    let pairs: Vec<(usize, usize)> = quotes.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect();
+    let pairs: Vec<(usize, usize)> = quotes
+        .chunks(2)
+        .filter(|c| c.len() == 2)
+        .map(|c| (c[0], c[1]))
+        .collect();
     let (s, e) = pairs
         .iter()
         .copied()
@@ -520,7 +525,9 @@ fn keyword_at(t: &Text, b: usize, kw: &str) -> bool {
     }
     let before = if b == 0 { None } else { t.char_at(t.prev(b)) };
     let after = t.char_at(e);
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '?' | '!' | ':' | '.'));
+    let word = |c: Option<char>| {
+        c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '?' | '!' | ':' | '.'))
+    };
     !word(before) && !word(after) && after != Some(':')
 }
 

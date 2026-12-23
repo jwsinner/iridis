@@ -1,0 +1,907 @@
+//! Vim mode in the editor (V-01; ADRs 0670-0689): the GPUI side of [`crate::vim`].
+//!
+//! - **Keys.** While Vim mode is on, an App keystroke interceptor (it runs before key
+//!   bindings and text input) hands the focused editor's keys to the engine and stops them
+//!   there. Keys the engine does not take ([`Vim::wants`]: Cmd/Alt chords, F-keys, the Ctrl
+//!   keys normal mode leaves to the IDE) and ordinary typing in insert mode
+//!   ([`Vim::passthrough`]) are not touched, so the IDE's shortcuts, the completion menu,
+//!   snippets and the debugger keys work as with Vim off, and typing costs the same. With
+//!   Vim off no interceptor is registered at all.
+//! - **Effects.** Each step's effects are applied to the editor at once: edits through the
+//!   editor's own `replace` (one undo step each), the caret and visual selections (block
+//!   mode as one selection per line), undo and redo through the editor's actions, and
+//!   [`Effect::Collapse`] by undoing back to the text before the change and redoing it as
+//!   one edit, so one Vim change is one step in the editor's undo (ADR 0672).
+//! - **Looks.** Normal mode draws a block cursor (a filled range over the character),
+//!   search matches are filled, the status bar shows the mode, pending keys and `recording
+//!   @q`, and the command line (`:`, `/`, `?`) is a strip under the editor.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::Duration;
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{
+    EditorState, InputEditsEvent, MoveDown, MoveUp, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle, Redo, ShowCompletions, Undo,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_doc::Rope;
+
+use super::{Editors, EditorsEvent};
+use crate::vim::keys::{Code, Mods};
+use crate::vim::text::Text;
+use crate::vim::textobj::Syntax;
+use crate::vim::{self, Ctx, Effect, ExEffect, Key, Mode, Scroll, Status, View, Vim};
+
+/// Vim mode on or off: the `editor.vim` setting, the palette toggle and the first-run
+/// sheet's switch write it; the workspace observes it and turns the editor's Vim on or off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VimSetting(pub bool);
+
+impl Global for VimSetting {}
+
+/// The Vim lines of `keymap.txt` (`nmap …`, `let mapleader …`), kept by `keymap::apply`.
+#[derive(Clone, Debug, Default)]
+pub struct VimKeymap(pub Vec<String>);
+
+impl Global for VimKeymap {}
+
+thread_local! {
+    /// A key the engine handed back is being dispatched again: let it through.
+    static BYPASS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The most keystrokes kept to hand back unchanged.
+const RECENT_KEYS: usize = 16;
+/// Search matches are drawn this many lines around the visible ones.
+const HIGHLIGHT_MARGIN: usize = 60;
+/// At most this many search matches drawn.
+const HIGHLIGHT_CAP: usize = 2_000;
+/// The block cursor's fill over the character (normal mode).
+const BLOCK_CURSOR_ALPHA: f32 = 0.45;
+/// A search match's fill.
+const MATCH_ALPHA: f32 = 0.35;
+/// The steps one keystroke may take (a runaway macro stops here).
+const MAX_STEPS: usize = 200_000;
+
+/// Vim mode's state in the editor area.
+#[derive(Default)]
+pub(super) struct VimKeys {
+    vim: Option<Box<Vim>>,
+    intercept: Option<Subscription>,
+    /// The editor the engine's state belongs to.
+    buffer: Option<EntityId>,
+    /// Edits applied from effects whose editor events have not arrived yet.
+    own_edits: usize,
+    /// Editor events to ignore (a collapse's undos and redo).
+    skip_edits: usize,
+    /// Keystrokes recently fed, to hand back unchanged.
+    recent: VecDeque<(Key, Keystroke)>,
+    timer: Option<Task<()>>,
+    cursor_deco: Option<(EntityId, RangeDecorationCollection)>,
+    search_deco: Option<(EntityId, RangeDecorationCollection)>,
+    highlight: Option<vim::Highlight>,
+    /// What the decorations were last drawn for (editor, caret, mode, text length, first
+    /// visible line): the caret observer repaints only when it changed.
+    painted: Option<(EntityId, usize, Mode, usize, usize)>,
+    status: Option<Status>,
+}
+
+impl Editors {
+    /// Turns Vim mode on or off (the keymap's Vim lines apply when it turns on).
+    pub fn set_vim(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.vim.vim.is_some() {
+            return;
+        }
+        if !on {
+            self.clear_vim_decorations(cx);
+            self.vim = VimKeys::default();
+            cx.emit(EditorsEvent::VimStatus(None));
+            cx.notify();
+            return;
+        }
+        let mut vim = Box::new(Vim::new());
+        let lines = cx
+            .try_global::<VimKeymap>()
+            .map(|k| k.0.clone())
+            .unwrap_or_default();
+        let actions: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .map(|n| n.strip_prefix("iridis::").unwrap_or(n))
+            .collect();
+        for e in apply_keymap(&mut vim, &lines, &actions) {
+            log::warn!("{}: {e}", crate::keymap::FILE);
+        }
+        self.vim.vim = Some(vim);
+        let weak = cx.entity().downgrade();
+        self.vim.intercept = Some(cx.intercept_keystrokes(move |ev, window, cx| {
+            if BYPASS.with(Cell::get) {
+                return;
+            }
+            if let Some(this) = weak.upgrade() {
+                this.update(cx, |this, cx| this.vim_keystroke(ev, window, cx));
+            }
+        }));
+        self.vim_refresh(cx);
+    }
+
+    /// Whether Vim mode is on.
+    pub fn vim_on(&self) -> bool {
+        self.vim.vim.is_some()
+    }
+
+    fn vim_keystroke(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else {
+            return;
+        };
+        let state = self.tabs[ix].state.clone();
+        if !state.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let ks = &ev.keystroke;
+        let m = &ks.modifiers;
+        let mods = Mods {
+            ctrl: m.control,
+            alt: m.alt,
+            shift: m.shift,
+            cmd: m.platform,
+        };
+        let Some(key) = Key::from_gpui(&ks.key, ks.key_char.as_deref(), mods) else {
+            return;
+        };
+        if self.vim.buffer != Some(state.entity_id()) {
+            self.vim_switch(state.entity_id());
+        }
+        let menu_open = state.read(cx).completion_menu_state().open;
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
+        // The completion menu has the keys while it is open in normal mode (Ctrl+Space).
+        if menu_open && !matches!(vim.mode(), Mode::Insert | Mode::Replace) {
+            return;
+        }
+        if vim.mode() == Mode::Insert && vim.passthrough(key, state.read(cx).text()) {
+            return;
+        }
+        if !vim.wants(key) {
+            return;
+        }
+        cx.stop_propagation();
+        vim.feed(key);
+        if self.vim.recent.len() == RECENT_KEYS {
+            self.vim.recent.pop_front();
+        }
+        self.vim.recent.push_back((key, ks.clone()));
+        self.vim_run(window, cx);
+    }
+
+    /// The active editor changed: the engine starts over in normal mode there.
+    fn vim_switch(&mut self, id: EntityId) {
+        self.vim.buffer = Some(id);
+        if let Some(v) = self.vim.vim.as_mut() {
+            v.reset();
+        }
+        self.vim.highlight = None;
+        self.vim.painted = None;
+    }
+
+    /// Steps the engine until its queue is empty, applying each step's effects.
+    fn vim_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else {
+            return;
+        };
+        let state = self.tabs[ix].state.clone();
+        let buffer = state.entity_id().as_u64();
+        for _ in 0..MAX_STEPS {
+            let effects = {
+                let s = state.read(cx);
+                let text = s.text().clone();
+                let cursor = s.cursor();
+                let view = s
+                    .visible_row_range()
+                    .map(|r| View {
+                        top: r.start,
+                        bottom: r.end.saturating_sub(1).max(r.start),
+                    })
+                    .unwrap_or(View { top: 0, bottom: 30 });
+                let tab = &self.tabs[ix];
+                let parse = tab.parse.as_ref().map(|p| p.borrow());
+                let syn = parse
+                    .as_ref()
+                    .filter(|p| !p.partial && !p.file.is_interpolated())
+                    .map(|p| vim::syntax::Parsed::checked(&p.file, &text));
+                let app: &App = cx;
+                let clip = || app.read_from_clipboard().and_then(|c| c.text());
+                let root = self.root.clone();
+                let paths = move |typed: &str| complete_paths(root.as_deref(), typed);
+                let ctx = Ctx {
+                    text: &text,
+                    cursor,
+                    view,
+                    syntax: syn.as_ref().map(|s| s as &dyn Syntax),
+                    native_insert: true,
+                    clipboard: &clip,
+                    buffer,
+                    dirty: tab.dirty,
+                    elixir: tab.lang.is_elixir(),
+                    paths: &paths,
+                };
+                let Some(vim) = self.vim.vim.as_mut() else {
+                    return;
+                };
+                vim.step(&ctx)
+            };
+            let Some(effects) = effects else {
+                break;
+            };
+            for e in effects {
+                self.vim_apply(ix, &state, e, window, cx);
+                if self.active != Some(ix) {
+                    // A command switched or closed the tab.
+                    self.vim_refresh(cx);
+                    return;
+                }
+            }
+        }
+        self.vim_after(&state, window, cx);
+    }
+
+    fn vim_apply(
+        &mut self,
+        ix: usize,
+        state: &Entity<EditorState>,
+        e: Effect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match e {
+            Effect::Edit { range, text } => {
+                if self.tabs[ix].read_only {
+                    cx.emit(EditorsEvent::Notice("This file is read-only".into()));
+                    return;
+                }
+                if range.is_empty() && text.is_empty() {
+                    return;
+                }
+                self.vim.own_edits += 1;
+                state.update(cx, |s, cx| {
+                    s.set_selected_range(range, cx);
+                    s.replace(text, window, cx);
+                });
+            }
+            Effect::Cursor(c) => state.update(cx, |s, cx| s.set_selected_range(c..c, cx)),
+            Effect::Select {
+                anchor,
+                head,
+                kind,
+                to_eol,
+            } => {
+                let sels = vim::engine::visual_selections(
+                    state.read(cx).text(),
+                    anchor,
+                    head,
+                    kind,
+                    to_eol,
+                );
+                state.update(cx, |s, cx| s.set_selections(sels, cx));
+            }
+            Effect::Collapse { before, cap } => {
+                self.vim_collapse(ix, state, before, cap, window, cx)
+            }
+            Effect::Undo(n) | Effect::Redo(n) => {
+                let undo = matches!(e, Effect::Undo(_));
+                let fh = state.read(cx).focus_handle(cx);
+                for _ in 0..n.min(10_000) {
+                    if undo {
+                        fh.dispatch_action(&Undo, window, cx);
+                    } else {
+                        fh.dispatch_action(&Redo, window, cx);
+                    }
+                }
+            }
+            Effect::Action(name) => {
+                let full = if name.contains("::") {
+                    name
+                } else {
+                    format!("iridis::{name}")
+                };
+                match cx.build_action(&full, None) {
+                    Ok(a) => window.dispatch_action(a, cx),
+                    Err(_) => cx.emit(EditorsEvent::Notice(format!("No action {full}").into())),
+                }
+            }
+            Effect::Ex(x) => self.vim_ex(ix, x, window, cx),
+            Effect::Scroll(s) => vim_scroll(state, s, cx),
+            Effect::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
+            Effect::Message(m) | Effect::Error(m) => cx.emit(EditorsEvent::Notice(m.into())),
+            Effect::Highlight(h) => {
+                self.vim.highlight = h;
+                self.vim.painted = None;
+            }
+            Effect::Native(k) => {
+                let ks = self
+                    .vim
+                    .recent
+                    .iter()
+                    .rev()
+                    .find(|(rk, _)| *rk == k)
+                    .map(|(_, ks)| ks.clone())
+                    .or_else(|| keystroke_of(k));
+                if let Some(ks) = ks {
+                    window.defer(cx, move |window, cx| {
+                        BYPASS.with(|b| b.set(true));
+                        window.dispatch_keystroke(ks, cx);
+                        BYPASS.with(|b| b.set(false));
+                    });
+                }
+            }
+            Effect::Completion(d) => {
+                let open = state.read(cx).completion_menu_state().open;
+                if open {
+                    state.update(cx, |s, cx| {
+                        if d > 0 {
+                            s.route_overlay_action(Box::new(MoveDown), window, cx)
+                        } else {
+                            s.route_overlay_action(Box::new(MoveUp), window, cx)
+                        }
+                    });
+                } else {
+                    let fh = state.read(cx).focus_handle(cx);
+                    fh.dispatch_action(&ShowCompletions, window, cx);
+                }
+            }
+            Effect::DismissOverlays => state.update(cx, |s, cx| s.dismiss_lsp_overlays(cx)),
+        }
+    }
+
+    /// One undo step for a change that took several: undo back to `before`, then redo the
+    /// whole change as one edit. If `before` is not reached in `cap` undos (something else
+    /// edited meanwhile), the undos are redone and the steps stay as they are.
+    fn vim_collapse(
+        &mut self,
+        ix: usize,
+        state: &Entity<EditorState>,
+        before: Rope,
+        cap: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (fin, cursor) = {
+            let s = state.read(cx);
+            (s.text().clone(), s.cursor())
+        };
+        if fin == before || self.tabs[ix].read_only {
+            return;
+        }
+        let fh = state.read(cx).focus_handle(cx);
+        let mut n = 0;
+        while n < cap {
+            let len = state.read(cx).text().len();
+            fh.dispatch_action(&Undo, window, cx);
+            n += 1;
+            let s = state.read(cx);
+            if *s.text() == before {
+                break;
+            }
+            if s.text().len() == len && n > 1 && *s.text() == fin {
+                break;
+            }
+        }
+        if *state.read(cx).text() == before {
+            let (s, ea, eb) = vim::diff(&before, &fin);
+            let new = fin.slice(s..eb).to_string();
+            self.vim.skip_edits += n + 1;
+            state.update(cx, |st, cx| {
+                st.set_selected_range(s..ea, cx);
+                st.replace(new, window, cx);
+                st.set_selected_range(cursor..cursor, cx);
+            });
+        } else {
+            log::debug!("vim: collapse did not reach the text before the change ({n} undos)");
+            for _ in 0..n {
+                fh.dispatch_action(&Redo, window, cx);
+            }
+            self.vim.skip_edits += 2 * n;
+        }
+    }
+
+    fn vim_ex(&mut self, ix: usize, x: ExEffect, window: &mut Window, cx: &mut Context<Self>) {
+        let dispatch = |name: &str, window: &mut Window, cx: &mut Context<Self>| {
+            if let Ok(a) = cx.build_action(&format!("iridis::{name}"), None) {
+                window.dispatch_action(a, cx);
+            }
+        };
+        match x {
+            ExEffect::Save => dispatch("Save", window, cx),
+            ExEffect::SaveAll => self.vim_save_all(window, cx),
+            ExEffect::Close { force: true } => self.remove_tab(ix, window, cx),
+            ExEffect::Close { force: false } => self.close(ix, window, cx),
+            ExEffect::SaveClose { if_changed } => {
+                if if_changed && !self.tabs[ix].dirty {
+                    self.close(ix, window, cx);
+                } else {
+                    self.save(ix, false, Some(()), window, cx);
+                }
+            }
+            ExEffect::Quit { .. } => dispatch("Quit", window, cx),
+            ExEffect::SaveQuitAll => {
+                self.vim_save_all(window, cx);
+                dispatch("Quit", window, cx);
+            }
+            ExEffect::Open(p) => {
+                let path = Path::new(&p);
+                let path = match (&self.root, path.is_absolute()) {
+                    (Some(root), false) => root.join(path),
+                    _ => path.to_path_buf(),
+                };
+                self.open(path, None, window, cx);
+            }
+            ExEffect::Reload => self.reload(ix, window, cx),
+            ExEffect::NextTab => self.cycle(1, window, cx),
+            ExEffect::PrevTab => self.cycle(-1, window, cx),
+        }
+    }
+
+    fn vim_save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty: Vec<usize> = (0..self.tabs.len())
+            .filter(|&i| self.tabs[i].dirty)
+            .collect();
+        for i in dirty {
+            self.save(i, false, None, window, cx);
+        }
+    }
+
+    /// The editor reported an edit (from `on_edits`): marks follow it, and a change in
+    /// progress counts it.
+    pub(super) fn vim_observed(&mut self, state: &Entity<EditorState>, ev: &InputEditsEvent) {
+        if self.vim.vim.is_none() || self.vim.buffer != Some(state.entity_id()) {
+            return;
+        }
+        if self.vim.skip_edits > 0 {
+            self.vim.skip_edits -= 1;
+            return;
+        }
+        let ours = self.vim.own_edits > 0;
+        if ours {
+            self.vim.own_edits -= 1;
+        }
+        let buffer = state.entity_id().as_u64();
+        if let Some(v) = self.vim.vim.as_mut() {
+            for (e, _) in ev.edits() {
+                v.observed_edit(buffer, e.start_byte, e.old_end_byte, e.new_end_byte, ours);
+            }
+        }
+    }
+
+    /// The active editor's caret moved (a click, a jump, an IDE action): the engine adopts
+    /// it, or a mouse selection becomes visual mode.
+    pub(super) fn vim_caret_moved(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
+        if self.vim.buffer != Some(state.entity_id()) {
+            return;
+        }
+        if matches!(vim.mode(), Mode::Insert | Mode::Replace | Mode::Cmdline(_)) {
+            return;
+        }
+        let (text, cursor, sel, reversed) = {
+            let s = state.read(cx);
+            (
+                s.text().clone(),
+                s.cursor(),
+                s.selected_range(),
+                s.is_selection_reversed(),
+            )
+        };
+        let read_clip = || None;
+        let paths = |_: &str| Vec::new();
+        let ctx = Ctx {
+            text: &text,
+            cursor,
+            view: View::default(),
+            syntax: None,
+            native_insert: true,
+            clipboard: &read_clip,
+            buffer: state.entity_id().as_u64(),
+            dirty: false,
+            elixir: false,
+            paths: &paths,
+        };
+        if !sel.is_empty() && vim.mode() == Mode::Normal && !vim.expects(cursor) {
+            vim.mouse_select(&ctx, sel, reversed);
+            self.vim_publish(cx);
+            return;
+        }
+        let effects = vim.sync(&ctx);
+        for e in effects {
+            if let Effect::Cursor(c) = e {
+                state.update(cx, |s, cx| s.set_selected_range(c..c, cx));
+            }
+        }
+        self.vim_publish(cx);
+        // A click or a scroll: the block cursor follows. Drawing it notifies the editor,
+        // which calls this again; the key stops that.
+        if self.vim_paint_key(state, cx) != self.vim.painted {
+            self.vim_paint(state, cx);
+        }
+    }
+
+    fn vim_paint_key(
+        &self,
+        state: &Entity<EditorState>,
+        cx: &App,
+    ) -> Option<(EntityId, usize, Mode, usize, usize)> {
+        let vim = self.vim.vim.as_ref()?;
+        let s = state.read(cx);
+        let top = s.visible_row_range().map_or(0, |r| r.start);
+        Some((
+            state.entity_id(),
+            s.cursor(),
+            vim.mode(),
+            s.text().len(),
+            top,
+        ))
+    }
+
+    /// After a key: the status, the block cursor, search matches and the mapping timeout.
+    fn vim_after(
+        &mut self,
+        state: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.vim_publish(cx);
+        self.vim_paint(state, cx);
+        let Some(vim) = self.vim.vim.as_ref() else {
+            return;
+        };
+        self.vim.timer = vim.needs_timeout().then(|| {
+            let ms = vim.options.timeoutlen;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
+                this.update_in(cx, |this, window, cx| {
+                    if let Some(v) = this.vim.vim.as_mut() {
+                        v.timeout();
+                    }
+                    this.vim_run(window, cx);
+                })
+                .ok();
+            })
+        });
+    }
+
+    /// The status bar's view, when it changed.
+    fn vim_publish(&mut self, cx: &mut Context<Self>) {
+        let status = self.vim.vim.as_ref().map(|v| v.status());
+        if status != self.vim.status {
+            self.vim.status = status.clone();
+            cx.emit(EditorsEvent::VimStatus(status));
+            cx.notify();
+        }
+    }
+
+    /// The status and the decorations again (Vim turned on, a tab switch).
+    pub(super) fn vim_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.vim.vim.is_none() {
+            return;
+        }
+        if let Some(ix) = self.active {
+            let state = self.tabs[ix].state.clone();
+            if self.vim.buffer != Some(state.entity_id()) {
+                self.vim_switch(state.entity_id());
+            }
+            self.vim_paint(&state, cx);
+        }
+        self.vim_publish(cx);
+    }
+
+    /// The block cursor in normal mode, and the search matches near the visible lines.
+    fn vim_paint(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+        let Some(vim) = self.vim.vim.as_ref() else {
+            return;
+        };
+        let p = *crate::design::colors(cx);
+        let (text, cursor, rows) = {
+            let s = state.read(cx);
+            (s.text().clone(), s.cursor(), s.visible_row_range())
+        };
+        let t = Text::new(&text);
+        let block = matches!(vim.mode(), Mode::Normal | Mode::Visual(_) | Mode::Replace);
+        let cursor_decos: Vec<RangeDecoration> = if block && cursor < text.len() {
+            let c = if matches!(vim.mode(), Mode::Visual(_)) {
+                vim.cursor().min(text.len())
+            } else {
+                cursor
+            };
+            let end = t.next(c).max(c + 1).min(text.len());
+            vec![
+                RangeDecoration::new(c..end)
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(p.accent.opacity(BLOCK_CURSOR_ALPHA)),
+            ]
+        } else {
+            Vec::new()
+        };
+        let search_decos: Vec<RangeDecoration> = match &self.vim.highlight {
+            Some(h) => {
+                let (top, bottom) = rows.map_or((0, 60), |r| (r.start, r.end));
+                let first = top.saturating_sub(HIGHLIGHT_MARGIN).min(t.last_line());
+                let last = (bottom + HIGHLIGHT_MARGIN).min(t.last_line());
+                let span = t.line_start(first)..t.line_end(last);
+                let span = match &h.within {
+                    Some(w) => span.start.max(w.start)..span.end.min(w.end),
+                    None => span,
+                };
+                if span.start < span.end {
+                    let hay = text.slice(span.clone()).to_string();
+                    h.pattern
+                        .regex
+                        .find_iter(&hay)
+                        .filter(|m| !m.range().is_empty())
+                        .take(HIGHLIGHT_CAP)
+                        .map(|m| {
+                            RangeDecoration::new(span.start + m.start()..span.start + m.end())
+                                .with_style(RangeDecorationStyle::Fill)
+                                .with_color(p.warning.opacity(MATCH_ALPHA))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            None => Vec::new(),
+        };
+        set_decos(&mut self.vim.cursor_deco, state, cursor_decos, cx);
+        set_decos(&mut self.vim.search_deco, state, search_decos, cx);
+        self.vim.painted = self.vim_paint_key(state, cx);
+    }
+
+    fn clear_vim_decorations(&mut self, cx: &mut Context<Self>) {
+        for slot in [&mut self.vim.cursor_deco, &mut self.vim.search_deco] {
+            if let Some((_, c)) = slot.take() {
+                c.set(Vec::new(), cx);
+            }
+        }
+    }
+
+    /// The command line strip under the editor (`:`, `/`, `?`), with `:` completions.
+    pub(super) fn vim_cmdline(&self, cx: &App) -> Option<AnyElement> {
+        use crate::design::{TypeScale as _, radius, space};
+        let status = self.vim.status.as_ref()?;
+        let (prompt, text) = status.cmdline.clone()?;
+        let p = *crate::design::colors(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let completions = (!status.completions.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(space::S1)
+                .px(space::S2)
+                .pt(space::S1)
+                .children(
+                    status
+                        .completions
+                        .iter()
+                        .take(40)
+                        .enumerate()
+                        .map(|(i, c)| {
+                            let on = status.completion_ix == Some(i);
+                            div()
+                                .px(space::S1)
+                                .rounded(radius::SM)
+                                .when(on, |d| d.bg(p.selected).text_color(p.text))
+                                .when(!on, |d| d.text_color(p.text_muted))
+                                .child(SharedString::from(c.clone()))
+                        }),
+                )
+        });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .bg(p.chrome)
+                .border_t_1()
+                .border_color(p.border)
+                .font_family(mono)
+                .text_ui()
+                .children(completions)
+                .child(
+                    div()
+                        .h(crate::design::size::ROW)
+                        .px(space::S2)
+                        .flex()
+                        .items_center()
+                        .text_color(p.text)
+                        .child(format!("{prompt}{text}"))
+                        .child(
+                            div()
+                                .w(CARET_W)
+                                .h(crate::design::size::ICON_BUTTON_SM)
+                                .bg(p.accent),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// The command line's caret.
+const CARET_W: Pixels = px(2.);
+
+/// Applies the keymap's Vim lines over the default mappings; `actions` are the Iridis
+/// action names a right-hand side may name. Returns the lines it skipped, with why.
+pub fn apply_keymap(vim: &mut Vim, lines: &[String], actions: &[&str]) -> Vec<String> {
+    use crate::vim::mapping::{self, Line};
+    let mut maps = mapping::defaults(Key::ch(' '));
+    let mut leader = Key::ch(' ');
+    let mut errors = Vec::new();
+    let is_action = |name: &str| actions.contains(&name);
+    for line in lines {
+        match mapping::parse_line(line, leader, &is_action) {
+            Ok(Some(Line::Leader(k))) => {
+                // The defaults follow the leader when it is set before any mapping.
+                leader = k;
+                let user: Vec<_> = maps_user(&maps);
+                maps = mapping::defaults(k);
+                for (mode, m) in user {
+                    maps.add(mode, m);
+                }
+            }
+            Ok(Some(Line::Map(modes, m))) => {
+                for mode in modes {
+                    maps.add(mode, m.clone());
+                }
+            }
+            Ok(Some(Line::Unmap(modes, lhs))) => {
+                for mode in modes {
+                    maps.remove(mode, &lhs);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => errors.push(format!("`{}`: {e}", line.trim())),
+        }
+    }
+    vim.set_mappings(maps, leader);
+    errors
+}
+
+fn maps_user(
+    m: &crate::vim::mapping::Mappings,
+) -> Vec<(crate::vim::mapping::MapMode, crate::vim::mapping::Mapping)> {
+    use crate::vim::mapping::MapMode::*;
+    [Normal, Visual, OpPending, Insert, Cmdline]
+        .into_iter()
+        .flat_map(|mode| {
+            m.of(mode)
+                .iter()
+                .filter(|x| x.user)
+                .map(move |x| (mode, x.clone()))
+        })
+        .collect()
+}
+
+fn set_decos(
+    slot: &mut Option<(EntityId, RangeDecorationCollection)>,
+    state: &Entity<EditorState>,
+    decos: Vec<RangeDecoration>,
+    cx: &mut Context<Editors>,
+) {
+    match slot {
+        Some((id, c)) if *id == state.entity_id() => c.set(decos, cx),
+        _ => {
+            if let Some((_, old)) = slot.take() {
+                old.set(Vec::new(), cx);
+            }
+            if decos.is_empty() {
+                return;
+            }
+            let c = state.update(cx, |s, cx| s.create_range_decorations_collection(decos, cx));
+            *slot = Some((state.entity_id(), c));
+        }
+    }
+}
+
+fn vim_scroll(state: &Entity<EditorState>, s: Scroll, cx: &mut Context<Editors>) {
+    let (lh, rows, line) = {
+        let st = state.read(cx);
+        let line = Text::new(st.text()).line_of(st.cursor());
+        (
+            st.line_height().map(f32::from),
+            st.visible_row_range(),
+            line,
+        )
+    };
+    let (Some(lh), Some(rows)) = (lh, rows) else {
+        return;
+    };
+    let lines = match s {
+        Scroll::Lines(n) => n as f64,
+        Scroll::CursorTop => line as f64 - rows.start as f64,
+        Scroll::CursorCenter => line as f64 - (rows.start + rows.end) as f64 / 2.0,
+        Scroll::CursorBottom => line as f64 - rows.end.saturating_sub(1) as f64,
+    };
+    if lines != 0.0 {
+        state.update(cx, |st, cx| st.scroll_by_y_f64(-lines * f64::from(lh), cx));
+    }
+}
+
+/// A GPUI keystroke for a key the engine made up (a mapping's right-hand side).
+fn keystroke_of(k: Key) -> Option<Keystroke> {
+    let key = match k.code {
+        Code::Char(' ') => "space".to_owned(),
+        Code::Char(c) => c.to_lowercase().to_string(),
+        Code::Esc => "escape".into(),
+        Code::Enter => "enter".into(),
+        Code::Tab => "tab".into(),
+        Code::Backspace => "backspace".into(),
+        Code::Delete => "delete".into(),
+        Code::Up => "up".into(),
+        Code::Down => "down".into(),
+        Code::Left => "left".into(),
+        Code::Right => "right".into(),
+        Code::Home => "home".into(),
+        Code::End => "end".into(),
+        Code::PageUp => "pageup".into(),
+        Code::PageDown => "pagedown".into(),
+        Code::Insert => "insert".into(),
+        Code::F(n) => format!("f{n}"),
+    };
+    let key_char = match k.code {
+        Code::Char(c) if !k.ctrl && !k.cmd => Some(c.to_string()),
+        _ => None,
+    };
+    let shift = k.shift || matches!(k.code, Code::Char(c) if c.is_uppercase());
+    Some(Keystroke {
+        modifiers: Modifiers {
+            control: k.ctrl,
+            alt: k.alt,
+            shift,
+            platform: k.cmd,
+            function: false,
+        },
+        key,
+        key_char,
+    })
+}
+
+/// Files for `:e` completion: the entries of the directory typed so far (relative to the
+/// project), directories with a trailing `/`.
+fn complete_paths(root: Option<&Path>, typed: &str) -> Vec<String> {
+    let (dir, prefix) = match typed.rfind('/') {
+        Some(i) => (&typed[..=i], &typed[i + 1..]),
+        None => ("", typed),
+    };
+    let base = match root {
+        Some(r) if !Path::new(dir).is_absolute() => r.join(dir),
+        _ => Path::new(if dir.is_empty() { "." } else { dir }).to_path_buf(),
+    };
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if !name.starts_with(prefix) || (name.starts_with('.') && !prefix.starts_with('.')) {
+                return None;
+            }
+            let slash = if e.file_type().ok()?.is_dir() {
+                "/"
+            } else {
+                ""
+            };
+            Some(format!("{dir}{name}{slash}"))
+        })
+        .take(200)
+        .collect();
+    out.sort();
+    out
+}

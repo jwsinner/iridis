@@ -88,6 +88,8 @@ pub struct StatusBar {
     git: Option<(SharedString, usize)>,
     /// The warm-up item (C-08): text and tone.
     warm: Option<(SharedString, WarmTone)>,
+    /// Vim mode's badge, pending keys and macro recording (V-01; `None`: Vim mode off).
+    vim: Option<crate::vim::Status>,
 }
 
 impl StatusBar {
@@ -118,6 +120,15 @@ impl StatusBar {
             tests: None,
             git: None,
             warm: None,
+            vim: None,
+        }
+    }
+
+    /// Vim mode's state (`None`: Vim mode is off and the badge is hidden).
+    pub fn set_vim(&mut self, v: Option<crate::vim::Status>, cx: &mut Context<Self>) {
+        if self.vim != v {
+            self.vim = v;
+            cx.notify();
         }
     }
 
@@ -223,6 +234,7 @@ impl StatusBar {
             "tests": self.tests.as_ref().map(|(t, f)| serde_json::json!({ "text": t.as_ref(), "failing": f })),
             "git": self.git.as_ref().map(|(b, n)| serde_json::json!({ "branch": b.as_ref(), "changed": n })),
             "warm": self.warm.as_ref().map(|(t, _)| t.to_string()),
+            "vim": self.vim.as_ref().map(|v| v.mode),
         })
     }
 
@@ -250,6 +262,51 @@ impl StatusBar {
 }
 
 impl EventEmitter<StatusEvent> for StatusBar {}
+
+/// The mode badge's fill (its text is the full colour).
+const VIM_BADGE_ALPHA: f32 = 0.18;
+
+/// The mode badge (a filled pill coloured by mode), then the keys of an unfinished command
+/// and `recording @q`.
+fn vim_badge(v: &crate::vim::Status, p: &crate::design::Palette) -> Div {
+    use crate::design::{radius, size, space};
+    let tone = match v.mode {
+        "INSERT" | "(INSERT)" => p.success,
+        "VISUAL" | "V-LINE" | "V-BLOCK" => p.warning,
+        "REPLACE" => p.danger,
+        "COMMAND" | "SEARCH" => p.info,
+        _ => p.accent,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(space::S1)
+        .pr(space::S1)
+        .child(
+            div()
+                .h(size::ICON_BUTTON_SM)
+                .px(space::S1_5)
+                .flex()
+                .items_center()
+                .rounded(radius::SM)
+                .bg(tone.opacity(VIM_BADGE_ALPHA))
+                .text_color(tone)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(v.mode),
+        )
+        .when(!v.showcmd.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_color(p.text)
+                    .child(SharedString::from(v.showcmd.clone())),
+            )
+        })
+        .children(v.recording.map(|r| {
+            div()
+                .text_color(p.danger)
+                .child(SharedString::from(format!("recording @{r}")))
+        }))
+}
 
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -361,6 +418,8 @@ impl Render for StatusBar {
             .bg(p.chrome)
             .border_t_1()
             .border_color(p.border)
+            // Vim mode first, where Vim users look for it (ADR 0682).
+            .children(self.vim.as_ref().map(|v| vim_badge(v, &p)))
             // The project and its branch are in the toolbar (ADR 0453).
             .children(trust.map(|(icon_name, label, color)| {
                 item("status-trust")

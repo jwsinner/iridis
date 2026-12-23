@@ -150,7 +150,11 @@ pub fn reindent(t: &Text, first: usize, last: usize, sw: usize) -> Vec<String> {
         }
         let (open, stray) = brackets(code);
         // A leading closer already closed one level above.
-        let extra_closers = if closer { stray.saturating_sub(1) } else { stray };
+        let extra_closers = if closer {
+            stray.saturating_sub(1)
+        } else {
+            stray
+        };
         for _ in 0..extra_closers {
             if matches!(stack.last(), Some((Open::Bracket, _))) {
                 stack.pop();

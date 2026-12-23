@@ -33,8 +33,10 @@ mod session_view;
 mod syntactic;
 pub mod syntax;
 mod test_menu;
+mod vim_keys;
 
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
+pub use vim_keys::{VimKeymap, VimSetting};
 
 use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
@@ -227,6 +229,8 @@ pub enum EditorsEvent {
     MacroHover(Option<u32>),
     /// Trace Calls on the function at (file, 1-based line), from the gutter (C-20).
     TraceCalls(PathBuf, u32),
+    /// Vim mode's state for the status bar changed (`None`: Vim mode is off; V-01).
+    VimStatus(Option<crate::vim::Status>),
 }
 
 /// The tabbed editor area.
@@ -281,6 +285,8 @@ pub struct Editors {
     macro_watch: Option<macro_marks::MacroWatch>,
     /// The keys that insert a completion (ADR 0590; `completion_keys`).
     completion_accept: crate::settings::CompletionAccept,
+    /// Vim mode (V-01), when it is on.
+    vim: vim_keys::VimKeys,
 }
 
 /// A bulk edit's reparse with what the worker derived from it (ADR 0431).
@@ -350,6 +356,7 @@ impl Editors {
             test_menu: None,
             macro_watch: None,
             completion_accept: Default::default(),
+            vim: Default::default(),
         }
     }
 
@@ -891,6 +898,7 @@ impl Editors {
         let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
             return;
         };
+        self.vim_observed(state, ev);
         let tab = &mut self.tabs[ix];
         let Some(doc) = self.store.get_mut(tab.doc) else {
             return;
@@ -1334,6 +1342,7 @@ impl Editors {
             syntax::set_focused(tab.parse.clone());
             self.observe_active = Some(cx.observe(&state, |this, state, cx| {
                 this.update_cursor_facts(cx);
+                this.vim_caret_moved(&state, cx);
                 // The session keeps the cursor (B-06): say so only when it moved.
                 let at = (state.entity_id(), state.read(cx).cursor());
                 if this.session_cursor != Some(at) {
@@ -1343,6 +1352,7 @@ impl Editors {
             }));
         }
         self.update_cursor_facts(cx);
+        self.vim_refresh(cx);
         cx.emit(EditorsEvent::ActiveChanged);
         cx.notify();
     }
@@ -2257,6 +2267,7 @@ impl Render for Editors {
                     .children(self.live_overlay(cx))
                     .children(self.test_menu_overlay(cx)),
             )
+            .children(self.vim_cmdline(cx))
             .when(crate::perf_edit::active(), |d| {
                 // Painted after the editor: the end of the frame's editor paint (ADR 0153).
                 let path = active_path.clone();

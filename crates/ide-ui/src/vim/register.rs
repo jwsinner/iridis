@@ -56,7 +56,13 @@ impl Registers {
 
     /// Stores `reg` in `name` (`None`: the unnamed register) for a yank or a delete.
     /// Returns the text for the clipboard when it should be written there.
-    pub fn store(&mut self, name: Option<char>, reg: Reg, why: Why, unnamedplus: bool) -> Option<String> {
+    pub fn store(
+        &mut self,
+        name: Option<char>,
+        reg: Reg,
+        why: Why,
+        unnamedplus: bool,
+    ) -> Option<String> {
         match name {
             Some('_') => return None,
             Some('+' | '*') => {
@@ -83,19 +89,17 @@ impl Registers {
                 self.unnamed = merged;
                 return None;
             }
-            _ => {
-                match why {
-                    Why::Yank => self.yank = Some(reg.clone()),
-                    Why::Delete => {
-                        if reg.kind == RegKind::Linewise || reg.text.contains('\n') {
-                            self.numbered.rotate_right(1);
-                            self.numbered[0] = Some(reg.clone());
-                        } else {
-                            self.small = Some(reg.clone());
-                        }
+            _ => match why {
+                Why::Yank => self.yank = Some(reg.clone()),
+                Why::Delete => {
+                    if reg.kind == RegKind::Linewise || reg.text.contains('\n') {
+                        self.numbered.rotate_right(1);
+                        self.numbered[0] = Some(reg.clone());
+                    } else {
+                        self.small = Some(reg.clone());
                     }
                 }
-            }
+            },
         }
         self.unnamed = Some(reg.clone());
         if unnamedplus && name.is_none() {
@@ -135,7 +139,9 @@ impl Registers {
             Some(c @ '1'..='9') => self.numbered[(c as u8 - b'1') as usize].clone(),
             Some('-') => self.small.clone(),
             Some(c @ 'a'..='z') => self.named[(c as u8 - b'a') as usize].clone(),
-            Some(c @ 'A'..='Z') => self.named[(c.to_ascii_lowercase() as u8 - b'a') as usize].clone(),
+            Some(c @ 'A'..='Z') => {
+                self.named[(c.to_ascii_lowercase() as u8 - b'a') as usize].clone()
+            }
             Some('.') => Some(Reg {
                 text: self.last_insert.clone(),
                 kind: RegKind::Charwise,
@@ -209,7 +215,10 @@ mod tests {
         regs.store(Some('a'), r("x", RegKind::Charwise), Why::Yank, false);
         regs.store(Some('A'), r("y", RegKind::Charwise), Why::Yank, false);
         assert_eq!(regs.get(Some('a'), false, &none).unwrap().text, "xy");
-        assert_eq!(regs.store(Some('_'), r("z", RegKind::Charwise), Why::Delete, true), None);
+        assert_eq!(
+            regs.store(Some('_'), r("z", RegKind::Charwise), Why::Delete, true),
+            None
+        );
         assert_eq!(regs.get(None, false, &none).unwrap().text, "xy");
     }
 
@@ -222,6 +231,9 @@ mod tests {
         assert_eq!(regs.get(None, true, &clip).unwrap().kind, RegKind::Linewise);
         let other = || Some("from elsewhere".to_owned());
         let got = regs.get(None, true, &other).unwrap();
-        assert_eq!((got.text.as_str(), got.kind), ("from elsewhere", RegKind::Charwise));
+        assert_eq!(
+            (got.text.as_str(), got.kind),
+            ("from elsewhere", RegKind::Charwise)
+        );
     }
 }

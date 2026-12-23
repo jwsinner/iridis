@@ -86,7 +86,7 @@ impl Key {
         }
     }
 
-    /// Esc, `<C-[>` and `<C-c>` (Ctrl-C leaves insert mode in Vim too).
+    /// Esc and `<C-[>` (Ctrl-C stays the IDE's copy).
     pub fn is_escape(self) -> bool {
         self == Key::ESC || self == Key::ctrl('[')
     }
@@ -359,13 +359,19 @@ mod tests {
         assert_eq!(to_notation(&k), "<C-w>h");
         assert_eq!(parse("<C-[>", SPACE).unwrap(), vec![Key::ESC]);
         assert_eq!(parse("<S-a>", SPACE).unwrap(), vec![Key::ch('A')]);
-        assert_eq!(parse("<lt>x", SPACE).unwrap(), vec![Key::ch('<'), Key::ch('x')]);
+        assert_eq!(
+            parse("<lt>x", SPACE).unwrap(),
+            vec![Key::ch('<'), Key::ch('x')]
+        );
         assert_eq!(parse("a<b", SPACE).unwrap().len(), 3, "a lone < is literal");
         let st = parse("<S-Tab>", SPACE).unwrap()[0];
         assert!(st.shift && st.code == Code::Tab);
         assert_eq!(to_notation(&[st]), "<S-Tab>");
         assert_eq!(to_notation(&[SPACE]), "<Space>");
-        assert_eq!(to_notation(&parse("<Esc><CR><BS>", SPACE).unwrap()), "<Esc><CR><BS>");
+        assert_eq!(
+            to_notation(&parse("<Esc><CR><BS>", SPACE).unwrap()),
+            "<Esc><CR><BS>"
+        );
         assert!(parse("<Nop>", SPACE).unwrap().is_empty());
     }
 
@@ -373,10 +379,7 @@ mod tests {
     fn converts_gpui_keystrokes() {
         let m = Mods::default();
         assert_eq!(Key::from_gpui("a", Some("a"), m), Some(Key::ch('a')));
-        let shift = Mods {
-            shift: true,
-            ..m
-        };
+        let shift = Mods { shift: true, ..m };
         assert_eq!(Key::from_gpui("a", Some("A"), shift), Some(Key::ch('A')));
         assert_eq!(Key::from_gpui("4", Some("$"), shift), Some(Key::ch('$')));
         let ctrl = Mods { ctrl: true, ..m };

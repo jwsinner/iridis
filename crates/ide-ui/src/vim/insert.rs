@@ -41,7 +41,12 @@ pub(super) fn record(before: &Rope, after: &Rope, start: usize) -> InsertRecord 
 
 /// The text of lines `first..=last` with `text` put in at a block insert's column: the
 /// span it replaces and the new text. `skip_first`: the first line has it already.
-fn block_lines(t: &Text, b: BlockInsert, text: &str, skip_first: bool) -> Option<(std::ops::Range<usize>, String)> {
+fn block_lines(
+    t: &Text,
+    b: BlockInsert,
+    text: &str,
+    skip_first: bool,
+) -> Option<(std::ops::Range<usize>, String)> {
     let first = if skip_first { b.first + 1 } else { b.first };
     let last = b.last.min(t.last_line());
     if first > last {
@@ -98,10 +103,16 @@ impl Vim {
         if s.ctrl_r || key.is_escape() {
             return false;
         }
-        if key.ctrl && !key.alt && !key.cmd && matches!(key.code, Code::Char(c) if INSERT_CTRL.contains(c)) {
+        if key.ctrl
+            && !key.alt
+            && !key.cmd
+            && matches!(key.code, Code::Char(c) if INSERT_CTRL.contains(c))
+        {
             return false;
         }
-        if self.mappings.any(MapMode::Insert) && !matches!(self.mappings.lookup(MapMode::Insert, &[key]), Lookup::None) {
+        if self.mappings.any(MapMode::Insert)
+            && !matches!(self.mappings.lookup(MapMode::Insert, &[key]), Lookup::None)
+        {
             return false;
         }
         self.snapshot(text);
@@ -180,7 +191,9 @@ impl Vim {
                     }
                     h
                 }
-                super::engine::VisualKind::Char => t.at_col(last, v.cols.saturating_sub(1)).min(t.last_char(last)),
+                super::engine::VisualKind::Char => t
+                    .at_col(last, v.cols.saturating_sub(1))
+                    .min(t.last_char(last)),
                 super::engine::VisualKind::Block => {
                     let c = t.col(self.cursor) + v.cols - 1;
                     t.at_col(last, c).min(t.line_end(last))
@@ -228,7 +241,10 @@ impl Vim {
             s.ctrl_r = false;
             if let Some(c) = k.char().filter(|_| !k.ctrl) {
                 let name = if c == '"' { None } else { Some(c) };
-                if let Some(r) = self.registers.get(name, self.options.unnamedplus, ctx.clipboard) {
+                if let Some(r) = self
+                    .registers
+                    .get(name, self.options.unnamedplus, ctx.clipboard)
+                {
                     let text = r.text;
                     self.type_text(ctx, &text);
                 }
@@ -240,7 +256,9 @@ impl Vim {
             return;
         }
         let engine = self.replaying || !ctx.native_insert || self.mode == Mode::Replace;
-        if k.ctrl && !k.alt && !k.cmd
+        if k.ctrl
+            && !k.alt
+            && !k.cmd
             && let Code::Char(c) = k.code
         {
             match c {
@@ -347,7 +365,11 @@ impl Vim {
             }
             Code::Up | Code::Down => {
                 let l = t.line_of(self.cursor);
-                let target = if k.code == Code::Up { l.checked_sub(1) } else { (l < t.last_line()).then_some(l + 1) };
+                let target = if k.code == Code::Up {
+                    l.checked_sub(1)
+                } else {
+                    (l < t.last_line()).then_some(l + 1)
+                };
                 if let Some(tl) = target {
                     let c = t.at_col(tl, t.col(self.cursor)).min(t.line_end(tl));
                     self.set_cursor(c, t.len());
@@ -446,8 +468,15 @@ impl Vim {
         let ls = t.line_start(l);
         let old = t.indent(l);
         let sw = self.options.shiftwidth;
-        let width = old.chars().map(|c| if c == '\t' { sw } else { 1 }).sum::<usize>();
-        let new_width = if right { (width / sw + 1) * sw } else { width.saturating_sub(1) / sw * sw };
+        let width = old
+            .chars()
+            .map(|c| if c == '\t' { sw } else { 1 })
+            .sum::<usize>();
+        let new_width = if right {
+            (width / sw + 1) * sw
+        } else {
+            width.saturating_sub(1) / sw * sw
+        };
         let new = " ".repeat(new_width);
         if new == old {
             return;
@@ -455,7 +484,11 @@ impl Vim {
         let rel = self.cursor.saturating_sub(ls + old.len());
         let in_text = self.cursor >= ls + old.len();
         self.edit(ctx, ls..ls + old.len(), new.clone());
-        let c = if in_text { ls + new.len() + rel } else { ls + new.len() };
+        let c = if in_text {
+            ls + new.len() + rel
+        } else {
+            ls + new.len()
+        };
         self.cursor = c;
         self.expected = Some(c);
         self.emit(Effect::Cursor(c));
@@ -464,6 +497,8 @@ impl Vim {
     /// Esc: the session's text becomes the record for `.`, a count's copies and a block's
     /// other lines go in, and the cursor steps back one.
     pub(super) fn finish_insert(&mut self, ctx: &Ctx) {
+        // The completion menu and hover close with insert mode.
+        self.emit(Effect::DismissOverlays);
         let replace = self.mode == Mode::Replace;
         let Some(s) = self.insert.take() else {
             self.mode = Mode::Normal;
@@ -477,7 +512,11 @@ impl Vim {
         if s.count > 1 && !rec.text.is_empty() && !replace {
             let piece = format!("{}{}", s.repeat_prefix, rec.text);
             let copies = piece.repeat(s.count - 1);
-            let at = if s.repeat_prefix.is_empty() { cursor } else { t.line_end(t.line_of(cursor)) };
+            let at = if s.repeat_prefix.is_empty() {
+                cursor
+            } else {
+                t.line_end(t.line_of(cursor))
+            };
             self.edit(ctx, at..at, copies.clone());
             cursor = at + copies.len();
             last_typed = copies.chars().last();
@@ -496,7 +535,11 @@ impl Vim {
         if !self.replaying_dot
             && let Some((keys, count)) = self.pending_dot.take()
             && !keys.is_empty()
-            && (self.change.as_ref().is_some_and(|c| c.steps + c.observed > 0) || !rec.text.is_empty())
+            && (self
+                .change
+                .as_ref()
+                .is_some_and(|c| c.steps + c.observed > 0)
+                || !rec.text.is_empty())
         {
             self.dot = Some(Dot {
                 keys,
@@ -513,12 +556,21 @@ impl Vim {
 
     /// Normal mode again: the cursor one character back (`prev`: the character before it),
     /// or at a block insert's start.
-    fn end_insert(&mut self, ctx: &Ctx, t: &Text, cursor: usize, prev: Option<char>, block: Option<BlockInsert>) {
+    fn end_insert(
+        &mut self,
+        ctx: &Ctx,
+        t: &Text,
+        cursor: usize,
+        prev: Option<char>,
+        block: Option<BlockInsert>,
+    ) {
         self.mode = Mode::Normal;
         self.marks.insert((ctx.buffer, '^'), cursor);
         self.marks.insert((ctx.buffer, '.'), cursor);
         let c = match block {
-            Some(b) if !b.to_eol => t.at_col(b.first, b.col.min(t.line_text(b.first).chars().count())),
+            Some(b) if !b.to_eol => {
+                t.at_col(b.first, b.col.min(t.line_text(b.first).chars().count()))
+            }
             _ => match prev {
                 Some(p) if p != '\n' && cursor >= p.len_utf8() => cursor - p.len_utf8(),
                 _ => cursor,
@@ -560,7 +612,9 @@ impl Vim {
         } else {
             rec.text.clone()
         };
-        let simple_block = s.block.filter(|_| rec.back == 0 && rec.fwd == 0 && !rec.text.is_empty() && !rec.text.contains('\n'));
+        let simple_block = s.block.filter(|_| {
+            rec.back == 0 && rec.fwd == 0 && !rec.text.is_empty() && !rec.text.contains('\n')
+        });
         let end = if let Some(b) = simple_block {
             if let Some((span, new)) = block_lines(&t, b, &text, false) {
                 self.edit(ctx, span, new);
@@ -572,7 +626,10 @@ impl Vim {
             }
             lo + text.len()
         };
-        let prev = text.chars().last().or_else(|| (lo > 0).then(|| t.char_at(t.prev(lo))).flatten());
+        let prev = text
+            .chars()
+            .last()
+            .or_else(|| (lo > 0).then(|| t.char_at(t.prev(lo))).flatten());
         self.end_insert(ctx, &t, end, prev, simple_block);
         self.pending_dot = None;
         self.end_change();

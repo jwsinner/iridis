@@ -232,9 +232,16 @@ pub fn parse_line(
     let mut rest = rest;
     loop {
         let lower = rest.to_ascii_lowercase();
-        let special = ["<silent>", "<buffer>", "<nowait>", "<unique>", "<special>", "<script>"]
-            .into_iter()
-            .find(|s| lower.starts_with(s));
+        let special = [
+            "<silent>",
+            "<buffer>",
+            "<nowait>",
+            "<unique>",
+            "<special>",
+            "<script>",
+        ]
+        .into_iter()
+        .find(|s| lower.starts_with(s));
         if let Some(s) = special {
             rest = rest[s.len()..].trim_start();
             continue;
@@ -269,7 +276,12 @@ pub fn parse_line(
 }
 
 /// A right-hand side: an action name or keys.
-fn rhs_of(s: &str, leader: Key, noremap: bool, is_action: &dyn Fn(&str) -> bool) -> Result<Rhs, String> {
+fn rhs_of(
+    s: &str,
+    leader: Key,
+    noremap: bool,
+    is_action: &dyn Fn(&str) -> bool,
+) -> Result<Rhs, String> {
     let lower = s.to_ascii_lowercase();
     if lower.starts_with("<action>") {
         let name = s["<action>".len()..]
@@ -352,7 +364,10 @@ pub fn defaults(leader: Key) -> Mappings {
         ("<leader>dr", "DebugApp"),
         ("<leader>mx", "ToggleMacroViewer"),
     ];
-    let visual: &[(&str, &str)] = &[("<leader>cf", "FormatSelection"), ("<leader>ca", "RefactorThis")];
+    let visual: &[(&str, &str)] = &[
+        ("<leader>cf", "FormatSelection"),
+        ("<leader>ca", "RefactorThis"),
+    ];
     for (modes, list) in [(Normal, normal), (Visual, visual)] {
         for (lhs, action) in list {
             if let Ok(lhs) = keys::parse(lhs, leader) {
@@ -383,12 +398,16 @@ mod tests {
     #[test]
     fn parses_vim_map_lines() {
         let l = parse_line("nmap <leader>ff QuickOpen", SPACE, &is_action).unwrap();
-        let Some(Line::Map(modes, m)) = l else { panic!("{l:?}") };
+        let Some(Line::Map(modes, m)) = l else {
+            panic!("{l:?}")
+        };
         assert_eq!(modes, vec![MapMode::Normal]);
         assert_eq!(m.lhs, vec![SPACE, Key::ch('f'), Key::ch('f')]);
         assert_eq!(m.rhs, Rhs::Action("QuickOpen".into()));
         let l = parse_line("imap jk <Esc>", SPACE, &is_action).unwrap();
-        let Some(Line::Map(modes, m)) = l else { panic!() };
+        let Some(Line::Map(modes, m)) = l else {
+            panic!()
+        };
         assert_eq!(modes, vec![MapMode::Insert]);
         assert_eq!(
             m.rhs,
@@ -402,12 +421,24 @@ mod tests {
         assert!(matches!(m.rhs, Rhs::Keys { noremap: true, .. }));
         let l = parse_line("nnoremap <silent> <leader>w :w<CR>", SPACE, &is_action).unwrap();
         let Some(Line::Map(_, m)) = l else { panic!() };
-        assert_eq!(keys::to_notation(match &m.rhs {
-            Rhs::Keys { keys, .. } => keys,
-            _ => panic!(),
-        }), ":w<CR>");
+        assert_eq!(
+            keys::to_notation(match &m.rhs {
+                Rhs::Keys { keys, .. } => keys,
+                _ => panic!(),
+            }),
+            ":w<CR>"
+        );
         let l = parse_line("nmap <leader>r <Action>(RenameSymbol)", SPACE, &is_action).unwrap();
-        assert!(matches!(l, Some(Line::Map(_, Mapping { rhs: Rhs::Action(_), .. }))));
+        assert!(matches!(
+            l,
+            Some(Line::Map(
+                _,
+                Mapping {
+                    rhs: Rhs::Action(_),
+                    ..
+                }
+            ))
+        ));
         assert!(parse_line("nmap <leader>r <Action>(Nope)", SPACE, &is_action).is_err());
         assert!(parse_line("nmap <expr> x y", SPACE, &is_action).is_err());
         let l = parse_line("map! jj <Esc>", SPACE, &is_action).unwrap();
@@ -416,7 +447,10 @@ mod tests {
         assert_eq!(l, Some(Line::Leader(Key::ch(','))));
         let l = parse_line("nunmap gr", SPACE, &is_action).unwrap();
         assert!(matches!(l, Some(Line::Unmap(_, _))));
-        assert_eq!(parse_line("secondary-e QuickOpen", SPACE, &is_action).unwrap(), None);
+        assert_eq!(
+            parse_line("secondary-e QuickOpen", SPACE, &is_action).unwrap(),
+            None
+        );
         assert!(is_vim_line("nnoremap x y") && is_vim_line("let mapleader = ' '"));
         assert!(!is_vim_line("secondary-p none"));
     }
@@ -437,11 +471,17 @@ mod tests {
             },
         );
         assert_eq!(m.lookup(MapMode::Insert, &k("j")), Lookup::Prefix);
-        assert!(matches!(m.lookup(MapMode::Insert, &k("jk")), Lookup::Exact(_, false)));
+        assert!(matches!(
+            m.lookup(MapMode::Insert, &k("jk")),
+            Lookup::Exact(_, false)
+        ));
         assert_eq!(m.lookup(MapMode::Insert, &k("jj")), Lookup::None);
         assert_eq!(m.lookup(MapMode::Normal, &k("j")), Lookup::None);
         let d = defaults(SPACE);
-        assert!(matches!(d.lookup(MapMode::Normal, &k("gd")), Lookup::Exact(_, false)));
+        assert!(matches!(
+            d.lookup(MapMode::Normal, &k("gd")),
+            Lookup::Exact(_, false)
+        ));
         assert_eq!(d.lookup(MapMode::Normal, &k("<leader>")), Lookup::Prefix);
     }
 }
