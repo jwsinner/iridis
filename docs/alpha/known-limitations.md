@@ -59,7 +59,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 
 - Options Iridis has no setting for (relativenumber, scrolloff, wrap, tabstop) are shown, not imported.
-- Mappings to features Iridis does not have yet are skipped, with the reason: 85 of a stock LazyVim's 162 leader keys (UI toggles, notification history, git blame and staging, bufferline's tab commands, some pickers).
+- Mappings to features Iridis does not have yet are skipped, with the reason: 73 of a stock LazyVim's 162 leader keys after B-08 (some UI toggles, notification history, git blame and staging, some pickers).
 - A plugin that opens its own network connection, ignoring proxy settings, is neither blocked nor listed.
 - Keys a plugin defines later than VeryLazy plus 50 ms are missed.
 - On macOS the IDE's Cmd keys never conflict, so no "takes these keys from the IDE" note appears there.

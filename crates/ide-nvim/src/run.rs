@@ -414,16 +414,29 @@ mod tests {
         let fake = dir.join("nvim");
         std::fs::write(&fake, "#!/bin/sh\necho 'waiting for input' >&2\nsleep 60\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let t0 = Instant::now();
-        let r = run(
-            &Supervisor::new(),
-            &Request {
-                nvim: fake,
-                config: None,
-                timeout: Duration::from_secs(1),
-                env: Vec::new(),
-            },
-        );
+        // Another test thread can fork while `fake` is still open for writing here; the
+        // child holds the descriptor until its exec, and Linux refuses to run a file open
+        // for writing (ETXTBSY, os error 26). Retry the start, never the timing.
+        let (t0, r) = loop {
+            let t0 = Instant::now();
+            let r = run(
+                &Supervisor::new(),
+                &Request {
+                    nvim: fake.clone(),
+                    config: None,
+                    timeout: Duration::from_secs(1),
+                    env: Vec::new(),
+                },
+            );
+            let busy = r
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("os error 26"));
+            if !busy || t0.elapsed() > Duration::from_secs(30) {
+                break (t0, r);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let _ = std::fs::remove_dir_all(&dir);
         assert!(t0.elapsed() < Duration::from_secs(4), "{:?}", t0.elapsed());
         assert!(r.timed_out);
