@@ -1233,6 +1233,54 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - **Usability:** search and filter dim and highlight within one frame of typing; the screenshots in both themes meet the U-01 polish bar.
 - N-01's learning project gets an exercise that uses the graph: kill a worker, watch the restart, read the strategy.
 
+### O-01 — Readable output: errors, crash reports and logs without the flood
+**Status:** ready (alpha; founder, 2026-12-23; ADR 0711) · **Crates:** `ide-ui` (`runtime_ui/log.rs`, the job output pane), `helper/` (a Logger handler), `ide-runtime` (hot: additive only) · **Budgets:** console append cost unchanged; new, proposed in an ADR: `log.flood`: 50,000 lines at full speed keep frame work p95 ≤ 8 ms, and new lines show within 100 ms
+
+**Why:** Elixir's output is honest but loud. A Phoenix request prints a dozen lines. A GenServer crash prints the whole state and the last message. One missing `end` cascades into many compile errors. Newcomers drown in it, and experienced developers scroll past the one line that matters.
+
+**Principle:** the raw text is always kept, and is one toggle ("Raw") or one copy away. Structure is drawn over the text, never in place of it.
+
+**Scope:**
+- **Entries, not lines:**
+  - Multi-line records become one entry with a headline, collapsed by default when long: an exception with its stack trace, a crash report, a compile error with its snippet, a Logger message with metadata.
+  - Recognition is incremental, per line, off the UI thread. Instrumented runs (E-01) get exact structure from a Logger handler the helper installs. Plain runs and pasted text use a text recogniser.
+- **Stack traces:**
+  - Project frames are shown and clickable.
+  - Dependency and Elixir/OTP frames fold to "+9 frames in deps and Elixir", using D-03's classification.
+  - The first project frame is the entry's link.
+- **Big terms:**
+  - `inspect` output (structs, `%Plug.Conn{}`, sockets, changesets, long lists) folds to one line, and expands into the same tree used by the debugger and Evaluate (TermView), with search inside.
+  - Changeset errors are summarised as `field: message`.
+  - Secrets are masked as in DBG-07.
+- **Crash reports:**
+  - "GenServer X terminating" becomes one card: process and name, reason, last message, state (folded) and stack, with links to the module and to the process in the runtime view if it is still alive.
+  - Supervisor restart reports attach to the same card ("restarted 3 times").
+- **Less repetition:**
+  - Identical entries collapse with a count and first and last time.
+  - Compile warnings are de-duplicated across recompiles.
+  - For a compile cascade, the first error is marked as the likely cause and the rest are grouped under it.
+- **Phoenix and Ecto:**
+  - Lines are grouped by request (Logger `request_id`) into one row per request: verb, path, status, time.
+  - A row expands to params, logs and queries.
+  - Requests that raised are red and open the error entry.
+  - Ecto query lines fold into a count and total DB time per request. The same query repeated in one request gets an N+1 hint.
+- **Finding the signal:**
+  - Filter by level, application, or errors only, with text search.
+  - A "since last save" marker after each recompile, and "Show only new".
+  - Pause and follow.
+- **Explanations:** recognised exceptions carry N-01's plain-language explanation, in the same format as the problem popover.
+- **Where:**
+  - the run console;
+  - the job output pane (this also lifts C-17's 32-line limit);
+  - logs captured in test failures (D-03).
+- **The terminal (IEx and the shell):** `file:line` links are clickable, and "Open last error in readable view" works there. Full structure inside a terminal emulator is out of scope.
+
+**Acceptance:**
+- Recordings of real output from the phoenix fixture: a request error, a GenServer crash with a large state, a compile cascade from a missing `end`, an Ecto N+1 and a log flood. Each yields the expected entries, with raw text identical to the input. Captured on Elixir 1.19 and 1.20.
+- The `log.flood` budget holds, and console append cost is unchanged in paired runs.
+- In an instrumented run, structure comes from the Logger handler. In a plain run the text recogniser gives the same entries for the recorded cases.
+- No secret from the redaction canaries appears in a card, a tree or the copy of an entry.
+
 ### C-09b — Git: stage, commit, blame, branches
 **Status:** ready (alpha; ADR 0711 widens VC-01) · **Depends on:** C-09 · **Crates:** `ide-git`, `ide-ui` · **Budgets:** status refresh unchanged; blame for a 10,000-line file p95 ≤ 300 ms off the UI thread
 

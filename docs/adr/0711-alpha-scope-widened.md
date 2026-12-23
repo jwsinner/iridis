@@ -1,7 +1,7 @@
 # 0711 — Alpha scope widened: table-stakes gaps and an interactive supervision graph
 
 **Status:** accepted
-**Date:** 2026-12-23 · **Decided by:** founder (direction), lead (the list), under spec §13.0 · **Tickets:** B-07, C-09b, C-22, C-23, E-06, DBG-06, DBG-09 · **Related:** spec §2.3 (alpha boundaries), ED-01, VC-01, §2.3 "Out: graph visualizations (alpha uses lists and trees)", Preview 1 list; ADR 0710
+**Date:** 2026-12-23 · **Decided by:** founder (direction), lead (the list), under spec §13.0 · **Tickets:** B-07, O-01, C-09b, C-22, C-23, E-06, DBG-06, DBG-09 · **Related:** spec §2.3 (alpha boundaries), ED-01, VC-01, §2.3 "Out: graph visualizations (alpha uses lists and trees)", Preview 1 list; ADR 0710
 
 ## Context
 The founder: "a lot of the features seem like a no brainer to have and I need this alpha to land hard". He also proposed a second view of the supervision tree and processes, "more of a graph or interactive tree people could move stuff around in or filter and search".
@@ -20,11 +20,12 @@ Checking the code against the spec turned up these gaps:
 - These tickets move into the alpha, in this order after the running work and V-02:
   1. B-07 split groups;
   2. E-06 interactive supervision graph;
-  3. C-09b git writes and blame;
-  4. C-22 Credo and Dialyzer;
-  5. DBG-06 line fidelity;
-  6. DBG-09 debug the running app;
-  7. C-23 Phoenix routes, HEEx navigation, Ecto schemas and migrations.
+  3. O-01 readable output (added the same day, founder: "make error outputs easier to read rather than the usual flood");
+  4. C-09b git writes and blame;
+  5. C-22 Credo and Dialyzer;
+  6. DBG-06 line fidelity;
+  7. DBG-09 debug the running app;
+  8. C-23 Phoenix routes, HEEx navigation, Ecto schemas and migrations.
 - Each is held to the same gates as everything else:
   - perf budgets in paired runs;
   - a journey added to `cargo xtask journeys` where the feature is user-facing;
@@ -49,7 +50,7 @@ Checking the code against the spec turned up these gaps:
 
 ## Consequences
 - **Throughput:**
-  - More agent work before the alpha, about 7 more ticket slots.
+  - More agent work before the alpha, about 8 more ticket slots.
   - The weekly usage limit already stopped all agents once (2026-12-22). The order above puts the highest-value items first, so a stop costs the least.
 - **Cross-platform checks:** the founder's macOS and Windows check list grows. Each ticket's demo README section carries its check steps.
 - **Spec divergence:** spec §2.3 (graphs out) and VC-01 (terminal for stage and commit) are superseded for the alpha by this ADR.
