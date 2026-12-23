@@ -72,6 +72,9 @@ other's patterns, and stopping one must not release or keep another's holds.
 - Stopping C-20's engine (its connection closing) no longer turns off the debugger's
   crash events.
 - One engine can run history and call traces at once without mixing their returns.
+- The new test's last check exposed a fault inside the raise session itself: narrowing a
+  freshly loaded module left its raising functions untraced for one `trace:function`
+  call. That is ADR 0764.
 
 ## How to overrule
 Revert `remove/1` to remove unconditionally and route `return_from` by stacks again.

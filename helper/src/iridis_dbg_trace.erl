@@ -23,7 +23,7 @@
 %%             runs (`on_load`, every function), so a raise right after a lazy load or a
 %%             reload is seen; the module's first event (or the tick) narrows it to its own
 %%             raising functions, or untraces it when it is not the project's (DBG-13,
-%%             ADR 0651).
+%%             ADR 0651), keeping those traced throughout (DBG-14, ADR 0764).
 %%
 %%   calls     (C-20, ADRs 0642, 0643) one session per call trace: meta patterns on the
 %%             traced functions (no process flags: setting `call` on every process cost every
@@ -673,8 +673,8 @@ classify(M, Md5, #h{cache = Cache} = H) ->
     end.
 
 %% Only the uninstrumented project module's own raising functions stay traced (not those
-%% that loop by tail calls or return too often). Everything else is untraced first: the
-%% loader may have traced every function.
+%% that loop by tail calls or return too often). Everything else is untraced, after the
+%% kept ones are traced: the loader may have traced every function.
 raise_narrow(M, Md5, Project, An, H) ->
     S = H#h.raise,
     Keep = case {Project andalso not instrumented(M), An} of
@@ -683,9 +683,33 @@ raise_narrow(M, Md5, Project, An, H) ->
                _ ->
                    []
            end,
-    _ = ?TRY(trace:function(S, {M, '_', '_'}, false, [local])),
-    [?TRY(trace:function(S, {M, F, A}, ?RAISE_MS, [local])) || {F, A} <- Keep],
+    narrow_patterns(S, M, Keep),
     H#h{raise_mods = (H#h.raise_mods)#{M => {Md5, Keep}}}.
+
+%% Never a moment with a kept function untraced (DBG-14, ADR 0764): untracing the module and
+%% then tracing the kept ones again left them untraced for as long as the second call took
+%% (it waits for every scheduler), and a raise in that window had no notice. So the kept
+%% functions are traced first and the others untraced one by one, only those still traced
+%% (the loader's on_load pattern traced them all). Nothing to keep: the module at once.
+narrow_patterns(S, M, []) ->
+    _ = ?TRY(trace:function(S, {M, '_', '_'}, false, [local])),
+    ok;
+narrow_patterns(S, M, Keep) ->
+    [?TRY(trace:function(S, {M, F, A}, ?RAISE_MS, [local])) || {F, A} <- Keep],
+    Fs = case ?TRY(erlang:get_module_info(M, functions)) of
+             L when is_list(L) -> L;
+             _ -> []
+         end,
+    [?TRY(trace:function(S, {M, F, A}, false, [local]))
+     || {F, A} <- Fs -- Keep, traced(S, {M, F, A})],
+    ok.
+
+traced(S, MFA) ->
+    case ?TRY(trace:info(S, MFA, traced)) of
+        {traced, local} -> true;
+        {traced, global} -> true;
+        _ -> false
+    end.
 
 %% A traced function returned normally: counted; one that returns too often is untraced.
 returned({M, F, A} = MFA, H0) ->
