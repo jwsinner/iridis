@@ -174,13 +174,28 @@ pub fn empty_state(
     body: impl Into<SharedString>,
     cx: &App,
 ) -> Div {
-    let p = colors(cx);
     div()
         .size_full()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
+        .child(empty_state_content(icon_name, title, body, cx))
+}
+
+/// [`empty_state`]'s icon, title and text at their own size (a caller that fits it to a short
+/// box measures this; DBG-14, ADR 0763).
+pub fn empty_state_content(
+    icon_name: impl Into<Icon>,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let p = colors(cx);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
         .gap(space::S2)
         .p(space::S8)
         .text_center()
@@ -196,6 +211,46 @@ pub fn empty_state(
                 .text_ui()
                 .text_color(p.text_muted)
                 .child(body.into()),
+        )
+}
+
+/// An empty state on one row (the title, then a short hint cut to fit), for a box too
+/// short for [`empty_state`].
+pub fn empty_state_row(
+    icon_name: impl Into<Icon>,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let p = colors(cx);
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(space::S3)
+        .child(
+            div()
+                .h(size::ROW)
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .text_ui()
+                .child(
+                    Icon::new(icon_name)
+                        .size(icon::SM)
+                        .flex_none()
+                        .text_color(p.text_subtle),
+                )
+                .child(div().flex_none().text_color(p.text).child(title.into()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(p.text_muted)
+                        .child(hint.into()),
+                ),
         )
 }
 

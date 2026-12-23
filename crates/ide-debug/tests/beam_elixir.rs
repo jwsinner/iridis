@@ -459,6 +459,21 @@ fn callers_mailbox_and_hold(s: &DebugSession, vm: &mut Vm, cart: (u32, u32)) -> 
     let h = p.handle;
     s.clear_breakpoint(&file, line).unwrap();
     let c = pid_of(&vm.cmd("beam call {\"c\", 5000}"), "caller");
+    // c's process calls after the command returns (later under load): wait until its call
+    // is queued, then 400 ms, so both callers have waited at least that long.
+    let deadline = Instant::now() + W;
+    loop {
+        s.mailbox(h, 0, 50).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        if s.snapshot()
+            .beam
+            .mailbox(h.pid)
+            .is_some_and(|m| m.total >= 1)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "c's call never queued");
+    }
     std::thread::sleep(Duration::from_millis(400));
 
     let t_ask = Instant::now();

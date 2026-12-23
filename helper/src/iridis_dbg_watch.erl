@@ -32,7 +32,7 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([start/2, init/3, handling/1, callers/4]).
+-export([start/2, init/3, handling/1, targets/1, callers/4]).
 
 -define(NAME, iridis_dbg_watch).
 -define(TICK_MS, 1000).
@@ -41,6 +41,8 @@
 -define(RELEASE_MS, 30000).
 %% Answer for the message being handled, at a hit (the agent waits this long at most).
 -define(HANDLING_MS, 250).
+%% Longest a breakpoint request waits for its targets to be armed (then it answers anyway).
+-define(TARGETS_MS, 5000).
 -define(MAX_ARRIVALS, 10000).
 -define(MAX_MAILBOX_READ, 50000).
 -define(CALLBACKS, [{handle_call, 3}, {handle_cast, 2}, {handle_info, 2}]).
@@ -100,6 +102,27 @@ init(Agent, Secret, {Parent, Ref}) ->
             loop(#w{agent = Agent, secret = Secret, session = S});
         _ ->
             Parent ! {Ref, {error, already_running}},
+            ok
+    end.
+
+%% Arms the message-scope targets and returns once they are traced (DBG-14, ADR 0762):
+%% the agent answers a breakpoint request after this, so a breakpoint shown as set is in
+%% force for the next message. Setting trace patterns waits for every scheduler, which took
+%% up to 0.4 s under heavy load; a hit meanwhile found nothing traced and did not stop.
+-spec targets(list()) -> ok.
+targets(Targets) ->
+    case erlang:whereis(?NAME) of
+        W when is_pid(W) ->
+            Ref = erlang:monitor(process, W),
+            W ! {targets, Targets, self(), Ref},
+            receive
+                {iridis_dbg_targets, Ref} -> erlang:demonitor(Ref, [flush]), ok;
+                {'DOWN', Ref, process, W, _} -> ok
+            after ?TARGETS_MS ->
+                erlang:demonitor(Ref, [flush]),
+                ok
+            end;
+        _ ->
             ok
     end.
 
@@ -184,8 +207,10 @@ handle({resumed, Pid}, W) ->
     %% The server already runs: replies that came first release their callers now.
     arm_poll(release_due(W#w{paused = maps:remove(Pid, W#w.paused), held = Others,
                              releasing = maps:merge(W#w.releasing, Rel)}));
-handle({targets, Ts}, W) ->
-    sync_targets(W#w{targets = Ts});
+handle({targets, Ts, ReplyTo, Ref}, W) ->
+    W1 = sync_targets(W#w{targets = Ts}),
+    ReplyTo ! {iridis_dbg_targets, Ref},
+    W1;
 handle({callers, Servers, ReplyTo, Tag}, W) ->
     Snap = [{S, maps:get(S, W#w.paused, undefined)} || S <- Servers],
     _ = spawn(?MODULE, callers, [Snap, W#w.held, W#w.secret, {ReplyTo, Tag}]),
