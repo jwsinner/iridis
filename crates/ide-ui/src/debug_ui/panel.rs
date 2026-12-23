@@ -484,7 +484,7 @@ impl DebugPanel {
                 (Start::Untrusted, _) => (
                     Icon::new(IconName::TriangleAlert),
                     "Trust This Folder to Debug",
-                    "Debugging runs the project's code. Nothing runs until you trust the folder."
+                    "Debugging runs the project's code. Trust the folder first."
                         .to_owned(),
                     Some(
                         Button::new("dbg-trust")

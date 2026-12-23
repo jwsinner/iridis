@@ -35,7 +35,7 @@ A.
 - **Test Results** before any run: "No Test Results Yet" and the same button. After a
   run, the header says "No failing tests" (it said "0 failing tests"), and with nothing
   selected the body is a centred "No Test Selected".
-- **Console:** "Nothing Is Running" with a Run the App button and the Command Palette's key
+- **Console:** "Nothing Running" (the Runtime view's title) with a Run the App button and the Command Palette's key
   for Run in IEx and Run Plain; while starting, "Starting the App".
 - **Problems:** "No Problems" (with Run Credo when Credo is available), "Every Problem Is
   Hidden" when filters hide them, or "Problems Are Not Available" with the reason.

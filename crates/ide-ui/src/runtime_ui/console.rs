@@ -502,7 +502,7 @@ impl Render for ConsoleView {
                 ),
                 None => (
                     gpui_kit::assets::IconName::SquareTerminal,
-                    "Nothing Is Running",
+                    "Nothing Running",
                     format!(
                         "The app's output shows here. Run in IEx and Run Plain are in the \
                          Command Palette ({}).",
