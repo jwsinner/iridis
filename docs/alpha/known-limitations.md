@@ -10,7 +10,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 - Vim mode: modal editing that a Neovim user accepts [V-01]
 - Bring your Neovim: import mappings, leader and options [V-02]
 - Editor split groups [B-07]
-- Interactive supervision graph [E-06]
 - Readable output: errors, crash reports and logs without the flood [O-01]
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
 - Git: stage, commit, blame, branches [C-09b]

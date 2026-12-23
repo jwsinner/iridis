@@ -1193,7 +1193,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - Paired `edit.input` runs show no change with 1 and with 3 groups.
 
 ### E-06 — Interactive supervision graph
-**Status:** ready (alpha; founder, 2026-12-23; ADR 0711 overrules spec §2.3 "graphs out") · **Depends on:** E-02, E-03, E-04 · **Crates:** `ide-ui` (`runtime_ui/graph/`), `ide-runtime` (read-only use of `SupervisionTree` / `ProcessTable`) · **Budgets:** new, proposed in an ADR: `runtime.graph.frame` (pan and zoom frame time p95 at 10,000 processes ≤ 8 ms of work) and `runtime.graph.layout` (incremental relayout p95 ≤ 4 ms)
+**Status:** done on Linux (2026-12-23; alpha; founder, 2026-12-23; ADR 0711 overrules spec §2.3 "graphs out"; ADRs 0720–0733, `docs/perf/e-06-graph.md`; budgets proposed in ADR 0730 for the lead; macOS and Windows to be checked by the founder) · **Depends on:** E-02, E-03, E-04 · **Crates:** `ide-ui` (`runtime_ui/graph/`), `ide-runtime` (read-only use of `SupervisionTree` / `ProcessTable`) · **Budgets:** new, proposed in an ADR: `runtime.graph.frame` (pan and zoom frame time p95 at 10,000 processes ≤ 8 ms of work) and `runtime.graph.layout` (incremental relayout p95 ≤ 4 ms)
 
 **Why:** the supervision tree is the BEAM's signature. A graph you can move, filter and watch restart is what people will share. It also teaches OTP to newcomers: kill a worker and watch its supervisor bring it back.
 
