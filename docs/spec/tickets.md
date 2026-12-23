@@ -1081,7 +1081,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 3. Have the lead apply it.
 
 ### DBG-13 — Debugger polish from DBG-05/07/10
-**Status:** ready (lead, 2026-12-19) · **Crates:** `ide-debug`, `helper/`, `ide-ui`
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-23; ADRs 0650–0654; README "Debugger" check steps 12–14). An early refusal is pending, not an error; raise notices arm modules on load (`trace:function` `on_load`); results and watches open as lazy term trees; `values_elixir` made deterministic. Item 3 was not reproduced (9 driven GUI runs), so there is no shim, only a regression test · **Crates:** `ide-debug`, `helper/`, `ide-ui`
 
 1. **Startup message:** at Debug start, the status bar briefly shows "Debugger: no such module on the code path", seen with a message-scoped breakpoint. The breakpoint request arrives before the project is on the code path. DBG-10 made such breakpoints retry once the app is up. The early refusal should be silent: show it as pending, not as an error.
 2. **Missed raise:** a raise in a module loaded less than 1 s earlier can go unnoticed, because new modules are only picked up on DBG-07's 1 s re-arm tick. Arm a module when it is loaded, for example through the code-server or loader events available in OTP 29, or say why it can't be done.
