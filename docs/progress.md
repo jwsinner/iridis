@@ -1610,3 +1610,43 @@ Running log of ticket work, decisions and deviations, newest first.
   - `values_elixir` is no longer flaky (three causes fixed);
   - console results and watches open as lazy trees.
 - New alpha ticket DBG-14, first in the queue because it is a regression: held callers are not released after resume on Phoenix (`beam_only_on_phoenix`, 4 of 20 runs). It came in with the C-20 and F-03a merges. DBG-14 also covers the Watches layout overlap.
+
+## 2026-12-23 — DBG-14 done on Linux (ADRs 0760–0764)
+
+- **DBG-14 done on Linux** (ADRs 0760–0764; screenshots `docs/demo/img/dbg14-watches-*.png`, both themes). The held-caller regression is fixed at its source, the merged trace module has been reviewed as one design, and Watches is correct at short heights.
+  - **Root cause of "held b got its reply"** (ADR 0760, amends 0607): a race in DBG-07's own watcher, not a line of C-20 or F-03a. On resume the agent tells the guard and then the watcher, and nothing orders the two. The watcher read each held caller's queue length as `base` after the server had already resumed. When b's reply landed first, `base` counted it, b's queue never grew, and b stayed suspended until the 30 s cap. A temporary log line showed the reply already in the mailbox in 4 of 6 runs. A scratch module reproduces it deterministically: stuck before, released after.
+  - **Fix:** a caller is released when its own reply is in its mailbox, matched by the call's monitor reference (`{[alias|Ref],_}`, `{Ref,_}` or `{'DOWN',Ref,…}`). The reference comes from the `'$gen_call'` receive trace, or else from the caller's `gen:do_call/4` frame. The check runs at `{resumed}` and then every 10 ms. No timeout was lengthened.
+  - **Second cause in the same test** (ADR 0762): "the Agent handling `{:get, _}`: timed out". The breakpoint answer went out before the watcher had traced the scope's targets. Arming took 398 ms at load 62–79. The agent now waits for the watcher's ack (`iridis_dbg_watch:targets/1`, at most 5 s) before it answers.
+  - **Trace module review** (ADR 0761): sessions only ever clear their own patterns. Two faults were fixed:
+    - Stopping C-20's engine removed the VM-wide crash logger handler that the debugger's engine had installed. `iridis_dbg_crash:remove/1` now takes the owning tracer.
+    - Call-trace returns were routed by stack guesswork and could land in the history. They are now routed by timestamp shape: a tuple goes to the calls, an integer to the history.
+    - Holds stay the watcher's alone. Stopping a call trace neither releases nor keeps them.
+  - **Raise narrowing gap** (ADR 0764, amends 0651), found by the new test at load 35: narrowing a freshly loaded module (untrace all, then trace the kept functions) left its raising functions untraced for one `trace:function` call, so a raise in that window gave no notice. In a scratch test it missed 84–93% of 100,000 raises across 1–2 narrowings, and 0 after the fix. The kept functions are now traced first, and the others are untraced one by one (one call each, only those still traced).
+  - **New gated test** `beam_elixir::call_trace_beside_held_callers`:
+    - Setup: raise notices on, two C-20 call traces (`Cart.add/2`, `handle_call/3`), a message-scoped breakpoint and a hold of b and c.
+    - During the hold it stops one trace; the callers stay held.
+    - Both replies arrive after resume: 100–955 ms after it over 20 runs, and b's traced `add/2` took over 5 s.
+    - The stopped trace keeps a's and b's entries. The raise session still gives a notice.
+    - `callers_mailbox_and_hold` now waits for c's call to be queued instead of sleeping 400 ms.
+  - **Watches at short heights** (ADR 0763):
+    - Tab-body empty states measure their box and show in full when they fit. Otherwise they become one row (icon, title, short hint) with the full text as a tooltip.
+    - Tab bodies and the Watches list clip.
+    - The Watches field sits under a divider.
+    - Checked from screenshots in both themes at 220 px, 140 px and the 96 px minimum (and tall): no overlap.
+  - **Acceptance:** 20 full gated ide-debug suites in a row, run from the release test binaries in cargo's order (`--ignored --test-threads=1`).
+    - Load: runs 1–5 had 12 busy loops plus the main A/B running beside them (load 21–58), runs 6–10 the main A/B beside them (18–39), runs 11–20 the machine's own load (3–27).
+    - `beam_only_on_phoenix`: 20 of 20. `call_trace_beside_held_callers`: 20 of 20.
+    - `values_elixir`, `stepping_elixir`, `test_run_elixir`: 20 of 20.
+    - `session_elixir`: the step budget (p95 > 15 ms, 20–204 ms) failed in 6 runs, 5 of them under the synthetic load. `a_stop_overtakes_a_2mib_processes_answer_on_phoenix` failed once, at load 58 ("0/30 stops sent before the answer arrived": the hit always came after the answer).
+    - Main (d337e41), 8 runs in the same window: `beam_only_on_phoenix` failed 4 (3 × the Agent `{:get, _}`, 1 × "held b got its reply"), and the step budget failed 7.
+    - C-20's `ide-runtime` `live_elixir`: 4 of 4 (3 at load 29–49, 1 after the last helper change).
+  - **Checks:**
+    - Passed: fmt, workspace clippy and tests (without ide-ui), `check-hot`, `perf check-budgets`, `cargo deny`, xtask tests (72), `known-limitations --check`, `check-macos`, `helper --check` (OTP 27), and Windows clippy for `ide-debug` and `ide-ui`.
+    - ide-ui clippy and tests in Docker: 217 pass, 1 ignored.
+    - After the last helper change: `helper --check`, workspace tests and `live_elixir` again.
+  - **Open:**
+    - The `session_elixir` step budget (15 ms) is still noisy under load, on main too.
+    - The founder's macOS and Windows look at the Watches panel.
+  - **For the lead:**
+    - No protected files changed.
+    - Main gained V-02 since this branch was cut, so `docs/progress.md`, `docs/adr/README.md` and `docs/spec/tickets.md` will need a docs-only merge.

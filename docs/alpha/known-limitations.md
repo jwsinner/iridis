@@ -6,7 +6,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Regression: held callers not released after resume on Phoenix; Watches layout [DBG-14]
 - Bring your Neovim: import mappings, leader and options [V-02]
 - Editor split groups [B-07]
 - Interactive supervision graph [E-06]

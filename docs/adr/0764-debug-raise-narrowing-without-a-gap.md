@@ -62,8 +62,9 @@ so the cause had to be in the session itself.
 - Narrowing costs one `trace:function` call per function of a module loaded at runtime
   that has raising functions, once per load. Modules from before raise notices were
   turned on cost no untrace call at all.
-- The acceptance loop after this change ran `call_trace_beside_held_callers` and
-  `beam_only_on_phoenix` 20 times with no missed notice (docs/progress.md, DBG-14).
+- In the acceptance loop after this change (20 full gated suites, load 3–58),
+  `call_trace_beside_held_callers` and `beam_only_on_phoenix` passed 20 of 20, with no
+  missed notice (docs/progress.md, DBG-14).
 
 ## How to overrule
 Restore the two lines in `raise_narrow/5`: untrace `{M, '_', '_'}`, then trace the kept
