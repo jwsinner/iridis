@@ -1,0 +1,19 @@
+[package]
+name = "ide-nvim"
+description = "Neovim import (V-02): read a Neovim config's mappings, leader and options, translate them for Iridis's Vim mode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The one process API (ADR 0011): `nvim --headless` runs as an owned process, reaped on
+# timeout with its children (plugin managers start git and curl).
+ide-proc = { path = "../ide-proc" }
+# The dump script's JSON (ADR 0741).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

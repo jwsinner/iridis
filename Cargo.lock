@@ -4887,6 +4887,15 @@ name = "ide-mixlock"
 version = "0.0.1"
 
 [[package]]
+name = "ide-nvim"
+version = "0.0.1"
+dependencies = [
+ "ide-proc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ide-perf"
 version = "0.0.1"
 dependencies = [
