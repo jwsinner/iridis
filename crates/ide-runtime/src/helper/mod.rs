@@ -27,6 +27,7 @@
 
 pub mod inspect;
 mod launch;
+pub mod live;
 pub mod model;
 mod nodes;
 mod protocol;
@@ -42,7 +43,7 @@ pub use launch::{
 };
 pub use nodes::{NodeTable, OwnNode, Peer};
 pub use protocol::{
-    Application, Applications, Behaviour, CAP_DEBUG, CAP_INCREMENTAL, CAP_NODE_EVENTS,
+    Application, Applications, Behaviour, CAP_DEBUG, CAP_INCREMENTAL, CAP_LIVE, CAP_NODE_EVENTS,
     CAP_PROCESSES, CAP_SCRATCH, CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, ChildProcess, ChildRow,
     ChildType, Children, ChildrenOptions, ChildrenUpdate, DeltaBase, Distribution, ENV_PREFIX,
     FunctionSource, LoadStatus, Mfa, ModuleSource, NodeEvent, NodeInfo, NodeSnapshot, ObjectCode,

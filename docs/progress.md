@@ -1462,3 +1462,29 @@ Running log of ticket work, decisions and deviations, newest first.
 - Merged `ticket/f-03a-hardening`: `cargo xtask journeys`, `crash` and `soak`, plus the product fixes found doing them. Those fixes cover focus after New Project, view swaps, the palette and Run in IEx; TEST RESULTS showing the first failure; boot compile not counting as a reload; Recompile at an idle IEx prompt; `git init` in an open folder; Stop/Detach queued during a node refresh; and `malloc_trim` after folder opens and test runs (ADRs 0620–0628).
 - Applied ADR 0625's soak budgets to `perf/budgets.toml` (now 36) and added them to `phoenix-with-deps` in `fixtures/manifest.toml`. `soak.anon_slope` waits for the 2-hour soak.
 - Still open: the 2-hour soak, and journeys, crash and soak on macOS. Remaining product items are in `docs/alpha/known-limitations.md`.
+- **C-20 done on Linux** (ADRs 0640–0648, `docs/perf/c-20-eval-trace.md`, screenshots `docs/demo/img/c20-*.png` in both themes). Evaluate an expression in the running app and trace a function's calls, on OTP 27+ without `+D`.
+  - **Helper** (ADRs 0640, 0642–0644): methods 0x0360–0x0365 (EVAL, EVAL_VALUE, EVAL_RELEASE, TRACE_START, TRACE_STOP, TRACE_READ) and capability bit 8, in the new module `iridis_helper_live`.
+    - It reuses DBG-05's `iridis_dbg_eval` (now with the unsaved buffer's directives) and DBG-07's `iridis_dbg_trace` (a new `calls` kind).
+    - Values stay in keeper processes (≤ 32 per connection) and are paged lazily.
+    - A trace is one OTP 27+ trace session with a meta pattern and no process flags. The first design, a `call` flag on every process, cost every request ~0.25 ms.
+    - A trace stops by itself on calls, time, rate or backlog. Reads are long polls by revision.
+  - **Host** (`ide-runtime::helper::live`): typed results and errors, `CallLog`, and a trust check on every evaluate and trace start (ADR 0641). An untrusted folder runs nothing.
+  - **UI** (ADRs 0646–0648):
+    - **Evaluate Selection** (Ctrl+Shift+Enter / ⇧⌘↩) shows an anchored, lazily expanding result card. Errors are shown in the card, with a squiggle on the expression.
+    - **Targets:** the app, IEx, or the macro viewer's scratch VM (shared, and held while needed), picked automatically or with *Evaluate: Choose Target…*.
+    - **Confirmation:** asked once per VM when its `MIX_ENV` is not `dev` or a custom run configuration started it.
+    - **Trace Calls** is in the context menu, the palette and the breakpoint editor. It puts a gutter mark on the function, with a popover (last calls, Stop, Show Calls), and fills the **Calls** panel (time, process, arguments, result or exception, duration, caller link).
+  - **Measured** (gated `live_elixir`, release, load 8–17):
+    - `eval.inline` p95 0.50–0.77 ms on OTP 29.2 and 0.52–0.73 ms on OTP 27.3;
+    - `trace.overhead` 0.96–1.15 on OTP 29.2 (1.06 with the final 16 alternating rounds) and 0.98–1.02 on OTP 27.3;
+    - 50 traced requests gave 50 entries with args, returns and callers, then the trace stopped.
+    - The proposed TOML (`eval.inline` p95 ≤ 20 ms, `trace.overhead` ≤ 1.15 x-floor) is in ADR 0645, for the lead to add to `perf/budgets.toml`.
+  - **Shared services:** the macro service now announces its scratch VM's client (`ServiceEvent::Client`), and the runtime service exposes the attached run as a live target, with its kind and whether it needs confirming.
+  - **Pending:** the founder's macOS and Windows check (README "Evaluate and trace in the running app" sections). The lead's copy of the budgets into `perf/budgets.toml`.
+
+## 2026-12-23 — Lead: C-20 merged
+
+- Merged `ticket/c-20-eval-trace`, adding Evaluate Selection (Ctrl+Shift+Enter / ⇧⌘↩) with a lazily paged result card, and Trace Calls with a gutter mark and a Calls panel. Both run in the app, IEx or the scratch VM, and are trust-gated. Helper methods 0x0360–0x0365, capability bit 8 (ADRs 0640–0648).
+- Applied ADR 0645's `eval.inline` (p95 ≤ 20 ms; measured 0.5–0.8 ms) and `trace.overhead` (≤ 1.15×; measured 0.98–1.06) budgets, now 38 in all.
+- Fixed the `mix_events` listener test race (ENOTCONN at shutdown).
+- Open: `edit.input` paired runs gave p95 within budget for both binaries, but the branch's median work landed in the slower of two speed modes more often (15/20 vs 10/20). Rerun on a quiet machine before the alpha build (see `docs/perf/c-20-eval-trace.md`). macOS and Windows checks are pending with the founder.

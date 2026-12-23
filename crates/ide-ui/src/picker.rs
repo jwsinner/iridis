@@ -32,6 +32,8 @@ pub enum Payload {
     Command(usize),
     /// Open a file at a 0-based line (the path shared by the file's rows).
     Symbol(Arc<Path>, u32),
+    /// Evaluate Selection's target (C-20): 0 automatic, then the targets in order.
+    EvalTarget(u8),
 }
 
 /// One row.
@@ -193,6 +195,8 @@ pub enum PickerMode {
     Symbols,
     /// The refactorings at the editor's cursor (C-19, Ctrl/Cmd+.).
     Refactor,
+    /// Where Evaluate Selection runs (C-20).
+    EvalTarget,
 }
 
 /// Emitted to the workspace.
@@ -242,6 +246,7 @@ impl Picker {
             PickerMode::Commands => "Type a command…",
             PickerMode::Symbols => "Go to module or function…  (e.g. acc dep)",
             PickerMode::Refactor => "Refactor…",
+            PickerMode::EvalTarget => "Evaluate Selection runs in…",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(
@@ -536,6 +541,7 @@ impl Render for Picker {
                                 PickerMode::Commands => "commands",
                                 PickerMode::Symbols => "symbols · syntactic",
                                 PickerMode::Refactor => "refactorings at the cursor",
+                                PickerMode::EvalTarget => "evaluation targets",
                             })
                             .child(div().ml_auto().child(if matching > count {
                                 format!("top {count} of {matching} matches · {total}")

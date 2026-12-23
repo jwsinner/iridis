@@ -226,6 +226,7 @@ pub fn any_driver() -> bool {
         || warm_driver().is_some()
         || crate::macro_ui::driver::spec().is_some()
         || debug_driver()
+        || crate::live_ui::perf::mode().is_some()
 }
 
 /// `IRIDIS_PERF_DEBUG`: the debugger's perf-e2e driver (DBG-10, ADR 0557;

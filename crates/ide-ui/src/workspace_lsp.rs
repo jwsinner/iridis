@@ -31,6 +31,8 @@ pub(super) enum Bottom {
     Terminal,
     /// The debugger (DBG-10).
     Debug,
+    /// Traced calls (C-20).
+    Calls,
 }
 
 /// The bottom panel's entities.
@@ -225,8 +227,12 @@ impl Workspace {
             Bottom::Console => self.runtime.console.clone().into_any_element(),
             Bottom::Terminal => self.terminal.panel.clone().into_any_element(),
             Bottom::Debug => self.debug.panel.clone().into_any_element(),
+            Bottom::Calls => self.live.calls.clone().into_any_element(),
         };
         let (debug_extra, debug_live) = self.debug_tab_state(cx);
+        let (calls_extra, calls_live) = self.calls_tab_state(cx);
+        let calls_shown =
+            shown == Bottom::Calls || calls_live || !self.live.service.read(cx).traces.is_empty();
         let terminal_live = self.terminal.panel.read(cx).active_count() > 0;
         let console_live = self.runtime.service.read(cx).active();
         let run_live = self.tests_ui.dock.read(cx).mix_active()
@@ -290,6 +296,16 @@ impl Workspace {
                             Bottom::Debug,
                             cx,
                         ))
+                        .when(calls_shown, |d| {
+                            d.child(tab(
+                                "bottom-calls",
+                                "Calls",
+                                calls_extra,
+                                calls_live,
+                                Bottom::Calls,
+                                cx,
+                            ))
+                        })
                         .child(tab(
                             "bottom-terminal",
                             "Terminal",

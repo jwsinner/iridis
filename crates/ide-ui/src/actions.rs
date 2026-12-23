@@ -131,6 +131,12 @@ actions!(
         ToggleBreakpoint,
         ClearAllBreakpoints,
         ShowDebug,
+        // Evaluate and trace in the running app (C-20; ADRs 0646, 0647).
+        EvaluateSelection,
+        ChooseEvaluationTarget,
+        TraceCalls,
+        StopTracing,
+        ShowCalls,
         // The macro viewer (C-18).
         ToggleMacroViewer,
         MacroOneMoreLevel,
@@ -280,11 +286,18 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(debug_keys::bind::RUN_TO_CURSOR, DebugRunToCursor, ws),
         KeyBinding::new(debug_keys::bind::TOGGLE_BREAKPOINT, ToggleBreakpoint, ws),
         KeyBinding::new(debug_keys::bind::SHOW_DEBUG, ShowDebug, ws),
+        // Evaluate Selection (C-20; ADR 0646): Ctrl+Shift+Enter, ⇧⌘↩ on macOS. Neither the
+        // editor nor any view binds it; Enter, Shift+Enter and Ctrl/Cmd+Enter stay the
+        // editor's.
+        KeyBinding::new(EVALUATE_SELECTION_KEY, EvaluateSelection, ws),
     ]
     .into_iter()
     .chain(debug_keys::bind::PAUSE.map(|k| KeyBinding::new(k, DebugPause, ws)))
     .collect()
 }
+
+/// Evaluate Selection's key as GPUI binds it (ADR 0646).
+pub const EVALUATE_SELECTION_KEY: &str = sk!("shift-enter");
 
 /// The debugger's default keys (ADR 0555). Windows and Linux: VS Code's (F5 Continue, or
 /// Debug when nothing is paused; F10/F11/Shift+F11 steps; F9 breakpoint). macOS: Xcode's
@@ -381,6 +394,7 @@ pub fn shortcut_label(s: &'static str) -> SharedString {
 fn mac_label(s: &str) -> String {
     match s {
         "Alt+Left" => return "⌃-".to_owned(),
+        "Ctrl+Shift+Enter" => return "⇧⌘↩".to_owned(),
         "" => return String::new(),
         _ => {}
     }
@@ -1019,6 +1033,36 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(ShowDebug),
     },
     CommandSpec {
+        name: "Evaluate Selection",
+        aliases: "eval evaluate expression run code selection line repl inline result running app iex scratch",
+        shortcut: "Ctrl+Shift+Enter",
+        action: || Box::new(EvaluateSelection),
+    },
+    CommandSpec {
+        name: "Evaluate: Choose Target…",
+        aliases: "evaluation target running app iex session scratch vm node where eval runs",
+        shortcut: "",
+        action: || Box::new(ChooseEvaluationTarget),
+    },
+    CommandSpec {
+        name: "Trace Calls",
+        aliases: "trace function calls arguments returns exceptions timing record dbg tracer",
+        shortcut: "",
+        action: || Box::new(TraceCalls),
+    },
+    CommandSpec {
+        name: "Stop Tracing",
+        aliases: "trace stop calls end tracing",
+        shortcut: "",
+        action: || Box::new(StopTracing),
+    },
+    CommandSpec {
+        name: "Show Calls",
+        aliases: "trace calls panel traced function arguments returns",
+        shortcut: "",
+        action: || Box::new(ShowCalls),
+    },
+    CommandSpec {
         name: "Run Configurations…",
         aliases: "run configuration launch config env environment phx.server iex custom",
         shortcut: "",
@@ -1273,6 +1317,47 @@ mod tests {
         }
     }
 
+    /// Evaluate Selection's key (ADR 0646) is bound once, in no other context, and is
+    /// none of the editor's own Enter keys (Enter, Shift+Enter, Ctrl/Cmd+Enter).
+    #[test]
+    fn evaluate_selection_has_its_own_key() {
+        let mut bindings = default_bindings();
+        bindings.extend(crate::file_tree::bindings());
+        let key = |b: &gpui_kit::KeyBinding| {
+            crate::keymap::format_keys(b.keystrokes(), cfg!(target_os = "macos"))
+        };
+        let want = bindings
+            .iter()
+            .find(|b| b.action().name() == "iridis::EvaluateSelection")
+            .map(key)
+            .expect("bound");
+        let same: Vec<&str> = bindings
+            .iter()
+            .filter(|b| key(b) == want)
+            .map(|b| b.action().name())
+            .collect();
+        assert_eq!(same, ["iridis::EvaluateSelection"], "{want}");
+        for editor in ["Enter", "Shift+Enter", "Ctrl+Enter", "↩", "⇧↩", "⌘↩"] {
+            assert_ne!(want, editor);
+        }
+    }
+
+    /// No two default bindings of one context share keys (a later one would shadow).
+    #[test]
+    fn default_bindings_do_not_collide() {
+        let mut bindings = default_bindings();
+        bindings.extend(crate::file_tree::bindings());
+        let mut seen: Vec<(String, String, &str)> = Vec::new();
+        for b in &bindings {
+            let keys = crate::keymap::format_keys(b.keystrokes(), false);
+            let ctx = b.predicate().map(|p| p.to_string()).unwrap_or_default();
+            if let Some((_, _, other)) = seen.iter().find(|(k, c, _)| *k == keys && *c == ctx) {
+                panic!("{keys} in {ctx:?}: {other} and {}", b.action().name());
+            }
+            seen.push((keys, ctx, b.action().name()));
+        }
+    }
+
     #[test]
     fn mac_labels_follow_the_macos_bindings() {
         for (win, mac) in [
@@ -1293,6 +1378,7 @@ mod tests {
             ("Ctrl+\\", "⌘\\"),
             ("Ctrl+.", "⌘."),
             ("Ctrl+Shift+.", "⇧⌘."),
+            ("Ctrl+Shift+Enter", "⇧⌘↩"),
             ("", ""),
         ] {
             assert_eq!(mac_label(win), mac, "{win}");
