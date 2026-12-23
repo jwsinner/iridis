@@ -395,3 +395,69 @@ fn log_flood_sample() {
         assert!(reqs > 100, "{v}: {reqs}");
     });
 }
+
+/// Handler records made from the recognised Logger entries themselves (first line, line
+/// count, level), pushed before the lines and after them: the entries are the same as from
+/// text alone, and every one of them is marked as the handler's (ADR 0798). The gated
+/// `log_elixir` test does the same with a real handler's records.
+#[test]
+fn handler_records_give_the_same_entries() {
+    use ide_output::handler::Record;
+    use ide_output::{Level, Source};
+    let shape = |o: &Output| -> Vec<(Kind, u64, u64)> {
+        top(o)
+            .iter()
+            .map(|e| (e.kind, e.lines.start, e.lines.end))
+            .collect()
+    };
+    for case in [
+        "request_error",
+        "genserver_crash",
+        "supervisor_reports",
+        "ecto_n1",
+        "log_flood_sample",
+    ] {
+        each(case, |v, text| {
+            let lines = read(v, case);
+            let records: Vec<Record> = text
+                .entries()
+                .filter(|e| e.level.is_some())
+                .map(|e| {
+                    Record::new(
+                        text.line(e.lines.start),
+                        e.line_count() as u32,
+                        e.level.unwrap_or(Level::Info),
+                    )
+                })
+                .collect();
+            assert!(!records.is_empty(), "{v}/{case}: no Logger entries");
+            let mut first = Output::new(Classifier::with_apps(&["shop"]));
+            for r in records.iter().cloned() {
+                first.push_record(r);
+            }
+            for l in &lines {
+                first.push_line(l);
+            }
+            first.finish();
+            let mut late = Output::new(Classifier::with_apps(&["shop"]));
+            for l in &lines {
+                late.push_line(l);
+            }
+            for r in records.iter().cloned() {
+                late.push_record(r);
+            }
+            late.finish();
+            for (how, o) in [("first", &first), ("late", &late)] {
+                assert_eq!(shape(text), shape(o), "{v}/{case}: records {how}");
+                assert_partition(o, &lines);
+                let s = o.stats();
+                assert_eq!(s.records_mismatched, 0, "{v}/{case} {how}: {s:?}");
+                let handled = o
+                    .entries()
+                    .filter(|e| e.level.is_some() && e.source == Source::Handler)
+                    .count();
+                assert_eq!(handled, records.len(), "{v}/{case} {how}: {s:?}");
+            }
+        });
+    }
+}

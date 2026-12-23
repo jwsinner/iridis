@@ -27,7 +27,7 @@ pub const TEXT_CAP: usize = 4 << 20;
 const REQUESTS_KEPT: usize = 512;
 /// Handler records waiting for their lines.
 const PENDING_KEPT: usize = 4096;
-/// How far back a late record looks for its entry.
+/// How many entries a late record looks through, from the one after the last match.
 const LATE_WINDOW: usize = 512;
 /// How far back a supervisor report looks for its crash card (entries).
 const CARD_WINDOW: usize = 64;
@@ -132,6 +132,8 @@ pub struct Output {
     warnings: HashMap<(String, u32, u32, u64), EntryId>,
     markers: Vec<Marker>,
     pending: VecDeque<Record>,
+    /// Late records are looked for from this entry on (records come in order).
+    late_from: u32,
     /// Bumped whenever a kept entry changed in a way that moves rows (hidden, grouped
     /// after being shown, removed by the cap).
     pub layout_version: u64,
@@ -165,6 +167,7 @@ impl Output {
             warnings: HashMap::new(),
             markers: Vec::new(),
             pending: VecDeque::new(),
+            late_from: 0,
             layout_version: 0,
             version: 0,
             stats: Stats::default(),
@@ -1039,10 +1042,18 @@ impl Output {
     pub fn push_record(&mut self, r: Record) {
         self.version += 1;
         // Its entry may already be here (the console's pipe was faster).
+        // Records come in the order they were logged: look forward from the last match.
+        let start =
+            self.index_of(EntryId(self.late_from))
+                .unwrap_or(if self.late_from < self.base_id {
+                    0
+                } else {
+                    self.entries.len()
+                });
         let late = self
             .entries
             .iter()
-            .rev()
+            .skip(start)
             .take(LATE_WINDOW)
             .find(|e| {
                 e.source == Source::Text && e.level.is_some() && self.line(e.lines.start) == r.first
@@ -1081,6 +1092,7 @@ impl Output {
     }
 
     fn apply_record(&mut self, id: EntryId, r: Record) {
+        self.late_from = self.late_from.max(id.0 + 1);
         let regroup = {
             let Some(e) = self.get_mut(id) else { return };
             e.source = Source::Handler;

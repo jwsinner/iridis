@@ -18,7 +18,9 @@
 %% host nothing it did not ask for).
 %%
 %% The handler runs in the process that logs, as every handler does: it formats the event
-%% with the default handler's formatter (what the console's line will be), takes the first
+%% with the default handler's formatter as it is at that moment (Elixir's Logger replaces
+%% it when its application starts, after the helper loaded, so a copy taken at LOG_START
+%% would format differently from the console), takes the first
 %% line and the line count, a few metadata values and, for a crash report, the bounded and
 %% masked state and last message (iridis_helper_term:bound/2, DBG-07's masking), and sends
 %% that small record to the collector with `nosuspend`. When the collector is behind by
@@ -141,9 +143,10 @@ adding_handler(Config) -> {ok, Config}.
 removing_handler(_Config) -> ok.
 
 -spec log(map(), map()) -> ok.
-log(Event, #{formatter := {FMod, FConf}, config := #{collector := C}}) ->
+log(Event, #{formatter := Own, config := #{collector := C}}) ->
     _ = ?TRY(case erlang:process_info(C, message_queue_len) of
                  {message_queue_len, N} when N < ?QUEUE_MAX ->
+                     {FMod, FConf} = current_formatter(Own),
                      Rec = record(Event, FMod, FConf),
                      erlang:send(C, {record, Rec}, [nosuspend]);
                  {message_queue_len, _} ->
@@ -154,6 +157,13 @@ log(Event, #{formatter := {FMod, FConf}, config := #{collector := C}}) ->
     ok;
 log(_, _) ->
     ok.
+
+%% The default handler's formatter now (one ETS lookup), else the one copied at LOG_START.
+current_formatter(Own) ->
+    case logger:get_handler_config(default) of
+        {ok, #{formatter := {M, Conf}}} when is_atom(M) -> {M, Conf};
+        _ -> Own
+    end.
 
 record(Event = #{level := Level, meta := Meta}, FMod, FConf) ->
     Text = unicode:characters_to_binary(FMod:format(Event, FConf)),
