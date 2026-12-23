@@ -369,6 +369,9 @@ fn failure_cockpit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
         })?;
         a.palette("Show Test Results")?;
         a.frames(3)?;
+        // Show Test Results gives the panel the keyboard (ADR 1044); Escape gives it back.
+        a.key("escape")?;
+        a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
         // TEST RESULTS shows the failure (the first failing test, with nothing selected):
         // its location opens the test, "Open assertion" the failing line. Lines are 1-based.
         let assert_line = go_to_text_line(&a, "f03a_double(21) == 42")? + 1;

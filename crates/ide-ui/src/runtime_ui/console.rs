@@ -142,6 +142,18 @@ impl ConsoleView {
         }
     }
 
+    /// Show Console (ADR 1044): the keyboard goes to what the console shows, the output's
+    /// list, the IEx terminal, or the empty state.
+    pub fn focus_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_slot = self.service.read(cx).slot.is_some();
+        let f = match &self.term {
+            Some((_, view, _)) if has_slot => view.read(cx).focus_handle().clone(),
+            _ if has_slot => self.readable.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        window.focus(&f, cx);
+    }
+
     /// Focuses the IEx terminal, now or as soon as the run starts.
     pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.term {
