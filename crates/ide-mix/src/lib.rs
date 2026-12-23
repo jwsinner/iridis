@@ -65,6 +65,7 @@ pub mod generators;
 pub mod inspect;
 pub mod jobs;
 pub mod launch_env;
+pub mod lint;
 pub mod manager;
 pub mod new_project;
 pub mod probe;

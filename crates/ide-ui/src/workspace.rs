@@ -79,6 +79,8 @@ mod journey_flow;
 #[path = "learn_ui/workspace_glue.rs"]
 mod learn_flow;
 /// Evaluate and trace in the running app (C-20).
+#[path = "workspace_lint.rs"]
+mod lint_flow;
 #[path = "workspace_live.rs"]
 mod live_flow;
 #[path = "workspace_lsp.rs"]
@@ -276,6 +278,8 @@ pub struct Workspace {
     debug: debug_flow::DebugUi,
     /// Evaluate Selection and Trace Calls (C-20).
     live: live_flow::LiveUi,
+    /// Credo and Dialyzer in Problems (C-22).
+    lint: lint_flow::LintUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -433,6 +437,7 @@ impl Workspace {
                         this.hex_file_changed(path, cx);
                         this.fetch_saved(path, window, cx);
                         this.iterate_saved(path, cx);
+                        this.lint_saved(path, cx);
                         // "Since last save" in the console's readable output (O-01).
                         let ro = this.runtime.console.read(cx).readable().clone();
                         ro.update(cx, |r, cx| r.mark("Saved", cx));
@@ -498,6 +503,7 @@ impl Workspace {
                         this.status
                             .update(cx, |s, cx| s.set_toolchain(t.clone(), cx));
                         this.toolchain_services_changed(window, cx);
+                        this.lint_runnable_changed(cx);
                         this.terminal_context_changed(cx);
                         this.new_project_toolchain_ready(window, cx);
                     }
@@ -511,6 +517,7 @@ impl Workspace {
                         this.tests_model(model, cx);
                         this.hex_model(model, cx);
                         this.warm_model(model, *probing, cx);
+                        this.lint_model(model, cx);
                     }
                     ServicesEvent::ExpertBuilt => this.app_expert_built(cx),
                     ServicesEvent::Runnable => {
@@ -518,6 +525,7 @@ impl Workspace {
                         this.runtime_runnable_changed(window, cx);
                         this.macro_runnable_changed(window, cx);
                         this.warm_runnable_changed(cx);
+                        this.lint_runnable_changed(cx);
                         this.terminal_context_changed(cx);
                     }
                     ev @ ServicesEvent::ExpertConsent { .. } => {
@@ -541,6 +549,7 @@ impl Workspace {
                     }
                     StatusEvent::Toolchain => this.open_toolchain(window, cx),
                     StatusEvent::Warm => this.warm_status_clicked(cx),
+                    StatusEvent::Lint => this.show_problems(window, cx),
                 },
             ),
             // Quitting: save the project tree for the next open (P-06: the folder's
@@ -583,6 +592,7 @@ impl Workspace {
             hex,
             fetch: fetch_flow::FetchUi::default(),
             warm: warm_flow::WarmUi::new(cx),
+            lint: lint_flow::LintUi::new(),
             format: format_flow::FormatUi::default(),
             file_tree,
             outline,
@@ -637,6 +647,7 @@ impl Workspace {
         });
         this.session.startup = Some(startup.session);
         this.format_init(cx);
+        this.lint_init(cx);
         this.start_journey_probe(window, cx);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
@@ -686,6 +697,7 @@ impl Workspace {
         self.terminal_folder_closed(cx);
         self.iterate_folder_closed(cx);
         self.warm_open(cx);
+        self.lint_open(cx);
         self.fetch_reset();
         self.generators_folder_closed();
         self.refactor_ui = Default::default();
@@ -2014,6 +2026,16 @@ impl Render for Workspace {
                 this.editors.update(cx, |e, cx| e.focus_active(window, cx));
                 this.format_command(true, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &RunCredo, _, cx| {
+                this.lint_run(ide_mix::lint::Tool::Credo, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunDialyzer, _, cx| {
+                this.lint_run(ide_mix::lint::Tool::Dialyzer, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CancelLintRuns, _, cx| this.lint_cancel(None, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleCredoOnSave, _, cx| this.lint_toggle_on_save(cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleFormatOnSave, window, cx| {
                 this.editors.update(cx, |e, cx| e.focus_active(window, cx));
                 this.toggle_format_on_save(cx)

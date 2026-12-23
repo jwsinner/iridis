@@ -41,19 +41,24 @@ impl Editors {
         if tab.diags[i].explained.is_some() {
             return;
         }
-        let line = self.line_at(ix, tab.diags[i].range.start);
-        let keys = crate::whats_new::keys_for(&crate::actions::ApplySuggestedFix, cx);
-        let md = explain::explain(&Report::Diagnostic {
-            message: &tab.diags[i].message,
-        })
-        .map(|e| {
-            SharedString::from(crate::learn_ui::explain::popover_markdown(
-                &tab.diags[i].message,
-                &e,
-                line.as_deref(),
-                keys.first().map_or("", |k| k.as_ref()),
-            ))
-        });
+        // Credo and Dialyzer (C-22): the check's own documentation, not N-01's table.
+        let md = if tab.diags[i].lint.is_some() {
+            self.lint_popover(&tab.diags[i], cx)
+        } else {
+            let line = self.line_at(ix, tab.diags[i].range.start);
+            let keys = crate::whats_new::keys_for(&crate::actions::ApplySuggestedFix, cx);
+            explain::explain(&Report::Diagnostic {
+                message: &tab.diags[i].message,
+            })
+            .map(|e| {
+                SharedString::from(crate::learn_ui::explain::popover_markdown(
+                    &tab.diags[i].message,
+                    &e,
+                    line.as_deref(),
+                    keys.first().map_or("", |k| k.as_ref()),
+                ))
+            })
+        };
         let tab = &mut self.tabs[ix];
         tab.diags[i].explained = Some(md.clone());
         let Some(md) = md else { return };
@@ -112,12 +117,15 @@ impl Editors {
         );
         let text = doc.slice(a..b).to_string();
         for d in on_line {
-            let Some(e) = explain::explain(&Report::Diagnostic {
+            // The tool's own fixes first (Credo's disable comment; O-02's), then N-01's.
+            let mut fixes: Vec<explain::Fix> =
+                d.lint.as_ref().map(|i| i.fixes.clone()).unwrap_or_default();
+            if let Some(e) = explain::explain(&Report::Diagnostic {
                 message: &d.message,
-            }) else {
-                continue;
-            };
-            for fix in e.fixes {
+            }) {
+                fixes.extend(e.fixes);
+            }
+            for fix in fixes {
                 if let (Some(at), Some(new)) = (fix.locate(&text), fix.apply(&text)) {
                     return Ok(SuggestedFix {
                         tab: ix,

@@ -28,7 +28,6 @@ const ALLOWED: &[(&str, usize)] = &[
     ("lsp/providers.rs", 1),
     ("outline/mod.rs", 4),
     ("picker.rs", 1),
-    ("problems.rs", 3),
     ("references.rs", 4),
     ("runtime_ui/console.rs", 1),
     ("runtime_ui/view.rs", 17),

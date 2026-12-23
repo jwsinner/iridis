@@ -143,6 +143,15 @@ impl JobKind {
     }
 }
 
+/// One of a job's two output streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// Standard output.
+    Stdout = 0,
+    /// Standard error.
+    Stderr = 1,
+}
+
 /// Who asked for a job (T5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -343,6 +352,11 @@ pub struct JobRequest {
     pub source_version: Option<u64>,
     /// Output bytes retained (stdout and stderr interleaved).
     pub output_capacity: usize,
+    /// Also keep stdout and stderr apart, each up to this many bytes
+    /// ([`JobHandle::stream_output`]): for tools that print a machine-readable result on
+    /// one stream and progress or warnings on the other (Credo's JSON, Dialyzer's
+    /// warnings; C-22).
+    pub separate_streams: Option<usize>,
     /// Run right before the job starts ([`StartHook`]).
     pub before_start: Option<StartHook>,
 }
@@ -362,6 +376,7 @@ impl JobRequest {
             origin: Origin::User,
             source_version: None,
             output_capacity: DEFAULT_OUTPUT_CAPACITY,
+            separate_streams: None,
             before_start: None,
         }
     }
@@ -417,6 +432,12 @@ impl JobRequest {
     /// Sets the source version.
     pub fn source_version(mut self, v: u64) -> Self {
         self.source_version = Some(v);
+        self
+    }
+
+    /// Keeps stdout and stderr apart as well, each up to `capacity` bytes (see the field).
+    pub fn separate_streams(mut self, capacity: usize) -> Self {
+        self.separate_streams = Some(capacity);
         self
     }
 
@@ -748,7 +769,7 @@ struct Active {
     id: JobId,
     job: Job,
     phase: ActivePhase,
-    output: Arc<Mutex<OutputRing>>,
+    output: Arc<Outputs>,
     queued_at: SystemTime,
     queued_instant: Instant,
     started: Option<(SystemTime, Instant)>,
@@ -767,7 +788,7 @@ struct Active {
 
 struct Finished {
     record: Record,
-    output: Option<Arc<Mutex<OutputRing>>>,
+    output: Option<Arc<Outputs>>,
 }
 
 /// Everything needed to start a job and record it.
@@ -917,7 +938,9 @@ impl JobQueue {
         req: JobRequest,
     ) -> Result<JobHandle, SubmitError> {
         let job = self.prepare(project, toolchain, &req, true)?;
-        let id = self.inner.enqueue(job, req.output_capacity, true);
+        let id = self
+            .inner
+            .enqueue(job, (req.output_capacity, req.separate_streams), true);
         Ok(JobHandle {
             id,
             inner: self.inner.clone(),
@@ -937,7 +960,7 @@ impl JobQueue {
         req: JobRequest,
     ) -> Result<Reservation, SubmitError> {
         let job = self.prepare(project, toolchain, &req, false)?;
-        let id = self.inner.enqueue(job, 1, false);
+        let id = self.inner.enqueue(job, (1, None), false);
         Ok(Reservation {
             id,
             inner: self.inner.clone(),
@@ -1095,7 +1118,12 @@ impl Inner {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn enqueue(self: &Arc<Self>, job: Job, output_capacity: usize, coalesce: bool) -> JobId {
+    fn enqueue(
+        self: &Arc<Self>,
+        job: Job,
+        (output_capacity, streams): (usize, Option<usize>),
+        coalesce: bool,
+    ) -> JobId {
         let mut s = self.lock();
         if coalesce
             && job.origin == Origin::User
@@ -1139,7 +1167,7 @@ impl Inner {
                 id,
                 job,
                 phase: ActivePhase::Queued,
-                output: Arc::new(Mutex::new(OutputRing::new(output_capacity))),
+                output: Arc::new(Outputs::new(output_capacity, streams)),
                 queued_at: now,
                 queued_instant: Instant::now(),
                 started: None,
@@ -1400,14 +1428,16 @@ impl Inner {
         mut p: OwnedProcess,
         tx: Sender<Control>,
         rx: Receiver<Control>,
-        output: Arc<Mutex<OutputRing>>,
+        output: Arc<Outputs>,
     ) {
         let stdout = p.take_stdout().map(|r| {
             let (inner, out, tx) = (self.clone(), output.clone(), tx.clone());
             std::thread::Builder::new()
                 .name("iridis-job-out".into())
                 .spawn(move || {
-                    pump(r, &out, |_| inner.output_seen(id, Some(Instant::now())));
+                    pump(r, &out, Stream::Stdout, |_| {
+                        inner.output_seen(id, Some(Instant::now()))
+                    });
                     let _ = tx.send(Control::StdoutClosed);
                 })
         });
@@ -1417,7 +1447,9 @@ impl Inner {
                 .name("iridis-job-err".into())
                 .spawn(move || {
                     let mut line = Vec::new();
-                    pump(r, &out, |chunk| inner.stderr_chunk(id, &mut line, chunk));
+                    pump(r, &out, Stream::Stderr, |chunk| {
+                        inner.stderr_chunk(id, &mut line, chunk)
+                    });
                 })
         });
         drop(tx);
@@ -1732,8 +1764,8 @@ impl Inner {
             .map(|f| JobState::Finished(f.record.outcome.clone()))
     }
 
-    fn output(&self, id: JobId, since: u64) -> Option<Output> {
-        let ring = {
+    fn output(&self, id: JobId, stream: Option<Stream>, since: u64) -> Option<Output> {
+        let outputs = {
             let s = self.lock();
             s.active
                 .iter()
@@ -1746,6 +1778,10 @@ impl Inner {
                         .find(|f| f.record.id == id)
                         .and_then(|f| f.output.clone())
                 })?
+        };
+        let ring = match stream {
+            None => &outputs.all,
+            Some(s) => outputs.streams.as_ref()?.get(s as usize)?,
         };
         let ring = ring.lock().unwrap_or_else(|p| p.into_inner());
         let v = ring.since(since);
@@ -1760,16 +1796,43 @@ impl Inner {
     }
 }
 
-/// Reads `r` to its end into `ring`, calling `seen` with every chunk.
-fn pump(mut r: impl Read, ring: &Mutex<OutputRing>, mut seen: impl FnMut(&[u8])) {
+/// A job's retained output: both streams interleaved, and each on its own when the request
+/// asked for it ([`JobRequest::separate_streams`]).
+struct Outputs {
+    all: Mutex<OutputRing>,
+    streams: Option<[Mutex<OutputRing>; 2]>,
+}
+
+impl Outputs {
+    fn new(capacity: usize, streams: Option<usize>) -> Self {
+        Self {
+            all: Mutex::new(OutputRing::new(capacity)),
+            streams: streams.map(|c| {
+                [
+                    Mutex::new(OutputRing::new(c)),
+                    Mutex::new(OutputRing::new(c)),
+                ]
+            }),
+        }
+    }
+}
+
+/// Reads `r` (the job's `stream`) to its end into `out`, calling `seen` with every chunk.
+fn pump(mut r: impl Read, out: &Outputs, stream: Stream, mut seen: impl FnMut(&[u8])) {
     let mut buf = vec![0u8; 8192];
     loop {
         match r.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
-                ring.lock()
+                out.all
+                    .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .push(&buf[..n]);
+                if let Some(own) = out.streams.as_ref().map(|s| &s[stream as usize]) {
+                    own.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(&buf[..n]);
+                }
                 seen(&buf[..n]);
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -1924,7 +1987,13 @@ impl JobHandle {
 
     /// Output produced since byte offset `since` (0 for everything retained).
     pub fn output(&self, since: u64) -> Option<Output> {
-        self.inner.output(self.id, since)
+        self.inner.output(self.id, None, since)
+    }
+
+    /// One stream's output since byte offset `since` (offsets of that stream), if the
+    /// request asked for [`JobRequest::separate_streams`]; `None` otherwise.
+    pub fn stream_output(&self, stream: Stream, since: u64) -> Option<Output> {
+        self.inner.output(self.id, Some(stream), since)
     }
 }
 

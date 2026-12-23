@@ -299,3 +299,13 @@ description = "A temporary git repository built by crates/ide-git/tests/common/b
 licence = "n/a"
 budgets = ["git.blame"]
 produced_by = "cargo run --release -p ide-git --example blame_timing"
+
+[[fixture]]
+name = "lint-demo"
+kind = "committed"
+path = "crates/ide-mix/tests/data/lint_demo"
+spec = "C-22 (ADR 0841)"
+description = "A small Mix project with one Credo issue (Warning.IoInspect, lib/lint_demo.ex 14:8) and one Dialyzer warning (invalid_contract, lib/lint_demo/prices.ex 11:3); deps credo 1.7.19 and dialyxir 1.4.9 (with bunt, erlex, file_system, jason) come from the local Hex cache with HEX_OFFLINE=1"
+licence = "LicenseRef-Proprietary (Iridis)"
+budgets = []
+produced_by = "committed"

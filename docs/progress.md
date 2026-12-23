@@ -2007,3 +2007,82 @@ Running log of ticket work, decisions and deviations, newest first.
   - fmt, check-budgets, xtask, check-hot, known-limitations, deny, ide-git, ide-nvim, check-macos;
   - Windows xwin clippy for ide-git and ide-ui;
   - ide-ui clippy and tests in Docker: 258 passed, 2 ignored.
+
+## 2026-12-23 — C-22 done on Linux (ADRs 0830–0842)
+
+- **C-22 done on Linux** (ADRs 0830–0842; README "Credo and Dialyzer (C-22)" check steps 1–11 on macOS and Windows; screenshots `docs/demo/img/c22-*.png` in both themes). Credo and Dialyzer results in Problems and the editor.
+  - **Detection** (ADR 0830): from the application model only. Credo or Dialyzer is offered when `credo` / `dialyxir` is a dependency of the root, the single app, or an umbrella child (then it runs in that child's directory).
+  - **Credo** (ADRs 0832, 0834):
+    - `mix credo --format json --mute-exit-status [files]`, so `.credo.exs` (and its `strict:`) applies as on the command line.
+    - It runs on save of the saved files: 300 ms debounce, coalesced, the whole project above 64 files. While a test run is queued or running, the run waits; a test run requested during a save run cancels it and re-checks its files afterwards.
+    - It also runs on demand (Run Credo, the Problems toolbar). `credo.on_save` is on by default (Toggle Credo on Save).
+  - **Dialyzer** (ADR 0833):
+    - `mix dialyzer --format dialyxir --ignore-exit-status`, on demand.
+    - Dialyxir's own PLT cache (`plt_core_path` / `plt_local_path`) is used, shared with the terminal.
+    - Progress is parsed from its step lines: "Building PLT 2 of 3 · Elixir · 271 modules", then "PLT up to date (cached)" on later runs.
+    - The note that success typings are not proofs is in an info row above the list, in the details pane and in the popover.
+  - **Job queue** (ADRs 0831, 0832):
+    - Runs go through C-05 as `Origin::User` jobs in the dependency's `MIX_ENV` (dev, so never in the test lane), with the probe's build path.
+    - On-demand runs are listed in the RUN dock; save runs only when they fail. All of them can be cancelled.
+    - The queue can now keep stdout and stderr apart (`separate_streams`, `JobHandle::stream_output`): Credo's JSON is on stdout, Dialyzer's warnings on stderr.
+  - **Problems** (ADRs 0837, 0839):
+    - One set per (file, producer): a Credo result never erases Expert's or Dialyzer's.
+    - Source chips with counts, and a Credo Filter menu (checkable categories and priorities with counts).
+    - Run and Cancel with live status for each tool.
+    - A details pane: message, the first fix with its key, the check's documentation and a HexDocs link.
+    - The status bar shows a running or failed run (ADR 0840).
+  - **Editor** (ADR 0838):
+    - Issues carry byte offsets in the file on disk. Each tab remembers its disk version, and the issues are moved through the edits made since, so a result that lands after more typing stays on its code.
+    - Issues of closed files are shown when the file opens.
+    - The popover names the check, category and priority, and quotes the check's explanation.
+  - **Explanations** (ADR 0835) are read at runtime from the installed packages' own docs (`Code.fetch_docs` on the `ebin`, through `ide_hex::docs`), once per folder after the first issue:
+    - Credo: the `## Explanation` section. 115 modules in 0.34–0.99 s.
+    - Dialyxir: the warning module (34 modules in 0.23–0.62 s).
+    - Links are versioned from the `.app` file.
+  - **Disable for this line** (ADR 0836): `# credo:disable-for-next-line Check` (or `previous-line`, bare or named, as the project's existing comments do), as an N-01 `Fix`.
+    - Alt+Enter (⌥↩) applies it, as does the details pane's button.
+    - The tool's fixes come first, so O-02 can append its own to `Issue::fixes`.
+  - **For O-02 and N-01's open item:**
+    - `Problem.lint` carries the issue and its fixes.
+    - The details pane is where an Expert entry's explanation can go (`ide_mix::explain::explain`, on selection; ADR 0837).
+  - **Acceptance:**
+    - **Fixture** (ADR 0841): `crates/ide-mix/tests/data/lint_demo`, with one Credo issue (`Warning.IoInspect`, `lib/lint_demo.ex:14:8`) and one Dialyzer warning (`invalid_contract`, `lib/lint_demo/prices.ex:11`). Its lock is resolved offline from the local Hex cache; hex.pm was never contacted.
+    - **Gated tests** (`crates/ide-mix/tests/lint.rs`, 4 tests): pass on Elixir 1.19.7 / OTP 28 and 1.20.5 / OTP 29. They cover both entries at their locations, the fix-and-save clear, the installed check docs, the cached second Dialyzer run, nothing in an untrusted folder, and a cancelled run stopping.
+    - **In the app** (driven under Xvfb on the same fixture):
+      - both entries at [14:8] and [11:3];
+      - deleting the `IO.inspect` line and saving cleared Credo's entry;
+      - in an untrusted folder the Run buttons are disabled, and neither Run Credo nor a save started a run (no `lint:` line in the log).
+  - **Measured:**
+    - **Credo saved-file run:** submit to parsed result 0.54 s (1.19.7, quiet machine) and 1.36–2.02 s at load 30–40. Credo project run: 0.5–1.9 s. The first run after `deps.get` compiles Credo: 3.5–3.8 s, and 13 s at load 40.
+    - **Dialyzer:**
+      - First run with the PLT build: 64 s (1.19.7), 61 s in the app (PLT 55 s), and 126–220 s at load 14–40.
+      - Cached: 2.0–4.8 s.
+      - Cancel: 0.09–1.1 s.
+    - **On the UI thread:**
+      - The save handler does one set insert and arms one timer.
+      - Parsing, file reads and placing the issues on their lines run on the background executor.
+      - A result's apply (`set_lint`) and the 250 ms progress tick are the only UI work: see the `lint: … ms on the UI thread to apply` log line.
+      - Nothing is added to the keystroke path.
+  - **Tests:** workspace without ide-ui 1002 passed, 120 ignored; ide-ui 256 passed, 2 ignored (main 247 + 2); xtask 72 passed; the 4 gated lint tests pass on 1.19.7 / OTP 28 and 1.20.5 / OTP 29.
+  - **Checks:** fmt; clippy `-D warnings` (workspace without ide-ui on the host, ide-ui in Docker, ide-mix and ide-ui for Windows with xwin); `check-hot`; `perf check-budgets` (40 budgets, valid); `cargo deny check`; `known-limitations --check`; `check-macos`. All pass.
+  - **Not done:**
+    - Dialyzer on save (on demand only, as specified).
+    - A UI override of Credo's `strict:` (`.credo.exs` decides).
+    - Disable for several lines or for the file.
+    - Persisted Problems filters.
+    - An IDE perf scenario for Credo on save (`perf/*.toml` is lead-only).
+  - **Open:**
+    - The founder's macOS and Windows check of the Problems panel, the popover and PLT progress.
+    - A save during a run can leave the next result's positions one save behind until the coalesced follow-up run lands.
+    - A diagnostic popover stays open when the pointer leaves the editor straight from a squiggle (gpui-kit closes it on the next move over the text). This is not new: N-01's explained popovers do the same.
+  - **For the lead:** the `fixtures/manifest.toml` entry for `lint-demo` is in ADR 0841.
+
+## 2026-12-23 — Lead: C-22 merged
+
+- **C-22 merged** (ADRs 0830–0842): Credo on save and on demand, and Dialyzer on demand with PLT progress, in Problems and the editor. Problems is kept per producer, "Disable for this line" is an N-01 `Fix`, and the check docs are read from the installed packages.
+- Applied ADR 0841's `lint-demo` fixture to `fixtures/manifest.toml`, rewritten in the manifest's schema.
+- The C-22 screenshots lack the default gpui-kit icons everywhere, toolbar and file tree included: the agent's screenshot environment was missing them. The icons C-22 uses are the same defaults used across the app. Re-shoot the screenshots in the hardening window.
+- Checks on the merged tree:
+  - fmt, check-budgets (43), xtask (73), check-hot, known-limitations, deny, ide-mix tests, check-macos;
+  - Windows xwin clippy for ide-mix and ide-ui;
+  - ide-ui clippy and tests in Docker: 267 passed, 2 ignored.
