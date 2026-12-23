@@ -211,7 +211,8 @@ mod tests {
         w.atom("records").list(1);
         w.map(5);
         w.atom("seq").int(7);
-        w.atom("first").binary(b"05:41:45.287 [error] GenServer Shop.Cart terminating");
+        w.atom("first")
+            .binary(b"05:41:45.287 [error] GenServer Shop.Cart terminating");
         w.atom("lines").int(9);
         w.atom("level").atom("error");
         w.atom("state");
@@ -230,6 +231,6 @@ mod tests {
         assert_eq!(r.lines, 9);
         assert_eq!(r.level, "error");
         assert_eq!(r.state.as_ref().map(|s| s.masked), Some(1));
-        assert_eq!(encode_log_read(3, 10, Duration::from_millis(500)).len() > 10, true);
+        assert!(encode_log_read(3, 10, Duration::from_millis(500)).len() > 10);
     }
 }

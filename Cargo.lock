@@ -4896,6 +4896,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-output"
+version = "0.0.1"
+dependencies = [
+ "ide-exunit",
+ "ide-mix",
+ "ide-proc",
+ "ide-runtime",
+]
+
+[[package]]
 name = "ide-perf"
 version = "0.0.1"
 dependencies = [

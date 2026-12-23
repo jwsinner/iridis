@@ -34,10 +34,7 @@ pub fn headline(out: &Output, e: &Entry) -> String {
         },
         Kind::Query => match e.query.as_deref() {
             Some(q) => {
-                let sql = q
-                    .sql
-                    .map(|o| out.entry_line(e, o).trim())
-                    .unwrap_or("");
+                let sql = q.sql.map(|o| out.entry_line(e, o).trim()).unwrap_or("");
                 mask_text(&crate::term::one_line(sql, TERM_LINE)).into_owned()
             }
             None => e.headline.clone(),
@@ -70,9 +67,16 @@ pub fn badges(out: &Output, e: &Entry) -> Vec<String> {
             b.push(d.clone());
         }
         if r.queries > 0 {
-            b.push(format!("{} quer{} · {:.1} ms DB", r.queries, if r.queries == 1 { "y" } else { "ies" }, r.db_ms));
+            b.push(format!(
+                "{} quer{} · {:.1} ms DB",
+                r.queries,
+                if r.queries == 1 { "y" } else { "ies" },
+                r.db_ms
+            ));
         }
-        if r.repeated.is_some_and(|(n, _)| n >= crate::model::N_PLUS_ONE) {
+        if r.repeated
+            .is_some_and(|(n, _)| n >= crate::model::N_PLUS_ONE)
+        {
             b.push("N+1".into());
         }
     }
@@ -90,7 +94,14 @@ pub fn badges(out: &Output, e: &Entry) -> Vec<String> {
             .filter(|a| a.supervisor.as_ref().is_some_and(|s| s.event == "started"))
             .count() as u32;
         if restarts > 0 {
-            b.push(format!("restarted{}", if restarts > 1 { format!(" {restarts}×") } else { String::new() }));
+            b.push(format!(
+                "restarted{}",
+                if restarts > 1 {
+                    format!(" {restarts}×")
+                } else {
+                    String::new()
+                }
+            ));
         }
         if c.restarts > 0 {
             b.push(format!("crash {} of {}", c.restarts + 1, c.process));
@@ -121,7 +132,9 @@ pub fn row_text(out: &Output, row: &Row) -> String {
                 None => m.label.to_owned(),
             }
         }
-        RowKind::Line(k) | RowKind::Reason(k) => mask_text(out.entry_line(e, k).trim_end()).into_owned(),
+        RowKind::Line(k) | RowKind::Reason(k) => {
+            mask_text(out.entry_line(e, k).trim_end()).into_owned()
+        }
         RowKind::Frame(i) => e
             .frames
             .get(i as usize)
@@ -164,8 +177,14 @@ pub fn row_text(out: &Output, row: &Row) -> String {
                             .to_owned()
                     })
                     .unwrap_or_default();
-                let at = if at.is_empty() { String::new() } else { format!(" ({at})") };
-                format!("Possible N+1: the same query on {src} ran {n} times in this request{at}. Preload the association, or load it in one query.")
+                let at = if at.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({at})")
+                };
+                format!(
+                    "Possible N+1: the same query on {src} ran {n} times in this request{at}. Preload the association, or load it in one query."
+                )
             }
             None => String::new(),
         },
@@ -187,14 +206,19 @@ pub fn term_text(out: &Output, e: &Entry, f: Field) -> Option<(&'static str, Str
                 _ => c.last_message?,
             };
             let l = out.entry_line(e, off);
-            let label = if f == Field::State { "State: " } else { "Last message: " };
+            let label = if f == Field::State {
+                "State: "
+            } else {
+                "Last message: "
+            };
             Some((label, l.get(at as usize..).unwrap_or("").to_owned()))
         }
         Field::Params => {
             let p = out.get(e.request.as_ref()?.processing?)?;
             (1..p.line_count() as u32).find_map(|k| {
                 let l = out.entry_line(p, k).trim_start();
-                l.strip_prefix("Parameters: ").map(|t| ("Parameters: ", t.to_owned()))
+                l.strip_prefix("Parameters: ")
+                    .map(|t| ("Parameters: ", t.to_owned()))
             })
         }
     }

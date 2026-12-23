@@ -25,12 +25,14 @@ impl Header {
 
 /// The value of `key=` in a metadata text.
 pub fn meta_value<'a>(meta: &'a str, key: &str) -> Option<&'a str> {
-    meta.split(' ').find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+    meta.split(' ')
+        .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
 }
 
 fn two(b: &[u8], i: usize) -> Option<u32> {
     let (a, c) = (*b.get(i)?, *b.get(i + 1)?);
-    (a.is_ascii_digit() && c.is_ascii_digit()).then(|| u32::from(a - b'0') * 10 + u32::from(c - b'0'))
+    (a.is_ascii_digit() && c.is_ascii_digit())
+        .then(|| u32::from(a - b'0') * 10 + u32::from(c - b'0'))
 }
 
 /// Parses `HH:MM:SS.mmm ` at `i`; returns (ms, end).
@@ -66,7 +68,12 @@ pub fn header(line: &str) -> Option<Header> {
     let mut i = 0;
     let mut time = None;
     // Optional date.
-    if b.len() > 11 && b[4] == b'-' && b[7] == b'-' && b[10] == b' ' && b[..4].iter().all(u8::is_ascii_digit) {
+    if b.len() > 11
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b' '
+        && b[..4].iter().all(u8::is_ascii_digit)
+    {
         i = 11;
     }
     if let Some((t, j)) = time_at(b, i) {
@@ -128,13 +135,15 @@ pub fn is_compiling(line: &str) -> bool {
     line.strip_prefix("Compiling ")
         .and_then(|r| r.split_once(' '))
         .is_some_and(|(n, rest)| {
-            n.bytes().all(|c| c.is_ascii_digit()) && (rest.starts_with("file") || rest.starts_with("files"))
+            n.bytes().all(|c| c.is_ascii_digit())
+                && (rest.starts_with("file") || rest.starts_with("files"))
         })
 }
 
 /// `== Compilation error in file lib/x.ex ==`: the file.
 pub fn compilation_error_file(line: &str) -> Option<&str> {
-    line.strip_prefix("== Compilation error in file ")?.strip_suffix(" ==")
+    line.strip_prefix("== Compilation error in file ")?
+        .strip_suffix(" ==")
 }
 
 /// A compiler diagnostic's first line: `    warning: …` / `    error: …` (or at column 0).
@@ -200,7 +209,9 @@ pub fn is_test_failure(line: &str) -> bool {
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
     (1..=4).contains(&ind)
         && digits > 0
-        && (t[digits..].starts_with(") test ") || t[digits..].starts_with(") doctest ") || t[digits..].starts_with(") property "))
+        && (t[digits..].starts_with(") test ")
+            || t[digits..].starts_with(") doctest ")
+            || t[digits..].starts_with(") property "))
 }
 
 /// Lines that start output of their own and never continue a Logger message.
@@ -244,7 +255,9 @@ pub fn request_line(msg: &str) -> Option<(&str, &str)> {
 
 /// `Sent 200 in 3ms` / `Chunked 200 in 3ms`: (status, duration).
 pub fn response_line(msg: &str) -> Option<(u16, &str)> {
-    let r = msg.strip_prefix("Sent ").or_else(|| msg.strip_prefix("Chunked "))?;
+    let r = msg
+        .strip_prefix("Sent ")
+        .or_else(|| msg.strip_prefix("Chunked "))?;
     let (status, rest) = r.split_once(' ')?;
     let dur = rest.strip_prefix("in ")?;
     Some((status.parse().ok()?, dur))
@@ -263,7 +276,10 @@ mod tests {
         assert_eq!(&l[h.msg..], "** (FunctionClauseError) no");
         assert_eq!(h.time, Some(((5 * 60 + 41) * 60 + 40) * 1000 + 208));
         let g = header("05:41:45.287 [error] GenServer Shop.Cart terminating").unwrap();
-        assert_eq!(g.request_id("05:41:45.287 [error] GenServer Shop.Cart terminating"), None);
+        assert_eq!(
+            g.request_id("05:41:45.287 [error] GenServer Shop.Cart terminating"),
+            None
+        );
         assert!(header("[info] hello").is_some());
         assert!(header("2026-12-23 05:41:45.287 [warning] x").is_some());
         assert!(header("Last message: {:x}").is_none());
@@ -275,7 +291,10 @@ mod tests {
     fn shapes() {
         assert!(is_compiling("Compiling 1 file (.ex)"));
         assert!(is_compiling("Compiling 23 files (.ex)"));
-        assert_eq!(diagnostic("    warning: unused alias Catalog").map(|d| d.0), Some(false));
+        assert_eq!(
+            diagnostic("    warning: unused alias Catalog").map(|d| d.0),
+            Some(false)
+        );
         assert!(is_box("    │"));
         assert!(is_box(" 43 │       Phoenix.PubSub.broadcast"));
         assert_eq!(
@@ -288,11 +307,23 @@ mod tests {
         );
         assert_eq!(
             box_location("    └─ lib/shop_web/controllers/report_controller.ex:4:3"),
-            Some(("lib/shop_web/controllers/report_controller.ex".into(), 4, Some(3)))
+            Some((
+                "lib/shop_web/controllers/report_controller.ex".into(),
+                4,
+                Some(3)
+            ))
         );
-        assert!(is_test_failure("  1) test order total adds up the lines (Shop.O01FailureTest)"));
-        assert_eq!(request_line("GET /api/products"), Some(("GET", "/api/products")));
+        assert!(is_test_failure(
+            "  1) test order total adds up the lines (Shop.O01FailureTest)"
+        ));
+        assert_eq!(
+            request_line("GET /api/products"),
+            Some(("GET", "/api/products"))
+        );
         assert_eq!(response_line("Sent 500 in 18ms"), Some((500, "18ms")));
-        assert_eq!(exception("** (RuntimeError) boom").map(|e| e.0), Some("RuntimeError"));
+        assert_eq!(
+            exception("** (RuntimeError) boom").map(|e| e.0),
+            Some("RuntimeError")
+        );
     }
 }

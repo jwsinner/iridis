@@ -91,7 +91,8 @@ impl Value {
         match self {
             Value::Masked => 1,
             Value::List { items, tail, .. } => {
-                items.iter().map(Value::masked).sum::<u32>() + tail.as_ref().map_or(0, |t| t.masked())
+                items.iter().map(Value::masked).sum::<u32>()
+                    + tail.as_ref().map_or(0, |t| t.masked())
             }
             Value::Tuple(v) => v.iter().map(Value::masked).sum(),
             Value::Map { pairs, .. } => pairs.iter().map(|(k, v)| k.masked() + v.masked()).sum(),
@@ -367,7 +368,8 @@ impl Parser<'_> {
 
     fn ident(&mut self) -> &str {
         let s = self.i;
-        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_' || c == b'@') {
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_' || c == b'@')
+        {
             self.i += 1;
         }
         if matches!(self.peek(), Some(b'?' | b'!')) {
@@ -468,7 +470,9 @@ impl Parser<'_> {
             return None;
         }
         let mut float = false;
-        if self.peek() == Some(b'.') && matches!(self.s.get(self.i + 1), Some(c) if c.is_ascii_digit()) {
+        if self.peek() == Some(b'.')
+            && matches!(self.s.get(self.i + 1), Some(c) if c.is_ascii_digit())
+        {
             self.i += 1;
             digits(self);
             float = true;
@@ -502,7 +506,9 @@ impl Parser<'_> {
         let name = if self.peek() == Some(b'{') {
             None
         } else {
-            Some(self.alias().to_owned()).filter(|n| !n.is_empty())?.into()
+            Some(self.alias().to_owned())
+                .filter(|n| !n.is_empty())?
+                .into()
         };
         if !self.eat("{") {
             return None;
@@ -567,7 +573,12 @@ impl Parser<'_> {
 
     /// Comma-separated entries up to `close`; `kv`: `key => v` and `key: v` allowed.
     #[allow(clippy::type_complexity)]
-    fn seq(&mut self, close: u8, depth: usize, kv: bool) -> Option<(Vec<(Option<Value>, Value)>, bool)> {
+    fn seq(
+        &mut self,
+        close: u8,
+        depth: usize,
+        kv: bool,
+    ) -> Option<(Vec<(Option<Value>, Value)>, bool)> {
         let mut out = Vec::new();
         self.ws();
         if self.peek() == Some(close) {
@@ -612,13 +623,18 @@ impl Parser<'_> {
                 Some(b'"') => self.string(),
                 _ => None,
             };
-            if let Some(k) = key {
-                if self.peek() == Some(b':') && self.s.get(self.i + 1) == Some(&b' ') {
-                    self.i += 2;
-                    let v = self.value(depth + 1)?;
-                    let v = if is_secret_name(&k) { Value::Masked } else { mask_url(v) };
-                    return Some((Some(Value::Atom(k)), v));
-                }
+            if let Some(k) = key
+                && self.peek() == Some(b':')
+                && self.s.get(self.i + 1) == Some(&b' ')
+            {
+                self.i += 2;
+                let v = self.value(depth + 1)?;
+                let v = if is_secret_name(&k) {
+                    Value::Masked
+                } else {
+                    mask_url(v)
+                };
+                return Some((Some(Value::Atom(k)), v));
             }
             self.i = save;
         }
@@ -790,7 +806,9 @@ pub fn changeset_errors(text: &str) -> Vec<String> {
         let (Some(Value::Atom(field)), Some(Value::Tuple(err))) = (kv.first(), kv.get(1)) else {
             continue;
         };
-        let Some(Value::Str(msg)) = err.first() else { continue };
+        let Some(Value::Str(msg)) = err.first() else {
+            continue;
+        };
         let mut m = msg.clone();
         if let Some(opts) = err.get(1) {
             while let Some(s) = m.find("%{") {
@@ -872,7 +890,10 @@ mod tests {
         let t = r#"#Ecto.Changeset<action: :insert, changes: %{name: ""}, errors: [name: {"can't be blank", [validation: :required]}, price_cents: {"must be greater than %{number}", [validation: :number, kind: :greater_than, number: 0]}], data: #Shop.Product<>, valid?: false, ...>"#;
         assert_eq!(
             changeset_errors(t),
-            ["name: can't be blank", "price_cents: must be greater than 0"]
+            [
+                "name: can't be blank",
+                "price_cents: must be greater than 0"
+            ]
         );
         let v = parse(t).unwrap();
         assert_eq!(v.struct_name(), Some("Ecto.Changeset"));

@@ -17,7 +17,10 @@ const VERSIONS: &[&str] = &["elixir-1.19.7", "elixir-1.20.5"];
 const CANARY: &str = "O01CANARY";
 
 fn read(version: &str, case: &str) -> Vec<String> {
-    let p = format!("{}/tests/corpus/{version}/{case}.log", env!("CARGO_MANIFEST_DIR"));
+    let p = format!(
+        "{}/tests/corpus/{version}/{case}.log",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{p}: {e}"));
     ide_output::clean::lines(&bytes)
 }
@@ -62,13 +65,18 @@ fn everything_shown(o: &Output) -> Vec<String> {
     }
     let f = Filter::default();
     let explains = |e: &Entry| display::explanation(e).is_some();
-    let mut views: Vec<((ide_output::EntryId, Field), TermView<ide_runtime::helper::TermPart>)> = Vec::new();
+    let mut views: Vec<(
+        (ide_output::EntryId, Field),
+        TermView<ide_runtime::helper::TermPart>,
+    )> = Vec::new();
     for _ in 0..3 {
         let mut rows = Rows::default();
         rows.update(o, &exp, &f, &explains);
         for r in rows.rows() {
             match r.kind {
-                RowKind::Folded { from, .. } if !exp.fold_open(r.entry, from) => exp.toggle_fold(r.entry, from),
+                RowKind::Folded { from, .. } if !exp.fold_open(r.entry, from) => {
+                    exp.toggle_fold(r.entry, from)
+                }
                 RowKind::Term(field) if !exp.term_open(r.entry, field) => {
                     let e = o.get(r.entry).unwrap();
                     if let Some((_, text)) = display::term_text(o, e, field)
@@ -126,12 +134,20 @@ fn each(case: &str, check: impl Fn(&str, &Output)) {
 #[test]
 fn request_error() {
     each("request_error", |v, o| {
-        let reqs: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::Request).collect();
+        let reqs: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Request)
+            .collect();
         assert!(reqs.len() >= 9, "{v}: {} requests", reqs.len());
         // Every line with a request ID is in its request.
         for e in o.entries() {
             if e.request_id.is_some() && e.kind != Kind::Request {
-                assert!(e.parent.is_some(), "{v}: {:?} not grouped: {}", e.kind, e.headline);
+                assert!(
+                    e.parent.is_some(),
+                    "{v}: {:?} not grouped: {}",
+                    e.kind,
+                    e.headline
+                );
             }
         }
         let failed: Vec<&Entry> = reqs
@@ -140,18 +156,28 @@ fn request_error() {
             .filter(|r| r.request.as_ref().unwrap().status == Some(500))
             .collect();
         assert_eq!(failed.len(), 2, "{v}");
-        let err = o.get(failed[0].request.as_ref().unwrap().error.unwrap()).unwrap();
+        let err = o
+            .get(failed[0].request.as_ref().unwrap().error.unwrap())
+            .unwrap();
         assert_eq!(err.error().unwrap().module, "FunctionClauseError");
         let f = err.first_project_frame().unwrap();
         assert_eq!(f.frame.file.as_deref(), Some("lib/shop/orders.ex"));
         assert_eq!(f.frame.line, Some(4));
         assert!(err.frames.iter().any(|f| f.side == Side::Toolchain));
-        assert!(display::explanation(err).is_some(), "{v}: FunctionClauseError is explained");
-        let err2 = o.get(failed[1].request.as_ref().unwrap().error.unwrap()).unwrap();
+        assert!(
+            display::explanation(err).is_some(),
+            "{v}: FunctionClauseError is explained"
+        );
+        let err2 = o
+            .get(failed[1].request.as_ref().unwrap().error.unwrap())
+            .unwrap();
         assert_eq!(err2.error().unwrap().module, "RuntimeError");
         assert!(failed.iter().all(|r| r.is_error()));
         // The parameters fold into a tree.
-        let post = reqs.iter().find(|r| r.request.as_ref().unwrap().path == "/api/sessions").unwrap();
+        let post = reqs
+            .iter()
+            .find(|r| r.request.as_ref().unwrap().path == "/api/sessions")
+            .unwrap();
         let (_, params) = display::term_text(o, post, Field::Params).unwrap();
         let v = ide_output::term::parse(&params).unwrap();
         assert_eq!(v.masked(), 1, "api_key (Phoenix filtered the password)");
@@ -161,10 +187,20 @@ fn request_error() {
 #[test]
 fn genserver_crash() {
     each("genserver_crash", |v, o| {
-        let cards: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::Crash).collect();
+        let cards: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Crash)
+            .collect();
         assert_eq!(cards.len(), 3, "{v}");
-        let reasons: Vec<&str> = cards.iter().map(|c| c.error().unwrap().module.as_str()).collect();
-        assert_eq!(reasons, ["RuntimeError", "MatchError", "FunctionClauseError"], "{v}");
+        let reasons: Vec<&str> = cards
+            .iter()
+            .map(|c| c.error().unwrap().module.as_str())
+            .collect();
+        assert_eq!(
+            reasons,
+            ["RuntimeError", "MatchError", "FunctionClauseError"],
+            "{v}"
+        );
         for (i, c) in cards.iter().enumerate() {
             let crash = c.crash.as_ref().unwrap();
             assert_eq!(crash.process, "Shop.Cart");
@@ -172,7 +208,8 @@ fn genserver_crash() {
             assert_eq!(crash.restarts, i as u32);
             assert!(crash.last_message.is_some() && crash.state.is_some(), "{v}");
             let (_, state) = display::term_text(o, c, Field::State).unwrap();
-            let t = ide_output::term::parse(&state).unwrap_or_else(|| panic!("{v}: state parses: {state}"));
+            let t = ide_output::term::parse(&state)
+                .unwrap_or_else(|| panic!("{v}: state parses: {state}"));
             assert_eq!(t.struct_name(), Some("Shop.Cart.State"));
             assert!(t.masked() >= 3, "{v}: {} masked", t.masked());
             assert!(c.first_project_frame().is_some());
@@ -186,13 +223,29 @@ fn genserver_crash() {
 #[test]
 fn supervisor_reports() {
     each("supervisor_reports", |v, o| {
-        let cards: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::Crash).collect();
-        assert_eq!(cards.len(), 3, "{v}: {:?}", cards.iter().map(|c| &c.headline).collect::<Vec<_>>());
+        let cards: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Crash)
+            .collect();
+        assert_eq!(
+            cards.len(),
+            3,
+            "{v}: {:?}",
+            cards.iter().map(|c| &c.headline).collect::<Vec<_>>()
+        );
         for c in &cards {
             let kinds: Vec<Kind> = c.attached.iter().map(|a| o.get(*a).unwrap().kind).collect();
             assert!(kinds.contains(&Kind::Supervisor), "{v}: {kinds:?}");
-            assert!(kinds.contains(&Kind::Crash), "{v}: the SASL crash report: {kinds:?}");
-            assert!(display::badges(o, c).iter().any(|b| b.starts_with("restarted")), "{v}");
+            assert!(
+                kinds.contains(&Kind::Crash),
+                "{v}: the SASL crash report: {kinds:?}"
+            );
+            assert!(
+                display::badges(o, c)
+                    .iter()
+                    .any(|b| b.starts_with("restarted")),
+                "{v}"
+            );
         }
     });
 }
@@ -200,25 +253,44 @@ fn supervisor_reports() {
 #[test]
 fn compile_cascade() {
     each("compile_cascade", |v, o| {
-        let errs: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::Compile).collect();
+        let errs: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Compile)
+            .collect();
         assert_eq!(errs.len(), 1, "{v}");
         let e = errs[0].error().unwrap();
         assert_eq!(e.module, "TokenMissingError");
-        assert_eq!(e.location.as_ref().map(|l| (l.0.as_str(), l.1)), Some(("lib/shop/catalog.ex", 57)));
+        assert_eq!(
+            e.location.as_ref().map(|l| (l.0.as_str(), l.1)),
+            Some(("lib/shop/catalog.ex", 57))
+        );
         let x = display::explanation(errs[0]).unwrap();
         assert_eq!(x.topic.key(), "missing_terminator");
     });
     each("compile_errors", |v, o| {
-        let errs: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::Compile).collect();
+        let errs: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Compile)
+            .collect();
         assert_eq!(errs.len(), 1, "{v}: one group");
         let c = errs[0].compile.as_ref().unwrap();
         assert!(c.likely_cause);
-        assert_eq!(c.cascade.len(), 3, "{v}: two more errors and the CompileError");
+        assert_eq!(
+            c.cascade.len(),
+            3,
+            "{v}: two more errors and the CompileError"
+        );
         assert_eq!(errs[0].error().unwrap().location.as_ref().unwrap().1, 43);
-        assert_eq!(display::explanation(errs[0]).unwrap().topic.key(), "undefined_variable");
+        assert_eq!(
+            display::explanation(errs[0]).unwrap().topic.key(),
+            "undefined_variable"
+        );
     });
     each("compile_warnings", |v, o| {
-        let w: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::Compile).collect();
+        let w: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Compile)
+            .collect();
         assert_eq!(w.len(), 3, "{v}");
         assert!(w.iter().all(|e| e.error().unwrap().location.is_some()));
         assert!(w.iter().all(|e| !e.is_error()));
@@ -246,24 +318,44 @@ fn recompile_warnings() {
         rows.update(o, &Expansion::default(), &f, &|_| false);
         let last = o.markers().last().unwrap().from;
         assert!(rows.rows().iter().all(|r| r.entry >= last));
-        assert!(o.entries().any(|e| e.error().is_some_and(|x| x.module == "TokenMissingError")));
+        assert!(
+            o.entries()
+                .any(|e| e.error().is_some_and(|x| x.module == "TokenMissingError"))
+        );
     });
 }
 
 #[test]
 fn ecto_n_plus_one() {
     each("ecto_n1", |v, o| {
-        let reqs: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::Request).collect();
-        let n1 = reqs.iter().find(|r| r.request.as_ref().unwrap().path == "/api/store/n1").unwrap();
+        let reqs: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Request)
+            .collect();
+        let n1 = reqs
+            .iter()
+            .find(|r| r.request.as_ref().unwrap().path == "/api/store/n1")
+            .unwrap();
         let r = n1.request.as_ref().unwrap();
         assert_eq!(r.queries, 6, "{v}");
         assert_eq!(r.repeated.map(|x| x.0), Some(5));
         assert!(r.db_ms > 0.0);
         assert!(display::badges(o, n1).iter().any(|b| b == "N+1"));
-        let pre = reqs.iter().find(|r| r.request.as_ref().unwrap().path == "/api/store/preload").unwrap();
+        let pre = reqs
+            .iter()
+            .find(|r| r.request.as_ref().unwrap().path == "/api/store/preload")
+            .unwrap();
         assert_eq!(pre.request.as_ref().unwrap().queries, 2);
         assert!(!display::badges(o, pre).iter().any(|b| b == "N+1"));
-        let q = o.get(r.children.iter().copied().find(|c| o.get(*c).unwrap().kind == Kind::Query).unwrap()).unwrap();
+        let q = o
+            .get(
+                r.children
+                    .iter()
+                    .copied()
+                    .find(|c| o.get(*c).unwrap().kind == Kind::Query)
+                    .unwrap(),
+            )
+            .unwrap();
         let qi = q.query.as_ref().unwrap();
         assert!(qi.sql.is_some() && qi.caller.is_some(), "{v}");
         assert_eq!(qi.source.as_deref(), Some("products"));
@@ -273,7 +365,10 @@ fn ecto_n_plus_one() {
 #[test]
 fn test_failures() {
     each("test_failure", |v, o| {
-        let t: Vec<&Entry> = top(o).into_iter().filter(|e| e.kind == Kind::TestFailure).collect();
+        let t: Vec<&Entry> = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::TestFailure)
+            .collect();
         assert_eq!(t.len(), 3, "{v}");
         assert_eq!(t[0].error().unwrap().module, "ExUnit.AssertionError");
         assert_eq!(t[1].error().unwrap().module, "FunctionClauseError");
@@ -289,9 +384,14 @@ fn log_flood_sample() {
     each("log_flood_sample", |v, o| {
         let errs: Vec<&Entry> = o.entries().filter(|e| e.kind == Kind::Exception).collect();
         assert_eq!(errs.len(), 2, "{v}");
-        assert!(errs.iter().all(|e| e.parent.is_some()), "{v}: errors in their requests");
-        let reqs = top(o).into_iter().filter(|e| e.kind == Kind::Request).count();
+        assert!(
+            errs.iter().all(|e| e.parent.is_some()),
+            "{v}: errors in their requests"
+        );
+        let reqs = top(o)
+            .into_iter()
+            .filter(|e| e.kind == Kind::Request)
+            .count();
         assert!(reqs > 100, "{v}: {reqs}");
     });
 }
-

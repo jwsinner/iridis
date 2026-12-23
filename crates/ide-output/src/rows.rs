@@ -204,9 +204,17 @@ impl Rows {
     }
 
     /// Brings the rows up to date with `out`.
-    pub fn update(&mut self, out: &Output, exp: &Expansion, filter: &Filter, explains: Explains<'_>) {
+    pub fn update(
+        &mut self,
+        out: &Output,
+        exp: &Expansion,
+        filter: &Filter,
+        explains: Explains<'_>,
+    ) {
         let key = (out.layout_version, exp.version, filter_hash(filter));
-        let rebuild = key != self.key || *filter != self.filter || out.get(EntryId(self.scanned.saturating_sub(1))).is_none() && self.scanned > 0;
+        let rebuild = key != self.key
+            || *filter != self.filter
+            || out.get(EntryId(self.scanned.saturating_sub(1))).is_none() && self.scanned > 0;
         if rebuild {
             self.rows.clear();
             self.tail = None;
@@ -230,7 +238,11 @@ impl Rows {
                 .take_while(|e| e.id.0 >= tail_start)
                 .any(|e| {
                     e.parent.is_some_and(|p| {
-                        p.0 < tail_start && !e.hidden && out.get(p).is_some_and(|pe| exp.is_open(pe) || pe.kind == Kind::Request)
+                        p.0 < tail_start
+                            && !e.hidden
+                            && out
+                                .get(p)
+                                .is_some_and(|pe| exp.is_open(pe) || pe.kind == Kind::Request)
                     })
                 });
             if needs {
@@ -243,7 +255,10 @@ impl Rows {
         } else {
             None
         };
-        let Some(start) = out.index_of(EntryId(self.scanned)).or_else(|| (self.scanned < out.next_id().0).then_some(0)) else {
+        let Some(start) = out
+            .index_of(EntryId(self.scanned))
+            .or_else(|| (self.scanned < out.next_id().0).then_some(0))
+        else {
             self.scanned = out.next_id().0;
             return;
         };
@@ -289,7 +304,14 @@ impl Rows {
         });
     }
 
-    fn entry_rows(&mut self, out: &Output, exp: &Expansion, e: &Entry, depth: u8, explains: Explains<'_>) {
+    fn entry_rows(
+        &mut self,
+        out: &Output,
+        exp: &Expansion,
+        e: &Entry,
+        depth: u8,
+        explains: Explains<'_>,
+    ) {
         self.push(e, depth, RowKind::Head);
         if !exp.is_open(e) {
             return;
@@ -398,7 +420,8 @@ impl Rows {
                     self.push(e, d, RowKind::Line(k));
                 }
                 if e.kind == Kind::Exception || e.kind == Kind::Log || e.kind == Kind::TestFailure {
-                    let text_has_changeset = (0..e.line_count() as u32).any(|k| out.entry_line(e, k).contains("#Ecto.Changeset<"));
+                    let text_has_changeset = (0..e.line_count() as u32)
+                        .any(|k| out.entry_line(e, k).contains("#Ecto.Changeset<"));
                     if text_has_changeset {
                         let n = changeset_lines(out, e);
                         for i in 0..n {
@@ -507,17 +530,17 @@ pub fn passes(out: &Output, e: &Entry, f: &Filter) -> bool {
         return false;
     }
     if let Some(app) = &f.application
-        && !group.iter().any(|x| application_of(x).is_some_and(|a| a == app))
+        && !group
+            .iter()
+            .any(|x| application_of(x).is_some_and(|a| a == app))
     {
         return false;
     }
     if !f.query.is_empty() {
         let q = f.query.to_lowercase();
-        let hit = group.iter().any(|x| {
-            x.lines
-                .clone()
-                .any(|l| contains_ci(out.line(l), &q))
-        });
+        let hit = group
+            .iter()
+            .any(|x| x.lines.clone().any(|l| contains_ci(out.line(l), &q)));
         if !hit {
             return false;
         }

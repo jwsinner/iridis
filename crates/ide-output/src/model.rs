@@ -365,7 +365,12 @@ impl Output {
         self.requests.retain(|_, v| *v >= base);
         self.warnings.retain(|_, v| *v >= base);
         self.markers.retain(|m| m.from >= base);
-        if self.compile.as_ref().and_then(|c| c.first_error).is_some_and(|f| f < base) {
+        if self
+            .compile
+            .as_ref()
+            .and_then(|c| c.first_error)
+            .is_some_and(|f| f < base)
+        {
             self.compile = None;
         }
         for e in &mut self.entries {
@@ -662,10 +667,9 @@ impl Output {
                     self.request_order.push_back(rid);
                     if self.request_order.len() > REQUESTS_KEPT
                         && let Some(old) = self.request_order.pop_front()
+                        && self.requests.get(&old).is_some_and(|v| *v != id)
                     {
-                        if self.requests.get(&old).is_some_and(|v| *v != id) {
-                            self.requests.remove(&old);
-                        }
+                        self.requests.remove(&old);
                     }
                 }
                 _ => {}
@@ -720,7 +724,9 @@ impl Output {
             .find(|e| {
                 e.kind == Kind::Crash
                     && e.parent.is_none()
-                    && e.crash.as_ref().is_some_and(|c| c.process == process && c.behaviour != "Process")
+                    && e.crash
+                        .as_ref()
+                        .is_some_and(|c| c.process == process && c.behaviour != "Process")
             })
             .map(|e| e.id);
         let Some(card) = card else { return false };
@@ -807,7 +813,9 @@ impl Output {
                 let t = l.trim_start();
                 if t == "stacktrace:" {
                     o.in_stack = true;
-                } else if o.in_stack && let Some(f) = frames::parse(l) {
+                } else if o.in_stack
+                    && let Some(f) = frames::parse(l)
+                {
                     let side = self.classifier.side(&f);
                     let e = self.entries.back_mut().expect("open entry");
                     e.frames.push(FrameAt {
@@ -826,14 +834,19 @@ impl Output {
                                 location: None,
                                 diagnostic: false,
                             }));
-                        } else if t.starts_with("Assertion with ") || t.starts_with("Expected ") || t.starts_with("match (=) failed") {
+                        } else if t.starts_with("Assertion with ")
+                            || t.starts_with("Expected ")
+                            || t.starts_with("match (=) failed")
+                        {
                             e.error = Some(Box::new(ErrorInfo {
                                 module: "ExUnit.AssertionError".into(),
                                 message: t.to_owned(),
                                 location: None,
                                 diagnostic: false,
                             }));
-                        } else if offset == 1 && let Some(loc) = line::location(t) {
+                        } else if offset == 1
+                            && let Some(loc) = line::location(t)
+                        {
                             e.error = Some(Box::new(ErrorInfo {
                                 module: String::new(),
                                 message: String::new(),
@@ -870,14 +883,14 @@ impl Output {
             Some(Kind::Compile) => {
                 let text = self.get(id).map(|e| self.entry_text(e)).unwrap_or_default();
                 let mut key = None;
-                if let Some(e) = self.get_mut(id) {
-                    if let Some(err) = e.error.as_mut() {
-                        err.message = bounded(text, 4096);
-                        if let Some((f, l, c)) = &err.location
-                            && e.compile.as_ref().is_some_and(|c| !c.error)
-                        {
-                            key = Some((f.clone(), *l, c.unwrap_or(0), hash_str(&e.headline)));
-                        }
+                if let Some(e) = self.get_mut(id)
+                    && let Some(err) = e.error.as_mut()
+                {
+                    err.message = bounded(text, 4096);
+                    if let Some((f, l, c)) = &err.location
+                        && e.compile.as_ref().is_some_and(|c| !c.error)
+                    {
+                        key = Some((f.clone(), *l, c.unwrap_or(0), hash_str(&e.headline)));
                     }
                 }
                 if let Some(k) = key {
@@ -899,7 +912,9 @@ impl Output {
         let (db, key) = (q.db_ms, q.key);
         // Same SQL earlier in the request?
         let Some(head) = self.get(rid) else { return };
-        let Some(r) = head.request.as_ref() else { return };
+        let Some(r) = head.request.as_ref() else {
+            return;
+        };
         let mut same = 1;
         let mut first = id;
         for c in &r.children {
@@ -965,10 +980,18 @@ impl Output {
             return;
         }
         let e = &self.entries[i];
-        if e.parent.is_some() || e.hidden || matches!(e.kind, Kind::Blank | Kind::Request | Kind::CompileStart) {
+        if e.parent.is_some()
+            || e.hidden
+            || matches!(e.kind, Kind::Blank | Kind::Request | Kind::CompileStart)
+        {
             return;
         }
-        let Some(p) = self.entries.range(..i).rev().find(|p| p.parent.is_none() && !p.hidden && p.kind != Kind::Blank) else {
+        let Some(p) = self
+            .entries
+            .range(..i)
+            .rev()
+            .find(|p| p.parent.is_none() && !p.hidden && p.kind != Kind::Blank)
+        else {
             return;
         };
         if p.kind != e.kind || p.level != e.level || p.request.is_some() {
@@ -986,7 +1009,8 @@ impl Output {
         if pb.end - pb.start != eb.end - eb.start {
             return;
         }
-        let first_eq = self.line(pb.start).get(p.msg_start as usize..) == self.line(eb.start).get(e.msg_start as usize..);
+        let first_eq = self.line(pb.start).get(p.msg_start as usize..)
+            == self.line(eb.start).get(e.msg_start as usize..);
         if !first_eq {
             return;
         }
@@ -1020,7 +1044,9 @@ impl Output {
             .iter()
             .rev()
             .take(LATE_WINDOW)
-            .find(|e| e.source == Source::Text && e.level.is_some() && self.line(e.lines.start) == r.first)
+            .find(|e| {
+                e.source == Source::Text && e.level.is_some() && self.line(e.lines.start) == r.first
+            })
             .map(|e| (e.id, e.line_count(), e.id.0 + 1 == self.next_id));
         if let Some((id, n, is_open)) = late {
             self.stats.records_late += 1;
@@ -1216,7 +1242,8 @@ fn read_report_line(e: &mut Entry, o: &mut Open, offset: u32, l: &str) {
             // `** (exit) an exception was raised:` / `** (EXIT) …`: the real one is
             // nested.
             Some(err) => {
-                (err.module == "exit" || err.module == "EXIT") && err.message.trim_end().ends_with("raised:")
+                (err.module == "exit" || err.module == "EXIT")
+                    && err.message.trim_end().ends_with("raised:")
                     || err.message.trim_end().ends_with("an exception was raised:")
             }
         };

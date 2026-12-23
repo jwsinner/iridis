@@ -51,7 +51,9 @@ pub fn parse(line: &str) -> Option<Frame> {
         let inner = &r[..close];
         let (name, vsn) = inner.split_once(' ')?;
         if name.is_empty()
-            || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
             || !vsn.bytes().next().is_some_and(|c| c.is_ascii_digit())
         {
             return None;
@@ -88,11 +90,16 @@ pub fn parse(line: &str) -> Option<Frame> {
 /// In `lib/x.ex:12: …`: the byte index of the `:` after the path and the end of the line
 /// number.
 fn find_location(s: &str) -> Option<(usize, usize)> {
-    const EXT: &[&str] = &[".ex:", ".exs:", ".erl:", ".hrl:", ".eex:", ".heex:", ".yrl:", ".xrl:"];
+    const EXT: &[&str] = &[
+        ".ex:", ".exs:", ".erl:", ".hrl:", ".eex:", ".heex:", ".yrl:", ".xrl:",
+    ];
     for e in EXT {
         if let Some(p) = s.find(e) {
             let colon = p + e.len() - 1;
-            let digits = s[colon + 1..].bytes().take_while(u8::is_ascii_digit).count();
+            let digits = s[colon + 1..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
             if digits > 0 && s[..p].bytes().all(|c| c != b' ') {
                 return Some((colon, 1 + digits));
             }
@@ -144,7 +151,10 @@ impl Classifier {
         let root = PathBuf::from("/nonexistent-project");
         Classifier::new(
             ide_exunit::FrameContext {
-                apps: apps.iter().map(|a| ((*a).to_owned(), root.join(a))).collect(),
+                apps: apps
+                    .iter()
+                    .map(|a| ((*a).to_owned(), root.join(a)))
+                    .collect(),
                 deps_dir: None,
                 elixir_root: None,
             },
@@ -210,20 +220,27 @@ mod tests {
 
     #[test]
     fn parses_frame_forms() {
-        let f = parse("    (shop 0.1.0) lib/shop/orders.ex:4: Shop.Pricing.line_total(%{qty: nil})").unwrap();
+        let f =
+            parse("    (shop 0.1.0) lib/shop/orders.ex:4: Shop.Pricing.line_total(%{qty: nil})")
+                .unwrap();
         assert_eq!(f.app.as_deref(), Some("shop"));
         assert_eq!(f.file.as_deref(), Some("lib/shop/orders.ex"));
         assert_eq!(f.line, Some(4));
         assert_eq!(f.module.as_deref(), Some("Shop.Pricing"));
-        let g = parse("    (stdlib 8.1.3) gen_server.erl:2460: :gen_server.try_handle_cast/3").unwrap();
+        let g =
+            parse("    (stdlib 8.1.3) gen_server.erl:2460: :gen_server.try_handle_cast/3").unwrap();
         assert_eq!(g.module.as_deref(), Some("gen_server"));
         let h = parse("    (shop 0.1.0) ShopWeb.Router.browser/2").unwrap();
         assert_eq!(h.file, None);
         let t = parse("       test/shop/o01_failure_test.exs:7: (test)").unwrap();
         assert_eq!(t.app, None);
-        let e = parse(r#"    (elixir 1.20.5) lib/enum.ex:1725: Enum."-map/2-lists^map/1-1-"/2"#).unwrap();
+        let e = parse(r#"    (elixir 1.20.5) lib/enum.ex:1725: Enum."-map/2-lists^map/1-1-"/2"#)
+            .unwrap();
         assert_eq!(e.module.as_deref(), Some("Enum"));
-        let a = parse("    (shop 0.1.0) lib/shop/orders.ex:31: anonymous fn/1 in Shop.Orders.build_lines/1").unwrap();
+        let a = parse(
+            "    (shop 0.1.0) lib/shop/orders.ex:31: anonymous fn/1 in Shop.Orders.build_lines/1",
+        )
+        .unwrap();
         assert_eq!(a.module.as_deref(), Some("Shop.Orders"));
         assert!(parse("  Parameters: %{}").is_none());
         assert!(parse("Pid: #PID<0.1.0>").is_none());
@@ -233,11 +250,29 @@ mod tests {
     fn sides() {
         let mut c = Classifier::with_apps(&["shop"]);
         let side = |c: &mut Classifier, l: &str| c.side(&parse(l).unwrap());
-        assert_eq!(side(&mut c, "    (shop 0.1.0) lib/a.ex:1: A.b/0"), Side::Project);
-        assert_eq!(side(&mut c, "    (phoenix 1.8.19) lib/p.ex:1: P.c/5"), Side::Dependency);
-        assert_eq!(side(&mut c, "    (elixir 1.20.5) lib/enum.ex:1: Enum.map/2"), Side::Toolchain);
-        assert_eq!(side(&mut c, "    (stdlib 8.1.3) gen_server.erl:1: :gen_server.x/3"), Side::Toolchain);
-        assert_eq!(side(&mut c, "       test/a_test.exs:7: (test)"), Side::Project);
+        assert_eq!(
+            side(&mut c, "    (shop 0.1.0) lib/a.ex:1: A.b/0"),
+            Side::Project
+        );
+        assert_eq!(
+            side(&mut c, "    (phoenix 1.8.19) lib/p.ex:1: P.c/5"),
+            Side::Dependency
+        );
+        assert_eq!(
+            side(&mut c, "    (elixir 1.20.5) lib/enum.ex:1: Enum.map/2"),
+            Side::Toolchain
+        );
+        assert_eq!(
+            side(
+                &mut c,
+                "    (stdlib 8.1.3) gen_server.erl:1: :gen_server.x/3"
+            ),
+            Side::Toolchain
+        );
+        assert_eq!(
+            side(&mut c, "       test/a_test.exs:7: (test)"),
+            Side::Project
+        );
         assert_eq!(fold_label(9, true, true), "+9 frames in deps and Elixir");
     }
 }

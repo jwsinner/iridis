@@ -116,7 +116,9 @@ mod tests {
         let mut s = Splitter::new();
         let mut got = Vec::new();
         s.push(b"\x1b[90m\xe2\x86", |l| got.push(l.to_owned()));
-        s.push(b"\xb3 at\x1b[0m\r\n50%\r100%\tx\n", |l| got.push(l.to_owned()));
+        s.push(b"\xb3 at\x1b[0m\r\n50%\r100%\tx\n", |l| {
+            got.push(l.to_owned())
+        });
         assert_eq!(got, ["↳ at", "100%    x"]);
         assert_eq!(lines(b"a\nb"), ["a", "b"]);
     }

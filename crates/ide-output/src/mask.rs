@@ -62,7 +62,10 @@ pub fn mask_text(text: &str) -> Cow<'_, str> {
             && is_secret_name(name)
         {
             let end = value_end(b, value_start);
-            if end > value_start && &text[value_start..end] != MASK && &text[value_start..end] != "\"[FILTERED]\"" {
+            if end > value_start
+                && &text[value_start..end] != MASK
+                && &text[value_start..end] != "\"[FILTERED]\""
+            {
                 let o = out.get_or_insert_with(|| String::with_capacity(text.len()));
                 o.push_str(&text[copied..value_start]);
                 o.push_str(MASK);
@@ -109,16 +112,22 @@ fn key_at(text: &str, i: usize) -> Option<(&str, usize)> {
                 s -= 1;
             }
             // Not `Mod.fun:`; not a `::` type.
-            (s < i && (s == 0 || !matches!(b[s - 1], b'.' | b':')))
-                .then(|| (&text[s..i], i + 2))
+            (s < i && (s == 0 || !matches!(b[s - 1], b'.' | b':'))).then(|| (&text[s..i], i + 2))
         }
         b'=' if b.get(i + 1) == Some(&b'>') && i >= 2 && b[i - 1] == b' ' && b[i - 2] == b'"' => {
             let close = i - 2;
             let open = text[..close].rfind('"')?;
-            let v = if b.get(i + 2) == Some(&b' ') { i + 3 } else { i + 2 };
+            let v = if b.get(i + 2) == Some(&b' ') {
+                i + 3
+            } else {
+                i + 2
+            };
             Some((&text[open + 1..close], v))
         }
-        b'=' if i > 0 && name_char(b[i - 1]) && b.get(i + 1).is_some_and(|c| *c != b'=' && *c != b' ') => {
+        b'=' if i > 0
+            && name_char(b[i - 1])
+            && b.get(i + 1).is_some_and(|c| *c != b'=' && *c != b' ') =>
+        {
             let mut s = i;
             while s > 0 && name_char(b[s - 1]) {
                 s -= 1;
@@ -177,7 +186,9 @@ fn value_end(b: &[u8], s: usize) -> usize {
         }
         _ => {
             let mut i = s;
-            while i < b.len() && !matches!(b[i], b',' | b'}' | b']' | b')' | b'>' | b' ' | b'&' | b'\t') {
+            while i < b.len()
+                && !matches!(b[i], b',' | b'}' | b']' | b')' | b'>' | b' ' | b'&' | b'\t')
+            {
                 i += 1;
             }
             i
@@ -218,13 +229,17 @@ mod tests {
             m,
             r#"%S{id: 1, password: **masked**, api_token: **masked**, owner: %O{name: "A"}, url: "ecto://shop:*****@localhost/db"}"#
         );
-        let p = r#"Parameters: %{"api_key" => "K-1", "password" => "[FILTERED]", "email" => "a@b"}"#;
+        let p =
+            r#"Parameters: %{"api_key" => "K-1", "password" => "[FILTERED]", "email" => "a@b"}"#;
         assert_eq!(
             mask_text(p),
             r#"Parameters: %{"api_key" => **masked**, "password" => "[FILTERED]", "email" => "a@b"}"#
         );
         assert_eq!(mask_text("token=abc&x=1"), "token=**masked**&x=1");
         assert!(matches!(mask_text("nothing here: 1"), Cow::Borrowed(_)));
-        assert_eq!(mask_text("state: %{secret: %{a: [1, 2]}, b: 2}"), "state: %{secret: **masked**, b: 2}");
+        assert_eq!(
+            mask_text("state: %{secret: %{a: [1, 2]}, b: 2}"),
+            "state: %{secret: **masked**, b: 2}"
+        );
     }
 }
