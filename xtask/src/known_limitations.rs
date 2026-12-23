@@ -12,7 +12,8 @@
 //! - **Open items:** in each user-facing ticket's last entry in the progress log (the merge
 //!   note when there is one), the items under **Open**, **Not done**, **Left open**,
 //!   **Deferred**, **Leftovers** and **Pending**, without the process items (checks by the
-//!   founder or the lead, pointers to a report).
+//!   founder or the lead, pointers to a report). F-03a's end-to-end findings are listed
+//!   the same way, though it is release work: they are limitations a tester meets.
 //!
 //! The output has no date, so `--check` fails only when the sources changed.
 
@@ -26,6 +27,10 @@ const OUT: &str = "docs/alpha/known-limitations.md";
 /// Ticket series a tester sees: editing (B), workflow (C), tests (D), runtime (E),
 /// debugger (DBG) and the design pass (U).
 const USER_FACING: &[&str] = &["B", "C", "D", "E", "DBG", "U"];
+
+/// Internal tickets whose open items are product limitations all the same: F-03a's
+/// journeys, crash cases and soak record what they found but did not fix.
+const FINDINGS: &[&str] = &["F-03a"];
 
 /// Labels of the progress log's open-item bullets.
 const OPEN_LABELS: &[&str] = &[
@@ -291,7 +296,10 @@ pub fn render(tickets_md: &str, progress_md: &str) -> String {
 
     out.push_str("\n## Open items by feature\n");
     let mut any = false;
-    for t in all.iter().filter(|t| user_facing(&t.id) && !not_yet(t)) {
+    for t in all
+        .iter()
+        .filter(|t| (user_facing(&t.id) && !not_yet(t)) || FINDINGS.contains(&t.id.as_str()))
+    {
         let items = open_items(progress_md, &t.id);
         if items.is_empty() {
             continue;
@@ -442,6 +450,17 @@ mod tests {
         assert!(open.contains("### Debug one test [DBG-08]"));
         assert!(!open.contains("New Project"), "only process items");
         assert!(!page.contains("2026"), "no date in the page");
+    }
+
+    #[test]
+    fn end_to_end_findings_are_listed() {
+        let tickets = "## 7. Phases\n### F-03a — End-to-end journeys\n**Status:** done\n\
+                       ### F-05a — Alpha docs\n**Status:** done\n";
+        let progress = "- **F-03a done**.\n  - **Open:** a lost offer\n\
+                        - **F-05a done**.\n  - **Open:** not a finding\n";
+        let page = render(tickets, progress);
+        assert!(page.contains("### End-to-end journeys [F-03a]\n\n- A lost offer."));
+        assert!(!page.contains("F-05a"));
     }
 
     #[test]

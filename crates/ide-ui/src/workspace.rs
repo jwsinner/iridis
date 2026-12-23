@@ -177,6 +177,7 @@ impl Aux {
             Aux::NewProject { view } => view.entity_id(),
             Aux::Generate { view } => view.entity_id(),
             Aux::Refactor { view } => view.entity_id(),
+            Aux::Diagnostics { view, .. } => view.entity_id(),
         }
     }
 }

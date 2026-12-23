@@ -53,13 +53,16 @@ the user's app needs it. It must not copy any of it into its own files.
   to 14 days.
   - This is a working copy of the project, which generators need: `dev.exs` commonly
     imports `dev.secret.exs`. It is not a log or report, so the scan skips it.
-  - Export Diagnostics (F-05a) must never bundle `<cache>/generators`.
+  - Export Diagnostics (F-05a) must never bundle `<cache>/generators`. Checked after
+    F-05a merged: `ide-diag` bundles named files only (about, system, toolchain, trace,
+    the logs, settings and keymap), never a cache directory.
 
 ## Consequences
 - A future log line that prints the environment, a run configuration that stores it, or a
   recovery snapshot of a `.env` buffer would fail the case.
-- F-05a's Export Diagnostics bundle should get the same scan when it lands. Its writer is
-  in F-05a, so this is left to it.
+- Export Diagnostics writes where the user saves. Its redaction has its own tests in
+  `ide-diag` (ADR 0632). The journeys do not drive its save dialog, so the canary scan
+  does not cover the exported zip. That is a follow-up for a later journey.
 
 ## How to overrule
 Drop the `redaction` cases in `flows.rs`, `crash.rs` and `soak.rs`.

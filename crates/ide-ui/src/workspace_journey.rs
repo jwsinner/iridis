@@ -113,6 +113,7 @@ impl Workspace {
             Aux::NewProject { .. } => "new_project",
             Aux::Generate { .. } => "generate",
             Aux::Refactor { .. } => "refactor",
+            Aux::Diagnostics { .. } => "diagnostics",
         });
         let reload = self
             .runtime
