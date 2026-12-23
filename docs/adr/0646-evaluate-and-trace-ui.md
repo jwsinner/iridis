@@ -59,7 +59,7 @@ The bar is the Debug view's polish (IntelliJ, Xcode) at no cost in speed.
    - It refuses macros and guards.
    - The arity is fixed when every clause agrees, else all arities.
    - It is offered from the context menu, the palette, and a "Trace Calls" button in the
-     line-number gutter's breakpoint popover.
+     breakpoint editor (right-click a line number).
    - It stops by itself after 100 calls or 30 s (ADR 0642's bounds are the ceiling).
 4. **The gutter mark** is an Activity icon on the function's head line, in the icons
    column:

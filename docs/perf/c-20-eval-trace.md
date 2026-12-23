@@ -24,7 +24,7 @@ Proposed budget: p95 ≤ 20 ms, which the test asserts. The card's paint is a fr
 later (ADR 0430) and is not budgeted.
 
 In the GUI driver (`IRIDIS_PERF_LIVE=eval`, release, llvmpipe under Xvfb), the card's
-time for the *first* evaluation in a freshly started app was 35–162 ms over four runs. That
+time for the *first* evaluation in a freshly started app was 35–162 ms over three runs. That
 evaluation loads the evaluator's and the env's modules into the new VM. The gated test
 warms up first, so its samples do not include this.
 

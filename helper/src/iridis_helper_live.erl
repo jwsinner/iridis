@@ -1,4 +1,4 @@
-%% Evaluate and trace in the running app (ticket C-20; ADRs 0640-0645).
+%% Evaluate and trace in the running app (ticket C-20; ADRs 0640-0648).
 %%
 %% Methods 0x0360-0x036F, capability bit 8 (256), in every VM the IDE starts with the helper
 %% (the running app, an IEx session, the macro viewer's scratch VM), on OTP 27+ and without
