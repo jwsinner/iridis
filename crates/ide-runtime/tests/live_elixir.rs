@@ -507,38 +507,42 @@ fn trace_calls_in_the_running_app() {
     assert_eq!(after.entries.len(), 50);
 
     // trace.overhead: request p50 with index/2 traced (a trace that does not stop during
-    // the run: 1,000 calls, 60 s) over the same requests untraced, interleaved rounds.
-    let rounds = 10;
+    // the run: 1,000 calls, 60 s) over the same requests untraced, in 16 interleaved
+    // rounds that alternate which half goes first, so drift in the machine's load cancels.
+    let rounds = 16;
     let per = 100;
     let mut ratios = Vec::new();
     let (mut all_off, mut all_on) = (Vec::new(), Vec::new());
     for _ in 0..20 {
         http.get("/api/products").unwrap();
     }
-    for _ in 0..rounds {
-        let mut off = Vec::new();
-        for _ in 0..per {
+    let mut timed = |n: usize| {
+        let mut d = Vec::with_capacity(n);
+        for _ in 0..n {
             let t0 = Instant::now();
             http.get("/api/products").unwrap();
-            off.push(t0.elapsed());
+            d.push(t0.elapsed());
         }
-        let mut spec = TraceSpec::new(CONTROLLER, Some("index"));
-        spec.arity = Some(2);
-        spec.max_calls = 1000;
-        spec.max_time = Duration::from_secs(60);
+        d
+    };
+    let mut spec = TraceSpec::new(CONTROLLER, Some("index"));
+    spec.arity = Some(2);
+    spec.max_calls = 1000;
+    spec.max_time = Duration::from_secs(60);
+    for round in 0..rounds {
+        let traced_first = round % 2 == 1;
+        let mut off = if traced_first { Vec::new() } else { timed(per) };
         let t = client
             .trace_start(&app.project, &spec)
             .unwrap()
             .wait()
             .unwrap();
-        let mut on = Vec::new();
-        for _ in 0..per {
-            let t0 = Instant::now();
-            http.get("/api/products").unwrap();
-            on.push(t0.elapsed());
-        }
+        let mut on = timed(per);
         let page = client.trace_stop(t.id).unwrap().wait().unwrap();
         assert_eq!(page.calls, per as u64, "{page:?}");
+        if traced_first {
+            off = timed(per);
+        }
         off.sort_unstable();
         on.sort_unstable();
         ratios.push(pct(&on, 50.0) / pct(&off, 50.0));

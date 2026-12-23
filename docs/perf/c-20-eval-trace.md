@@ -19,6 +19,8 @@ keeper is made, and the first page of the value is a `TermView`.
 | 2026-12-21 | 27.3.4.21 / 1.19.7 | ~10 | 0.62 ms | 0.73 ms | |
 | 2026-12-22 | 29.2 / 1.20.5 | 9–17 | 0.65 ms | 0.77 ms | 0.81 ms |
 | 2026-12-22 | 27.3.4.21 / 1.19.7 | 14–17 | 0.47 ms | 0.61 ms | 0.90 ms |
+| 2026-12-23 | 29.2 / 1.20.5 | 13–14 | 0.50 ms | 0.58 ms | 0.62 ms |
+| 2026-12-23 | 27.3.4.21 / 1.19.7 | 10–13 | 0.42 ms | 0.52 ms | 0.62 ms |
 
 Proposed budget: p95 ≤ 20 ms, which the test asserts. The card's paint is a frame tick
 later (ADR 0430) and is not budgeted.
@@ -32,8 +34,9 @@ warms up first, so its samples do not include this.
 
 Same test file, `trace_calls_in_the_running_app`. The trace is on `ProductController.index/2`
 with bounds that do not stop it during a run (1,000 calls, 60 s). Each round runs 100
-sequential keep-alive `GET /api/products` untraced, then 100 traced. The metric is the
-median over 10 interleaved rounds of (traced p50 / untraced p50).
+sequential keep-alive `GET /api/products` untraced and 100 traced; odd rounds run the traced
+half first. The metric is the median over 16 interleaved rounds of (traced p50 / untraced
+p50). The runs dated before 2026-12-23 used 10 rounds, always untraced first.
 
 | Run | OTP | Load | Ratio (median) | Rounds | Untraced p50 | Traced p50 | Added at p50 |
 |---|---|---:|---:|---|---:|---:|---:|
@@ -41,6 +44,9 @@ median over 10 interleaved rounds of (traced p50 / untraced p50).
 | 2026-12-21 | 27.3.4.21 | ~10 | 1.019 | 0.94–1.05 | ~1.0 ms | | +84 µs |
 | 2026-12-22 | 29.2 | 9–17 | 1.032 | 0.89–1.21 | 3.02 ms | 3.09 ms | +77 µs |
 | 2026-12-22 | 27.3.4.21 | 14–17 | 0.992 | 0.50–1.03 | 21.5 ms | 19.4 ms | (noise) |
+| 2026-12-23, 10 rounds, untraced first | 29.2 | 19–25 | 1.145 | 0.96–1.36 | 2.99 ms | 3.34 ms | +345 µs |
+| 2026-12-23, 16 alternating rounds | 29.2 | 13–14 | 1.063 | 1.01–1.15 | 2.47 ms | 2.64 ms | +163 µs |
+| 2026-12-23, 16 alternating rounds | 27.3.4.21 | 10–13 | 0.980 | 0.75–1.08 | 9.63 ms | 9.45 ms | (noise) |
 
 - The 2026-12-22 OTP 27 run shared the machine with a heavy build: requests took ~20 ms
   instead of ~1 ms, and one round's ratio was 0.50. Its median still holds; its absolute
@@ -63,7 +69,7 @@ median over 10 interleaved rounds of (traced p50 / untraced p50).
 
   Starting the trace (session, meta pattern) took 3.3–4.9 ms. `index/2` itself took
   0.09–0.10 ms at p50.
-- **Reads (ADR 0644):** the 50 entries came in 8 reads on OTP 29.2 (2026-12-22) and in 49
+- **Reads (ADR 0644):** the 50 entries came in 8 reads on OTP 29.2 (both days) and in 17–49
   on OTP 27.3, where the loaded machine served the requests far apart, so most reads
   found one new call.
 - **Untrusted:** a revoked grant starts no VM. Evaluate and trace return `Untrusted`

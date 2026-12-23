@@ -1475,8 +1475,8 @@ Running log of ticket work, decisions and deviations, newest first.
     - **Confirmation:** asked once per VM when its `MIX_ENV` is not `dev` or a custom run configuration started it.
     - **Trace Calls** is in the context menu, the palette and the breakpoint editor. It puts a gutter mark on the function, with a popover (last calls, Stop, Show Calls), and fills the **Calls** panel (time, process, arguments, result or exception, duration, caller link).
   - **Measured** (gated `live_elixir`, release, load 8–17):
-    - `eval.inline` p95 0.50–0.77 ms on OTP 29.2 and 0.61–0.73 ms on OTP 27.3;
-    - `trace.overhead` 0.96–1.07 on OTP 29.2 and 0.99–1.02 on OTP 27.3;
+    - `eval.inline` p95 0.50–0.77 ms on OTP 29.2 and 0.52–0.73 ms on OTP 27.3;
+    - `trace.overhead` 0.96–1.15 on OTP 29.2 (1.06 with the final 16 alternating rounds) and 0.98–1.02 on OTP 27.3;
     - 50 traced requests gave 50 entries with args, returns and callers, then the trace stopped.
     - The proposed TOML (`eval.inline` p95 ≤ 20 ms, `trace.overhead` ≤ 1.15 x-floor) is in ADR 0645, for the lead to add to `perf/budgets.toml`.
   - **Shared services:** the macro service now announces its scratch VM's client (`ServiceEvent::Client`), and the runtime service exposes the attached run as a live target, with its kind and whether it needs confirming.

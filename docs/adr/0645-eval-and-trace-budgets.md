@@ -33,15 +33,18 @@ C-20 must propose two budgets as exact TOML, and emit both as real metrics:
 - **What `trace.overhead` covers.** The cost a running trace adds to each traced request.
   The trace is on `ProductController.index/2` with a meta pattern (ADR 0643), and its
   bounds are high enough not to stop mid-run (1,000 calls, 60 s).
-  - Each round runs 100 sequential keep-alive `GET /api/products` untraced, then 100 with
-    the trace on.
+  - Each round runs 100 sequential keep-alive `GET /api/products` untraced and 100 with
+    the trace on; odd rounds run the traced half first.
   - The ratio for a round is the traced p50 divided by the untraced p50.
-  - 10 interleaved rounds; the metric is the median ratio. That is the same shape as
-    `debug.idle_overhead`, interleaved so drift cancels.
+  - 16 interleaved rounds; the metric is the median ratio. That is the same shape as
+    `debug.idle_overhead`, interleaved and alternated so drift in the machine's load
+    cancels. (The first version, 10 rounds always untraced first, read 1.145 once at
+    load ~20, with rounds from 0.96 to 1.36.)
 - **Measured:**
-  - OTP 29.2: ratio 0.962–1.073 over the runs (load ~8–10).
-  - OTP 27.3.4: 1.019 (rounds 0.94–1.05), about +84 µs at p50 on ~1.0 ms requests
-    (load ~10).
+  - OTP 29.2: ratio 0.962–1.073 over the 10-round runs (load ~8–17), once 1.145 at load
+    ~20–25 (rounds 0.96–1.36); 1.063 with 16 alternating rounds (rounds 1.01–1.15,
+    +163 µs on 2.5 ms requests, load ~13).
+  - OTP 27.3.4: 0.98–1.02 (+84 µs at p50 on ~1.0 ms requests at load ~10).
   - The first design, a `call` flag on all processes, cost ~0.25 ms per request
     (ratio ~1.25). Every process paid for the session's trace check. ADR 0643 replaced it.
 - **Comparators:**
@@ -67,12 +70,12 @@ percentile = 95
 unit = "ms"
 threshold = 20.0
 
-# Call-trace overhead (C-20; ADRs 0642, 0643, 0645): median over 10 interleaved rounds of
-# (request p50 with ProductController.index/2 traced, 100 sequential keep-alive
+# Call-trace overhead (C-20; ADRs 0642, 0643, 0645): median over 16 interleaved rounds
+# (alternating which half goes first) of (request p50 with ProductController.index/2 traced, 100 sequential keep-alive
 # GET /api/products) / (the same 100 requests untraced). OTP 27+ trace session, meta
 # pattern, no process flags. Gated test live_elixir trace_calls_in_the_running_app (prints
-# `PERF trace.overhead`). 2026-12-22: 0.96-1.07 (OTP 29.2), 1.02 (OTP 27.3; +84 us),
-# load ~8-10.
+# `PERF trace.overhead`). 2026-12-23, 16 rounds: 1.063 (OTP 29.2; +163 us), 0.980
+# (OTP 27.3), load ~10-14; 10-round runs before: 0.96-1.15.
 [[budget]]
 metric = "trace.overhead"
 fixture = "phoenix"
@@ -93,8 +96,9 @@ The gated test asserts the same thresholds: p95 ≤ 20 ms, ratio ≤ 1.15.
 - **`trace.overhead` at 1.05**, like `debug.idle_overhead`. Rejected: an idle debugger
   does nothing per request, while a trace does real work for every call (a message with
   args and the caller line, then the return). +5% of a ~1 ms request is 50 µs, inside the
-  run-to-run noise (0.94–1.07 measured). 1.15 still catches a regression to flag-based
-  tracing (~1.25).
+  run-to-run noise (0.94–1.15 measured). 1.15 still catches a regression to flag-based
+  tracing (~1.25), but a heavily loaded machine can come close to it: the test's 16
+  alternating rounds are what keep it stable.
 - **Overhead as absolute µs.** Rejected: it does not port across machines. The ratio is
   how `debug.idle_overhead` is stated.
 

@@ -19,8 +19,8 @@
 %%
 %% Each request runs in the connection's usual worker (iridis_helper): deadlines and CANCEL
 %% apply. Keepers and the trace engine monitor the connection process, so nothing outlives
-%% the session. Host strings never become atoms, except a module name that names a `.beam`
-%% on the code path (a module that exists).
+%% the session. Host strings never become atoms (ADR 0525): a module or function is found
+%% by name among those that exist, which yields its own atom.
 -module(iridis_helper_live).
 
 -export([caps/0, inline/1, deadline/2, run/3, keys/0]).
@@ -125,7 +125,7 @@ op(?M_EVAL, P, Cache) ->
     Opts = #{timeout => Timeout,
              secret => fun iridis_helper_term:is_secret/1,
              file => bin(file, P, 4096),
-             module => module_atom(bin(module, P, 1024), false),
+             module => module_atom(bin(module, P, 1024), Cache),
              line => int(line, P, 1, 1, 1 bsl 30),
              text => bin(text, P, ?MAX_TEXT)},
     Handle = erlang:unique_integer([positive, monotonic]),
@@ -196,7 +196,7 @@ op(?M_EVAL_RELEASE, P, Cache) ->
 %% TRACE_START / TRACE_STOP / TRACE_READ
 
 op(?M_TRACE_START, P, _Cache) ->
-    M = case module_atom(bin(module, P, 1024), true) of
+    M = case module_atom(bin(module, P, 1024), none) of
             undefined -> fail(?E_NOT_FOUND, "no such module on the code path", []);
             Mod -> Mod
         end,
@@ -207,9 +207,12 @@ op(?M_TRACE_START, P, _Cache) ->
     F = case bin(function, P, 1024) of
             undefined -> '_';
             Name ->
-                try binary_to_existing_atom(Name, utf8)
-                catch error:badarg -> fail(?E_NOT_FOUND, "~ts has no function ~ts",
-                                           [atom_to_binary(M, utf8), Name])
+                %% The function's own atom, from the loaded module (no atom is made).
+                case [Fn || {Fn, _} <- M:module_info(functions),
+                            atom_to_binary(Fn, utf8) =:= Name] of
+                    [Fn | _] -> Fn;
+                    [] -> fail(?E_NOT_FOUND, "~ts has no function ~ts",
+                               [atom_to_binary(M, utf8), Name])
                 end
         end,
     A = case maps:get(arity, P, undefined) of
@@ -292,21 +295,32 @@ engine() ->
             end
     end.
 
-%% "Elixir.Shop.Catalog" as the module's atom: an existing atom, or (with Load) the name of
-%% a `.beam` on the code path; otherwise undefined. Never a new atom for a name that names
-%% nothing.
-module_atom(undefined, _Load) ->
+%% "Elixir.Shop.Catalog" as the module's own atom, never a new one (ADR 0525: the helper
+%% imports no atom-making BIF): a loaded module (erlang:loaded/0, ~0.4 ms), else a `.beam`
+%% of that name on the code path (iridis_dbg_channel:module_atom/1, whose beam_lib:info
+%% gives the atom). EVAL caches hits in the connection's cache table, so an evaluation in
+%% the same module costs one lookup; otherwise undefined.
+module_atom(undefined, _Cache) ->
     undefined;
-module_atom(Name, Load) ->
-    try binary_to_existing_atom(Name, utf8)
-    catch
-        error:badarg when Load ->
-            case code:where_is_file(binary_to_list(<<Name/binary, ".beam">>)) of
-                non_existing -> undefined;
-                _ -> binary_to_atom(Name, utf8)
-            end;
-        error:badarg ->
-            undefined
+module_atom(Name, Cache) when Cache =/= none ->
+    case ets:lookup(Cache, {live_module, Name}) of
+        [{_, M}] ->
+            M;
+        [] ->
+            case module_atom(Name, none) of
+                undefined -> undefined;
+                M -> ets:insert(Cache, {{live_module, Name}, M}), M
+            end
+    end;
+module_atom(Name, none) ->
+    case [M || M <- erlang:loaded(), atom_to_binary(M, utf8) =:= Name] of
+        [M | _] ->
+            M;
+        [] ->
+            case iridis_dbg_channel:module_atom(Name) of
+                {ok, M} -> M;
+                error -> undefined
+            end
     end.
 
 %% ---------------------------------------------------------------------------------------

@@ -55,11 +55,16 @@ debugger's own methods (0x0301–0x03FF) need `+D` and OTP 29.
    - The keeper is registered in the connection's cache ETS as `{live_value, Handle}`.
    - It monitors the connection process, so nothing outlives the session.
    - At most 32 keepers per connection; the 33rd stops the oldest.
-5. **Host strings never become atoms**, except a module name for TRACE_START:
-   - it must already be an atom, or name a `.beam` on the code path
-     (`code:where_is_file`);
-   - it is then loaded with `code:ensure_loaded`;
-   - the function name must be an existing atom.
+5. **Host strings never become atoms** (ADR 0525; the gated import audit
+   `helper_never_imports_distribution_or_cookie_functions` checks that the helper imports
+   no `binary_to_atom` or `*_existing_atom`). Names are found among what exists, which
+   yields the atom:
+   - a module is a loaded one (`erlang:loaded/0`, ~0.4 ms), else a `.beam` of that name on
+     the code path (`iridis_dbg_channel:module_atom/1`, `beam_lib:info/1`);
+   - EVAL caches the hit in the connection's cache table, so the next evaluation in the
+     same module costs one ETS lookup;
+   - TRACE_START loads the module (`code:ensure_loaded`), then takes the function from
+     `M:module_info(functions)`.
 6. **Host API** in `ide-runtime::helper::live`:
    - `RuntimeClient::evaluate`, `eval_value`, `eval_release`, `trace_start`,
      `trace_stop`, `trace_read`;
