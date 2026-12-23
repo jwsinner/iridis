@@ -26,6 +26,8 @@
 #               project to /tmp/<name>, so no host path shows in the window)
 #   MOUNTS      more directories to mount at the same path (space-separated), e.g. the
 #               project when it is outside $HOME, the repository and the target directory
+#   DOCKER_ARGS more `docker run` options, e.g. `-v <toolchains>:/opt/tc:ro` so the toolchain
+#               page shows a neutral path (put /opt/tc/... first on PATH in PRE)
 #
 # Why the cargo registry is mounted at /cargo: a debug build reads gpui-kit's default icons
 # at run time from the gpui-kit-assets sources, at the absolute path fixed when it was
@@ -58,10 +60,10 @@ wait_log() { i=0; while ! grep -q -- "\$1" "\$LOG" 2>/dev/null; do i=\$((i+1)); 
 INNER
 EXTRA=""
 for d in $(dirname "$STEPS") ${MOUNTS:-}; do EXTRA="$EXTRA -v $d:$d"; done
-# shellcheck disable=SC2086 # EXTRA is a list of -v options
+# shellcheck disable=SC2086 # EXTRA and DOCKER_ARGS are lists of options
 docker run --rm --hostname demo --name "${NAME:-iridis-shot}" -u "$(id -u):$(id -g)" \
   -e HOME="$HOME" -v "$HOME:$HOME" $EXTRA \
-  -v "$HOME/.cargo:/cargo:ro" \
+  -v "$HOME/.cargo:/cargo:ro" ${DOCKER_ARGS:-} \
   -v "$ROOT:$ROOT" -v "$T:$T" -v "$SHOTS:$SHOTS" -w "$ROOT" \
   "${IMAGE:-iridis-linux-run:spike}" sh "$INNER" "$@"
 if grep -q "default icons are missing" "$SHOTS/app.log" 2>/dev/null; then

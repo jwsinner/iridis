@@ -172,14 +172,9 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Visual design pass: a polished native feel [U-01]
 
-- The Runtime header packs the command, state, distribution, OTP, ERTS, Elixir, uptime and VM pid into one line, cut mid-word at 1440×900 (`he-runtime-tabs-after.png`).
-- In Restricted Mode the idle Debug view shows "Debug the App" with its primary button. Only a click turns it into "Trust This Folder to Debug": the panel does not know the trust state until a start is refused. The Tests view's Run All looks enabled too (`he-todo-debug-restricted.png`, 1280×720).
-- At 1280×720 the debugger's side tabs (Variables … Breakpoints) scroll sideways with no sign that History and Breakpoints are there (`he-variables-after.png` at 1440 shows them all; at 1280 they are cut).
-- The Run, Console and Problems docks' empty states are plain text in the top-left corner, not centred empty states like Debug's (1440×900 dark, Run dock).
-- The Application outline's header cuts "19 modules · 120 functio…" while the index is building (1440×900 dark).
-- Generate's options column lets `--merge-with-existing-context` overflow (1440×900 dark).
-- The toolchain doctor's "Copy Diagnostics" is bold and reads as a heading. Packages rows cut the requirement and lock text (1440×900 dark).
-- The Changes view says "No changes" and "The working tree matches HEAD." on two lines that mean the same.
-- Show Problems, Show Tests and the other Show commands do not move the keyboard into the panel. The `learn-elixir` journey relies on Show Tests leaving the editor focused.
-- No full tooltip audit of icon-only buttons.
-- TEST RESULTS says "0 failing tests" before any run.
+- The Runtime header's "…" sits at the end of the row, not right after the last field shown (`hf-runtime-header-after.png`).
+- At 1280×720 the debugger's Breakpoints tab cuts the end of a long location, e.g. "product_controller.ex:7" (1280×720 dark, Breakpoints).
+- At 1280×720 a Packages row with a long name still cuts its lock text, e.g. `phoenix_live_reload ~> 1.2 · locked 1…`. The tooltip has it all.
+- Generate's field hint "Array items: string, integer, boolean, decimal, floa…" is cut at 1440×900 (`hf-generate-options-after.png`).
+- The Keys sheet says "Keys for Workspace" when the window itself has the keyboard (no panel focused).
+- The Supervision graph opens at 1440×900 with nodes past the right edge, under the inspector. It is not fitted to the view on first show (batch G's area: the graph's layout).
