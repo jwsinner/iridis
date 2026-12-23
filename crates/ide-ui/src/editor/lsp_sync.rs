@@ -474,6 +474,40 @@ impl Editors {
         }));
     }
 
+    /// Go to the next (`forward`) or previous problem in the active file, wrapping around,
+    /// with its message in the status bar (Vim's `]d` and `[d`; V-01).
+    pub fn goto_diagnostic(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else { return };
+        let tab = &self.tabs[ix];
+        let at = tab.state.read(cx).cursor();
+        let diags = &tab.diags;
+        let pick = if forward {
+            diags.iter().find(|d| d.range.start > at).or(diags.first())
+        } else {
+            diags
+                .iter()
+                .rev()
+                .find(|d| d.range.start < at)
+                .or(diags.last())
+        };
+        let Some(d) = pick else {
+            cx.emit(EditorsEvent::Notice("No problems in this file".into()));
+            return;
+        };
+        let (start, message) = (d.range.start, d.message.clone());
+        let n = diags.len();
+        let state = tab.state.clone();
+        state.update(cx, |s, cx| s.set_selected_range(start..start, cx));
+        cx.emit(EditorsEvent::Notice(
+            if n > 1 {
+                format!("{message} ({n} problems)")
+            } else {
+                message.to_string()
+            }
+            .into(),
+        ));
+    }
+
     /// Opens `path` with the cursor at `at` (line, UTF-8 byte column), remembering where the
     /// cursor was for [`Editors::navigate_back`] when `remember`.
     pub fn jump_to(

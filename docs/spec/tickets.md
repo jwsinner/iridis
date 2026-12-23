@@ -1096,7 +1096,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - `values_elixir` passes 20 times in a row in the full gated suite.
 
 ### V-01 — Vim mode: modal editing that a Neovim user accepts
-**Status:** ready (alpha, 2026-12-22; founder: a Neovim user new to Elixir will try the alpha) · **Crates:** `ide-ui` (a new `vim/` module), `ide-doc` · **Budgets:** `edit.input` must not regress, with Vim mode on or off
+**Status:** done on Linux, awaiting the lead's review, the founder's macOS and Windows check and the Neovim tester (2026-12-23; ADRs 0670–0685, `docs/alpha/vim-mode.md`). Scripted suite of 377 cases plus a 162-case dot-repeat matrix; `edit.input` unchanged in paired runs with Vim on and off (docs/progress.md). Not landed: split editors (`:sp`/`:vsp`/`<C-w>` are a hook for B-07), the `:s` inline replacement preview, `:normal`/`:g`/`:sort`, `za`/`zc`/`zo` · **Crates:** `ide-ui` (a new `vim/` module), `ide-index` (`do_blocks_at`) · **Budgets:** `edit.input` must not regress, with Vim mode on or off
 
 **Why:** a Neovim user judges an editor in the first minute by its keys. Without modal editing, nothing else gets a fair look. The editor component has no Vim mode. Zed's `vim` crate is GPL, so it is off-limits, including ports and translations. We build our own, as IntelliJ did with IdeaVim.
 

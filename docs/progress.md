@@ -1530,6 +1530,55 @@ Running log of ticket work, decisions and deviations, newest first.
     - No screenshots: this machine has no display.
     - `?` is not bound inside the editor. V-01's normal mode decides there.
 
+## 2026-12-23 — V-01: Vim mode
+
+- **V-01 done on Linux** (ADRs 0670–0685), for the alpha's Neovim tester. Off by default; `editor.vim on`, **Toggle Vim Mode** in the palette, or "Use Vim keys?" on the first-run sheet (next to N-01's "New to Elixir?") turn it on at once.
+  - **Engine** (`crates/ide-ui/src/vim/`, ADR 0670): pure Rust, no GPUI. Keys and the editor's text go in; edits, the caret, selections and IDE requests come out as effects.
+    - Modes: normal, insert, replace, visual (char, line, block).
+    - Motions, with counts: `hjkl w b e ge W B E 0 ^ $ g_ | gg G { } % f t F T ; , H M L`, `Ctrl-d/u/f/b/e/y`, `zz zt zb`.
+    - Operators: `d c y > < = gU gu g~ gc`, plus `p P x X r R J gJ ~ s S C D Y Ctrl-a Ctrl-x`, `.`, `u`, `Ctrl-r`.
+    - Text objects: words, paragraphs, brackets, quotes, tags, and Elixir `ie`/`ae` from the tree-sitter node (`ide-index`'s new `ParsedFile::do_blocks_at`, ADR 0675).
+    - Search `/ ? n N * # g* g#` with incsearch and hlsearch; `:s`/`:%s` with a live match highlight and count.
+    - Registers (unnamed on the system clipboard, `a`–`z`, `0`–`9`, `-`, `_`, `+`), macros, marks, the jump list.
+    - Ex commands `:w :q :wq :x :wa :qa :e :<line> :noh :d :y :m :t :> :< :j :set :reg :marks :bn :bp :bd`, with ranges, Tab completion and history.
+  - **One Vim change is one undo step** (ADR 0672): multi-step changes collapse by undoing to the text before them and redoing as one edit. `.` replays the command with the inserted text.
+  - **Adapter** (`editor/vim_keys.rs`, ADR 0671):
+    - A keystroke interceptor exists only while Vim is on, and only for the focused editor.
+    - Insert-mode typing passes through untouched.
+    - Keys Vim does not use stay the IDE's: Cmd and Alt chords (Alt+Enter included), F-keys, and Ctrl keys outside Vim's set (ADR 0681).
+    - The completion menu keeps its keys, and `Ctrl-n`/`Ctrl-p` move through it.
+    - Normal mode draws a block cursor (ADR 0680). The status bar shows a mode badge with pending keys and `recording @q`. The command line is a strip under the editor (ADR 0682).
+  - **IDE keys** (ADR 0678): `gd gr K ]d [d ]h [h gt gT` and LazyVim's Space-leader defaults. `]d`/`[d` are new actions (Next/Previous Problem in File).
+  - **User mappings:** Vim lines in keymap.txt (`nmap`, `imap jk <Esc>`, `nnoremap`, `unmap`, `let mapleader`), the format V-02 imports into.
+  - **Keys for This View** (ADR 0685, N-01's hook):
+    - Vim's essentials and its IDE mappings come first.
+    - `?` stays search backward. The sheet is on `<leader>?` and `<leader>sk`.
+  - **Splits:** `:sp`, `:vsp` and `<C-w>` are `ExEffect::Split`/`Window` requests, the hook for B-07. Until then they say there are no splits, or move between tabs.
+  - **Tests:**
+    - The scripted suite has 377 cases. They cover motions with counts, operators, insert, dot repeat, text objects (16 Elixir cases, 3 tree-only), visual, undo, ex and macros.
+    - There is also a dot-repeat matrix of 9 operators × 18 motion families (162 cases).
+    - Every case checks the text, the cursor, one undo step, and that `u` restores the text. Insert, dot, undo and macro cases run again with editor-side typing.
+    - ide-ui: 210 pass (main had 165), plus 1 ignored. Clippy is clean on Linux and Windows (xwin).
+  - **`edit.input`, Vim off vs on** (ADR 0684): 8 interleaved pairs, order swapped halfway, `IRIDIS_PERF_EDIT_VIM=1`, release, llvmpipe under Xvfb in `iridis-linux-run:spike`, load 5–15. Medians over runs, in ms:
+
+    | | work p50 | work p95 | handled p95 | painted p95 | frames p95 | lost |
+    |---|---:|---:|---:|---:|---:|---:|
+    | Vim off | 2.35 | 3.88 | 1.23 | 13.38 | 0.23 | 0 |
+    | Vim on (insert) | 2.33 | 3.75 | 1.21 | 13.19 | 0.23 | 0 |
+
+    Every run's buffer hash after typing is the same, so Vim on typed exactly what Vim off did. No budget change is proposed.
+  - **Not done:**
+    - Split editors for `:sp`/`:vsp`/`<C-w>` (B-07 builds them on the hook).
+    - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+    - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+    - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+    - No cursor movement inside the command line.
+  - **Open:**
+    - `<C-o>` in insert mode splits that insert into two undo steps.
+    - `d%` backward from an `end` leaves part of the token.
+    - The block cursor does not show on an empty line.
+    - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+
 ## 2026-12-23 — DBG-13: debugger polish
 
 - **DBG-13 done on Linux** (ADRs 0650–0654; README "Debugger" check steps 12–14; screenshots `docs/demo/img/dbg13-inline-after-click-*.png` in both themes). Debugger polish from DBG-05/07/10.

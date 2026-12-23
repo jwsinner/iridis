@@ -41,6 +41,10 @@
 //! diagnostics), and `lsp_flush_us`, each throttled `didChange` flush (reading the change
 //! log, building the change, posting it to the session thread).
 //!
+//! `IRIDIS_PERF_EDIT_VIM=1` turns Vim mode on first (V-01, ADR 0684): typing then goes
+//! through Vim's keystroke interceptor in insert mode (`a` after `End`), for paired
+//! `edit.input` runs with Vim on and off. The JSON says `"vim": true`.
+//!
 //! Results are written as JSON; then the app deletes the generated files, discards the
 //! edits (no recovery snapshots) and quits. Software-rendered on CI (llvmpipe under Xvfb).
 
@@ -56,6 +60,7 @@ use crate::editor::Editors;
 const ENV_OUT: &str = "IRIDIS_PERF_EDIT";
 const ENV_LINES: &str = "IRIDIS_PERF_EDIT_LINES";
 const ENV_DIR: &str = "IRIDIS_PERF_EDIT_DIR";
+const ENV_VIM: &str = "IRIDIS_PERF_EDIT_VIM";
 const OPENS: usize = 15;
 const KEYS: usize = 200;
 const KEY_GAP: Duration = Duration::from_millis(30);
@@ -238,8 +243,14 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
     } else {
         std::env::consts::OS
     });
+    let vim = std::env::var_os(ENV_VIM).is_some_and(|v| v == "1");
+    if vim {
+        cx.update(|_, cx| editors.update(cx, |e, cx| e.set_vim(true, cx)))
+            .ok();
+    }
     let pacer = pacer(cx).await;
-    let _ = write!(json, "\",\n  \"pacer_ms\": {},", stats(&pacer));
+    let _ = write!(json, "\",\n  \"vim\": {vim},");
+    let _ = write!(json, "\n  \"pacer_ms\": {},", stats(&pacer));
     // The floor of `edit.open` as measured: a two-line file through the same path (read,
     // tab, pacer wait, first draw), 15 opens.
     let floor = dir.join("floor.ex");
@@ -330,7 +341,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"input_next_frame_ms\": {},\
              \n     \"lsp_keystroke_us\": {},\
              \n     \"lsp_flush_us\": {}, \"lsp_diagnostics\": {},\
-             \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {},\
+             \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}, \"text_hash\": \"{:016x}\",\
              \n     \"bulk\": {}}}",
             r.open_first,
             stats(&r.opens),
@@ -356,6 +367,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             frames(&r.work),
             frames(&r.painted),
             r.lost,
+            r.text_hash,
             bulk,
         );
     }
@@ -407,6 +419,8 @@ struct Run {
     lsp_flush: Vec<f64>,
     lsp_diags: usize,
     lost: usize,
+    /// A hash of the file's text after the keystrokes (Vim on and off must agree).
+    text_hash: u64,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -529,6 +543,10 @@ async fn measure(
             e.focus_active(window, cx);
         });
         window.dispatch_keystroke(Keystroke::parse("end").expect("key"), cx);
+        // Vim mode: append after the line's last character (insert mode).
+        if editors.read(cx).vim_on() {
+            window.dispatch_keystroke(Keystroke::parse("a").expect("key"), cx);
+        }
     })
     .ok();
     sleep(cx, Duration::from_millis(200)).await;
@@ -598,6 +616,9 @@ async fn measure(
             _ => r.lost += 1,
         }
     }
+    r.text_hash = cx
+        .update(|_, cx| editors.read(cx).perf_text_hash(path, cx))
+        .unwrap_or(0);
     // The last throttled flush.
     sleep(cx, Duration::from_millis(100)).await;
     PROBE.with(|p| {

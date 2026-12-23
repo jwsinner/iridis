@@ -57,6 +57,7 @@ mod fetch_flow;
 mod file_ops;
 #[path = "workspace_format.rs"]
 mod format_flow;
+pub use format_flow::set_vim_setting;
 #[path = "generators/workspace_glue.rs"]
 mod generators_flow;
 #[path = "workspace_git.rs"]
@@ -310,6 +311,7 @@ impl Workspace {
         crate::outline::bind_keys(cx);
         // Last, so its lines win over every default above (ADR 0454).
         crate::keymap::apply(cx);
+        crate::editor::register_keys_provider(cx);
         let file_tree = cx.new(FileTree::new);
         let outline = cx.new(|cx| OutlineView::new(window, cx));
         let editors = cx.new(Editors::new);
@@ -341,6 +343,11 @@ impl Workspace {
             .update(cx, |p, _| p.reload_tx = Some(iterate.tx.clone()));
 
         let subs = vec![
+            // Vim mode follows its setting (settings.txt, the palette, the first-run sheet).
+            cx.observe_global::<crate::editor::VimSetting>(|this, cx| {
+                let on = cx.global::<crate::editor::VimSetting>().0;
+                this.editors.update(cx, |e, cx| e.set_vim(on, cx));
+            }),
             cx.subscribe_in(
                 &file_tree,
                 window,
@@ -426,6 +433,10 @@ impl Workspace {
                     }
                     EditorsEvent::TraceCalls(path, line) => {
                         this.trace_calls_at(path.clone(), *line, window, cx)
+                    }
+                    EditorsEvent::VimStatus(v) => {
+                        let v = v.clone();
+                        this.status.update(cx, |s, cx| s.set_vim(v, cx))
                     }
                     EditorsEvent::Breakpoint(path, line, module) => {
                         this.debug_breakpoint(path.clone(), *line, module.clone(), cx)
@@ -2071,6 +2082,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousChange, window, cx| {
                 this.git_goto_change(false, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NextDiagnostic, window, cx| {
+                this.editors
+                    .update(cx, |e, cx| e.goto_diagnostic(true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PreviousDiagnostic, window, cx| {
+                this.editors
+                    .update(cx, |e, cx| e.goto_diagnostic(false, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVimMode, _, cx| this.toggle_vim(cx)))
             .on_action(cx.listener(|this, _: &RefreshGit, _, cx| this.git_refresh(cx)))
             .on_action(
                 cx.listener(|this, _: &ShowPackages, window, cx| this.show_packages(window, cx)),
