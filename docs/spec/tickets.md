@@ -1549,6 +1549,37 @@ Then decide in an ADR between three options: map breakpoints and frames back to 
 - An ADR covering the questions above.
 - One external-style pack (for example, DSL rules for a library we don't ship an adapter for) works end to end from a fixture.
 
+### AI-01 — Iridis as an MCP server: index, problems, suspects, tests and the running BEAM for any agent
+**Status:** later (post-alpha; ADR 0970) · **Crates:** new `ide-mcp`, `ide-index` (read), `ide-suspect` (read), `ide-runtime` (read, trusted only), `ide-ui` (settings) · **Budgets:** none on the typing path; `edit.input` unchanged with a client querying
+
+**Why:** Claude Code, Codex, Gemini CLI and other agents call tools from MCP servers. Through Iridis's tools they get what only Iridis knows, including the running app, and the tools are ours to maintain.
+
+**Scope:**
+- **Server:** a local-only MCP server (stdio plus a localhost transport with a token), off until enabled per project, with copy-paste setup for Claude Code and Codex.
+- **Read tools:** definitions, references, symbols and docs from the index; Problems; Go to Suspect's suspect and fixes for an error; the last test run's failures.
+- **Runtime tools, trusted projects only, through the helper:** the supervision tree, a process's state, mailbox length and links, the tracing the runtime view already does, with the same limits.
+- **Not in scope:** edits through MCP (agents edit files with their own tools; Iridis shows the changes as usual), and running Mix through MCP.
+- **Rules:** untrusted folders expose no runtime tools; index tools need an explicit per-project opt-in; nothing is logged with secrets; tool output is bounded.
+
+**Acceptance:** a gated test drives the server with a scripted MCP client over both transports. With Claude Code and Codex configured against it, an agent answers "which process owns this ETS table" and "why does this test fail" from Iridis's tools, recorded in the progress log (this run uses the founder's own accounts, after asking).
+
+### AI-02 — Agent panel over ACP: Claude, Codex and Gemini without vendor-specific code
+**Status:** later (post-alpha; after AI-01; ADR 0970) · **Crates:** new `ide-acp` (on the Apache-2.0 `agent-client-protocol` crate), `ide-ui`, `ide-proc`, `ide-term` · **Budgets:** `edit.input` unchanged while an agent streams; a new panel streaming budget proposed by the ticket
+
+**Why:** one open protocol serves every agent in the ACP registry, so we don't maintain one integration per vendor.
+
+**Scope:**
+- **Agents:** chosen from the ACP registry (Claude through `claude-agent-acp`, Codex through `codex-acp`, Gemini CLI natively), downloaded or run at runtime with consent and never bundled, with a doctor for missing runtimes such as Node.js.
+- **Panel:** threads, streaming messages, tool calls, plans, and @-mentions of files, symbols, Problems and suspects.
+- **Edits:** proposed edits as C-19 previews with accept and reject per hunk, applied as one undo step.
+- **Permissions:** native permission prompts. Agent terminal commands run through ide-proc and ide-term under the trust rules.
+- **Sign-in:** through each vendor's own flow. Iridis stores no API keys and takes no part in billing.
+- **Rules:** disabled in untrusted folders; the settings name the vendor that receives code; no telemetry; Zed's GPL client is neither used nor ported.
+
+**Acceptance:**
+- **Gated suite:** runs against a scripted ACP agent and the registry's Claude and Codex agents (accounts after asking): an edit accepted, an edit rejected, and a denied command that never runs.
+- **Budget:** `edit.input` holds while an agent streams edits.
+
 ### F-03a — End-to-end journeys, soak and crash recovery
 **Status:** done on Linux, awaiting the founder's macOS run (2026-12-22; ADRs 0620–0628, `docs/testing/journeys-and-soak.md`; `cargo xtask journeys | crash | soak`; focus, test results, reload badge, Recompile, new repository, Stop and memory retention bugs fixed; 25-minute soak passes, the 2-hour run is still to do; open findings in the progress log feed `cargo xtask known-limitations`; leak thresholds proposed for `perf/budgets.toml` in ADR 0625) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 

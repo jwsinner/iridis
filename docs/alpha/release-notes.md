@@ -161,6 +161,9 @@ The full list, generated from our tickets, is in
 - **Builds are not signed.** On macOS, right-click the app and choose Open the first time.
   On Windows, SmartScreen asks once.
 - **Not in this alpha:** attaching the debugger to remote nodes.
+- **No built-in AI agent panel yet.** Claude Code, Codex and other agent CLIs run in the
+  integrated terminal, and Iridis picks up the files they change. An agent panel and an
+  Iridis tool server that agents can query are planned after the alpha.
 - **Checked on Linux first.** Many features have been tested on Linux and are waiting
   for their macOS and Windows checks. Please report anything that behaves differently on
   your platform.
