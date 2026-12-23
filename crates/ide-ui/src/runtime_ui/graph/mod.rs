@@ -1,4 +1,4 @@
-//! The interactive supervision graph (ticket E-06; ADRs 0720–0731): a second view of the
+//! The interactive supervision graph (ticket E-06; ADRs 0720–0733): a second view of the
 //! RUNTIME view's supervision tree, drawn on a GPUI canvas.
 //!
 //! - **Same data.** The graph reads the service's [`SupervisionTree`] and process table
@@ -246,6 +246,10 @@ pub struct Satellite {
 pub struct GraphStats {
     /// Prepaint + paint of the canvas per frame, µs (the first 8,192 after a reset).
     pub frame_us: Vec<u32>,
+    /// The same as this thread's CPU time (drivers only, Linux).
+    pub frame_cpu_us: Vec<u32>,
+    /// [`refresh_us`](Self::refresh_us) as this thread's CPU time.
+    pub refresh_cpu_us: Vec<u32>,
     /// Model build per new tree, µs (on a worker for large graphs).
     pub build_us: Vec<u32>,
     /// Adopting a new model (flashes, fades, animation, selection), µs.
@@ -347,6 +351,9 @@ pub struct GraphView {
     /// This frame's render and prepaint work (the frame time adds the paint).
     pub render_took: Duration,
     pub frame_prepaint: Duration,
+    /// The same as this thread's CPU time (drivers only).
+    pub render_cpu: Duration,
+    pub prepaint_cpu: Duration,
     weak: WeakEntity<GraphView>,
     _subs: Vec<Subscription>,
 }
@@ -435,6 +442,8 @@ impl GraphView {
             script: None,
             render_took: Duration::ZERO,
             frame_prepaint: Duration::ZERO,
+            render_cpu: Duration::ZERO,
+            prepaint_cpu: Duration::ZERO,
             weak: cx.entity().downgrade(),
             _subs: subs,
         }
@@ -668,6 +677,7 @@ impl GraphView {
         for (i, &(name, _, _)) in driver::PHASES.iter().enumerate() {
             this.update(cx, |this, cx| {
                 this.stats.frame_us.clear();
+                this.stats.frame_cpu_us.clear();
                 this.script = Some(Script { phase: i, frame: 0 });
                 cx.notify();
             })
@@ -681,26 +691,33 @@ impl GraphView {
                     break;
                 }
             }
-            let (s, quads, texts) = this
+            let (s, c, quads, texts) = this
                 .update(cx, |this, _| {
                     (
                         driver::summary(&this.stats.frame_us),
+                        driver::summary(&this.stats.frame_cpu_us),
                         this.stats.quads,
                         this.stats.texts,
                     )
                 })
                 .unwrap_or_default();
             log::info!(
-                "perf: graph: frame {name}: p50 {} µs, p95 {} µs, max {} µs ({quads} quads, {texts} texts in the last)",
-                s.0,
-                s.1,
-                s.2
-            );
-            out.push_str(&format!(
-                "    {{\"name\": \"{name}\", \"p50_us\": {}, \"p95_us\": {}, \"max_us\": {}, \"quads\": {quads}, \"texts\": {texts}}}{}\n",
+                "perf: graph: frame {name}: p50 {} µs, p95 {} µs, max {} µs; CPU p50 {} µs, p95 {} µs, max {} µs ({quads} quads, {texts} texts in the last)",
                 s.0,
                 s.1,
                 s.2,
+                c.0,
+                c.1,
+                c.2
+            );
+            out.push_str(&format!(
+                "    {{\"name\": \"{name}\", \"wall_us\": [{}, {}, {}], \"cpu_us\": [{}, {}, {}], \"quads\": {quads}, \"texts\": {texts}}}{}\n",
+                s.0,
+                s.1,
+                s.2,
+                c.0,
+                c.1,
+                c.2,
                 if i + 1 < driver::PHASES.len() { "," } else { "" }
             ));
         }
@@ -717,6 +734,7 @@ impl GraphView {
                 this.stats.layout_us.clear();
                 this.stats.tidy_us.clear();
                 this.stats.refresh_us.clear();
+                this.stats.refresh_cpu_us.clear();
             })
             .ok();
             let rounds = if kind == "fifty" { driver::ROUNDS } else { 2 };
@@ -748,9 +766,10 @@ impl GraphView {
                 // the subtree rounds are 8 s apart.
                 wait(if kind == "fifty" { 900 } else { 8000 }).await;
             }
-            let (bu, rb, tidy, all, n) = this
+            let (cpu, bu, rb, tidy, all, n) = this
                 .update(cx, |this, _| {
                     (
+                        driver::summary(&this.stats.refresh_cpu_us),
                         driver::summary(&this.stats.build_us),
                         driver::summary(&this.stats.layout_us),
                         driver::summary(&this.stats.tidy_us),
@@ -761,20 +780,27 @@ impl GraphView {
                 .unwrap_or_default();
             log::info!(
                 "perf: graph: {kind}: {n} refreshes: UI thread p50 {} µs, p95 {} µs, max {} µs \
-                 (adopt p95 {} µs, relayout p95 {} µs); build on a worker p50 {} µs, p95 {} µs",
+                 (CPU p50 {} µs, p95 {} µs, max {} µs; adopt p95 {} µs, relayout p95 {} µs); \
+                 build on a worker p50 {} µs, p95 {} µs",
                 all.0,
                 all.1,
                 all.2,
+                cpu.0,
+                cpu.1,
+                cpu.2,
                 rb.1,
                 tidy.1,
                 bu.0,
                 bu.1
             );
             out.push_str(&format!(
-                "  \"{kind}\": {{\"refreshes\": {n}, \"ui_us\": [{}, {}, {}], \"build_us\": [{}, {}, {}], \"adopt_us\": [{}, {}, {}], \"relayout_us\": [{}, {}, {}]}}{}\n",
+                "  \"{kind}\": {{\"refreshes\": {n}, \"ui_us\": [{}, {}, {}], \"ui_cpu_us\": [{}, {}, {}], \"build_us\": [{}, {}, {}], \"adopt_us\": [{}, {}, {}], \"relayout_us\": [{}, {}, {}]}}{}\n",
                 all.0,
                 all.1,
                 all.2,
+                cpu.0,
+                cpu.1,
+                cpu.2,
                 bu.0,
                 bu.1,
                 bu.2,
@@ -869,6 +895,7 @@ impl GraphView {
             }
         }
         let t0 = Instant::now();
+        let c0 = driver::cpu_now();
         let fresh_tree = tp != self.tree_ptr;
         if self.active && fresh_tree {
             self.maybe_expand_all(cx);
@@ -894,6 +921,7 @@ impl GraphView {
         self.settle(tp, relight, cx);
         if fresh_tree && tp == self.tree_ptr && !self.model.is_empty() {
             GraphStats::push(&mut self.stats.refresh_us, t0.elapsed());
+            GraphStats::push(&mut self.stats.refresh_cpu_us, driver::cpu_since(c0));
         }
     }
 
@@ -975,11 +1003,13 @@ impl GraphView {
             return;
         }
         let t0 = Instant::now();
+        let c0 = driver::cpu_now();
         GraphStats::push(&mut self.stats.build_us, took);
         self.tree_ptr = tp;
         self.adopt(m, tree, cx);
         self.settle(tp, true, cx);
         GraphStats::push(&mut self.stats.refresh_us, t0.elapsed());
+        GraphStats::push(&mut self.stats.refresh_cpu_us, driver::cpu_since(c0));
         // A newer tree may be waiting (the next sync builds it).
         cx.notify();
     }
@@ -2852,6 +2882,7 @@ const HOVER_KEY_W: f32 = 96.;
 impl Render for GraphView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t0 = Instant::now();
+        let c0 = driver::cpu_now();
         self.sync(cx);
         let p = *design::colors(cx);
         let toolbar = self.toolbar(cx);
@@ -2862,6 +2893,7 @@ impl Render for GraphView {
         let weak = cx.entity().downgrade();
         let canvas = paint::GraphCanvas::new(cx.entity(), paint::Colors::of(&p));
         self.render_took = t0.elapsed();
+        self.render_cpu = driver::cpu_since(c0);
         div()
             .id("runtime-graph")
             .size_full()

@@ -408,6 +408,7 @@ impl GraphView {
         window: &mut Window,
     ) -> bool {
         let t0 = Instant::now();
+        let c0 = super::driver::cpu_now();
         self.paint.bounds = bounds;
         let size = Pt {
             x: f32::from(bounds.size.width),
@@ -594,6 +595,7 @@ impl GraphView {
         }
         self.stats.shaped = shaped;
         self.frame_prepaint = t0.elapsed();
+        self.prepaint_cpu = super::driver::cpu_since(c0);
         animating
     }
 
@@ -648,6 +650,7 @@ impl GraphView {
         let cam = self.cam;
         let z = cam.zoom;
         let now = Instant::now();
+        let c0 = super::driver::cpu_now();
         let mut quads = 0u32;
         let mut texts = 0u32;
         let scr = |p: Pt| -> Point<Pixels> {
@@ -852,6 +855,10 @@ impl GraphView {
         self.stats.texts = texts;
         let took = self.frame_prepaint + self.render_took + now.elapsed();
         super::GraphStats::push(&mut self.stats.frame_us, took);
+        if c0.is_some() {
+            let cpu = self.prepaint_cpu + self.render_cpu + super::driver::cpu_since(c0);
+            super::GraphStats::push(&mut self.stats.frame_cpu_us, cpu);
+        }
     }
 
     /// The colour of a node's kind (or its metric bucket when colouring is on).

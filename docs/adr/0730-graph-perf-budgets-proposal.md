@@ -48,25 +48,36 @@ They need a definition that can be measured, a fixture, and a driver.
 
 ## Measurements
 Agent measurements, informational (tickets §3.5). The host is an i7-11850H (8 cores, 16
-threads) with 32 GiB, shared with other lanes. The 1-minute load average was 29 to 80
-during these runs. Each run used a release build in Docker `iridis-linux-run:spike` under
-Xvfb 1440×900 (lavapipe). Full tables are in `docs/perf/e-06-graph.md`.
+threads) with 32 GiB, shared with other lanes. Each run used a release build in Docker
+`iridis-linux-run:spike` under Xvfb 1440×900 (lavapipe), with Elixir 1.20.5 / OTP 29.2.
+The driver records wall time and, on Linux, the UI thread's CPU time
+(`CLOCK_THREAD_CPUTIME_ID`). CPU time is the work itself; wall time also counts the
+scheduler taking the thread away on a busy host. Full tables, and the earlier runs at
+load 30 to 80, are in `docs/perf/e-06-graph.md`.
 
-| Metric | p50 | p95 | Proposed |
-|---|---|---|---|
-| frame, *dots* | 0.29 ms | 0.32 ms | |
-| frame, *cards* | 0.33 ms | 0.36 ms | |
-| frame, *text* | 0.38 ms | 0.46 ms | |
-| frame, *sweep* (worst) | 0.31 ms | 1.18 ms | ≤ 8 ms |
-| layout, 50 nodes changed (UI thread) | 1.85 ms | 6.6 ms at load 63–80 | ≤ 4 ms |
-| layout, the 10,000-worker subtree restarted (UI thread) | 1.7 ms | 2.0 ms | |
-| model build on the worker, 50 nodes changed | 7.5 ms | 20.7 ms at load 63–80 | none |
+Final run, with 10,018 nodes in the model and the 1-minute load average falling from 43
+to 22:
 
-- The frame phases are far inside 8 ms, even on this loaded host.
-- The layout p95 is above 4 ms only in the run at load 63 to 80. Its p50 is 1.9 ms. The
-  relayout part is 0.4 to 0.7 ms at p50 and reaches 5.7 ms only at p95 under that
-  load. The proposal keeps 4 ms. It should be confirmed on the perf machine when it is
-  not shared, as the P-07 numbers were.
+| Metric | p50 | p95 | max | Proposed |
+|---|---|---|---|---|
+| frame, *dots* | 0.19 ms | 0.30 ms | 0.41 ms | |
+| frame, *cards* | 0.23 ms | 0.34 ms | 0.39 ms | |
+| frame, *text* | 0.28 ms | 0.41 ms | 0.91 ms | |
+| frame, *sweep* (worst) | 0.27 ms | **0.74 ms** | 1.62 ms | ≤ 8 ms |
+| layout, 50 nodes changed, UI thread, wall | 1.55 ms | **3.73 ms** | 4.86 ms | ≤ 4 ms |
+| the same, CPU | 1.55 ms | 2.47 ms | 3.03 ms | |
+| layout, the 10,000-worker subtree restarted, UI thread | 1.33 ms | 2.06 ms | 2.06 ms | |
+| model build on the worker, 50 nodes changed (not budgeted) | 4.2 ms | 9.4 ms | 9.7 ms | |
+
+- The frame phases are an order of magnitude inside 8 ms. In earlier runs at load 35 to
+  80 the worst phase's p95 stayed between 1.0 and 1.3 ms.
+- The layout's wall-time p95 depends on the load:
+  - 3.7 ms in the final run;
+  - 6.6 ms at load 63 to 80, and 24 ms in one run at load 62 to 67 (CPU time was not
+    recorded yet in those runs);
+  - CPU p95 2.5 ms in the final run.
+- The 4 ms proposal holds for the work. It should be confirmed on the perf machine when
+  it is not shared, as the P-07 numbers were.
 
 ## Proposed `perf/budgets.toml` change (protected path; for the lead)
 ```toml
@@ -74,8 +85,8 @@ Xvfb 1440×900 (lavapipe). Full tables are in `docs/perf/e-06-graph.md`.
 # (fixtures/otp with OTP_LAB_WORKERS=10000), release build: the graph canvas's prepaint +
 # paint + render per frame, every group page open, worst of four scripted camera phases
 # (dots, cards, text, a level-of-detail sweep; 240 frames each). Measured by
-# IRIDIS_PERF_GRAPH=measure (IRIDIS_PERF_GRAPH_CHILDREN=10000); E-06 measured p95 1.2 ms on
-# a shared host.
+# IRIDIS_PERF_GRAPH=measure (IRIDIS_PERF_GRAPH_CHILDREN=10000); E-06 measured p95 0.74 ms
+# (worst phase) on a shared host.
 [[budget]]
 metric = "runtime.graph.frame"
 fixture = "otp-lab-10k"
@@ -85,8 +96,8 @@ threshold = 8.0
 
 # Same VM and driver: UI-thread work from a refreshed tree to its new places (adopting the
 # model, tidy layout and placement, colours and search; the model build runs on a worker,
-# ADR 0733), over 30 refreshes that each start or stop 50 workers. E-06 measured p50 1.9 ms
-# and p95 6.6 ms at load 63–80; to be confirmed on an unshared host.
+# ADR 0733), over 30 refreshes that each start or stop 50 workers. E-06 measured p50 1.6 ms
+# and p95 3.7 ms (CPU p95 2.5 ms) on a shared host; to be confirmed on an unshared one.
 [[budget]]
 metric = "runtime.graph.layout"
 fixture = "otp-lab-10k"

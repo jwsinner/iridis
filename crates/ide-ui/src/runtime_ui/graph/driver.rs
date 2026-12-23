@@ -18,6 +18,7 @@
 //! for the run, so a 10,000-worker lab VM gives the graph 10,000 nodes.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 /// The driver's mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +89,32 @@ pub fn children_limit() -> Option<u32> {
 }
 
 /// Frames per camera phase of `measure`.
+/// This thread's CPU time while a driver runs (Linux), so the measured work does not
+/// include the time a shared host's scheduler took the thread away; `None` otherwise.
+pub fn cpu_now() -> Option<Duration> {
+    mode()?;
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime writes the one timespec it is given, which we own.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+            return Some(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32));
+        }
+    }
+    None
+}
+
+/// CPU time since `start` ([`cpu_now`]); zero without a driver.
+pub fn cpu_since(start: Option<Duration>) -> Duration {
+    match (start, cpu_now()) {
+        (Some(a), Some(b)) => b.saturating_sub(a),
+        _ => Duration::ZERO,
+    }
+}
+
 /// "Fifty" refresh rounds of the `measure` driver.
 pub const ROUNDS: usize = 30;
 

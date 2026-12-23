@@ -50,8 +50,9 @@ lanes. Full numbers are in `docs/perf/e-06-graph.md`.
   - before: p50 2.6 ms at load 15;
   - after: p50 1.5 ms (p95 2.3) at load 22, and p50 3.4 ms (p95 3.9 to 4.4) at load 40.
 - **In the GUI, a refresh that adds or removes 50 workers:**
-  - before: 5 to 11 ms on the UI thread;
-  - after: UI-thread p50 1.9 ms; the build runs on the worker.
+  - before: 5 to 11 ms on the UI thread, under load 35 to 60;
+  - after: UI-thread p50 1.6 ms and p95 3.7 ms (CPU p95 2.5 ms), under load 43 to 22.
+    The build itself, p50 4.2 ms, runs on the worker.
 
 ## Alternatives considered
 - **An incremental model** (patching only the changed supervisor's span). The forest's
