@@ -42,6 +42,9 @@ pub const CAP_SCRATCH: u64 = 128;
 /// TRACE_START, TRACE_STOP, TRACE_READ; C-20, ADR 0640). Every helper on OTP 27+ sends it
 /// (trace sessions); the host sends the requests only for a trusted folder ([`super::live`]).
 pub const CAP_LIVE: u64 = 256;
+/// Capability bit: readable output's Logger handler (LOG_START, LOG_READ, LOG_STOP; O-01,
+/// ADR 0797). Every helper sends it ([`super::log`]).
+pub const CAP_LOG: u64 = 512;
 /// Incremental PROCESSES streams per session (`0..STREAMS`).
 pub const STREAMS: u8 = 16;
 /// How long the helper may take for a process-list refresh before it gives up itself.
@@ -83,6 +86,17 @@ pub mod method {
     pub const TRACE_STOP: u16 = 0x0364;
     /// Read a call trace's changed entries (long poll).
     pub const TRACE_READ: u16 = 0x0365;
+    /// Install readable output's Logger handler (O-01; `0x03E0..=0x03EF`: log methods,
+    /// capability bit 9, ADR 0797).
+    pub const LOG_START: u16 = 0x03E0;
+    /// Records after a sequence number (long poll).
+    pub const LOG_READ: u16 = 0x03E1;
+    /// Remove the handler.
+    pub const LOG_STOP: u16 = 0x03E2;
+    /// First log method (the range is outside DEBUG's, ADR 0797).
+    pub const LOG_FIRST: u16 = 0x03E0;
+    /// Last log method.
+    pub const LOG_LAST: u16 = 0x03EF;
     /// Event: a node connected.
     pub const EV_NODE_UP: u16 = 0x0201;
     /// Event: a node disconnected.

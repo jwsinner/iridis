@@ -28,8 +28,9 @@ pub const RESTORE_VAR: &str = "IRIDIS_RUNTIME_ERL_AFLAGS";
 
 /// The committed beams (compiled by OTP 27's `erlc +deterministic`): the helper, the
 /// debug engine (`iridis_dbg*`, loaded at boot, started only on a DEBUG request; ADR 0525)
-/// and the macro viewer's scratch module (enabled only in a scratch VM; ADR 0500).
-pub const BEAMS: [(&str, &[u8]); 19] = [
+/// and the macro viewer's scratch module (enabled only in a scratch VM; ADR 0500), and
+/// readable output's Logger handler (O-01; ADR 0797).
+pub const BEAMS: [(&str, &[u8]); 20] = [
     (
         "iridis_dbg.beam",
         include_bytes!("../../../../helper/ebin/iridis_dbg.beam"),
@@ -105,6 +106,10 @@ pub const BEAMS: [(&str, &[u8]); 19] = [
     (
         "iridis_helper_live.beam",
         include_bytes!("../../../../helper/ebin/iridis_helper_live.beam"),
+    ),
+    (
+        "iridis_helper_log.beam",
+        include_bytes!("../../../../helper/ebin/iridis_helper_log.beam"),
     ),
 ];
 

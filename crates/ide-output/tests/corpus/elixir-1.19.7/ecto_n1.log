@@ -1,0 +1,52 @@
+05:37:16.636 [error] `inotify-tools` is needed to run `file_system` for your system, check https://github.com/rvoicilas/inotify-tools/wiki for more information about how to install it. If it's already installed but not be found, appoint executable file with `config.exs` or `FILESYSTEM_FSINOTIFY_EXECUTABLE_FILE` env.
+05:37:16.642 [warning] Not able to start file_system worker, reason: {:error, :fs_inotify_bootstrap_error}
+05:37:16.642 [warning] Could not start Phoenix live-reload because we cannot listen to the file system.
+You don't need to worry! This is an optional feature used during development to
+refresh your browser when you save files and it does not affect production.
+
+05:37:16.736 [info] Running ShopWeb.Endpoint with Bandit 1.16.0 at 127.0.0.1:45713 (http)
+05:37:16.737 [info] Access ShopWeb.Endpoint at http://localhost:45713
+05:37:17.348 request_id=GPPLU9--oWwsZ5QAABeH [info] GET /api/store/n1
+05:37:17.365 request_id=GPPLU9--oWwsZ5QAABeH [debug] Processing with ShopWeb.StoreController.n1/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:37:17.386 request_id=GPPLU9--oWwsZ5QAABeH [debug] QUERY OK source="products" db=3.5ms decode=0.8ms queue=0.6ms idle=650.4ms
+SELECT p0."id", p0."name", p0."price_cents", p0."inserted_at", p0."updated_at" FROM "products" AS p0 ORDER BY p0."id" LIMIT $1 [5]
+[90m↳ Shop.Store.products_with_reviews_n1/1, at: lib/shop/store.ex:15[0m
+05:37:17.394 request_id=GPPLU9--oWwsZ5QAABeH [debug] QUERY OK source="reviews" db=0.6ms queue=0.9ms idle=666.7ms
+SELECT r0."id", r0."rating", r0."body", r0."product_id", r0."inserted_at", r0."updated_at" FROM "reviews" AS r0 WHERE (r0."product_id" = $1) ORDER BY r0."id" [1]
+[90m↳ anonymous fn/1 in Shop.Store.products_with_reviews_n1/1, at: lib/shop/store.ex:15[0m
+05:37:17.395 request_id=GPPLU9--oWwsZ5QAABeH [debug] QUERY OK source="reviews" db=0.9ms idle=668.5ms
+SELECT r0."id", r0."rating", r0."body", r0."product_id", r0."inserted_at", r0."updated_at" FROM "reviews" AS r0 WHERE (r0."product_id" = $1) ORDER BY r0."id" [2]
+[90m↳ anonymous fn/1 in Shop.Store.products_with_reviews_n1/1, at: lib/shop/store.ex:15[0m
+05:37:17.396 request_id=GPPLU9--oWwsZ5QAABeH [debug] QUERY OK source="reviews" db=1.3ms idle=669.7ms
+SELECT r0."id", r0."rating", r0."body", r0."product_id", r0."inserted_at", r0."updated_at" FROM "reviews" AS r0 WHERE (r0."product_id" = $1) ORDER BY r0."id" [3]
+[90m↳ anonymous fn/1 in Shop.Store.products_with_reviews_n1/1, at: lib/shop/store.ex:15[0m
+05:37:17.398 request_id=GPPLU9--oWwsZ5QAABeH [debug] QUERY OK source="reviews" db=0.8ms idle=671.2ms
+SELECT r0."id", r0."rating", r0."body", r0."product_id", r0."inserted_at", r0."updated_at" FROM "reviews" AS r0 WHERE (r0."product_id" = $1) ORDER BY r0."id" [4]
+[90m↳ anonymous fn/1 in Shop.Store.products_with_reviews_n1/1, at: lib/shop/store.ex:15[0m
+05:37:17.398 request_id=GPPLU9--oWwsZ5QAABeH [debug] QUERY OK source="reviews" db=0.5ms idle=17.7ms
+SELECT r0."id", r0."rating", r0."body", r0."product_id", r0."inserted_at", r0."updated_at" FROM "reviews" AS r0 WHERE (r0."product_id" = $1) ORDER BY r0."id" [5]
+[90m↳ anonymous fn/1 in Shop.Store.products_with_reviews_n1/1, at: lib/shop/store.ex:15[0m
+05:37:17.404 request_id=GPPLU9--oWwsZ5QAABeH [info] Sent 200 in 56ms
+05:37:17.829 request_id=GPPLU_x4GChVR2QAABkH [info] GET /api/store/preload
+05:37:17.829 request_id=GPPLU_x4GChVR2QAABkH [debug] Processing with ShopWeb.StoreController.preload/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:37:17.830 request_id=GPPLU_x4GChVR2QAABkH [debug] QUERY OK source="products" db=0.7ms idle=435.6ms
+SELECT p0."id", p0."name", p0."price_cents", p0."inserted_at", p0."updated_at" FROM "products" AS p0 ORDER BY p0."id" LIMIT $1 [5]
+[90m↳ ShopWeb.StoreController.preload/2, at: lib/shop_web/controllers/o01_controllers.ex:43[0m
+05:37:17.839 request_id=GPPLU_x4GChVR2QAABkH [debug] QUERY OK source="reviews" db=0.3ms queue=0.5ms idle=442.8ms
+SELECT r0."id", r0."rating", r0."body", r0."product_id", r0."inserted_at", r0."updated_at", r0."product_id" FROM "reviews" AS r0 WHERE (r0."product_id" = ANY($1)) ORDER BY r0."product_id" [[5, 4, 3, 2, 1]]
+[90m↳ ShopWeb.StoreController.preload/2, at: lib/shop_web/controllers/o01_controllers.ex:43[0m
+05:37:17.839 request_id=GPPLU_x4GChVR2QAABkH [info] Sent 200 in 9ms
+05:37:18.259 request_id=GPPLVBYgh4xaYc4AABoH [info] GET /api/store/join
+05:37:18.260 request_id=GPPLVBYgh4xaYc4AABoH [debug] Processing with ShopWeb.StoreController.join/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:37:18.265 request_id=GPPLVBYgh4xaYc4AABoH [debug] QUERY OK source="products" db=0.5ms queue=0.6ms idle=867.2ms
+SELECT p0."id", p0."name", p0."price_cents", p0."inserted_at", p0."updated_at", r1."id", r1."rating", r1."body", r1."product_id", r1."inserted_at", r1."updated_at" FROM "products" AS p0 LEFT OUTER JOIN "reviews" AS r1 ON r1."product_id" = p0."id" WHERE (p0."id" IN (SELECT sp0."id" FROM "products" AS sp0 ORDER BY sp0."id" LIMIT $1)) ORDER BY p0."id", r1."id" [5]
+[90m↳ ShopWeb.StoreController.join/2, at: lib/shop_web/controllers/o01_controllers.ex:44[0m
+05:37:18.265 request_id=GPPLVBYgh4xaYc4AABoH [info] Sent 200 in 5ms
+05:37:19.177 [notice] SIGTERM received - shutting down
+

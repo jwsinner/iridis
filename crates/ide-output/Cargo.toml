@@ -1,0 +1,27 @@
+[package]
+name = "ide-output"
+description = "Readable output (O-01): entries recognised from console, job and test output, folded traces and terms, crash cards, request groups, filters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# D-03's frame classification (`FrameContext`, `FrameClass`; ADR 0254).
+ide-exunit = { path = "../ide-exunit" }
+# N-01's explanation records (`explain`, `Topic`; ADR 0694).
+ide-mix = { path = "../ide-mix" }
+# The helper's term tree and the lazy `TermView` (ADRs 0294, 0577), and the Logger handler's
+# requests (O-01).
+ide-runtime = { path = "../ide-runtime" }
+
+[dev-dependencies]
+ide-proc = { path = "../ide-proc" }
+
+[[bench]]
+name = "flood"
+harness = false
+
+[lints]
+workspace = true

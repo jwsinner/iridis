@@ -1,0 +1,262 @@
+05:40:22.580 [info] Application logger started at :nonode@nohost
+05:40:22.595 [info] Child :ttb_autostart of Supervisor :runtime_tools_sup started
+Pid: #PID<0.177.0>
+Start Call: :ttb_autostart.start_link()
+Restart: :temporary
+Shutdown: 3000
+Type: :worker
+05:40:22.595 [info] Application runtime_tools started at :nonode@nohost
+05:40:22.595 [info] Application eex started at :nonode@nohost
+05:40:22.595 [info] Application mime started at :nonode@nohost
+05:40:22.596 [info] Child Agent of Supervisor Plug.Crypto.Application started
+Pid: #PID<0.181.0>
+Start Call: Agent.start_link(#Function<0.25369511/0 in Plug.Crypto.Application.start_crypto_keys>)
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:22.596 [info] Application plug_crypto started at :nonode@nohost
+05:40:22.598 [info] Child :telemetry_handler_table of Supervisor :telemetry_sup started
+Pid: #PID<0.185.0>
+Start Call: :telemetry_handler_table.start_link()
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:22.599 [info] Application telemetry started at :nonode@nohost
+05:40:22.602 [info] Child Plug.Upload.Terminator of Supervisor Plug.Upload.Supervisor started
+Pid: #PID<0.190.0>
+Start Call: Plug.Upload.Terminator.start_link([])
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:22.824 [info] Running ShopWeb.Endpoint with Bandit 1.16.0 at 127.0.0.1:42277 (http)
+05:40:22.824 [info] Child {ShopWeb.Endpoint, :http} of Supervisor ShopWeb.Endpoint started
+Pid: #PID<0.316.0>
+Start Call: Bandit.start_link([plug: {Phoenix.Endpoint.SyncCodeReloadPlug, {ShopWeb.Endpoint, []}}, display_plug: ShopWeb.Endpoint, scheme: :http, otp_app: :shop, ip: {127, 0, 0, 1}, port: 42277])
+Restart: :permanent
+Shutdown: :infinity
+Type: :supervisor
+05:40:22.825 [info] Child {:terminator, Phoenix.LiveReloader.Socket} of Supervisor ShopWeb.Endpoint started
+Pid: #PID<0.620.0>
+Start Call: Phoenix.Socket.PoolDrainer.start_link({ShopWeb.Endpoint, Phoenix.LiveReloader.Socket, [log: false, endpoint: ShopWeb.Endpoint, drainer: []]})
+Restart: :permanent
+Shutdown: 30000
+Type: :worker
+05:40:22.825 [info] Child {:terminator, Phoenix.LiveView.Socket} of Supervisor ShopWeb.Endpoint started
+Pid: #PID<0.621.0>
+Start Call: Phoenix.Socket.PoolDrainer.start_link({ShopWeb.Endpoint, Phoenix.LiveView.Socket, [endpoint: ShopWeb.Endpoint, websocket: [connect_info: [session: [store: :cookie, key: "_shop_key", signing_salt: "iridis", same_site: "Lax"]]], longpoll: [connect_info: [session: [store: :cookie, key: "_shop_key", signing_salt: "iridis", same_site: "Lax"]]], drainer: []]})
+Restart: :permanent
+Shutdown: 30000
+Type: :worker
+05:40:22.826 [info] Access ShopWeb.Endpoint at http://localhost:42277
+05:40:22.826 [info] Child ShopWeb.Endpoint of Supervisor Shop.Supervisor started
+Pid: #PID<0.280.0>
+Start Call: ShopWeb.Endpoint.start_link([])
+Restart: :permanent
+Shutdown: :infinity
+Type: :supervisor
+05:40:22.826 [info] Application shop started at :nonode@nohost
+05:40:23.446 request_id=GPPLfzQXIhAJv6MAABeH [info] GET /api/cart
+05:40:23.462 request_id=GPPLfzQXIhAJv6MAABeH [debug] Processing with ShopWeb.CartController.show/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:40:23.468 request_id=GPPLfzQXIhAJv6MAABeH [info] Sent 200 in 21ms
+05:40:23.890 request_id=GPPLf06NRKBldpsAAAAF [info] GET /api/cart/crash/coupon
+05:40:23.890 request_id=GPPLf06NRKBldpsAAAAF [debug] Processing with ShopWeb.CartController.crash/2
+  Parameters: %{"kind" => "coupon"}
+  Pipelines: [:api]
+05:40:23.890 request_id=GPPLf06NRKBldpsAAAAF [info] Sent 200 in 159µs
+05:40:23.892 [error] GenServer Shop.Cart terminating
+** (RuntimeError) coupon "WINTER25" has expired
+    (shop 0.1.0) lib/shop/orders.ex:10: Shop.Pricing.coupon!/2
+    (shop 0.1.0) lib/shop/cart.ex:62: Shop.Cart.handle_cast/2
+    (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message: {:"$gen_cast", {:apply_coupon, "WINTER25"}}
+State: %Shop.Cart.State{id: "cart-7c1f", owner: %Shop.Cart.Owner{id: 42, email: "alice@example.com", name: "Alice Example", password: "O01CANARY-pass-22b8", roles: [:customer, :beta], address: %{line1: "1 Example Street", city: "Springfield", country: "GB"}}, api_token: "O01CANARY-state-7f3a", settings: %{flags: %{express_checkout: true, gift_wrap: false}, currency: "EUR", storage: %{pool: 5, database_url: "ecto://shop:O01CANARY-url-91c2@localhost/shop_dev"}, locale: "en-GB"}, totals: %{discount: nil, subtotal_cents: 0, tax: %{rate: 0.2, region: "EU"}}, items: [%{tags: [], price_cents: 206, sku: "SKU-0001", qty: 2}, %{tags: [], price_cents: 213, sku: "SKU-0002", qty: 3}, %{tags: ["sale"], price_cents: 220, sku: "SKU-0003", qty: 4}, %{tags: [], price_cents: 227, sku: "SKU-0004", qty: 5}, %{tags: [], price_cents: 234, sku: "SKU-0005", qty: 1}, %{tags: ["sale"], price_cents: 241, sku: "SKU-0006", qty: 2}, %{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, %{tags: [], price_cents: 255, sku: "SKU-0008", qty: 4}, %{tags: ["sale"], price_cents: 262, sku: "SKU-0009", qty: 5}, %{tags: [], price_cents: 269, sku: "SKU-0010", qty: 1}, %{tags: [], price_cents: 276, sku: "SKU-0011", qty: 2}, %{tags: ["sale"], price_cents: 283, sku: "SKU-0012", qty: 3}, %{tags: [], price_cents: 290, sku: "SKU-0013", qty: 4}, %{...}, ...]}
+05:40:23.895 [error] Process Shop.Cart (#PID<0.279.0>) terminating
+** (RuntimeError) coupon "WINTER25" has expired
+    (shop 0.1.0) lib/shop/orders.ex:10: Shop.Pricing.coupon!/2
+    (shop 0.1.0) lib/shop/cart.ex:62: Shop.Cart.handle_cast/2
+    (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Initial Call: Shop.Cart.init/1
+Ancestors: [Shop.Supervisor, #PID<0.268.0>]
+Message Queue Length: 0
+Messages: []
+Links: [#PID<0.269.0>]
+Dictionary: []
+Trapping Exits: false
+Status: :running
+Heap Size: 17731
+Stack Size: 29
+Reductions: 43794
+05:40:23.895 [error] Child Shop.Cart of Supervisor Shop.Supervisor terminated
+** (exit) an exception was raised:
+    ** (RuntimeError) coupon "WINTER25" has expired
+        (shop 0.1.0) lib/shop/orders.ex:10: Shop.Pricing.coupon!/2
+        (shop 0.1.0) lib/shop/cart.ex:62: Shop.Cart.handle_cast/2
+        (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+        (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+        (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Pid: #PID<0.279.0>
+Start Call: Shop.Cart.start_link([])
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:23.896 [info] Child Shop.Cart of Supervisor Shop.Supervisor started
+Pid: #PID<0.636.0>
+Start Call: Shop.Cart.start_link([])
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:25.312 request_id=GPPLf6NP7H1DfjkAAABF [info] GET /api/cart/crash/remove
+05:40:25.312 request_id=GPPLf6NP7H1DfjkAAABF [debug] Processing with ShopWeb.CartController.crash/2
+  Parameters: %{"kind" => "remove"}
+  Pipelines: [:api]
+05:40:25.312 [error] GenServer Shop.Cart terminating
+** (MatchError) no match of right hand side value:
+
+    :error
+
+    (shop 0.1.0) lib/shop/cart.ex:73: Shop.Cart.handle_call/3
+    (stdlib 7.3.0.4) gen_server.erl:2470: :gen_server.try_handle_call/4
+    (stdlib 7.3.0.4) gen_server.erl:2499: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message (from #PID<0.637.0>): {:remove_item, "SKU-9999"}
+State: %Shop.Cart.State{id: "cart-7c1f", owner: %Shop.Cart.Owner{id: 42, email: "alice@example.com", name: "Alice Example", password: "O01CANARY-pass-22b8", roles: [:customer, :beta], address: %{line1: "1 Example Street", city: "Springfield", country: "GB"}}, api_token: "O01CANARY-state-7f3a", settings: %{flags: %{express_checkout: true, gift_wrap: false}, currency: "EUR", storage: %{pool: 5, database_url: "ecto://shop:O01CANARY-url-91c2@localhost/shop_dev"}, locale: "en-GB"}, totals: %{discount: nil, subtotal_cents: 0, tax: %{rate: 0.2, region: "EU"}}, items: [%{tags: [], price_cents: 206, sku: "SKU-0001", qty: 2}, %{tags: [], price_cents: 213, sku: "SKU-0002", qty: 3}, %{tags: ["sale"], price_cents: 220, sku: "SKU-0003", qty: 4}, %{tags: [], price_cents: 227, sku: "SKU-0004", qty: 5}, %{tags: [], price_cents: 234, sku: "SKU-0005", qty: 1}, %{tags: ["sale"], price_cents: 241, sku: "SKU-0006", qty: 2}, %{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, %{tags: [], price_cents: 255, sku: "SKU-0008", qty: 4}, %{tags: ["sale"], price_cents: 262, sku: "SKU-0009", qty: 5}, %{tags: [], price_cents: 269, sku: "SKU-0010", qty: 1}, %{tags: [], price_cents: 276, sku: "SKU-0011", qty: 2}, %{tags: ["sale"], price_cents: 283, sku: "SKU-0012", qty: 3}, %{tags: [], price_cents: 290, sku: "SKU-0013", qty: 4}, %{...}, ...]}
+Client #PID<0.637.0> is alive
+
+    (stdlib 7.3.0.4) gen.erl:262: :gen.do_call/4
+    (elixir 1.19.7) lib/gen_server.ex:1139: GenServer.call/3
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:33: ShopWeb.CartController.crash/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.action/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.phoenix_controller_pipeline/2
+    (phoenix 1.8.19) lib/phoenix/router.ex:428: Phoenix.Router.__call__/5
+    (shop 0.1.0) lib/shop_web/endpoint.ex:1: ShopWeb.Endpoint.plug_builder_call/2
+    (shop 0.1.0) deps/plug/lib/plug/debugger.ex:155: ShopWeb.Endpoint."call (overridable 3)"/2
+05:40:25.315 [error] Process Shop.Cart (#PID<0.636.0>) terminating
+** (MatchError) no match of right hand side value:
+
+    :error
+
+    (shop 0.1.0) lib/shop/cart.ex:73: Shop.Cart.handle_call/3
+    (stdlib 7.3.0.4) gen_server.erl:2470: :gen_server.try_handle_call/4
+    (stdlib 7.3.0.4) gen_server.erl:2499: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Initial Call: Shop.Cart.init/1
+Ancestors: [Shop.Supervisor, #PID<0.268.0>]
+Message Queue Length: 0
+Messages: []
+Links: [#PID<0.269.0>]
+Dictionary: []
+Trapping Exits: false
+Status: :running
+Heap Size: 17731
+Stack Size: 29
+Reductions: 52816
+05:40:25.315 [error] Child Shop.Cart of Supervisor Shop.Supervisor terminated
+** (exit) an exception was raised:
+    ** (MatchError) no match of right hand side value:
+
+    :error
+
+        (shop 0.1.0) lib/shop/cart.ex:73: Shop.Cart.handle_call/3
+        (stdlib 7.3.0.4) gen_server.erl:2470: :gen_server.try_handle_call/4
+        (stdlib 7.3.0.4) gen_server.erl:2499: :gen_server.handle_msg/3
+        (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Pid: #PID<0.636.0>
+Start Call: Shop.Cart.start_link([])
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:25.315 [info] Child Shop.Cart of Supervisor Shop.Supervisor started
+Pid: #PID<0.644.0>
+Start Call: Shop.Cart.start_link([])
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:25.332 request_id=GPPLf6NP7H1DfjkAAABF [error] ** (exit) exited in: GenServer.call(Shop.Cart, {:remove_item, "SKU-9999"}, 5000)
+    ** (EXIT) an exception was raised:
+        ** (MatchError) no match of right hand side value:
+
+    :error
+
+            (shop 0.1.0) lib/shop/cart.ex:73: Shop.Cart.handle_call/3
+            (stdlib 7.3.0.4) gen_server.erl:2470: :gen_server.try_handle_call/4
+            (stdlib 7.3.0.4) gen_server.erl:2499: :gen_server.handle_msg/3
+            (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+    (elixir 1.19.7) lib/gen_server.ex:1142: GenServer.call/3
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:33: ShopWeb.CartController.crash/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.action/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.phoenix_controller_pipeline/2
+    (phoenix 1.8.19) lib/phoenix/router.ex:428: Phoenix.Router.__call__/5
+    (shop 0.1.0) lib/shop_web/endpoint.ex:1: ShopWeb.Endpoint.plug_builder_call/2
+    (shop 0.1.0) deps/plug/lib/plug/debugger.ex:155: ShopWeb.Endpoint."call (overridable 3)"/2
+    (shop 0.1.0) lib/shop_web/endpoint.ex:1: ShopWeb.Endpoint.call/2
+
+05:40:26.747 request_id=GPPLf_jan4k4DzYAAAFF [info] GET /api/cart/crash/quantity
+05:40:26.747 request_id=GPPLf_jan4k4DzYAAAFF [debug] Processing with ShopWeb.CartController.crash/2
+  Parameters: %{"kind" => "quantity"}
+  Pipelines: [:api]
+05:40:26.747 request_id=GPPLf_jan4k4DzYAAAFF [info] Sent 200 in 155µs
+05:40:26.747 [error] GenServer Shop.Cart terminating
+** (FunctionClauseError) no function clause matching in Shop.Pricing.with_quantity/2
+    (shop 0.1.0) lib/shop/orders.ex:7: Shop.Pricing.with_quantity(%{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, -1)
+    (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+    (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+    (shop 0.1.0) lib/shop/cart.ex:67: Shop.Cart.handle_cast/2
+    (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message: {:"$gen_cast", {:set_quantity, "SKU-0007", -1}}
+State: %Shop.Cart.State{id: "cart-7c1f", owner: %Shop.Cart.Owner{id: 42, email: "alice@example.com", name: "Alice Example", password: "O01CANARY-pass-22b8", roles: [:customer, :beta], address: %{line1: "1 Example Street", city: "Springfield", country: "GB"}}, api_token: "O01CANARY-state-7f3a", settings: %{flags: %{express_checkout: true, gift_wrap: false}, currency: "EUR", storage: %{pool: 5, database_url: "ecto://shop:O01CANARY-url-91c2@localhost/shop_dev"}, locale: "en-GB"}, totals: %{discount: nil, subtotal_cents: 0, tax: %{rate: 0.2, region: "EU"}}, items: [%{tags: [], price_cents: 206, sku: "SKU-0001", qty: 2}, %{tags: [], price_cents: 213, sku: "SKU-0002", qty: 3}, %{tags: ["sale"], price_cents: 220, sku: "SKU-0003", qty: 4}, %{tags: [], price_cents: 227, sku: "SKU-0004", qty: 5}, %{tags: [], price_cents: 234, sku: "SKU-0005", qty: 1}, %{tags: ["sale"], price_cents: 241, sku: "SKU-0006", qty: 2}, %{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, %{tags: [], price_cents: 255, sku: "SKU-0008", qty: 4}, %{tags: ["sale"], price_cents: 262, sku: "SKU-0009", qty: 5}, %{tags: [], price_cents: 269, sku: "SKU-0010", qty: 1}, %{tags: [], price_cents: 276, sku: "SKU-0011", qty: 2}, %{tags: ["sale"], price_cents: 283, sku: "SKU-0012", qty: 3}, %{tags: [], price_cents: 290, sku: "SKU-0013", qty: 4}, %{...}, ...]}
+05:40:26.749 [error] Process Shop.Cart (#PID<0.644.0>) terminating
+** (FunctionClauseError) no function clause matching in Shop.Pricing.with_quantity/2
+    (shop 0.1.0) lib/shop/orders.ex:7: Shop.Pricing.with_quantity(%{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, -1)
+    (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+    (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+    (shop 0.1.0) lib/shop/cart.ex:67: Shop.Cart.handle_cast/2
+    (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Initial Call: Shop.Cart.init/1
+Ancestors: [Shop.Supervisor, #PID<0.268.0>]
+Message Queue Length: 0
+Messages: []
+Links: [#PID<0.269.0>]
+Dictionary: []
+Trapping Exits: false
+Status: :running
+Heap Size: 17731
+Stack Size: 29
+Reductions: 45009
+05:40:26.750 [error] Child Shop.Cart of Supervisor Shop.Supervisor terminated
+** (exit) an exception was raised:
+    ** (FunctionClauseError) no function clause matching in Shop.Pricing.with_quantity/2
+        (shop 0.1.0) lib/shop/orders.ex:7: Shop.Pricing.with_quantity(%{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, -1)
+        (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+        (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+        (shop 0.1.0) lib/shop/cart.ex:67: Shop.Cart.handle_cast/2
+        (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+        (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+        (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Pid: #PID<0.644.0>
+Start Call: Shop.Cart.start_link([])
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:26.750 [info] Child Shop.Cart of Supervisor Shop.Supervisor started
+Pid: #PID<0.652.0>
+Start Call: Shop.Cart.start_link([])
+Restart: :permanent
+Shutdown: 5000
+Type: :worker
+05:40:28.168 request_id=GPPLgE2SdEpDpzwAAAJF [info] GET /api/cart
+05:40:28.168 request_id=GPPLgE2SdEpDpzwAAAJF [debug] Processing with ShopWeb.CartController.show/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:40:28.168 request_id=GPPLgE2SdEpDpzwAAAJF [info] Sent 200 in 175µs
+05:40:29.073 [notice] SIGTERM received - shutting down
+

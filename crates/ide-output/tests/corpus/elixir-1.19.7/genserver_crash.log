@@ -1,0 +1,94 @@
+05:40:14.242 [error] `inotify-tools` is needed to run `file_system` for your system, check https://github.com/rvoicilas/inotify-tools/wiki for more information about how to install it. If it's already installed but not be found, appoint executable file with `config.exs` or `FILESYSTEM_FSINOTIFY_EXECUTABLE_FILE` env.
+05:40:14.247 [warning] Not able to start file_system worker, reason: {:error, :fs_inotify_bootstrap_error}
+05:40:14.247 [warning] Could not start Phoenix live-reload because we cannot listen to the file system.
+You don't need to worry! This is an optional feature used during development to
+refresh your browser when you save files and it does not affect production.
+
+05:40:14.282 [info] Running ShopWeb.Endpoint with Bandit 1.16.0 at 127.0.0.1:41455 (http)
+05:40:14.283 [info] Access ShopWeb.Endpoint at http://localhost:41455
+05:40:14.836 request_id=GPPLfTLf1QIJv6MAAAAN [info] GET /api/cart
+05:40:14.854 request_id=GPPLfTLf1QIJv6MAAAAN [debug] Processing with ShopWeb.CartController.show/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:40:14.861 request_id=GPPLfTLf1QIJv6MAAAAN [info] Sent 200 in 24ms
+05:40:15.282 request_id=GPPLfU2BCthldpsAAADD [info] GET /api/cart/crash/coupon
+05:40:15.283 request_id=GPPLfU2BCthldpsAAADD [debug] Processing with ShopWeb.CartController.crash/2
+  Parameters: %{"kind" => "coupon"}
+  Pipelines: [:api]
+05:40:15.284 request_id=GPPLfU2BCthldpsAAADD [info] Sent 200 in 1ms
+05:40:15.287 [error] GenServer Shop.Cart terminating
+** (RuntimeError) coupon "WINTER25" has expired
+    (shop 0.1.0) lib/shop/orders.ex:10: Shop.Pricing.coupon!/2
+    (shop 0.1.0) lib/shop/cart.ex:62: Shop.Cart.handle_cast/2
+    (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message: {:"$gen_cast", {:apply_coupon, "WINTER25"}}
+State: %Shop.Cart.State{id: "cart-7c1f", owner: %Shop.Cart.Owner{id: 42, email: "alice@example.com", name: "Alice Example", password: "O01CANARY-pass-22b8", roles: [:customer, :beta], address: %{line1: "1 Example Street", city: "Springfield", country: "GB"}}, api_token: "O01CANARY-state-7f3a", settings: %{flags: %{express_checkout: true, gift_wrap: false}, currency: "EUR", storage: %{pool: 5, database_url: "ecto://shop:O01CANARY-url-91c2@localhost/shop_dev"}, locale: "en-GB"}, totals: %{discount: nil, subtotal_cents: 0, tax: %{rate: 0.2, region: "EU"}}, items: [%{tags: [], price_cents: 206, sku: "SKU-0001", qty: 2}, %{tags: [], price_cents: 213, sku: "SKU-0002", qty: 3}, %{tags: ["sale"], price_cents: 220, sku: "SKU-0003", qty: 4}, %{tags: [], price_cents: 227, sku: "SKU-0004", qty: 5}, %{tags: [], price_cents: 234, sku: "SKU-0005", qty: 1}, %{tags: ["sale"], price_cents: 241, sku: "SKU-0006", qty: 2}, %{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, %{tags: [], price_cents: 255, sku: "SKU-0008", qty: 4}, %{tags: ["sale"], price_cents: 262, sku: "SKU-0009", qty: 5}, %{tags: [], price_cents: 269, sku: "SKU-0010", qty: 1}, %{tags: [], price_cents: 276, sku: "SKU-0011", qty: 2}, %{tags: ["sale"], price_cents: 283, sku: "SKU-0012", qty: 3}, %{tags: [], price_cents: 290, sku: "SKU-0013", qty: 4}, %{...}, ...]}
+05:40:16.704 request_id=GPPLfaJBe-dDfjkAAAAC [info] GET /api/cart/crash/remove
+05:40:16.704 request_id=GPPLfaJBe-dDfjkAAAAC [debug] Processing with ShopWeb.CartController.crash/2
+  Parameters: %{"kind" => "remove"}
+  Pipelines: [:api]
+05:40:16.704 [error] GenServer Shop.Cart terminating
+** (MatchError) no match of right hand side value:
+
+    :error
+
+    (shop 0.1.0) lib/shop/cart.ex:73: Shop.Cart.handle_call/3
+    (stdlib 7.3.0.4) gen_server.erl:2470: :gen_server.try_handle_call/4
+    (stdlib 7.3.0.4) gen_server.erl:2499: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message (from #PID<0.637.0>): {:remove_item, "SKU-9999"}
+State: %Shop.Cart.State{id: "cart-7c1f", owner: %Shop.Cart.Owner{id: 42, email: "alice@example.com", name: "Alice Example", password: "O01CANARY-pass-22b8", roles: [:customer, :beta], address: %{line1: "1 Example Street", city: "Springfield", country: "GB"}}, api_token: "O01CANARY-state-7f3a", settings: %{flags: %{express_checkout: true, gift_wrap: false}, currency: "EUR", storage: %{pool: 5, database_url: "ecto://shop:O01CANARY-url-91c2@localhost/shop_dev"}, locale: "en-GB"}, totals: %{discount: nil, subtotal_cents: 0, tax: %{rate: 0.2, region: "EU"}}, items: [%{tags: [], price_cents: 206, sku: "SKU-0001", qty: 2}, %{tags: [], price_cents: 213, sku: "SKU-0002", qty: 3}, %{tags: ["sale"], price_cents: 220, sku: "SKU-0003", qty: 4}, %{tags: [], price_cents: 227, sku: "SKU-0004", qty: 5}, %{tags: [], price_cents: 234, sku: "SKU-0005", qty: 1}, %{tags: ["sale"], price_cents: 241, sku: "SKU-0006", qty: 2}, %{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, %{tags: [], price_cents: 255, sku: "SKU-0008", qty: 4}, %{tags: ["sale"], price_cents: 262, sku: "SKU-0009", qty: 5}, %{tags: [], price_cents: 269, sku: "SKU-0010", qty: 1}, %{tags: [], price_cents: 276, sku: "SKU-0011", qty: 2}, %{tags: ["sale"], price_cents: 283, sku: "SKU-0012", qty: 3}, %{tags: [], price_cents: 290, sku: "SKU-0013", qty: 4}, %{...}, ...]}
+Client #PID<0.637.0> is alive
+
+    (stdlib 7.3.0.4) gen.erl:262: :gen.do_call/4
+    (elixir 1.19.7) lib/gen_server.ex:1139: GenServer.call/3
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:33: ShopWeb.CartController.crash/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.action/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.phoenix_controller_pipeline/2
+    (phoenix 1.8.19) lib/phoenix/router.ex:428: Phoenix.Router.__call__/5
+    (shop 0.1.0) lib/shop_web/endpoint.ex:1: ShopWeb.Endpoint.plug_builder_call/2
+    (shop 0.1.0) deps/plug/lib/plug/debugger.ex:155: ShopWeb.Endpoint."call (overridable 3)"/2
+05:40:16.725 request_id=GPPLfaJBe-dDfjkAAAAC [error] ** (exit) exited in: GenServer.call(Shop.Cart, {:remove_item, "SKU-9999"}, 5000)
+    ** (EXIT) an exception was raised:
+        ** (MatchError) no match of right hand side value:
+
+    :error
+
+            (shop 0.1.0) lib/shop/cart.ex:73: Shop.Cart.handle_call/3
+            (stdlib 7.3.0.4) gen_server.erl:2470: :gen_server.try_handle_call/4
+            (stdlib 7.3.0.4) gen_server.erl:2499: :gen_server.handle_msg/3
+            (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+    (elixir 1.19.7) lib/gen_server.ex:1142: GenServer.call/3
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:33: ShopWeb.CartController.crash/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.action/2
+    (shop 0.1.0) lib/shop_web/controllers/o01_controllers.ex:17: ShopWeb.CartController.phoenix_controller_pipeline/2
+    (phoenix 1.8.19) lib/phoenix/router.ex:428: Phoenix.Router.__call__/5
+    (shop 0.1.0) lib/shop_web/endpoint.ex:1: ShopWeb.Endpoint.plug_builder_call/2
+    (shop 0.1.0) deps/plug/lib/plug/debugger.ex:155: ShopWeb.Endpoint."call (overridable 3)"/2
+    (shop 0.1.0) lib/shop_web/endpoint.ex:1: ShopWeb.Endpoint.call/2
+
+05:40:18.154 request_id=GPPLffivjYQ4DzYAAAJO [info] GET /api/cart/crash/quantity
+05:40:18.154 request_id=GPPLffivjYQ4DzYAAAJO [debug] Processing with ShopWeb.CartController.crash/2
+  Parameters: %{"kind" => "quantity"}
+  Pipelines: [:api]
+05:40:18.154 request_id=GPPLffivjYQ4DzYAAAJO [info] Sent 200 in 315µs
+05:40:18.154 [error] GenServer Shop.Cart terminating
+** (FunctionClauseError) no function clause matching in Shop.Pricing.with_quantity/2
+    (shop 0.1.0) lib/shop/orders.ex:7: Shop.Pricing.with_quantity(%{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, -1)
+    (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+    (elixir 1.19.7) lib/enum.ex:1688: Enum."-map/2-lists^map/1-1-"/2
+    (shop 0.1.0) lib/shop/cart.ex:67: Shop.Cart.handle_cast/2
+    (stdlib 7.3.0.4) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 7.3.0.4) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 7.3.0.4) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message: {:"$gen_cast", {:set_quantity, "SKU-0007", -1}}
+State: %Shop.Cart.State{id: "cart-7c1f", owner: %Shop.Cart.Owner{id: 42, email: "alice@example.com", name: "Alice Example", password: "O01CANARY-pass-22b8", roles: [:customer, :beta], address: %{line1: "1 Example Street", city: "Springfield", country: "GB"}}, api_token: "O01CANARY-state-7f3a", settings: %{flags: %{express_checkout: true, gift_wrap: false}, currency: "EUR", storage: %{pool: 5, database_url: "ecto://shop:O01CANARY-url-91c2@localhost/shop_dev"}, locale: "en-GB"}, totals: %{discount: nil, subtotal_cents: 0, tax: %{rate: 0.2, region: "EU"}}, items: [%{tags: [], price_cents: 206, sku: "SKU-0001", qty: 2}, %{tags: [], price_cents: 213, sku: "SKU-0002", qty: 3}, %{tags: ["sale"], price_cents: 220, sku: "SKU-0003", qty: 4}, %{tags: [], price_cents: 227, sku: "SKU-0004", qty: 5}, %{tags: [], price_cents: 234, sku: "SKU-0005", qty: 1}, %{tags: ["sale"], price_cents: 241, sku: "SKU-0006", qty: 2}, %{tags: [], price_cents: 248, sku: "SKU-0007", qty: 3}, %{tags: [], price_cents: 255, sku: "SKU-0008", qty: 4}, %{tags: ["sale"], price_cents: 262, sku: "SKU-0009", qty: 5}, %{tags: [], price_cents: 269, sku: "SKU-0010", qty: 1}, %{tags: [], price_cents: 276, sku: "SKU-0011", qty: 2}, %{tags: ["sale"], price_cents: 283, sku: "SKU-0012", qty: 3}, %{tags: [], price_cents: 290, sku: "SKU-0013", qty: 4}, %{...}, ...]}
+05:40:19.577 request_id=GPPLfk1_9ghDpzwAAAKO [info] GET /api/cart
+05:40:19.577 request_id=GPPLfk1_9ghDpzwAAAKO [debug] Processing with ShopWeb.CartController.show/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:40:19.577 request_id=GPPLfk1_9ghDpzwAAAKO [info] Sent 200 in 154µs
+05:40:20.482 [notice] SIGTERM received - shutting down
+

@@ -32,6 +32,7 @@
 %% only on OTP 29+ with `+D` (iridis_dbg:available/0; ADR 0525). Scratch VMs add 128
 %% (macro viewer, iridis_helper_scratch, ADR 0500). 256 = evaluate and trace (C-20,
 %% iridis_helper_live, ADR 0640): OTP 27+ trace sessions, every VM, no `+D` needed.
+%% 512 = readable output's Logger handler (O-01, iridis_helper_log, ADR 0797): every VM.
 -define(CAPS, 63).
 -define(CAP_DEBUG, 64).
 %% Largest payload accepted from the host. Requests are small maps.
@@ -66,7 +67,9 @@
 -define(HDR(Kind, Flags, Method, Id, Seq), Kind:8, Flags:8, Method:16, Id:32, Seq:64).
 %% 0x0360-0x036F are evaluate and trace (C-20; iridis_helper_live), not the debugger's.
 -define(IS_LIVE(M), (M >= 16#0360 andalso M =< 16#036F)).
--define(IS_DEBUG(M), (M >= 16#0301 andalso M =< 16#03FF andalso not ?IS_LIVE(M))).
+-define(IS_LOG(M), (M >= 16#03E0 andalso M =< 16#03EF)).
+-define(IS_DEBUG(M), (M >= 16#0301 andalso M =< 16#03FF andalso not ?IS_LIVE(M)
+                      andalso not ?IS_LOG(M))).
 
 -record(st, {
     sock :: gen_tcp:socket(),
@@ -143,10 +146,11 @@ modules() -> [iridis_helper, iridis_helper_ops, iridis_helper_term, iridis_helpe
               iridis_dbg_step, iridis_dbg_eval, iridis_dbg_beam, iridis_dbg_watch,
               iridis_dbg_trace, iridis_dbg_crash, iridis_dbg_channel_beam,
               iridis_dbg_channel,
-              iridis_dbg_capture, iridis_helper_live].
+              iridis_dbg_capture, iridis_helper_live, iridis_helper_log].
 
 caps() ->
-    Base = ?CAPS bor iridis_helper_scratch:caps() bor iridis_helper_live:caps(),
+    Base = ?CAPS bor iridis_helper_scratch:caps() bor iridis_helper_live:caps()
+        bor iridis_helper_log:caps(),
     case catch iridis_dbg:available() of
         true -> Base bor ?CAP_DEBUG;
         _ -> Base
@@ -385,6 +389,8 @@ inline(Method, _Params) when Method >= 16#0500, Method < 16#0600 ->
     iridis_helper_scratch:inline(Method);
 inline(Method, _Params) when ?IS_LIVE(Method) ->
     iridis_helper_live:inline(Method);
+inline(Method, _Params) when ?IS_LOG(Method) ->
+    iridis_helper_log:inline(Method);
 inline(Method, Params) ->
     iridis_helper_ops:inline(Method, Params).
 
@@ -392,6 +398,8 @@ run(Method, Params, _HostMax, _Cache) when Method >= 16#0500, Method < 16#0600 -
     iridis_helper_scratch:run(Method, Params);
 run(Method, Params, _HostMax, Cache) when ?IS_LIVE(Method) ->
     iridis_helper_live:run(Method, Params, Cache);
+run(Method, Params, _HostMax, Cache) when ?IS_LOG(Method) ->
+    iridis_helper_log:run(Method, Params, Cache);
 run(Method, Params, HostMax, Cache) ->
     iridis_helper_ops:run(Method, Params, HostMax, Cache).
 
@@ -399,6 +407,8 @@ deadline(Method, Params) when Method >= 16#0500, Method < 16#0600 ->
     iridis_helper_scratch:deadline(Method, Params);
 deadline(Method, Params) when ?IS_LIVE(Method) ->
     iridis_helper_live:deadline(Method, Params);
+deadline(Method, Params) when ?IS_LOG(Method) ->
+    iridis_helper_log:deadline(Method, Params);
 deadline(Method, Params) ->
     iridis_helper_ops:deadline(Method, Params).
 %% DEBUG methods (ADR 0525): the debug engine's agent holds the breakpoint state, so it

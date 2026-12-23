@@ -1,0 +1,75 @@
+    warning: variable "greeting" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+  5 │     greeting = "Hello"
+    │     ~~~~~~~~
+    │
+    └─ lib/shop/greeting.ex:5:5: Shop.Greeting.hello/1
+
+05:38:28.657 [error] `inotify-tools` is needed to run `file_system` for your system, check https://github.com/rvoicilas/inotify-tools/wiki for more information about how to install it. If it's already installed but not be found, appoint executable file with `config.exs` or `FILESYSTEM_FSINOTIFY_EXECUTABLE_FILE` env.
+05:38:28.660 [warning] Not able to start file_system worker, reason: {:error, :fs_inotify_bootstrap_error}
+05:38:28.660 [warning] Could not start Phoenix live-reload because we cannot listen to the file system.
+You don't need to worry! This is an optional feature used during development to
+refresh your browser when you save files and it does not affect production.
+
+05:38:28.690 [info] Running ShopWeb.Endpoint with Bandit 1.16.0 at 127.0.0.1:55209 (http)
+05:38:28.690 [info] Access ShopWeb.Endpoint at http://localhost:55209
+05:38:29.313 request_id=GPPLZKE0wwiWR_EAAAhB [info] GET /api/products
+05:38:29.324 request_id=GPPLZKE0wwiWR_EAAAhB [debug] Processing with ShopWeb.ProductController.index/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:38:29.329 request_id=GPPLZKE0wwiWR_EAAAhB [info] Sent 200 in 16ms
+Compiling 1 file (.ex)
+    warning: variable "greeting" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+  5 │     greeting = "Hello"
+    │     ~~~~~~~~
+    │
+    └─ (shop 0.1.0) lib/shop/greeting.ex:5:5: Shop.Greeting.hello/1
+
+05:38:30.918 request_id=GPPLZQDta7bM5HcAAAAM [info] GET /api/products
+05:38:30.923 request_id=GPPLZQDta7bM5HcAAAAM [debug] Processing with ShopWeb.ProductController.index/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:38:30.923 request_id=GPPLZQDta7bM5HcAAAAM [info] Sent 200 in 4ms
+Compiling 1 file (.ex)
+    warning: variable "greeting" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+  5 │     greeting = "Hello"
+    │     ~~~~~~~~
+    │
+    └─ (shop 0.1.0) lib/shop/greeting.ex:5:5: Shop.Greeting.hello/1
+
+05:38:32.467 request_id=GPPLZV04SFMXgCkAAABO [info] GET /api/products
+05:38:32.467 request_id=GPPLZV04SFMXgCkAAABO [debug] Processing with ShopWeb.ProductController.index/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:38:32.468 request_id=GPPLZV04SFMXgCkAAABO [info] Sent 200 in 955µs
+Compiling 1 file (.ex)
+
+== Compilation error in file lib/shop/greeting.ex ==
+** (TokenMissingError) token missing on lib/shop/greeting.ex:9:9:
+    error: missing terminator: end
+    │
+  1 │ defmodule Shop.Greeting do
+    │                         └ unclosed delimiter
+ ...
+  9 │ # edit 2
+    │         └ missing closing delimiter (expected "end")
+    │
+    └─ lib/shop/greeting.ex:9:9
+    (elixir 1.20.5) lib/kernel/parallel_compiler.ex:545: anonymous fn/5 in Kernel.ParallelCompiler.spawn_workers/8
+Compiling 1 file (.ex)
+    warning: variable "greeting" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+  5 │     greeting = "Hello"
+    │     ~~~~~~~~
+    │
+    └─ (shop 0.1.0) lib/shop/greeting.ex:5:5: Shop.Greeting.hello/1
+
+05:38:35.574 request_id=GPPLZhZqewEmUE4AAAAE [info] GET /api/products
+05:38:35.574 request_id=GPPLZhZqewEmUE4AAAAE [debug] Processing with ShopWeb.ProductController.index/2
+  Parameters: %{}
+  Pipelines: [:api]
+05:38:35.574 request_id=GPPLZhZqewEmUE4AAAAE [info] Sent 200 in 258µs
+05:38:36.480 [notice] SIGTERM received - shutting down
+
