@@ -1,0 +1,17 @@
+[package]
+name = "ide-suspect"
+description = "Actionable errors (O-02): the suspect line and previewed fixes for a compile error, an exception or a test failure, from evidence only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# N-01's explanation records (`Topic`, `explain`, `Fix`; ADR 0694).
+ide-mix = { path = "../ide-mix" }
+# O-01's entries (`Entry`, `ErrorInfo`, `FrameAt`; ADR 0807).
+ide-output = { path = "../ide-output" }
+
+[lints]
+workspace = true

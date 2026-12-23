@@ -1,0 +1,12 @@
+Compiling 1 file (.ex)
+    error: Money.__struct__/1 is undefined, cannot expand struct Money. Make sure the struct name is correct. If the struct name exists and is correct but it still cannot be found, you likely have cyclic module usage in your code
+    │
+  4 │   def zero, do: %Money{cents: 0}
+    │                 ^
+    │
+    └─ lib/sample_bank/o02/purse.ex:4:17: SampleBank.O02.Purse.zero/0
+
+
+== Compilation error in file lib/sample_bank/o02/purse.ex ==
+** (CompileError) lib/sample_bank/o02/purse.ex: cannot compile module SampleBank.O02.Purse (errors have been logged)
+    lib/sample_bank/o02/purse.ex:4: (module)

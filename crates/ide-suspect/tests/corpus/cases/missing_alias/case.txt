@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: contains:module Money is not available
+expect.kind: undefined_module
+expect.suspect: lib/sample_bank/o02/pocket.ex:4
+expect.label: certain
+expect.fix: Add `alias SampleBank.Money`
+check: compile

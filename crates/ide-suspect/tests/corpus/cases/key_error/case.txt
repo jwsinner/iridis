@@ -1,0 +1,8 @@
+base: library
+run: mix test test/o02/key_test.exs
+select: first-error
+expect.kind: key_error
+expect.suspect: lib/sample_bank/o02/names.ex:4
+expect.label: certain
+expect.fix: Use `holder`
+check: test

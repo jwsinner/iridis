@@ -1,0 +1,12 @@
+Compiling 1 file (.ex)
+Generated sample_bank app
+
+08:02:51.422 [error] GenServer SampleBank.O02.Counter terminating
+** (FunctionClauseError) no function clause matching in SampleBank.O02.Counter.bump/2
+    (sample_bank 0.1.0) lib/sample_bank/o02/counter.ex:18: SampleBank.O02.Counter.bump(0, :two)
+    (sample_bank 0.1.0) lib/sample_bank/o02/counter.ex:16: SampleBank.O02.Counter.handle_cast/2
+    (stdlib 8.1.3) gen_server.erl:2460: :gen_server.try_handle_cast/3
+    (stdlib 8.1.3) gen_server.erl:2418: :gen_server.handle_msg/3
+    (stdlib 8.1.3) proc_lib.erl:333: :proc_lib.init_p_do_apply/3
+Last message: {:"$gen_cast", {:bump, :two}}
+State: 0

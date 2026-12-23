@@ -75,7 +75,7 @@ fn source_line(path: &std::path::Path, line: u32) -> Option<String> {
 }
 
 /// `text` without its Markdown code-span backticks, and where the spans were.
-fn code_spans(text: &str) -> (String, Vec<Range<usize>>) {
+pub(crate) fn code_spans(text: &str) -> (String, Vec<Range<usize>>) {
     let mut out = String::with_capacity(text.len());
     let mut spans = Vec::new();
     let mut open: Option<usize> = None;

@@ -26,6 +26,7 @@ mod deps;
 pub mod elixir;
 mod explain;
 pub mod format;
+mod framework;
 mod git_marks;
 pub mod groups;
 mod lint_sync;
@@ -35,6 +36,7 @@ mod macro_marks;
 mod refactored;
 mod session_view;
 mod split;
+pub mod suspect;
 mod syntactic;
 pub mod syntax;
 mod test_menu;
@@ -189,6 +191,8 @@ pub struct Tab {
     /// editors that follow the owner's edits. `state` is the owner, the one view with the
     /// undo history, and the one in the focused group whenever that group shows this file.
     mirrors: Vec<split::Mirror>,
+    /// The HEEx component-call check in flight (C-23).
+    heex_task: Option<Task<()>>,
     _subs: [Subscription; 1],
 }
 
@@ -304,6 +308,8 @@ pub struct Editors {
     session_cursor: Option<(EntityId, usize)>,
     /// The workspace index (P-06): syntactic go to definition.
     index: crate::windex::Handle,
+    /// Phoenix and Ecto facts (C-23): HEEx and `~p` navigation, completion and checks.
+    framework: crate::phoenix_ui::Facts,
     /// Files to open read-only (toolchain sources reached from the runtime view, E-04).
     read_only_next: Vec<PathBuf>,
     /// The debugger's marks, tooltip, breakpoint editor and inline values (DBG-10).
@@ -393,6 +399,7 @@ impl Editors {
             pending_fix: None,
             session_cursor: None,
             index: crate::windex::Handle::default(),
+            framework: crate::phoenix_ui::Facts::default(),
             read_only_next: Vec::new(),
             debug: Default::default(),
             live: Default::default(),
@@ -901,6 +908,7 @@ impl Editors {
             macro_error: None,
             live_error: None,
             mirrors: Vec::new(),
+            heex_task: None,
             _subs: [sub],
         };
         // Tab order lives in the groups (B-08): the document list is in opening order.
@@ -1080,6 +1088,7 @@ impl Editors {
             self.check_mirrors(ix, window, cx);
         }
         self.diags_pause(ix, cx);
+        self.heex_check(ix, cx);
         if self.active == Some(ix) {
             self.update_cursor_facts(cx);
         }

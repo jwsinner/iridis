@@ -1,0 +1,9 @@
+base: phoenix+warnings
+run: 
+log: ide-output:compile_warnings
+select: contains:started_at
+expect.kind: unused_variable
+expect.suspect: lib/shop/reports.ex:6
+expect.label: certain
+expect.fix: Rename to `_started_at`
+check: none

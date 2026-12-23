@@ -95,18 +95,23 @@ impl Workspace {
                 let shared = std::sync::Arc::new(std::sync::Mutex::new(model));
                 let (_, idle) = async_channel::bounded::<()>(1);
                 let view = cx.new(|cx| ReadableView::new(shared, idle, cx));
-                let sub =
-                    cx.subscribe_in(&view, window, |this, _, ev: &ReadableEvent, window, cx| {
-                        match ev {
-                            ReadableEvent::Link(text, l) => {
-                                this.open_link(text.clone(), l.clone(), window, cx)
-                            }
-                            ReadableEvent::Notice(n) => {
-                                this.status.update(cx, |s, cx| s.notice(n.clone(), cx))
-                            }
-                            ReadableEvent::ShowProcess(_) => {}
+                let sub = cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, view, ev: &ReadableEvent, window, cx| match ev {
+                        ReadableEvent::Link(text, l) => {
+                            this.open_link(text.clone(), l.clone(), window, cx)
                         }
-                    });
+                        ReadableEvent::Notice(n) => {
+                            this.status.update(cx, |s, cx| s.notice(n.clone(), cx))
+                        }
+                        ReadableEvent::ShowProcess(_) => {}
+                        ReadableEvent::Suspect(id) => {
+                            let model = view.read(cx).model().clone();
+                            this.suspect_entry(model, *id, window, cx)
+                        }
+                    },
+                );
                 if reveal_error {
                     let found = view.update(cx, |v, cx| v.reveal_last_error(cx));
                     if !found {

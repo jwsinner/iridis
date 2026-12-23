@@ -1592,6 +1592,120 @@ Use a project that depends on `credo` and `dialyxir` (the fixture
   `img/c22-dialyzer-*.png` (a Dialyzer entry's details), `img/c22-squiggle-*.png` (the
   popover) and `img/c22-plt-progress-*.png`.
 
+## Phoenix routes, HEEx and Ecto (C-23)
+
+Routes, HEEx navigation and the schema browser are read from the source, so steps 1–6 also
+work in a folder you have not trusted. Steps 7–10 run Mix and need a trusted Phoenix
+project with `ecto_sql` and a running dev database (a project from New Project → Phoenix
+with Postgres, after `mix ecto.create`).
+
+1. Open `fixtures/phoenix` **without trusting it** and run **Phoenix: Show Routes** from the
+   palette (Ctrl+Shift+P). The Phoenix view opens in the editor area on **Routes**: one row per
+   route with verb, path, handler (controller and action, or LiveView), pipelines and the
+   count of `~p` uses. The `resources "/products", … only: [...]` line gives four rows in
+   Phoenix's order. A banner says "Restricted Mode: read from the source only."
+2. Type `live` in the filter (Ctrl+F): the LiveView row and the endpoint's socket rows
+   stay. Clear it, click a row and press Enter: the controller action (or the LiveView's `mount`)
+   opens. The detail strip under the table has **Defined in**, **Route at** (the router
+   line) and **Find Uses**. Find Uses lists the `~p` uses of that path in REFERENCES.
+3. In a template or `~H` with `~p"/products/#{p}"`, press F12 (or Ctrl+click) on the path: the
+   router opens at `resources "/products"`.
+4. In `lib/shop_web/controllers/product_html/index.html.heex` (or any template), F12 on
+   `<.header>` opens `def header` in `core_components.ex`. F12 on an attribute name opens
+   its `attr` line, and on `<:actions>` its `slot` line. `<.link>` opens `Phoenix.Component`
+   in `deps/` when the deps are fetched.
+5. Inside `<.input ` type a space: completion lists the component's attributes, required
+   ones first, with type and default (`field`, `label`, `type` …). After `<.` it lists
+   components, after `<:` the slots.
+6. Write `<.input fild={@f} />` and pause: within a moment a warning underlines it,
+   `undefined attribute "fild" for component ShopWeb.CoreComponents.input/1`, and Problems
+   (Ctrl+Shift+M) lists it under **Phoenix**. Remove a required attribute from a call: "missing
+   required attribute …". Fix it: the entry goes.
+7. Trust the folder and press **Check with mix phx.routes**. The line above the table
+   reads "Running mix phx.routes…", then "Matches mix phx.routes (N routes)". Rows Mix
+   confirmed are marked. In a generated app, the `live_dashboard` row (a library macro) and the
+   rows under `if Application.compile_env(:app, :dev_routes)` say so, with Mix's
+   expansion listed under the macro row.
+8. In the trusted Phoenix project with Ecto, run **Ecto: Show Schemas**: each schema with its
+   table, fields (foreign keys and timestamps marked as implied), associations, embeds,
+   changesets and the migrations that touch its table. Each is a link.
+9. Open the **Migrations** tab. The status is read once ("Shop.Repo · N migrations, all up
+   (mix ecto.migrations)"); each row has an up or down badge. Click **Roll Back One…**: a
+   dialog shows "Iridis runs this command in the project folder:", the command
+   `MIX_ENV=dev mix ecto.rollback --step 1`, which migration it reverts, and a warning.
+   Press **Roll Back**: the run appears in the RUN dock, and the status is read again with
+   that migration down. Press **Migrate (1)…** and confirm: all up again.
+10. **New Migration…** opens the generator dialog for `mix ecto.gen.migration`. In an untrusted
+    folder the Check, Refresh, Roll Back and Migrate buttons are disabled with the reason,
+    and nothing runs.
+
+- Screenshots from Linux, both themes: `img/c23-routes-*.png` (routes confirmed by Mix),
+  `img/c23-schemas-*.png` (a schema's detail), `img/c23-migrations-*.png` (status),
+  `img/c23-migrations-confirm-*.png` (the rollback confirmation),
+  `img/c23-heex-completion-*.png` (attribute completion) and `img/c23-heex-problems-dark.png`
+  (component-call warnings in Problems).
+
+## Actionable errors: Go to Suspect and quick fixes (O-02)
+
+Make a scratch copy of the learning fixture (`Copy-Item -Recurse fixtures\library $HOME\o02-demo`), then add each case's files to it as
+the steps say (for example `Copy-Item -Recurse -Force crates\ide-suspect\tests\corpus\cases\unused_variable\files\* $HOME\o02-demo\`). Open the copy and trust it. Wait for
+"Expert: ready" in the status bar.
+
+1. **Quick fixes first.** Add `unused_variable` and open `lib/sample_bank/o02/totals.ex`.
+   Put the cursor on line 4 (`discount` is underlined) and press Ctrl+.. The list
+   is titled "Quick fixes and refactorings…". It shows **Rename to `_discount`** first,
+   with a ✓ and "certain · compiler", then Expert's quick fixes, then the refactorings
+   (Rename…, Inline Variable, and so on). Press Enter: a preview opens with the diff and
+   nothing is changed yet. Press **Apply**: the line changes and the status bar says
+   "Ctrl+Z undoes it". One Ctrl+Z restores the line.
+2. **A FunctionClauseError.** Add `function_clause_test`, open `test/o02/clause_test.exs`
+   and run **Run Tests in Current File**. In TEST RESULTS, click **Go to Suspect**. The test's
+   line 5 opens, with a card at the top right:
+   - "certain";
+   - the two arguments;
+   - both clauses of `SampleBank.Money.subtract/2`, each with a red cross and "the guard
+     is false", the failing guard highlighted (the first clause's guard is on its second
+     line);
+   - the fixes "Add a clause of `subtract/2` for these arguments" (likely) and "Go to the
+     clauses of `subtract/2`";
+   - "In plain words".
+
+   Use Up and Down to choose a fix, and Enter to preview it. Escape closes the card.
+3. **A missing `end`.** Add `missing_end_def`. In a TERMINAL tab, run `mix compile`, wait for
+   the error, then press F4. `lib/sample_bank/o02/greeter.ex` opens at line 6 with the
+   card: "likely", and "Why likely: the `end` on line 9 is left of line 4's `do`…". The fix
+   is **Insert `end` after line 6**. Press Enter to preview, then Enter to apply.
+   `mix compile` now succeeds.
+4. **The failed-recompile banner.** Run **Run in IEx** (the copy from step 3, which now
+   compiles). Delete the `end` you inserted, then save. Live reload recompiles; if it
+   doesn't, press Ctrl+Alt+R. The console shows a red banner:
+   - "Recompile failed: lib/sample_bank/o02/greeter.ex:9, missing `end` (likely after line
+     6)";
+   - "The app keeps running its old code until a compile succeeds.";
+   - **Go to Suspect** and **Fix…** buttons.
+
+   Fix… opens the preview. After Apply, the next recompile succeeds and the banner goes.
+5. **Problems.** Undo step 1's fix, so `totals.ex` has its warning again. Open Problems
+   (Ctrl+Shift+M) and click the Expert row. The details pane has
+   **Go to Suspect** and an "In plain words" note for the warning.
+6. **From pasted output.** Copy `crates/ide-suspect/tests/corpus/cases/missing_dependency/elixir-1.20.5.log`
+   to the clipboard. Run **Paste as Readable Output**, then click **Go to Suspect** on
+   the error row. `export.ex:4` opens, with **Add Dependency `jason`…** and **Mix: Get
+   Dependencies**.
+7. **Untrusted.** Open another copy without trusting it, and do step 6 there. The card
+   and the preview work. Mix: Get Dependencies is disabled, with "Trust this folder to run
+   Mix tasks".
+8. **Keys.** Up, Down, Enter and Escape work in the card. F4 with nothing to go to
+   says so in the status bar.
+
+- Screenshots from Linux, both themes:
+  - `img/o02-ctrl-dot-*.png`: the list with quick fixes first;
+  - `img/o02-function-clause-*.png`: the clauses, with the failing guard highlighted;
+  - `img/o02-recompile-failed-*.png` and `img/o02-recompile-suspect-*.png`: the banner, and
+    its Go to Suspect;
+  - `img/o02-missing-end-card-*.png`, `img/o02-fix-preview-*.png` and
+    `img/o02-fix-undone-*.png`: the card, the preview, and the file after one undo.
+
 ## Performance numbers to look at
 
 Open **About / Performance** from the palette after startup. It shows the time from process

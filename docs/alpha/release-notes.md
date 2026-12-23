@@ -106,6 +106,30 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   style your project already uses. Run Dialyzer from the palette or the Problems toolbar.
   The first run builds the PLT, with progress in the status bar; later runs reuse it.
   Saves never hold up a test run, and nothing runs in a folder you haven't trusted.
+- **Phoenix routes, HEEx and Ecto.** Phoenix: Show Routes lists every route with its verb,
+  path, controller or LiveView, action and pipelines, read from your router. Enter opens
+  the action, and Find Uses lists the `~p` paths that point at it. Check with
+  `mix phx.routes` confirms the list. In HEEx, F12 on `<.component>`, an attribute or a
+  slot goes to its declaration, and `~p"/path"` goes to its route. Completion offers a
+  component's attributes and slots, and an unknown or missing attribute is flagged as you
+  type, worded as Phoenix words it. Ecto: Show Schemas shows fields, associations, embeds,
+  changesets and migrations. The Migrations tab shows each migration's status, with Migrate,
+  Roll Back One and New Migration, each shown as the exact command and confirmed before it
+  runs (dev only). Routes, HEEx and schemas work in a folder you haven't trusted; the Mix
+  commands don't run there.
+- **Errors that take you to the line and offer the fix.** Press F4 (Go to Suspect), or
+  click Go to Suspect on a failed test, a crash card, an output entry, a Problems row or
+  the "Recompile failed" banner. Iridis opens the line to look at and a card that says
+  what failed, how sure it is (**certain** when the compiler or runtime said so,
+  **likely** with the reason when it is a heuristic), and the fixes. For a
+  FunctionClauseError the card shows each clause against the arguments, with the failing
+  argument or guard highlighted; the comparison never runs your code. Fixes cover "did
+  you mean", unused variables, aliases and imports, deprecations, a missing alias or
+  `end`, a missing dependency, an error tuple that needs a `case`, a missing clause, a
+  private function, and "use the actual value as expected" for a failed assertion. Each
+  fix opens a preview first and applies as one undo step. Ctrl+. (⌘.) now lists quick
+  fixes first, Iridis's and Expert's, then refactorings. No AI is involved: every
+  suggestion comes from what Elixir printed, the stack, the parse or the index.
 - **Import from Neovim.** Bring your Neovim mappings, leader and options. Iridis runs
   your Neovim headless, with your consent, downloads blocked and a 10-second limit, or reads
   your init.lua without running anything. You tick what to keep, and it goes into keymap.txt
@@ -137,6 +161,9 @@ The full list, generated from our tickets, is in
 - **Builds are not signed.** On macOS, right-click the app and choose Open the first time.
   On Windows, SmartScreen asks once.
 - **Not in this alpha:** attaching the debugger to remote nodes.
+- **No built-in AI agent panel yet.** Claude Code, Codex and other agent CLIs run in the
+  integrated terminal, and Iridis picks up the files they change. An agent panel and an
+  Iridis tool server that agents can query are planned after the alpha.
 - **Checked on Linux first.** Many features have been tested on Linux and are waiting
   for their macOS and Windows checks. Please report anything that behaves differently on
   your platform.

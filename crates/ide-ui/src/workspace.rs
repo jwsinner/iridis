@@ -91,6 +91,8 @@ mod macro_flow;
 mod new_project_flow;
 #[path = "nvim_import/workspace_glue.rs"]
 mod nvim_flow;
+#[path = "phoenix_ui/workspace_glue.rs"]
+mod phoenix_flow;
 #[path = "workspace_readable.rs"]
 mod readable_flow;
 #[path = "refactor/workspace_glue.rs"]
@@ -101,6 +103,8 @@ mod remove_flow;
 mod runtime_flow;
 #[path = "workspace_session.rs"]
 mod session_flow;
+#[path = "suspect/workspace_glue.rs"]
+mod suspect_flow;
 #[path = "workspace_terminal.rs"]
 mod terminal_flow;
 #[path = "workspace_tests.rs"]
@@ -180,10 +184,20 @@ pub(crate) enum Aux {
         view: Entity<crate::diagnostics_ui::DiagnosticsView>,
         _sub: Subscription,
     },
+    /// Routes, schemas and migrations (C-23; ADR 0902). Shown only: the workspace owns it
+    /// (`phoenix_flow::PhoenixUi`), so its Mix results outlive being hidden.
+    Phoenix {
+        view: Entity<crate::phoenix_ui::PhoenixView>,
+    },
     /// Readable output of pasted or terminal text (O-01; ADR 0805).
     Readable {
         view: Entity<crate::readable::ReadableView>,
         title: SharedString,
+        _sub: Subscription,
+    },
+    /// A quick fix's preview (O-02; ADR 0863).
+    FixPreview {
+        view: Entity<crate::suspect::preview::FixPreview>,
         _sub: Subscription,
     },
 }
@@ -203,6 +217,8 @@ impl Aux {
             Aux::Refactor { view } => view.entity_id(),
             Aux::Diagnostics { view, .. } => view.entity_id(),
             Aux::Readable { view, .. } => view.entity_id(),
+            Aux::Phoenix { view } => view.entity_id(),
+            Aux::FixPreview { view, .. } => view.entity_id(),
         }
     }
 }
@@ -262,6 +278,8 @@ pub struct Workspace {
     /// Generators previewed before they write (C-17).
     generators_ui: generators_flow::GeneratorsUi,
     refactor_ui: refactor_flow::RefactorUi,
+    /// Go to Suspect's card, Ctrl+.'s quick fixes and their preview (O-02).
+    suspect_ui: suspect_flow::SuspectUi,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
@@ -280,6 +298,8 @@ pub struct Workspace {
     live: live_flow::LiveUi,
     /// Credo and Dialyzer in Problems (C-22).
     lint: lint_flow::LintUi,
+    /// Phoenix and Ecto: framework facts, the Phoenix view, its Mix jobs (C-23).
+    phoenix: phoenix_flow::PhoenixUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -330,7 +350,10 @@ impl Workspace {
         crate::runtime_ui::graph::bind_keys(cx);
         crate::toolchain_ui::bind_keys(cx);
         crate::diagnostics_ui::bind_keys(cx);
+        crate::phoenix_ui::bind_keys(cx);
         crate::outline::bind_keys(cx);
+        crate::suspect::card::bind_keys(cx);
+        crate::suspect::preview::bind_keys(cx);
         // Last, so its lines win over every default above (ADR 0454).
         crate::keymap::apply(cx);
         crate::editor::register_keys_provider(cx);
@@ -347,6 +370,9 @@ impl Workspace {
         let index = index_flow::IndexUi::default();
         let handle = index.handle.clone();
         editors.update(cx, |e, _| e.set_index(handle));
+        let phoenix = phoenix_flow::PhoenixUi::default();
+        let facts = phoenix.facts.clone();
+        editors.update(cx, |e, _| e.set_framework(facts));
         let lsp_ui = LspUi::new(window, cx);
         let tests_ui = TestsUi::new(window, cx);
         let git = GitUi::new(window, cx);
@@ -504,6 +530,7 @@ impl Workspace {
                             .update(cx, |s, cx| s.set_toolchain(t.clone(), cx));
                         this.toolchain_services_changed(window, cx);
                         this.lint_runnable_changed(cx);
+                        this.phoenix_runnable_changed(cx);
                         this.terminal_context_changed(cx);
                         this.new_project_toolchain_ready(window, cx);
                     }
@@ -526,6 +553,7 @@ impl Workspace {
                         this.macro_runnable_changed(window, cx);
                         this.warm_runnable_changed(cx);
                         this.lint_runnable_changed(cx);
+                        this.phoenix_runnable_changed(cx);
                         this.terminal_context_changed(cx);
                     }
                     ev @ ServicesEvent::ExpertConsent { .. } => {
@@ -593,6 +621,7 @@ impl Workspace {
             fetch: fetch_flow::FetchUi::default(),
             warm: warm_flow::WarmUi::new(cx),
             lint: lint_flow::LintUi::new(),
+            phoenix,
             format: format_flow::FormatUi::default(),
             file_tree,
             outline,
@@ -613,6 +642,7 @@ impl Workspace {
             new_project_ui: Default::default(),
             generators_ui: Default::default(),
             refactor_ui: Default::default(),
+            suspect_ui: Default::default(),
             lsp_ui,
             tests_ui,
             runtime,
@@ -702,6 +732,7 @@ impl Workspace {
         self.fetch_reset();
         self.generators_folder_closed();
         self.refactor_ui = Default::default();
+        self.suspect_ui = Default::default();
         // First: `open` resets the services, and restoring below hands them the probe file.
         let toolchain = pf.as_mut().and_then(|p| p.toolchain.take());
         let token = match pf.as_mut() {
@@ -777,6 +808,7 @@ impl Workspace {
         }
         self.git_open(root.clone(), cx);
         self.index_reset(cx);
+        self.phoenix_reset();
         self.app_reset();
         self.file_items = Arc::from(Vec::new());
         self.file_cands = Arc::new(ide_search::Candidates::new());
@@ -982,6 +1014,7 @@ impl Workspace {
     fn disk_changed(&mut self, batch: FsBatch, window: &mut Window, cx: &mut Context<Self>) {
         self.git_disk_changed(&batch);
         self.index_disk_changed(&batch);
+        self.phoenix_disk_changed(&batch, cx);
         for c in &batch.changes {
             for p in c.paths() {
                 self.hex_file_changed(p, cx);
@@ -1578,6 +1611,7 @@ impl Workspace {
             }
             Payload::EvalTarget(i) => self.live_pick_target(i, window, cx),
             Payload::Git(pick) => self.git_pick(pick, window, cx),
+            Payload::QuickFix(i) => self.suspect_pick(i, window, cx),
             Payload::Command(i) => {
                 let action = (actions::COMMANDS[i].action)();
                 // Dispatch from the workspace root so the handlers below see it regardless of
@@ -1927,6 +1961,8 @@ impl Render for Workspace {
             Some(Aux::Generate { view }) => view.clone().into_any_element(),
             Some(Aux::Refactor { view }) => view.clone().into_any_element(),
             Some(Aux::Diagnostics { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Phoenix { view }) => view.clone().into_any_element(),
+            Some(Aux::FixPreview { view, .. }) => view.clone().into_any_element(),
             Some(Aux::Readable { view, title, .. }) => {
                 let (view, title) = (view.clone(), title.clone());
                 self.render_readable_aux(&view, &title, cx)
@@ -2013,6 +2049,7 @@ impl Render for Workspace {
                 }),
             )
             .map(|el| refactor_flow::on_actions(el, cx))
+            .map(|el| suspect_flow::on_actions(el, cx))
             .map(|el| git_ops_flow::on_actions(el, cx))
             .map(|el| learn_flow::on_actions(el, cx))
             .map(|el| groups_flow::on_actions(el, cx))
@@ -2034,6 +2071,31 @@ impl Render for Workspace {
                 this.lint_run(ide_mix::lint::Tool::Dialyzer, cx)
             }))
             .on_action(cx.listener(|this, _: &CancelLintRuns, _, cx| this.lint_cancel(None, cx)))
+            .on_action(cx.listener(|this, _: &ShowRoutes, window, cx| {
+                this.phoenix_open(crate::phoenix_ui::Tab::Routes, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowSchemas, window, cx| {
+                this.phoenix_open(crate::phoenix_ui::Tab::Schemas, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowMigrations, window, cx| {
+                this.phoenix_open(crate::phoenix_ui::Tab::Migrations, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CheckRoutesWithMix, window, cx| {
+                this.phoenix_open(crate::phoenix_ui::Tab::Routes, window, cx);
+                this.phoenix_check_routes(cx)
+            }))
+            .on_action(cx.listener(|this, _: &RefreshMigrationStatus, window, cx| {
+                this.phoenix_open(crate::phoenix_ui::Tab::Migrations, window, cx);
+                this.phoenix_migration(ide_mix::phoenix::MigrationCommand::Status, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EctoMigrate, window, cx| {
+                this.phoenix_open(crate::phoenix_ui::Tab::Migrations, window, cx);
+                this.phoenix_migration(ide_mix::phoenix::MigrationCommand::Migrate, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EctoRollback, window, cx| {
+                this.phoenix_open(crate::phoenix_ui::Tab::Migrations, window, cx);
+                this.phoenix_migration(ide_mix::phoenix::MigrationCommand::RollbackOne, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleCredoOnSave, _, cx| this.lint_toggle_on_save(cx)),
             )
@@ -2545,6 +2607,7 @@ impl Render for Workspace {
                     }),
             )
             .child(self.status.clone())
+            .children(self.suspect_overlay())
             .children(self.picker.as_ref().map(|(p, _)| p.clone()))
             .when(perf::diag(), |d| {
                 // Painted last: the end of this frame's layout and paint (P-07 diagnostics).

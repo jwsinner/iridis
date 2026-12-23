@@ -34,6 +34,8 @@ pub enum PanelAction {
     Copy(SharedString, &'static str),
     /// Show this text as readable output (O-01), titled.
     Readable(SharedString, &'static str),
+    /// Go to Suspect for the failure (O-02): the line below the test, with its fixes.
+    Suspect,
 }
 
 /// Renders `v`; `act` turns a panel action into a click handler. `notes` are the plain-
@@ -139,6 +141,16 @@ pub fn render(
 
     // Actions (TE-04).
     let mut actions = div().flex().flex_wrap().items_center().gap_2();
+    if !v.failures.is_empty() {
+        actions = actions.child(button(
+            "fail-suspect",
+            IconName::Crosshair,
+            "Go to Suspect".into(),
+            Some("The project line below the test that failed, with its fixes (F4)".into()),
+            Some(act(PanelAction::Suspect)),
+            cx,
+        ));
+    }
     if let Some((path, line)) = v
         .failures
         .iter()

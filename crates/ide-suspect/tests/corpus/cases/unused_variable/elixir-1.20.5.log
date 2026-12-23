@@ -1,0 +1,9 @@
+Compiling 1 file (.ex)
+    warning: variable "discount" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+  4 │   def total(items, discount), do: Enum.sum(items)
+    │                    ~~~~~~~~
+    │
+    └─ lib/sample_bank/o02/totals.ex:4:20: SampleBank.O02.Totals.total/2
+
+Generated sample_bank app

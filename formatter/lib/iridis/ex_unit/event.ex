@@ -416,7 +416,10 @@ defmodule Iridis.ExUnit.Event do
   # Bounding helpers
 
   # The formatter callback for ExUnit.Formatter: plain text, no colors, no diff markup.
+  # A FunctionClauseError's blame keeps ExUnit's no-colour marks (`-is_map(item)-`): they
+  # are the evidence of which part of each clause failed (O-02, ADR 0857).
   defp plain(:diff_enabled?, _), do: false
+  defp plain(:blame_diff, value), do: "-" <> value <> "-"
   defp plain(_key, value), do: value
 
   defp kind_name(kind) when is_atom(kind), do: Atom.to_string(kind)

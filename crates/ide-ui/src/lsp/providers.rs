@@ -186,6 +186,15 @@ impl DefinitionProvider for TabLsp {
     ) -> Task<Result<Vec<lsp::LocationLink>>> {
         let (editors, doc, text) = (self.editors.clone(), self.doc, text.clone());
         cx.spawn(async move |cx| {
+            // HEEx tags and `~p` paths: the framework facts answer first (Expert does not
+            // resolve function components; C-23, ADR 0893).
+            let framework = editors
+                .update(cx, |e, _| e.framework_definition(doc, &text, offset))
+                .ok()
+                .flatten();
+            if let Some(links) = framework {
+                return Ok(links);
+            }
             // Lookups only (the index is an immutable snapshot): microseconds.
             let (rx, syntactic) = editors
                 .update(cx, |e, cx| {
@@ -356,6 +365,14 @@ impl CompletionProvider for TabLsp {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<lsp::CompletionResponse>> {
+        // Inside HEEx, the components' own declarations (C-23, ADR 0893): a lookup, no wait.
+        if let Some(e) = self.editors.upgrade()
+            && let Some(fc) = e.read(cx).framework_completion(self.doc, text, offset)
+        {
+            let asked = text.slice(fc.start..offset).to_string();
+            self.completion.borrow_mut().set(fc.start, asked, fc.list);
+            return Task::ready(Ok(self.respond(text, fc.start, offset)));
+        }
         let start = word_start(text, offset);
         let typed_char = trigger
             .trigger_character
@@ -411,7 +428,7 @@ impl CompletionProvider for TabLsp {
         })
     }
 
-    fn is_completion_trigger(&self, _offset: usize, new_text: &str, cx: &mut App) -> bool {
+    fn is_completion_trigger(&self, offset: usize, new_text: &str, cx: &mut App) -> bool {
         let mut chars = new_text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return false;
@@ -420,6 +437,9 @@ impl CompletionProvider for TabLsp {
             return false;
         };
         let e = editors.read(cx);
+        if e.framework_trigger(self.doc, offset, c) {
+            return true;
+        }
         let Some(client) = e.lsp_client() else {
             return false;
         };

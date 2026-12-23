@@ -1,0 +1,8 @@
+base: library
+run: mix test test/o02/arity_test.exs
+select: first-error
+expect.kind: undefined_function
+expect.suspect: test/o02/arity_test.exs:5
+expect.label: certain
+expect.fix: Go to `add/2`
+check: none

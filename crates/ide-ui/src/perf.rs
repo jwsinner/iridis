@@ -245,6 +245,7 @@ pub fn any_driver() -> bool {
         || crate::runtime_ui::graph::driver::mode().is_some()
         || crate::readable::perf::file().is_some()
         || std::env::var_os("IRIDIS_PERF_GIT").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("IRIDIS_PERF_PHOENIX").is_some_and(|v| !v.is_empty())
 }
 
 /// `IRIDIS_PERF_DEBUG`: the debugger's perf-e2e driver (DBG-10, ADR 0557;

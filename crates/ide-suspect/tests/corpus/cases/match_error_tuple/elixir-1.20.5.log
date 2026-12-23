@@ -1,0 +1,22 @@
+Compiling 1 file (.ex)
+Generated sample_bank app
+Running ExUnit with seed: 176392, max_cases: 32
+
+
+
+  1) test too much (SampleBank.O02.MatchTest)
+     test/o02/match_test.exs:4
+     ** (MatchError) no match of right hand side value:
+
+         {:error, :insufficient_funds}
+
+     code: assert SampleBank.O02.Drain.withdraw_all(SampleBank.Money.new(1), 5)
+     stacktrace:
+       (sample_bank 0.1.0) lib/sample_bank/o02/drain.ex:5: SampleBank.O02.Drain.withdraw_all/2
+       test/o02/match_test.exs:5: (test)
+
+
+Finished in 0.00 seconds (0.00s async, 0.00s sync)
+
+Result: 0/1 passed
+Failed: 1 test

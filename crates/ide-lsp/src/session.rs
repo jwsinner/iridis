@@ -430,6 +430,29 @@ impl Session {
         )
     }
 
+    /// Code actions for `range` in an open document at `version` (`textDocument/codeAction`;
+    /// O-02, ADR 0860), with the server's own diagnostics that overlap the range as the
+    /// context (Expert's quick fixes key on them). Superseded by a newer code-action
+    /// request for the same document; an edit before the answer fails it as
+    /// [`LspError::Stale`]. Actions that only carry a command are returned without edits
+    /// (this client runs no server command).
+    pub fn code_actions(
+        &self,
+        path: impl Into<PathBuf>,
+        version: i32,
+        range: crate::pos::TextRange,
+    ) -> Pending<Vec<crate::types::CodeAction>> {
+        let path = uri::normalize(&path.into());
+        self.request(
+            ReqKind::CodeActions {
+                path,
+                version,
+                range,
+            },
+            Reply::CodeActions,
+        )
+    }
+
     /// Files changed on disk outside the open documents (created, changed, deleted), as
     /// `workspace/didChangeWatchedFiles`. Dropped while no server is ready (a new server
     /// reads the disk anyway).

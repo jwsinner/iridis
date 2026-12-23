@@ -1,0 +1,19 @@
+Compiling 1 file (.ex)
+    warning: function format/1 is unused
+    │
+  6 │   defp format(cents), do: Integer.to_string(cents) <> " cents"
+    │        ~
+    │
+    └─ lib/sample_bank/o02/local.ex:6:8: SampleBank.O02.Local (module)
+
+    error: undefined function fomat/1 (expected SampleBank.O02.Local to define such a function or for it to be imported, but none are available)
+    │
+  4 │   def show(cents), do: fomat(cents)
+    │                        ^^^^^
+    │
+    └─ lib/sample_bank/o02/local.ex:4:24: SampleBank.O02.Local.show/1
+
+
+== Compilation error in file lib/sample_bank/o02/local.ex ==
+** (CompileError) lib/sample_bank/o02/local.ex: cannot compile module SampleBank.O02.Local (errors have been logged)
+

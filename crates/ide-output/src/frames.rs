@@ -78,7 +78,10 @@ pub fn parse(line: &str) -> Option<Frame> {
     // `(app vsn) Mod.fun/2` (no file: generated code).
     app.as_ref()?;
     let looks_like_mfa = rest.contains('/') || rest.contains('(');
-    (looks_like_mfa && !rest.contains(' ') || rest.starts_with("anonymous fn")).then(|| Frame {
+    // `Mod.fun(%Mod{a: 1}, :b)`: the arguments (an UndefinedFunctionError's first frame)
+    // may hold spaces; the name before them may not (O-02, ADR 0851).
+    let name = rest.split('(').next().unwrap_or(rest);
+    (looks_like_mfa && !name.contains(' ') || rest.starts_with("anonymous fn")).then(|| Frame {
         module: module_of(rest),
         app,
         file: None,

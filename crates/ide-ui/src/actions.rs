@@ -26,6 +26,8 @@ actions!(
         ConvertPipeToCalls,
         ConvertToPipe,
         UndoLastRefactoring,
+        // Actionable errors (O-02; ADR 0861): the last error's suspect line and its fixes.
+        GoToSuspect,
         Save,
         CloseTab,
         QuickOpen,
@@ -62,6 +64,14 @@ actions!(
         RunDialyzer,
         CancelLintRuns,
         ToggleCredoOnSave,
+        // Phoenix and Ecto (C-23; ADR 0903).
+        ShowRoutes,
+        ShowSchemas,
+        ShowMigrations,
+        CheckRoutesWithMix,
+        RefreshMigrationStatus,
+        EctoMigrate,
+        EctoRollback,
         CompletionAcceptBoth,
         CompletionAcceptTab,
         CompletionAcceptEnter,
@@ -313,12 +323,16 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("shift-f12", FindReferences, ws),
         // Refactoring (C-19; ADR 0547): IntelliJ's Shift+F6 and VS Code's F2 (in the
-        // editor; F2 in Files renames the file) rename; Ctrl/Cmd+. lists what applies at
-        // the cursor (over the editor's own code-action key: Iridis has no code actions).
+        // editor; F2 in Files renames the file) rename; Ctrl/Cmd+. lists the quick fixes
+        // at the cursor, then the refactorings (O-02; ADR 0861; over the editor's own
+        // code-action key).
         KeyBinding::new("shift-f6", RenameSymbol, ws),
         KeyBinding::new("f2", RenameSymbol, Some(EDITOR)),
         KeyBinding::new(sk!("."), RefactorThis, ws),
         KeyBinding::new(sk!("."), RefactorThis, Some(EDITOR)),
+        // Go to Suspect (O-02): F4, free in every keymap Iridis ships.
+        KeyBinding::new("f4", GoToSuspect, ws),
+        KeyBinding::new("f4", GoToSuspect, Some(EDITOR)),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "ctrl--"
@@ -1013,9 +1027,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Refactor This…",
-        aliases: "refactor code actions quick fix extract inline pipe alias",
+        aliases: "refactor code actions quick fix fixes extract inline pipe alias",
         shortcut: "Ctrl+.",
         action: || Box::new(RefactorThis),
+    },
+    CommandSpec {
+        name: "Go to Suspect",
+        aliases: "error crash failure jump suspect line fix actionable why",
+        shortcut: "F4",
+        action: || Box::new(GoToSuspect),
     },
     CommandSpec {
         name: "Extract Function…",
@@ -1119,6 +1139,49 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "credo lint on save setting",
         shortcut: "",
         action: || Box::new(ToggleCredoOnSave),
+    },
+    // Phoenix and Ecto (C-23; ADR 0903).
+    CommandSpec {
+        name: "Phoenix: Show Routes",
+        aliases: "router routes explorer phx.routes controller liveview path url verified ~p",
+        shortcut: "",
+        action: || Box::new(ShowRoutes),
+    },
+    CommandSpec {
+        name: "Phoenix: Check Routes with mix phx.routes",
+        aliases: "router routes compare confirm phx.routes",
+        shortcut: "",
+        action: || Box::new(CheckRoutesWithMix),
+    },
+    CommandSpec {
+        name: "Ecto: Show Schemas",
+        aliases: "schema browser fields associations embeds changeset table database model",
+        shortcut: "",
+        action: || Box::new(ShowSchemas),
+    },
+    CommandSpec {
+        name: "Ecto: Show Migrations",
+        aliases: "migrations panel status database ecto.migrations",
+        shortcut: "",
+        action: || Box::new(ShowMigrations),
+    },
+    CommandSpec {
+        name: "Ecto: Refresh Migration Status",
+        aliases: "ecto.migrations status database up down",
+        shortcut: "",
+        action: || Box::new(RefreshMigrationStatus),
+    },
+    CommandSpec {
+        name: "Ecto: Migrate (dev)…",
+        aliases: "ecto.migrate run pending migrations database",
+        shortcut: "",
+        action: || Box::new(EctoMigrate),
+    },
+    CommandSpec {
+        name: "Ecto: Roll Back One Migration (dev)…",
+        aliases: "ecto.rollback step undo revert migration database",
+        shortcut: "",
+        action: || Box::new(EctoRollback),
     },
     // Which keys insert the selected completion (ADR 0590).
     CommandSpec {

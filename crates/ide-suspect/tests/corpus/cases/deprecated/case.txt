@@ -1,0 +1,8 @@
+base: library
+run: MIX_ENV=test mix compile
+select: contains:deprecated
+expect.kind: 
+expect.suspect: lib/sample_bank/o02/audit.ex:6
+expect.label: certain
+expect.fix: Use Logger.warning
+check: compile

@@ -47,7 +47,8 @@ Iridis runs Expert (the Elixir language server) for you. It needs no setup.
 | `[d` and `]d` (diagnostics) | Hover a squiggle to read the diagnostic, with a plain-language explanation for common Elixir errors. Use **Problems** (Ctrl+Shift+M) to go through them in order. In Vim mode, `]d` and `[d` go to the next and previous problem in the file. |
 | A code action that fixes a typo | **Apply Suggested Fix**: Alt+Enter (⌥↩). It applies the fix the compiler suggested (`String.upcse` → `String.upcase`, a missing alias, `_unused`). |
 | `<leader>rn` (rename) | Shift+F6, or F2 in the editor. Previewed across the project, and applied as one undo step. |
-| `<leader>ca` (code actions) | **Refactor This**: Ctrl+. (⌘.). Lists the refactorings that apply at the cursor. |
+| `<leader>ca` (code actions) | **Refactor This**: Ctrl+. (⌘.). Lists the quick fixes for the diagnostics on the cursor's line first (Iridis's and Expert's, each marked certain or likely), then the refactorings that apply at the cursor. Each fix opens a preview first, and applies as one undo step. |
+| `vim.diagnostic.open_float` on an error, then hunting for the line | **Go to Suspect**: F4. Opens the line to look at for the error at the cursor, the last failed test, or the last error in the run output, terminal or console, with the fixes in a card. Each suspect says whether it is certain (the compiler or runtime said so) or likely (and why). |
 | Jump back with `Ctrl-o` | **Navigate Back**: Alt+Left (⌃-) |
 | Format with conform or `vim.lsp.buf.format` | **Format Document**: Shift+Alt+F (⇧⌥F), with `mix format` and your `.formatter.exs` |
 

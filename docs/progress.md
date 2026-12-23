@@ -2140,3 +2140,192 @@ Running log of ticket work, decisions and deviations, newest first.
   - gated ide-debug suites in release on Elixir 1.20.5 / OTP 29: lines 2, beam 2, values 4, stepping 1, session 3, test_run 3;
   - ide-ui clippy and tests in Docker: 269 passed, 2 ignored.
 - Next: DBG-09 (debug the running app), now that DBG-06 is in.
+
+## 2026-12-23 — C-23 done on Linux (ADRs 0890–0909)
+
+- **C-23 done on Linux** (ADRs 0890–0909; README "Phoenix routes, HEEx and Ecto (C-23)" check steps 1–10 on macOS and Windows; screenshots `docs/demo/img/c23-*.png`). Phoenix routes, HEEx navigation and checks, Ecto schemas and migrations.
+  - **Framework facts** (ADRs 0890, 0891): `ide_index::framework`, the first framework adapter, shaped for FW-01.
+    - Activation by `mix.lock` package (`phoenix`, `phoenix_live_view`, `ecto`, `ecto_sql`).
+    - A pass separate from the cold index: walk the project, prefilter files by byte markers, run tree-sitter rules on the few that match, reuse unchanged files by size and mtime, and use up to 4 threads past 64 files. It also reads `Phoenix.Component` from `deps/`.
+    - Built off the UI thread after the first index publish and after relevant saves (150 ms debounce), then swapped in as one `Arc` (ADR 0904).
+    - Static, so routes, HEEx navigation and the schema browser work in an untrusted folder.
+  - **Routes** (ADRs 0892, 0899, 0905):
+    - The rules mirror Phoenix's macros:
+      - `scope` (path, alias and keyword forms, `alias: false`, `host:`) and `pipe_through`;
+      - verbs and `match`;
+      - `resources` (only/except, singleton, param, nesting with `:<name>_id`, Phoenix's action order);
+      - `live`, `live_session`, `forward`, aliases and endpoint sockets;
+      - `Mix.env()`, `config_env()` and `compile_env` conditions evaluated for dev, and `for` over literal lists.
+    - An unknown route-like macro (`live_dashboard`) is kept as a "Library macro" row, and `mix phx.routes` lists its expansion under it.
+    - Check with `mix phx.routes` compares the two row by row. Dev-excluded rows and macro expansions count as agreement.
+    - Rows go to the action (`action/2` from the workspace index), a LiveView's `mount` or a plug's `call`. Find Uses lists the `~p` uses in REFERENCES.
+  - **`~p`** (ADR 0896): a byte scan of every source and template, matched by segments (literal over parameter). F12 on a `~p` path opens its route.
+  - **HEEx** (ADRs 0893, 0894, 0897):
+    - **Definition:** F12 on `<.component>`, `<Mod.component>`, an attribute or a slot opens its `def`, `attr` or `slot`.
+    - **Resolution** follows the module's own components, its imports and what `use` injects (quotes followed through `unquote`), and aliases. It includes `Phoenix.Component`'s own `attr.(…)` declarations.
+    - **Completion:** components after `<.`, attributes (required first, with type, default and `:global` includes) and slots after `<:`. It is answered before Expert, which does not resolve function components. It opens on `.`, `:` and space only, so ordinary keystrokes do no new work.
+    - **Checks:** Phoenix's own rules and messages (undefined attribute, missing required attribute or slot, undefined slot, global given directly; slot attributes). They run on the background executor when typing pauses, when a tab opens and when the facts change, and land in Problems as **Phoenix**.
+  - **Ecto** (ADRs 0895, 0898, 0900, 0901, 0906):
+    - **Schemas:** fields, with implied foreign keys (`@foreign_key_type`) and timestamps marked; associations, embeds, changesets and the migrations that touch the table.
+    - **Migrations:**
+      - Rows come from the files (version, name, tables and operations), with state from `mix ecto.migrations`: up, down, no file or unknown.
+      - Failures are reported in plain words (database unreachable or missing, credentials, no repo).
+      - Migrate and Roll Back One each open a dialog first. It shows the folder, the exact command (`MIX_ENV=dev mix ecto.rollback --step 1`), which migrations it touches, and a warning for rollback. The status is read again after a run.
+      - New Migration opens the C-17 generator dialog.
+    - All Mix runs are user jobs in the queue, started by a user action, listed in the RUN dock, and never run untrusted. The one automatic run is a single Status when Migrations first opens in a trusted folder.
+  - **UI** (ADRs 0902, 0903):
+    - One Phoenix view in the editor area with Routes, Schemas and Migrations tabs.
+    - Uniform-list tables, a filter (⌘F / Ctrl+F), detail strips and empty states that say why.
+    - A Restricted Mode banner with Trust Folder….
+    - Seven palette commands.
+    - New icons: Database, Route, Table.
+  - **Acceptance** (gated `crates/ide-mix/tests/phoenix_ecto.rs`, ADR 0907): on `fixtures/phoenix` plus the C-23 overlay (`crates/ide-index/tests/framework/overlay`) and a file of bad calls, packages from the local Hex cache (`HEX_OFFLINE=1`; hex.pm never contacted), and Postgres in a throwaway `c23-pg` container on a non-default port:
+    - The compiler's Phoenix component warnings equal the static checks as a set.
+    - `mix phx.routes` agrees: 28 matched, 1 not in dev.
+    - `mix ecto.migrations` gives `[up, up, down]` with the static versions. Roll Back One gives `[up, down, down]`, and Migrate gives all up.
+    - Passed on Elixir 1.20.5 / OTP 29.2 (21.6 s) and 1.19.7 / OTP 28.5 (22.8 s).
+    - In the app (Xvfb): 28 routes matched in the view, schema detail, migration status, the rollback confirmation, HEEx completion and Problems; screenshots in both themes.
+  - **Icons in screenshots** (ADR 0908): C-22's missing default icons came from the environment. Debug builds read gpui-kit-assets' icons at run time from `$CARGO_MANIFEST_DIR/assets` (rust-embed without `debug-embed`), which is `/cargo/registry/...` when built in the Docker build image. The run container did not mount the registry there. Mounting `$HOME/.cargo:/cargo:ro` fixes it, and release builds are unaffected. The C-23 screenshots show every icon.
+  - **Measured:**
+    - **Framework build** (release `framework_report`, 20 runs, load 2.6):
+      - phoenix-with-deps (1,186 files, 333 parsed, 408 routes, 512 components, 233 migrations): cold median 39.5 ms, unchanged rebuild 4.0 ms.
+      - fixtures/phoenix: cold 1.54 ms, unchanged 0.16 ms.
+      - In the app (debug) on the experiment project: 11–20 ms for 40 files, 17 parsed.
+    - **Index budgets, paired main (bbc8798) vs branch runs.** The index code is unchanged; `ide-index` only gains the `framework` module.
+      - `index.cold` (fresh `index_workspace`, 24 pairs): median 14.65 ms vs 14.75 ms, paired difference +0.12 ms.
+      - `index.open_cached` (24 pairs): 7.29 ms vs 7.34 ms (+0.10 ms; budget p95 ≤ 10 ms).
+      - `index.reparse` p95 (parse-3k):
+        - at load 2.6–3.7, 4 pairs: main 0.100–0.119 ms, branch 0.106–0.114 ms (median difference +0.003 ms);
+        - at load 7–16, 7 pairs: main 0.102–0.191 ms, branch 0.108–0.224 ms;
+        - budget 2 ms.
+      - All within noise and far inside their budgets.
+    - **Keystroke path:** nothing new on ordinary keys. `.`, `:` and space look back at most 512 bytes for a HEEx tag. Definition and completion inside HEEx are lookups. The checks run on the background executor.
+  - **Tests:**
+    - Workspace without ide-ui: 1073 passed, 122 ignored. This includes the new `framework_rules` (8) and `phoenix_static` (5).
+    - ide-ui: 271 passed, 2 ignored (main 267 + 2).
+    - xtask: 73 passed.
+    - Gated `phoenix_ecto` passes on 1.19.7 and 1.20.5.
+  - **Checks:** all pass.
+    - fmt.
+    - clippy `-D warnings`: the workspace without ide-ui on the host, ide-ui in Docker, and ide-index, ide-mix and ide-ui for Windows with xwin.
+    - `check-hot`, `perf check-budgets` (43 budgets, valid), `cargo deny check`, `known-limitations --check` and `check-macos`.
+  - **Not landed** (ADR 0909):
+    - The O-01 request-entry link from a route row.
+    - HEEx checks for files that are not open.
+    - Per-router and per-repo Mix commands: the first router and the first repo are used.
+    - `ecto.rollback --to`/`--all` and `migrate --step`.
+    - Routes from unsaved edits: the facts are read after save.
+    - Hover for attr docs.
+    - Components from dependencies other than LiveView.
+    - A perf scenario for the framework build (`perf/*.toml` is lead-only).
+  - **Open:**
+    - The founder's macOS and Windows check (steps 1–10).
+    - Only the generated Phoenix layouts have been tested. Routers that build routes with their own macros show "Library macro" rows until Check with `mix phx.routes` runs.
+  - **For the lead:**
+    - The proposed `framework.build` and `framework.rebuild` budgets are in ADR 0907. They need a producer step before they can go into `perf/budgets.toml`.
+    - No `fixtures/manifest.toml` change is needed.
+    - Re-shoot the C-22 screenshots with `$HOME/.cargo:/cargo:ro` mounted in the run container (ADR 0908).
+
+## 2026-12-23 — Lead: C-23 merged
+
+- **C-23 merged** (ADRs 0890–0909): a Phoenix view in the editor area with Routes, Schemas and Migrations tabs. Phoenix and Ecto facts are built off the UI thread after the index publishes. F12 and completion work for HEEx components, attributes and slots, and `~p` paths go to their routes. Phoenix's component checks show in Problems. Migrate and Roll Back One are confirmed Mix jobs that never run in an untrusted folder.
+- Not applied yet: ADR 0907's proposed `framework.build` (p95 ≤ 100 ms) and `framework.rebuild` (p95 ≤ 10 ms) budgets on `phoenix-with-deps`, because no perf step produces them. Hardening window: add the producer step, then the budgets and the manifest's budgets list. The agent measured 39.5 ms cold and 4.0 ms unchanged.
+- The C-22 screenshot icons: debug builds read gpui-kit-assets' default icons at run time from the cargo registry path fixed at compile time (`/cargo/registry/...` in the build image). C-22's run container did not mount it. Re-shoot C-22 with `$HOME/.cargo:/cargo:ro` mounted or from a release build. Release builds embed the icons and are not affected.
+- Checks on the merged tree:
+  - fmt, check-budgets (43), xtask (73), check-hot, known-limitations (regenerated), deny, check-macos;
+  - ide-index and ide-mix clippy and tests (302 passed);
+  - ide-ui clippy and tests in Docker: 273 passed, 2 ignored.
+  - The gated `phoenix_ecto` suite was not rerun here, because it needs a Postgres container. The agent passed it on 1.19.7 / OTP 28.5 and 1.20.5 / OTP 29.2, and the only change merged under it since (DBG-06) touches neither ide-index nor ide-mix.
+
+## 2026-12-23 — O-02: actionable errors (implementing agent)
+
+- **O-02 done on Linux** (ADRs 0850–0867), on branch `ticket/o-02-actionable-errors`. It is awaiting the lead's review and the founder's macOS and Windows check.
+  - **`ide-suspect`** (new, pure, no GPUI; ADRs 0850, 0852):
+    - Suspects and fixes from evidence only. Each carries a label: **certain** (the compiler or runtime said so) or **likely**, with why.
+    - A lexical block scanner (ADR 0853) finds a missing `end`, an extra `end` and an unclosed bracket (ADR 0854).
+    - Compiler hints become fixes (ADR 0855): did you mean, unused variable → `_`, unused alias or import → remove, deprecated → the stated replacement, an undefined module the index has → `alias`, and a missing dependency → Add Dependency or Mix: Get Dependencies.
+    - Runtime errors (ADR 0856): the top project frame is the suspect.
+      - FunctionClauseError: each clause against the arguments, with a stub clause or the clauses to look at.
+      - MatchError, CaseClauseError and WithClauseError: the value against the pattern, a new clause, or the `{:error, _}` → `case` rewrite.
+      - KeyError: the nearest key.
+      - UndefinedFunctionError: the arities that exist, Make Public.
+      - Protocol.UndefinedError for nil: `x || default`.
+      - Ecto: NoResultsError → `get` with a nil branch; a missing table → Run Pending Migrations; connection refused → a reachability probe and Show Repo Config.
+    - Test failures (ADR 0859): the suspect is the first project frame below the test. "Use Actual Value as Expected" shows the diff first.
+  - **Clause comparison** (ADRs 0857, 0858):
+    - Elixir's own blame comes first. Iridis's ExUnit formatter now keeps the `-…-` marks of `:blame_diff`.
+    - When blame has no marks (colours in a terminal), or there is no blame (Logger), the helper's **CLAUSE_MATCH (0x0400, capability bit 10)** compares the clauses purely:
+      - it reads the debug info, parses the arguments without creating atoms, and evaluates guard BIFs only;
+      - each argument is capped at 16 KiB, and a request at 32 arguments and 20,000 nodes;
+      - the heap is capped at 4 M words, with a 3 s deadline;
+      - it loads and runs no app code.
+    - Events 0x0500–0x050F stay reserved and unused.
+  - **UI** (ADRs 0861–0863, 0865):
+    - **Go to Suspect** (F4, and a button) on output entries, crash cards, the RUN dock, TEST RESULTS, the Problems details pane, the terminal, the IEx console and the failed-recompile banner. It opens the line and a card: where, how sure and why, the clauses with the failing argument or guard highlighted, value against pattern, notes, fixes, and N-01's plain words.
+    - **Ctrl+. (⌘.)** lists quick fixes first (Iridis's, N-01's and Expert's typed code actions with the published diagnostics as context; ADR 0860), then refactorings, then Expert's other actions.
+    - Every edit fix opens C-19's preview with N-01's "why it works". It applies as one edit per buffer (one undo step) and never applies by itself.
+    - The console shows a **"Recompile failed: lib/…:9, missing `end` (likely after line 6)"** banner, with "The app keeps running its old code until a compile succeeds.", Go to Suspect and Fix….
+    - Untrusted folders get explanations and compiler-hint fixes. Mix commands are disabled with the reason, and the helper is never asked.
+  - **N-01's open item:** Problems shows N-01's explanation for Expert's diagnostics (ADR 0866).
+  - **Acceptance:**
+    - **Corpus** (ADR 0864): 33 cases (24 on `fixtures/library`, 9 on `fixtures/phoenix`), each recorded on Elixir 1.19.7 and 1.20.5, redacted.
+      - Certain suspects: 50/50 right.
+      - Likely suspects: 16/16 right, no misses. This is in-sample: the same agent wrote the cases and the heuristics.
+      - Every expected fix is offered, and apply then undo gives the original bytes (66/66).
+      - **22/22 library fixes**, applied with Elixir 1.20.5, compile with `--warnings-as-errors` or make the failing test pass.
+    - **In the app** (Xvfb, both themes, `docs/demo/img/o02-*.png`):
+      - the Ctrl+. list puts "Rename to _discount · certain · compiler" first, then Expert's quick fix, then the refactorings;
+      - a FunctionClauseError from TEST RESULTS shows both `subtract/2` clauses, "the guard is false", with the guard highlighted (including a `when` on the head's second line);
+      - `mix compile` in a TERMINAL tab, then F4, gives the missing-`end` card, the preview and Apply; one Ctrl+Z restores the file;
+      - a failed IEx recompile shows the banner, and Go to Suspect opens the card.
+    - The clause match runs no app code (ADR 0858; the gated `live_elixir` test checks that a module the app hasn't loaded is answered "not loaded" rather than loaded, and that 100 calls with 300 fresh names create no atoms).
+  - **Perf** (ADR 0866, `docs/perf/o-02-actionable-errors.md`):
+    - One analysis takes 0.7–19.9 ms on a worker. CLAUSE_MATCH takes about 2.4 ms. The Ctrl+. list appeared after 17.2 ms including Expert.
+    - **`edit.input` is unchanged:** 8 order-swapped paired release runs of main bbc8798 and the branch. Work p95 median 6.07 vs 6.12 ms, 0.36 vs 0.37 frames, 0 lost frames, the same text hash.
+    - Nothing runs per keystroke.
+  - **Tests:**
+    - workspace without ide-ui: 1085 passed, 123 ignored;
+    - ide-ui (Docker): 275 passed, 2 ignored (main 267 + 2);
+    - ide-suspect: 29 unit tests plus the corpus;
+    - xtask: 73.
+  - **Gated tests:**
+    - ide-suspect `fixes_compile_or_pass` (22 fixes);
+    - ide-exunit `elixir` 7/7 on 1.19.7 / OTP 28 and on 1.20.5 / OTP 29 (after the formatter change).
+    - Earlier on the branch, with ide-runtime and ide-lsp unchanged since: ide-runtime `live_elixir` and `helper_elixir`, and ide-lsp's Expert quick-fix test.
+  - **Checks:** all pass.
+    - fmt;
+    - clippy `-D warnings`: the workspace without ide-ui on the host, ide-ui in Docker, ide-ui for Windows with xwin;
+    - `check-hot`; `perf check-budgets` (43, valid); `cargo deny check`; `known-limitations` (regenerated); `helper --check`; `check-macos`.
+  - **Not landed** (ADR 0867):
+    - a missing-LiveView-assign fix for KeyError;
+    - a guard or nil clause for Protocol.UndefinedError (`x || default` is offered);
+    - an end-to-end Ecto test against a database (unit-tested on recorded text);
+    - reading colour-only blame marks in a terminal (the helper is asked instead);
+    - a banner for recompiles typed in a TERMINAL tab's own IEx (F4 still finds them);
+    - running Expert's command-only code actions;
+    - an inline popover anchored at the line (the card sits at the editor's top right);
+    - a GUI test of F4 with Vim mode on.
+  - **Open:**
+    - The founder's macOS and Windows check (`README-macos.md` and `README-windows.md`, "Actionable errors").
+    - The likely-suspect accuracy on real alpha errors: add the cases the alpha meets.
+  - **No protected-file changes are proposed.**
+
+## 2026-12-23 — Lead: O-02 merged
+
+- **O-02 merged** (ADRs 0850–0867): Go to Suspect (F4) from output entries, crash cards, the RUN dock, TEST RESULTS, Problems, TERMINAL, IEx and the "Recompile failed" banner. It opens the line and a card that says how sure it is, and why. Fixes are previewed and applied as one undo step. Ctrl+. (⌘.) lists quick fixes first. The new crate `ide-suspect` has no GPUI. The helper's CLAUSE_MATCH (0x0400, capability bit 10) compares clauses without running app code.
+- Merge fixes:
+  - `ide-runtime`'s `BEAMS` now has 22 entries (DBG-06 and O-02 each added one), and the helper beams were rebuilt from the merged sources.
+  - `assets.rs` lists both C-23's and O-02's icons.
+  - The `Aux::Phoenix` and `Aux::FixPreview` arms are both kept.
+- The accuracy figures are in-sample: certain 50/50, likely 16/16. Add the cases alpha testers hit to `crates/ide-suspect/tests/corpus`.
+- O-02's screenshots also lack the default gpui-kit icons (same cause as C-22, ADR 0908). Hardening batch A re-shoots C-22; re-shoot O-02 the same way.
+- Checks on the merged tree:
+  - fmt, check-budgets (43), xtask (73), check-hot, known-limitations (regenerated), deny, `helper --check`, check-macos;
+  - workspace clippy, and tests without ide-ui: 1107 passed, 0 failed, 126 ignored;
+  - ide-ui clippy and tests in Docker: 281 passed, 2 ignored;
+  - Windows xwin clippy for ide-suspect, ide-runtime and ide-ui.
+- Gated suites, release build, Elixir 1.20.5 / OTP 29:
+  - ide-runtime: live_elixir 4, helper_elixir 13;
+  - ide-debug: lines_elixir 2, beam_elixir 2;
+  - ide-exunit: elixir 7;
+  - ide-suspect: corpus fixes 1 (22 of 22 fixes compile or pass).

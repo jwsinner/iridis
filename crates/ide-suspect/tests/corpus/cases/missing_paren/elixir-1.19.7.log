@@ -1,0 +1,13 @@
+Compiling 1 file (.ex)
+
+== Compilation error in file lib/sample_bank/o02/report.ex ==
+** (MismatchedDelimiterError) mismatched delimiter found on lib/sample_bank/o02/report.ex:6:3:
+    error: unexpected reserved word: end
+    │
+  5 │     IO.iodata_to_binary([name, ": ", Integer.to_string(cents)]
+    │                        └ unclosed delimiter
+  6 │   end
+    │   └ mismatched closing delimiter (expected ")")
+    │
+    └─ lib/sample_bank/o02/report.ex:6:3
+    (elixir 1.19.7) lib/kernel/parallel_compiler.ex:529: anonymous fn/5 in Kernel.ParallelCompiler.spawn_workers/8

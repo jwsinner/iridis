@@ -1,0 +1,8 @@
+Compiling 1 file (.ex)
+    warning: Logger.warn/1 is deprecated. Use Logger.warning/2 instead
+    │
+  6 │   def flag(holder), do: Logger.warn("flagged " <> holder)
+    │                                ~
+    │
+    └─ lib/sample_bank/o02/audit.ex:6:32: SampleBank.O02.Audit.flag/1
+

@@ -1,0 +1,18 @@
+Running ExUnit with seed: 324574, max_cases: 32
+
+
+
+  1) test renders cents (SampleBank.O02.AssertTest)
+     test/o02/assert_test.exs:4
+     Assertion with == failed
+     code:  assert SampleBank.Money.to_string(SampleBank.Money.new(150)) == "1.5 USD"
+     left:  "1.50 USD"
+     right: "1.5 USD"
+     stacktrace:
+       test/o02/assert_test.exs:5: (test)
+
+
+Finished in 0.00 seconds (0.00s async, 0.00s sync)
+
+Result: 0/1 passed
+Failed: 1 test

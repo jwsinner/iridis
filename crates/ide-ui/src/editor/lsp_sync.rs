@@ -764,6 +764,7 @@ impl Editors {
     /// closed.
     pub(super) fn diags_from_closed(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.lint_from_closed(ix, cx);
+        self.heex_check(ix, cx);
         let tab = &self.tabs[ix];
         let key = ide_lsp::uri::normalize(&tab.path);
         let Some(set) = self.closed_diags.get(&key) else {

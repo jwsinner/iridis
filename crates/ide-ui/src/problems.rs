@@ -48,11 +48,18 @@ pub enum Producer {
     Credo,
     /// Dialyzer (Dialyxir).
     Dialyzer,
+    /// Phoenix's component-call checks on HEEx, from the index (C-23).
+    Phoenix,
 }
 
 impl Producer {
     /// Every producer, in the toolbar's order.
-    pub const ALL: [Producer; 3] = [Producer::Expert, Producer::Credo, Producer::Dialyzer];
+    pub const ALL: [Producer; 4] = [
+        Producer::Expert,
+        Producer::Credo,
+        Producer::Dialyzer,
+        Producer::Phoenix,
+    ];
 
     /// The name shown.
     pub fn label(self) -> &'static str {
@@ -60,6 +67,7 @@ impl Producer {
             Producer::Expert => "Expert",
             Producer::Credo => "Credo",
             Producer::Dialyzer => "Dialyzer",
+            Producer::Phoenix => "Phoenix",
         }
     }
 
@@ -215,6 +223,8 @@ pub enum ProblemsEvent {
     Run(Tool),
     /// Cancel the tool's run.
     Cancel(Tool),
+    /// Go to Suspect for the problem at this position (O-02): its message.
+    Suspect(PathBuf, TextPos, SharedString),
 }
 
 /// What the workspace tells the toolbar about one tool.
@@ -306,7 +316,7 @@ pub struct ProblemsPanel {
     rows: Rc<[Row]>,
     counts: Counts,
     /// Shown per producer, after the producer filter (for the toolbar's chips).
-    by_producer: [usize; 3],
+    by_producer: [usize; 4],
     credo_counts: (HashMap<Category, usize>, HashMap<Priority, usize>),
     filter: Filter,
     selected: Option<Key>,
@@ -318,6 +328,10 @@ pub struct ProblemsPanel {
     docs: Rc<LintDocs>,
     /// The Apply Suggested Fix keys, as this OS writes them.
     fix_keys: SharedString,
+    /// N-01's explanation of the selected Expert diagnostic, by its message (made when it
+    /// is first shown, not on the diagnostics path; O-02 fills N-01's open item).
+    explained:
+        std::cell::RefCell<Option<(SharedString, Option<crate::learn_ui::explain::FailureNote>)>>,
 }
 
 impl EventEmitter<ProblemsEvent> for ProblemsPanel {}
@@ -329,7 +343,7 @@ impl ProblemsPanel {
             files: Vec::new(),
             rows: Rc::from(Vec::new()),
             counts: Counts::default(),
-            by_producer: [0; 3],
+            by_producer: [0; 4],
             credo_counts: Default::default(),
             filter: Filter::default(),
             selected: None,
@@ -339,6 +353,7 @@ impl ProblemsPanel {
             dialyzer: ToolState::default(),
             docs: Rc::new(LintDocs::default()),
             fix_keys: SharedString::default(),
+            explained: Default::default(),
         }
     }
 
@@ -351,7 +366,7 @@ impl ProblemsPanel {
 
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
-        let mut by_producer = [0usize; 3];
+        let mut by_producer = [0usize; 4];
         let (mut cats, mut prios) = (HashMap::new(), HashMap::new());
         let mut i = 0;
         while i < self.files.len() {
@@ -655,6 +670,7 @@ impl ProblemsPanel {
                 Producer::Expert => true,
                 Producer::Credo => self.credo.available,
                 Producer::Dialyzer => self.dialyzer.available,
+                Producer::Phoenix => false,
             };
             let n = self.by_producer[producer as usize];
             if !tool_available && n == 0 {
@@ -923,6 +939,37 @@ impl ProblemsPanel {
                 })
                 .into_any_element(),
         });
+        // Expert's diagnostics: N-01's plain words for the compiler's message.
+        let plain: Option<AnyElement> = if issue.is_none() {
+            let mut cache = self.explained.borrow_mut();
+            if cache.as_ref().is_none_or(|(m, _)| *m != problem.message) {
+                let note = ide_mix::explain::explain(&ide_mix::explain::Report::Diagnostic {
+                    message: &problem.message,
+                })
+                .map(|e| crate::learn_ui::explain::FailureNote { e, preview: None });
+                *cache = Some((problem.message.clone(), note));
+            }
+            cache
+                .as_ref()
+                .and_then(|(_, n)| n.as_ref())
+                .map(|n| crate::learn_ui::explain::note_card(0, n, cx).into_any_element())
+        } else {
+            None
+        };
+        let suspect = {
+            let (path, at, message) = (path.clone(), problem.start, problem.message.clone());
+            div().flex().child(
+                Button::new("problems-suspect")
+                    .label("Go to Suspect")
+                    .icon(Icon::new(gpui_kit::assets::IconName::Crosshair))
+                    .ghost()
+                    .xsmall()
+                    .tooltip("The line to look at and the fixes, labelled certain or likely (F4)")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ProblemsEvent::Suspect(path.clone(), at, message.clone()))
+                    })),
+            )
+        };
         let fixes: Vec<AnyElement> = issue
             .iter()
             .flat_map(|i| i.fixes.iter().take(1))
@@ -990,6 +1037,8 @@ impl ProblemsPanel {
                     )
                     .child(message)
                     .children(fixes)
+                    .child(suspect)
+                    .children(plain)
                     .when_some(explanation, |d, e| {
                         d.child(ui::section_label("From the Check's Documentation", cx))
                             .child(e)
