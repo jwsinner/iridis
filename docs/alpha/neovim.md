@@ -133,12 +133,13 @@ Options: `shiftwidth`, `ignorecase`/`smartcase`, `hlsearch`, `incsearch`, `wraps
 `clipboard` and `timeoutlen` come over as `set` lines. `number`, `relativenumber`, `wrap`,
 `tabstop`, `expandtab`, `scrolloff` and `cursorline` are shown with what Iridis does instead.
 
-On a stock LazyVim, 86 of its 162 leader keys land on an Iridis action (60 exact and 26
-nearest), and 3 more come over as keys. The window keys (`<leader>-`, `<leader>|`,
-`<leader>wd`), bufferline's tab commands and the line number, wrap, whitespace, indent and
-diagnostics toggles are now actions. The rest need features Iridis does not have yet: other
-UI toggles, notifications, git blame and staging, and some pickers. The report lists each
-one.
+On a stock LazyVim, 97 of its 162 leader keys land on an Iridis action (68 exact and 29
+nearest), and 3 more come over as keys (measured 2026-12-23). The window and split keys
+(`<leader>-`, `<leader>|`, `<leader>wd`), bufferline's tab commands, the git keys (blame,
+stage, unstage and discard hunks, log) and the line number, wrap, whitespace, indent and
+diagnostics toggles are actions. The rest need features Iridis does not have yet: other UI
+toggles, notification history, GitHub pull requests and issues, a TODO list, command
+history and some pickers. The report lists each one.
 
 ## New to Elixir too?
 
