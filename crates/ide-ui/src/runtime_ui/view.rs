@@ -246,6 +246,18 @@ impl RuntimeView {
         cx.notify();
     }
 
+    /// The `IRIDIS_PERF_GRAPH` driver: the graph, then its scenario.
+    pub fn drive_graph(
+        &mut self,
+        mode: super::graph::driver::Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_graph(true, window, cx);
+        let g = self.graph_view(window, cx);
+        g.update(cx, |g, cx| g.drive(mode, window, cx));
+    }
+
     fn graph_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<GraphView> {
         if let Some((g, _)) = &self.graph {
             return g.clone();

@@ -415,7 +415,7 @@ impl GraphView {
         };
         self.resized(size);
         let now = Instant::now();
-        let mut animating = self.step_anim(now);
+        let mut animating = self.step_anim(now) | self.script_step();
         if animating {
             self.paint.layout_changed();
         }

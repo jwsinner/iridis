@@ -17,6 +17,7 @@
 //! - **Kill** is a write: dev runs of trusted projects only, after a confirmation, through
 //!   the run's own helper (C-20's evaluate path): never another VM.
 
+pub mod driver;
 pub mod force;
 pub mod layout;
 pub mod model;
@@ -245,6 +246,13 @@ impl GraphStats {
     }
 }
 
+/// The `measure` driver's camera position.
+#[derive(Clone, Copy, Debug)]
+struct Script {
+    phase: usize,
+    frame: u32,
+}
+
 /// See the module docs.
 pub struct GraphView {
     service: Entity<RuntimeService>,
@@ -296,6 +304,8 @@ pub struct GraphView {
     drag: Option<Drag>,
     pub paint: paint::PaintCache,
     pub stats: GraphStats,
+    /// The `measure` driver's scripted camera.
+    script: Option<Script>,
     /// This frame's render and prepaint work (the frame time adds the paint).
     pub render_took: Duration,
     pub frame_prepaint: Duration,
@@ -379,6 +389,7 @@ impl GraphView {
             drag: None,
             paint: paint::PaintCache::default(),
             stats: GraphStats::default(),
+            script: None,
             render_took: Duration::ZERO,
             frame_prepaint: Duration::ZERO,
             weak: cx.entity().downgrade(),
@@ -437,6 +448,242 @@ impl GraphView {
 
     /// Selects the node of tree node `id` (the tree view's selection, kept across the
     /// toggle).
+    /// Runs the `IRIDIS_PERF_GRAPH` driver's scenario (see [`driver`]).
+    pub fn drive(&mut self, mode: driver::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("perf: graph: driving {}", mode.name());
+        cx.spawn_in(window, async move |this, cx| {
+            let ex = cx.background_executor().clone();
+            let wait = |ms: u64| ex.timer(Duration::from_millis(ms));
+            wait(900).await;
+            let want = driver::select();
+            let pick = move |this: &mut GraphView, cx: &mut Context<GraphView>| {
+                let v = (1..this.model.len() as u32)
+                    .find(|&v| this.model.nodes[v as usize].label.as_ref() == want.as_str());
+                this.set_sel(v, true, cx);
+                v
+            };
+            let shot = |what: &str| log::info!("perf: graph: shot {what}");
+            match mode {
+                driver::Mode::Overview => {
+                    this.update(cx, |this, cx| pick(this, cx)).ok();
+                    wait(500).await;
+                    shot("overview");
+                }
+                driver::Mode::Search => {
+                    let q = driver::query();
+                    this.update_in(cx, |this, window, cx| {
+                        this.search
+                            .update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                        this.query = q.to_lowercase();
+                        this.relight(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                    wait(500).await;
+                    shot("search");
+                }
+                driver::Mode::Metric => {
+                    this.update(cx, |this, cx| this.set_metric(Metric::Memory, cx))
+                        .ok();
+                    for _ in 0..75 {
+                        wait(200).await;
+                        let ready = this
+                            .update(cx, |this, _| {
+                                this.tables[1].is_some() && this.metrics.sampled > 0
+                            })
+                            .unwrap_or(true);
+                        if ready {
+                            break;
+                        }
+                    }
+                    wait(500).await;
+                    shot("metric");
+                }
+                driver::Mode::Flash => {
+                    this.update(cx, |this, cx| {
+                        if let Some(v) = pick(this, cx) {
+                            let n = &this.model.nodes[v as usize];
+                            if let Some(pid) = n.pid {
+                                log::info!(
+                                    "perf: graph: killing {} {}",
+                                    n.label,
+                                    rows::pid_text(pid)
+                                );
+                                let label = n.label.clone();
+                                this.killed.insert(pid, Instant::now());
+                                cx.emit(GraphEvent::Kill { pid, label });
+                            }
+                        }
+                    })
+                    .ok();
+                    for _ in 0..100 {
+                        wait(50).await;
+                        let seen = this
+                            .update(cx, |this, _| {
+                                for f in &this.flashes {
+                                    log::info!(
+                                        "perf: graph: flash: {} restart(s), previous {}",
+                                        f.count,
+                                        f.previous.map(rows::pid_text).unwrap_or_default()
+                                    );
+                                }
+                                this.flashes.len()
+                            })
+                            .unwrap_or(1);
+                        if seen > 0 {
+                            log::info!("perf: graph: {seen} node(s) flashed");
+                            break;
+                        }
+                    }
+                    wait(250).await;
+                    shot("flash");
+                }
+                driver::Mode::Measure => Self::measure(this, cx).await,
+            }
+        })
+        .detach();
+    }
+
+    async fn measure(this: WeakEntity<GraphView>, cx: &mut AsyncWindowContext) {
+        let ex = cx.background_executor().clone();
+        let wait = |ms: u64| ex.timer(Duration::from_millis(ms));
+        // Every page of every group open: the graph holds the whole tree.
+        this.update(cx, |this, cx| {
+            for n in &this.model.nodes {
+                if n.group {
+                    this.view.pages.insert(n.key, u32::MAX / model::PAGE);
+                }
+            }
+            this.view_dirty = true;
+            this.fitted = false;
+            cx.notify();
+        })
+        .ok();
+        wait(1500).await;
+        let mut out = String::from("{\n");
+        let nodes = this.update(cx, |this, _| this.model.len()).unwrap_or(0);
+        out.push_str(&format!("  \"nodes\": {nodes},\n  \"phases\": [\n"));
+        for (i, &(name, _, _)) in driver::PHASES.iter().enumerate() {
+            this.update(cx, |this, cx| {
+                this.stats.frame_us.clear();
+                this.script = Some(Script { phase: i, frame: 0 });
+                cx.notify();
+            })
+            .ok();
+            loop {
+                wait(100).await;
+                if this
+                    .update(cx, |this, _| this.script.is_none())
+                    .unwrap_or(true)
+                {
+                    break;
+                }
+            }
+            let (s, quads, texts) = this
+                .update(cx, |this, _| {
+                    (
+                        driver::summary(&this.stats.frame_us),
+                        this.stats.quads,
+                        this.stats.texts,
+                    )
+                })
+                .unwrap_or_default();
+            log::info!(
+                "perf: graph: frame {name}: p50 {} µs, p95 {} µs, max {} µs ({quads} quads, {texts} texts in the last)",
+                s.0,
+                s.1,
+                s.2
+            );
+            out.push_str(&format!(
+                "    {{\"name\": \"{name}\", \"p50_us\": {}, \"p95_us\": {}, \"max_us\": {}, \"quads\": {quads}, \"texts\": {texts}}}{}\n",
+                s.0,
+                s.1,
+                s.2,
+                if i + 1 < driver::PHASES.len() { "," } else { "" }
+            ));
+        }
+        // Refreshes: the model is rebuilt from each new tree (relaid only if the structure
+        // changed).
+        this.update(cx, |this, _| {
+            this.stats.layout_us.clear();
+            this.stats.tidy_us.clear();
+        })
+        .ok();
+        for _ in 0..8 {
+            this.update(cx, |this, cx| {
+                this.service.update(cx, |s, cx| s.refresh_all(cx));
+            })
+            .ok();
+            wait(1200).await;
+        }
+        let (rb, tidy) = this
+            .update(cx, |this, _| {
+                (
+                    driver::summary(&this.stats.layout_us),
+                    driver::summary(&this.stats.tidy_us),
+                )
+            })
+            .unwrap_or_default();
+        log::info!(
+            "perf: graph: rebuild p50 {} µs, p95 {} µs; relayout p50 {} µs, p95 {} µs",
+            rb.0,
+            rb.1,
+            tidy.0,
+            tidy.1
+        );
+        out.push_str(&format!(
+            "  ],\n  \"rebuild_us\": [{}, {}, {}],\n  \"relayout_us\": [{}, {}, {}]\n}}\n",
+            rb.0, rb.1, rb.2, tidy.0, tidy.1, tidy.2
+        ));
+        if let Some(p) = driver::out()
+            && let Err(e) = std::fs::write(&p, out)
+        {
+            log::warn!("perf: graph: writing {}: {e}", p.display());
+        }
+        log::info!("perf: graph: shot measure");
+    }
+
+    /// One frame of the `measure` driver's camera. Returns whether it runs on.
+    pub fn script_step(&mut self) -> bool {
+        let Some(s) = &mut self.script else {
+            return false;
+        };
+        let (_, zoom, pan) = driver::PHASES[s.phase];
+        let f = s.frame;
+        s.frame += 1;
+        if f >= driver::FRAMES {
+            self.script = None;
+            return false;
+        }
+        let c = Pt {
+            x: self.size.x / 2.,
+            y: self.size.y / 2.,
+        };
+        if zoom > 0. {
+            if f == 0 {
+                // Start at the top of the graph, at the phase's zoom.
+                let b = self.shown.bounds;
+                self.cam.zoom = zoom;
+                self.cam.pan = Pt {
+                    x: c.x - (b.x + b.w / 2.) * zoom,
+                    y: FIT_MARGIN - b.y * zoom,
+                };
+            }
+            // Down the graph and a little sideways.
+            self.cam.pan.y -= pan;
+            self.cam.pan.x += if (f / 60) % 2 == 0 { 1. } else { -1. };
+        } else {
+            // A sweep from the whole graph to reading distance and back.
+            let t = f as f32 / driver::FRAMES as f32;
+            let k = 1. - (2. * t - 1.).abs();
+            let fit = Camera::fit(self.shown.bounds, self.size, FIT_MARGIN, 1.);
+            let target = fit.zoom * (1.5 / fit.zoom.max(1e-3)).powf(k);
+            let now = self.cam.zoom.max(1e-6);
+            self.cam.zoom_at(target / now, c);
+        }
+        true
+    }
+
     pub fn select_tree(&mut self, id: Option<TreeNodeId>, cx: &mut Context<Self>) {
         self.sync(cx);
         let v = id.and_then(|id| self.model.of_tree(id));

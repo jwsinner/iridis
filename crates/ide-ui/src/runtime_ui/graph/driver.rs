@@ -1,0 +1,125 @@
+//! `IRIDIS_PERF_GRAPH`: the supervision graph's demo and measurement driver (E-06; ADR
+//! 0730). Once the folder is trusted and its toolchain usable the app opens the RUNTIME
+//! view, Runs the project, waits for the first look at its tree and switches SUPERVISION to
+//! the graph. Then, by mode:
+//!
+//! - `overview`: selects `IRIDIS_PERF_GRAPH_SELECT` (default `OtpLab.Config`).
+//! - `search`: types `IRIDIS_PERF_GRAPH_QUERY` (default `worker`) into the graph's search.
+//! - `metric`: colours by memory (loads the process table).
+//! - `flash`: kills the selected node's process through the real Kill path (minus the
+//!   dialog) and logs the restart the graph flashes.
+//! - `measure`: opens every page of every group, then drives the camera for a fixed
+//!   number of frames per phase (dots, cards, text, a zoom sweep), refreshes the tree a few
+//!   times, and writes the frame and layout timings to `IRIDIS_PERF_GRAPH_OUT` as JSON.
+//!
+//! Each mode logs `perf: graph: shot <mode>` when the window shows what it is for (the
+//! screenshot scripts wait for that line). The driver never quits; its container does.
+//! `IRIDIS_PERF_GRAPH_CHILDREN=<n>` raises the tree's per-supervisor listing limit (500)
+//! for the run, so a 10,000-worker lab VM gives the graph 10,000 nodes.
+
+use std::sync::OnceLock;
+
+/// The driver's mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Overview,
+    Search,
+    Metric,
+    Flash,
+    Measure,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Overview => "overview",
+            Mode::Search => "search",
+            Mode::Metric => "metric",
+            Mode::Flash => "flash",
+            Mode::Measure => "measure",
+        }
+    }
+}
+
+/// The mode from `IRIDIS_PERF_GRAPH` (read once).
+pub fn mode() -> Option<Mode> {
+    static M: OnceLock<Option<Mode>> = OnceLock::new();
+    *M.get_or_init(|| match std::env::var("IRIDIS_PERF_GRAPH").ok()?.as_str() {
+        "overview" => Some(Mode::Overview),
+        "search" => Some(Mode::Search),
+        "metric" => Some(Mode::Metric),
+        "flash" => Some(Mode::Flash),
+        "measure" => Some(Mode::Measure),
+        _ => None,
+    })
+}
+
+fn var(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+pub fn select() -> String {
+    var("IRIDIS_PERF_GRAPH_SELECT", "OtpLab.Config")
+}
+
+pub fn query() -> String {
+    var("IRIDIS_PERF_GRAPH_QUERY", "worker")
+}
+
+pub fn out() -> Option<std::path::PathBuf> {
+    std::env::var_os("IRIDIS_PERF_GRAPH_OUT")
+        .filter(|v| !v.is_empty())
+        .map(Into::into)
+}
+
+/// The tree's per-supervisor listing limit for this run (driver only).
+pub fn children_limit() -> Option<u32> {
+    static N: OnceLock<Option<u32>> = OnceLock::new();
+    *N.get_or_init(|| {
+        mode()?;
+        std::env::var("IRIDIS_PERF_GRAPH_CHILDREN")
+            .ok()?
+            .parse()
+            .ok()
+    })
+}
+
+/// Frames per camera phase of `measure`.
+pub const FRAMES: u32 = 240;
+
+/// The camera phases of `measure`: a name, a zoom, and a pan per frame (screen pixels).
+pub const PHASES: &[(&str, f32, f32)] = &[
+    ("dots", 0.05, 9.),
+    ("cards", 0.3, 7.),
+    ("text", 1.0, 7.),
+    ("sweep", 0.0, 0.),
+];
+
+/// p50, p95 and max of `v` (µs).
+pub fn summary(v: &[u32]) -> (u32, u32, u32) {
+    if v.is_empty() {
+        return (0, 0, 0);
+    }
+    let mut s = v.to_vec();
+    s.sort_unstable();
+    let at = |q: f64| s[((s.len() as f64 - 1.) * q).round() as usize];
+    (at(0.5), at(0.95), *s.last().unwrap_or(&0))
+}
+
+#[cfg(test)]
+mod tests {
+    // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn summary_takes_percentiles() {
+        assert_eq!(summary(&[]), (0, 0, 0));
+        let v: Vec<u32> = (1..=100).collect();
+        assert_eq!(summary(&v), (51, 95, 100));
+    }
+}

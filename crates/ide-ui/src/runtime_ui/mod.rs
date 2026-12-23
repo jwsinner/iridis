@@ -1201,6 +1201,10 @@ impl RuntimeService {
             }
         }
         opts.confirm = self.tree.confirm_large;
+        if let Some(n) = graph::driver::children_limit() {
+            opts.limit = n;
+            opts.confirm = true;
+        }
         let queued = Instant::now();
         let task = cx.background_spawn(async move {
             let t0 = Instant::now();
