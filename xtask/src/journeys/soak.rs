@@ -506,6 +506,27 @@ fn soak(
         max_procs - base_procs,
         t.extra_procs
     );
+    // Each hour of a long run on its own (from the warm-up's end in the first), so a slope
+    // that is slowing shows (ADR 1060).
+    let hours = per_hour(&samples, warm.as_secs_f64());
+    if hours.len() > 1 {
+        md.push_str(
+            "\n| Hour (after warm-up) | IDE RSS (MiB/h) | Anonymous (MiB/h) | Live heap (MiB/h) |\n\
+             |---|---:|---:|---:|\n",
+        );
+        let f = |v: Option<f64>| v.map_or_else(|| "–".to_owned(), |v| format!("{v:.1}"));
+        for h in &hours {
+            let _ = writeln!(
+                md,
+                "| {:.0}–{:.0} s | {:.1} | {} | {} |",
+                h.from_s,
+                h.to_s,
+                h.rss,
+                f(h.anon),
+                f(h.heap)
+            );
+        }
+    }
     if kinds_h.iter().any(|(_, h)| h.is_some()) {
         let after_maps: Vec<&[u64; Kind::ALL.len()]> =
             after.iter().filter_map(|x| x.smaps.as_ref()).collect();
@@ -620,6 +641,48 @@ fn save_checked(a: &mut App, path: &PathBuf, expect: Option<&str>) -> Res<()> {
     }
 }
 
+/// One hour's slopes, MiB per hour.
+struct HourSlopes {
+    from_s: f64,
+    to_s: f64,
+    rss: f64,
+    anon: Option<f64>,
+    heap: Option<f64>,
+}
+
+/// The slopes of each clock hour of the run, the first from the warm-up's end (hours with
+/// fewer than 6 samples left out).
+fn per_hour(samples: &[Sample], warm_s: f64) -> Vec<HourSlopes> {
+    let end = samples.last().map_or(0.0, |x| x.t_s);
+    let mut out = Vec::new();
+    let mut h = (warm_s / 3600.0).floor();
+    while h * 3600.0 < end {
+        let (from_s, to_s) = ((h * 3600.0).max(warm_s), (h + 1.0) * 3600.0);
+        let pts: Vec<&Sample> = samples
+            .iter()
+            .filter(|x| x.t_s >= from_s && x.t_s < to_s)
+            .collect();
+        let series = |f: &dyn Fn(&Sample) -> Option<u64>| {
+            let p: Vec<(f64, f64)> = pts
+                .iter()
+                .filter_map(|x| f(x).map(|v| (x.t_s, v as f64 / 1024.0)))
+                .collect();
+            (p.len() >= 6).then(|| slope_per_hour(&p))
+        };
+        if let Some(rss) = series(&|x| Some(x.rss_kib)) {
+            out.push(HourSlopes {
+                from_s,
+                to_s: to_s.min(end),
+                rss,
+                anon: series(&|x| x.anon_kib),
+                heap: series(&|x| x.heap_kib),
+            });
+        }
+        h += 1.0;
+    }
+    out
+}
+
 /// The least-squares slope of `(seconds, value)` points, per hour (0 with fewer than 3
 /// points or no time spread).
 fn slope_per_hour(pts: &[(f64, f64)]) -> f64 {
@@ -636,7 +699,35 @@ fn slope_per_hour(pts: &[(f64, f64)]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::slope_per_hour;
+    use super::{Sample, per_hour, slope_per_hour};
+
+    #[test]
+    fn hours_start_after_the_warm_up() {
+        // Two hours of samples every 30 s: RSS +60 MiB/h in the first, flat in the second.
+        let samples: Vec<Sample> = (0..240)
+            .map(|i| {
+                let t_s = f64::from(i) * 30.0;
+                let mib = if t_s < 3600.0 { t_s / 60.0 } else { 60.0 };
+                Sample {
+                    t_s,
+                    rss_kib: (mib * 1024.0) as u64,
+                    heap_kib: Some(1024),
+                    anon_kib: None,
+                    fds: 0,
+                    threads: 0,
+                    procs: 0,
+                    procs_rss_kib: 0,
+                    cycle: 0,
+                    smaps: None,
+                }
+            })
+            .collect();
+        let h = per_hour(&samples, 1440.0);
+        assert_eq!(h.len(), 2);
+        assert_eq!((h[0].from_s, h[0].to_s), (1440.0, 3600.0));
+        assert!((h[0].rss - 60.0).abs() < 0.5, "{}", h[0].rss);
+        assert!(h[1].rss.abs() < 0.5 && h[1].anon.is_none() && h[1].heap == Some(0.0));
+    }
 
     #[test]
     fn slope_is_per_hour_and_ignores_noise_around_a_flat_line() {
