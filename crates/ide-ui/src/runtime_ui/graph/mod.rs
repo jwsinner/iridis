@@ -609,7 +609,25 @@ impl GraphView {
             this.stats.tidy_us.clear();
         })
         .ok();
-        for _ in 0..8 {
+        // 50 dynamic workers killed (their supervisor restarts them under new PIDs: 50
+        // nodes leave, 50 arrive), then refreshes that change nothing.
+        this.update(cx, |this, cx| {
+            let victims: Vec<(PidKey, SharedString)> = this
+                .model
+                .nodes
+                .iter()
+                .filter(|n| n.kind == Kind::Worker && !n.pinnable)
+                .filter_map(|n| Some((n.pid?, n.label.clone())))
+                .take(50)
+                .collect();
+            log::info!("perf: graph: killing {} workers", victims.len());
+            for (pid, label) in victims {
+                cx.emit(GraphEvent::Kill { pid, label });
+            }
+        })
+        .ok();
+        wait(4000).await;
+        for _ in 0..6 {
             this.update(cx, |this, cx| {
                 this.service.update(cx, |s, cx| s.refresh_all(cx));
             })

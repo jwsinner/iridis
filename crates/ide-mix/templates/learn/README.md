@@ -1,7 +1,8 @@
 # Learn Elixir in Iridis
 
 Short exercises, each one a failing test. Make the tests pass and you have written
-real Elixir: pattern matching, pipes, maps and structs, error handling and a GenServer.
+real Elixir: pattern matching, pipes, maps and structs, error handling, a GenServer
+and a supervisor.
 
 ## How to work
 
@@ -28,12 +29,17 @@ Selection**. Open IEx (Command Palette → **Open IEx**) to play with your modul
 | 5 | Structs | `lib/learn_elixir/account.ex` | [Structs](https://hexdocs.pm/elixir/structs.html) |
 | 6 | Tagged tuples and `with` | `lib/learn_elixir/signup.ex` | [Using with](https://hexdocs.pm/elixir/docs-tests-and-with.html#using-with) |
 | 7 | Processes and GenServer | `lib/learn_elixir/counter.ex` | [Client-server with GenServer](https://hexdocs.pm/elixir/genservers.html) |
-<!-- iridis:phoenix --> | 8 | A Phoenix route | `lib/learn_elixir_web/router.ex` | [Phoenix routing](https://hexdocs.pm/phoenix/routing.html) |
+| 8 | Supervisors | `lib/learn_elixir/bakery.ex` | [Supervisor and Application](https://hexdocs.pm/elixir/supervisor-and-application.html) |
+<!-- iridis:phoenix --> | 9 | A Phoenix route | `lib/learn_elixir_web/router.ex` | [Phoenix routing](https://hexdocs.pm/phoenix/routing.html) |
 
 The tests are in `test/exercises/`, one file per exercise. Read them: they are the
 specification, and ExUnit is worth knowing too.
 
-<!-- iridis:phoenix --> Exercise 8 uses Phoenix, fetched from hex.pm when the project was created.
+Exercise 8 is best started in the running app: **Run** the project, open the runtime
+view (**Show Runtime**), switch SUPERVISION to **Graph**, and kill one of the bakery's
+workers to see which ones its supervisor restarts.
+
+<!-- iridis:phoenix --> Exercise 9 uses Phoenix, fetched from hex.pm when the project was created.
 <!-- iridis:no-phoenix --> There is one more exercise, a Phoenix route. It needs Phoenix from hex.pm, so it was
 <!-- iridis:no-phoenix --> left out: create another Learn Elixir project with the Phoenix exercise turned on to
 <!-- iridis:no-phoenix --> try it.

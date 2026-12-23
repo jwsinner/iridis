@@ -2,7 +2,7 @@
 //! tests fail with the exercise's own message (number, title, the function to write, the
 //! file and the guide page) and nothing else: no compile warning, no other error. With the
 //! reference solutions (`templates/learn-solutions/`, used only here) every test passes,
-//! and the files stay `mix format`-clean. Exercise 8 (Phoenix) runs offline: Phoenix and
+//! and the files stay `mix format`-clean. Exercise 9 (Phoenix) runs offline: Phoenix and
 //! its dependencies come from the local Hex cache with `HEX_OFFLINE=1`, pinned by the
 //! versions in `fixtures/phoenix/mix.lock`; hex.pm is never asked.
 //!
@@ -118,7 +118,7 @@ fn overlay_solutions(root: &Path, app: &str) {
         let dst = rel.to_string_lossy().replace(learn::TEMPLATE_APP, app);
         let dst = root.join(dst);
         if !dst.exists() {
-            // Exercise 8's files are only in the Phoenix variant.
+            // Exercise 9's files are only in the Phoenix variant.
             continue;
         }
         let t = std::fs::read_to_string(src.join(&rel)).unwrap();
@@ -198,11 +198,11 @@ fn check(ver: &str, path: &[PathBuf], phoenix: bool) {
     );
     let exercises: Vec<_> = learn::exercises(Options { phoenix }).collect();
     for e in &exercises {
-        if e.number == 8 {
+        if e.phoenix {
             // The route comes first: Phoenix's own error names the path and router.
             assert!(
                 out.contains("no route found for GET /hello/ada (LedgerWeb.Router)"),
-                "Elixir {ver}: exercise 8\n{out}"
+                "Elixir {ver}: exercise 9\n{out}"
             );
             continue;
         }
@@ -220,7 +220,7 @@ fn check(ver: &str, path: &[PathBuf], phoenix: bool) {
         );
     }
     // Every failure is an exercise waiting (or exercise 2's "only numbers" test, which
-    // expects FunctionClauseError and says what it got instead, or exercise 8's route).
+    // expects FunctionClauseError and says what it got instead, or exercise 9's route).
     for block in out.split("\n\n  ").skip(1) {
         if !block.trim_start().starts_with(|c: char| c.is_ascii_digit()) {
             continue;

@@ -1,6 +1,6 @@
 defmodule LearnElixirWeb.Router do
   @moduledoc """
-  Exercise 8: a Phoenix route.
+  Exercise 9: a Phoenix route.
 
   A router maps a request (method and path) to a controller action. A segment that
   starts with `:` is a parameter: `get "/users/:id", UserController, :show` sends
@@ -10,7 +10,7 @@ defmodule LearnElixirWeb.Router do
   action, then write the action. Write the controller's full name, or put the route in
   `scope "/", LearnElixirWeb do ... end`, inside which names are relative to
   `LearnElixirWeb`. The tests are in
-  test/exercises/08_phoenix_route_test.exs.
+  test/exercises/09_phoenix_route_test.exs.
 
   - Guide: https://hexdocs.pm/phoenix/routing.html
   - Reference: https://hexdocs.pm/phoenix/Phoenix.Router.html

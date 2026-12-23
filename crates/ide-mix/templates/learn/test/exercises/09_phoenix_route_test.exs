@@ -1,5 +1,5 @@
 defmodule LearnElixirWeb.PhoenixRouteTest do
-  # Exercise 8: a Phoenix route. Your answer goes in lib/learn_elixir_web/router.ex and
+  # Exercise 9: a Phoenix route. Your answer goes in lib/learn_elixir_web/router.ex and
   # lib/learn_elixir_web/controllers/hello_controller.ex.
   # Guide: https://hexdocs.pm/phoenix/routing.html
   use ExUnit.Case, async: true

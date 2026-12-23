@@ -5,7 +5,7 @@
 //!   (`templates/learn/`) and written by [`write`] through the same staging folder the
 //!   generators use, so creating it runs no process, needs no network and is the same on
 //!   every machine. The app and module names replace `learn_elixir` and `LearnElixir`.
-//! - **Offline unless asked:** exercises 1–7 need nothing but Elixir. Exercise 8 (a
+//! - **Offline unless asked:** exercises 1–8 need nothing but Elixir. Exercise 9 (a
 //!   Phoenix route) is written only with [`Options::phoenix`], which adds
 //!   `{:phoenix, "~> 1.8"}` to `mix.exs`; the wizard fetches it after opening, as for
 //!   any project with dependencies.
@@ -157,8 +157,20 @@ pub const EXERCISES: &[Exercise] = &[
     },
     Exercise {
         number: 8,
+        title: "Supervisors",
+        test_file: "test/exercises/08_bakery_test.exs",
+        code_file: "lib/learn_elixir/bakery.ex",
+        guide: link(
+            "Supervision trees and applications",
+            "https://hexdocs.pm/elixir/supervisor-and-application.html",
+        ),
+        reference: link("Supervisor", "https://hexdocs.pm/elixir/Supervisor.html"),
+        phoenix: false,
+    },
+    Exercise {
+        number: 9,
         title: "A Phoenix route",
-        test_file: "test/exercises/08_phoenix_route_test.exs",
+        test_file: "test/exercises/09_phoenix_route_test.exs",
         code_file: "lib/learn_elixir_web/router.ex",
         guide: link("Routing", "https://hexdocs.pm/phoenix/routing.html"),
         reference: link(
@@ -242,6 +254,16 @@ const FILES: &[(&str, &str, Only)] = &[
         Only::Always,
     ),
     (
+        "lib/learn_elixir/application.ex",
+        include_str!("../../templates/learn/lib/learn_elixir/application.ex"),
+        Only::Always,
+    ),
+    (
+        "lib/learn_elixir/bakery.ex",
+        include_str!("../../templates/learn/lib/learn_elixir/bakery.ex"),
+        Only::Always,
+    ),
+    (
         "lib/learn_elixir_web/router.ex",
         include_str!("../../templates/learn/lib/learn_elixir_web/router.ex"),
         Only::Phoenix,
@@ -292,8 +314,13 @@ const FILES: &[(&str, &str, Only)] = &[
         Only::Always,
     ),
     (
-        "test/exercises/08_phoenix_route_test.exs",
-        include_str!("../../templates/learn/test/exercises/08_phoenix_route_test.exs"),
+        "test/exercises/08_bakery_test.exs",
+        include_str!("../../templates/learn/test/exercises/08_bakery_test.exs"),
+        Only::Always,
+    ),
+    (
+        "test/exercises/09_phoenix_route_test.exs",
+        include_str!("../../templates/learn/test/exercises/09_phoenix_route_test.exs"),
         Only::Phoenix,
     ),
 ];
@@ -307,7 +334,7 @@ enum Only {
 /// What the wizard asks about the learning project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Include exercise 8 and Phoenix (from hex.pm) as a dependency.
+    /// Include exercise 9 and Phoenix (from hex.pm) as a dependency.
     pub phoenix: bool,
 }
 
@@ -453,7 +480,7 @@ impl Progress {
             .map(|(e, _)| *e)
     }
 
-    /// "3 of 8 solved".
+    /// "3 of 9 solved".
     pub fn summary(&self) -> String {
         if self.total() > 0 && self.solved() == self.total() {
             return format!("All {} solved", self.total());
@@ -476,7 +503,7 @@ pub fn progress<'a>(
         failed: usize,
         not_run: usize,
     }
-    let mut tally = [Tally::default(); 8];
+    let mut tally = [Tally::default(); EXERCISES.len()];
     for (file, passed) in results {
         if let Some(i) = EXERCISES.iter().position(|e| e.test_file == file) {
             let t = &mut tally[i];
@@ -511,7 +538,7 @@ mod tests {
 
     #[test]
     fn the_catalog_and_the_files_agree() {
-        assert_eq!(EXERCISES.len(), 8, "progress keeps a tally per exercise");
+        assert_eq!(EXERCISES.len(), 9);
         let all = files("learn_elixir", "LearnElixir", Options { phoenix: true });
         let text = |p: &str| {
             &all.iter()
@@ -574,7 +601,7 @@ mod tests {
         let off = files("learn_elixir", "LearnElixir", Options::default());
         assert!(
             off.iter()
-                .all(|(p, _)| !p.contains("_web/") && !p.contains("08_"))
+                .all(|(p, _)| !p.contains("_web/") && !p.contains("09_"))
         );
         let mix = &off.iter().find(|(p, _)| p == "mix.exs").unwrap().1;
         assert!(
@@ -586,15 +613,15 @@ mod tests {
             "{mix}"
         );
         let readme = &off.iter().find(|(p, _)| p == "README.md").unwrap().1;
-        assert!(!readme.contains("iridis:") && !readme.contains("| 8 |"));
+        assert!(!readme.contains("iridis:") && !readme.contains("| 9 |"));
         assert!(readme.contains("There is one more exercise, a Phoenix route."));
-        assert_eq!(exercises(Options::default()).count(), 7);
+        assert_eq!(exercises(Options::default()).count(), 8);
 
         let on = files("learn_elixir", "LearnElixir", Options { phoenix: true });
         let mix = &on.iter().find(|(p, _)| p == "mix.exs").unwrap().1;
         assert!(mix.contains("\n      {:phoenix, \"~> 1.8\"}\n"), "{mix}");
         let readme = &on.iter().find(|(p, _)| p == "README.md").unwrap().1;
-        assert!(readme.contains("\n| 8 | A Phoenix route |") && !readme.contains("one more"));
+        assert!(readme.contains("\n| 9 | A Phoenix route |") && !readme.contains("one more"));
         assert_eq!(
             tree("learn_elixir", Options { phoenix: true }),
             on.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()
@@ -637,7 +664,7 @@ mod tests {
 
     #[test]
     fn progress_counts_exercises_whose_tests_all_passed() {
-        let present = |f: &str| !f.contains("08_");
+        let present = |f: &str| !f.contains("09_");
         let r = [
             ("test/exercises/01_patterns_test.exs", Some(true)),
             ("test/exercises/01_patterns_test.exs", Some(true)),
@@ -649,16 +676,16 @@ mod tests {
             ("test/other_test.exs", Some(false)),
         ];
         let p = progress(present, r);
-        assert_eq!(p.total(), 7);
+        assert_eq!(p.total(), 8);
         assert_eq!(p.solved(), 2);
-        assert_eq!(p.summary(), "2 of 7 solved");
+        assert_eq!(p.summary(), "2 of 8 solved");
         assert_eq!(p.next().map(|e| e.number), Some(2));
         assert_eq!(p.exercises[2].1, State::NotRun, "one test still to run");
         let all = progress(
             |_| true,
             EXERCISES.iter().map(|e| (e.test_file, Some(true))),
         );
-        assert_eq!(all.summary(), "All 8 solved");
+        assert_eq!(all.summary(), "All 9 solved");
         assert_eq!(all.next(), None);
     }
 }

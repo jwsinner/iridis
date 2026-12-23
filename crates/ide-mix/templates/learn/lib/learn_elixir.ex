@@ -22,7 +22,8 @@ defmodule LearnElixir do
     5 => {"Structs", @lib <> "account.ex", @elixir <> "structs.html"},
     6 => {"Tagged tuples and with", @lib <> "signup.ex", @elixir <> "docs-tests-and-with.html"},
     7 => {"Processes and GenServer", @lib <> "counter.ex", @elixir <> "genservers.html"},
-    8 =>
+    8 => {"Supervisors", @lib <> "bakery.ex", @elixir <> "supervisor-and-application.html"},
+    9 =>
       {"A Phoenix route", @web <> "controllers/hello_controller.ex", @phoenix <> "routing.html"}
   }
 
