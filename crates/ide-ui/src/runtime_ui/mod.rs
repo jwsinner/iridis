@@ -23,6 +23,7 @@
 //!   user clicks Reveal (G12).
 
 pub mod console;
+pub mod graph;
 pub mod inspector;
 pub mod log;
 pub mod rows;
