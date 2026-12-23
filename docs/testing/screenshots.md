@@ -56,6 +56,11 @@ CARGO_TARGET_DIR=<target> SHOTS=<out> MOUNTS=<project's parent> \
 - **No host paths in the window:** copy the project into the container's `/tmp` with
   `PRE`, and open it there. The project's name is the window title. The container's
   hostname is `demo`, so a TERMINAL prompt shows `demo` rather than a container id.
+  The Elixir Toolchain page shows the toolchain's paths and `$HOME`. Mount the toolchains
+  at a neutral path with `DOCKER_ARGS='-v ~/.local/iridis-toolchains:/opt/tc:ro'`. Then,
+  in `PRE`, put `/opt/tc/<elixir>/bin:/opt/tc/<otp>/bin` first on `PATH` and set
+  `HOME=/tmp/demo`. Keep `MIX_HOME` and `HEX_HOME` on the real paths, so the
+  cached archives are still found.
 - **Trust:** `IRIDIS_TRUST_FOR_PERF=1` (perf and screenshot runs only) trusts the opened
   folder without the dialog.
 - Elixir comes from `~/.local/iridis-toolchains/env.sh` when it exists; `HEX_OFFLINE=1`

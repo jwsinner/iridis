@@ -2156,6 +2156,7 @@ impl Render for NewProjectView {
         let plan = new_project::plan(&spec, &self.supported).map_err(|e| e.to_string());
         let header = ui::panel_header(cx)
             .text_ui()
+            .font_weight(FontWeight::NORMAL)
             .text_color(p.text)
             .child(Icon::new(gpui_kit::assets::IconName::FolderPlus).size(icon::SM))
             .child(div().text_title().child("New Project"))

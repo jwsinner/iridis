@@ -694,7 +694,7 @@ impl Render for OutlineView {
             .items_center()
             .gap_2()
             .px_3()
-            .py_1()
+            .py_0p5()
             .text_small()
             .text_color(muted)
             .border_b_1()
@@ -705,13 +705,32 @@ impl Render for OutlineView {
                 } else {
                     SharedString::new_static("Indexing…")
                 };
-                // Cut before the badge in a narrow navigator; the tooltip has it all.
+                // A narrow navigator drops whole counts, last first, never a word cut in two
+                // (ADR 1040); the tooltip has it all.
+                let parts: Vec<SharedString> = summary
+                    .split(" · ")
+                    .map(|p| SharedString::from(p.to_owned()))
+                    .collect();
                 div()
                     .id("app-summary")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .child(summary.clone())
+                    .h(crate::design::size::ROW)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(crate::design::space::S1)
+                    .overflow_hidden()
+                    .children(parts.into_iter().enumerate().map(|(i, part)| {
+                        div()
+                            .h(crate::design::size::ROW)
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_x(crate::design::space::S1)
+                            .when(i > 0, |d| d.child("·"))
+                            .child(part)
+                    }))
                     .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
             })
             .child(

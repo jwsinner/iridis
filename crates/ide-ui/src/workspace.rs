@@ -1403,6 +1403,35 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The keyboard into the navigator's `tab`, as a click on its icon or its Show command
+    /// does (ADR 1044).
+    fn focus_nav(&mut self, tab: NavTab, window: &mut Window, cx: &mut Context<Self>) {
+        match tab {
+            NavTab::Files => {
+                let f = self.file_tree.read(cx).focus_handle().clone();
+                window.focus(&f, cx);
+            }
+            NavTab::Outline => {
+                let f = self.outline.read(cx).focus_handle().clone();
+                window.focus(&f, cx);
+            }
+            NavTab::Search => {
+                if let Some((s, _)) = &self.search {
+                    crate::search_panel::SearchPanel::focus(&s.clone(), window, cx);
+                }
+            }
+            NavTab::Tests => {
+                let f = self.tests_ui.nav.focus_handle(cx);
+                window.focus(&f, cx);
+            }
+            NavTab::Changes => {
+                let f = self.git.changes.focus_handle(cx);
+                window.focus(&f, cx);
+            }
+            NavTab::Packages => self.hex.panel.update(cx, |p, cx| p.focus(window, cx)),
+        }
+    }
+
     /// Shows a navigator tab.
     fn show_nav(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.nav_visible = true;
@@ -1864,6 +1893,7 @@ impl Workspace {
                     if which == NavTab::Search {
                         this.ensure_search(window, cx);
                     }
+                    this.focus_nav(which, window, cx);
                     this.save_session(cx);
                     cx.notify();
                 }))
@@ -2310,9 +2340,10 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &ShowChanges, _, cx| this.show_nav(NavTab::Changes, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ShowChanges, window, cx| {
+                this.show_nav(NavTab::Changes, cx);
+                this.focus_nav(NavTab::Changes, window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenChanges, window, cx| this.git_diff_active(window, cx)),
             )
@@ -2463,7 +2494,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &TraceCalls, window, cx| this.trace_calls(window, cx)))
             .on_action(cx.listener(|this, _: &StopTracing, _, cx| this.stop_tracing(cx)))
-            .on_action(cx.listener(|this, _: &ShowCalls, _, cx| this.show_calls(cx)))
+            .on_action(cx.listener(|this, _: &ShowCalls, window, cx| {
+                this.show_bottom(lsp_ui::Bottom::Calls, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &StopApp, _, cx| {
                 this.runtime.service.update(cx, |s, cx| s.stop(cx))
             }))
@@ -2500,9 +2533,8 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &MacroRestartVm, window, cx| this.macro_restart(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ShowConsole, _, cx| {
-                this.lsp_ui.bottom = Some(lsp_ui::Bottom::Console);
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ShowConsole, window, cx| {
+                this.show_bottom(lsp_ui::Bottom::Console, window, cx)
             }))
             // Readable output (O-01): the editor area's readable view, else the console's.
             .on_action(cx.listener(|this, _: &ToggleReadableOutput, window, cx| {
@@ -2657,21 +2689,21 @@ impl Render for Workspace {
                 };
                 this.status.update(cx, |s, cx| s.notice(msg.into(), cx));
             }))
-            .on_action(cx.listener(|this, _: &ShowTests, _, cx| {
+            // Show commands move the keyboard into what they show (ADR 1044).
+            .on_action(cx.listener(|this, _: &ShowTests, window, cx| {
                 this.nav_visible = true;
                 this.nav_tab = NavTab::Tests;
+                this.focus_nav(NavTab::Tests, window, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ShowRunDock, _, cx| {
-                this.lsp_ui.bottom = Some(lsp_ui::Bottom::Run);
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ShowRunDock, window, cx| {
+                this.show_bottom(lsp_ui::Bottom::Run, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ShowTestResults, _, cx| {
-                this.lsp_ui.bottom = Some(lsp_ui::Bottom::Results);
+            .on_action(cx.listener(|this, _: &ShowTestResults, window, cx| {
                 this.tests_ui
                     .results
                     .update(cx, |r, cx| r.show_first_failure(cx));
-                cx.notify();
+                this.show_bottom(lsp_ui::Bottom::Results, window, cx)
             }))
             .on_action(cx.listener(|this, _: &MixCompile, window, cx| {
                 this.run_mix(

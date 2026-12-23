@@ -507,32 +507,41 @@ impl ChangesPanel {
                 d.invisible().group_hover(group.clone(), |s| s.visible())
             })
             .child(
-                super::row_button(("chg-open", ix), IconName::File, "Open File", cx).on_click({
-                    let p = abs.clone();
-                    move |_, _, cx| {
-                        cx.stop_propagation();
-                        w1.update(cx, |_, cx| cx.emit(ChangesEvent::Open(p.clone())))
-                            .ok();
-                    }
-                }),
+                super::row_button(("chg-open", ix), IconName::File, "Open File (Enter)", cx)
+                    .on_click({
+                        let p = abs.clone();
+                        move |_, _, cx| {
+                            cx.stop_propagation();
+                            w1.update(cx, |_, cx| cx.emit(ChangesEvent::Open(p.clone())))
+                                .ok();
+                        }
+                    }),
             )
             .when(sec == Section::Changes, |d| {
                 d.child(
-                    super::row_button(("chg-discard", ix), IconName::Undo2, "Discard Changes…", cx)
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            w2.update(cx, |this, cx| this.row_op(ix, true, cx)).ok();
-                        }),
+                    super::row_button(
+                        ("chg-discard", ix),
+                        IconName::Undo2,
+                        "Discard Changes… (Delete)",
+                        cx,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        w2.update(cx, |this, cx| this.row_op(ix, true, cx)).ok();
+                    }),
                 )
             })
             .child(
                 match sec {
                     Section::Changes => {
-                        super::row_button(("chg-stage", ix), IconName::Plus, "Stage", cx)
+                        super::row_button(("chg-stage", ix), IconName::Plus, "Stage (Space)", cx)
                     }
-                    Section::Staged => {
-                        super::row_button(("chg-unstage", ix), IconName::Minus, "Unstage", cx)
-                    }
+                    Section::Staged => super::row_button(
+                        ("chg-unstage", ix),
+                        IconName::Minus,
+                        "Unstage (Space)",
+                        cx,
+                    ),
                 }
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -721,7 +730,8 @@ impl ChangesPanel {
                     )
                     .child(super::more_menu(focus, cx)),
             )
-            .child(summary)
+            // The empty state below says "No Changes" once (ADR 1043).
+            .when(!self.rows.is_empty(), |d| d.child(summary))
     }
 }
 
@@ -743,7 +753,17 @@ impl Render for ChangesPanel {
             State::Failed(e) => message(format!("Git: {e}").into()),
             State::Ready => {
                 let list = if self.items.is_empty() {
-                    message("The working tree matches HEAD.".into())
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(crate::design::ui::empty_state(
+                            gpui_kit::assets::IconName::CircleCheck,
+                            "No Changes",
+                            "The working tree matches HEAD. Edits show here, ready to stage \
+                             and commit.",
+                            cx,
+                        ))
+                        .into_any_element()
                 } else {
                     div()
                         .id("changes-list")

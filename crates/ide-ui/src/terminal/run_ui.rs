@@ -348,6 +348,10 @@ impl Render for ConfigForm {
                             .text_color(muted)
                             .hover(move |s| s.bg(hover))
                             .child("×")
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Remove the variable")
+                                    .build(window, cx)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.env.retain(|r| r.id != i);
                                 cx.notify();

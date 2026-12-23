@@ -383,6 +383,7 @@ impl PackagesPanel {
     fn render_installed(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let panel_bg = crate::design::colors(cx).panel;
         if self.deps.is_none() {
             return div()
                 .p_3()
@@ -449,8 +450,14 @@ impl PackagesPanel {
                     }))
                 }
             };
+            // The row's actions show on hover, over the end of the row, so the requirement
+            // and the lock are not cut to make room for three icons nobody is pointing at
+            // (VS Code's row actions; the context menu has them too).
+            let detail_tip = r.detail.clone();
             div()
                 .id(("hex-installed", ix))
+                .group("hex-row")
+                .relative()
                 .h(size::ROW)
                 .px_2()
                 .flex()
@@ -471,41 +478,71 @@ impl PackagesPanel {
                 )
                 .child(
                     div()
+                        .id(("hex-installed-detail", ix))
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(muted)
-                        .child(r.detail.clone()),
+                        .child(r.detail.clone())
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(detail_tip.clone())
+                                .build(window, cx)
+                        }),
                 )
                 .child(
-                    Button::new(("hex-src", ix))
-                        .icon(IconName::FolderOpen)
-                        .ghost()
-                        .xsmall()
-                        .tooltip("Open source (deps/)")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(PackagesEvent::OpenSource(app.clone()))
-                        })),
-                )
-                .child(
-                    Button::new(("hex-docs", ix))
-                        .icon(IconName::BookOpen)
-                        .ghost()
-                        .xsmall()
-                        .tooltip("Docs (HexDocs, in the browser)")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(PackagesEvent::Docs(pkg.clone(), locked.clone()))
-                        })),
-                )
-                .child(
-                    Button::new(("hex-remove", ix))
-                        .icon(gpui_kit::assets::IconName::PackageMinus)
-                        .ghost()
-                        .xsmall()
-                        .tooltip("Remove dependency…")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(PackagesEvent::Remove(rm_pkg.clone(), rm_exs.clone()))
-                        })),
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .h_full()
+                        .bg(panel_bg)
+                        .invisible()
+                        .group_hover("hex-row", |s| s.visible())
+                        .child(
+                            div()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .gap_0p5()
+                                .px_1()
+                                .bg(hover)
+                                .child(
+                                    Button::new(("hex-src", ix))
+                                        .icon(IconName::FolderOpen)
+                                        .ghost()
+                                        .xsmall()
+                                        .tooltip("Open source (deps/)")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(PackagesEvent::OpenSource(app.clone()))
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("hex-docs", ix))
+                                        .icon(IconName::BookOpen)
+                                        .ghost()
+                                        .xsmall()
+                                        .tooltip("Docs (HexDocs, in the browser)")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(PackagesEvent::Docs(
+                                                pkg.clone(),
+                                                locked.clone(),
+                                            ))
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("hex-remove", ix))
+                                        .icon(gpui_kit::assets::IconName::PackageMinus)
+                                        .ghost()
+                                        .xsmall()
+                                        .tooltip("Remove dependency…")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(PackagesEvent::Remove(
+                                                rm_pkg.clone(),
+                                                rm_exs.clone(),
+                                            ))
+                                        })),
+                                ),
+                        ),
                 )
                 .context_menu(menu)
         });

@@ -446,12 +446,6 @@ impl Workspace {
         self.status.update(cx, |s, cx| s.notice(msg, cx));
     }
 
-    /// Show Calls: the Calls tab of the bottom dock.
-    pub(super) fn show_calls(&mut self, cx: &mut Context<Self>) {
-        self.lsp_ui.bottom = Some(Bottom::Calls);
-        cx.notify();
-    }
-
     /// The Calls tab's badge (calls of the shown trace) and live dot (a trace runs).
     pub(super) fn calls_tab_state(&self, cx: &App) -> (Option<SharedString>, bool) {
         let s = self.live.service.read(cx);

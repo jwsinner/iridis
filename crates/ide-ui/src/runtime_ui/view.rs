@@ -98,7 +98,22 @@ pub struct RuntimeView {
     /// SUPERVISION shows the graph instead of the tree list.
     graph_on: bool,
     root: Option<PathBuf>,
+    /// Whether the header's run details were cut at the last layout (ADR 1040).
+    header_fit: std::rc::Rc<HeaderFit>,
     _subs: Vec<Subscription>,
+}
+
+/// The header's run details wrap onto lines the header clips, so a field that does not fit
+/// is dropped whole, last first (ADR 1040). The layout tells whether the last field is on
+/// the first line; when it is not, the header shows "…" with the full details in its
+/// tooltip.
+/// How far below the header's first line a field must sit to count as cut (rounding).
+const CUT_SLACK: Pixels = px(1.);
+
+#[derive(Default)]
+pub struct HeaderFit {
+    top: std::cell::Cell<Pixels>,
+    cut: std::cell::Cell<bool>,
 }
 
 impl EventEmitter<RuntimeViewEvent> for RuntimeView {}
@@ -200,6 +215,7 @@ impl RuntimeView {
             focus: cx.focus_handle(),
             graph: None,
             graph_on: false,
+            header_fit: Default::default(),
             root: None,
             _subs: subs,
         }
@@ -539,72 +555,168 @@ impl RuntimeView {
                 .unwrap_or_else(|| "node unknown".into())
                 .into()
         };
-        let mut versions = String::new();
+        // Run details in priority order (ADR 1040): each field after the command carries
+        // its own separator, so a field that wraps away takes it along.
+        let mut fields: Vec<(SharedString, Hsla)> = Vec::with_capacity(8);
+        fields.push((state_label(slot), muted));
+        fields.push((node.clone(), fg));
         if let Some(o) = &st.otp {
-            versions.push_str("OTP ");
-            versions.push_str(o);
-        }
-        if let Some(e) = &st.erts {
-            versions.push_str(" · ERTS ");
-            versions.push_str(e);
+            fields.push((format!("OTP {o}").into(), muted));
         }
         if let Some(e) = &st.elixir {
-            versions.push_str(" · Elixir ");
-            versions.push_str(e);
+            fields.push((format!("Elixir {e}").into(), muted));
         }
-        let mut ident = String::new();
+        if let Some(e) = &st.erts {
+            fields.push((format!("ERTS {e}").into(), muted));
+        }
         if let Some(u) = st.uptime {
-            ident.push_str("up ");
-            ident.push_str(&rows::uptime_text(u));
-            ident.push_str(" · ");
+            fields.push((format!("up {}", rows::uptime_text(u)).into(), muted));
         }
-        ident.push_str("VM pid ");
-        ident.push_str(st.os_pid.as_deref().unwrap_or("?"));
-        ident.push_str(" · run ");
-        rows::push_u64(&mut ident, slot.serial);
+        let mut pid = String::from("VM pid ");
+        pid.push_str(st.os_pid.as_deref().unwrap_or("?"));
+        fields.push((pid.into(), muted));
+        let mut run = String::from("run ");
+        rows::push_u64(&mut run, slot.serial);
+        fields.push((run.into(), muted));
         let attached = slot.attached();
         let alive = slot.alive() && slot.busy.is_none();
         let s1 = self.service.clone();
         let s2 = self.service.clone();
         let s3 = self.service.clone();
-        let tip_ident = format!(
-            "Session {:016x} · ide-proc run {:?} · root OS pid {}",
-            st.identity.session, st.identity.run_id, st.identity.root_pid
-        );
-        bar = bar
-            .child(
-                div()
-                    .size(crate::design::size::DOT)
-                    .rounded_full()
-                    .bg(dot)
-                    .flex_none(),
-            )
-            .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(fg)
-                    .child(slot.command.clone()),
-            )
-            .child(div().text_color(muted).child(state_label(slot)))
-            .child(
-                div()
-                    .id("runtime-node")
-                    .text_color(fg)
-                    .child(node)
-                    .tooltip(move |w, cx| Tooltip::new(conn).build(w, cx)),
-            )
-            .when(!versions.is_empty(), |d| {
-                d.child(div().text_color(muted).truncate().child(versions))
+        // The tooltip: everything, one group per line, built when shown (design rule 7).
+        let tip = {
+            let command = slot.command.clone();
+            let parts: Vec<SharedString> = fields.iter().map(|(f, _)| f.clone()).collect();
+            let identity = (
+                st.identity.session,
+                format!("{:?}", st.identity.run_id),
+                st.identity.root_pid,
+            );
+            let versions = usize::from(st.otp.is_some())
+                + usize::from(st.elixir.is_some())
+                + usize::from(st.erts.is_some());
+            std::rc::Rc::new(move || -> SharedString {
+                // parts: state, node, versions…, then uptime, VM pid and run.
+                let mut t = String::with_capacity(200);
+                t.push_str(&command);
+                t.push_str(" — ");
+                t.push_str(&parts[0]);
+                t.push('\n');
+                t.push_str(&parts[1]);
+                t.push_str(" (");
+                t.push_str(conn);
+                t.push(')');
+                for (i, p) in parts[2..].iter().enumerate() {
+                    t.push_str(if i == 0 || i == versions {
+                        "\n"
+                    } else {
+                        " · "
+                    });
+                    t.push_str(p);
+                }
+                t.push_str(&format!(
+                    "\nSession {:016x} · ide-proc run {} · root OS pid {}",
+                    identity.0, identity.1, identity.2
+                ));
+                t.into()
+            })
+        };
+        let fit = self.header_fit.clone();
+        let cut = fit.cut.get();
+        let last = fields.len() - 1;
+        let sep = |color: Hsla| div().flex_none().text_color(color).child("·");
+        let info = div()
+            .id("runtime-info")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(crate::design::size::ROW)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(crate::design::space::S1_5)
+            .overflow_hidden()
+            .child({
+                let fit = fit.clone();
+                canvas(move |b, _, _| fit.top.set(b.origin.y), |_, _, _, _| {})
+                    .absolute()
+                    .size_full()
             })
             .child(
                 div()
-                    .id("runtime-ident")
-                    .text_color(muted)
-                    .truncate()
-                    .child(ident)
-                    .tooltip(move |w, cx| Tooltip::new(tip_ident.clone()).build(w, cx)),
+                    .h(crate::design::size::ROW)
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(crate::design::space::S2)
+                    .child(
+                        div()
+                            .size(crate::design::size::DOT)
+                            .rounded_full()
+                            .bg(dot)
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(fg)
+                            .child(slot.command.clone()),
+                    ),
             )
-            .child(div().flex_1())
+            .children(fields.into_iter().enumerate().map(|(i, (text, color))| {
+                div()
+                    .h(crate::design::size::ROW)
+                    .flex_none()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap_x(crate::design::space::S1_5)
+                    .when(i > 0, |d| d.child(sep(muted)))
+                    .child(div().text_color(color).child(text))
+                    .when(i == last, |d| {
+                        let (fit, view) = (fit.clone(), cx.entity().downgrade());
+                        d.child(
+                            canvas(
+                                move |b, window, _| {
+                                    let now = b.origin.y > fit.top.get() + CUT_SLACK;
+                                    if now != fit.cut.replace(now) {
+                                        // Redraw once with the "…" (a notify from inside
+                                        // the frame being drawn would wait for the next
+                                        // event).
+                                        let view = view.clone();
+                                        window.on_next_frame(move |_, cx| {
+                                            view.update(cx, |_, cx| cx.notify()).ok();
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                    })
+            }))
+            .tooltip({
+                let tip = tip.clone();
+                move |w, cx| Tooltip::new(tip()).build(w, cx)
+            });
+        bar = bar
+            .child(info)
+            .when(cut, |d| {
+                d.child(
+                    div()
+                        .id("runtime-info-more")
+                        .flex_none()
+                        .px(crate::design::space::S1)
+                        .rounded(radius::SM)
+                        .text_color(muted)
+                        .hover(move |s| s.bg(hover))
+                        .child("…")
+                        .tooltip(move |w, cx| Tooltip::new(tip()).build(w, cx)),
+                )
+            })
             .child(button(
                 "runtime-refresh",
                 "Refresh",

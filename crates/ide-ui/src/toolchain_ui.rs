@@ -1042,6 +1042,7 @@ impl Render for ToolchainView {
         let (bg, muted, warning) = (p.editor, p.text_muted, p.warning);
         let header = ui::panel_header(cx)
             .text_ui()
+            .font_weight(FontWeight::NORMAL)
             .text_color(p.text)
             .child(Icon::new(IconName::SquareTerminal).size(icon::SM))
             .child(div().text_title().child("Elixir Toolchain"))

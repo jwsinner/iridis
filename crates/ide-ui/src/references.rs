@@ -108,18 +108,31 @@ impl Render for ReferencesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         if self.count == 0 {
-            let msg = if self.title.is_empty() {
-                "Find References (Shift+F12) on a symbol lists its uses here.".to_owned()
+            // Centred, with the key that fills it (ADR 1043).
+            let keys = crate::actions::shortcut_label("Shift+F12");
+            let (title, body) = if self.title.is_empty() {
+                (
+                    "No References Yet".to_owned(),
+                    format!("Find References ({keys}) on a symbol lists its uses here."),
+                )
             } else {
-                format!("No references to {} found.", self.title)
+                (
+                    "No References Found".to_owned(),
+                    format!(
+                        "Nothing in the project uses {}. Find References ({keys}) on another \
+                         symbol to look again.",
+                        self.title
+                    ),
+                )
             };
-            return div()
-                .size_full()
-                .p_3()
-                .text_ui()
-                .text_color(muted)
-                .child(msg)
-                .into_any_element();
+            return crate::design::ui::dock_empty_state(
+                gpui_kit::assets::IconName::Search,
+                title,
+                body,
+                None,
+                cx,
+            )
+            .into_any_element();
         }
         let rows = self.rows.clone();
         let n = rows.len();

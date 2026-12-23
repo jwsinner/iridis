@@ -290,6 +290,10 @@ impl DebugService {
             return;
         }
         self.trust = trust.clone();
+        // A start refused for trust no longer applies once the folder is trusted.
+        if self.trust.is_some() && self.start == super::Start::Untrusted {
+            self.start = super::Start::Idle;
+        }
         if let Some(s) = &self.session {
             let r = s.set_trust(trust);
             self.command(r, cx);

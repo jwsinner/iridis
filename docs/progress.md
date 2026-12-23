@@ -2715,3 +2715,73 @@ Running log of ticket work, decisions and deviations, newest first.
     - The memory is not held by live allocations. It is freed memory glibc keeps, or mappings outside malloc (GPU buffers, glyph atlases).
     - At 37 MiB/h, a working day adds about 300 MiB. Queued for a look.
   - Decision on ADR 0625's open `soak.anon_slope` (Linux, 64 MiB/h): judge it. This run's anonymous slope was 46.0 MiB/h, so it passes. It goes in with the memory fix.
+
+## 2026-12-23 — Hardening batch F: the last visual and keyboard polish pass (ADRs 1040–1046)
+
+- **Method:** batch E's sweep was repeated with every view in both themes at 1440×900 and 1280×720 (`docs/testing/shot.sh`, the gpui-kit driver, a copy of `fixtures/phoenix` with a debugger stop, Restricted Mode at 1280×720). Before shots come from main's binary (f41093d). Pairs are in `docs/demo/img/hf-*-{before,after}.png`. The toolchains are mounted at `/opt/tc`, so the Elixir Toolchain page shows no host path (`DOCKER_ARGS`, now in `docs/testing/screenshots.md`).
+- **Fixed** (batch E's U-01 open items):
+  - **Crowded headers drop whole fields** (ADR 1040; rule 8 in `docs/design/README.md`).
+    - The Runtime header lists state, node, OTP, Elixir, ERTS, uptime, VM pid and run, in that order, on one line that clips its second line. A field that does not fit is dropped whole, and a "…" says so.
+    - The tooltip, built only when shown, lists everything: the command and state, the node and its connection, the versions, the uptime, pid and run, and the session.
+    - At 1440×900 it used to cut "Elixi…" and "VM pid 328…" (`hf-runtime-header-before/after.png`).
+    - The Application outline's summary does the same with its counts, so there is no more "120 functio…".
+  - **Views know Restricted Mode up front** (ADR 1041).
+    - The idle Debug view shows "Trust This Folder to Debug" with Trust Folder… before any start is refused.
+    - The Tests view's Run All, Rerun Failed and Stop look disabled, and a Trust Folder… button sits next to the note.
+    - The Run dock and Test Results offer Trust Folder… in place of Run All Tests (`hf-restricted-720-before/after.png`).
+  - **The debugger's side tabs show when they overflow** (ADR 1042). At 1280×720 a ▾ button at the end of the strip lists all seven tabs, with the current one checked. The selected tab scrolls into view. Before, History and Breakpoints were off the edge with no sign of them (`hf-side-tabs-720-before/after.png`).
+  - **Dock empty states are centred, with the next action and its key** (ADR 1043; `ui::dock_empty_state`):
+    - Run: "Nothing Has Run Yet" with Run All Tests and the Command Palette key (`hf-run-dock-before/after.png`);
+    - Console: "Nothing Running" with Run the App;
+    - Problems: "No Problems" (Run Credo when Credo is in the project), "Every Problem Is Hidden" and "Problems Are Not Available";
+    - References: "No References Yet" with Shift+F12.
+  - **Test Results has a pre-run state:** "No Test Results Yet" with Run All Tests. It used to say "0 failing tests" (`hf-results-prerun-before/after.png`). After a run the header says "No failing tests", "1 failing test" or "N failing tests". With no test selected, the body is a centred "No Test Selected".
+  - **Generate's options wrap.** A long flag (`--merge-with-existing-context`) goes under its label instead of past the column's edge (`hf-generate-options-before/after.png`).
+  - **Panel headers are at normal weight:** the Elixir Toolchain doctor, New Project, Refactor and Generate. "Copy Diagnostics" no longer reads as a heading.
+  - **Packages rows show their actions on hover** (ADR 1046). The requirement and the lock are readable at 1440×900, where they were cut to "locked 1…" (`hf-packages-before/after.png`). Each row's tooltip has the full text.
+  - **Changes says "No Changes" once**, as a centred empty state: "The working tree matches HEAD. Edits show here, ready to stage and commit." The "No changes" summary line is gone. Row tooltips name their keys (Enter, Space, Delete).
+  - **Show commands move the keyboard into the panel** (ADR 1044, with what IntelliJ, VS Code, Zed and Xcode do).
+    - This covers Show Tests, Show Changes, Toggle Problems, Show Run Dock, Show Test Results, Show Console and Show Calls, and clicks on a sidebar icon or a dock tab.
+    - Show References keeps the editor's focus. Escape returns to the editor (ADR 1020).
+    - Journeys: `learn-elixir` waits for the Tests view's focus instead of clicking it; `credo` and `failure-cockpit` press Escape before typing in the editor.
+  - **Tooltip audit** (ADR 1045). Every icon-only control has a tooltip, with its key where it has one. New tooltips: the diff's close button (Escape), the tab close button (Ctrl+W), Unpin Tab, Close Terminal, the environment row's remove button and the log row's copy button. Tree disclosure chevrons are excluded.
+  - **Wording:** "Nothing Running" is the same in Console and Runtime. The restricted Debug text is one short sentence: "Debugging runs the project's code. Trust the folder first."
+- **Found and fixed on the way:** with the pre-run state in, Show Test Results froze the window. The results panel called `active_run()`, which locks the shared run state, while it already held that lock. It now reads the active run first (ADR 0957's order).
+- **Perf:** **`edit.input` is unchanged.** 12 order-swapped paired rounds of release builds, main f41093d against this branch. The in-app driver, 10k lines, llvmpipe under Xvfb, load 0.7–3.5.
+  - Work p95: 0.39 against 0.38 frames, a paired median difference of −0.01 frames (IQR −0.02 to +0.01; budget 1.0). That is 6.5 against 6.3 ms.
+  - Painted p95: 0.65 against 0.63 frames (paired −0.02).
+  - 0 lost frames, and every run typed the same text.
+  - `log.flood.frame` (the log row's copy tooltip changed), `cargo xtask perf-e2e --exe`, 2 paired rounds of 10 runs, load 0.9–3.4: p95 4.4 and 3.7 ms on main against 5.0 and 3.5 ms on the branch (budget 8). Eight frames a run make the p95 noisy; the quiet-host rerun had 2.2 ms. `log.flood.latency` p95 55.9/55.9 against 54.7/64.2 ms (budget 100).
+  - `runtime-otp-lab-10k` (the Runtime header changed), 2 paired rounds of 5 runs, load 1.8–3.1: `runtime.refresh.full` p95 10.9/11.7 against 9.7/10.6 ms (25). `incremental` p95 4.0/4.5 against 5.2/4.3 ms (10). `full.drawn` p95 72.1/71.1 against 69.3/74.0 ms (no budget).
+  - The Supervision graph's layout and `runtime.graph.*` were not touched or rerun (batch G).
+  - No budget change.
+- **Checks** (Linux):
+  - ide-ui clippy (`-D warnings`, with and without the driver feature) and tests in Docker: 296 passed, 2 ignored;
+  - journeys 13/13 and crash cases 8/8 (with `mid-credo-deps`), redaction pass both;
+  - fmt; `perf check-budgets` (45); xtask tests (77); `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`; `check-macos`; Windows xwin clippy for ide-ui.
+- **No protected-file changes. No helper change.** Every commit builds (`cargo check` of ide-ui with the driver feature, and of xtask, at each commit).
+- **U-01 open items after hardening F** (the design pass; images under `docs/demo/img/`, other views at the size and theme given):
+  - **Not done:**
+    - The Runtime header's "…" sits at the end of the row, not right after the last field shown (`hf-runtime-header-after.png`).
+    - At 1280×720 the debugger's Breakpoints tab cuts the end of a long location, e.g. "product_controller.ex:7" (1280×720 dark, Breakpoints).
+    - At 1280×720 a Packages row with a long name still cuts its lock text, e.g. `phoenix_live_reload ~> 1.2 · locked 1…`. The tooltip has it all.
+    - Generate's field hint "Array items: string, integer, boolean, decimal, floa…" is cut at 1440×900 (`hf-generate-options-after.png`).
+    - The Keys sheet says "Keys for Workspace" when the window itself has the keyboard (no panel focused).
+    - The Supervision graph opens at 1440×900 with nodes past the right edge, under the inspector. It is not fitted to the view on first show (batch G's area: the graph's layout).
+
+## 2026-12-23 — Lead: hardening batch F merged
+
+- **Merged `ticket/hardening-f`** (ADRs 1040–1046). All 11 U-01 items batch E left open are fixed.
+  - Crowded headers drop whole fields, with the rest in a tooltip.
+  - Debug and Tests show Restricted Mode up front.
+  - The debugger's side tabs overflow into a menu.
+  - Dock empty states are centred and show the next action and its key. Test Results has a pre-run state.
+  - Show commands move focus into their panel.
+  - Every icon-only button has a tooltip.
+  - Packages row actions appear on hover.
+  - Changes has one empty state.
+- **Handed to batch G:** the Supervision graph isn't fitted to the view the first time it's shown (at 1440×900, nodes sit under the inspector).
+- **Checks:**
+  - fmt, check-budgets (45), xtask tests (77), check-hot, known-limitations `--check`, cargo deny and helper `--check` pass.
+  - ide-ui clippy and tests in Docker: 296 passed, 2 ignored.
+  - The merged tree is identical to the branch head (411fc09), so the agent's runs stand: journeys 13/13, crash 8/8, check-macos, Windows clippy, and `edit.input` paired −0.01 frames.

@@ -82,6 +82,8 @@ never the full colour. To put a translucent colour on a surface for a test or a 
 - `banner(tone, icon, cx)`: a tinted full-width banner (trust, toolchain).
 - `kbd(label, cx)`: a shortcut chip; `badge(label, tone, cx)`: a count or tag pill.
 - `empty_state(icon, title, body, cx)`: a centred icon, title and one line of help.
+- `dock_empty_state(icon, title, body, action, cx)`: the same for a dock panel (it fits the
+  220 px dock), with the next action as a button and its key in the help (ADR 1043).
 - `section_label(text, cx)`.
 - `Tone::{Success, Warning, Danger}`: `fg(cx)` and `tint(cx)`.
 
@@ -104,9 +106,13 @@ never the full colour. To put a translucent colour on a surface for a test or a 
 5. **Titles in Title Case**, section labels in `text_label`, never upper case (see Wording).
 6. **Every control is reachable by keyboard**: a toolbar or panel button dispatches an
    action that is in the command palette or bound (the reachability test checks), and its
-   tooltip shows the shortcut via `actions::shortcut_label`.
+   tooltip shows the shortcut via `actions::shortcut_label`. Every icon-only control has a
+   tooltip (ADR 1045). A Show command, or a click on a sidebar icon or a dock tab, moves the
+   keyboard into the panel; Escape returns it (ADRs 1044, 1020).
 7. **Nothing allocates per frame for styling.** Tooltip strings are built when shown, or
    once (`OnceLock`); colours and tokens are `Copy`.
+8. **Cut whole fields, not words**: a header with many values puts them in priority order
+   and drops the last whole, with a "…" and the full text in a tooltip (ADR 1040).
 
 ## Wording (ADR 1022)
 

@@ -156,21 +156,54 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ctrl+Shift+M: opens Problems, or closes the panel when Problems is shown.
+    /// Ctrl+Shift+M: opens Problems and gives it the keyboard, or closes the panel when
+    /// Problems is shown.
     pub(super) fn toggle_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.lsp_ui.bottom = match self.lsp_ui.bottom {
-            Some(Bottom::Problems) => {
-                self.editors.update(cx, |e, cx| e.focus_active(window, cx));
-                None
-            }
-            _ => Some(Bottom::Problems),
-        };
-        cx.notify();
+        if self.lsp_ui.bottom == Some(Bottom::Problems) {
+            self.lsp_ui.bottom = None;
+            self.editors.update(cx, |e, cx| e.focus_active(window, cx));
+            cx.notify();
+        } else {
+            self.show_bottom(Bottom::Problems, window, cx);
+        }
     }
 
     /// Shows Problems (the Credo/Dialyzer status item).
-    pub(super) fn show_problems(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.lsp_ui.bottom = Some(Bottom::Problems);
+    pub(super) fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_bottom(Bottom::Problems, window, cx);
+    }
+
+    /// Shows a dock tab and moves the keyboard into it, as IntelliJ's and VS Code's Show
+    /// commands do (ADR 1044); Escape gives it back to the editor (ADR 1020). References
+    /// keeps the editor's focus: Find References is used while editing.
+    pub(super) fn show_bottom(
+        &mut self,
+        which: Bottom,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if which == Bottom::Terminal {
+            self.show_terminal(window, cx);
+            return;
+        }
+        self.lsp_ui.bottom = Some(which);
+        let f = match which {
+            Bottom::Problems => Some(self.lsp_ui.problems.focus_handle(cx)),
+            Bottom::Run => Some(self.tests_ui.dock.focus_handle(cx)),
+            Bottom::Results => Some(self.tests_ui.results.focus_handle(cx)),
+            Bottom::Debug => Some(self.debug.panel.read(cx).focus_handle().clone()),
+            Bottom::Calls => Some(self.live.calls.focus_handle(cx)),
+            Bottom::Console => {
+                self.runtime
+                    .console
+                    .update(cx, |c, cx| c.focus_view(window, cx));
+                None
+            }
+            Bottom::References | Bottom::Terminal => None,
+        };
+        if let Some(f) = f {
+            window.focus(&f, cx);
+        }
         cx.notify();
     }
 
@@ -224,14 +257,9 @@ impl Workspace {
                 .when(live, |d| {
                     d.child(div().size(size::DOT).rounded(radius::FULL).bg(p.success))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if which == Bottom::Terminal {
-                        this.show_terminal(window, cx);
-                    } else {
-                        this.lsp_ui.bottom = Some(which);
-                    }
-                    cx.notify();
-                }))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.show_bottom(which, window, cx)),
+                )
         };
         let problems_extra = (counts.errors + counts.warnings + counts.other > 0)
             .then(|| SharedString::from(format!("{} · {}", counts.errors, counts.warnings)));

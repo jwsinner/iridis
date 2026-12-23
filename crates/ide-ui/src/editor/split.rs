@@ -1973,6 +1973,10 @@ impl Editors {
                                     .size(icon::SM)
                                     .text_color(p.text_muted),
                             )
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Unpin Tab")
+                                    .build(window, cx)
+                            })
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -2005,6 +2009,14 @@ impl Editors {
                                     .group_hover(group.clone(), |s| s.visible())
                                     .child(Icon::new(IconName::Close).size(icon::SM)),
                             )
+                            // Built when shown (the strip redraws while typing).
+                            .tooltip(|window, cx| {
+                                let t = format!(
+                                    "Close Tab ({})",
+                                    crate::actions::shortcut_label("Ctrl+W")
+                                );
+                                gpui_kit::component::tooltip::Tooltip::new(t).build(window, cx)
+                            })
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     cx.stop_propagation();
