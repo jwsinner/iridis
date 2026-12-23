@@ -24,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -88,6 +89,11 @@ pub struct DebugPanel {
     /// The tab body's empty-state box and its full content's height, as last laid out
     /// (DBG-14, ADR 0763): a box too short for the full one shows its one-row form.
     empty_fit: Rc<EmptyFit>,
+    /// The side tab strip's scroll, whether it overflowed at the last layout, and the tab
+    /// last scrolled into view (ADR 1042).
+    tab_scroll: ScrollHandle,
+    tabs_cut: Rc<Cell<bool>>,
+    tab_shown: Cell<Option<Tab>>,
     focus: FocusHandle,
     _sub: Subscription,
     _inputs: Vec<Subscription>,
@@ -155,6 +161,9 @@ impl DebugPanel {
             eval_input,
             watch_input,
             empty_fit: Rc::default(),
+            tab_scroll: ScrollHandle::new(),
+            tabs_cut: Rc::default(),
+            tab_shown: Cell::new(None),
             focus: cx.focus_handle(),
             _sub: sub,
             _inputs: inputs,
@@ -425,8 +434,18 @@ impl DebugPanel {
                     this.service.update(cx, |_, cx| cx.emit(DebugEvent::Start))
                 }))
         };
+        // Restricted Mode is known up front (ADR 1041): the idle panel offers the trust
+        // action instead of a Debug button that a click would only refuse.
+        let start = if s.trust.is_none()
+            && s.root.is_some()
+            && matches!(s.start, Start::Idle | Start::Untrusted)
+        {
+            &Start::Untrusted
+        } else {
+            &s.start
+        };
         let (icon_name, title, body, action): (Icon, &str, String, Option<AnyElement>) =
-            match (&s.start, &state) {
+            match (start, &state) {
                 (Start::NeedsOtp(found), _) => (
                     Icon::new(IconName::TriangleAlert),
                     "The Debugger Needs OTP 29",
@@ -1188,23 +1207,29 @@ impl DebugPanel {
         out
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
         let s = self.service.read(cx);
         let p = design::colors(cx);
         let cur = s.tab;
         let attached = s.attached();
-        // Seven tabs do not fit a narrow column: the strip scrolls sideways.
+        // Seven tabs do not fit a narrow column: the strip scrolls sideways, keeps the
+        // selected tab in view, and a menu at its end lists every tab (ADR 1042).
+        if self.tab_shown.replace(Some(cur)) != Some(cur)
+            && let Some(i) = Tab::ALL.iter().position(|t| *t == cur)
+        {
+            self.tab_scroll.scroll_to_item(i);
+        }
         let mut strip = div()
             .id("dbg-tab-strip")
-            .h(size::ROW + space::S1)
-            .flex_none()
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_end()
             .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .gap(space::S3)
-            .px(space::S2)
-            .border_b_1()
-            .border_color(p.border);
+            .px(space::S2);
         for t in Tab::ALL {
             let supported = t.feature().is_none_or(|f| s.has(f));
             let active = t == cur;
@@ -1255,7 +1280,76 @@ impl DebugPanel {
                     }),
             );
         }
-        strip
+        let cut = self.tabs_cut.get();
+        // After the strip's layout: does it overflow? A change redraws once.
+        let check = {
+            let (handle, flag, panel) = (
+                self.tab_scroll.clone(),
+                self.tabs_cut.clone(),
+                cx.entity().downgrade(),
+            );
+            canvas(
+                move |_, window, _| {
+                    let now = handle.max_offset().x > Pixels::ZERO;
+                    if flag.replace(now) != now {
+                        // Redraw once on the next frame (ADR 1040's note).
+                        let panel = panel.clone();
+                        window.on_next_frame(move |_, cx| {
+                            panel.update(cx, |_, cx| cx.notify()).ok();
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        };
+        let weak = self.service.downgrade();
+        div()
+            .relative()
+            .h(size::ROW + space::S1)
+            .flex_none()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(p.border)
+            .child(strip)
+            .child(check)
+            .when(cut, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .px(space::S1)
+                        .border_l_1()
+                        .border_color(p.border)
+                        .child(
+                            Button::new("dbg-tab-more")
+                                .icon(IconName::ChevronDown)
+                                .ghost()
+                                .xsmall()
+                                .tooltip("All Debugger Tabs")
+                                .dropdown_menu(move |mut menu, _, _| {
+                                    for t in Tab::ALL {
+                                        let w = weak.clone();
+                                        menu =
+                                            menu.item(
+                                                gpui_kit::component::menu::PopupMenuItem::new(
+                                                    t.title(),
+                                                )
+                                                .checked(t == cur)
+                                                .on_click(move |_, _, cx| {
+                                                    w.update(cx, |s, cx| s.set_tab(t, cx)).ok();
+                                                }),
+                                            );
+                                    }
+                                    menu
+                                }),
+                        ),
+                )
+            })
     }
 
     /// A tab body's empty state, fitted to its box (DBG-14, ADR 0763): the full one when it
