@@ -1201,10 +1201,13 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - **Moving between groups:** focus with Ctrl+K arrows or Ctrl+1/2/3, and move a tab with Ctrl+Alt+arrows. Closing a group's last tab closes the group.
 - **Layout:** drag the dividers to resize. Session restore brings back groups, tabs and sizes.
 - **Panels follow the group:** go to definition, test failures and debugger stops open in the focused group, unless the file is already visible in another one.
-- **Vim:** V-01's `:vsp`, `:sp` and `<C-w>` keys use these groups. If V-01 has merged, wire them up; otherwise leave a clear hook for it.
+- **Vim:** V-01 has merged, so wire its `:vsp`, `:sp` and `<C-w>` keys to these groups. They are `ExEffect::Split`/`Window` requests (ADR 0685), handled in `editor/vim_keys.rs`. V-02's imported `<C-w>` mappings must then land on actions.
+- **Tab commands** (from V-02, ADR 0750 lead note): Close Other Tabs, Close Tabs to the Left/Right, First/Last Tab, Pin Tab. Put each in the palette and the tab context menu, and give it an action id V-02's translation table can target.
+- **Editor toggles** that map to settings already present (line numbers, whitespace, indent guides, inline diagnostics): one palette action each. Stretch goals: relative line numbers, soft wrap, zen mode.
 
 **Acceptance:**
 - Two views of one file stay in sync on every edit, with no lost edits (ADR 0001's checks).
+- V-02's LazyVim coverage golden is re-blessed, and the new actions raise its count. Record the new number.
 - Restore after a restart reproduces the layout.
 - Paired `edit.input` runs show no change with 1 and with 3 groups.
 
