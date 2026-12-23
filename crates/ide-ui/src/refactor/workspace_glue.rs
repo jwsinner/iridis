@@ -241,7 +241,13 @@ impl Workspace {
                 .await;
             let (found, mut fixes, info, src) = found;
             if found.is_err() {
+                let ours = fixes.len();
                 let actions = Workspace::suspect_await_lsp(rx, cx).await;
+                log::info!(
+                    "quick fixes: {ours} from Iridis, {} Expert actions, list after {:.1} ms",
+                    actions.len(),
+                    t0.elapsed().as_secs_f64() * 1e3
+                );
                 if let (Some(info), Some(src)) = (&info, &src) {
                     let text_of = |p: &Path| -> Option<Arc<str>> {
                         if p == info.path {
@@ -294,8 +300,9 @@ impl Workspace {
             }
             PickerItem {
                 label_start: 0,
-                label: SharedString::from(o.title.clone()),
-                detail: detail.into(),
+                // The list draws plain text: no Markdown code marks.
+                label: SharedString::from(o.title.replace('`', "")),
+                detail: detail.replace('`', "").into(),
                 right: SharedString::new_static(""),
                 badge: if o.quick { "✓" } else { "" },
                 payload: Payload::QuickFix(i),

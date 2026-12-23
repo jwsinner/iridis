@@ -184,6 +184,15 @@ fn marked(text: &str, marks: &[Range<usize>], p: &Palette) -> StyledText {
 }
 
 /// Code spans of `text` (Markdown backticks) on the chip colour.
+/// `text` with a capital first letter (unless it starts with code).
+fn sentence(text: &str) -> String {
+    let mut c = text.chars();
+    match c.next() {
+        Some(f) if f.is_lowercase() => f.to_uppercase().chain(c).collect(),
+        _ => text.to_owned(),
+    }
+}
+
 /// `text` with its Markdown code spans shown as code (chip background).
 pub fn code_text(text: &str, p: &Palette) -> StyledText {
     with_code(text, p)
@@ -265,22 +274,20 @@ impl SuspectCard {
                                     cx.emit(CardEvent::Open(path.clone(), line))
                                 })),
                         )
-                        .child(confidence_badge(&w.label, cx))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_small()
-                                .text_color(p.text_muted)
-                                .child(with_code(&w.what, &p)),
-                        ),
+                        .child(confidence_badge(&w.label, cx)),
                 )
-                .child(
-                    div()
-                        .text_small()
-                        .text_color(p.text_muted)
-                        .child(with_code(&w.label.why, &p)),
-                ),
+                .when(!w.what.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_ui()
+                            .text_color(p.text)
+                            .child(with_code(&sentence(&w.what), &p)),
+                    )
+                })
+                .child(div().text_small().text_color(p.text_muted).child(with_code(
+                    &format!("Why {}: {}", w.label.confidence.word(), w.label.why),
+                    &p,
+                ))),
         )
     }
 
@@ -485,11 +492,13 @@ impl SuspectCard {
                 OfferAction::Command(_) => Lucide::Play,
                 OfferAction::Open(..) => Lucide::ArrowRight,
             };
+            // A likely fix says why, unless the suspect above already said the same.
+            let said = self.shown.at.as_ref().map(|w| w.label.why.as_str());
             let why: Option<SharedString> =
                 o.disabled.clone().map(SharedString::from).or_else(|| {
                     o.label
                         .as_ref()
-                        .filter(|_| o.is_likely())
+                        .filter(|l| o.is_likely() && said != Some(l.why.as_str()))
                         .map(|l| l.why.clone().into())
                 });
             col = col.child(
@@ -529,7 +538,7 @@ impl SuspectCard {
                                         .truncate()
                                         .text_caption()
                                         .text_color(p.text_muted)
-                                        .child(w),
+                                        .child(with_code(&w, &p)),
                                 )
                             }),
                     )
@@ -579,10 +588,12 @@ impl SuspectCard {
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_ui()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
-                                .child(format!("In plain words: {}", e.title)),
+                                .child(with_code(&format!("In plain words: {}", e.title), &p)),
                         ),
                 )
                 .child(

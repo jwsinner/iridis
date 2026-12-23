@@ -139,41 +139,86 @@ impl Editors {
         if self.text_of(path).as_deref() != Some(before) {
             return Err("it was edited since the preview".to_owned());
         }
-        let mut sorted: Vec<&(Range<usize>, String)> = edits.iter().collect();
-        sorted.sort_by_key(|(r, _)| (r.start, r.end));
-        let (Some(first), Some(last)) = (sorted.first(), sorted.last()) else {
+        let Some((span, repl, caret)) = splice(before, edits)? else {
             return Ok(());
         };
-        let span = first.0.start
-            ..sorted
-                .iter()
-                .map(|(r, _)| r.end)
-                .max()
-                .unwrap_or(last.0.end);
-        if span.end > before.len()
-            || !before.is_char_boundary(span.start)
-            || !before.is_char_boundary(span.end)
-        {
-            return Err("the fix does not fit the file".to_owned());
-        }
-        let mut repl = String::new();
-        let mut at = span.start;
-        for (r, t) in &sorted {
-            if r.start < at || !before.is_char_boundary(r.start) || !before.is_char_boundary(r.end)
-            {
-                return Err("the fix's edits overlap".to_owned());
-            }
-            repl.push_str(&before[at..r.start]);
-            repl.push_str(t);
-            at = r.end;
-        }
-        repl.push_str(&before[at..span.end]);
-        let caret = first.0.start + first.1.len();
         state.update(cx, |s, cx| {
             s.set_selected_range(span.clone(), cx);
             s.replace(repl, window, cx);
             s.set_selected_range(caret..caret, cx);
         });
         Ok(())
+    }
+}
+
+/// The one replacement that applies `edits` (byte ranges into `before`) as a single
+/// edit: the span from the first edit's start to the last one's end, its new text, and
+/// where the caret goes. `None` for no edits; an error for overlapping or misplaced ones.
+fn splice(
+    before: &str,
+    edits: &[(Range<usize>, String)],
+) -> Result<Option<(Range<usize>, String, usize)>, String> {
+    let mut sorted: Vec<&(Range<usize>, String)> = edits.iter().collect();
+    sorted.sort_by_key(|(r, _)| (r.start, r.end));
+    let (Some(first), Some(last)) = (sorted.first(), sorted.last()) else {
+        return Ok(None);
+    };
+    let span = first.0.start
+        ..sorted
+            .iter()
+            .map(|(r, _)| r.end)
+            .max()
+            .unwrap_or(last.0.end);
+    if span.end > before.len()
+        || !before.is_char_boundary(span.start)
+        || !before.is_char_boundary(span.end)
+    {
+        return Err("the fix does not fit the file".to_owned());
+    }
+    let mut repl = String::new();
+    let mut at = span.start;
+    for (r, t) in &sorted {
+        if r.start < at || !before.is_char_boundary(r.start) || !before.is_char_boundary(r.end) {
+            return Err("the fix's edits overlap".to_owned());
+        }
+        repl.push_str(&before[at..r.start]);
+        repl.push_str(t);
+        at = r.end;
+    }
+    repl.push_str(&before[at..span.end]);
+    let caret = first.0.start + first.1.len();
+    Ok(Some((span, repl, caret)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::splice;
+
+    fn edits(e: &[(std::ops::Range<usize>, &str)]) -> Vec<(std::ops::Range<usize>, String)> {
+        e.iter()
+            .map(|(r, t)| (r.clone(), (*t).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn several_edits_are_one_replacement() {
+        let before = "alias A\nx = 1\ny = 2\n";
+        // Out of order on purpose: an insertion at 0 and a rename at the `y`.
+        let (span, repl, caret) = splice(before, &edits(&[(14..15, "_y"), (0..0, "# a\n")]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(span, 0..15);
+        let mut after = before.to_owned();
+        after.replace_range(span, &repl);
+        assert_eq!(after, "# a\nalias A\nx = 1\n_y = 2\n");
+        assert_eq!(caret, 4);
+    }
+
+    #[test]
+    fn overlapping_or_misplaced_edits_are_refused() {
+        let before = "abcdef";
+        assert!(splice(before, &edits(&[(1..4, "x"), (2..3, "y")])).is_err());
+        assert!(splice(before, &edits(&[(4..9, "x")])).is_err());
+        assert_eq!(splice(before, &[]), Ok(None));
     }
 }

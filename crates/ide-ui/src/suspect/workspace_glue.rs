@@ -46,6 +46,8 @@ const LSP_POLL: Duration = Duration::from_millis(15);
 const RECOMPILE_SETTLE: Duration = Duration::from_millis(300);
 /// The terminal's last lines read for a failed recompile in an IEx run.
 const TERM_TAIL_LINES: usize = 600;
+/// How long the database probe of a refused connection waits.
+const DB_PROBE: Duration = Duration::from_millis(300);
 /// Opening a file for Apply: how long to wait for it to load.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
 
@@ -167,6 +169,11 @@ fn found_of(
         }
     }
     dedup(&mut offers);
+    let mut notes = a.notes;
+    // A refused database connection: is anything answering there now?
+    if let Some((host, port)) = &a.endpoint {
+        notes.push(reachable_note(host, *port));
+    }
     let clause_text = a
         .clause_request
         .as_ref()
@@ -180,7 +187,7 @@ fn found_of(
             clauses: a.clauses,
             clause_note: None,
             mismatch: a.mismatch,
-            notes: a.notes,
+            notes,
             offers,
             explanation,
         },
@@ -199,6 +206,12 @@ fn found_of_entry(
     trusted: bool,
 ) -> Option<Found> {
     let a = ide_suspect::entry::analyze_text(text, e, src)?;
+    // A compile error's own words (`missing terminator: end`), not its `** (…Error) … on
+    // file:line:` header.
+    let headline = (e.kind == Kind::Compile)
+        .then(|| compile_message(text))
+        .flatten()
+        .unwrap_or(headline);
     let reported = (e.kind == Kind::Compile)
         .then(|| ide_suspect::entry::diagnostic_location(text))
         .flatten()
@@ -213,6 +226,28 @@ fn found_of_entry(
     );
     f.reported = reported;
     Some(f)
+}
+
+/// Whether a TCP connection to the database's host and port opens now (on a worker; a
+/// connect only, nothing is sent).
+fn reachable_note(host: &str, port: u16) -> String {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let open = (host, port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+        .is_some_and(|addr| TcpStream::connect_timeout(&addr, DB_PROBE).is_ok());
+    if open {
+        format!("Something answers at {host}:{port} now: the database may have been starting.")
+    } else {
+        format!("Nothing answers at {host}:{port} now: is Postgres running?")
+    }
+}
+
+/// The last `n` lines of `text`.
+fn tail_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 /// The last compile error of `out`.
@@ -252,6 +287,24 @@ fn clause_note_of(m: &ClauseMatch, function: &str) -> String {
     }
 }
 
+/// The `error:` line of a compile error block, when it has one.
+fn compile_message(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("error: "))
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+}
+
+/// A message short enough for the notice: `missing terminator: end (for "do" …)` is
+/// "missing `end`".
+fn notice_message(message: &str) -> String {
+    let l = first_line(message, 90);
+    match l.strip_prefix("missing terminator: ") {
+        Some(t) => format!("missing `{}`", t.split_whitespace().next().unwrap_or(t)),
+        None => l,
+    }
+}
+
 /// The failed-recompile notice for an analysis.
 fn notice_of(f: &Found) -> FailedNotice {
     let s = &f.shown;
@@ -264,7 +317,7 @@ fn notice_of(f: &Found) -> FailedNotice {
         text.push_str(": ");
         text.push_str(r);
     }
-    let msg = first_line(&s.message, 90);
+    let msg = notice_message(&s.message);
     if !msg.is_empty() {
         text.push_str(if reported.is_some() { ", " } else { ": " });
         text.push_str(&msg);
@@ -409,8 +462,11 @@ impl Workspace {
                     Some(f) if f.shown.at.is_some() || !f.shown.offers.is_empty() => {
                         this.suspect_show(f, window, cx)
                     }
-                    _ => this
+                    Some(_) => this
                         .status_notice("No suspect: the error names no line in this project", cx),
+                    None => {
+                        this.status_notice("No suspect: no error here that Iridis recognises", cx)
+                    }
                 }
             })
             .ok();
@@ -488,8 +544,12 @@ impl Workspace {
                             src,
                         )
                     }
+                    // ExUnit's own block, plain (its blame keeps the `-…-` marks).
                     None => ide_suspect::entry::test_failure(
-                        &format!("** ({exception}) {message}"),
+                        &v.formatted
+                            .clone()
+                            .filter(|t| t.contains("** ("))
+                            .unwrap_or_else(|| format!("** ({exception}) {message}")),
                         &frames,
                         src,
                     ),
@@ -590,10 +650,22 @@ impl Workspace {
                     return;
                 }
             }
+            Some(Bottom::Terminal) => {
+                if let Some(v) = self.terminal.panel.read(cx).active_view() {
+                    let session = v.read(cx).session().clone();
+                    self.suspect_terminal(session, window, cx);
+                    return;
+                }
+            }
             _ => {}
         }
         if let Some(f) = self.suspect_ui.recompile.clone() {
             self.suspect_show(f, window, cx);
+            return;
+        }
+        // An IEx run: its terminal is the app's output.
+        if let Some(session) = self.runtime.console.read(cx).term_session(cx) {
+            self.suspect_terminal(session, window, cx);
             return;
         }
         if let Some(id) = has_error(&console_model) {
@@ -618,6 +690,35 @@ impl Workspace {
         );
     }
 
+    /// Go to Suspect for a terminal's last error (an IEx run, a TERMINAL tab): its last
+    /// lines recognised as output entries (O-01) on a worker.
+    fn suspect_terminal(
+        &mut self,
+        session: Arc<ide_term::session::Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let classifier = classifier_for(self.root.as_deref(), None);
+        self.suspect_run(
+            "terminal",
+            move |src, trusted| {
+                let all = session.emu().lock().all_text();
+                let r = Readable::from_text(&tail_lines(&all, TERM_TAIL_LINES), classifier);
+                let e = r.out.get(r.last_error()?)?;
+                let text = r.out.entry_text(e);
+                found_of_entry(
+                    e,
+                    &text,
+                    ide_output::display::headline(&r.out, e),
+                    src,
+                    trusted,
+                )
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Opens the suspect line and the card over it; asks the helper for the clause
     /// comparison when there is one to make.
     fn suspect_show(&mut self, f: Found, window: &mut Window, cx: &mut Context<Self>) {
@@ -630,7 +731,12 @@ impl Workspace {
         if let Some(at) = &shown.at {
             self.open_file(at.path.clone(), Some(at.line.saturating_sub(1)), window, cx);
         }
-        let ask = shown.clauses.is_none().then_some(request).flatten();
+        // No comparison yet, or blame whose marks were colours (ADR 0857).
+        let compared = shown
+            .clauses
+            .as_ref()
+            .is_some_and(|r| r.evidence != clause::Evidence::BlameUnmarked);
+        let ask = (!compared).then_some(request).flatten();
         if ask.is_some() {
             shown.clause_note = Some(self.clause_note_before(cx).into());
         }
@@ -640,10 +746,44 @@ impl Workspace {
         if let Some(req) = ask {
             self.suspect_clauses(card.downgrade(), req, clause_text, cx);
         }
-        // After the editor took focus for the file it opened.
-        let focus = card.read(cx).focus_handle(cx);
-        cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
+        let path = card.read(cx).shown().at.as_ref().map(|w| w.path.clone());
+        self.suspect_focus_card(path, window, cx);
         cx.notify();
+    }
+
+    /// Focuses the card once `path` is the active editor: opening a file loads it on a
+    /// worker, and the new tab takes focus when it arrives.
+    fn suspect_focus_card(
+        &mut self,
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((card, _)) = &self.suspect_ui.card else {
+            return;
+        };
+        let card = card.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let t0 = Instant::now();
+            loop {
+                let open = this
+                    .update(cx, |this, cx| {
+                        path.as_ref().is_none_or(|p| {
+                            this.editors.read(cx).active().is_some_and(|t| t.path == *p)
+                        })
+                    })
+                    .unwrap_or(true);
+                if open || t0.elapsed() > OPEN_WAIT {
+                    break;
+                }
+                cx.background_executor().timer(LSP_POLL).await;
+            }
+            // A frame later: the tab focuses its editor as it is inserted.
+            cx.background_executor().timer(LSP_POLL).await;
+            card.update_in(cx, |c, window, cx| window.focus(&c.focus_handle(cx), cx))
+                .ok();
+        })
+        .detach();
     }
 
     /// The card's clause note while the comparison is asked for, or why it cannot be.
@@ -737,8 +877,7 @@ impl Workspace {
             CardEvent::Close => self.suspect_close(window, cx),
             CardEvent::Open(path, line) => {
                 self.open_file(path.clone(), Some(line.saturating_sub(1)), window, cx);
-                let focus = card.read(cx).focus_handle(cx);
-                cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
+                self.suspect_focus_card(Some(path.clone()), window, cx);
             }
             CardEvent::Choose(i) => {
                 let shown = card.read(cx).shown();
@@ -953,6 +1092,7 @@ impl Workspace {
             );
         }
         let undo = actions::shortcut_label("Ctrl+Z");
+        let title = title.replace('`', "");
         self.status_notice(format!("Applied “{title}”; {undo} undoes it"), cx);
         cx.notify();
     }
@@ -999,10 +1139,8 @@ impl Workspace {
                         // An IEx run: the terminal's last lines.
                         Some(s) => {
                             let all = s.emu().lock().all_text();
-                            let lines: Vec<&str> = all.lines().collect();
-                            let tail =
-                                lines[lines.len().saturating_sub(TERM_TAIL_LINES)..].join("\n");
-                            let r = Readable::from_text(&tail, classifier);
+                            let r =
+                                Readable::from_text(&tail_lines(&all, TERM_TAIL_LINES), classifier);
                             let e = last_compile_error(&r.out)?;
                             (
                                 e.clone(),
@@ -1100,5 +1238,80 @@ impl Workspace {
             }
             cx.background_executor().timer(LSP_POLL).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Found, compile_message, first_line, notice_of, reachable_note, tail_lines};
+    use crate::suspect::card::{Shown, Where};
+    use ide_suspect::Label;
+    use std::path::PathBuf;
+
+    fn found(reported: Option<&str>, line: u32, label: Label, message: &str) -> Found {
+        Found {
+            shown: Shown {
+                title: "Recompile failed".into(),
+                message: message.to_owned().into(),
+                at: Some(Where {
+                    path: PathBuf::from("/p/lib/shop/cart.ex"),
+                    text: format!("lib/shop/cart.ex:{line}").into(),
+                    line,
+                    label,
+                    what: "".into(),
+                }),
+                ..Shown::default()
+            },
+            request: None,
+            clause_text: None,
+            reported: reported.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_recompile_notice_says_where_and_how_sure() {
+        let f = found(
+            Some("lib/shop/cart.ex:42"),
+            37,
+            Label::likely("indentation"),
+            "missing terminator: end (for \"do\" starting at line 3)",
+        );
+        assert_eq!(
+            notice_of(&f).text.as_ref(),
+            "Recompile failed: lib/shop/cart.ex:42, missing `end` (likely after line 37)"
+        );
+        assert_eq!(
+            compile_message("** (TokenMissingError) token missing on lib/x.ex:9:4:\n    error: missing terminator: end\n    │\n").as_deref(),
+            Some("missing terminator: end")
+        );
+        // The compiler's own line: no second location.
+        let f = found(
+            Some("lib/shop/cart.ex:9"),
+            9,
+            Label::certain("the compiler said so"),
+            "undefined variable \"x\"",
+        );
+        assert_eq!(
+            notice_of(&f).text.as_ref(),
+            "Recompile failed: lib/shop/cart.ex:9, undefined variable \"x\""
+        );
+        assert_eq!(notice_of(&f).fix, None);
+    }
+
+    #[test]
+    fn the_database_probe_only_connects() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(reachable_note("127.0.0.1", port).starts_with("Something answers"));
+        drop(l);
+        assert!(reachable_note("127.0.0.1", port).starts_with("Nothing answers"));
+    }
+
+    #[test]
+    fn lines_are_cut() {
+        assert_eq!(first_line("\n  abc def  \nx", 80), "abc def");
+        assert_eq!(first_line("abcdef", 4), "abc…");
+        assert_eq!(tail_lines("a\nb\nc", 2), "b\nc");
+        assert_eq!(tail_lines("a", 5), "a");
     }
 }

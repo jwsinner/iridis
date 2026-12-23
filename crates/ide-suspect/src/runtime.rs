@@ -324,7 +324,14 @@ fn function_clause(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     let def_text = def_file.as_deref().and_then(|f| src.read(f));
     if let Some(b) = clause::parse_blame(e.message).filter(|b| !b.clauses.is_empty()) {
         a.clauses = Some(clause::from_blame(&b, def_text.as_deref()));
-    } else if let Some(args) = &args
+    }
+    // No blame, or blame whose marks were colours: the helper can compare (ADR 0858).
+    let compared = a
+        .clauses
+        .as_ref()
+        .is_some_and(|r| r.evidence != clause::Evidence::BlameUnmarked);
+    if !compared
+        && let Some(args) = &args
         && args.len() == arity
     {
         a.clause_request = Some(ClauseRequest {
@@ -844,6 +851,93 @@ mod tests {
             .as_deref(),
             Some("{:error,\n :enoent}")
         );
+    }
+
+    struct One(&'static str, &'static str);
+    impl Sources for One {
+        fn read(&self, file: &str) -> Option<std::sync::Arc<str>> {
+            (file == self.0).then(|| std::sync::Arc::from(self.1))
+        }
+    }
+
+    fn frame(file: &str, line: u32, function: &str) -> Frame {
+        Frame {
+            file: file.into(),
+            line,
+            function: function.into(),
+            project: true,
+        }
+    }
+
+    const ORDERS: &str =
+        "defmodule Shop.Orders do\n  def show(id) do\n    Repo.get!(Order, id)\n  end\nend\n";
+
+    #[test]
+    fn ecto_no_results_offers_get_with_nil() {
+        let frames = [frame("lib/shop/orders.ex", 3, "Shop.Orders.show/1")];
+        let a = analyze(
+            &Exception {
+                module: "Ecto.NoResultsError",
+                message: "expected at least one result but got none in query:\n\nfrom o0 in Shop.Order,\n  where: o0.id == ^7\n",
+                frames: &frames,
+            },
+            &One("lib/shop/orders.ex", ORDERS),
+        );
+        let s = a.suspect.unwrap();
+        assert_eq!(
+            (s.place.file.as_str(), s.place.line),
+            ("lib/shop/orders.ex", 3)
+        );
+        assert_eq!(a.fixes[0].title, "Use `get` and handle `nil`");
+        let edits = a.fixes[0].edits();
+        let out = crate::apply_edits(ORDERS, &edits.iter().collect::<Vec<_>>()).unwrap();
+        assert!(out.contains("Repo.get(Order, id)"));
+    }
+
+    #[test]
+    fn ecto_missing_table_and_refused_connection() {
+        let frames = [frame("lib/shop/orders.ex", 3, "Shop.Orders.show/1")];
+        let src = One("lib/shop/orders.ex", ORDERS);
+        let a = analyze(
+            &Exception {
+                module: "Postgrex.Error",
+                message: "ERROR 42P01 (undefined_table) relation \"orders\" does not exist\n\n    query: SELECT o0.\"id\" FROM \"orders\" AS o0",
+                frames: &frames,
+            },
+            &src,
+        );
+        assert!(matches!(
+            a.fixes[0].action,
+            Action::Command(Command::RunMigrations)
+        ));
+        assert!(a.fixes[0].needs_trust());
+        let a = analyze(
+            &Exception {
+                module: "DBConnection.ConnectionError",
+                message: "tcp connect (localhost:5432): connection refused - :econnrefused",
+                frames: &frames,
+            },
+            &src,
+        );
+        assert_eq!(a.endpoint, Some(("localhost".into(), 5432)));
+        assert!(matches!(
+            a.fixes[0].action,
+            Action::Command(Command::ShowRepoConfig)
+        ));
+    }
+
+    #[test]
+    fn with_clause_shows_the_value() {
+        let frames = [frame("lib/shop/orders.ex", 3, "Shop.Orders.show/1")];
+        let a = analyze(
+            &Exception {
+                module: "WithClauseError",
+                message: "no with clause matching:\n\n    {:error, :timeout}\n",
+                frames: &frames,
+            },
+            &One("lib/shop/orders.ex", ORDERS),
+        );
+        assert_eq!(a.mismatch.unwrap().1, "{:error, :timeout}");
     }
 
     #[test]

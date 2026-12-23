@@ -50,6 +50,10 @@ pub struct Clause {
 pub enum Evidence {
     /// Elixir's blame in the message.
     Blame,
+    /// Elixir's blame with no part marked: coloured output (a terminal, ExUnit in a TTY)
+    /// shows the failing parts in red, and the text lost them. The heads are shown; which
+    /// part failed is not known (the helper can still be asked).
+    BlameUnmarked,
     /// The helper's pure matcher.
     Helper,
 }
@@ -74,6 +78,11 @@ impl ClauseReport {
     pub fn label(&self) -> Label {
         let who = match self.evidence {
             Evidence::Blame => "Elixir compared the arguments with each clause",
+            Evidence::BlameUnmarked => {
+                return Label::likely(
+                    "Elixir's marks of the failing parts were colours, lost in this text",
+                );
+            }
             Evidence::Helper => "the helper re-ran each clause's pattern and guard",
         };
         if self.clauses.iter().any(|c| c.unknown) {
@@ -264,21 +273,40 @@ pub fn heads(text: &str, name: &str, arity: usize) -> Vec<Head> {
         if args.len() != arity || args.iter().any(|r| text[r.clone()].contains("\\\\")) {
             continue;
         }
-        let close_line = s.line_of(close.max(l.start));
+        let mut close_line = s.line_of(close.max(l.start));
         let cl = s.lines[close_line as usize];
-        let tail = &text[close + 1..cl.end];
-        let guard = tail.find(" when ").map(|w| {
-            let g = close + 1 + w + 6;
-            let end = tail
-                .rfind(", do:")
-                .or_else(|| tail.rfind(" do"))
-                .map_or(cl.end, |d| close + 1 + d);
-            g..end.max(g)
-        });
+        // What follows the arguments: on their closing line, or (`mix format`'s long heads)
+        // a `when` on the next code line.
+        let (mut from, mut to) = (close + 1, cl.end);
+        if text[from..to].trim().is_empty()
+            && let Some((j, nl)) = s
+                .lines
+                .iter()
+                .enumerate()
+                .skip(close_line as usize + 1)
+                .find(|(_, x)| !x.no_code)
+            && text[nl.start..nl.end].trim_start().starts_with("when ")
+        {
+            let w = text[nl.start..nl.end].find("when ").unwrap_or(0);
+            (from, to) = (nl.start + w - 1, nl.end);
+            close_line = j as u32;
+        }
+        let tail = &text[from..to];
+        let guard = tail
+            .find(" when ")
+            .or_else(|| tail.starts_with("when ").then_some(0))
+            .map(|w| {
+                let g = from + w + if tail[w..].starts_with(' ') { 6 } else { 5 };
+                let end = tail
+                    .rfind(", do:")
+                    .or_else(|| tail.rfind(" do"))
+                    .map_or(to, |d| from + d);
+                g..end.max(g)
+            });
         let head_end = tail
             .find(", do:")
             .or_else(|| tail.rfind(" do"))
-            .map_or(cl.end, |d| close + 1 + d);
+            .map_or(to, |d| from + d);
         // The clause's extent: its do-block's `end`, or (`do:`) the lines indented deeper.
         let last_line = if tail.contains("do:") {
             let mut last = close_line;
@@ -317,6 +345,8 @@ pub fn heads(text: &str, name: &str, arity: usize) -> Vec<Head> {
 pub fn from_blame(b: &Blame, text: Option<&str>) -> ClauseReport {
     let (name, arity) = name_arity(&b.function);
     let src = text.map(|t| (t, heads(t, name, arity)));
+    // Every clause failed somewhere: no mark at all means the marks were lost.
+    let unmarked = b.clauses.iter().all(|(_, marks)| marks.is_empty());
     let clauses = b
         .clauses
         .iter()
@@ -335,7 +365,7 @@ pub fn from_blame(b: &Blame, text: Option<&str>) -> ClauseReport {
                         line: Some(h.line),
                         failed,
                         marks,
-                        unknown: false,
+                        unknown: unmarked,
                     }
                 }
                 None => Clause {
@@ -343,7 +373,7 @@ pub fn from_blame(b: &Blame, text: Option<&str>) -> ClauseReport {
                     line: None,
                     failed,
                     marks: marks.clone(),
-                    unknown: false,
+                    unknown: unmarked,
                 },
             }
         })
@@ -352,7 +382,11 @@ pub fn from_blame(b: &Blame, text: Option<&str>) -> ClauseReport {
         function: b.function.clone(),
         args: b.args.clone(),
         clauses,
-        evidence: Evidence::Blame,
+        evidence: if unmarked {
+            Evidence::BlameUnmarked
+        } else {
+            Evidence::Blame
+        },
         shown: b.shown,
     }
 }
@@ -601,6 +635,31 @@ mod tests {
         let c = &r.clauses[0];
         assert_eq!(&c.head[c.marks[0].clone()], "is_map(item)");
         assert_eq!(r.label().confidence, crate::Confidence::Certain);
+    }
+
+    #[test]
+    fn a_guard_on_the_next_line_belongs_to_the_head() {
+        let src = "defmodule M do\n  def subtract(%M{cents: cents} = money, amount)\n      when is_integer(amount) and amount <= cents do\n    money\n  end\n\n  def subtract(%M{}, amount) when is_integer(amount), do: :error\nend\n";
+        let hs = heads(src, "subtract", 2);
+        assert_eq!(hs.len(), 2);
+        let g = hs[0].guard.clone().unwrap();
+        assert_eq!(&src[g], "is_integer(amount) and amount <= cents");
+        assert!(src[hs[0].range.clone()].ends_with("amount <= cents"));
+        assert_eq!(hs[0].last_line, 5);
+        let g = hs[1].guard.clone().unwrap();
+        assert_eq!(&src[g], "is_integer(amount)");
+    }
+
+    #[test]
+    fn blame_without_marks_says_nothing_matched() {
+        // A terminal's text of coloured blame: the red parts lost their colour.
+        let msg = MSG
+            .replace("-is_map(item)-", "is_map(item)")
+            .replace("-nil-", "nil");
+        let r = from_blame(&parse_blame(&msg).unwrap(), Some(SRC));
+        assert_eq!(r.evidence, Evidence::BlameUnmarked);
+        assert!(r.clauses.iter().all(|c| c.unknown && c.failed.is_empty()));
+        assert_eq!(r.label().confidence, crate::Confidence::Likely);
     }
 
     #[test]

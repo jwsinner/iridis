@@ -15,6 +15,7 @@ use gpui_kit::*;
 use ide_mix::explain::Explanation;
 use ide_mix::generators::ChangeKind;
 
+use super::card::code_text;
 use super::{Offer, OfferAction};
 use crate::change_preview::{self, FileRow, PreviewFile, RowState};
 use crate::design::ui::Tone;
@@ -147,7 +148,7 @@ impl FixPreview {
                         div()
                             .text_ui()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(SharedString::from(o.title.replace('`', ""))),
+                            .child(code_text(&o.title, &p)),
                     )
                     .child(match &o.label {
                         Some(l) => ui::badge(
@@ -175,7 +176,7 @@ impl FixPreview {
                 div()
                     .text_small()
                     .text_color(p.text_muted)
-                    .child(SharedString::from(l.why.replace('`', ""))),
+                    .child(code_text(&l.why, &p)),
             );
         }
         if let Some(e) = &self.explanation {
@@ -203,13 +204,13 @@ impl FixPreview {
                                 div()
                                     .text_small()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("Why it works: {}", e.title)),
+                                    .child(code_text(&format!("Why it works: {}", e.title), &p)),
                             )
                             .child(
                                 div()
                                     .text_small()
                                     .text_color(p.text_muted)
-                                    .child(SharedString::from(e.body.replace('`', ""))),
+                                    .child(code_text(&e.body, &p)),
                             ),
                     ),
             );

@@ -102,6 +102,19 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   style your project already uses. Run Dialyzer from the palette or the Problems toolbar.
   The first run builds the PLT, with progress in the status bar; later runs reuse it.
   Saves never hold up a test run, and nothing runs in a folder you haven't trusted.
+- **Errors that take you to the line and offer the fix.** Press F4 (Go to Suspect), or
+  click Go to Suspect on a failed test, a crash card, an output entry, a Problems row or
+  the "Recompile failed" banner. Iridis opens the line to look at and a card that says
+  what failed, how sure it is (**certain** when the compiler or runtime said so,
+  **likely** with the reason when it is a heuristic), and the fixes. For a
+  FunctionClauseError the card shows each clause against the arguments, with the failing
+  argument or guard highlighted; the comparison never runs your code. Fixes cover "did
+  you mean", unused variables, aliases and imports, deprecations, a missing alias or
+  `end`, a missing dependency, an error tuple that needs a `case`, a missing clause, a
+  private function, and "use the actual value as expected" for a failed assertion. Each
+  fix opens a preview first and applies as one undo step. Ctrl+. (⌘.) now lists quick
+  fixes first, Iridis's and Expert's, then refactorings. No AI is involved: every
+  suggestion comes from what Elixir printed, the stack, the parse or the index.
 - **Import from Neovim.** Bring your Neovim mappings, leader and options. Iridis runs
   your Neovim headless, with your consent, downloads blocked and a 10-second limit, or reads
   your init.lua without running anything. You tick what to keep, and it goes into keymap.txt

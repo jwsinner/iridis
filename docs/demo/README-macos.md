@@ -1099,6 +1099,67 @@ Use a project that depends on `credo` and `dialyxir` (the fixture
   `img/c22-dialyzer-*.png` (a Dialyzer entry's details), `img/c22-squiggle-*.png` (the
   popover) and `img/c22-plt-progress-*.png`.
 
+## Actionable errors: Go to Suspect and quick fixes (O-02)
+
+Make a scratch copy of the learning fixture (`cp -R fixtures/library ~/o02-demo`), then add each case's files to it as
+the steps say (for example `cp -R crates/ide-suspect/tests/corpus/cases/unused_variable/files/. ~/o02-demo/`). Open the copy and trust it. Wait for
+"Expert: ready" in the status bar.
+
+1. **Quick fixes first.** Add `unused_variable` and open `lib/sample_bank/o02/totals.ex`.
+   Put the cursor on line 4 (`discount` is underlined) and press ⌘.. The list
+   is titled "Quick fixes and refactorings…". It shows **Rename to `_discount`** first,
+   with a ✓ and "certain · compiler", then Expert's quick fixes, then the refactorings
+   (Rename…, Inline Variable, and so on). Press Enter: a preview opens with the diff and
+   nothing is changed yet. Press **Apply**: the line changes and the status bar says
+   "⌘Z undoes it". One ⌘Z restores the line.
+2. **A FunctionClauseError.** Add `function_clause_test`, open `test/o02/clause_test.exs`
+   and run **Run Tests in Current File**. In TEST RESULTS, click **Go to Suspect**. The test's
+   line 5 opens, with a card at the top right:
+   - "certain";
+   - the two arguments;
+   - both clauses of `SampleBank.Money.subtract/2`, each with a red cross and "the guard
+     is false", the failing guard highlighted (the first clause's guard is on its second
+     line);
+   - the fixes "Add a clause of `subtract/2` for these arguments" (likely) and "Go to the
+     clauses of `subtract/2`";
+   - "In plain words".
+
+   Use Up and Down to choose a fix, and Enter to preview it. Escape closes the card.
+3. **A missing `end`.** Add `missing_end_def`. In a TERMINAL tab, run `mix compile`, wait for
+   the error, then press F4 (fn F4 on a laptop keyboard). `lib/sample_bank/o02/greeter.ex` opens at line 6 with the
+   card: "likely", and "Why likely: the `end` on line 9 is left of line 4's `do`…". The fix
+   is **Insert `end` after line 6**. Press Enter to preview, then Enter to apply.
+   `mix compile` now succeeds.
+4. **The failed-recompile banner.** Run **Run in IEx** (the copy from step 3, which now
+   compiles). Delete the `end` you inserted, then save. Live reload recompiles; if it
+   doesn't, press ⌃⌥R. The console shows a red banner:
+   - "Recompile failed: lib/sample_bank/o02/greeter.ex:9, missing `end` (likely after line
+     6)";
+   - "The app keeps running its old code until a compile succeeds.";
+   - **Go to Suspect** and **Fix…** buttons.
+
+   Fix… opens the preview. After Apply, the next recompile succeeds and the banner goes.
+5. **Problems.** Undo step 1's fix, so `totals.ex` has its warning again. Open Problems
+   (⇧⌘M) and click the Expert row. The details pane has
+   **Go to Suspect** and an "In plain words" note for the warning.
+6. **From pasted output.** Copy `crates/ide-suspect/tests/corpus/cases/missing_dependency/elixir-1.20.5.log`
+   to the clipboard. Run **Paste as Readable Output**, then click **Go to Suspect** on
+   the error row. `export.ex:4` opens, with **Add Dependency `jason`…** and **Mix: Get
+   Dependencies**.
+7. **Untrusted.** Open another copy without trusting it, and do step 6 there. The card
+   and the preview work. Mix: Get Dependencies is disabled, with "Trust this folder to run
+   Mix tasks".
+8. **Keys.** Up, Down, Enter and Escape work in the card. F4 (fn F4 on a laptop keyboard) with nothing to go to
+   says so in the status bar.
+
+- Screenshots from Linux, both themes:
+  - `img/o02-ctrl-dot-*.png`: the list with quick fixes first;
+  - `img/o02-function-clause-*.png`: the clauses, with the failing guard highlighted;
+  - `img/o02-recompile-failed-*.png` and `img/o02-recompile-suspect-*.png`: the banner, and
+    its Go to Suspect;
+  - `img/o02-missing-end-card-*.png`, `img/o02-fix-preview-*.png` and
+    `img/o02-fix-undone-*.png`: the card, the preview, and the file after one undo.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:
