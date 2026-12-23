@@ -1488,3 +1488,7 @@ Running log of ticket work, decisions and deviations, newest first.
 - Applied ADR 0645's `eval.inline` (p95 ≤ 20 ms; measured 0.5–0.8 ms) and `trace.overhead` (≤ 1.15×; measured 0.98–1.06) budgets, now 38 in all.
 - Fixed the `mix_events` listener test race (ENOTCONN at shutdown).
 - Open: `edit.input` paired runs gave p95 within budget for both binaries, but the branch's median work landed in the slower of two speed modes more often (15/20 vs 10/20). Rerun on a quiet machine before the alpha build (see `docs/perf/c-20-eval-trace.md`). macOS and Windows checks are pending with the founder.
+
+## 2026-12-23 — Lead: plugins and framework adapters (tickets FW-01–FW-04, ADR 0710)
+
+- Founder asked about plugin support, and about Oban and Absinthe. Decision (ADR 0710): one internal framework adapter contract (declarative DSL rules for the index, runtime inspectors through the helper, checks), proved first-party on Oban (FW-02) and Absinthe (FW-03). After that, narrow user integrations (FW-04): declarative packs, and project-side Elixir integrations in trusted projects. No marketplace or in-process plugins, per spec §8.9 and the anti-goals. All post-alpha.
