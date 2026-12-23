@@ -7,7 +7,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 ## Not in the alpha yet
 
 - Debugger polish from DBG-05/07/10 [DBG-13]
-- Bring your Neovim: import mappings, leader and options [V-02]
 - Editor split groups [B-07]
 - Interactive supervision graph [E-06]
 - Readable output: errors, crash reports and logs without the flood [O-01]
@@ -30,6 +29,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Safe refactoring: rename and restructure with preview [C-19]
 - Evaluate and trace in the running app [C-20]
 - Vim mode: modal editing that a Neovim user accepts [V-01]
+- Bring your Neovim: import mappings, leader and options [V-02]
 - New to Elixir: learn while you work [N-01]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
@@ -53,6 +53,15 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - `d%` backward from an `end` leaves part of the token.
 - The block cursor does not show on an empty line.
 - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+
+### Bring your Neovim: import mappings, leader and options [V-02]
+
+- Options Iridis has no setting for (relativenumber, scrolloff, wrap, tabstop) are shown, not imported.
+- Mappings to features Iridis does not have yet are skipped, with the reason: 85 of a stock LazyVim's 162 leader keys (UI toggles, notification history, git blame and staging, bufferline's tab commands, some pickers).
+- A plugin that opens its own network connection, ignoring proxy settings, is neither blocked nor listed.
+- Keys a plugin defines later than VeryLazy plus 50 ms are missed.
+- `:sp`/`:vsp`/`<C-w>` mappings import as keys that say "no split editors yet" until B-07.
+- On macOS the IDE's Cmd keys never conflict, so no "takes these keys from the IDE" note appears there.
 
 ### New to Elixir: learn while you work [N-01]
 

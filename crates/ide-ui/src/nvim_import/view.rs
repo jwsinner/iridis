@@ -56,7 +56,8 @@ struct Shown {
 enum Phase {
     Looking,
     Consent,
-    Running,
+    /// `true` while Neovim runs; `false` for a read without it.
+    Running(bool),
     Paste,
     Report(Box<Shown>),
     Saving,
@@ -115,12 +116,13 @@ impl ImportView {
     /// Neovim or reads a file) and says where it came from.
     fn start(
         &mut self,
+        nvim: bool,
         read: impl FnOnce() -> Result<(ide_nvim::Dump, String, Vec<String>), (String, Vec<String>)>
         + Send
         + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.phase = Phase::Running;
+        self.phase = Phase::Running(nvim);
         cx.notify();
         let actions: Vec<&'static str> = cx.all_action_names().to_vec();
         let mac = cfg!(target_os = "macos");
@@ -167,6 +169,7 @@ impl ImportView {
         };
         let (config, init) = (self.found.config.clone(), self.found.init.clone());
         self.start(
+            true,
             move || {
                 let r = run::run(
                     &crate::services::supervisor(),
@@ -200,6 +203,7 @@ impl ImportView {
 
     fn read_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.start(
+            false,
             move || match statics::read_file(&path) {
                 Ok(read) => Ok((read.dump, static_source(Some(&path)), read.notes)),
                 Err(e) => Err((
@@ -216,6 +220,7 @@ impl ImportView {
             return;
         };
         self.start(
+            false,
             move || {
                 let read = statics::read_text("pasted config", &text);
                 Ok((
@@ -864,7 +869,11 @@ impl Render for ImportView {
         let body = match &self.phase {
             Phase::Looking => self.busy("Looking for Neovim…", cx),
             Phase::Consent => self.consent(cx),
-            Phase::Running => self.busy("Reading your config (Neovim gets up to 10 seconds)…", cx),
+            Phase::Running(true) => self.busy(
+                "Running Neovim with your config (it gets up to 10 seconds)…",
+                cx,
+            ),
+            Phase::Running(false) => self.busy("Reading your config…", cx),
             Phase::Paste => self.paste_step(cx),
             Phase::Saving => self.busy("Saving keymap.txt…", cx),
             Phase::Failed(why, detail) => {

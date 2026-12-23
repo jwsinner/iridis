@@ -1578,3 +1578,81 @@ Running log of ticket work, decisions and deviations, newest first.
     - `d%` backward from an `end` leaves part of the token.
     - The block cursor does not show on an empty line.
     - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+
+## 2026-12-23 — V-02: bring your Neovim
+
+- **V-02 done on Linux** (ADRs 0740–0750), for the alpha's Neovim tester. **Import from Neovim…** (palette; a link on the first-run sheet when Neovim or a config is found) brings a Neovim config's mappings, leader and options into Vim mode.
+  - **New crate `ide-nvim`** (ADR 0740), GPUI-free, behind a `Target` trait the app implements (`nvim_import::AppTarget`):
+    - `locate`: finds `nvim` on PATH, Homebrew, `~/.local/bin`, bob, nix, snap, Program Files, WinGet and scoop, and the config through `XDG_CONFIG_HOME`, `NVIM_APPNAME` and `%LOCALAPPDATA%\nvim`;
+    - `run`: the owned headless run;
+    - `statics`: reads the config without Neovim;
+    - `table`/`translate`: the mapping rules;
+    - `report`: the text report and the keymap block.
+  - **Reading Neovim** (ADR 0741): `nvim --headless -n -i NONE` with one Lua script, in a fresh temporary working folder:
+    - `--cmd` takes a baseline of Neovim's own maps, and `-c` dumps after the config;
+    - it fires UIEnter and VeryLazy, LspAttach on a scratch buffer and gitsigns' on_attach, and reads lazy.nvim key specs and LazyVim's LSP keys;
+    - it writes JSON atomically.
+    - Checked on Neovim 0.9.5, 0.11.7 and 0.13.0. LazyVim (401 maps) takes 0.4 s, kickstart 0.6 s, init.vim 0.2 s.
+  - **Safety** (ADR 0742):
+    - consent shows the exact command and the config folder, next to three ways that run nothing;
+    - downloads go through a refusing local proxy that records the hosts, which the report lists ("api.github.com, api.mason-registry.dev, github.com" for LazyVim);
+    - the config folder is snapshotted and put back;
+    - `SSH_*` and `NVIM` are removed from the environment;
+    - the run stops at 10 s with the process tree, and init.lua is then read without running.
+  - **Only the user's own** (ADR 0743): Neovim's defaults (the baseline and `$VIMRUNTIME`), `<Plug>`, which-key groups, select- and terminal-only maps, and options at Neovim's default are left out and counted.
+  - **Translation** (ADR 0744): one ordered rule table over command words, qualified function names, upvalues, callback text and desc words. It covers Telescope, fzf-lua, snacks, mini.pick, neo-tree, nvim-tree, oil, mini.files, LSP and diagnostics, gitsigns, fugitive, trouble, conform, neotest, vim-test, dap, toggleterm, Comment, bufferline and LazyVim's own helpers.
+    - Targets are existing actions only, checked against the app's list. Approximations are marked ≈; misses name the missing feature.
+    - Keys come over in Iridis notation (`<C-w><C-h>` → `<C-w>h`, `<A-j>` → `<M-j>`, `<Cmd>` only in normal mode).
+    - Conflicts with Vim mode's defaults, the IDE's Ctrl keys and the user's own lines become row notes.
+  - **keymap.txt** (ADRs 0745, 0746):
+    - the import is one `# >>> Imported from Neovim` … `# <<< End of the Neovim import` block after the header's comments, so the user's own lines below it win;
+    - re-import replaces only the block, and unticked rows stay in it as comments;
+    - options are `set` lines: a new `Line::Set`, with `Options::set` shared with `:set`;
+    - the save applies at once (`Editors::reload_vim_keymap`), with no restart.
+  - **Without Neovim** (ADR 0747): a tolerant Lua tokenizer and a Vim-script reader. They handle `vim.keymap.set`, `nvim_set_keymap`, helper wrappers by inferred signature (kickstart's `map`), aliases, requires, lazy `keys = {…}`, `vim.opt`/`vim.o`, `vim.cmd [[…]]`, `let mapleader`, `set` and map commands, and follow requires and lazy imports.
+  - **Dialog** (ADR 0749): one view through looking, consent, running, paste, report, saving and failed. The report shows each row with a checkbox, modes, keys, target, desc, origin and notes; skipped rows sit behind "Show the N skipped, and why", followed by Notes. "Turn on Vim mode" is offered with the save.
+  - **Fixtures** (ADR 0748, `crates/ide-nvim/tests/data/README.md`):
+    - LazyVim starter @ 803bc181 (Apache-2.0), kickstart.nvim @ 33f589f6 (MIT) and a hand-written init.vim, with the Neovim 0.13.0 dumps (redacted) and golden reports and keymap blocks (static ones for kickstart and init.vim);
+    - a gated re-capture (`IRIDIS_NVIM`, `IRIDIS_NVIM_FIXTURE_HOMES`);
+    - the `fixtures/manifest.toml` entry is proposed in ADR 0748 (lead-only file).
+  - **Acceptance:**
+    - The fixtures import as their goldens say, through ide-nvim's replica target and through the app's own target (ide-ui `nvim_import::tests`).
+    - The import never hangs. A fake `nvim` that sleeps is stopped at its limit (unit test), and a real `init.lua` with `while true do end` is stopped at 10.0 s on 0.9.5, 0.11.7 and 0.13.0 (gated test), with a report.
+    - With no Neovim, the static path imports every literal kickstart `vim.keymap.set` line (the terminal-mode `<Esc><Esc>` is left out as terminal-only), plus its LSP helper's maps: 26 to actions, 4 as keys and 19 skipped.
+    - **Not met: 80 % of LazyVim's leader mappings on an action.** The measured coverage of the 162 leader keys (`lazyvim/coverage.golden`, ADR 0750):
+
+      | | Keys | Share |
+      |---|---:|---:|
+      | On an action, the same command | 48 | 29.6 % |
+      | On an action, the nearest (≈) | 23 | 14.2 % |
+      | **On an action** | **71** | **43.8 %** |
+      | As keys Vim mode runs | 6 | 3.7 % |
+      | Not imported | 85 | 52.5 % |
+
+      All 85 misses name a missing Iridis feature, and none is a translation failure:
+      - 17 UI toggles;
+      - 7 notification history;
+      - 7 pickers;
+      - 7 bufferline tab commands;
+      - 11 git blame, stage and log (C-09b);
+      - 4 GitHub;
+      - 3 tab moves;
+      - 3 history pickers;
+      - 3 sessions;
+      - 3 lazy.nvim windows;
+      - the rest, 2 or fewer each.
+      With the editor toggles, C-09b and the tab commands, coverage would be 67 %. No action was invented.
+    - kickstart (live): 26 to actions, 4 as keys, 54 skipped. init.vim: 20 to actions, 13 as keys, 3 skipped, leader `,`, `set shiftwidth=4` and `set timeoutlen=500`.
+  - **Tests:**
+    - ide-nvim: 20 unit tests (one gated on `IRIDIS_NVIM`) and 6 fixture tests (one gated re-capture);
+    - ide-ui: 213 pass (main had 210), plus 1 ignored. New: the fixtures through the app's target, every imported block applying cleanly in Vim mode and the GPUI keymap parser, and the target's answers.
+  - **Not done:**
+    - The 80 % LazyVim target: it needs new Iridis actions (ADR 0750 lists them by keys gained).
+    - Options Iridis has no setting for (relativenumber, scrolloff, wrap, tabstop) are shown, not imported.
+    - The dialog has no screenshot yet. Run on Linux with `cargo run`; the GPUI view is not driven by a test.
+  - **Open:**
+    - Mappings to features Iridis does not have yet are skipped, with the reason: 85 of a stock LazyVim's 162 leader keys (UI toggles, notification history, git blame and staging, bufferline's tab commands, some pickers).
+    - A plugin that opens its own network connection, ignoring proxy settings, is neither blocked nor listed.
+    - Keys a plugin defines later than VeryLazy plus 50 ms are missed.
+    - `:sp`/`:vsp`/`<C-w>` mappings import as keys that say "no split editors yet" until B-07.
+    - On macOS the IDE's Cmd keys never conflict, so no "takes these keys from the IDE" note appears there.

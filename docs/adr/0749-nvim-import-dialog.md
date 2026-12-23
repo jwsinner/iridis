@@ -29,7 +29,8 @@ C.
     the card says how to get it instead.
   - "Or read your config without running anything": Read init.lua (when found), Paste
     Config… (a text area) and Open File….
-- **Running** shows a spinner: "Reading your config (Neovim gets up to 10 seconds)…".
+- **Running** shows a spinner: "Running Neovim with your config (it gets up to 10 seconds)…",
+  or "Reading your config…" for a read without Neovim.
 - **Report**:
   - the source line ("Neovim 0.13.0 · lazy.nvim · 32 plugins"), the counts, and what was
     left out (ADR 0743);
