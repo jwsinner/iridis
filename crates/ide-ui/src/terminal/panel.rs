@@ -779,6 +779,10 @@ impl TerminalPanel {
                             .rounded(radius::SM)
                             .hover(move |s| s.bg(border))
                             .child("×")
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Close Terminal")
+                                    .build(window, cx)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
