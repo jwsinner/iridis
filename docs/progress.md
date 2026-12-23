@@ -2626,3 +2626,73 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-ui clippy and tests in Docker: 293 passed, 2 ignored;
   - journeys 13/13 and crash 8/8 (with `mid-credo-deps`), redaction clean;
   - gated suites: ide-suspect corpus, ide-exunit elixir 7, ide-mix lint 5, ide-debug test_run 4, ide-output log_elixir 1.
+
+## 2026-12-23 — Hardening batch E: visual and keyboard polish (ADRs 1020–1025)
+
+- **Method:** every view shot in both themes at 1440×900 and 1280×720 (`docs/testing/shot.sh`, the gpui-kit driver, a copy of `fixtures/phoenix` with a debugger stop), reviewed for clipping, alignment, tokens, type, contrast, empty states, wording and keyboard. Before shots come from main's binary. Pairs are in `docs/demo/img/he-*-{before,after}.png`.
+- **Fixed:**
+  - **The Debug tab has its own dock height** (ADR 1021; DBG-06). It is 40 % of the window, at least the shared 220 px, with its own drag. At 1440×900 Variables now shows all four pipeline stage rows and the whole call stack, where it showed two (`he-variables-before/after.png`). At 1280×720 the idle Debug view's empty state no longer clips its icon or touches the status bar (`he-debug-idle-720-before/after.png`).
+  - **Escape in a sidebar or dock panel returns the keyboard to the editor** (ADR 1020). The terminal is excluded. A field's own Escape comes first (clear, close a menu), and the outline filter clears before it lets go. Before, Escape left the keyboard in the Search field, so typed keys went there (`he-escape-before/after.png`: Escape twice, then `ZZ`). *Focus Editor* (Esc) is in the palette too.
+  - **The settings file documents every setting** (ADR 1023; DBG-09's Settings row). `settings.txt` ends with a commented list of every key, its default first and its palette command, `debug.enable_on_launch on|off [Toggle Debugger on Launch]` included. It is added once to an existing file. A test keeps the list complete and the commands real. The save notice says what applies when (`he-escape-after.png` shows the list).
+  - **The welcome sheet asks about Vim keys first** (ADR 1024). At 1280×720 the choice was below the fold (`he-welcome-720-before/after.png`).
+  - **About / Performance wraps and scrolls** (ADR 1025). It has a fixed label column, values that wrap, rows that scroll inside the window, and labels starting with a capital. At 1280×720 the dialog was taller than the window and cut long values (`he-about-720-before/after.png`; cropped above the Elixir path row).
+  - **One wording style** (ADR 1022; a Wording section in `docs/design/README.md`):
+    - the runtime tabs are Supervision, Processes and Nodes (they were upper case), on the design tokens, with the count as a caption (`he-runtime-tabs-before/after.png`);
+    - the Keys sheet shows Title Case names ("Keys for This View", "Command Palette") and names the sidebar and the dock;
+    - empty-state titles are in Title Case (Phoenix, Ecto, Live calls, generators, refactor, diagnostics);
+    - prose names views as the window shows them ("the Run dock", "Packages", "the Tests view", "Test Results");
+    - "Restricted Mode" is written the same everywhere: status bar, trust dialog, notices, the Tests view.
+  - **The palette's disabled reasons** say "Open a folder first" when no folder is open. They used to say "Trust this folder…".
+  - The Keys sheet names the Search and Elixir Toolchain views as the window does. The empty window's title is "Open an Elixir Project".
+- **Batch D's area:**
+  - fixed: "Select a test in the TESTS view", "in TEST RESULTS" (Go to Suspect's notice) and the Tests view's "Restricted mode:" now follow the style;
+  - not fixed: TEST RESULTS says "0 failing tests" before any run;
+  - masking is untouched, and `go-to-suspect`'s canary checks pass.
+- **Perf:** **`edit.input` is unchanged.** 16 order-swapped paired rounds of release builds, main aaf8caf against this branch: the in-app driver, 10k lines, llvmpipe under Xvfb, load 1.5–6. Work p95 is 0.38 against 0.38 frames, a paired median difference of +0.00 frames (IQR −0.01 to +0.01; threshold 1.0). That is 6.32 against 6.41 ms. Painted p95 is 0.62 against 0.62 frames (paired −0.01). There were 0 lost frames, and every run typed the same text. `runtime.graph.frame` and `log.flood.frame` were not rerun: the Runtime view changed only in its three tab labels, built once per render as before, and the log views did not change. No budget change.
+- **Demo READMEs:** "Restricted Mode" in the trust check steps (macOS, Windows), the runtime tab names, and the settings file's key list.
+- **Checks** (Linux):
+  - ide-ui clippy and tests in Docker on the merged tree: 296 passed, 2 ignored. Three are new: the settings key list, the palette's reasons and the Debug dock height.
+  - journeys 13/13 and crash cases 8/8 (with `mid-credo-deps`), redaction pass both;
+  - fmt; `perf check-budgets` (45); xtask tests (77); `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`; `check-macos`; Windows xwin clippy for ide-ui.
+- **History note:** the commits before 7006829 (the four batch commits and the merge) do not build: `impl Aux` had a duplicated header. 7006829 fixes it. Squash on merge if each commit must build.
+- **No protected-file changes. No helper change.**
+- **DBG-06 open items after hardening E** (ADR 1021: at 1440×900 Variables shows every stage row of the fixture's four-stage pipeline):
+  - **Open:**
+    - Not a stage: an operator stage (`|> Kernel.+(1)` compiles to `+`), a stage whose input is a literal with no position, and stages of a one-line pipeline, which share one stop (their values are still recorded; the line shows the last).
+    - A pipeline headed by a literal (`__MODULE__ |> …`) has no stage-0 value.
+    - A function past 64 temporaries keeps its remaining pipelines nested (lines as compiled, no stage values).
+    - The line table (`{lines, M}`) is an agent request only, with no wire method; the UI does not mark breakable lines in the gutter.
+- **DBG-09 open items after hardening E** (ADR 1023: `settings.txt` lists `debug.enable_on_launch` with its palette command):
+  - **Open:**
+    - Run configurations get `+D` but run in a terminal without the runtime helper, so Debug cannot attach to them yet (Debug a configuration starts it under the debugger, as before).
+    - A compile in another OS process (a terminal `mix compile`, the IDE's compile job) is picked up by Phoenix's listener and loaded lazily: the first request(s) after it run uninstrumented until MODULES_CHANGED or the 1 s tick re-arms them, within a second.
+    - A process paused in a module survives the first reload of that module, but a second reload while it is still paused (or still in the old code) ends it: Mix purges old code with `code:purge/1`. Resume before saving that module again.
+    - Breakpoints follow edits made in Iridis only: a file changed outside it (another editor, a git checkout) keeps its breakpoints on their line numbers.
+    - During a compile the breakpoint may show "not loaded" for up to a second before `on_module` re-arms it (gutter flicker).
+- **U-01 open items after hardening E** (the design pass; images under `docs/demo/img/`, other views at the size and theme given):
+  - **Not done:**
+    - The Runtime header packs the command, state, distribution, OTP, ERTS, Elixir, uptime and VM pid into one line, cut mid-word at 1440×900 (`he-runtime-tabs-after.png`).
+    - In Restricted Mode the idle Debug view shows "Debug the App" with its primary button. Only a click turns it into "Trust This Folder to Debug": the panel does not know the trust state until a start is refused. The Tests view's Run All looks enabled too (`he-todo-debug-restricted.png`, 1280×720).
+    - At 1280×720 the debugger's side tabs (Variables … Breakpoints) scroll sideways with no sign that History and Breakpoints are there (`he-variables-after.png` at 1440 shows them all; at 1280 they are cut).
+    - The Run, Console and Problems docks' empty states are plain text in the top-left corner, not centred empty states like Debug's (1440×900 dark, Run dock).
+    - The Application outline's header cuts "19 modules · 120 functio…" while the index is building (1440×900 dark).
+    - Generate's options column lets `--merge-with-existing-context` overflow (1440×900 dark).
+    - The toolchain doctor's "Copy Diagnostics" is bold and reads as a heading. Packages rows cut the requirement and lock text (1440×900 dark).
+    - The Changes view says "No changes" and "The working tree matches HEAD." on two lines that mean the same.
+    - Show Problems, Show Tests and the other Show commands do not move the keyboard into the panel. The `learn-elixir` journey relies on Show Tests leaving the editor focused.
+    - No full tooltip audit of icon-only buttons.
+    - TEST RESULTS says "0 failing tests" before any run.
+
+## 2026-12-23 — Lead: hardening batch E merged
+
+- **Batch E merged as one squashed commit** (ADRs 1020–1025). Its intermediate commits did not build on their own (a duplicated `impl` header, fixed in its 7006829), and squashing keeps every commit on main buildable.
+  - Escape from a panel returns to the editor.
+  - The Debug tab has its own dock height, so all pipeline stage rows and the call stack fit at 1440×900.
+  - The Debug empty state fits at 1280×720.
+  - The welcome sheet asks "Use Vim keys?" first.
+  - About wraps and scrolls.
+  - One wording style (`docs/design/README.md`), with Title Case runtime tabs and "Restricted Mode" written the same way everywhere.
+  - `settings.txt` lists every user key.
+- **Not done:** U-01 polish items, now in known-limitations. These are a cramped Runtime header, an enabled Debug button in Restricted Mode, side tabs that hide History and Breakpoints at 1280×720, empty states in the top-left corner, truncated Packages rows, Show* commands that don't move focus, and no tooltip audit yet. They are queued for the next polish batch.
+- The agent briefly pulled `alpine:latest` to delete a root-owned folder, then removed the image. It was a public image, but this is noted because it was a network pull no brief asked for.
+- Checks: ide-ui clippy and tests in Docker 296 passed, 2 ignored; fmt, check-budgets (45), known-limitations, check-hot, check-macos. The agent reported journeys 13/13, crash 8/8 and `edit.input` paired +0.00 frames.

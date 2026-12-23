@@ -483,8 +483,8 @@ impl Render for ConsoleView {
         let Some(console) = svc.slot.as_ref().map(|s| s.console.clone()) else {
             let text = match starting {
                 Some(k) => format!("Starting ({})…", k.label()),
-                None => "Nothing is running. Start the app with Run, Run Plain or Run in IEx \
-                         (command palette, or the RUNTIME view)."
+                None => "Nothing is running. Start the app with Run, Run in IEx or Run Plain \
+                         (the toolbar, the Command Palette or the Runtime view)."
                     .to_owned(),
             };
             return div()

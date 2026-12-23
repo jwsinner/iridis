@@ -37,7 +37,7 @@ pub(super) struct TrustUi {
     pub prompt: bool,
     /// The trust dialog is open.
     pub dialog_open: bool,
-    /// "What is restricted mode?" is expanded.
+    /// "What is Restricted Mode?" is expanded.
     pub explain: bool,
     /// A store write is in flight.
     pub busy: bool,
@@ -502,7 +502,7 @@ impl Workspace {
                         .child(line.clone())
                         .child(div().text_color(muted).child(
                             "Iridis may run its toolchain, the project probe, Expert and \
-                             tests. Revoking stops them and returns to restricted mode.",
+                             tests. Revoking stops them and returns to Restricted Mode.",
                         )),
                 )
                 .footer(
@@ -782,7 +782,7 @@ impl Workspace {
                                 .label(if explain {
                                     "Hide Details"
                                 } else {
-                                    "What is restricted mode?"
+                                    "What is Restricted Mode?"
                                 })
                                 .link()
                                 .on_click(explain_click),
@@ -824,7 +824,7 @@ impl Workspace {
     }
 }
 
-/// "What is restricted mode?": the spec §9.2 capability table.
+/// "What is Restricted Mode?": the spec §9.2 capability table.
 fn capability_table(p: &crate::design::Palette) -> Div {
     use crate::design::space;
     // Column widths of the capability table.

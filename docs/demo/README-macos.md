@@ -99,12 +99,12 @@ Nothing is installed outside these places:
   before downloading it);
 - `~/.elixir-install/`: only if you click Install in the toolchain doctor (below).
 
-## Restricted mode and trust
+## Restricted Mode and trust
 
 These work as on Windows. Opening a folder never runs anything in it. A folder you haven't
 trusted opens behind a **Trust this folder?** dialog: **Trust Folder** lets Iridis start
 Elixir, Mix and Expert for it; **Open in Restricted Mode** (focused, so Return picks it), Esc
-or closing the dialog keep it restricted, and **Restricted mode** in the status bar brings
+or closing the dialog keep it restricted, and **Restricted Mode** in the status bar brings
 the dialog back. The bundled `sample_project` opens restricted too: click
 **Trust Folder** to see the toolchain checked and Expert start (the first time, Iridis asks
 before downloading Expert for macOS arm64, checked against its SHA-256).
@@ -684,7 +684,7 @@ Please check on your Mac:
 
 ## Interactive supervision graph (E-06)
 
-The runtime view's SUPERVISION tab has a **Tree | Graph** switch. The graph shows the
+The runtime view's Supervision tab has a **Tree | Graph** switch. The graph shows the
 same supervision tree as the list, laid out as a tidy tree you can pan, zoom, search,
 filter, colour and rearrange. Switching between them keeps the selection.
 
@@ -724,7 +724,7 @@ filter, colour and rearrange. Switching between them keeps the selection.
 
 Please check on your Mac:
 1. Open `fixtures/otp` (trusted) and press **Run**. Open **Show Runtime**, then
-   SUPERVISION, select `OtpLab.Config` in the list and click **Graph**. `otp_lab` is
+   Supervision, select `OtpLab.Config` in the list and click **Graph**. `otp_lab` is
    open, the system applications are folded ("+1"), and `OtpLab.Config` is still
    selected.
 2. Pinch, and scroll with two fingers: the graph zooms and pans smoothly; labels appear
@@ -953,6 +953,11 @@ Run All Tests and the panel toggles on the right.
   | `ui.font_size 13` | interface text size in px, 10–22 |
   | `editor.font_family Menlo` | code font (default: SF Mono) |
   | `editor.font_size 13` | code size in px, 8–32 |
+
+  The file ends with a commented list of every other setting, its default first and the
+  palette command that changes it, for example
+  `debug.enable_on_launch on|off [Toggle Debugger on Launch]`. Those apply when Iridis
+  next starts.
 
 - **Shortcuts** (*Open Keymap File*): `keymap.txt` next to it, one binding per line,
   `<keys> <action> [context]`, for example `cmd-e QuickOpen`, or `cmd-p none` to free a key.

@@ -225,18 +225,18 @@ pub fn check_exit(phase: Phase, cx: &mut gpui_kit::App) {
 /// The startup phases shown in the About/Performance dialog, with their labels.
 pub const SHOWN: [(Phase, &str); 13] = [
     (Phase::AppInit, "UI framework ready"),
-    (Phase::WindowOpened, "window opened"),
-    (Phase::FirstFrame, "first frame (launch.cold)"),
-    (Phase::SessionRead, "session read"),
-    (Phase::ProjectWalked, "project walked"),
-    (Phase::WorkspaceRestored, "workspace restored"),
-    (Phase::FileVisible, "last file visible (ttw.s1)"),
-    (Phase::SyntacticIndexReady, "outline + symbols (ttw.s2)"),
-    (Phase::WorkspaceIndexReady, "workspace index with deps"),
-    (Phase::ToolchainResolveEnd, "toolchain resolved"),
+    (Phase::WindowOpened, "Window opened"),
+    (Phase::FirstFrame, "First frame (launch.cold)"),
+    (Phase::SessionRead, "Session read"),
+    (Phase::ProjectWalked, "Project walked"),
+    (Phase::WorkspaceRestored, "Workspace restored"),
+    (Phase::FileVisible, "Last file visible (ttw.s1)"),
+    (Phase::SyntacticIndexReady, "Outline and symbols (ttw.s2)"),
+    (Phase::WorkspaceIndexReady, "Workspace index with deps"),
+    (Phase::ToolchainResolveEnd, "Toolchain resolved"),
     (Phase::ExpertReady, "Expert answers (ttw.s3)"),
     (Phase::FormatterPrepareEnd, "ExUnit formatter ready"),
-    (Phase::FirstRunnable, "first test runnable (ttw.s4)"),
+    (Phase::FirstRunnable, "First test runnable (ttw.s4)"),
 ];
 
 /// Milliseconds after `main()` at which each phase of [`SHOWN`] was first reached.

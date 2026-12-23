@@ -496,7 +496,7 @@ impl Workspace {
     pub(super) fn fetch_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((panel, _)) = &self.fetch.panel else {
             self.status_notice(
-                "No dependency fetch yet: add a dependency from PACKAGES",
+                "No dependency fetch yet: add a dependency from Packages",
                 cx,
             );
             return;

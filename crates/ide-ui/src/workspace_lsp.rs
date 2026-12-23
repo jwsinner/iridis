@@ -256,6 +256,7 @@ impl Workspace {
             || self.tests_ui.service.read(cx).active_run().is_some();
         Some(
             div()
+                .key_context(crate::actions::DOCK)
                 .size_full()
                 .flex()
                 .flex_col()

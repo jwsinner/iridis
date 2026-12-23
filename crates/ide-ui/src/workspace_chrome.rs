@@ -282,13 +282,42 @@ impl Workspace {
     }
 }
 
-/// Appearance keys a new settings file explains (it keeps comment lines as they are).
+/// The commented key list at the end of `settings.txt` (ADR 1023): every setting, its
+/// values, its default and the palette command that changes it, so the file is the
+/// settings page. Lines starting with `#` are kept as they are.
 const SETTINGS_HELP: &str = "\
-# Appearance (applied when this file is saved; ADR 0452):
-# ui.theme system|light|dark
-# ui.font_family <family>       ui.font_size <px, 10 to 22>
-# editor.font_family <family>   editor.font_size <px, 8 to 32>
+# Every setting, with its default first. Delete a line to get the default back.
+# Appearance applies when this file is saved; the others when Iridis next starts.
+# The palette command in brackets after a key changes that setting at once.
+#
+# Appearance (ADR 0452):
+# ui.theme system|light|dark            [Theme: Light / Dark / Follow System]
+# ui.font_family <family>               ui.font_size <px, 10 to 22>
+# editor.font_family <family>           editor.font_size <px, 8 to 32>
+#
+# Editor:
+# editor.vim off|on                     [Toggle Vim Mode]
+# editor.completion_accept both|tab|enter  [Completion: Accept with …]
+# editor.line_numbers on|off            [Toggle Line Numbers]
+# editor.whitespace off|on              [Toggle Whitespace]
+# editor.indent_guides on|off           [Toggle Indent Guides]
+# editor.inline_diagnostics on|off      [Toggle Inline Diagnostics]
+# editor.soft_wrap off|on               [Toggle Soft Wrap]
+# format.on_save off|on                 [Toggle Format on Save]
+#
+# Checks and tests:
+# credo.on_save on|off                  [Toggle Credo on Save]
+# tests.stale_on_save off|on            [Toggle Stale Tests on Save]
+#
+# Running and debugging:
+# debug.enable_on_launch on|off         [Toggle Debugger on Launch]
+#   Starts the app with +D on OTP 29 or later, so Debug attaches without a restart.
+# warm.on_open off|on                   [Warm-Up on Open…]
+# warm.test_env off|on                  warm.fetch_deps on|off
 ";
+
+/// The help's first line: a file that has it already is left alone.
+const SETTINGS_HELP_MARK: &str = "# Every setting, with its default first.";
 
 impl Workspace {
     /// Opens `settings.txt` or `keymap.txt` from the app-data directory in an editor tab,
@@ -304,6 +333,24 @@ impl Workspace {
             return;
         };
         let path = dir.join(name);
+        // A settings file written by a palette toggle has no key list yet: add it once, at
+        // the end, so the file documents every setting (ADR 1023).
+        if name == crate::settings::FILE
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && !text.contains(SETTINGS_HELP_MARK)
+        {
+            let mut t = text;
+            if !t.ends_with('\n') {
+                t.push('\n');
+            }
+            t.push_str(SETTINGS_HELP);
+            if let Err(e) = std::fs::write(&path, t) {
+                log::warn!(
+                    "settings: could not add the key list to {}: {e}",
+                    path.display()
+                );
+            }
+        }
         if !path.exists() {
             let text = if name == crate::keymap::FILE {
                 crate::keymap::template()
@@ -341,7 +388,7 @@ impl Workspace {
         let msg = match name {
             Some(crate::settings::FILE) => {
                 crate::design::reload(crate::settings::Settings::load().appearance, cx);
-                "Settings applied"
+                "Settings saved: appearance applies now, other settings when Iridis next starts"
             }
             Some(crate::keymap::FILE) => {
                 let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -358,5 +405,38 @@ impl Workspace {
         };
         self.status
             .update(cx, |s, cx| s.notice(SharedString::new_static(msg), cx));
+    }
+}
+
+#[cfg(test)]
+mod settings_help_tests {
+    use super::SETTINGS_HELP;
+
+    /// The settings file documents every setting (ADR 1023), and each palette command it
+    /// names in brackets exists.
+    #[test]
+    fn the_key_list_names_every_setting_and_real_commands() {
+        for key in crate::settings::USER_KEYS {
+            assert!(
+                SETTINGS_HELP.contains(&format!("# {key} "))
+                    || SETTINGS_HELP.contains(&format!(" {key} ")),
+                "{key} is not in the settings file's key list"
+            );
+        }
+        let names: Vec<&str> = crate::actions::COMMANDS.iter().map(|c| c.name).collect();
+        for part in SETTINGS_HELP.split('[').skip(1) {
+            let inside = part.split(']').next().unwrap_or("");
+            for cmd in inside.split(" / ") {
+                let cmd = cmd.trim();
+                let known = names.contains(&cmd)
+                    || names.iter().any(|n| {
+                        cmd.ends_with('…') && n.starts_with(cmd.trim_end_matches('…').trim_end())
+                    })
+                    || ["Light", "Dark", "Follow System"].contains(&cmd);
+                assert!(known, "[{cmd}] is not a palette command");
+            }
+        }
+        // Every line is a comment: a toggle's rewrite keeps them as they are.
+        assert!(SETTINGS_HELP.lines().all(|l| l.starts_with('#')));
     }
 }

@@ -230,6 +230,8 @@ actions!(
         // Learning while you work (N-01; ADRs 0697, 0700).
         ApplySuggestedFix,
         KeysForThisView,
+        // Escape in a sidebar or dock panel goes back to the editor (hardening E; ADR 1020).
+        FocusEditor,
         Quit,
         // The macOS application menu (ADR 0372).
         HideApp,
@@ -254,6 +256,13 @@ pub const WORKSPACE: &str = "Workspace";
 pub const PICKER: &str = "Picker";
 /// Key context of gpui-base's editor (its own LSP actions are bound there).
 pub const EDITOR: &str = "Input && mode == editor";
+
+/// Key context of the navigator (the sidebar) and of the bottom dock (ADR 1020): Escape
+/// in either goes back to the editor, as in IntelliJ's tool windows. The terminal keeps its
+/// Escape (Vim, less, fzf run there).
+pub const NAVIGATOR: &str = "Navigator";
+pub const DOCK: &str = "Dock";
+const DOCK_ESCAPE: &str = "Dock && !Terminal";
 
 /// Platform modifier: `cmd-` on macOS, `ctrl-` elsewhere (`KeyBinding::new` can't resolve
 /// gpui's `secondary-` without an OS argument).
@@ -359,6 +368,10 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("pagedown", picker::PageDown, pk),
         KeyBinding::new("enter", picker::Confirm, pk),
         KeyBinding::new("escape", picker::Dismiss, pk),
+        // Hardening E (ADR 1020): Escape in a panel focuses the editor again. A view's own
+        // Escape (a filter, a field with a popup, a dialog) is deeper and goes first.
+        KeyBinding::new("escape", FocusEditor, Some(NAVIGATOR)),
+        KeyBinding::new("escape", FocusEditor, Some(DOCK_ESCAPE)),
         // Zoom (B-07): every editor's and browser's keys; `=` is the unshifted `+`.
         KeyBinding::new(sk!("="), ZoomIn, ws),
         KeyBinding::new(sk!("+"), ZoomIn, ws),
@@ -600,6 +613,7 @@ fn mac_label(s: &str) -> String {
                     out.push('⌘');
                     out.push('⌫');
                 }
+                "Esc" => out.push('⎋'),
                 "Left" => out.push('←'),
                 "Right" => out.push('→'),
                 "Up" => out.push('↑'),
@@ -1485,6 +1499,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(ApplySuggestedFix),
     },
     CommandSpec {
+        name: "Focus Editor",
+        aliases: "back to editor escape return focus code vim",
+        shortcut: "Esc",
+        action: || Box::new(FocusEditor),
+    },
+    CommandSpec {
         name: "Keys for This View",
         aliases: "keyboard shortcuts keys help cheat sheet bindings keymap ? vim",
         shortcut: "Ctrl+K Ctrl+S",
@@ -1999,6 +2019,7 @@ mod tests {
             ("Ctrl+.", "⌘."),
             ("Ctrl+Shift+.", "⇧⌘."),
             ("Ctrl+Shift+Enter", "⇧⌘↩"),
+            ("Esc", "⎋"),
             ("", ""),
         ] {
             assert_eq!(mac_label(win), mac, "{win}");

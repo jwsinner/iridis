@@ -591,7 +591,7 @@ impl Render for DiagnosticsView {
         let body: AnyElement = match &self.stage {
             Stage::Collecting => ui::empty_state(
                 Lucide::Hourglass,
-                "Collecting diagnostics",
+                "Collecting Diagnostics",
                 "Reading the logs and settings and removing secrets, names and paths. This \
                  takes a moment.",
                 cx,

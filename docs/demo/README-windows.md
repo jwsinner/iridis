@@ -24,14 +24,14 @@ Requirements: Windows 10 or 11 on x86_64, with a GPU that supports Direct3D 11 (
 from the last decade). Elixir is optional: if `elixir` is on your `PATH`, the status bar shows
 its version.
 
-## Restricted mode and trust
+## Restricted Mode and trust
 
 Opening a folder never runs anything in it. A folder you haven't trusted opens behind a
 dialog, **Trust this folder?**, that shows the folder and says what would run
 (`docs/demo/img/u01-trust-dark.png`). The tree and the file load behind it. In restricted
 mode you can browse, edit, save, search and use the outline and Application view. Iridis
 doesn't start Elixir, Mix, Expert or any version manager (`.tool-versions`, `mise.toml`) for
-that folder. The status bar shows **⚠ Restricted mode**, and the Elixir version found on
+that folder. The status bar shows **⚠ Restricted Mode**, and the Elixir version found on
 `PATH` carries "(not verified)".
 
 - **Trust Folder** remembers the folder (and every folder inside it) and starts the project's
@@ -39,7 +39,7 @@ that folder. The status bar shows **⚠ Restricted mode**, and the Elixir versio
   Elixir version is checked by running it. The first time, Iridis asks before downloading
   Expert.
 - **Open in Restricted Mode** (it has the focus, so Enter picks it), Esc or closing the
-  dialog keep the folder restricted. Click **Restricted mode** in the status bar to see the
+  dialog keep the folder restricted. Click **Restricted Mode** in the status bar to see the
   dialog again; Run, tests, Mix tasks and Restart Expert also bring it back instead of
   failing.
 - **What is restricted mode?** shows what is allowed with and without trust.
@@ -378,7 +378,7 @@ Please check on Windows:
 - **Status bar.** It shows:
   - project, file path and line:column
   - language
-  - trust state: **Restricted** or **Trusted** (see "Restricted mode and trust")
+  - trust state: **Restricted** or **Trusted** (see "Restricted Mode and trust")
   - Elixir toolchain: version and OTP release, or "Elixir not found". In a trusted folder it
     is checked by running Elixir in the background (it never blocks the UI). In restricted
     mode it is the version found on `PATH`, marked "(not verified)".
@@ -547,7 +547,7 @@ Please check on Windows:
     **Restart**; Mix tasks wait for other builds of the project first.
 
     ![The run configuration editor with a secret variable](img/terminal-run-config.png)
-  - **Restricted mode:** in an untrusted folder the TERMINAL tab starts nothing by itself.
+  - **Restricted Mode:** in an untrusted folder the TERMINAL tab starts nothing by itself.
     **Start Terminal** gives you your own shell, without Iridis's toolchain `PATH`, marked
     "untrusted"; run configurations are disabled. Revoking trust stops the terminals started
     while it was trusted.
@@ -568,7 +568,7 @@ Please check on Windows:
     area. The header shows the run's state with a coloured dot, the node name (or
     "distribution disabled"), the OTP, ERTS and Elixir versions and the uptime. If the
     helper could not attach, a banner says why, and the app keeps running.
-  - **SUPERVISION** lists the running applications and their supervision trees. Click an
+  - **Supervision** lists the running applications and their supervision trees. Click an
     arrow, or double-click a row, to open a supervisor. Very large supervisors ask before
     listing ("N children: confirm to list") and show the first 500 ("… N more"). Children
     that restarted since the last refresh get a "↻ n" badge (hover it for the previous PID).
@@ -576,12 +576,12 @@ Please check on Windows:
     itself.
 
     ![Supervision tree](img/runtime-supervision.png)
-  - **PROCESSES** lists up to 2,000 processes: name, PID, current function (click it for
+  - **Processes** lists up to 2,000 processes: name, PID, current function (click it for
     the source), memory, mailbox and reductions. Search by name, PID or function. The
     table loads when you open the tab and on Refresh, never in the background.
 
     ![Process table](img/runtime-processes.png)
-  - **NODES** shows this VM's node and the nodes connected to it
+  - **Nodes** shows this VM's node and the nodes connected to it
     (`docs/demo/img/runtime-nodes.png`). Iridis never starts distribution or connects to a
     node itself.
   - Select a process for its details, then **Inspect State** for a bounded, read-only
@@ -1039,7 +1039,7 @@ Please check on Windows:
 
 ## Interactive supervision graph (E-06)
 
-The runtime view's SUPERVISION tab has a **Tree | Graph** switch. The graph shows the
+The runtime view's Supervision tab has a **Tree | Graph** switch. The graph shows the
 same supervision tree as the list, laid out as a tidy tree you can pan, zoom, search,
 filter, colour and rearrange. Switching between them keeps the selection.
 
@@ -1079,7 +1079,7 @@ filter, colour and rearrange. Switching between them keeps the selection.
 
 Please check on Windows:
 1. Open `fixtures\otp` (trusted) and press **Run**. Open **Show Runtime**, then
-   SUPERVISION, select `OtpLab.Config` in the list and click **Graph**. `otp_lab` is
+   Supervision, select `OtpLab.Config` in the list and click **Graph**. `otp_lab` is
    open, the system applications are folded ("+1"), and `OtpLab.Config` is still
    selected.
 2. Turn the mouse wheel and drag the background: the graph zooms and pans smoothly;
@@ -1302,6 +1302,11 @@ commands** (Ctrl+P) in the middle, Run, Run All Tests and the panel toggles on t
   | `ui.font_size 13` | interface text size in px, 10–22 |
   | `editor.font_family Consolas` | code font (default: Cascadia Mono) |
   | `editor.font_size 13` | code size in px, 8–32 |
+
+  The file ends with a commented list of every other setting, its default first and the
+  palette command that changes it, for example
+  `debug.enable_on_launch on|off [Toggle Debugger on Launch]`. Those apply when Iridis
+  next starts.
 
 - **Shortcuts** (*Open Keymap File*): `keymap.txt` next to it, one binding per line,
   `<keys> <action> [context]`, for example `ctrl-e QuickOpen`, or `ctrl-p none` to free a

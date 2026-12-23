@@ -1801,7 +1801,7 @@ impl GenerateView {
             return col
                 .child(ui::empty_state(
                     Lucide::CircleCheck,
-                    "The generator changed nothing",
+                    "The Generator Changed Nothing",
                     "Its output is under Output.",
                     cx,
                 ))
@@ -1835,7 +1835,7 @@ impl GenerateView {
         if steps.is_empty() {
             return ui::empty_state(
                 Lucide::CircleCheck,
-                "Nothing more to do",
+                "Nothing More to Do",
                 "The generator printed no instructions.",
                 cx,
             )
@@ -1973,7 +1973,7 @@ impl GenerateView {
         match &self.phase {
             Phase::Idle => ui::empty_state(
                 Lucide::WandSparkles,
-                "Preview before anything is written",
+                "Preview Before Anything Is Written",
                 "Preview runs the generator in a scratch copy of the project and shows every file it would create or change, with what it says to do next. Apply writes exactly that, as one undoable step.",
                 cx,
             )

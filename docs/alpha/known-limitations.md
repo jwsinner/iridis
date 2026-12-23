@@ -145,7 +145,6 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - A pipeline headed by a literal (`__MODULE__ |> …`) has no stage-0 value.
 - A function past 64 temporaries keeps its remaining pipelines nested (lines as compiled, no stage values).
 - The line table (`{lines, M}`) is an agent request only, with no wire method; the UI does not mark breakable lines in the gutter.
-- At 1440×900 the Variables panel shows the first two stage rows without scrolling.
 
 ### BEAM-only: mailboxes, waiting callers, scoped breakpoints, raise and crash, call history [DBG-07]
 
@@ -164,10 +163,23 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - A process paused in a module survives the first reload of that module, but a second reload while it is still paused (or still in the old code) ends it: Mix purges old code with `code:purge/1`. Resume before saving that module again.
 - Breakpoints follow edits made in Iridis only: a file changed outside it (another editor, a git checkout) keeps its breakpoints on their line numbers.
 - During a compile the breakpoint may show "not loaded" for up to a second before `on_module` re-arms it (gutter flicker).
-- Toggle Debugger on Launch is a palette toggle only; no settings page row.
 
 ### Debugger UI [DBG-10]
 
 - An inline value is lost after a click (gpui-base inlay refresh).
 - No UI for step packages.
 - Breakpoints don't follow edits.
+
+### Visual design pass: a polished native feel [U-01]
+
+- The Runtime header packs the command, state, distribution, OTP, ERTS, Elixir, uptime and VM pid into one line, cut mid-word at 1440×900 (`he-runtime-tabs-after.png`).
+- In Restricted Mode the idle Debug view shows "Debug the App" with its primary button. Only a click turns it into "Trust This Folder to Debug": the panel does not know the trust state until a start is refused. The Tests view's Run All looks enabled too (`he-todo-debug-restricted.png`, 1280×720).
+- At 1280×720 the debugger's side tabs (Variables … Breakpoints) scroll sideways with no sign that History and Breakpoints are there (`he-variables-after.png` at 1440 shows them all; at 1280 they are cut).
+- The Run, Console and Problems docks' empty states are plain text in the top-left corner, not centred empty states like Debug's (1440×900 dark, Run dock).
+- The Application outline's header cuts "19 modules · 120 functio…" while the index is building (1440×900 dark).
+- Generate's options column lets `--merge-with-existing-context` overflow (1440×900 dark).
+- The toolchain doctor's "Copy Diagnostics" is bold and reads as a heading. Packages rows cut the requirement and lock text (1440×900 dark).
+- The Changes view says "No changes" and "The working tree matches HEAD." on two lines that mean the same.
+- Show Problems, Show Tests and the other Show commands do not move the keyboard into the panel. The `learn-elixir` journey relies on Show Tests leaving the editor focused.
+- No full tooltip audit of icon-only buttons.
+- TEST RESULTS says "0 failing tests" before any run.

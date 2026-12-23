@@ -590,3 +590,9 @@ decision and the Gate A record. Other decisions start at 0005.
 | [1004](1004-refactor-moves-refresh-the-tree.md) | A refactoring that moves files, and its undo, re-read the folders it changed at once, so Go to File never lists the old path | accepted |
 | [1005](1005-scratch-secrets-for-the-run-only.md) | The generators' scratch copy keeps `.env`, `.envrc` and `*.secret.exs` only while a preview runs (amends 0510, 0624) | accepted |
 | [1006](1006-f03a-open-items-left.md) | Two F-03a open items stay open for the alpha: the fetch Undo offer after a crash (a new feature) and Format Document with an uncompiled plugin (by design, ADR 0360) | accepted |
+| [1020](1020-escape-returns-to-the-editor.md) | Escape in a sidebar or dock panel (not the terminal) returns the keyboard to the editor, after a field's own Escape; also *Focus Editor* in the palette | accepted |
+| [1021](1021-debug-dock-has-its-own-height.md) | The Debug tab gets its own dock height (40 % of the window, at least the shared 220 px) and its own drag, so Variables and the call stack show their rows (DBG-06) | accepted |
+| [1022](1022-wording-style.md) | One wording style: names of things in Title Case, prose in sentence case, views named as they appear, never upper case; the guide is in `docs/design/README.md` | accepted |
+| [1023](1023-settings-file-documents-every-setting.md) | `settings.txt` ends with a commented list of every setting, its default and its palette command, Toggle Debugger on Launch included (DBG-09) | accepted |
+| [1024](1024-welcome-vim-choice-first.md) | The welcome sheet asks about Vim keys first, so the choice is visible at 1280×720 | accepted |
+| [1025](1025-about-wraps-and-scrolls.md) | About / Performance wraps long values in a fixed label column and scrolls inside the window | accepted |

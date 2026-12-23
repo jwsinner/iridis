@@ -72,15 +72,18 @@ pub fn register(cx: &mut App, provider: Rc<dyn KeysProvider>) {
 /// Views by the key context that names them, innermost wins.
 const VIEWS: &[(&str, &str)] = &[
     ("Workspace", "Workspace"),
+    // The sidebar and the bottom dock (ADR 1020): a panel without its own context.
+    ("Navigator", "Sidebar"),
+    ("Dock", "Bottom Panel"),
     ("FileTree", "Files"),
     ("Terminal", "Terminal"),
     ("DiffView", "Diff"),
     ("RuntimeView", "Runtime"),
     ("RuntimeGraph", "Supervision Graph"),
-    ("AppBrowser", "Applications"),
-    ("SearchPanel", "Find in Project"),
+    ("AppBrowser", "Application"),
+    ("SearchPanel", "Search"),
     ("Refactor", "Refactor"),
-    ("ToolchainView", "Toolchains"),
+    ("ToolchainView", "Elixir Toolchain"),
     ("Generate", "Generate"),
     ("RemoveView", "Remove"),
     ("FetchPanel", "Dependencies"),
@@ -123,16 +126,31 @@ fn view_name(contexts: &[KeyContext]) -> &'static str {
         .unwrap_or("Workspace")
 }
 
-/// "iridis::ToggleMacroViewer" → "Toggle macro viewer".
+/// "iridis::ToggleMacroViewer" → "Toggle Macro Viewer": Title Case, as the palette names
+/// commands (ADR 1022), with its short words in lower case ("Keys for This View").
 fn humanize(action: &str) -> String {
+    /// Articles, conjunctions and short prepositions, lower case inside a name.
+    const SMALL: &[&str] = &[
+        "A", "An", "And", "As", "At", "By", "For", "From", "In", "Into", "Of", "On", "Or", "The",
+        "To", "With",
+    ];
     let name = action.rsplit("::").next().unwrap_or(action);
+    let mut words: Vec<String> = Vec::new();
+    for c in name.chars() {
+        match words.last_mut() {
+            Some(w) if !c.is_uppercase() => w.push(c),
+            _ => words.push(c.to_string()),
+        }
+    }
     let mut out = String::with_capacity(name.len() + 8);
-    for (i, c) in name.chars().enumerate() {
-        if c.is_uppercase() && i > 0 {
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
             out.push(' ');
-            out.extend(c.to_lowercase());
+        }
+        if i > 0 && SMALL.contains(&w.as_str()) {
+            out.push_str(&w.to_lowercase());
         } else {
-            out.push(c);
+            out.push_str(w);
         }
     }
     out
@@ -392,7 +410,7 @@ mod tests {
             .iter()
             .map(|r| (r.label.as_ref(), r.keys.as_ref()))
             .collect();
-        assert_eq!(v, [("Close tab", "Ctrl+P"), ("Save", "Ctrl+C")]);
+        assert_eq!(v, [("Close Tab", "Ctrl+P"), ("Save", "Ctrl+C")]);
         let e: Vec<(&str, &str)> = everywhere
             .iter()
             .map(|r| (r.label.as_ref(), r.keys.as_ref()))
@@ -403,10 +421,10 @@ mod tests {
 
     #[test]
     fn names_read_like_words() {
-        assert_eq!(humanize("iridis::ToggleMacroViewer"), "Toggle macro viewer");
+        assert_eq!(humanize("iridis::ToggleMacroViewer"), "Toggle Macro Viewer");
         assert_eq!(
             humanize("input::MoveToStartOfLine"),
-            "Move to start of line"
+            "Move to Start of Line"
         );
     }
 
@@ -419,7 +437,7 @@ mod tests {
         assert!(
             everywhere
                 .iter()
-                .any(|r| r.label.as_ref() == "Keys for this view"),
+                .any(|r| r.label.as_ref() == "Keys for This View"),
             "the sheet lists itself"
         );
     }

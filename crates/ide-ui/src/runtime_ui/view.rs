@@ -724,7 +724,7 @@ impl RuntimeView {
                     .size(icon::LG)
                     .text_color(p.text_subtle),
             )
-            .child(div().text_title().child("Nothing running"))
+            .child(div().text_title().child("Nothing Running"))
             .child(
                 div()
                     .max_w(rems(30.))
@@ -771,82 +771,96 @@ impl RuntimeView {
     }
 
     fn tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, fg, border, hover) = (
-            theme.muted_foreground,
-            theme.foreground,
-            theme.border,
-            theme.list_hover,
-        );
+        use crate::design::{size, space};
+        let p = *crate::design::colors(cx);
+        let muted = p.text_muted;
+        let border = p.border;
         let svc = self.service.read(cx);
-        let procs_label = if svc.procs.loaded {
+        // Title Case tabs with their count after the name, as the Phoenix view's (ADR 1022).
+        let procs_count = svc.procs.loaded.then(|| {
             let t = &svc.procs.table;
             if t.omitted() > 0 {
                 format!(
-                    "PROCESSES  {} of {}",
+                    "{} of {}",
                     rows::grouped(t.rows().len() as u64),
                     rows::grouped(t.total())
                 )
             } else {
-                format!("PROCESSES  {}", rows::grouped(t.rows().len() as u64))
+                rows::grouped(t.rows().len() as u64).to_string()
             }
-        } else {
-            "PROCESSES".to_owned()
-        };
-        let nodes_label = if svc.nodes.peers.is_empty() {
-            "NODES".to_owned()
-        } else {
-            format!("NODES  {}", svc.nodes.peers.len())
-        };
+        });
+        let nodes_count = (!svc.nodes.peers.is_empty()).then(|| svc.nodes.peers.len().to_string());
         let busy = svc.tree.busy || svc.procs.busy || svc.nodes.busy;
-        let tab =
-            |id: &'static str, label: String, which: Tab, this: &Self, cx: &mut Context<Self>| {
-                let on = this.tab == which;
-                div()
-                    .id(id)
-                    .role(Role::Tab)
-                    .aria_selected(on)
-                    .px_3()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .text_small()
-                    .cursor_pointer()
-                    .text_color(if on { fg } else { muted })
-                    .when(on, |d| d.border_b_2().border_color(fg))
-                    .hover(move |s| s.bg(hover))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some((g, _)) = &this.graph {
-                            let on = which == Tab::Tree && this.graph_on;
-                            g.update(cx, |g, cx| g.set_active(on, cx));
+        let tab = |id: &'static str,
+                   label: &'static str,
+                   count: Option<String>,
+                   which: Tab,
+                   this: &Self,
+                   cx: &mut Context<Self>| {
+            let on = this.tab == which;
+            div()
+                .id(id)
+                .role(Role::Tab)
+                .aria_selected(on)
+                .h(size::ICON_BUTTON)
+                .px(space::S2)
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .rounded(radius::SM)
+                .text_ui()
+                .cursor_pointer()
+                .text_color(if on { p.text } else { p.text_muted })
+                .when(on, |d| d.bg(p.selected_inactive))
+                .when(!on, |d| d.hover(move |s| s.bg(p.hover)))
+                .child(label)
+                .children(count.map(|n| {
+                    div()
+                        .text_caption()
+                        .text_color(p.text_subtle)
+                        .child(SharedString::from(n))
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some((g, _)) = &this.graph {
+                        let on = which == Tab::Tree && this.graph_on;
+                        g.update(cx, |g, cx| g.set_active(on, cx));
+                    }
+                    match which {
+                        Tab::Processes => this.show_processes(cx),
+                        _ => {
+                            this.tab = which;
+                            cx.notify();
                         }
-                        match which {
-                            Tab::Processes => this.show_processes(cx),
-                            _ => {
-                                this.tab = which;
-                                cx.notify();
-                            }
-                        }
-                    }))
-                    .test_support()
-            };
+                    }
+                }))
+                .test_support()
+        };
         div()
-            .h(px(30.))
+            .h(size::TAB_STRIP)
             .flex_none()
             .flex()
             .items_center()
+            .gap(space::S0_5)
+            .px(space::S1_5)
             .border_b_1()
             .border_color(border)
+            .child(tab("rt-tab-tree", "Supervision", None, Tab::Tree, self, cx))
             .child(tab(
-                "rt-tab-tree",
-                "SUPERVISION".to_owned(),
-                Tab::Tree,
+                "rt-tab-procs",
+                "Processes",
+                procs_count,
+                Tab::Processes,
                 self,
                 cx,
             ))
-            .child(tab("rt-tab-procs", procs_label, Tab::Processes, self, cx))
-            .child(tab("rt-tab-nodes", nodes_label, Tab::Nodes, self, cx))
+            .child(tab(
+                "rt-tab-nodes",
+                "Nodes",
+                nodes_count,
+                Tab::Nodes,
+                self,
+                cx,
+            ))
             .child(div().flex_1())
             .when(busy, |d| {
                 d.child(
@@ -1612,7 +1626,7 @@ impl RuntimeView {
         } else {
             note = Some((
                 "Metrics",
-                "Not in the process table yet. Open PROCESSES to load memory, mailbox and \
+                "Not in the process table yet. Open Processes to load memory, mailbox and \
                  reductions.",
             ));
         }

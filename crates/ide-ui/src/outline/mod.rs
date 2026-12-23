@@ -457,6 +457,12 @@ impl OutlineView {
     }
 
     fn on_clear_filter(&mut self, _: &ClearFilter, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape on the rows with no filter goes on to the navigator's: back to the editor
+        // (ADR 1020).
+        if self.filter.is_empty() && self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
         if !self.filter.is_empty() {
             self.filter_input
                 .update(cx, |i, cx| i.set_value("", window, cx));

@@ -839,7 +839,7 @@ impl RuntimeService {
             if !boot.wait_granted(BOOT_QUEUE_WAIT) {
                 boot.cancel();
                 return Err(format!(
-                    "could not start `{command}`: the build directory stayed busy (see RUN)"
+                    "could not start `{command}`: the build directory stayed busy (see the Run dock)"
                 ));
             }
             let opts = RunOptions {

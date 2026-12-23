@@ -809,7 +809,7 @@ impl TestsNav {
             )
             .when(!self.trusted, |d| {
                 d.child(div().px_3().pb_1().text_small().text_color(muted).child(
-                    "Restricted mode: the tree is read from files. Trust this \
+                    "Restricted Mode: the tree is read from files. Trust this \
                              folder to run tests.",
                 ))
             })

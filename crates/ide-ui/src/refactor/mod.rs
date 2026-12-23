@@ -872,7 +872,7 @@ impl RefactorView {
             if self.planning.is_none() {
                 return ui::empty_state(
                     Lucide::PencilLine,
-                    "Type the new name",
+                    "Type the New Name",
                     "The preview follows as you type: every file it changes, before anything \
                      is written.",
                     cx,

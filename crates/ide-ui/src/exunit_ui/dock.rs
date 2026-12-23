@@ -533,7 +533,7 @@ impl RunDock {
                     .p_2()
                     .text_small()
                     .text_color(muted)
-                    .child("No runs yet. Run tests from the TESTS view or the gutter, or Mix tasks from the command palette."),
+                    .child("No runs yet. Run tests from the Tests view or the gutter, or Mix tasks from the Command Palette."),
             );
         }
         for (i, it) in items.into_iter().enumerate() {
@@ -1279,7 +1279,7 @@ impl Render for ResultsPanel {
                 .child(if self.loading {
                     "Loading…"
                 } else {
-                    "Select a test in the TESTS view to see its latest result."
+                    "Select a test in the Tests view to see its latest result."
                 })
                 .into_any_element(),
         };

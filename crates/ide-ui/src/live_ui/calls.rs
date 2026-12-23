@@ -532,7 +532,7 @@ impl Render for CallsPanel {
                 .bg(p.panel)
                 .child(ui::empty_state(
                     Lucide::Activity,
-                    "No traces yet",
+                    "No Traces Yet",
                     "Right-click a function and choose Trace Calls (or use the gutter's breakpoint \
                      editor). Its next calls show here with their arguments, results and timing; \
                      the trace stops by itself.",
@@ -547,13 +547,13 @@ impl Render for CallsPanel {
             _ => None,
         };
         let body: AnyElement = if let Some(why) = failed.filter(|_| n == 0) {
-            ui::empty_state(IconName::TriangleAlert, "The trace did not run", why, cx)
+            ui::empty_state(IconName::TriangleAlert, "The Trace Did Not Run", why, cx)
                 .into_any_element()
         } else if waiting {
             let label = t.label.clone();
             ui::empty_state(
                 Lucide::Activity,
-                format!("Waiting for calls to {label}"),
+                format!("Waiting for Calls to {label}"),
                 "Use the app: each call shows here as it returns.",
                 cx,
             )

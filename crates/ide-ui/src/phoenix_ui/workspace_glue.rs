@@ -621,7 +621,7 @@ impl Workspace {
                         .child(div().text_color(p.text_muted).child(if danger {
                             "Rolling back can drop tables and columns and the data in them."
                         } else {
-                            "Its output appears in the RUN dock; the status is read again after it."
+                            "Its output appears in the Run dock; the status is read again after it."
                         })),
                 )
                 .footer(

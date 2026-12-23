@@ -566,7 +566,7 @@ impl Workspace {
                     );
             }
             body = body.child(div().pt_2().text_small().text_color(muted).child(if trusted {
-                "Only trusted folders are warmed up. Progress shows in the status bar and the RUN dock."
+                "Only trusted folders are warmed up. Progress shows in the status bar and the Run dock."
             } else {
                 "This folder is not trusted: nothing in it runs, so it is never warmed up."
             }));

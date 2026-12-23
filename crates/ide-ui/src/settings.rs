@@ -46,6 +46,31 @@ const KEY_INDENT_GUIDES: &str = "editor.indent_guides";
 const KEY_INLINE_DIAGS: &str = "editor.inline_diagnostics";
 const KEY_SOFT_WRAP: &str = "editor.soft_wrap";
 
+/// Every key a user sets by hand (not the What's New edition or the per-folder warm-up
+/// lines): the settings file's key list documents each one (ADR 1023).
+#[cfg(test)]
+pub const USER_KEYS: &[&str] = &[
+    KEY_THEME,
+    KEY_UI_FONT,
+    KEY_UI_SIZE,
+    KEY_CODE_FONT,
+    KEY_CODE_SIZE,
+    KEY_VIM,
+    KEY_ACCEPT,
+    KEY_LINE_NUMBERS,
+    KEY_WHITESPACE,
+    KEY_INDENT_GUIDES,
+    KEY_INLINE_DIAGS,
+    KEY_SOFT_WRAP,
+    KEY_FORMAT,
+    KEY_CREDO,
+    KEY_STALE,
+    KEY_DEBUG_LAUNCH,
+    KEY_WARM,
+    KEY_WARM_TEST,
+    KEY_WARM_DEPS,
+];
+
 /// The editor's view toggles (B-08, ADR 0778): one palette action each, for every editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditorToggles {

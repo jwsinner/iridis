@@ -625,7 +625,7 @@ impl TerminalPanel {
                         .map_err(|e| e.to_string())?;
                     if !r.wait_granted(QUEUE_WAIT) {
                         r.cancel();
-                        return Err("the build directory stayed busy (see RUN)".to_owned());
+                        return Err("the build directory stayed busy (see the Run dock)".to_owned());
                     }
                     Some((r, until_exit))
                 }

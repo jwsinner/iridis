@@ -101,15 +101,29 @@ never the full colour. To put a translucent colour on a surface for a test or a 
    and `shadow_lg()`. No blur.
 4. **Selections are inset and rounded** (`radius::SM`), `selected` when the list has focus
    and `selected_inactive` when not — that is the list's visible focus.
-5. **Titles in Title Case**, section labels in `text_label`, never upper case.
+5. **Titles in Title Case**, section labels in `text_label`, never upper case (see Wording).
 6. **Every control is reachable by keyboard**: a toolbar or panel button dispatches an
    action that is in the command palette or bound (the reachability test checks), and its
    tooltip shows the shortcut via `actions::shortcut_label`.
 7. **Nothing allocates per frame for styling.** Tooltip strings are built when shown, or
    once (`OnceLock`); colours and tokens are `Copy`.
 
+## Wording (ADR 1022)
+
+- **Names of things are in Title Case**: views, tabs, commands, buttons, dialog titles,
+  empty-state titles and modes ("Restricted Mode"). Articles, conjunctions and short
+  prepositions stay lower case inside a name ("Keys for This View", "Go to File").
+- **Prose is in sentence case**: descriptions, notices, tooltips' explanations, table
+  and row labels ("Window opened", "First test runnable").
+- **Name a view as the window shows it**: "the Run dock", "Packages", "the Runtime
+  view". Never in upper case ("PROCESSES"), even for emphasis.
+- **Say what to do, then why**: "Open a folder first", "Trust this folder to run
+  tests". A disabled control's tooltip gives the reason.
+- **Units and counts are captions**, not part of the name: "Processes  412".
+
 ## Settings and keys for users
 
 `settings.txt`: `ui.theme system|light|dark`, `ui.font_family`, `ui.font_size`,
-`editor.font_family`, `editor.font_size` (applied on save). `keymap.txt`:
+`editor.font_family`, `editor.font_size` (applied on save); the file ends with a
+commented list of every other key, its default and its palette command (ADR 1023). `keymap.txt`:
 `<keys> <action> [context]`, `none` to unbind (applied at startup). See the demo READMEs.

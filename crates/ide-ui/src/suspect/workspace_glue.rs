@@ -724,7 +724,7 @@ impl Workspace {
             return;
         }
         self.status_notice(
-            "No error to go to: none on this line, in TEST RESULTS or in the app's output",
+            "No error to go to: none on this line, in Test Results or in the app's output",
             cx,
         );
     }

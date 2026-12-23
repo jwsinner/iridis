@@ -203,6 +203,25 @@ pub(crate) enum Aux {
 }
 
 impl Aux {
+    /// Where the keyboard goes when the editor area is focused from a panel (ADR 1020).
+    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        Some(match self {
+            Aux::Diff { view, .. } => view.read(cx).focus_handle(cx),
+            Aux::Package { view, .. } => view.read(cx).focus_handle(cx),
+            Aux::Remove { view, .. } => view.read(cx).focus_handle(cx),
+            Aux::Runtime { view, .. } => view.read(cx).focus_handle().clone(),
+            Aux::Toolchain { view } => view.read(cx).focus_handle(cx),
+            Aux::Fetch { view } => view.read(cx).focus_handle(cx),
+            Aux::NewProject { view } => view.read(cx).focus_handle(cx),
+            Aux::Generate { view } => view.read(cx).focus_handle(cx),
+            Aux::Refactor { view } => view.read(cx).focus_handle(cx),
+            Aux::Diagnostics { view, .. } => view.read(cx).focus_handle(cx),
+            Aux::Readable { view, .. } => view.read(cx).focus_handle(cx),
+            Aux::Phoenix { view } => view.read(cx).focus_handle(cx),
+            Aux::FixPreview { view, .. } => view.read(cx).focus_handle(cx),
+        })
+    }
+
     /// The view's entity (to notice that the editor area changed view).
     fn entity_id(&self) -> EntityId {
         match self {
@@ -263,6 +282,10 @@ pub struct Workspace {
     picker: Option<(Entity<Picker>, Subscription)>,
     nav_visible: bool,
     nav_tab: NavTab,
+    /// The bottom dock's height while the Debug tab shows, kept apart from the other tabs'
+    /// (ADR 1021): IntelliJ remembers a size per tool window, and the debugger needs room
+    /// for a frame's variables and a pipeline's stages.
+    debug_split: Entity<gpui_kit::component::ResizableState>,
     file_items: Arc<[PickerItem]>,
     file_cands: Arc<ide_search::Candidates>,
     walk_ms: f64,
@@ -645,6 +668,7 @@ impl Workspace {
             picker: None,
             nav_visible: true,
             nav_tab: NavTab::Files,
+            debug_split: cx.new(|_| gpui_kit::component::ResizableState::default()),
             file_items: Arc::from(Vec::new()),
             file_cands: Arc::new(ide_search::Candidates::new()),
             walk_ms: 0.0,
@@ -1364,6 +1388,21 @@ impl Workspace {
         }
     }
 
+    /// Escape in a sidebar or dock panel (ADR 1020): the keyboard goes back to what the
+    /// editor area shows, the active editor or the view over it (Phoenix, the runtime, a
+    /// diff…), or to the window when nothing is open.
+    fn focus_editor_area(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let aux = self.aux.as_ref().and_then(|a| a.focus_handle(cx));
+        match aux {
+            Some(f) => window.focus(&f, cx),
+            None if !self.editors.read(cx).is_empty() => {
+                self.editors.update(cx, |e, cx| e.focus_active(window, cx))
+            }
+            None => window.focus(&self.focus.clone(), cx),
+        }
+        cx.notify();
+    }
+
     /// Shows a navigator tab.
     fn show_nav(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.nav_visible = true;
@@ -1545,8 +1584,9 @@ impl Workspace {
             }
             PickerMode::Commands => {
                 let trusted = self.trust_ui.trusted;
+                let folder = self.root.is_some();
                 PickerSource::Palette(
-                    command_items(trusted, cx),
+                    command_items(folder, trusted, cx),
                     actions::COMMANDS.iter().map(|c| c.aliases).collect(),
                 )
             }
@@ -1747,7 +1787,8 @@ impl Workspace {
 
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lines = Rc::new(self.about_lines(cx));
-        window.open_dialog(cx, move |dialog: Dialog, _, cx| {
+        window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+            use gpui_kit::component::scroll::ScrollableElement as _;
             let muted = cx.theme().muted_foreground;
             let rows = lines.iter().map(|(k, v)| {
                 div()
@@ -1756,17 +1797,27 @@ impl Workspace {
                     .text_ui()
                     .child(
                         div()
-                            .w(px(150.))
+                            .w(ABOUT_LABEL_W)
                             .flex_none()
                             .text_color(muted)
                             .child(k.clone()),
                     )
-                    .child(div().flex_1().child(v.clone()))
+                    // Long values (paths, the index report) wrap inside the dialog instead
+                    // of running past its edge (ADR 1025).
+                    .child(div().flex_1().min_w_0().child(v.clone()))
             });
+            // Taller than a small window: the rows scroll, the title stays (ADR 1025).
+            let max_h = (window.viewport_size().height - ABOUT_CHROME_H).max(ABOUT_MIN_H);
             dialog
                 .title("About Iridis / Performance")
                 .w(size::DIALOG)
-                .child(div().flex().flex_col().gap_1().children(rows))
+                .child(
+                    div()
+                        .id("about-rows")
+                        .max_h(max_h)
+                        .overflow_y_scrollbar()
+                        .child(div().flex().flex_col().gap_1().children(rows)),
+                )
         });
     }
 
@@ -1839,6 +1890,7 @@ impl Workspace {
         };
         use gpui_kit::assets::IconName as X;
         div()
+            .key_context(actions::NAVIGATOR)
             .size_full()
             .flex()
             .flex_col()
@@ -2023,7 +2075,20 @@ impl Render for Workspace {
                 None => self.editors.clone().into_any_element(),
             },
         };
+        let debug_tab = self.lsp_ui.bottom == Some(lsp_ui::Bottom::Debug);
         let editors: AnyElement = match self.render_bottom(cx) {
+            // The Debug tab has its own height (ADR 1021): about two fifths of the window
+            // the first time, then whatever the user drags it to.
+            Some(bottom) if debug_tab => v_resizable("editor-bottom-split-debug")
+                .with_state(&self.debug_split)
+                .child(resizable_panel().child(center))
+                .child(
+                    resizable_panel()
+                        .size(debug_dock_height(window.viewport_size().height))
+                        .size_range(size::DOCK_RANGE)
+                        .child(bottom),
+                )
+                .into_any_element(),
             Some(bottom) => v_resizable("editor-bottom-split")
                 .child(resizable_panel().child(center))
                 .child(
@@ -2199,6 +2264,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSettingsFile, window, cx| {
                 this.open_user_file(crate::settings::FILE, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &FocusEditor, window, cx| this.focus_editor_area(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenKeymapFile, window, cx| {
                 this.open_user_file(crate::keymap::FILE, window, cx)
             }))
@@ -2694,7 +2762,7 @@ fn welcome(cx: &mut Context<Workspace>) -> impl IntoElement {
                 .size(icon::XL)
                 .text_color(p.text_subtle),
         )
-        .child(div().text_heading().child("Open an Elixir project"))
+        .child(div().text_heading().child("Open an Elixir Project"))
         .child(
             div()
                 .text_ui()
@@ -2759,9 +2827,33 @@ fn file_items(tree: &ProjectTree) -> (Vec<PickerItem>, ide_search::Candidates) {
     (items, cands)
 }
 
+/// The About dialog's label column.
+const ABOUT_LABEL_W: Pixels = px(176.);
+/// The window height the About dialog's title, padding and margins take (ADR 1025).
+const ABOUT_CHROME_H: Pixels = px(160.);
+/// The least the About rows get before they scroll.
+const ABOUT_MIN_H: Pixels = px(240.);
+
+/// The Debug tab's first height (ADR 1021): two fifths of the window, never less than the
+/// other tabs' dock nor more than the dock's range allows. At 1440×900 that is 360 px, room
+/// for a toolbar, the column headers and ten variable rows.
+fn debug_dock_height(window_height: Pixels) -> Pixels {
+    let h = window_height * DEBUG_DOCK_SHARE;
+    if h < size::DOCK {
+        size::DOCK
+    } else if h > size::DOCK_RANGE.end {
+        size::DOCK_RANGE.end
+    } else {
+        h
+    }
+}
+
+/// The share of the window's height [`debug_dock_height`] gives the Debug tab.
+const DEBUG_DOCK_SHARE: f32 = 0.4;
+
 /// Palette rows. Commands that run project code are shown disabled, with the reason, in
-/// an untrusted folder (ADR 0135; C-05 step 6).
-fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
+/// an untrusted folder (ADR 0135; C-05 step 6), and with no folder open (ADR 1022).
+fn command_items(folder: bool, trusted: bool, cx: &App) -> Arc<[PickerItem]> {
     actions::COMMANDS
         .iter()
         .enumerate()
@@ -2772,35 +2864,48 @@ fn command_items(trusted: bool, cx: &App) -> Arc<[PickerItem]> {
             right: crate::keymap::label((c.action)().as_ref(), c.shortcut, cx),
             badge: "",
             payload: Payload::Command(i),
-            disabled: match c.name {
-                "Run All Tests"
-                | "Run Test at Cursor"
-                | "Run Tests in Current File"
-                | "Rerun All Failed Tests"
-                | "Rerun Last Test Run"
-                | "Mix: Compile"
-                | "Mix: Get Dependencies"
-                | "Mix: Run Task…"
-                | "Run"
-                | "Run in IEx"
-                | "Recompile in IEx"
-                | "Run Plain (without the runtime helper)"
-                | "Run Configurations…"
-                | "Debug"
-                    if !trusted =>
-                {
-                    Some(crate::exunit_ui::UNTRUSTED.into())
-                }
-                "Go to Definition" | "Find References" | "Show Hover" | "Trigger Suggest"
-                | "Restart Expert"
-                    if !trusted =>
-                {
-                    Some("Needs Expert: trust this folder to start it".into())
-                }
-                _ => None,
-            },
+            disabled: disabled_reason(c.name, folder, trusted).map(SharedString::new_static),
         })
         .collect()
+}
+
+/// Why the palette shows `name` disabled: a project command with no folder open, or in a
+/// folder that is not trusted.
+fn disabled_reason(name: &str, folder: bool, trusted: bool) -> Option<&'static str> {
+    let runs_code = matches!(
+        name,
+        "Run All Tests"
+            | "Run Test at Cursor"
+            | "Run Tests in Current File"
+            | "Rerun All Failed Tests"
+            | "Rerun Last Test Run"
+            | "Mix: Compile"
+            | "Mix: Get Dependencies"
+            | "Mix: Run Task…"
+            | "Run"
+            | "Run in IEx"
+            | "Recompile in IEx"
+            | "Run Plain (without the runtime helper)"
+            | "Run Configurations…"
+            | "Debug"
+    );
+    let needs_expert = matches!(
+        name,
+        "Go to Definition"
+            | "Find References"
+            | "Show Hover"
+            | "Trigger Suggest"
+            | "Restart Expert"
+    );
+    if !(runs_code || needs_expert) || (folder && trusted) {
+        None
+    } else if !folder {
+        Some("Open a folder first")
+    } else if runs_code {
+        Some(crate::exunit_ui::UNTRUSTED)
+    } else {
+        Some("Needs Expert: trust this folder to start it")
+    }
 }
 
 /// Resident memory of this process in MiB (Linux, macOS; `None` elsewhere for now).
@@ -2829,6 +2934,22 @@ fn back_to_editor(pending: bool, dialog_open: bool, aux_open: bool, root_focused
 }
 
 #[cfg(test)]
+mod debug_dock_tests {
+    use super::debug_dock_height;
+    use crate::design::size;
+    use gpui_kit::px;
+
+    #[test]
+    fn the_debug_tab_gets_two_fifths_of_the_window_within_the_dock_range() {
+        assert_eq!(debug_dock_height(px(900.)), px(360.));
+        assert_eq!(debug_dock_height(px(720.)), px(288.));
+        // Never smaller than the other tabs' dock, never past the drag range.
+        assert_eq!(debug_dock_height(px(400.)), size::DOCK);
+        assert_eq!(debug_dock_height(px(2160.)), size::DOCK_RANGE.end);
+    }
+}
+
+#[cfg(test)]
 mod dialog_focus_tests {
     use super::back_to_editor;
 
@@ -2842,5 +2963,32 @@ mod dialog_focus_tests {
         assert!(!back_to_editor(false, false, false, true));
         assert!(!back_to_editor(true, false, true, true));
         assert!(!back_to_editor(true, false, false, false));
+    }
+}
+
+#[cfg(test)]
+mod palette_reason_tests {
+    use super::disabled_reason;
+
+    #[test]
+    fn with_no_folder_the_palette_says_to_open_one() {
+        assert_eq!(
+            disabled_reason("Run", false, false),
+            Some("Open a folder first")
+        );
+        assert_eq!(
+            disabled_reason("Go to Definition", false, false),
+            Some("Open a folder first")
+        );
+        assert_eq!(
+            disabled_reason("Run", true, false),
+            Some(crate::exunit_ui::UNTRUSTED)
+        );
+        assert_eq!(
+            disabled_reason("Find References", true, false),
+            Some("Needs Expert: trust this folder to start it")
+        );
+        assert_eq!(disabled_reason("Run", true, true), None);
+        assert_eq!(disabled_reason("Go to File…", false, false), None);
     }
 }

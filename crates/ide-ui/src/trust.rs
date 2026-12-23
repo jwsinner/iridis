@@ -269,7 +269,7 @@ pub fn prompt_body() -> (String, Vec<std::ops::Range<usize>>) {
 }
 
 /// What restricted mode is, under the explanation.
-pub const PROMPT_RESTRICTED: &str = "In restricted mode you can browse, edit, save and \
+pub const PROMPT_RESTRICTED: &str = "In Restricted Mode you can browse, edit, save and \
     search, but nothing in this folder runs. Trust it only if you trust its authors; folders \
     inside it are trusted too.";
 

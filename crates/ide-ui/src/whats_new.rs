@@ -313,6 +313,9 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
                     .flex_col()
                     .gap(space::S5)
                     .child(hero)
+                    // The one choice on the sheet comes first (ADR 1024): at 1280×720 the
+                    // sheet scrolls, and a Neovim user must see it without scrolling.
+                    .child(vim_row(cx))
                     .child(
                         div()
                             .flex()
@@ -322,7 +325,6 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
                             .child(features),
                     )
                     .child(learning.render(cx))
-                    .child(vim_row(cx))
                     .child(
                         div()
                             .flex()

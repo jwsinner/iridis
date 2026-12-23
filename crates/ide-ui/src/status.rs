@@ -375,7 +375,7 @@ impl Render for StatusBar {
             TrustBadge::None => None,
             TrustBadge::Restricted => Some((
                 IconName::TriangleAlert,
-                SharedString::new_static("Restricted mode"),
+                SharedString::new_static("Restricted Mode"),
                 warn,
             )),
             TrustBadge::Trusted { via: None } => Some((

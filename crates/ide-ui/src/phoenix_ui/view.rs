@@ -657,7 +657,7 @@ impl PhoenixView {
                 .flex_col()
                 .child(ui::empty_state(
                     Lucide::Route,
-                    "No Phoenix router",
+                    "No Phoenix Router",
                     "This project does not depend on Phoenix (mix.lock has no phoenix entry).",
                     cx,
                 ))
@@ -671,7 +671,7 @@ impl PhoenixView {
                 .child(bar)
                 .child(ui::empty_state(
                     Lucide::Route,
-                    "No routes found",
+                    "No Routes Found",
                     "No module in this project uses Phoenix.Router (or `use MyAppWeb, :router`).",
                     cx,
                 ))
@@ -1026,7 +1026,7 @@ impl PhoenixView {
                 .child(bar)
                 .child(ui::empty_state(
                     Lucide::Database,
-                    "No schemas found",
+                    "No Schemas Found",
                     "No module in this project calls `schema` or `embedded_schema` with \
                      `use Ecto.Schema`.",
                     cx,
@@ -1516,7 +1516,7 @@ impl PhoenixView {
                 .child(bar)
                 .child(ui::empty_state(
                     Lucide::Database,
-                    "No migrations",
+                    "No Migrations",
                     "Migrations live in priv/repo/migrations. New Migration… writes one.",
                     cx,
                 ))
@@ -1795,7 +1795,7 @@ impl Render for PhoenixView {
         } else if !self.adapters.any() {
             ui::empty_state(
                 Lucide::Route,
-                "Not a Phoenix or Ecto project",
+                "Not a Phoenix or Ecto Project",
                 "Iridis turns this view on when mix.lock (or mix.exs) lists phoenix, \
                  phoenix_live_view, ecto or ecto_sql.",
                 cx,

@@ -442,7 +442,7 @@ impl RemoveView {
                     col.child(c)
                 }
                 Planned::NotDeclared => col.child(div().text_ui().text_color(muted).child(
-                    "This mix.exs no longer declares it (it changed since PACKAGES read it).",
+                    "This mix.exs no longer declares it (it changed since Packages read it).",
                 )),
             };
         // Usage.
