@@ -30,7 +30,7 @@ pub const RESTORE_VAR: &str = "IRIDIS_RUNTIME_ERL_AFLAGS";
 /// debug engine (`iridis_dbg*`, loaded at boot, started only on a DEBUG request; ADR 0525)
 /// and the macro viewer's scratch module (enabled only in a scratch VM; ADR 0500), and
 /// readable output's Logger handler (O-01; ADR 0797).
-pub const BEAMS: [(&str, &[u8]); 20] = [
+pub const BEAMS: [(&str, &[u8]); 21] = [
     (
         "iridis_dbg.beam",
         include_bytes!("../../../../helper/ebin/iridis_dbg.beam"),
@@ -74,6 +74,10 @@ pub const BEAMS: [(&str, &[u8]); 20] = [
     (
         "iridis_dbg_guard.beam",
         include_bytes!("../../../../helper/ebin/iridis_dbg_guard.beam"),
+    ),
+    (
+        "iridis_dbg_lines.beam",
+        include_bytes!("../../../../helper/ebin/iridis_dbg_lines.beam"),
     ),
     (
         "iridis_dbg_step.beam",

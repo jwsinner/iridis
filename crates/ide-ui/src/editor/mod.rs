@@ -1454,12 +1454,19 @@ impl Editors {
         }
     }
 
-    /// Move the active editor's cursor to `line` (0-based), centered.
+    /// Move the active editor's cursor to `line` (0-based), centered when it was not already
+    /// comfortably in view (a debugger stop, a definition, a search hit: IntelliJ and Xcode
+    /// centre a jump; the editor alone reveals it at the edge, with nothing after it).
     pub fn goto_line(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active() {
-            tab.state.update(cx, |s, cx| {
+            let state = tab.state.clone();
+            let laid_out = state.update(cx, |s, cx| {
                 s.set_cursor_position(Position { line, character: 0 }, window, cx);
+                center_line(s, line as usize, cx)
             });
+            if !laid_out {
+                center_after_layout(state, line as usize, CENTER_TRIES, window);
+            }
         }
     }
 
@@ -2134,6 +2141,44 @@ impl Editors {
             format!("Restored unsaved changes to {}", tab.title).into(),
         ));
     }
+}
+
+/// Rows a jump target may sit from the viewport's top or bottom and still count as in view.
+const CENTER_MARGIN_ROWS: usize = 3;
+/// Frames [`goto_line`](Editors::goto_line) waits for a new tab's first layout.
+const CENTER_TRIES: u8 = 3;
+
+/// Scrolls `line` (0-based) to the middle of the viewport unless it is already at least
+/// [`CENTER_MARGIN_ROWS`] inside it. False before the editor's first layout (nothing to measure).
+fn center_line(s: &mut EditorState, line: usize, cx: &mut Context<EditorState>) -> bool {
+    let (Some(rows), Some(lh), Some(bounds)) =
+        (s.visible_row_range(), s.line_height(), s.text_bounds())
+    else {
+        return false;
+    };
+    let fits = rows.len() > 2 * CENTER_MARGIN_ROWS;
+    if !fits || (line >= rows.start + CENTER_MARGIN_ROWS && line + CENTER_MARGIN_ROWS < rows.end) {
+        return true;
+    }
+    // Display rows, so folds above the line count once; the offset is clamped at layout.
+    let row = s.display_map().buffer_line_to_display_row(line) as f64;
+    let lh = f64::from(f32::from(lh));
+    let height = f64::from(f32::from(bounds.size.height));
+    let top = (row * lh - (height - lh) / 2.0).max(0.0);
+    s.set_scroll_y_f64(-top, cx);
+    true
+}
+
+/// [`center_line`] once `state` has been laid out: a tab opened at a line has no layout yet.
+fn center_after_layout(state: Entity<EditorState>, line: usize, tries: u8, window: &mut Window) {
+    let weak = state.downgrade();
+    window.on_next_frame(move |window, cx| {
+        let Some(state) = weak.upgrade() else { return };
+        let done = state.update(cx, |s, cx| center_line(s, line, cx));
+        if !done && tries > 1 {
+            center_after_layout(state, line, tries - 1, window);
+        }
+    });
 }
 
 /// Focuses `state`'s editor, and starts its caret only if the window is active and the editor

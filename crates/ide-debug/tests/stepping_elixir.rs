@@ -115,10 +115,13 @@ const SCENARIOS: &[Scenario] = &[
         name: "case/cond/with, the with's clauses all match",
         run: "branches",
         arg: "5",
+        // DBG-06: `case x do` and `cond do` on the line after their `kind =` are where
+        // those statements stop (they were 32 and 38, the `=` lines; ADR 0874).
         bp: 33,
-        first: 34,
+        first: 33,
         rows: &[
-            (Main, Over, &[At(Main, "branches", 38)]),
+            (Main, Over, &[At(Main, "branches", 34)]),
+            (Main, Over, &[At(Main, "branches", 39)]),
             (Main, Over, &[At(Main, "branches", 40)]),
             (Main, Over, &[At(Main, "branches", 41)]),
             (Main, Over, &[At(Main, "branches", 44)]),
@@ -133,9 +136,10 @@ const SCENARIOS: &[Scenario] = &[
         run: "branches",
         arg: "500",
         bp: 33,
-        first: 34,
+        first: 33,
         rows: &[
-            (Main, Over, &[At(Main, "branches", 38)]),
+            (Main, Over, &[At(Main, "branches", 34)]),
+            (Main, Over, &[At(Main, "branches", 39)]),
             (Main, Over, &[At(Main, "branches", 40)]),
             (Main, Over, &[At(Main, "branches", 44)]),
             (Main, Over, &[At(Main, "-branches/1-fun-0-", 48)]),
@@ -180,6 +184,8 @@ const SCENARIOS: &[Scenario] = &[
             (Main, Over, &[At(Main, "rescuing", 65)]),
             (Main, Over, &[At(Main, "rescuing", 67)]),
             (Main, Over, &[At(Main, "rescuing", 68)]),
+            // DBG-06: the handler's last expression, a pair, has its own line (ADR 0874).
+            (Main, Over, &[At(Main, "rescuing", 69)]),
             (Main, Over, &[At(Main, "run", 12)]),
             (Main, Continue, &[Done("rescuing: {:rescued, \"bad 2\"}")]),
         ],
@@ -226,15 +232,15 @@ const SCENARIOS: &[Scenario] = &[
         ],
     },
     Scenario {
-        name: "pipeline: into a function whose body is a pipeline (the outer call's line \
-               first), then over",
+        name: "pipeline: into a function whose body is a pipeline (its stages in order since \
+               DBG-06; the outer call's line came first before), then over",
         run: "Pipes.caller",
         arg: "[3, 1, 2]",
         bp: 148,
         first: 148,
         rows: &[
-            (Main, Into, &[At(Main, "Pipes.sorted", 155)]),
-            (Main, Over, &[At(Main, "Pipes.sorted", 154)]),
+            (Main, Into, &[At(Main, "Pipes.sorted", 154)]),
+            (Main, Over, &[At(Main, "Pipes.sorted", 155)]),
             (Main, Over, &[At(Main, "Pipes.caller", 149)]),
             (Main, Over, &[At(Main, "Pipes.run", 142)]),
             (Main, Continue, &[Done("caller: {:sorted, [2, 4, 6], 3}")]),
@@ -247,7 +253,7 @@ const SCENARIOS: &[Scenario] = &[
         bp: 148,
         first: 148,
         rows: &[
-            (Main, Into, &[At(Main, "Pipes.sorted", 155)]),
+            (Main, Into, &[At(Main, "Pipes.sorted", 154)]),
             (Main, Out, &[At(Main, "Pipes.caller", 149)]),
             (Main, Continue, &[Done("caller: {:sorted, [2, 4, 6], 3}")]),
         ],

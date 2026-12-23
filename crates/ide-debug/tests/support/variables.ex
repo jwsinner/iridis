@@ -133,3 +133,80 @@ defmodule Shop.Stepping.Vars do
   # its line, so a breakpoint there would stop again in it once per element (DBG-13).
   defp square(x), do: {x, x * x}
 end
+
+defmodule Shop.Stepping.Lines do
+  @moduledoc false
+  # DBG-06 line fidelity (crates/ide-debug/tests/lines_elixir.rs asserts its breakable-line
+  # table, so lines stay where they are: append new code at the end).
+
+  def run(scenario, arg) do
+    result = apply(__MODULE__, scenario, [arg])
+    send(:stepping_lab, {:stepping_done, self(), scenario, result})
+    result
+  end
+
+  # A four-stage pipeline, one stage per line.
+  def stages(list) do
+    joined =
+      list
+      |> Enum.map(&(&1 * 3))
+      |> Enum.filter(&(rem(&1, 2) == 1))
+      |> Enum.map(&Integer.to_string/1)
+      |> Enum.join(",")
+
+    {joined, length(list)}
+  end
+
+  # Clause heads and their bodies: `case`, `cond`, `if`/`else`, `with`/`else`.
+  def heads(n) do
+    kind =
+      case rem(n, 3) do
+        0 ->
+          :fizz
+
+        r when r == 1 ->
+          {:one, r}
+
+        _ ->
+          :other
+      end
+
+    size =
+      cond do
+        n > 100 ->
+          :big
+
+        true ->
+          :small
+      end
+
+    sign =
+      if n >= 0 do
+        :pos
+      else
+        :neg
+      end
+
+    with {:one, r} <- kind,
+         true <- r > 0 do
+      {kind, size, sign}
+    else
+      _ ->
+        {:no, size, sign}
+    end
+  end
+
+  # A one-line anonymous function and capture.
+  def one_line(list) do
+    doubled = Enum.map(list, fn x -> x * 2 end)
+    Enum.map(doubled, &(&1 + 1))
+  end
+
+  # A comprehension's filter and body on lines of their own.
+  def comprehension(n) do
+    for i <- 1..n,
+        rem(i, 2) == 1 do
+      i * i
+    end
+  end
+end

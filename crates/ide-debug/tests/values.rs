@@ -201,6 +201,14 @@ fn trusted_evaluation_watches_options_values_and_logs() {
                 kv.push(("condition".into(), b("conn.params[\"page\"] == \"2\"")));
                 kv.push(("hit_count".into(), T::Tu(vec![a("ge"), T::I(2)])));
                 kv.push(("count".into(), T::I(0)));
+                // DBG-06: the line is only in code a macro generated.
+                kv.push((
+                    "generated".into(),
+                    m(vec![
+                        ("macro", a("Elixir.Phoenix.Router")),
+                        ("line", T::I(3)),
+                    ]),
+                ));
             }
         } else {
             assert_eq!(text(&t, "log"), "page #{conn.params[\"page\"]}");
@@ -210,12 +218,11 @@ fn trusted_evaluation_watches_options_values_and_logs() {
     let s = until(&d, "armed with evaluation on", |s| {
         s.evaluation == EvalGate::On && s.breakpoints.iter().all(|b| b.state.is_armed())
     });
-    assert!(
-        s.breakpoint_at(Path::new(FILE), 7)
-            .unwrap()
-            .options
-            .condition
-            .is_some()
+    let b7 = s.breakpoint_at(Path::new(FILE), 7).unwrap();
+    assert!(b7.options.condition.is_some());
+    assert_eq!(
+        b7.generated,
+        Some(("Elixir.Phoenix.Router".into(), Some(3)))
     );
 
     // A watch before any stop: evaluated at the next stop, in its top frame.
@@ -247,6 +254,22 @@ fn trusted_evaluation_watches_options_values_and_logs() {
                             ("value", b("3")),
                             ("macro", a("Elixir.Shop.Macros")),
                             ("rebound", T::I(0)),
+                        ]),
+                        // DBG-06: a pipeline stage's value.
+                        m(vec![
+                            ("name", b("|>2")),
+                            ("value", b("[2, 4]")),
+                            ("rebound", T::I(0)),
+                            (
+                                "pipe",
+                                m(vec![
+                                    ("stage", T::I(2)),
+                                    ("stages", T::I(3)),
+                                    ("line", T::I(9)),
+                                    ("head", T::I(7)),
+                                    ("label", b("Enum.filter")),
+                                ]),
+                            ),
                         ]),
                     ]),
                 ));
@@ -314,6 +337,13 @@ fn trusted_evaluation_watches_options_values_and_logs() {
         stop.text.get(vars[1].macro_module.unwrap()),
         "Elixir.Shop.Macros"
     );
+    assert!(vars[0].stage.is_none());
+    let st2 = vars[2].stage.unwrap();
+    assert_eq!(
+        (st2.index, st2.count, st2.line, st2.head),
+        (2, 3, Some(9), Some(7))
+    );
+    assert_eq!(stop.text.get(st2.label), "Enum.filter");
     let g = stop.frames.frames[1].generated.unwrap();
     assert_eq!(stop.text.get(g.macro_module), "Elixir.Phoenix.Controller");
     assert_eq!(g.line, Some(2));

@@ -20,7 +20,7 @@
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
 -export([build/2, lookup/4, analyse/1, resolve/3, parent/1, in_family/2, capture_line/3,
-         def_of/2, family_lines/2, refs_at/2]).
+         def_of/2, family_lines/2, refs_at/2, lines/2, generated_by/2]).
 
 -type entry() :: #{vars := [{binary(), term()}], frame_size := non_neg_integer() | none,
                    calls := list()}.
@@ -189,14 +189,20 @@ line(Anno) ->
     end.
 
 %% Code a macro brought from another file (`location: :keep`) carries that file in its
-%% annotation; its lines are not this file's and do not widen the extent.
+%% annotation; its lines are not this file's and do not widen the extent. The annotation
+%% itself is not walked: a `{Line, Column}` pair's column is not a line (DBG-06).
 max_line(T, M) when is_tuple(T), tuple_size(T) >= 2 ->
     A = element(2, T),
-    M1 = case is_anno(A) andalso ?TRY(erl_anno:file(A)) =:= undefined of
-             true -> max(M, line(A));
-             false -> M
-         end,
-    max_line(tuple_to_list(T), M1);
+    case is_anno(A) of
+        true ->
+            M1 = case ?TRY(erl_anno:file(A)) =:= undefined of
+                     true -> max(M, line(A));
+                     false -> M
+                 end,
+            max_line(tl(tl(tuple_to_list(T))), M1);
+        false ->
+            max_line(tl(tuple_to_list(T)), M)
+    end;
 max_line([H | T], M) -> max_line(T, max_line(H, M));
 max_line(_, M) -> M.
 
@@ -343,6 +349,71 @@ resolve(Line, ByFun0, Analysis) ->
                     %% `header/1` around `header (overridable 1)`) has nothing after them.
                     next_line(Line, [FA || {_, FA} <- Holding], ByFun)
             end
+    end.
+
+%% ---------------------------------------------------------------------------------------
+%% The breakable-line table (DBG-06, ADR 0875)
+
+%% Every breakable source line of the module, in order: the functions that hold it (a
+%% source function and the funs lifted out of it), what made it breakable (`line`, the
+%% compiler's; `stage`, `clause`, `body`, `condition`, `element`, `branch`:
+%% iridis_dbg_lines'), a pipeline stage's label, and the macro when only code a macro
+%% generated holds it.
+-spec lines(map(), map()) -> [map()].
+lines(ByFun0, Analysis) ->
+    ByFun = source_lines(ByFun0),
+    Add = fun(FA) -> fun(L, A) -> maps:update_with(L, fun(Fs) -> [FA | Fs] end, [FA], A) end end,
+    ByLine = lists:foldl(fun({FA, Ls}, Acc) -> lists:foldl(Add(FA), Acc, maps:keys(Ls)) end,
+                         #{}, maps:to_list(ByFun)),
+    Pipes = maps:get(pipes, Analysis, #{}),
+    [line_entry(L, lists:sort(Fs), Analysis, Pipes) || {L, Fs} <- lists:sort(maps:to_list(ByLine))].
+
+line_entry(L, Fs, Analysis, Pipes) ->
+    Defs = lists:usort([def_name(FA) || FA <- Fs]),
+    Kind = case [K || D <- Defs, K <- [iridis_dbg_lines:kind_at(Analysis, D, L)], K =/= none] of
+               [K | _] -> K;
+               [] -> line
+           end,
+    Base = #{line => L, functions => Fs, kind => Kind},
+    B1 = case Kind of
+             stage ->
+                 case [Lbl || D <- Defs,
+                              #{line := SL, label := Lbl, stage := I}
+                                  <- maps:values(maps:get(D, Pipes, #{})),
+                              SL =:= L, I > 0] of
+                     [Lbl | _] -> Base#{label => Lbl};
+                     [] -> Base
+                 end;
+             _ ->
+                 Base
+         end,
+    case generated_by(Fs, Analysis) of
+        undefined -> B1;
+        G -> B1#{generated => G}
+    end.
+
+%% {Name, Arity} of the source function FA belongs to, the name as a binary.
+def_name(FA) ->
+    case parent(FA) of
+        {fn, {Name, Ar}} -> {unicode:characters_to_binary(Name), Ar};
+        def -> {atom_to_binary(element(1, FA), utf8), element(2, FA)}
+    end.
+
+%% #{macro, line} when every function in Fs was defined by a macro (iridis_dbg_compile's
+%% `generated`, ADR 0570), else undefined.
+-spec generated_by([{atom(), arity()}], map()) -> map() | undefined.
+generated_by([], _) ->
+    undefined;
+generated_by(Fs, Analysis) ->
+    Gen = maps:get(generated, Analysis, #{}),
+    case [maps:get(def_name(FA), Gen, none) || FA <- Fs] of
+        [#{macro := Mac} = G | Rest] ->
+            case lists:all(fun(#{macro := M2}) -> M2 =:= Mac; (_) -> false end, Rest) of
+                true -> maps:with([macro, line], G);
+                false -> undefined
+            end;
+        _ ->
+            undefined
     end.
 
 %% Without the raise points (DBG-07, iridis_dbg_beam:rewrite/1): lines past the source's,

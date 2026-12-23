@@ -40,7 +40,11 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   in a frame. It also has views only the BEAM can offer: a process's mailbox, callers
   about to time out (you can hold them), breakpoints scoped to one process or one
   message, break on raise, crash reports and call history. You can also debug a single
-  test. The debugger needs OTP 29.
+  test. Every Elixir line you would break on stops: each pipeline stage, with the value it
+  returned at the end of its line and in Variables; `case`, `cond` and `with … else` clause
+  heads, stopping only when the clause is taken; `if`/`else` branches; comprehension
+  filters and bodies; one-line `fn`s. A line only a macro's code holds says which macro.
+  The debugger needs OTP 29.
 - **Safe refactoring.** Rename a module (and its file), a function at every arity, or a
   variable. Restructure with pipe ↔ call, extract function, inline variable, extract
   attribute and introduce alias. Every change is previewed across files, and one undo

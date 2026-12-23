@@ -25,6 +25,8 @@
 //!   handling a matching message; `IRIDIS_PERF_DEBUG_PATH` is the request path (default
 //!   `/products`), `IRIDIS_PERF_DEBUG_REQUESTS` how many requests are sent (300 ms apart),
 //!   and `IRIDIS_PERF_DEBUG_RAISE=1` turns Break on Raise on.
+//!   DBG-06: `IRIDIS_PERF_DEBUG_STEPS=<n>` steps n times from that stop
+//!   (`IRIDIS_PERF_DEBUG_STEP=over|into|out`, over by default) and holds the last stop.
 //! - `debug.step` needs DBG-04's engine: when it reports `step`, the driver will step once
 //!   after the first stop ([`Phase::DebugStepSent`] → [`Phase::DebugStepShown`]).
 
@@ -114,6 +116,21 @@ pub fn scope() -> Option<(String, String)> {
 pub fn break_on_raise() -> bool {
     std::env::var("IRIDIS_PERF_DEBUG_RAISE").is_ok_and(|v| v == "1")
 }
+
+/// Steps the hold driver takes after the first stop, and their kind
+/// (`IRIDIS_PERF_DEBUG_STEPS=<n>`, `IRIDIS_PERF_DEBUG_STEP=over|into|out`; DBG-06's
+/// screenshots of a pipeline part-way through). The process stays paused after the last.
+pub fn hold_steps() -> (u32, ide_debug::wire::StepKind) {
+    let kind = match std::env::var("IRIDIS_PERF_DEBUG_STEP").as_deref() {
+        Ok("into") => ide_debug::wire::StepKind::Into,
+        Ok("out") => ide_debug::wire::StepKind::Out,
+        _ => ide_debug::wire::StepKind::Over,
+    };
+    (env_num("IRIDIS_PERF_DEBUG_STEPS", 0).min(32) as u32, kind)
+}
+
+/// Steps the hold driver has taken.
+pub static HOLD_STEPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The server port (`PORT`, as the fixture's `config/dev.exs` reads it).
 pub fn port() -> u16 {

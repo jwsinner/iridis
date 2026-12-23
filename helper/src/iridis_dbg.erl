@@ -106,6 +106,7 @@
                  | {set_pending, binary(), pos_integer(), scope(), none | map()}
                  | {clear_pending, binary(), module() | undefined, pos_integer()}
                  | {arm_pending, module(), pos_integer(), {scope(), none | map()}}
+                 | {lines, module()}
                  | test_ready.
 -type result() :: {ok, map()} | {error, atom()}.
 -type event() :: {stopped | resumed | process_exited | breakpoint_resolved
@@ -123,7 +124,9 @@
                    mailbox, callers, hold_callers, message_scope, break_on_raise, crash_events,
                    call_history,
                    %% DBG-08
-                   test_modules]).
+                   test_modules,
+                   %% DBG-06 (iridis_dbg_lines)
+                   pipeline_stages]).
 %% A condition or log point that has not been decided by then is an error (ADR 0574). The
 %% bound is for running them; reading the frame and compiling (a first hit) get
 %% ?DECIDE_PREP_MS, so a slow compile on a busy machine is not the expression's fault
@@ -446,6 +449,28 @@ request({arm_pending, M, Line, {Scope, Opts}}, From, St0) when is_atom(M), is_in
         _ -> ok
     end,
     {Reply, St};
+%% The breakable-line table of M (DBG-06, ADR 0875): instruments M like a step does (it
+%% lingers, then the disk code is back) unless it already is. Erlang API only (C-20, tests):
+%% #{module, exact, lines => [#{line, functions, kind, label, generated}]}.
+request({lines, M}, _From, St0) when is_atom(M) ->
+    {St1, Why} = case maps:is_key(M, St0#st.mods) of
+                     true -> {St0, undefined};
+                     false -> step_instrument(M, St0)
+                 end,
+    case {maps:find(M, St1#st.mods), ?TRY(erl_debugger:breakpoints(M))} of
+        {{ok, #{analysis := Analysis}}, {ok, ByFun}} ->
+            Exact = case maps:find(M, St1#st.tables) of
+                        {ok, #{exact := E}} -> E;
+                        error -> false
+                    end,
+            {{ok, #{module => M, exact => Exact,
+                    lines => iridis_dbg_table:lines(ByFun, Analysis)}}, St1};
+        _ ->
+            {{error, case Why of
+                         undefined -> not_loaded;
+                         _ -> Why
+                     end}, St1}
+    end;
 request(test_ready, _From, St) ->
     {{ok, #{ready => iridis_dbg_capture:ready()}}, St};
 request(info, _From, St) ->
@@ -731,9 +756,11 @@ resolve_one(M, Line, Bp, ByFun, Analysis, St) ->
             end;
         _ ->
             case iridis_dbg_table:resolve(Line, ByFun, Analysis) of
-                {S, L, Fs} -> Bp#{status => S, line => L, functions => Fs, reason => undefined};
+                {S, L, Fs} -> Bp#{status => S, line => L, functions => Fs, reason => undefined,
+                                  generated => iridis_dbg_table:generated_by(Fs, Analysis)};
                 {unverified, Why} -> Bp#{status => unverified, line => undefined,
-                                         functions => [], reason => Why}
+                                         functions => [], reason => Why,
+                                         generated => undefined}
             end
     end.
 
@@ -1076,13 +1103,18 @@ pending_view(M, #{op := Op, pids := Pids, since := S}) ->
     #{module => M, op => Op, pids => Pids, since_ms => S}.
 
 bp_view({M, Req}, Bp) ->
-    V = #{module => M, requested_line => Req,
-          line => maps:get(line, Bp, undefined),
-          status => maps:get(status, Bp, unresolved),
-          reason => maps:get(reason, Bp, undefined),
-          functions => maps:get(functions, Bp, []),
-          scope => maps:get(scope, Bp, any),
-          hits => maps:get(hits, Bp, 0)},
+    V0 = #{module => M, requested_line => Req,
+           line => maps:get(line, Bp, undefined),
+           status => maps:get(status, Bp, unresolved),
+           reason => maps:get(reason, Bp, undefined),
+           functions => maps:get(functions, Bp, []),
+           scope => maps:get(scope, Bp, any),
+           hits => maps:get(hits, Bp, 0)},
+    %% The resolved line is only in code a macro generated (DBG-06, ADR 0876).
+    V = case {maps:get(status, Bp, unresolved), maps:get(generated, Bp, undefined)} of
+            {S, G} when is_map(G), (S =:= verified orelse S =:= moved) -> V0#{generated => G};
+            _ -> V0
+        end,
     %% Options (DBG-05) only when set: `condition` and `log` are the sources as given.
     lists:foldl(fun({K, Get}, Acc) ->
                         case maps:find(K, Bp) of

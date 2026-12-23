@@ -514,15 +514,15 @@ impl Workspace {
                 .iter()
                 .map(|p| (p.handle.pid, process_label(p).0))
                 .collect();
-            let vars = if s.frame == 0 {
-                s.top_vars()
+            let (vars, stages) = if s.frame == 0 {
+                (s.top_vars(), s.top_stages())
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             (
                 s.snap.clone(),
                 s.execution(),
-                vars,
+                (vars, stages),
                 s.snap.features,
                 labels,
                 s.sel,
@@ -589,7 +589,9 @@ impl Workspace {
                 e.set_debug_marks(&path, marks, cx);
             }
             match &exec {
-                Some((f, l)) if !vars.is_empty() => e.set_inline_values(Some((f, *l, &vars)), cx),
+                Some((f, l)) if !vars.0.is_empty() || !vars.1.is_empty() => {
+                    e.set_inline_values(Some((f, *l, &vars.0, &vars.1)), cx)
+                }
                 _ => e.set_inline_values(None, cx),
             }
         });
@@ -791,7 +793,10 @@ impl Workspace {
                             s.set_tab(t, cx);
                         }
                     });
+                    self.debug_perf_hold_step(cx);
                 }
+                // DBG-06: the hold driver's further steps.
+                Some(Mode::Hold) if perf::stage() == Stage::Done => self.debug_perf_hold_step(cx),
                 // The first stop: step over it; `debug.step` runs from here to the shown stop.
                 Some(Mode::Step) if first => {
                     perf::set_stage(Stage::Stepped);
@@ -872,6 +877,17 @@ impl Workspace {
             Stage::Loops => self.debug.service.update(cx, |s, cx| s.resume(handle, cx)),
             _ => {}
         }
+    }
+
+    /// The hold driver's next step, while `IRIDIS_PERF_DEBUG_STEPS` are left.
+    fn debug_perf_hold_step(&mut self, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering;
+        let (n, kind) = perf::hold_steps();
+        if perf::HOLD_STEPPED.load(Ordering::Relaxed) >= n {
+            return;
+        }
+        perf::HOLD_STEPPED.fetch_add(1, Ordering::Relaxed);
+        self.debug.service.update(cx, |s, cx| s.step(kind, cx));
     }
 
     /// Request loops for a while, every stop resumed when shown; then the JSON and quit.

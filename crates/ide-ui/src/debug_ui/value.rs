@@ -359,6 +359,25 @@ pub struct VarAbout {
     pub from_macro: Option<Box<str>>,
     /// Previews of earlier versions of the name, newest first.
     pub history: Vec<Box<str>>,
+    /// A pipeline stage's value (DBG-06), not a variable of the source.
+    pub stage: Option<StageAbout>,
+}
+
+/// Which value of a pipeline a row is (DBG-06; ADR 0880).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StageAbout {
+    /// 0: the pipeline's first value; 1..=`count`: what each stage returned.
+    pub index: u16,
+    /// The pipeline's stages.
+    pub count: u16,
+    /// The stage's line.
+    pub line: Option<u32>,
+    /// The pipeline's first line.
+    pub head: Option<u32>,
+    /// The stage's function (`Enum.map`, `fn`, `case`).
+    pub label: Box<str>,
+    /// The first row of its pipeline in the panel (drawn with a rule above).
+    pub first: bool,
 }
 
 /// The variables of one frame as a lazily expanded tree, with its visible rows.
@@ -374,6 +393,21 @@ pub struct VarTree {
     pub rows: Vec<u32>,
     /// Most children read from one container (the rest are counted in `more`).
     pub max_children: usize,
+}
+
+/// A stage's label as a row shows it: the module's last alias and the function
+/// (`Ecto.Changeset.cast` → `Changeset.cast`); Erlang modules and locals as they are.
+pub fn stage_label(label: &str) -> &str {
+    if label.starts_with(':') {
+        return label;
+    }
+    match label.rsplit_once('.') {
+        Some((module, _)) => match module.rfind('.') {
+            Some(i) => &label[i + 1..],
+            None => label,
+        },
+        None => label,
+    }
 }
 
 /// A variable as the tree takes it.
@@ -644,6 +678,19 @@ impl VarTree {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stage_labels_keep_the_last_alias() {
+        assert_eq!(stage_label("Ecto.Changeset.cast"), "Changeset.cast");
+        assert_eq!(
+            stage_label("Shop.Catalog.Product.changeset"),
+            "Product.changeset"
+        );
+        assert_eq!(stage_label("Enum.map"), "Enum.map");
+        assert_eq!(stage_label(":lists.reverse"), ":lists.reverse");
+        assert_eq!(stage_label("normalize"), "normalize");
+        assert_eq!(stage_label("fn"), "fn");
+    }
+
     use super::*;
 
     fn tree(vars: &[(&str, &str)]) -> VarTree {
