@@ -306,6 +306,10 @@ pub struct GraphView {
     expanded_for: Option<u64>,
     /// The model before the current one: its buffers are the next build's.
     spare: GraphModel,
+    /// Per node, its index in the model a refresh replaced (`NONE`: new); and per node of
+    /// that model, whether one matched it (buffers kept between refreshes, ADR 1065).
+    matched: Vec<u32>,
+    kept: Vec<bool>,
     /// A worker is building the model of this tree (by pointer).
     building: Option<usize>,
     /// Bumped by every build made here: a worker's older result is dropped.
@@ -405,6 +409,8 @@ impl GraphView {
             auto_collapsed: Default::default(),
             expanded_for: None,
             spare: GraphModel::default(),
+            matched: Vec::new(),
+            kept: Vec::new(),
             building: None,
             generation: 0,
             intern: model::Intern::default(),
@@ -1139,13 +1145,13 @@ impl GraphView {
     fn adopt(&mut self, m: GraphModel, tree: &SupervisionTree, cx: &mut Context<Self>) {
         let t0 = Instant::now();
         let old = std::mem::replace(&mut self.model, m);
+        // Each node's index in the old model, in one ordered pass (ADR 1065).
+        self.model.match_old(&old, &mut self.matched);
         // Restarts seen by this refresh (same key, more restarts): flash them.
         let now = Instant::now();
         if !old.is_empty() {
-            for n in &self.model.nodes {
-                if let Some(o) = old.of_key(n.key).map(|i| &old.nodes[i as usize])
-                    && n.restarts > o.restarts
-                {
+            for (n, &o) in self.model.nodes.iter().zip(&self.matched) {
+                if o != NONE && n.restarts > old.nodes[o as usize].restarts {
                     self.flashes.push(Flash {
                         key: n.key,
                         start: now,
@@ -1158,8 +1164,16 @@ impl GraphView {
         }
         // Cards of nodes that left fade out where they were.
         if !old.is_empty() && old.structure != self.model.structure {
-            for (i, n) in old.nodes.iter().enumerate().skip(1) {
-                if self.model.of_key(n.key).is_none() && i < self.shown.x.len() {
+            // An old node no new one matched has left.
+            self.kept.clear();
+            self.kept.resize(old.len(), false);
+            for &o in &self.matched {
+                if o != NONE {
+                    self.kept[o as usize] = true;
+                }
+            }
+            for i in 1..old.len().min(self.shown.x.len()) {
+                if !self.kept[i] {
                     self.ghosts.push((self.shown.card(i as u32), now));
                 }
             }
@@ -1168,11 +1182,8 @@ impl GraphView {
             self.anim.from_x.clear();
             self.anim.from_y.clear();
             self.anim.fresh.clear();
-            for n in &self.model.nodes {
-                match old
-                    .of_key(n.key)
-                    .filter(|i| (*i as usize) < self.shown.x.len())
-                {
+            for &o in &self.matched {
+                match Some(o).filter(|&i| i != NONE && (i as usize) < self.shown.x.len()) {
                     Some(i) => {
                         self.anim.from_x.push(self.shown.x[i as usize]);
                         self.anim.from_y.push(self.shown.y[i as usize]);
