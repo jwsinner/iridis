@@ -1,0 +1,202 @@
+# Journeys, crash recovery and the soak (F-03a)
+
+Three commands drive the real IDE through its GUI and check the results. They check what a
+user would see, and they also check the disk, git and the process table.
+
+| Command | What it does | Time |
+|---|---|---|
+| `cargo xtask journeys` | Scripted user journeys (below) and a redaction scan | ~3 min |
+| `cargo xtask crash` | Kills the IDE, Expert or the app VM mid-work, restarts, checks | ~1–2 min |
+| `cargo xtask soak --hours 2` | Hours of edits, test runs, searches and refreshes against a leak threshold | as asked |
+
+**Common options:**
+
+| Option | Effect |
+|---|---|
+| `--only a,b` | Run only the named journeys or cases |
+| `--exe <path>` | Skip the build. The binary must be a debug `iridis` built with `--features driver` |
+| `--no-xvfb` | Use the current display |
+| `--keep` | Keep the work directory: projects, data, logs, `state.json`, failure screenshots |
+| `--work <dir>` | Where to work. Default `<target>/journeys/<command>`, wiped at start |
+
+Each command writes `report.md` and `report.json`, with the load average, into the work
+directory. It exits non-zero on any failure, and prints the step log and the last probe
+state. A failed journey also leaves `failure.png` (Linux, needs ImageMagick `import`).
+
+## How it works
+
+- **Input.** The gpui-kit in-process driver (`GPUI_KIT_DRIVER=stdin`, debug builds with
+  the `driver` feature) clicks, types and presses keys by element id. Clickable rows and
+  cards need `.test_support()` to be visible to it (ADR 0622).
+- **Observation.** The journey probe (`IRIDIS_JOURNEY_STATE`, ADR 0620) writes the app's
+  state as JSON:
+  - trust;
+  - tabs and buffers;
+  - keyboard focus;
+  - tests;
+  - the run and its reload badge;
+  - owned processes;
+  - notices.
+- **Checks** come from both the probe and the outside:
+  - files on disk byte for byte;
+  - `git status`;
+  - every descendant process gone after quit or a kill, the system `epmd` excepted;
+  - the app's log.
+- **Isolation.** Each journey copies its fixture into the work directory and runs
+  `git init`. `IRIDIS_DATA_DIR` is per run.
+- **No network.** Hex answers come from `IRIDIS_HEX_RECORDED` and a local Hex repository
+  built by `crates/ide-hex/tests/support/fake_hex.exs`, served by the harness. The phoenix
+  fixtures use `HEX_OFFLINE=1` and the `~/.hex` cache. hex.pm is never contacted.
+- **Owned processes only.** Crash cases kill by pid the IDE, or a descendant of the IDE
+  found in the process table.
+
+**Prerequisites:**
+- Elixir and OTP on `PATH` (`. ~/.local/iridis-toolchains/env.sh`).
+- `phoenix-with-deps` fetched (`cargo xtask fixtures fetch phoenix-with-deps`) for
+  big-project, mid-generate and the soak.
+- `~/.hex` holding the phoenix fixture's packages (one `mix deps.get` online, once).
+
+## Journeys
+
+| Journey | Steps | Checks |
+|---|---|---|
+| `failure-cockpit` | library fixture: add a buggy function and a test; Run Tests in Current File; Show Test Results; click the location and Open assertion; fix; Rerun All Failed; Run All Tests with a slow test, then Stop | the first failure is shown unselected; the location opens the `test` line and Open assertion the assert line; the rerun passes; a cancelled run never shows "passed" |
+| `new-project` | open an empty folder untrusted; New Project (Mix) in it; search jason in PACKAGES, Preview, Add; a test using Jason; Run All Tests; Run in IEx; edit; save; Recompile; Stop; `git init`, `add` and `commit` in the TERMINAL | `mix.exs` and `mix.lock` hold jason 1.4.5 (local Hex); tests pass; no "loaded the change" before the edit, one after Recompile; nothing left after Stop; the commit holds the files; the status bar finds the new repository |
+| `big-project` | phoenix-with-deps, trusted from the dialog; Find in Project; Rename Module (Shift+F6) `Hexpm.Accounts.Organizations` to `Hexpm.Accounts.Teams`; Apply; Undo; Format Document | every reference renamed, the file moved and its tab following it; Undo leaves `git status` clean; the formatted text lands on disk and only that file changed |
+| `runtime-view` | otp fixture: Run; Show Runtime; PROCESSES; filter; select; Inspect State; Refresh; Stop | the tree and the table fill; the inspector shows state; no "reloaded" badge on a fresh run; no owned process left |
+| `redaction` | scans every run's data directory and logs | no seeded canary anywhere (ADR 0624) |
+
+## Crash cases
+
+| Case | Kill | Then |
+|---|---|---|
+| `mid-edit` | the IDE, 2.5 s after unsaved typing | project unchanged; all owned processes reaped; the restart offers Restore; the text comes back unsaved; Save writes it |
+| `kill-expert` | Expert, while text is unsaved | text intact; Expert restarts with a new pid and is ready; Save works |
+| `kill-runtime-vm` | the app's `beam.smp`, which hosts the runtime helper | the run shows it exited; Run attaches again; Stop leaves nothing |
+| `mid-generate` | the IDE while `mix phx.gen.live` runs in the scratch copy | project byte-identical; reaped; after a restart Preview runs again and Apply writes the files |
+| `mid-fetch` | the IDE while Mix downloads a tarball the local Hex server stalls | `mix.exs` holds the whole edit; `mix.lock` untouched; reaped; Mix: Get Dependencies fetches it after the restart |
+
+## The soak
+
+`cargo xtask soak --hours 2` is spec §9.1's two-hour session. Add `--minutes 25` for a
+short proof.
+
+It opens phoenix-with-deps trusted and loops, about one cycle a minute:
+
+1. Edit a rotating file, save (the disk must equal the buffer), undo, save.
+2. Run that area's tests. Every third run is cancelled. Without PostgreSQL hex.pm's
+   tests fail to start, which still exercises the job queue and the results.
+3. Search the project.
+4. Every fifth cycle, Refresh Project.
+
+Every 30 s it samples, from outside:
+
+- the IDE's RSS, open handles and threads;
+- the number and RSS of its descendants.
+
+The samples go to `samples.csv`. After a warm-up (20 % of the run, at least 5 minutes on
+a full run), it fits least-squares slopes and judges them against these thresholds
+(ADR 0625):
+
+| Series | Threshold |
+|---|---|
+| IDE RSS | ≤ 64 MiB/h |
+| IDE open handles | ≤ 30 /h |
+| IDE threads | ≤ 10 /h |
+| Descendant processes at a cycle's end | ≤ warm-up count + 2 |
+
+The run also fails on:
+
+- a lost edit;
+- a crash;
+- a failed quit;
+- owned processes left behind;
+- a dirty `git status` at the end;
+- a canary hit.
+
+**Full length.** On an idle machine:
+
+```sh
+. ~/.local/iridis-toolchains/env.sh
+cargo xtask soak --hours 2 --keep --work /tmp/iridis-soak
+```
+
+Then read `/tmp/iridis-soak/report.md` and `/tmp/iridis-soak/soak/samples.csv`.
+
+**Reading the memory series.** On Linux the samples also hold two readings from the
+journey probe:
+
+- `anon_kib`: anonymous RSS, without the binary's evictable text;
+- `heap_kib` (glibc): the bytes malloc has handed out.
+
+How to read them:
+
+- **A leak:** `heap_kib` grows.
+- **Allocator retention:** RSS grows while `heap_kib` stays flat. ADR 0625 found this:
+  glibc kept ~16 MiB of free pages per Refresh Project. Iridis now calls `malloc_trim(0)`
+  15 s after each folder open and each test run.
+
+## Results (F-03a, 2026-12-22, Linux, debug build under Xvfb)
+
+Load averages were 30–55 throughout, from parallel builds and agents on the same machine.
+
+**Journeys** (load 51): all pass.
+
+| Journey | Time |
+|---|---:|
+| failure-cockpit | 34 s |
+| new-project | 31 s |
+| big-project | 14 s, Expert already cached; 87 s on a cold cache |
+| runtime-view | 7 s |
+| redaction | pass |
+
+**Crash cases** (load 39): all pass.
+
+| Case | Time |
+|---|---:|
+| mid-edit | 6 s (14 owned processes at the kill, all reaped) |
+| kill-expert | 16 s |
+| kill-runtime-vm | 5 s |
+| mid-generate | 29 s (14 at the kill) |
+| mid-fetch | 10 s (16 at the kill) |
+| redaction | pass |
+
+**Soak** (25 minutes each, ADR 0625):
+
+| Build | Load | Cycles | IDE RSS slope | Anonymous RSS | Live heap | Result |
+|---|---:|---:|---:|---:|---:|---|
+| before ADR 0625 | 26 | 45 | 522.8 MiB/h | — | — | fail |
+| trim after opens | 31 | 41 | 238.2 MiB/h | 238.9 MiB/h | 11.5 MiB/h | fail |
+| trim after opens and test runs | 15 | 47 | −170.3 MiB/h | 79.1 MiB/h (28.1 from 10 min) | 6.0 MiB/h | pass |
+
+In every run, handles, threads and owned processes were flat. There was no lost edit,
+and every quit was clean.
+
+The negative RSS slope comes from the host evicting the debug binary's file pages under
+memory pressure. On a busy machine, read the anonymous series beside RSS.
+
+The 2-hour run has not been done here.
+
+## Platforms
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| `journeys` | yes (Xvfb started when there is no `$DISPLAY`) | expected to run natively; not run by F-03a (no Mac here) | builds; reaping checks skipped (no parent pid from `tasklist`); not run |
+| `crash` | yes | expected (SIGKILL, `ps`); not run | no: exits with a message (needs Unix signals) |
+| `soak` | yes | expected (`ps`/`lsof` for usage); not run | no: exits with a message |
+| failure screenshots | Xvfb + ImageMagick `import` | no | no |
+
+On Linux without Xvfb on the host, run inside the project's run image. F-03a used
+`iridis-linux-run:spike`, which has Xvfb, git, ps and ImageMagick, with the repo and
+`$HOME` mounted.
+
+## Notes for writing journeys
+
+- **Wait for state, never for time.** The driver answers a key before the window has
+  handled it. A slow frame (the debug build under Xvfb's software renderer, especially
+  with a busy terminal on screen) leaves keys queued. `wait_typed` and `save_checked` wait
+  for the text in the buffer before saving.
+- **Wait for focus.** `go_to_file` waits for `focus == "editor"`. Typing into a view that
+  does not have focus types nowhere: that is what ADR 0623's bugs looked like.
+- **Make new clickable elements observable**, with a role and `.test_support()` (ADR
+  0622). Click table rows by their name (`click_left`) when the centre is a link.

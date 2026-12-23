@@ -68,7 +68,7 @@ flat: handles 30 → 29, threads 74 → 74, and no extra owned process. **IDE RS
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. `malloc_trim(0)` on a background thread, once per open, 15 s after the folder's first index (`ide-ui::memory`, glibc only)** | 1–3 ms off the UI thread per open; each arena locked in turn while trimmed. A page given back and needed again costs a fault | RSS stays put across reloads | None | glibc-only; other allocators untouched |
+| **A. `malloc_trim(0)` on a background thread, 15 s after the work that freed the memory: a folder's first index, and the end of each test run. Calls within those 15 s fold into one (`ide-ui::memory::release_soon`, glibc only)** | 1–6 ms off the UI thread per call, at most one call per 15 s; each arena locked in turn while trimmed. A page given back and needed again costs a fault | RSS stays put across reloads and test runs | None | glibc-only; other allocators untouched |
 | B. Cap arenas with `mallopt(M_ARENA_MAX, n)` at start | Lock contention when background threads allocate at once (index, walk, parse). Not measured against the perf budgets | Flat RSS | None | Changes allocation speed everywhere. Needs the perf suite rerun first |
 | C. Replace the global allocator (mimalloc, MIT; jemalloc, BSD) | Often faster; returns memory by its own policy | A dependency on every platform; allocation profiles change | None | A large decision. Needs benchmarks against every budget and the counting allocator in tests (ADR 0041) |
 | D. A periodic `malloc_trim` (e.g. every minute when idle) | A few ms a minute forever, also when nothing changed | Covers growth that has nothing to do with opens | None | Wakes an idle app |
@@ -125,10 +125,28 @@ note = "descendant processes at a cycle's end above the count after the warm-up 
 ```
 
 ## Results after the change
-SOAK2_RESULTS
+Three 25-minute soaks on the debug build under Xvfb. Each measured from 5 minutes in,
+about 45 cycles each with 9 Refresh Projects:
+
+| Build | Load | IDE RSS slope (judged) | Anonymous RSS slope | Live heap slope | Handles, threads, processes |
+|---|---:|---:|---:|---:|---|
+| as shipped | 26 | **522.8 MiB/h: fail** | not recorded | not recorded | flat (+0.5/h, −0.8/h, +0) |
+| trim after each open | 31 | **238.2 MiB/h: fail** | 238.9 MiB/h | 11.5 MiB/h | flat |
+| trim after each open and test run (shipped) | 15 | **−170.3 MiB/h: pass** | 79.1 MiB/h; 28.1 from 10 minutes in | 6.0 MiB/h; 5.1 from 10 minutes in | flat (0.0, 0.0, +0) |
+
+- In the shipped run the live heap held at 95–106 MiB.
+- Anonymous RSS rose from 143 MiB at 160 s into a 217–285 MiB band by 8 minutes, and
+  stayed in it.
+- RSS's negative slope is the host evicting file pages under memory pressure. RSS
+  includes the debug binary's text. That makes RSS a lenient judge on a loaded machine.
+  Read the anonymous series beside it. If the lead prefers it, judge it on Linux as a
+  fifth budget (`soak.anon_slope`, MiB, 64.0).
+- 47 trims took 0.7–18.9 ms each, off the UI thread. The 18.9 was at load 15 with a
+  test run's output being parsed.
+- No lost edit, crash, leftover process or dirty `git status`. Redaction: pass.
 
 ## Consequences
-- Each folder open logs `memory: freed pages returned to the system (… in N ms)`.
+- Each trim logs `memory: freed pages returned to the system (… in N ms)`.
 - The journey probe's `usage` gains `anon_kib` and `heap_kib`. It is rewritten at least
   every 5 s, so the soak's reading of it is never stale.
 - Not covered:
