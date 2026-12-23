@@ -938,6 +938,9 @@ happen. It works on OTP 27 and later, with or without the debugger.
     trace once more.
 - Nothing runs in a folder you have not trusted: the card says so, and Trace Calls says
   so in the status bar.
+- Screenshots from Linux, in both themes: `img/c20-eval-*.png` (a value, expanded),
+  `img/c20-error-*.png`, `img/c20-trace-*.png` (the gutter popover and the Calls tab),
+  `img/c20-calls-*.png` and `img/c20-untrusted-*.png`.
 
 Please check on Windows:
 1. Open `fixtures/phoenix` (trusted) and press **Run**. Wait until the Application view

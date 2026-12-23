@@ -23,6 +23,11 @@ keeper is made, and the first page of the value is a `TermView`.
 Proposed budget: p95 ≤ 20 ms, which the test asserts. The card's paint is a frame tick
 later (ADR 0430) and is not budgeted.
 
+In the GUI driver (`IRIDIS_PERF_LIVE=eval`, release, llvmpipe under Xvfb), the card's
+time for the *first* evaluation in a freshly started app was 35–162 ms over four runs. That
+evaluation loads the evaluator's and the env's modules into the new VM. The gated test
+warms up first, so its samples do not include this.
+
 ## `trace.overhead`: request p50 while tracing
 
 Same test file, `trace_calls_in_the_running_app`. The trace is on `ProductController.index/2`

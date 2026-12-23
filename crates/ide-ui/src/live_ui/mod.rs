@@ -190,6 +190,18 @@ pub struct TraceRequest {
 }
 
 impl TraceRequest {
+    /// `index/2`: the function without its module (the gutter popover sits in its file).
+    pub fn short_label(&self) -> String {
+        let mut s = String::with_capacity(self.function.len() + 4);
+        s.push_str(&self.function);
+        s.push('/');
+        match self.arity {
+            Some(a) => s.push_str(&a.to_string()),
+            None => s.push('*'),
+        }
+        s
+    }
+
     /// `ShopWeb.ProductController.index/2`.
     pub fn label(&self) -> SharedString {
         let m = self.module.strip_prefix("Elixir.").unwrap_or(&self.module);

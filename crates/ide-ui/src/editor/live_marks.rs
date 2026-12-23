@@ -683,9 +683,9 @@ impl Editors {
         };
         let live = t.live();
         let title: SharedString = if live {
-            format!("Tracing {}", t.label).into()
+            format!("Tracing {}", t.req.short_label()).into()
         } else {
-            format!("Traced {}", t.label).into()
+            format!("Traced {}", t.req.short_label()).into()
         };
         let timing: Option<SharedString> = t.timing().map(|(p50, max)| {
             let raised = t.raised();
