@@ -14,7 +14,10 @@
 //! Every 30 seconds the IDE's resident memory, open handles and
 //! threads, and the number and memory of its descendants (Expert, Mix, VMs) are sampled
 //! from outside (`procs::usage`), with the live heap the app reports (glibc), into
-//! `samples.csv`. After the warm-up (the first 20% of
+//! `samples.csv`. On Linux each sample also sums the IDE's anonymous memory by kind of
+//! mapping (`smaps`: glibc's arenas, its large blocks, stacks, everything else) into
+//! `smaps.csv`, and the end lists the mappings that grew most (`smaps-growth.txt`; ADR
+//! 1060). After the warm-up (the first 20% of
 //! the run, at least 5 minutes on a full run) the least-squares slope of each series is
 //! judged against the thresholds below; the run also fails on a lost edit, a crash, or
 //! owned processes left behind.
@@ -26,15 +29,20 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::app::{App, active_text};
+use super::smaps::{self, Breakdown, Kind};
 use super::{Env, Opts, check_reaped, copy_tree, git, procs, run_case};
 use crate::util::Res;
 
 const MIN: Duration = Duration::from_secs(60);
 
-/// Leak thresholds after the warm-up (ADR 0625; proposed for `perf/budgets.toml` there).
+/// Leak thresholds after the warm-up (ADR 0625, applied to `perf/budgets.toml`; the
+/// anonymous series ADR 1060, proposed there).
 pub struct Thresholds {
     /// IDE resident memory growth, MiB per hour.
     pub rss_mib_per_h: f64,
+    /// IDE anonymous resident memory growth, MiB per hour: judged on Linux, where the
+    /// probe reads it; informational elsewhere (ADR 1060).
+    pub anon_mib_per_h: f64,
     /// Open handles growth per hour.
     pub fds_per_h: f64,
     /// Threads growth per hour.
@@ -45,6 +53,7 @@ pub struct Thresholds {
 
 pub const THRESHOLDS: Thresholds = Thresholds {
     rss_mib_per_h: 64.0,
+    anon_mib_per_h: 64.0,
     fds_per_h: 30.0,
     threads_per_h: 10.0,
     extra_procs: 2,
@@ -87,6 +96,8 @@ struct Sample {
     procs: usize,
     procs_rss_kib: u64,
     cycle: u32,
+    /// Anonymous KiB per kind of mapping (Linux; [`Kind::ALL`] order).
+    smaps: Option<[u64; Kind::ALL.len()]>,
 }
 
 /// `cargo xtask soak`.
@@ -155,6 +166,14 @@ fn soak(
         &project,
     );
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    if cfg!(target_os = "linux") {
+        // glibc names its arenas, large blocks and stacks, for the breakdown (ADR 1060).
+        let current = std::env::var("GLIBC_TUNABLES").ok();
+        spec.env.push((
+            "GLIBC_TUNABLES".into(),
+            smaps::with_decorate(current.as_deref()),
+        ));
+    }
     let total = Duration::from_secs_f64(minutes * 60.0);
     let sample_every = Duration::from_secs(30);
     let warm = Duration::from_secs_f64((minutes * 60.0 * 0.2).max(if minutes >= 60.0 {
@@ -169,6 +188,9 @@ fn soak(
     let mut cycles = 0u32;
     let mut cancelled = 0u32;
     let mut errors: Vec<String> = Vec::new();
+    // The mappings at the first sample after the warm-up and at the last (ADR 1060).
+    let mut maps_from: Option<Breakdown> = None;
+    let mut maps_to: Option<Breakdown> = None;
     let r = (|| -> Res<()> {
         let root = s(&project);
         a.wait_state(
@@ -250,6 +272,17 @@ fn soak(
                     let st = a.state();
                     let probe = |k: &str| st.as_ref().and_then(|st| st["usage"][k].as_u64());
                     let (heap_kib, anon_kib) = (probe("heap_kib"), probe("anon_kib"));
+                    let maps = Breakdown::read(a.pid);
+                    let by_kind = maps.as_ref().map(|b| {
+                        let t = b.totals();
+                        Kind::ALL.map(|k| t[&k])
+                    });
+                    if let Some(b) = maps {
+                        if maps_from.is_none() && t0.elapsed() >= warm {
+                            maps_from = Some(b.clone());
+                        }
+                        maps_to = Some(b);
+                    }
                     let smp = Sample {
                         t_s: t0.elapsed().as_secs_f64(),
                         rss_kib: u.rss_kib.unwrap_or(0),
@@ -260,6 +293,7 @@ fn soak(
                         procs: kids.len(),
                         procs_rss_kib: kids_rss,
                         cycle: cycles,
+                        smaps: by_kind,
                     };
                     println!(
                         "    sample t={:>6.0}s rss={:>7.1} MiB heap={} fds={} threads={} children={} ({:.0} MiB)",
@@ -328,6 +362,25 @@ fn soak(
         );
     }
     let _ = std::fs::write(dir.join("samples.csv"), &csv);
+    if samples.iter().any(|x| x.smaps.is_some()) {
+        let mut csv = String::from("t_s,cycle");
+        for k in Kind::ALL {
+            csv.push(',');
+            csv.push_str(k.column());
+        }
+        csv.push('\n');
+        for x in &samples {
+            let _ = write!(csv, "{:.0},{}", x.t_s, x.cycle);
+            for v in x.smaps.unwrap_or_default() {
+                let _ = write!(csv, ",{v}");
+            }
+            csv.push('\n');
+        }
+        let _ = std::fs::write(dir.join("smaps.csv"), &csv);
+    }
+    if let (Some(a), Some(b)) = (&maps_from, &maps_to) {
+        let _ = std::fs::write(dir.join("smaps-growth.txt"), smaps::growth(a, b, 40));
+    }
     let after: Vec<&Sample> = samples
         .iter()
         .filter(|x| x.t_s >= warm.as_secs_f64())
@@ -340,12 +393,22 @@ fn soak(
     let fds_h = slope(&|x| x.fds as f64);
     let thr_h = slope(&|x| x.threads as f64);
     let kids_h = slope(&|x| x.procs_rss_kib as f64 / 1024.0);
-    let probed = |f: fn(&Sample) -> Option<u64>| {
-        (!after.is_empty() && after.iter().all(|x| f(x).is_some()))
-            .then(|| slope(&|x| f(x).unwrap_or(0) as f64 / 1024.0))
+    // A series the probe reports: from the samples that have it (a probe file being
+    // rewritten can miss one), when at least 6 do.
+    let probed = |f: &dyn Fn(&Sample) -> Option<u64>| {
+        let pts: Vec<(f64, f64)> = after
+            .iter()
+            .filter_map(|x| f(x).map(|v| (x.t_s, v as f64 / 1024.0)))
+            .collect();
+        (pts.len() >= 6).then(|| slope_per_hour(&pts))
     };
-    let heap_h = probed(|x| x.heap_kib);
-    let anon_h = probed(|x| x.anon_kib);
+    let heap_h = probed(&|x| x.heap_kib);
+    let anon_h = probed(&|x| x.anon_kib);
+    let kinds_h: Vec<(Kind, Option<f64>)> = Kind::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| (k, probed(&|x: &Sample| x.smaps.map(|v| v[i]))))
+        .collect();
     let base_procs = after.first().map_or(0, |x| x.procs) as i64;
     let max_procs = after.iter().map(|x| x.procs).max().unwrap_or(0) as i64;
     let first = samples.first();
@@ -357,6 +420,17 @@ fn soak(
         ("IDE handles slope (/h)", fds_h, t.fds_per_h),
         ("IDE threads slope (/h)", thr_h, t.threads_per_h),
     ];
+    // Anonymous RSS is judged where the probe reads it (Linux; ADR 1060).
+    let anon_judged = cfg!(target_os = "linux");
+    match anon_h {
+        Some(h) if anon_judged => {
+            judged.push(("IDE anonymous RSS slope (MiB/h)", h, t.anon_mib_per_h))
+        }
+        None if anon_judged && samples.len() >= 6 => {
+            errors.push("no anonymous RSS from the probe: cannot judge it".into())
+        }
+        _ => {}
+    }
     if samples.len() < 6 {
         errors.push(format!(
             "only {} samples: too short to judge",
@@ -403,7 +477,7 @@ fn soak(
             mib(l.procs_rss_kib)
         );
     }
-    if let Some(h) = anon_h {
+    if let Some(h) = anon_h.filter(|_| !anon_judged) {
         judged.push((
             "IDE anonymous RSS slope (MiB/h, informational)",
             h,
@@ -432,6 +506,55 @@ fn soak(
         max_procs - base_procs,
         t.extra_procs
     );
+    // Each hour of a long run on its own (from the warm-up's end in the first), so a slope
+    // that is slowing shows (ADR 1060).
+    let hours = per_hour(&samples, warm.as_secs_f64());
+    if hours.len() > 1 {
+        md.push_str(
+            "\n| Hour (after warm-up) | IDE RSS (MiB/h) | Anonymous (MiB/h) | Live heap (MiB/h) |\n\
+             |---|---:|---:|---:|\n",
+        );
+        let f = |v: Option<f64>| v.map_or_else(|| "–".to_owned(), |v| format!("{v:.1}"));
+        for h in &hours {
+            let _ = writeln!(
+                md,
+                "| {:.0}–{:.0} s | {:.1} | {} | {} |",
+                h.from_s,
+                h.to_s,
+                h.rss,
+                f(h.anon),
+                f(h.heap)
+            );
+        }
+    }
+    if kinds_h.iter().any(|(_, h)| h.is_some()) {
+        let after_maps: Vec<&[u64; Kind::ALL.len()]> =
+            after.iter().filter_map(|x| x.smaps.as_ref()).collect();
+        md.push_str(
+            "\n| Anonymous memory by kind (smaps, ADR 1060) | After warm-up | End | Slope (MiB/h) |\n|---|---:|---:|---:|\n",
+        );
+        for (i, (k, h)) in kinds_h.iter().enumerate() {
+            let (Some(f), Some(l), Some(h)) = (after_maps.first(), after_maps.last(), h) else {
+                continue;
+            };
+            let _ = writeln!(
+                md,
+                "| {} | {:.1} MiB | {:.1} MiB | {h:.2} |",
+                k.label(),
+                mib(f[i]),
+                mib(l[i])
+            );
+        }
+        if let (Some(a), Some(b)) = (&maps_from, &maps_to) {
+            let _ = writeln!(
+                md,
+                "\nThread arenas: {} → {}. The mappings that grew most: `{}`",
+                a.arenas(),
+                b.arenas(),
+                dir.join("smaps-growth.txt").display()
+            );
+        }
+    }
     let _ = writeln!(md, "\nSamples: `{}`", dir.join("samples.csv").display());
     if !errors.is_empty() {
         let _ = writeln!(md, "\n**Failures:**\n");
@@ -440,7 +563,8 @@ fn soak(
         }
     }
     notes.push(format!(
-        "{cycles} cycles, RSS slope {rss_h:.1} MiB/h, handles {fds_h:.1}/h"
+        "{cycles} cycles, RSS slope {rss_h:.1} MiB/h, anonymous {}, handles {fds_h:.1}/h",
+        anon_h.map_or_else(|| "–".to_owned(), |h| format!("{h:.1} MiB/h"))
     ));
     result.pass = errors.is_empty();
     result.markdown = md;
@@ -517,6 +641,48 @@ fn save_checked(a: &mut App, path: &PathBuf, expect: Option<&str>) -> Res<()> {
     }
 }
 
+/// One hour's slopes, MiB per hour.
+struct HourSlopes {
+    from_s: f64,
+    to_s: f64,
+    rss: f64,
+    anon: Option<f64>,
+    heap: Option<f64>,
+}
+
+/// The slopes of each clock hour of the run, the first from the warm-up's end (hours with
+/// fewer than 6 samples left out).
+fn per_hour(samples: &[Sample], warm_s: f64) -> Vec<HourSlopes> {
+    let end = samples.last().map_or(0.0, |x| x.t_s);
+    let mut out = Vec::new();
+    let mut h = (warm_s / 3600.0).floor();
+    while h * 3600.0 < end {
+        let (from_s, to_s) = ((h * 3600.0).max(warm_s), (h + 1.0) * 3600.0);
+        let pts: Vec<&Sample> = samples
+            .iter()
+            .filter(|x| x.t_s >= from_s && x.t_s < to_s)
+            .collect();
+        let series = |f: &dyn Fn(&Sample) -> Option<u64>| {
+            let p: Vec<(f64, f64)> = pts
+                .iter()
+                .filter_map(|x| f(x).map(|v| (x.t_s, v as f64 / 1024.0)))
+                .collect();
+            (p.len() >= 6).then(|| slope_per_hour(&p))
+        };
+        if let Some(rss) = series(&|x| Some(x.rss_kib)) {
+            out.push(HourSlopes {
+                from_s,
+                to_s: to_s.min(end),
+                rss,
+                anon: series(&|x| x.anon_kib),
+                heap: series(&|x| x.heap_kib),
+            });
+        }
+        h += 1.0;
+    }
+    out
+}
+
 /// The least-squares slope of `(seconds, value)` points, per hour (0 with fewer than 3
 /// points or no time spread).
 fn slope_per_hour(pts: &[(f64, f64)]) -> f64 {
@@ -533,7 +699,35 @@ fn slope_per_hour(pts: &[(f64, f64)]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::slope_per_hour;
+    use super::{Sample, per_hour, slope_per_hour};
+
+    #[test]
+    fn hours_start_after_the_warm_up() {
+        // Two hours of samples every 30 s: RSS +60 MiB/h in the first, flat in the second.
+        let samples: Vec<Sample> = (0..240)
+            .map(|i| {
+                let t_s = f64::from(i) * 30.0;
+                let mib = if t_s < 3600.0 { t_s / 60.0 } else { 60.0 };
+                Sample {
+                    t_s,
+                    rss_kib: (mib * 1024.0) as u64,
+                    heap_kib: Some(1024),
+                    anon_kib: None,
+                    fds: 0,
+                    threads: 0,
+                    procs: 0,
+                    procs_rss_kib: 0,
+                    cycle: 0,
+                    smaps: None,
+                }
+            })
+            .collect();
+        let h = per_hour(&samples, 1440.0);
+        assert_eq!(h.len(), 2);
+        assert_eq!((h[0].from_s, h[0].to_s), (1440.0, 3600.0));
+        assert!((h[0].rss - 60.0).abs() < 0.5, "{}", h[0].rss);
+        assert!(h[1].rss.abs() < 0.5 && h[1].anon.is_none() && h[1].heap == Some(0.0));
+    }
 
     #[test]
     fn slope_is_per_hour_and_ignores_noise_around_a_flat_line() {

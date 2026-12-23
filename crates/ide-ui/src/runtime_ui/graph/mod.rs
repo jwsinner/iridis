@@ -67,7 +67,9 @@ const KEY_ZOOM: f32 = 1.25;
 const WHEEL_LINE: f32 = 20.;
 /// Margin around the graph when fitting it.
 const FIT_MARGIN: f32 = 32.;
-/// The graph opens fitted if that is at least this zoom, else at [`FIRST_ZOOM`].
+/// The graph opens fitted if that is at least this zoom. Else it opens as wide as the canvas
+/// if that is at least this zoom (the tree's depth in view, its breadth scrolls), else at
+/// [`FIRST_ZOOM`] from its top left (ADR 1065).
 const FIRST_ZOOM_MIN: f32 = 0.6;
 const FIRST_ZOOM: f32 = 0.8;
 const TOOLBAR_SEARCH_W: f32 = 200.;
@@ -306,6 +308,10 @@ pub struct GraphView {
     expanded_for: Option<u64>,
     /// The model before the current one: its buffers are the next build's.
     spare: GraphModel,
+    /// Per node, its index in the model a refresh replaced (`NONE`: new); and per node of
+    /// that model, whether one matched it (buffers kept between refreshes, ADR 1065).
+    matched: Vec<u32>,
+    kept: Vec<bool>,
     /// A worker is building the model of this tree (by pointer).
     building: Option<usize>,
     /// Bumped by every build made here: a worker's older result is dropped.
@@ -315,6 +321,9 @@ pub struct GraphView {
     /// The first view is taken again when that Expand All arrives (the tree, by pointer,
     /// it was sent on is replaced), unless the camera was moved in between.
     refit: Option<usize>,
+    /// The camera is the automatic first view, not moved by the user since: a change of the
+    /// canvas's size (the window, the docks, the inspector) takes the first view again.
+    cam_auto: bool,
     tidy: Tidy,
     laid: Option<(u64, Orientation, u64)>,
     target: Placement,
@@ -405,10 +414,13 @@ impl GraphView {
             auto_collapsed: Default::default(),
             expanded_for: None,
             spare: GraphModel::default(),
+            matched: Vec::new(),
+            kept: Vec::new(),
             building: None,
             generation: 0,
             intern: model::Intern::default(),
             refit: None,
+            cam_auto: false,
             tidy: Tidy::default(),
             laid: None,
             target: Placement::default(),
@@ -961,6 +973,7 @@ impl GraphView {
         if zoom > 0. {
             if f == 0 {
                 // Start at the top of the graph, at the phase's zoom.
+                self.cam_auto = false;
                 let b = self.shown.bounds;
                 self.cam.zoom = zoom;
                 self.cam.pan = Pt {
@@ -1139,13 +1152,13 @@ impl GraphView {
     fn adopt(&mut self, m: GraphModel, tree: &SupervisionTree, cx: &mut Context<Self>) {
         let t0 = Instant::now();
         let old = std::mem::replace(&mut self.model, m);
+        // Each node's index in the old model, in one ordered pass (ADR 1065).
+        self.model.match_old(&old, &mut self.matched);
         // Restarts seen by this refresh (same key, more restarts): flash them.
         let now = Instant::now();
         if !old.is_empty() {
-            for n in &self.model.nodes {
-                if let Some(o) = old.of_key(n.key).map(|i| &old.nodes[i as usize])
-                    && n.restarts > o.restarts
-                {
+            for (n, &o) in self.model.nodes.iter().zip(&self.matched) {
+                if o != NONE && n.restarts > old.nodes[o as usize].restarts {
                     self.flashes.push(Flash {
                         key: n.key,
                         start: now,
@@ -1158,8 +1171,16 @@ impl GraphView {
         }
         // Cards of nodes that left fade out where they were.
         if !old.is_empty() && old.structure != self.model.structure {
-            for (i, n) in old.nodes.iter().enumerate().skip(1) {
-                if self.model.of_key(n.key).is_none() && i < self.shown.x.len() {
+            // An old node no new one matched has left.
+            self.kept.clear();
+            self.kept.resize(old.len(), false);
+            for &o in &self.matched {
+                if o != NONE {
+                    self.kept[o as usize] = true;
+                }
+            }
+            for i in 1..old.len().min(self.shown.x.len()) {
+                if !self.kept[i] {
                     self.ghosts.push((self.shown.card(i as u32), now));
                 }
             }
@@ -1168,11 +1189,8 @@ impl GraphView {
             self.anim.from_x.clear();
             self.anim.from_y.clear();
             self.anim.fresh.clear();
-            for n in &self.model.nodes {
-                match old
-                    .of_key(n.key)
-                    .filter(|i| (*i as usize) < self.shown.x.len())
-                {
+            for &o in &self.matched {
+                match Some(o).filter(|&i| i != NONE && (i as usize) < self.shown.x.len()) {
                     Some(i) => {
                         self.anim.from_x.push(self.shown.x[i as usize]);
                         self.anim.from_y.push(self.shown.y[i as usize]);
@@ -1400,7 +1418,7 @@ impl GraphView {
         if fit.zoom >= FIRST_ZOOM_MIN {
             self.cam = fit;
         } else {
-            let z = FIRST_ZOOM;
+            let z = first_zoom(b.w, self.size.x);
             let m = FIT_MARGIN;
             let along = |size: f32, start: f32, len: f32| {
                 if len * z + 2. * m <= size {
@@ -1418,6 +1436,7 @@ impl GraphView {
             };
         }
         self.fitted = true;
+        self.cam_auto = true;
         if let Some(v) = self.sel {
             self.reveal(v);
         }
@@ -1427,7 +1446,13 @@ impl GraphView {
     pub fn resized(&mut self, size: Pt) {
         let changed = self.size != size;
         self.size = size;
-        if (!self.fitted || changed && self.cam.zoom <= 0.) && !self.model.is_empty() {
+        // A canvas that changed size under an automatic view (the first prepaint can come
+        // before the docks and the inspector have their widths) is fitted again; once the
+        // user has moved the camera, theirs stays. Only on a change of size: nothing on a
+        // refresh's path (ADR 1065).
+        if (!self.fitted || changed && (self.cam.zoom <= 0. || self.cam_auto))
+            && !self.model.is_empty()
+        {
             self.first_view();
         }
     }
@@ -1452,6 +1477,7 @@ impl GraphView {
 
     fn zoom_by(&mut self, f: f32, cx: &mut Context<Self>) {
         self.refit = None;
+        self.cam_auto = false;
         let at = Pt {
             x: self.size.x / 2.,
             y: self.size.y / 2.,
@@ -1987,6 +2013,7 @@ impl GraphView {
             match d.kind {
                 DragKind::Pan { pan0 } => {
                     self.refit = None;
+                    self.cam_auto = false;
                     self.cam.pan = Pt {
                         x: pan0.x + dx,
                         y: pan0.y + dy,
@@ -2070,6 +2097,7 @@ impl GraphView {
 
     pub fn scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         self.refit = None;
+        self.cam_auto = false;
         let at = self.local(ev.position);
         let zoom = ev.modifiers.secondary(cx) || ev.modifiers.control || !ev.delta.precise();
         if zoom {
@@ -2094,6 +2122,7 @@ impl GraphView {
 
     pub fn pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
         self.refit = None;
+        self.cam_auto = false;
         let at = self.local(ev.position);
         self.cam.zoom_at(1. + ev.delta, at);
         cx.notify();
@@ -2101,6 +2130,7 @@ impl GraphView {
 
     fn minimap_pan(&mut self, at: Pt) {
         self.refit = None;
+        self.cam_auto = false;
         if let Some(w) = self.paint.minimap_world(at) {
             self.cam.pan = Pt {
                 x: self.size.x / 2. - w.x * self.cam.zoom,
@@ -3092,5 +3122,33 @@ impl Render for GraphView {
                         None => menu,
                     }),
             )
+    }
+}
+
+/// The first view's zoom for a graph `w` wide that does not fit whole: as wide as a canvas
+/// `canvas` wide if that is at least [`FIRST_ZOOM_MIN`], at most [`FIRST_ZOOM`].
+fn first_zoom(w: f32, canvas: f32) -> f32 {
+    let across = (canvas - 2. * FIT_MARGIN).max(1.) / w.max(1.);
+    if across >= FIRST_ZOOM_MIN {
+        across.min(FIRST_ZOOM)
+    } else {
+        FIRST_ZOOM
+    }
+}
+
+#[cfg(test)]
+mod first_view_tests {
+    use super::{FIRST_ZOOM, FIT_MARGIN, first_zoom};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_tall_graph_opens_as_wide_as_the_canvas() {
+        // 1,016 wide in a 739 px canvas: 0.66, so every column is in view.
+        let z = first_zoom(1016., 739.);
+        assert!((z * 1016. + 2. * FIT_MARGIN - 739.).abs() < 0.5, "{z}");
+        // Narrow enough for reading distance: no closer than it.
+        assert_eq!(first_zoom(400., 739.), FIRST_ZOOM);
+        // Too wide to read across: reading distance from the top left.
+        assert_eq!(first_zoom(5000., 739.), FIRST_ZOOM);
     }
 }

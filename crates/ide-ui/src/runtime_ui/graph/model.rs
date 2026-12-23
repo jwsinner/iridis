@@ -158,6 +158,30 @@ impl GraphModel {
         self.by_key.get(&key).copied()
     }
 
+    /// Each of `self`'s nodes' index in `old` (`NONE` for a node `old` lacks), into `out`.
+    ///
+    /// Both models list their nodes in the tree's walk order, so a node is usually the one
+    /// after the last match: that guess is checked by key, and the key map is asked only
+    /// when it misses. A refresh of 10,000 nodes then makes one pass over both models in
+    /// order instead of three rounds of 10,000 map lookups (ADR 1065). Keys are unique
+    /// within a model, so the guess finds what [`of_key`](Self::of_key) would.
+    pub fn match_old(&self, old: &GraphModel, out: &mut Vec<u32>) {
+        out.clear();
+        out.reserve(self.nodes.len());
+        // The virtual root (node 0) is not in the key map: guesses start after it.
+        let mut next = 1usize;
+        for (v, n) in self.nodes.iter().enumerate() {
+            let i = match old.nodes.get(next) {
+                Some(o) if v != 0 && o.key == n.key => Some(next as u32),
+                _ => old.of_key(n.key),
+            };
+            if let Some(i) = i {
+                next = i as usize + 1;
+            }
+            out.push(i.unwrap_or(NONE));
+        }
+    }
+
     /// The node running `pid`.
     pub fn of_pid(&self, pid: PidKey) -> Option<u32> {
         self.by_pid.get(&pid).copied()
@@ -1084,6 +1108,48 @@ pub(crate) mod tests {
             times[times.len() - 1],
             cur.len()
         );
+    }
+
+    #[test]
+    fn match_old_finds_every_kept_node_and_only_those() {
+        // 300 workers, then 50 stopped from the middle and 50 started at the end (new
+        // PIDs): what a refresh round of the graph's measure driver does.
+        let mut t = lab(300);
+        let sup = t.children(t.top_supervisor("otp_lab").unwrap())[1];
+        let ws_key = {
+            let mut m = GraphModel::default();
+            build(&t, &ViewState::default(), &mut m);
+            m.nodes.iter().find(|n| n.group).unwrap().key
+        };
+        let mut v = ViewState::default();
+        v.pages.insert(ws_key, u32::MAX / PAGE);
+        let mut old = GraphModel::default();
+        build(&t, &v, &mut old);
+        t.begin_refresh();
+        let rows: Vec<(&str, u32, bool)> = (0..300u32)
+            .filter(|i| !(100..150).contains(i))
+            .map(|i| ("undefined", 1000 + i, false))
+            .chain((0..50).map(|i| ("undefined", 5000 + i, false)))
+            .collect();
+        t.apply_children(sup, Ok(children(&rows, 0)));
+        let mut new = GraphModel::default();
+        build_with(&t, &v, &mut new, &mut Intern::default());
+        assert_ne!(old.structure, new.structure);
+        let mut m = vec![7; 3];
+        new.match_old(&old, &mut m);
+        assert_eq!(m.len(), new.len());
+        for (i, n) in new.nodes.iter().enumerate() {
+            assert_eq!(m[i], old.of_key(n.key).unwrap_or(NONE), "node {i}");
+        }
+        // The 50 new workers, and the virtual root (not in the key map).
+        assert_eq!(m.iter().filter(|&&o| o == NONE).count(), 51);
+        // The same model matches itself one to one (the root, as by key, not at all); an
+        // empty one matches nothing.
+        old.match_old(&old, &mut m);
+        assert_eq!(m[0], NONE);
+        assert!(m.iter().enumerate().skip(1).all(|(i, &o)| o == i as u32));
+        new.match_old(&GraphModel::default(), &mut m);
+        assert!(m.iter().all(|&o| o == NONE));
     }
 
     #[test]

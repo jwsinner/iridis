@@ -355,6 +355,14 @@ unit = "count"
 threshold = 2.0
 note = "descendant processes at a cycle's end above the count after the warm-up (ADR 0625)"
 
+[[budget]]
+metric = "soak.anon_slope"
+fixture = "phoenix-with-deps"
+os = "linux"
+unit = "MiB"
+threshold = 64.0
+note = "IDE anonymous RSS growth per hour after the warm-up (least squares), Linux only; cargo xtask soak (ADRs 0625, 1060)"
+
 # Evaluate Selection (C-20; ADRs 0640, 0645, 0648): RuntimeClient::evaluate leaves the
 # IDE -> the decoded result (keeper made, first page of the value as a TermView). In the
 # running phoenix app (`mix phx.server` through the helper), the acceptance expression
