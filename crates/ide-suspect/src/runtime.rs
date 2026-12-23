@@ -759,11 +759,7 @@ fn protocol(a: &mut Analysis, e: &Exception<'_>, src: &dyn Sources) {
     {
         return;
     }
-    let repl = if protocol == "Enumerable" {
-        format!("{var} || {default}")
-    } else {
-        format!("{var} || {default}")
-    };
+    let repl = format!("{var} || {default}");
     a.fixes.push(QuickFix::edit(
         format!("Use `{repl}` for nil"),
         edit(
