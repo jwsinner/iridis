@@ -85,9 +85,13 @@ fn runner() -> ExUnitRunner {
 }
 
 fn request() -> RunRequest {
-    let mut loc = String::from(TEST_FILE);
+    request_for(TEST_FILE, TEST_LINE)
+}
+
+fn request_for(file: &str, line: u32) -> RunRequest {
+    let mut loc = String::from(file);
     loc.push(':');
-    loc.push_str(&TEST_LINE.to_string());
+    loc.push_str(&line.to_string());
     RunRequest::new(&shop().dir, [loc])
 }
 
@@ -104,9 +108,20 @@ struct Debugged {
     /// The helper's connection (the session's transport); kept open for the run.
     rt: Arc<std::sync::Mutex<Option<RuntimeSession>>>,
     started: Instant,
+    /// What the run sent while the test waited for a stop (kept for [`Debugged::finish`]).
+    tests: Vec<Event>,
+    output: String,
+    finished: Option<Outcome>,
+    /// Stops already returned by [`paused_at`] (process, line): one resumed a moment ago may
+    /// still be in the snapshot.
+    seen: Vec<(ide_debug::model::ProcessHandle, Option<u32>)>,
 }
 
 fn debug_run(bps: &[(&str, u32)]) -> Debugged {
+    debug_run_of(request(), bps)
+}
+
+fn debug_run_of(req: RunRequest, bps: &[(&str, u32)]) -> Debugged {
     let e = env();
     let tc = trusted_tc();
     let (session, ui) = start(&shop().dir);
@@ -123,7 +138,7 @@ fn debug_run(bps: &[(&str, u32)]) -> Debugged {
         ..RunOptions::default()
     };
     let started = Instant::now();
-    let run = runner().start(tc, request(), &opts).unwrap();
+    let run = runner().start(tc, req, &opts).unwrap();
     let rt = Arc::new(std::sync::Mutex::new(None));
     {
         let (session, rt) = (session.clone(), rt.clone());
@@ -139,6 +154,67 @@ fn debug_run(bps: &[(&str, u32)]) -> Debugged {
         _ui: ui,
         rt,
         started,
+        tests: Vec::new(),
+        output: String::new(),
+        finished: None,
+        seen: Vec::new(),
+    }
+}
+
+impl Debugged {
+    /// Takes what the run sent within `wait` (one event at most).
+    fn pump(&mut self, wait: Duration) {
+        if self.finished.is_some() {
+            std::thread::sleep(wait);
+            return;
+        }
+        match self.run.next_event(wait) {
+            Some(RunEvent::Finished(o)) => self.finished = Some(o),
+            Some(RunEvent::Test { event, .. }) => self.tests.push(*event),
+            Some(RunEvent::Output { bytes, .. }) => {
+                let t = String::from_utf8_lossy(&bytes);
+                eprint!("{t}");
+                self.output.push_str(&t);
+            }
+            _ => {}
+        }
+    }
+
+    /// The run's outcome and test events (those seen while waiting for stops included).
+    fn finish(&mut self, deadline: Duration) -> (Outcome, Vec<Event>) {
+        let end = Instant::now() + deadline;
+        while self.finished.is_none() {
+            assert!(Instant::now() < end, "the run did not finish");
+            self.pump(Duration::from_millis(200));
+        }
+        (self.finished.unwrap(), std::mem::take(&mut self.tests))
+    }
+
+    /// Fails the test now, saying why, with no VM left behind for the next test: the run
+    /// is cancelled and waited for before the panic.
+    fn fail(&mut self, why: String) -> ! {
+        let snap = self.session.snapshot();
+        self.run.canceller().cancel();
+        let end = Instant::now() + W;
+        while self.finished.is_none() && Instant::now() < end {
+            self.pump(Duration::from_millis(100));
+        }
+        let tail: String = {
+            let lines: Vec<&str> = self.output.lines().collect();
+            lines[lines.len().saturating_sub(40)..].join("\n")
+        };
+        panic!(
+            "{why} after {:.1} s (load {}); link {:?}; breakpoints {:?}; paused at {:?}; \
+             run output (last 40 lines):\n{tail}",
+            self.started.elapsed().as_secs_f64(),
+            load(),
+            snap.state,
+            snap.breakpoints,
+            snap.paused
+                .iter()
+                .map(|p| p.stop.paused.line)
+                .collect::<Vec<_>>()
+        )
     }
 }
 
@@ -201,7 +277,7 @@ fn breakpoints_in_the_test_body_and_the_controller_stop() {
     let (mut first_stop_ms, mut debug_ms) = (Vec::new(), Vec::new());
     for _ in 0..ROUNDS {
         let mut d = debug_run(&[(TEST_FILE, BODY_LINE), (CONTROLLER, CONTROLLER_LINE)]);
-        let p5 = paused_at_within(&d.session, BODY_LINE, T);
+        let p5 = paused_at(&mut d, BODY_LINE, T);
         first_stop_ms.push(d.started.elapsed().as_secs_f64() * 1e3);
         assert_eq!(
             p5.stop.text.get(p5.stop.paused.mfa.module),
@@ -220,14 +296,14 @@ fn breakpoints_in_the_test_body_and_the_controller_stop() {
             );
         }
         d.session.resume(p5.handle).unwrap();
-        let p7 = paused_at_within(&d.session, CONTROLLER_LINE, W);
+        let p7 = paused_at(&mut d, CONTROLLER_LINE, W);
         assert_eq!(
             p7.stop.text.get(p7.stop.paused.mfa.module),
             "Elixir.ShopWeb.ProductController"
         );
         d.session.resume(p7.handle).unwrap();
 
-        let (o, tests) = drain(&mut d.run, T);
+        let (o, tests) = d.finish(T);
         debug_ms.push(d.started.elapsed().as_secs_f64() * 1e3);
         assert_eq!(o, Outcome::Passed, "debug run");
         assert!(passed(&tests), "the result reaches the result stream");
@@ -250,7 +326,7 @@ fn cancel_while_paused_ends_the_run_and_the_vm() {
         return;
     }
     let mut d = debug_run(&[(TEST_FILE, BODY_LINE)]);
-    let p5 = paused_at_within(&d.session, BODY_LINE, T);
+    let p5 = paused_at(&mut d, BODY_LINE, T);
     let os_pid = lock(&d.rt)
         .as_ref()
         .map(|rs| rs.info().os_pid.clone())
@@ -263,7 +339,7 @@ fn cancel_while_paused_ends_the_run_and_the_vm() {
         matches!(s.state, LinkState::Detached | LinkState::Lost(_))
     });
     d.run.canceller().cancel();
-    let (o, _) = drain(&mut d.run, T);
+    let (o, _) = d.finish(T);
     let stop_ms = t.elapsed().as_secs_f64() * 1e3;
     assert_eq!(o, Outcome::Cancelled);
     drop(lock(&d.rt).take());
@@ -275,6 +351,41 @@ fn cancel_while_paused_ends_the_run_and_the_vm() {
     let _ = p5;
 }
 
+/// `assert_receive` in a debug run (ADR 0985): the test waits for a message from a process
+/// that is paused at a breakpoint, well past ExUnit's 100 ms default; once resumed, the
+/// message comes and the test passes. Before, it failed at 100 ms while the sender was
+/// paused.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn assert_receive_waits_while_the_sender_is_paused() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    const FILE: &str = "test/shop_web/iridis_receive_test.exs";
+    const SEND_LINE: u32 = 7;
+    const TEST_AT: u32 = 10;
+    std::fs::copy(
+        repo().join("crates/ide-debug/tests/support/receive_test.exs"),
+        source(FILE),
+    )
+    .unwrap();
+    let mut d = debug_run_of(request_for(FILE, TEST_AT), &[(FILE, SEND_LINE)]);
+    let p = paused_at(&mut d, SEND_LINE, T);
+    // The test process is in `assert_receive` all this time.
+    std::thread::sleep(Duration::from_millis(1500));
+    d.session.resume(p.handle).unwrap();
+    let (o, tests) = d.finish(T);
+    drop(lock(&d.rt).take());
+    let _ = std::fs::remove_file(source(FILE));
+    assert_eq!(o, Outcome::Passed, "debug run: {}", d.output);
+    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+        if r.id.name.contains("assert_receive waits") && r.state == TestState::Passed)));
+    eprintln!(
+        "dbg08: assert_receive waited 1.5 s for a paused sender and passed; load {}",
+        load()
+    );
+}
+
 fn vm_alive(os_pid: &str) -> bool {
     if cfg!(target_os = "linux") {
         Path::new("/proc").join(os_pid).exists()
@@ -283,23 +394,51 @@ fn vm_alive(os_pid: &str) -> bool {
     }
 }
 
-fn paused_at_within(s: &DebugSession, line: u32, within: Duration) -> ide_debug::model::Paused {
-    let snap = wait_for(s, within, |snap| {
-        snap.paused
+/// The stop at `line`, waited for at most `within`. Fails at once, saying why, when the run
+/// can no longer stop there: it ended, the VM went away, the test's barrier gave up (its
+/// stderr line), or a process stopped at another line first (the breakpoint at `line` was
+/// not armed when its code ran).
+fn paused_at(d: &mut Debugged, line: u32, within: Duration) -> ide_debug::model::Paused {
+    let end = Instant::now() + within;
+    loop {
+        let snap = d.session.snapshot();
+        let fresh = |p: &&ide_debug::model::Paused| {
+            !p.resuming && !d.seen.contains(&(p.handle, p.stop.paused.line))
+        };
+        if let Some(p) = snap
+            .paused
             .iter()
-            .any(|p| p.stop.paused.line == Some(line) && !p.resuming)
-    })
-    .unwrap_or_else(|snap| {
-        panic!(
-            "no stop at line {line}: {:?}; breakpoints {:?}",
-            snap.state, snap.breakpoints
-        )
-    });
-    snap.paused
-        .iter()
-        .find(|p| p.stop.paused.line == Some(line) && !p.resuming)
-        .unwrap()
-        .clone()
+            .filter(fresh)
+            .find(|p| p.stop.paused.line == Some(line))
+        {
+            d.seen.push((p.handle, p.stop.paused.line));
+            return p.clone();
+        }
+        if let Some(p) = snap.paused.iter().find(fresh) {
+            d.fail(format!(
+                "stopped at line {:?} while waiting for line {line}: the breakpoint at {line} \
+                 was not armed when its code ran",
+                p.stop.paused.line
+            ));
+        }
+        if let LinkState::Lost(why) = &snap.state {
+            let why = why.clone();
+            d.fail(format!("no stop at line {line}: the link was lost ({why})"));
+        }
+        if let Some(o) = d.finished {
+            d.fail(format!(
+                "no stop at line {line}: the run ended first ({o:?})"
+            ));
+        }
+        if let Some(l) = d.output.lines().find(|l| l.starts_with("Iridis: ")) {
+            let l = l.to_owned();
+            d.fail(format!("no stop at line {line}: the barrier gave up ({l})"));
+        }
+        if Instant::now() >= end {
+            d.fail(format!("no stop at line {line} within {within:?}"));
+        }
+        d.pump(Duration::from_millis(20));
+    }
 }
 
 /// The run dock's own Stop cancels without detaching: the VM still ends (SIGTERM, then
@@ -311,14 +450,14 @@ fn cancel_while_paused_without_detach_leaves_no_vm() {
         return;
     }
     let mut d = debug_run(&[(TEST_FILE, BODY_LINE)]);
-    let _p5 = paused_at_within(&d.session, BODY_LINE, T);
+    let _p5 = paused_at(&mut d, BODY_LINE, T);
     let os_pid = lock(&d.rt)
         .as_ref()
         .map(|rs| rs.info().os_pid.clone())
         .expect("attached");
     let t = Instant::now();
     d.run.canceller().cancel();
-    let (o, _) = drain(&mut d.run, T);
+    let (o, _) = d.finish(T);
     let stop_ms = t.elapsed().as_secs_f64() * 1e3;
     assert_eq!(o, Outcome::Cancelled);
     drop(lock(&d.rt).take());

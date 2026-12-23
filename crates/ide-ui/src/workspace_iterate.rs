@@ -265,8 +265,14 @@ impl Workspace {
         }
     }
 
-    /// A file was saved: every session's pending changes.
-    pub(super) fn iterate_saved(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    /// A file was saved (its write finished at `written`): every session's pending
+    /// changes.
+    pub(super) fn iterate_saved(
+        &mut self,
+        path: &std::path::Path,
+        written: Instant,
+        cx: &mut Context<Self>,
+    ) {
         if self.iterate.sessions.is_empty() {
             return;
         }
@@ -274,9 +280,8 @@ impl Workspace {
             return;
         };
         let kind = reload::save_kind(&root, path);
-        let now = Instant::now();
         for s in &mut self.iterate.sessions {
-            s.iter.saved(kind, now);
+            s.iter.saved(kind, written);
         }
         self.iterate_refresh(cx);
     }

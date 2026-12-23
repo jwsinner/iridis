@@ -142,7 +142,8 @@ fn state_mark(b: &Breakpoint) -> Mark {
         BpState::Sending => Mark::Pending,
         BpState::Failed(_) => Mark::Failed,
         BpState::Resolved { status, line, .. } => match status {
-            Status::Verified if *line == Some(b.line) || line.is_none() => Mark::Verified,
+            // The engine's line is the VM's (`armed`); an edit may have moved `line` since.
+            Status::Verified if *line == Some(b.armed) || line.is_none() => Mark::Verified,
             Status::Verified | Status::Moved => Mark::Moved,
             Status::Pending => Mark::Pending,
             Status::Unverified | Status::Unresolved | Status::Unknown => Mark::Unverified,
@@ -178,7 +179,9 @@ pub fn marks_for(
         if m == Mark::Moved
             && let BpState::Resolved { line: Some(at), .. } = b.state
         {
-            out.push((at.saturating_sub(1) as usize, Mark::MovedHere));
+            // Where it stops, moved by the same unsaved edits as the breakpoint (ADR 0984).
+            let at = (at as i64 + b.line as i64 - b.armed as i64).max(1) as usize;
+            out.push((at - 1, Mark::MovedHere));
         }
     }
     for p in snap.paused.iter().filter(|p| Some(p.handle) != sel) {
@@ -284,7 +287,17 @@ fn state_tooltip(snap: &DebugSnapshot, b: &Breakpoint) -> String {
             .find(|p| p.handle.pid == pid)
             .map(|p| super::process_label(p).0)
     });
-    match &b.state {
+    // An unsaved edit moved it (ADR 0984): the VM still runs the saved code.
+    let moved = if b.line != b.armed && !matches!(b.state, BpState::Unarmed) {
+        format!(
+            "\nMoved with your edit from line {}: armed here when you save",
+            b.armed
+        )
+    } else {
+        String::new()
+    };
+    let shown = |at: u32| (at as i64 + b.line as i64 - b.armed as i64).max(1);
+    let t = match &b.state {
         BpState::Unarmed => format!(
             "Breakpoint in {}{scope}. Arms when you Debug the app.",
             present::module_name(snap.module(b.module))
@@ -296,13 +309,14 @@ fn state_tooltip(snap: &DebugSnapshot, b: &Breakpoint) -> String {
             line: at,
             reason,
         } => match (status, at) {
-            (Status::Verified, Some(at)) if *at == b.line => format!(
+            (Status::Verified, Some(at)) if *at == b.armed => format!(
                 "Breakpoint in {}{hits}{scope}",
                 func.as_deref().unwrap_or("this function")
             ),
-            (Status::Verified | Status::Moved, Some(at)) => {
-                format!("Breakpoint moved to line {at}, the next line with code{hits}{scope}")
-            }
+            (Status::Verified | Status::Moved, Some(at)) => format!(
+                "Breakpoint moved to line {}, the next line with code{hits}{scope}",
+                shown(*at)
+            ),
             (Status::Pending, _) => {
                 present::unverified_reason(reason.as_deref().unwrap_or("old_code_in_use"))
                     .into_owned()
@@ -312,7 +326,8 @@ fn state_tooltip(snap: &DebugSnapshot, b: &Breakpoint) -> String {
                 present::unverified_reason(reason.as_deref().unwrap_or("unknown"))
             ),
         },
-    }
+    };
+    t + &moved
 }
 
 /// The debugger's gutter glyphs, drawn for Iridis (24-unit grid like the Lucide set; only

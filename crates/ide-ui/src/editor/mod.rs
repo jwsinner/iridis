@@ -213,8 +213,16 @@ pub enum EditorsEvent {
     /// An open Elixir file's symbols were refreshed after an edit (typing paused or its full
     /// parse landed): the Application view patches that file.
     Outline(PathBuf, FileOutline),
-    /// A file was written to disk by a save (re-probe triggers: ADR 0134).
-    Saved(PathBuf),
+    /// A file was written to disk by a save (re-probe triggers: ADR 0134), with the instant
+    /// the write finished, read on the thread that wrote it (the reload badge orders the
+    /// save against the VM's compile by it; ADR 0982).
+    Saved(PathBuf, Instant),
+    /// Lines were added or removed in front of breakpoints of this open file: the marks
+    /// moved; the debug session moves its breakpoints too (ADR 0984).
+    BreakpointLines(PathBuf, Vec<ide_debug::lines::LineEdit>),
+    /// An open file's unsaved edits were thrown away (reloaded from disk, closed without
+    /// saving): breakpoints they moved go back to the saved lines (ADR 0984).
+    EditsDiscarded(PathBuf),
     /// The Problems store changed (C-04).
     Problems,
     /// Find-references results: the symbol and its locations.
@@ -1019,6 +1027,7 @@ impl Editors {
             self.git_follow_edits(ix, ev.edits(), cx);
         }
         self.blame_follow_edits(ix, ev.edits());
+        self.debug_follow_edits(ix, ev.edits(), cx);
         if snippet && let [(e, after)] = ev.edits() {
             let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
             self.select_snippet_placeholder(ix, e.start_byte, &inserted, cx);
@@ -1595,9 +1604,9 @@ impl Editors {
         crate::perf::mark(crate::perf::Phase::SaveIssued);
         let issued = Instant::now();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
+            let (result, written) = cx
                 .background_executor()
-                .spawn(async move { job.run() })
+                .spawn(async move { (job.run(), Instant::now()) })
                 .await;
             this.update_in(cx, |this, window, cx| this.save_ended(doc_id, window, cx))
                 .ok();
@@ -1619,7 +1628,7 @@ impl Editors {
                         this.lsp_saved(ix, issued);
                         let tab = &this.tabs[ix];
                         cx.emit(EditorsEvent::DirtyChanged);
-                        cx.emit(EditorsEvent::Saved(saved));
+                        cx.emit(EditorsEvent::Saved(saved, written));
                         cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
                         cx.notify();
                         if then_close.is_some() && !this.tabs[ix].dirty {
@@ -1738,6 +1747,7 @@ impl Editors {
                 self.lint_reloaded(ix, cx);
                 self.apply_diags(ix, cx);
                 self.git_rediff(ix, cx);
+                cx.emit(EditorsEvent::EditsDiscarded(self.tabs[ix].path.clone()));
                 cx.emit(EditorsEvent::DirtyChanged);
                 cx.notify();
             }
@@ -1986,6 +1996,9 @@ impl Editors {
         let doc = self.tabs[ix].doc;
         self.drop_entries_of(doc);
         let tab = self.tabs.remove(ix);
+        if tab.dirty {
+            cx.emit(EditorsEvent::EditsDiscarded(tab.path.clone()));
+        }
         // Closing deletes the document's recovery snapshot.
         self.store.close(tab.doc);
         drop(tab);
@@ -2044,7 +2057,7 @@ impl Editors {
                     tab.disk_version = Some(v);
                     let path = tab.path.clone();
                     self.lsp_saved(ix, issued);
-                    cx.emit(EditorsEvent::Saved(path));
+                    cx.emit(EditorsEvent::Saved(path, Instant::now()));
                 }
                 Err(e) => {
                     log::warn!("save {:?}: {e}", tab.path);

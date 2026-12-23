@@ -11,6 +11,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ide_debug::decode::Status;
+use ide_debug::lines::LineEdit;
+use ide_debug::model::Command;
 use ide_debug::model::{BpState, CommandError, DebugSnapshot, LinkState, Rearm, SourceCheck};
 use ide_debug::session::{DebugSession, SessionConfig, wait_for};
 use ide_debug::wire::{MessageTarget, Scope, event, method};
@@ -408,6 +410,131 @@ fn clearing_a_breakpoint_in_flight_clears_it_in_the_engine() {
     std::thread::sleep(Duration::from_millis(50));
     let s = d.snapshot();
     assert!(s.breakpoints.is_empty(), "{:?}", s.breakpoints);
+    drop(rs);
+}
+
+/// Breakpoints follow line edits (ADR 0984): the store moves at once and nothing is sent;
+/// the save clears each moved one at its old line and sets it at the new one; the
+/// engine's answers about the old line still reach it before the save.
+#[test]
+fn breakpoints_follow_line_edits_and_are_rearmed_on_save() {
+    let (mut rs, mut f) = attach();
+    let d = session();
+    d.set_breakpoint(FILE, 7, CTRL, Scope::Any).unwrap();
+    d.set_breakpoint(FILE, 12, CTRL, Scope::Any).unwrap();
+    d.bind_session(&mut rs).unwrap();
+    arm(
+        &mut f,
+        &[(7, Some(7), "verified"), (12, Some(12), "verified")],
+    );
+    until(&d, "armed", |s| {
+        resolved(s, 12).is_some() && resolved(s, 7).is_some()
+    });
+    // Two lines added above line 7 (Enter twice at the end of row 2).
+    let edits = vec![LineEdit {
+        start: 2,
+        before_code: false,
+        old_end: 2,
+        new_end: 4,
+    }];
+    d.command(Command::ShiftLines {
+        file: FILE.into(),
+        edits,
+    })
+    .unwrap();
+    let s = until(&d, "moved", |s| {
+        resolved(s, 9).is_some() && resolved(s, 14).is_some()
+    });
+    assert!(s.breakpoint_at(Path::new(FILE), 7).is_none());
+    let b = s.breakpoint_at(Path::new(FILE), 9).unwrap();
+    assert_eq!((b.line, b.armed), (9, 7));
+    // Unsaved: the VM still runs the old code, so the engine keeps line 7 and its events
+    // about line 7 are this breakpoint's.
+    f.event(event::BREAKPOINT_RESOLVED, &bp(CTRL, 7, Some(8), "moved"));
+    until(&d, "event on the old line", |s| {
+        resolved(s, 9) == Some((Status::Moved, Some(8)))
+    });
+    assert!(
+        f.req_within(Duration::from_millis(200)).is_none(),
+        "nothing is sent before the save"
+    );
+    // Saved: cleared at 7 and 12, set at 9 and 14.
+    d.command(Command::FileSaved(FILE.into())).unwrap();
+    let mut cleared = Vec::new();
+    let mut set = Vec::new();
+    for _ in 0..4 {
+        let r = f.req().expect("a request");
+        let t = TermTree::decode(&r.payload).unwrap();
+        let line = t.as_int(t.map_get(t.root(), "line").unwrap()).unwrap();
+        match r.method {
+            method::BREAKPOINT_CLEAR => {
+                cleared.push(line);
+                f.ok(
+                    r.id,
+                    &m(vec![("cleared", a("true")), ("restored", a("false"))]),
+                );
+            }
+            method::BREAKPOINT_SET => {
+                set.push(line);
+                f.ok(r.id, &bp(CTRL, line, Some(line), "verified"));
+            }
+            other => panic!("unexpected method {other:#x}"),
+        }
+    }
+    cleared.sort_unstable();
+    set.sort_unstable();
+    assert_eq!((cleared, set), (vec![7, 12], vec![9, 14]));
+    let s = until(&d, "re-armed", |s| {
+        resolved(s, 9) == Some((Status::Verified, Some(9)))
+            && resolved(s, 14) == Some((Status::Verified, Some(14)))
+    });
+    let b = s.breakpoint_at(Path::new(FILE), 14).unwrap();
+    assert_eq!(b.armed, 14);
+    // A second save with nothing moved sends nothing.
+    d.command(Command::FileSaved(FILE.into())).unwrap();
+    assert!(f.req_within(Duration::from_millis(200)).is_none());
+
+    // Lines deleted between two breakpoints put both on one line: one stays, and the
+    // other is cleared where the engine holds it.
+    d.command(Command::ShiftLines {
+        file: FILE.into(),
+        edits: vec![LineEdit {
+            start: 8,
+            before_code: true,
+            old_end: 13,
+            new_end: 8,
+        }],
+    })
+    .unwrap();
+    let s = until(&d, "merged", |s| s.breakpoints.len() == 1);
+    assert_eq!(s.breakpoints[0].line, 9);
+    let r = f.expect(method::BREAKPOINT_CLEAR);
+    let t = TermTree::decode(&r.payload).unwrap();
+    assert_eq!(t.as_int(t.map_get(t.root(), "line").unwrap()), Some(14));
+    f.ok(
+        r.id,
+        &m(vec![("cleared", a("true")), ("restored", a("false"))]),
+    );
+
+    // Reverted: back to the engine's lines, nothing sent.
+    d.command(Command::ShiftLines {
+        file: FILE.into(),
+        edits: vec![LineEdit {
+            start: 0,
+            before_code: true,
+            old_end: 0,
+            new_end: 3,
+        }],
+    })
+    .unwrap();
+    until(&d, "moved down", |s| {
+        s.breakpoints.first().is_some_and(|b| b.line == 12)
+    });
+    d.command(Command::FileReverted(FILE.into())).unwrap();
+    until(&d, "reverted", |s| {
+        s.breakpoints.first().is_some_and(|b| b.line == 9)
+    });
+    assert!(f.req_within(Duration::from_millis(200)).is_none());
     drop(rs);
 }
 

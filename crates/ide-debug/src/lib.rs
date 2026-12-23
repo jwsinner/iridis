@@ -42,6 +42,7 @@
 
 pub mod decode;
 pub mod features;
+pub mod lines;
 pub mod locate;
 pub mod model;
 pub mod pattern;

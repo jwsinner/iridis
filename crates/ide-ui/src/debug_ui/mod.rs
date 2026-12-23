@@ -427,6 +427,32 @@ impl DebugService {
         self.command(r, cx);
     }
 
+    /// Lines moved in the open `file` (ADR 0984): its breakpoints follow, if it has any.
+    pub fn breakpoint_lines(&mut self, file: PathBuf, edits: Vec<ide_debug::lines::LineEdit>) {
+        if let Some(s) = self.session.as_ref() {
+            let _ = s.command(ide_debug::model::Command::ShiftLines { file, edits });
+        }
+    }
+
+    /// `file` was saved: breakpoints its edits moved are armed again at their new lines.
+    pub fn file_saved(&mut self, file: &Path) {
+        if let Some(s) = self.session.as_ref()
+            && !self.snap.breakpoints.is_empty()
+        {
+            // The model checks the lines: the snapshot may not show a move sent just now.
+            let _ = s.command(ide_debug::model::Command::FileSaved(file.to_path_buf()));
+        }
+    }
+
+    /// `file`'s unsaved edits were thrown away: its breakpoints go back to the saved lines.
+    pub fn file_reverted(&mut self, file: &Path) {
+        if let Some(s) = self.session.as_ref()
+            && !self.snap.breakpoints.is_empty()
+        {
+            let _ = s.command(ide_debug::model::Command::FileReverted(file.to_path_buf()));
+        }
+    }
+
     /// Removes every breakpoint.
     pub fn clear_all_breakpoints(&mut self, cx: &mut Context<Self>) {
         let all: Vec<(PathBuf, u32)> = self
