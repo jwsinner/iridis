@@ -26,7 +26,7 @@ const OUT: &str = "docs/alpha/known-limitations.md";
 
 /// Ticket series a tester sees: editing (B), workflow (C), tests (D), runtime (E),
 /// debugger (DBG) and the design pass (U).
-const USER_FACING: &[&str] = &["B", "C", "D", "E", "DBG", "U"];
+const USER_FACING: &[&str] = &["B", "C", "D", "E", "DBG", "U", "V", "N", "O"];
 
 /// Internal tickets whose open items are product limitations all the same: F-03a's
 /// journeys, crash cases and soak record what they found but did not fix.

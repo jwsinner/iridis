@@ -64,11 +64,15 @@ impl TabSync {
 /// One diagnostic in an open document, in byte offsets of its current text.
 #[derive(Clone, Debug)]
 pub(super) struct Diag {
-    range: std::ops::Range<usize>,
+    pub(super) range: std::ops::Range<usize>,
     severity: Severity,
-    message: SharedString,
+    pub(super) message: SharedString,
     source: Option<SharedString>,
     code: Option<SharedString>,
+    /// The popover text with the plain-language explanation (N-01; ADR 0696): `None`
+    /// until the popover first shows this diagnostic, then `Some(None)` when there is
+    /// nothing to add. Never computed on the diagnostics path.
+    pub(super) explained: Option<Option<SharedString>>,
 }
 
 /// Gutter icons of one tab: the worst diagnostic severity per line and the test markers
@@ -633,6 +637,7 @@ impl Editors {
                     message: d.message.clone().into(),
                     source: d.source.clone().map(Into::into),
                     code: d.code.clone().map(Into::into),
+                    explained: None,
                 })
                 .collect();
             diags.sort_by_key(|d| (d.range.start, d.range.end));
@@ -738,6 +743,7 @@ impl Editors {
                     message: d.message.clone().into(),
                     source: d.source.clone().map(Into::into),
                     code: d.code.clone().map(Into::into),
+                    explained: None,
                 }
             })
             .collect();
@@ -776,9 +782,13 @@ impl Editors {
                 for d in diags {
                     let a = doc.pos_chars(d.range.start);
                     let b = doc.pos_chars(d.range.end);
+                    let message = match &d.explained {
+                        Some(Some(md)) => md.clone(),
+                        _ => d.message.clone(),
+                    };
                     let mut g = EditorDiagnostic::new(
                         Position::new(a.line, a.col)..Position::new(b.line, b.col),
-                        d.message.clone(),
+                        message,
                     )
                     .with_severity(editor_severity(d.severity));
                     if let Some(src) = &d.source {

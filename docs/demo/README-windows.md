@@ -469,7 +469,7 @@ Please check on Windows:
     ![Run All disabled in restricted mode](img/tests-run-disabled-untrusted.png)
   - **Test results.** Click a failed test to open **TEST RESULTS** in the bottom panel: the
     test, its file and line (click to open), duration and seed; the assertion's code; the
-    **Expected (left)** and **Actual (right)** values with the parts that differ highlighted;
+    **left** and **right** values (ExUnit's words) with the parts that differ highlighted;
     the stack frames (your project's frames bold and clickable, dependency frames clickable
     when the file exists, Elixir/OTP dimmed); the log and console output captured while it
     ran. **Rerun test (seed N)** and **Rerun original run** reuse the seed (hover for the exact
@@ -981,6 +981,61 @@ Please check on Windows:
 9. Open a copy of the fixture that you do not trust and press **Ctrl+Shift+Enter**: the card says
    the folder is not trusted, and nothing runs (no new `erl.exe` process).
 10. Tell us how this compares with evaluating in the IntelliJ or VS Code debug console.
+
+## Learn while you work (N-01)
+
+For people new to Elixir: a practice project, plain-language explanations of common
+errors, and a sheet of the keys that work where you are. If you come from Neovim, start
+with `docs/alpha/neovim.md`.
+
+- **Learn Elixir project:** *File → New Project* has a **Learn Elixir** card below the
+  generators. It writes a small project with eight exercises: pattern matching, guards,
+  pipes, maps, structs, `with`, a GenServer and, with **Phoenix route exercise** checked,
+  a Phoenix route. Each exercise is a failing test. The project needs no network; the
+  Phoenix exercise uses the packages already in your Hex cache.
+- **Progress:** TESTS shows **Learn Elixir · N of 8 solved** with a bar. Click it for
+  the list: each exercise with its state, and links to its guide and API pages. Click
+  an exercise to open the file to edit.
+- **In plain words:** hold the mouse over an error's squiggle. Below the compiler's
+  message, the popover explains it in a short paragraph, with links. When the compiler
+  suggested the fix (a misspelled function, a missing alias, an unused variable), it
+  shows the line before and after: press **Alt+Enter** (*Apply Suggested Fix*)
+  to apply it. A failed test with one of these errors gets the same note in TEST
+  RESULTS. The assertion's values are now labelled **left** and **right**, as ExUnit
+  labels them.
+- **Keys for This View:** press **?** in a list or panel, or **Ctrl+K Ctrl+S**
+  anywhere (in the editor `?` types a `?`). The sheet lists the keys for where the focus
+  is, then those that work everywhere, from your keymap as it is now.
+- **First-run sheet:** a **New to Elixir?** section points at the Learn Elixir project,
+  the macro viewer, Evaluate Selection and the runtime view.
+
+Please check on your Windows PC:
+1. *File → New Project*, click **Learn Elixir**. The name becomes `learn_elixir`.
+   Leave **Phoenix route exercise** checked if it is enabled. Click **Create**. The
+   project opens with `README.md` and `lib/learn_elixir/patterns.ex` in tabs. With
+   Phoenix, dependencies are fetched first.
+2. Open TESTS. It shows **Learn Elixir · 0 of 8 solved** (7 without Phoenix). Click
+   **Run All**. Every exercise fails. Click a failed test: TEST RESULTS says
+   "exercise 1 (Pattern matching) is not solved yet", the file to edit and the guide.
+3. In `patterns.ex`, replace the body of `greet/1` with
+   `def greet(%{name: name}), do: "Hello, #{name}!"`. Write `swap/1` and `first/1` the
+   same way, using the hints in the file. Save, then run the file's tests again
+   (the ▷ in the gutter). The strip says **1 of 8 solved**, and exercise 1 has a green
+   check.
+4. In any function, type `String.upcse("a")` and save. Hold the mouse over the
+   squiggle: the popover says **In plain words: `String.upcse/1` doesn't exist**, and
+   shows the line before and after. Put the cursor on that line and press
+   **Alt+Enter**: it becomes `String.upcase("a")`, and
+   **Ctrl+Z** undoes it in one step.
+5. Type `x = 1` in a function and save: the unused-variable warning explains itself and
+   offers `_x`. Delete an `end` and save: the explanation says a `do` lost its `end` and where to look.
+6. In a test, write `expected = 1` and then `assert ^expected = 2`. Run it: TEST
+   RESULTS shows an **In plain words** note about the pinned variable under the
+   assertion.
+7. Click in the Files tree and press **?**: the sheet is titled **Keys for Files** and
+   lists F2, Delete and the workspace keys. Press **Ctrl+K Ctrl+S** in the
+   editor: **Keys for Editor**.
+8. Read `docs/alpha/neovim.md` and tell us what is wrong or missing.
 
 ## Help, Export Diagnostics and the first-run sheet (F-05a)
 

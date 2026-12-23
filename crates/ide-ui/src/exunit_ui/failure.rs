@@ -34,11 +34,13 @@ pub enum PanelAction {
     Copy(SharedString, &'static str),
 }
 
-/// Renders `v`; `act` turns a panel action into a click handler.
+/// Renders `v`; `act` turns a panel action into a click handler. `notes` are the plain-
+/// language explanations of `v.failures`, by index (N-01; empty until they are made).
 pub fn render(
     v: &FailureView,
     act: &dyn Fn(PanelAction) -> Handler,
     trusted_reason: Option<&SharedString>,
+    notes: &[Option<crate::learn_ui::explain::FailureNote>],
     cx: &App,
 ) -> AnyElement {
     let t = cx.theme();
@@ -243,19 +245,11 @@ pub fn render(
                 }
                 DiffStatus::NoValues => None,
             };
+            // ExUnit's own words: which side is expected depends on how the test was
+            // written (`assert actual == expected` is the usual order; ADR 0698).
             for (label, val, spans, bg) in [
-                (
-                    "Expected (left)",
-                    &a.assertion.left,
-                    &a.diff.left,
-                    changed_bg,
-                ),
-                (
-                    "Actual (right)",
-                    &a.assertion.right,
-                    &a.diff.right,
-                    changed_bg_right,
-                ),
+                ("left", &a.assertion.left, &a.diff.left, changed_bg),
+                ("right", &a.assertion.right, &a.diff.right, changed_bg_right),
             ] {
                 if let Some(val) = val {
                     fb = fb.child(div().text_small().text_color(muted).child(label));
@@ -278,6 +272,9 @@ pub fn render(
                     .child("ExUnit's report:"),
             );
             fb = fb.child(code_block(&mono, border, text.clone().into(), Vec::new()));
+        }
+        if let Some(Some(note)) = notes.get(fi) {
+            fb = fb.child(crate::learn_ui::explain::note_card(fi, note, cx));
         }
         // Frames by side.
         if !f.frames.is_empty() {

@@ -56,6 +56,16 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
 - **Runtime view.** Browse the running app's supervision tree and process table, which
   update incrementally, and inspect a process's state. Jump from a process to its
   source.
+- **Evaluate and trace in the running app.** Select an expression and press
+  Ctrl+Shift+Enter (⇧⌘↩) to evaluate it in your running app or IEx; the result appears
+  under the code. Trace Calls records each call to a function, with its arguments, result
+  and caller, and stops by itself after 100 calls or 30 seconds.
+- **New to Elixir?** New Project → Learn Elixir creates a small project of eight
+  exercises (patterns, guards, pipes, maps, structs, `with`, a GenServer and, optionally, a
+  Phoenix route) as failing tests; TESTS shows how many you've solved. Common errors
+  carry a plain-language explanation in the problem popover and under each test failure,
+  and Alt+Enter (⌥↩) applies a safe fix where there is one. Press `?` for the keys of the
+  view you're in. Coming from Neovim? See [neovim.md](neovim.md).
 - **Generators, previewed.** `phx.gen.*`, `ecto.gen.migration` and Igniter tasks run on a
   scratch copy first. You see the diff, untick files you don't want, and apply the rest
   as one undoable step.
@@ -74,9 +84,7 @@ The full list, generated from our tickets, is in
 
 - **Builds are not signed.** On macOS, right-click the app and choose Open the first time.
   On Windows, SmartScreen asks once.
-- **Not in this alpha:** evaluating a selection inside the running app and call tracing;
-  debugging a running app or remote nodes; and some line-mapping cases (one-line funs,
-  pipeline stages).
+- **Not in this alpha:** attaching the debugger to remote nodes.
 - **Checked on Linux first.** Many features have been tested on Linux and are waiting
   for their macOS and Windows checks. Please report anything that behaves differently on
   your platform.

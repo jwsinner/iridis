@@ -233,6 +233,7 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
             .filter(|(_, k)| !k.is_empty())
             .collect(),
     );
+    let learning = crate::learn_ui::first_run::Learning::read(cx);
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
         let p = *design::colors(cx);
         let hero = div()
@@ -319,6 +320,7 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
                             .child(design::ui::section_label("What's New", cx))
                             .child(features),
                     )
+                    .child(learning.render(cx))
                     .child(
                         div()
                             .flex()

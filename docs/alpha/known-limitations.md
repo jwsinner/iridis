@@ -6,6 +6,15 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
+- Vim mode: modal editing that a Neovim user accepts [V-01]
+- Bring your Neovim: import mappings, leader and options [V-02]
+- Editor split groups [B-07]
+- Interactive supervision graph [E-06]
+- Readable output: errors, crash reports and logs without the flood [O-01]
+- Actionable errors: jump to the suspect line, offer the fix [O-02]
+- Git: stage, commit, blame, branches [C-09b]
+- Credo and Dialyzer in Problems [C-22]
+- Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
 - Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 - Attach to remote and distributed nodes [DBG-11]
@@ -21,6 +30,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Safe refactoring: rename and restructure with preview [C-19]
 - Evaluate and trace in the running app [C-20]
 - Debugger polish from DBG-05/07/10 [DBG-13]
+- New to Elixir: learn while you work [N-01]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
@@ -35,6 +45,11 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 ### Debugger polish from DBG-05/07/10 [DBG-13]
 
 - In a short Watches panel, the empty state and the rows overlap the input. This was there before DBG-13.
+
+### New to Elixir: learn while you work [N-01]
+
+- The Problems panel shows no explanations yet; only the popover and TEST RESULTS do.
+- `?` is not bound inside the editor. V-01's normal mode decides there.
 
 ### End-to-end journeys, soak and crash recovery [F-03a]
 

@@ -22,6 +22,7 @@
 //! Core logic lives in `ide_mix::new_project` (UI-free, tested); this module is the form.
 
 mod catalog;
+mod learn;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -69,6 +70,8 @@ pub enum NewProjectEvent {
         fetch: bool,
         /// One line for the status bar.
         summary: SharedString,
+        /// Files to open once the folder is open, the last one active (N-01).
+        open: Vec<PathBuf>,
     },
 }
 
@@ -178,6 +181,11 @@ enum Run {
 pub struct NewProjectView {
     focus: FocusHandle,
     kind: Kind,
+    /// The Learn Elixir template is picked (N-01): `kind` is then not used.
+    learn: bool,
+    /// The Learn template's Phoenix exercise, when the user chose (else by what is
+    /// installed: [`NewProjectView::learn_options`]).
+    learn_phoenix: Option<bool>,
     mix: MixOptions,
     phoenix: PhoenixOptions,
     installers: bool,
@@ -271,6 +279,8 @@ impl NewProjectView {
         let mut v = Self {
             focus: cx.focus_handle(),
             kind: Kind::Phoenix,
+            learn: false,
+            learn_phoenix: None,
             mix: MixOptions {
                 sup: true,
                 umbrella: false,
@@ -389,7 +399,7 @@ impl NewProjectView {
         let Some(env) = self.env.clone() else { return };
         // Phoenix options are offered from phx_new's help, also under Igniter.
         let mut wanted = Vec::new();
-        if self.kind == Kind::Phoenix {
+        if self.kind == Kind::Phoenix && !self.learn {
             wanted.push(ArchiveName::PhxNew);
         }
         if let Some(a) = self.needed_archive(cx) {
@@ -505,14 +515,23 @@ impl NewProjectView {
         let app = self.name.read(cx).value().trim().to_owned();
         let module = self.module.read(cx).value().trim().to_owned();
         let location = PathBuf::from(self.location.read(cx).value().trim());
+        // The Learn template names its project as `mix new` does, and adds no packages.
         Spec {
-            kind: self.kind,
-            mix: self.mix,
+            kind: if self.learn { Kind::Mix } else { self.kind },
+            mix: if self.learn {
+                MixOptions::default()
+            } else {
+                self.mix
+            },
             phoenix: self.phoenix,
             app,
             module: (!module.is_empty()).then_some(module),
             location,
-            packages: self.picked.iter().map(Picked::package).collect(),
+            packages: if self.learn {
+                Vec::new()
+            } else {
+                self.picked.iter().map(Picked::package).collect()
+            },
             installers: self.installers,
         }
     }
@@ -792,6 +811,10 @@ impl NewProjectView {
         if self.is_busy() || self.blocker(cx).is_some() {
             return;
         }
+        if self.learn {
+            self.create_learn(cx);
+            return;
+        }
         let spec = self.spec(cx);
         let Ok(plan) = new_project::plan(&spec, &self.supported) else {
             return;
@@ -870,6 +893,7 @@ impl NewProjectView {
                             root,
                             fetch: plan.fetch_after_open,
                             summary: summary.into(),
+                            open: Vec::new(),
                         });
                     }
                     Err((true, _)) => {
@@ -922,7 +946,7 @@ impl NewProjectView {
         if !env.tc.is_usable() {
             return Some("Set up Elixir first".into());
         }
-        if self.picked.iter().any(|p| p.loading) {
+        if !self.learn && self.picked.iter().any(|p| p.loading) {
             return Some("Asking hex.pm about the packages…".into());
         }
         for pr in self.prerequisites(cx) {
@@ -941,7 +965,12 @@ impl NewProjectView {
             return v;
         }
         let archive = self.needed_archive(cx);
-        let needs_hex = archive.is_some() || !self.picked.is_empty();
+        // The Learn template's Phoenix exercise fetches Phoenix (Erlang deps: Rebar3).
+        let needs_hex = if self.learn {
+            self.learn_options().phoenix
+        } else {
+            archive.is_some() || !self.picked.is_empty()
+        };
         if needs_hex && !env.archives.has_hex() {
             v.push(Prereq {
                 what: "Hex".into(),
@@ -960,8 +989,8 @@ impl NewProjectView {
             });
         }
         for a in [ArchiveName::PhxNew, ArchiveName::IgniterNew] {
-            let needed =
-                archive == Some(a) || (a == ArchiveName::PhxNew && self.kind == Kind::Phoenix);
+            let needed = !self.learn
+                && (archive == Some(a) || (a == ArchiveName::PhxNew && self.kind == Kind::Phoenix));
             if !needed {
                 continue;
             }
@@ -1095,7 +1124,7 @@ impl NewProjectView {
                     title: &'static str,
                     sub: &'static str,
                     cx: &mut Context<Self>| {
-            let on = self.kind == kind;
+            let on = !self.learn && self.kind == kind;
             div()
                 .id(id)
                 // A radio choice to assistive technology (and gpui-kit's driver; ADR 0622).
@@ -1119,7 +1148,10 @@ impl NewProjectView {
                         .child(title),
                 )
                 .child(div().text_small().text_color(p.text_muted).child(sub))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_kind(kind, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_learn(false, window, cx);
+                    this.set_kind(kind, cx);
+                }))
                 // Observed by gpui-kit's driver (with `--features driver`; else a no-op).
                 .test_support()
         };
@@ -1143,6 +1175,7 @@ impl NewProjectView {
                         cx,
                     )),
             )
+            .child(self.render_learn_card(cx))
             .into_any_element()
     }
 
@@ -1189,6 +1222,9 @@ impl NewProjectView {
     }
 
     fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.learn {
+            return self.render_learn_options(cx);
+        }
         let muted = design::colors(cx).text_muted;
         let weak = cx.entity().downgrade();
         let mono_font = cx.theme().mono_font_family.clone();
@@ -2159,8 +2195,11 @@ impl Render for NewProjectView {
             .flex_col()
             .gap(space::S6)
             .when(showing_log, |d| d.child(self.render_log(cx)))
-            .child(self.render_packages(cx))
-            .child(self.render_preview(&plan, &spec, cx));
+            .when(!self.learn, |d| {
+                d.child(self.render_packages(cx))
+                    .child(self.render_preview(&plan, &spec, cx))
+            })
+            .when(self.learn, |d| d.child(self.render_learn_preview(cx)));
         div()
             .id("new-project")
             .key_context("NewProject")

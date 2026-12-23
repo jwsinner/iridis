@@ -1492,6 +1492,46 @@ Running log of ticket work, decisions and deviations, newest first.
 ## 2026-12-23 — Lead: plugins and framework adapters (tickets FW-01–FW-04, ADR 0710)
 
 - Founder asked about plugin support, and about Oban and Absinthe. Decision (ADR 0710): one internal framework adapter contract (declarative DSL rules for the index, runtime inspectors through the helper, checks), proved first-party on Oban (FW-02) and Absinthe (FW-03). After that, narrow user integrations (FW-04): declarative packs, and project-side Elixir integrations in trusted projects. No marketplace or in-process plugins, per spec §8.9 and the anti-goals. All post-alpha.
+
+## 2026-12-23 — Lead: alpha scope widened (ADR 0711)
+
+- Founder: "I need this alpha to land hard". He also proposed an interactive supervision graph.
+- New alpha tickets: B-07 split groups (ED-01 lists splits as P0, and they were missing), E-06 interactive supervision graph, C-09b git stage/commit/blame/branches, C-22 Credo and Dialyzer, C-23 Phoenix routes, HEEx navigation, Ecto schemas and migrations.
+- DBG-06 and DBG-09 moved into the alpha.
+- Queue after V-01, N-01, DBG-13 and V-02: B-07, E-06, O-01 (readable output), O-02 (actionable errors), both added later the same day; C-09b, C-22, DBG-06, DBG-09, C-23. Then a hardening window with no new features.
+- Release notes: C-20 is no longer listed as missing, and has a headline entry. The DBG-06/09 items are no longer listed as missing either, since they are now alpha tickets; update the notes again if either slips.
+## 2026-12-23 — N-01: learn while you work
+
+- **N-01 done on Linux** (ADRs 0690–0702), for the alpha's tester, a Neovim user new to Elixir.
+  - **Learn Elixir in Iridis** (ADRs 0690–0692):
+    - A New Project card writes a project from embedded templates through `Staging`, offline, then opens `README.md` and the first exercise.
+    - It has eight exercises as failing tests: patterns, guards, pipes, maps, structs, `with`, a GenServer, and a Phoenix route behind a checkbox, fetched from the local Hex cache.
+    - Stubs call `LearnElixir.todo!/2`, whose message names the exercise, the file to edit and the guide. There are no type-checker warnings on 1.19 or 1.20.
+    - The gated `ide-mix --test learn` passes on Elixir 1.19.7 and 1.20.5: unsolved, every exercise fails helpfully; with the reference solutions (tests only), everything passes with no warnings, and Phoenix works with `HEX_OFFLINE=1`.
+  - **Plain-language errors** (ADRs 0693–0697):
+    - `ide_mix::explain` recognises 16 error kinds, the exception module first and stable compiler phrases second. Each kind has a stable key, and the record carries a list of fixes, shaped for O-02.
+    - It is tested against output captured from Elixir 1.19.7 and 1.20.5 (`crates/ide-mix/tests/explain/`, 28 and 29 records). A gated test captures again and compares.
+    - The diagnostic popover gains an "In plain words" part the first time it shows a diagnostic. TEST RESULTS gets a card under the failure, made off the UI thread.
+    - Safe fixes (a compiler-suggested function name, a full alias, `_unused`) are previewed and applied with **Apply Suggested Fix** (Alt+Enter / ⌥↩), as one undo step.
+    - TEST RESULTS now labels the values "left" and "right" (ADR 0698).
+  - **Progress in TESTS** (ADR 0699): "Learn Elixir · N of 8 solved", a bar, and the exercise list with guide and API links. Click an exercise to open its file.
+  - **Keys for This View** (ADR 0700):
+    - Open it with `?` outside text fields and the terminal, Ctrl/Cmd+K Ctrl/Cmd+S, or the palette.
+    - It shows the winning bindings for the focused contexts from the live keymap.
+    - `learn_ui::keys::register` takes a `KeysProvider`, the hook for V-01's Vim mode.
+  - **First-run sheet** (ADR 0701): an additive "New to Elixir?" section (two lines in `whats_new.rs`).
+  - **`docs/alpha/neovim.md`** (ADR 0702): "Neovim user? Start here". Items that need V-01 or V-02 are marked.
+  - **Tests:**
+    - ide-ui 165 pass (main had 158), plus 1 ignored.
+    - The workspace, without ide-ui, has 963 passing and 115 ignored.
+    - New: 3 explain unit tests, 2 + 1 gated fixture tests, 5 learn unit tests, 2 gated learn tests, and 7 ide-ui tests.
+  - **Open:**
+    - The Problems panel shows no explanations yet; only the popover and TEST RESULTS do.
+    - No screenshots: this machine has no display.
+    - `?` is not bound inside the editor. V-01's normal mode decides there.
+
+## 2026-12-23 — DBG-13: debugger polish
+
 - **DBG-13 done on Linux** (ADRs 0650–0654; README "Debugger" check steps 12–14; screenshots `docs/demo/img/dbg13-inline-after-click-*.png` in both themes). Debugger polish from DBG-05/07/10.
   - **1. Startup message** (ADR 0650): a `NOT_FOUND` refusal that comes before the link's first `ModulesChanged` is now a pending breakpoint with the reason "The app is still starting; the breakpoint arms once its module is on the code path". It raises no notice and is sent again on `ModulesChanged`. Test: `tests/session.rs::an_early_refusal_is_pending_and_sent_again_on_modules_changed`.
   - **2. Missed raise** (ADR 0651, amends 0603): the recorder's raise session also sets `trace:function(S, on_load, …)`, so the loader arms a module before any of its code runs. A module's first event narrows it to its raising functions, or untraces it when it is not the project's. The 1 s tick stays as a backstop. Gated test: `beam_elixir` raises from the first call into a module that this call loads; the notice came 41.1 ms after the command (load ~24–45). Loading 102 Mix modules took 40–49 ms with the pattern and without it.
