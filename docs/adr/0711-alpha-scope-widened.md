@@ -18,7 +18,7 @@ Checking the code against the spec turned up these gaps:
 
 ## Decision
 - These tickets move into the alpha, in this order after the running work and V-02:
-  1. B-07 split groups;
+  1. B-08 split groups (named B-07 when this ADR was written; B-07 is the themes ticket);
   2. E-06 interactive supervision graph;
   3. O-01 readable output (added the same day, founder: "make error outputs easier to read rather than the usual flood");
   4. O-02 actionable errors: go to the suspect line, evidence-based fixes (added the same day);

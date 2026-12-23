@@ -1,0 +1,67 @@
+# >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
+# Neovim 0.13.0 · vim.pack · 19 plugins · 26 mapped to actions, 4 as keys, 0 options
+let mapleader = ' '
+# [ ] Find existing buffers · telescope.nvim
+nmap <leader><Space> QuickOpen
+# [F]ormat buffer · init.lua:852
+nmap <leader>f FormatDocument
+xmap <leader>f FormatSelection
+# git [D]iff against last commit · init.lua:394
+nmap <leader>hD OpenChanges
+# git hunk [Q]uickfix list (all files in repo) · init.lua:395
+nmap <leader>hQ ShowChanges
+# git [d]iff against index · gitsigns.nvim
+nmap <leader>hd OpenChanges
+# git preview hunk [i]nline · gitsigns.nvim
+nmap <leader>hi OpenChanges
+# git [p]review hunk · gitsigns.nvim
+nmap <leader>hp OpenChanges
+# git hunk [q]uickfix list (all changes in this file) · gitsigns.nvim
+nmap <leader>hq ShowChanges
+# Open diagnostic [Q]uickfix list · Neovim
+nmap <leader>q ToggleProblems
+# [S]earch Recent Files ("." for repeat) · telescope.nvim
+nmap <leader>s. QuickOpen
+# [S]earch [/] in Open Files · init.lua:615
+nmap <leader>s/ FindInProject
+# [S]earch [C]ommands · telescope.nvim
+nmap <leader>sc CommandPalette
+# [S]earch [D]iagnostics · telescope.nvim
+nmap <leader>sd ToggleProblems
+# [S]earch [F]iles · telescope.nvim
+nmap <leader>sf QuickOpen
+# [S]earch by [G]rep · telescope.nvim
+nmap <leader>sg FindInProject
+# [S]earch [K]eymaps · telescope.nvim
+nmap <leader>sk KeysForThisView
+# [S]earch current [W]ord · telescope.nvim
+nmap <leader>sw FindInProject
+xmap <leader>sw FindInProject
+# Move focus to the left window · init.lua
+nnoremap <C-h> <C-w>h
+# Move focus to the lower window · init.lua
+nnoremap <C-j> <C-w>j
+# Move focus to the upper window · init.lua
+nnoremap <C-k> <C-w>k
+# Move focus to the right window · init.lua
+nnoremap <C-l> <C-w>l
+# Jump to previous git [c]hange · init.lua:374
+nmap [c PreviousChange
+# Jump to next git [c]hange · init.lua:366
+nmap ]c NextChange
+# Open Document Symbols · telescope.nvim
+nmap gO GoToSymbol
+# Open Workspace Symbols · telescope.nvim
+nmap gW GoToSymbol
+# LSP: [G]oto [D]eclaration · Neovim
+nmap grD GoToDefinition
+# LSP: [G]oto Code [A]ction · Neovim
+nmap gra RefactorThis
+xmap gra RefactorThis
+# [G]oto [D]efinition · telescope.nvim
+nmap grd GoToDefinition
+# LSP: [R]e[n]ame · Neovim
+nmap grn RenameSymbol
+# [G]oto [R]eferences · telescope.nvim
+nmap grr FindReferences
+# <<< End of the Neovim import

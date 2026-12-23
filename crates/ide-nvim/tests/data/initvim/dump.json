@@ -1,0 +1,1717 @@
+{
+  "format": 1,
+  "nvim": "0.13.0",
+  "leader": ",",
+  "localleader": "\\",
+  "options": {
+    "clipboard": "unnamedplus",
+    "colorcolumn": "",
+    "cursorline": true,
+    "expandtab": true,
+    "hlsearch": true,
+    "ignorecase": true,
+    "incsearch": true,
+    "list": false,
+    "mouse": "nvi",
+    "number": true,
+    "relativenumber": true,
+    "scrolloff": 8,
+    "shiftwidth": 4,
+    "sidescrolloff": 0,
+    "signcolumn": "auto",
+    "smartcase": true,
+    "softtabstop": 0,
+    "spell": false,
+    "splitbelow": false,
+    "splitright": false,
+    "tabstop": 4,
+    "textwidth": 0,
+    "timeoutlen": 500,
+    "undofile": false,
+    "wrap": false,
+    "wrapscan": true
+  },
+  "maps": [
+    {
+      "mode": "i",
+      "lhs": "<C-S>",
+      "desc": "vim.lsp.buf.signature_help()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 251,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<C-U>",
+      "rhs": "<C-G>u<C-U>",
+      "desc": ":help i_CTRL-U-default",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<C-W>",
+      "rhs": "<C-G>u<C-W>",
+      "desc": ":help i_CTRL-W-default",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<S-Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <S-Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<S-Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "<Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "i",
+      "lhs": "jk",
+      "rhs": "<Esc>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 17,
+      "default": false
+    },
+    {
+      "mode": "i",
+      "lhs": "kj",
+      "rhs": "<Esc>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 18,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "%",
+      "rhs": "<Plug>(MatchitNormalForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 70,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "&",
+      "rhs": ":&&<CR>",
+      "desc": ":help &-default",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": ",b",
+      "rhs": ":Buffers<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 62,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",ca",
+      "rhs": "<Cmd>lua vim.lsp.buf.code_action()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 53,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",e",
+      "rhs": "<Cmd>lua vim.diagnostic.open_float()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 57,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",f",
+      "rhs": "<Cmd>lua vim.lsp.buf.format()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 54,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",g",
+      "rhs": ":Rg<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 61,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",gb",
+      "rhs": ":Git blame<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 65,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",gs",
+      "rhs": ":Git<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 64,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",h",
+      "rhs": ":nohlsearch<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 23,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",j",
+      "rhs": "v:count ? 'j' : 'gj'",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 73,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",n",
+      "rhs": ":NERDTreeToggle<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 63,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",q",
+      "rhs": ":q<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 22,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",rn",
+      "rhs": "<Cmd>lua vim.lsp.buf.rename()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 52,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",v",
+      "rhs": ":vsplit<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 30,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",w",
+      "rhs": ":w<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 21,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",x",
+      "rhs": ":bdelete<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 35,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": ",z",
+      "rhs": ":call ToggleZen()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 72,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-H>",
+      "rhs": "<C-W>h",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 26,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-J>",
+      "rhs": "<C-W>j",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 27,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-K>",
+      "rhs": "<C-W>k",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 28,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-L>",
+      "rhs": "<C-W>l",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 29,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-P>",
+      "rhs": ":Files<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 60,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-W><C-D>",
+      "rhs": "<C-W>d",
+      "desc": "Show diagnostics under the cursor",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "<C-W>d",
+      "desc": "Show diagnostics under the cursor",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 298,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "<M-j>",
+      "rhs": ":m .+1<CR>==",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 45,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<M-k>",
+      "rhs": ":m .-2<CR>==",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 46,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalBackward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',0,'n')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 51,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalForward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',1,'n')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 50,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalMultiBackward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"bW\", \"n\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 59,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(MatchitNormalMultiForward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"W\",  \"n\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 60,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-dir-open)",
+      "desc": "Open directory entry",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/dir.lua",
+        "line": 9,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-dir-open)', function()\n  require('nvim.dir')._open_entry()\nend, { silent = true, desc = 'Open directory entry' })"
+      },
+      "script": "$VIMRUNTIME/plugin/dir.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-dir-reload)",
+      "desc": "Reload directory",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/dir.lua",
+        "line": 30,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-dir-reload)', function()\n  require('nvim.dir')._reload()\nend, { silent = true, desc = 'Reload directory' })"
+      },
+      "script": "$VIMRUNTIME/plugin/dir.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-dir-up)",
+      "desc": "Open parent directory",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/dir.lua",
+        "line": 13,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-dir-up)', function()\n  if vim.v.count == 1 then\n    -- Edits global CWD\n    api.nvim_cmd({\n      cmd = 'edit',\n      args = { vim.fn.getcwd(-1, -1, -1) },\n      mods = { keepalt = vim.b.nvim_dir ~= nil },\n      magic = { file = false, bar = false },"
+      },
+      "script": "$VIMRUNTIME/plugin/dir.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Plug>(nvim-zip-extract)",
+      "desc": "Extract zip archive entry",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@$VIMRUNTIME/plugin/zip.lua",
+        "line": 76,
+        "what": "Lua",
+        "body": "vim.keymap.set('n', '<Plug>(nvim-zip-extract)', function()\n  require('nvim.zip')._extract()\nend, { silent = true, desc = 'Extract zip archive entry' })"
+      },
+      "script": "$VIMRUNTIME/plugin/zip.lua",
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<S-Tab>",
+      "rhs": ":bprevious<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 34,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "<Tab>",
+      "rhs": ":bnext<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 33,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "K",
+      "rhs": "<Cmd>lua vim.lsp.buf.hover()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 51,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "Y",
+      "rhs": "y$",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 42,
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[ ",
+      "desc": "Add empty line above cursor",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 458,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[%",
+      "rhs": "<Plug>(MatchitNormalMultiBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 78,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "[<C-L>",
+      "desc": ":lpfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 363,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[<C-Q>",
+      "desc": ":cpfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 338,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[<C-T>",
+      "desc": ":ptprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 422,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[A",
+      "desc": ":rewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 381,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[B",
+      "desc": ":brewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 441,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[D",
+      "desc": "Jump to the first diagnostic in the current buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 294,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[L",
+      "desc": ":lrewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 355,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[Q",
+      "desc": ":crewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 330,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[T",
+      "desc": ":trewind",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 408,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[a",
+      "desc": ":previous",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 372,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[b",
+      "desc": ":bprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 433,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[d",
+      "rhs": "<Cmd>lua vim.diagnostic.goto_prev()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 55,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "[l",
+      "desc": ":lprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 347,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[q",
+      "desc": ":cprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 322,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "[t",
+      "desc": ":tprevious",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 398,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "\\T",
+      "rhs": ":TestFile<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 69,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "\\t",
+      "rhs": ":TestNearest<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 68,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "] ",
+      "desc": "Add empty line below cursor",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 463,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]%",
+      "rhs": "<Plug>(MatchitNormalMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 79,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "]<C-L>",
+      "desc": ":lnfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 367,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]<C-Q>",
+      "desc": ":cnfile",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 342,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]<C-T>",
+      "desc": ":ptnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 427,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]A",
+      "desc": ":last",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 389,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]B",
+      "desc": ":blast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 449,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]D",
+      "desc": "Jump to the last diagnostic in the current buffer",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 290,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]L",
+      "desc": ":llast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 359,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]Q",
+      "desc": ":clast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 334,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]T",
+      "desc": ":tlast",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 413,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]a",
+      "desc": ":next",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 376,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]b",
+      "desc": ":bnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 437,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]d",
+      "rhs": "<Cmd>lua vim.diagnostic.goto_next()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 56,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "]l",
+      "desc": ":lnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 351,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]q",
+      "desc": ":cnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 326,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "]t",
+      "desc": ":tnext",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 403,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "g%",
+      "rhs": "<Plug>(MatchitNormalBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 71,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gO",
+      "desc": "vim.lsp.buf.document_symbol()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 247,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gc",
+      "desc": "Toggle comment",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 199,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gcc",
+      "desc": "Toggle comment line",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 204,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gd",
+      "rhs": "<Cmd>lua vim.lsp.buf.definition()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 49,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gr",
+      "rhs": "<Cmd>lua vim.lsp.buf.references()<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 50,
+      "default": false
+    },
+    {
+      "mode": "n",
+      "lhs": "gra",
+      "desc": "vim.lsp.buf.code_action()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 227,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gri",
+      "desc": "vim.lsp.buf.implementation()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 239,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grn",
+      "desc": "vim.lsp.buf.rename()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 223,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grr",
+      "desc": "vim.lsp.buf.references()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 235,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grt",
+      "desc": "vim.lsp.buf.type_definition()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 243,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "grx",
+      "desc": "vim.lsp.codelens.run()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 231,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "n",
+      "lhs": "gx",
+      "desc": "Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 176,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "o",
+      "lhs": "%",
+      "rhs": "<Plug>(MatchitOperationForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 74,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationBackward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',0,'o')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 56,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationForward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',1,'o')<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 55,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationMultiBackward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"bW\", \"o\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 63,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "<Plug>(MatchitOperationMultiForward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"W\",  \"o\")<CR>",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 64,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "[%",
+      "rhs": "<Plug>(MatchitOperationMultiBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 82,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "]%",
+      "rhs": "<Plug>(MatchitOperationMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 83,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "an",
+      "desc": "Select parent (outer) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 487,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "o",
+      "lhs": "g%",
+      "rhs": "<Plug>(MatchitOperationBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 75,
+      "default": false
+    },
+    {
+      "mode": "o",
+      "lhs": "gc",
+      "desc": "Comment textobject",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 209,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "o",
+      "lhs": "in",
+      "desc": "Select child (inner) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 495,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "s",
+      "lhs": "<C-S>",
+      "desc": "vim.lsp.buf.signature_help()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 251,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "s",
+      "lhs": "<S-Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <S-Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<S-Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "s",
+      "lhs": "<Tab>",
+      "desc": "vim.snippet.jump if active, otherwise <Tab>",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 260,
+        "what": "Lua",
+        "upvalues": [
+          "<Tab>"
+        ]
+      },
+      "default": true
+    },
+    {
+      "mode": "v",
+      "lhs": "<lt>",
+      "rhs": "<lt>gv",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 38,
+      "default": false
+    },
+    {
+      "mode": "v",
+      "lhs": ">",
+      "rhs": ">gv",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$CONFIG/init.vim",
+      "lnum": 39,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "#",
+      "desc": ":help v_#-default",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 114,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "%",
+      "rhs": "<Plug>(MatchitVisualForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 72,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "*",
+      "desc": ":help v_star-default",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 111,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualBackward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',0,'v')<CR>m'gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 54,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualForward)",
+      "rhs": ":<C-U>call matchit#Match_wrapper('',1,'v')<CR>:if line(\"''\") != line(\".\") || col(\"''\") != col(\"$\") | exe \":normal! m'\" | endif<CR>gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 52,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualMultiBackward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"bW\", \"n\")<CR>m'gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 61,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualMultiForward)",
+      "rhs": ":<C-U>call matchit#MultiMatch(\"W\",  \"n\")<CR>m'gv``",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 62,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "<Plug>(MatchitVisualTextObject)",
+      "rhs": "<Plug>(MatchitVisualMultiBackward)o<Plug>(MatchitVisualMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 67,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "@",
+      "rhs": "mode() ==# 'V' ? ':normal! @'.getcharstr().'<CR>' : '@'",
+      "desc": ":help v_@-default",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "[%",
+      "rhs": "<Plug>(MatchitVisualMultiBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 80,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "[N",
+      "desc": "Select previous sibling node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 479,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "[n",
+      "desc": "Select previous node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 471,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "]%",
+      "rhs": "<Plug>(MatchitVisualMultiForward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 81,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "]N",
+      "desc": "Select next sibling node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 483,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "]n",
+      "desc": "Select next node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 475,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "a%",
+      "rhs": "<Plug>(MatchitVisualTextObject)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 86,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "an",
+      "desc": "Select parent (outer) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 487,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "g%",
+      "rhs": "<Plug>(MatchitVisualBackward)",
+      "noremap": false,
+      "expr": false,
+      "scope": "global",
+      "script": "$VIMRUNTIME/pack/dist/opt/matchit/plugin/matchit.vim",
+      "lnum": 73,
+      "default": false
+    },
+    {
+      "mode": "x",
+      "lhs": "gc",
+      "desc": "Toggle comment",
+      "noremap": true,
+      "expr": true,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 199,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "gra",
+      "desc": "vim.lsp.buf.code_action()",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 227,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "gx",
+      "desc": "Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 184,
+        "what": "Lua"
+      },
+      "default": true
+    },
+    {
+      "mode": "x",
+      "lhs": "in",
+      "desc": "Select child (inner) node",
+      "noremap": true,
+      "expr": false,
+      "scope": "global",
+      "callback": {
+        "source": "@vim/_core/defaults",
+        "line": 495,
+        "what": "Lua"
+      },
+      "default": true
+    }
+  ],
+  "keys": [],
+  "lsp_keys": [],
+  "manager": null,
+  "plugins": [],
+  "messages": [],
+  "notes": [],
+  "error": null,
+  "elapsed_ms": null
+}

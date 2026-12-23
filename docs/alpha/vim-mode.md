@@ -86,7 +86,7 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 
 ## Not there yet
 
-- **Splits:** there are none yet (they come with B-07). `:sp` and `:vsp` say so, and
+- **Splits:** there are none yet (they come with B-08). `:sp` and `:vsp` say so, and
   `Ctrl-w h/j/k/l/w` move between tabs instead.
 - **`:s`:** the live preview highlights and counts the matches, but does not show the
   replaced text. The `c` (confirm) flag is ignored.
@@ -101,8 +101,16 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 - **Block cursor:** it does not show on an empty line. The mode badge still says NORMAL.
 - **Ctrl keys:** these stay the IDE's: `Ctrl-q`, `Ctrl-p`, `Ctrl-n`, `Ctrl-s`, `Ctrl-c`,
   `Ctrl-z`, and the other Ctrl chords Vim mode does not take.
-- **Configs:** no vimrc, no Lua, no plugins, no `:terminal`. Importing your Neovim config
-  is V-02.
+- **Configs:** no vimrc, no Lua, no plugins, no `:terminal`. To bring your Neovim
+  mappings, leader and options, run **Import from Neovim…** (see
+  [neovim.md](neovim.md#importing-your-neovim-config)). Lua callbacks, `<expr>` maps and
+  plugin commands come over only where Iridis has the same action.
+- **Neovim import:**
+  - the run blocks downloads through proxy settings, so a plugin that opens its own
+    network connection is not stopped or listed;
+  - a plugin that defines its keys later than LazyVim's VeryLazy event is missed;
+  - mappings to features Iridis lacks are skipped, with the reason (on a stock LazyVim,
+    85 of 162 leader keys).
 
 Found something that behaves differently from Vim? Please report it with the keys you
 pressed (see [Reporting issues](release-notes.md#reporting-issues)).

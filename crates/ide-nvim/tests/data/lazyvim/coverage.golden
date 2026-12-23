@@ -1,0 +1,147 @@
+LazyVim leader mappings: 162
+On an Iridis action: 71 (43.8%)
+  the same command: 48 (29.6%)
+  the nearest command (marked ≈ in the report): 23 (14.2%)
+Imported as keys Vim mode runs: 6 (3.7%)
+Not imported: 85 (52.5%)
+
+Not imported, by what Iridis lacks:
+
+17 · Iridis has no setting for this toggle yet
+  <leader>uA "Toggle Tabline"
+  <leader>uD "Toggle Dimming"
+  <leader>uL "Toggle Relative Number"
+  <leader>uS "Toggle Smooth Scroll"
+  <leader>uT "Toggle Treesitter Highlight"
+  <leader>uZ "Toggle Zoom Mode"
+  <leader>ua "Toggle Animations"
+  <leader>uc "Toggle Conceal Level"
+  <leader>ud "Toggle Diagnostics"
+  <leader>ug "Toggle Indent Guides"
+  <leader>uh "Toggle Inlay Hints"
+  <leader>ul "Toggle Line Numbers"
+  <leader>up "Toggle Mini Pairs"
+  <leader>us "Toggle Spelling"
+  <leader>uw "Toggle Wrap"
+  <leader>uz "Toggle Zen Mode"
+  <leader>wm "Toggle Zoom Mode"
+
+7 · Iridis has no notification history
+  <leader>n "Notification History"
+  <leader>sna "Noice All"
+  <leader>snd "Dismiss All"
+  <leader>snh "Noice History"
+  <leader>snl "Noice Last Message"
+  <leader>snt "Noice Picker (Telescope/FzfLua)"
+  <leader>un "Dismiss All Notifications"
+
+6 · bufferline's tab management has no Iridis equivalent
+  <leader>bP "Delete Non-Pinned Buffers"
+  <leader>bi "Delete Invisible Buffers"
+  <leader>bj "Pick Buffer"
+  <leader>bl "Delete Buffers to the Left"
+  <leader>bp "Toggle Pin"
+  <leader>br "Delete Buffers to the Right"
+
+5 · a picker Iridis has no equivalent for
+  <leader>sH "Highlights"
+  <leader>sM "Man Pages"
+  <leader>sa "Autocmds"
+  <leader>si "Icons"
+  <leader>sj "Jumps"
+
+5 · staging hunks comes with C-09b (git: stage, commit, blame, branches)
+  <leader>ghR "Reset Buffer"
+  <leader>ghS "Stage Buffer"
+  <leader>ghr "Reset Hunk"
+  <leader>ghs "Stage Hunk"
+  <leader>ghu "Undo Stage Hunk"
+
+4 · Iridis has no GitHub pull request or issue view
+  <leader>gI "GitHub Issues (all)"
+  <leader>gP "GitHub Pull Requests (all)"
+  <leader>gi "GitHub Issues (open)"
+  <leader>gp "GitHub Pull Requests (open)"
+
+4 · Iridis has no TODO comment list yet
+  <leader>sT "Todo/Fix/Fixme"
+  <leader>st "Todo"
+  <leader>xT "Todo/Fix/Fixme (Trouble)"
+  <leader>xt "Todo (Trouble)"
+
+3 · Iridis has no command for this tab move yet
+  <leader><Tab>f "First Tab"
+  <leader><Tab>l "Last Tab"
+  <leader><Tab>o "Close Other Tabs"
+
+3 · Iridis has no command or search history picker
+  <leader>: "Command History"
+  <leader>s/ "Search History"
+  <leader>sc "Command History"
+
+3 · Iridis has no git log view yet
+  <leader>gL "Git Log (cwd)"
+  <leader>gf "Git Current File History"
+  <leader>gl "Git Log"
+
+3 · Iridis restores the last session itself
+  <leader>qd "Don't Save Current Session"
+  <leader>ql "Restore Last Session"
+  <leader>qs "Restore Session"
+
+3 · git blame comes with C-09b (git: stage, commit, blame, branches)
+  <leader>gb "Git Blame Line"
+  <leader>ghB "Blame Buffer"
+  <leader>ghb "Blame Line"
+
+3 · lazy.nvim and LazyVim's own windows: Iridis has no plugins
+  <leader>L "LazyVim Changelog"
+  <leader>l "Lazy"
+  <leader>sp "Search for Plugin Spec"
+
+2 · Expert shows no code lenses or inlay hints in Iridis yet
+  <leader>cC "Refresh & Display Codelens"
+  <leader>cc "Run Codelens"
+
+2 · Iridis cannot open a file on the git host yet
+  <leader>gB "Git Browse (open)"
+  <leader>gY "Git Browse (copy)"
+
+2 · Iridis has no scratch buffers
+  <leader>. "Toggle Scratch Buffer"
+  <leader>S "Select Scratch Buffer"
+
+2 · Neovim's syntax inspector
+  <leader>uI "Inspect Tree"
+  <leader>ui "Inspect Pos"
+
+2 · Vim mode has no alternate file (:e #) yet
+  <leader>` "Switch to Other Buffer"
+  <leader>bb "Switch to Other Buffer"
+
+1 · Iridis has no Close Other Tabs yet
+  <leader>bo "Delete Other Buffers"
+
+1 · Iridis has no fuzzy search in the current file; use / in Vim mode
+  <leader>sb "Buffer Lines"
+
+1 · Iridis has no git stash view
+  <leader>gS "Git Stash"
+
+1 · Iridis has no undo tree
+  <leader>su "Undotree"
+
+1 · Iridis renames files from the file tree (F2), not the editor, for now
+  <leader>cR "Rename File"
+
+1 · Iridis's pickers do not resume yet
+  <leader>sR "Resume"
+
+1 · Neovim's help; Iridis's docs are in the hover and the Elixir guides
+  <leader>sh "Help Pages"
+
+1 · Neovim's profiler; Iridis's is About Performance
+  <leader>dph "Toggle Profiler Highlights"
+
+1 · searches your Neovim config files
+  <leader>fc "Find Config File"

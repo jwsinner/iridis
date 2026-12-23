@@ -49,6 +49,9 @@ ide-exunit = { path = "../ide-exunit" }
 # Git status, change markers and diffs (C-09; ADR 0320): gix, in-process and read-only.
 ide-git = { path = "../ide-git" }
 ide-proc = { path = "../ide-proc" }
+# Import from Neovim (V-02; ADRs 0740-0752): runs `nvim --headless` as an owned process or
+# reads init.lua/init.vim, and translates mappings, leader and options for Vim mode.
+ide-nvim = { path = "../ide-nvim" }
 # The runtime workspace (Phase E GUI; ADRs 0340-0346): runs, tree, table, inspector, nodes.
 ide-runtime = { path = "../ide-runtime" }
 # The debugger's host session (DBG-03; ADRs 0530-0536): typed DEBUG protocol, non-stop model,

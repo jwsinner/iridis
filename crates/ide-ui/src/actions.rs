@@ -106,6 +106,8 @@ actions!(
         NextDiagnostic,
         PreviousDiagnostic,
         ToggleVimMode,
+        // Import from Neovim (V-02; ADR 0749): mappings, leader and options into keymap.txt.
+        ImportFromNeovim,
         RefreshGit,
         ShowPackages,
         SearchHexPackages,
@@ -688,6 +690,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "vim vi neovim modal keys normal insert editor.vim keybindings",
         shortcut: "",
         action: || Box::new(ToggleVimMode),
+    },
+    CommandSpec {
+        name: "Import from Neovim…",
+        aliases: "nvim neovim vim lazyvim kickstart init.lua init.vim vimrc mappings keymap leader migrate",
+        shortcut: "",
+        action: || Box::new(ImportFromNeovim),
     },
     CommandSpec {
         name: "Git: Refresh",

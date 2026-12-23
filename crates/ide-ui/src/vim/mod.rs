@@ -22,3 +22,9 @@ mod tests;
 
 pub use engine::{Ctx, Effect, ExEffect, Highlight, Mode, Scroll, Status, View, Vim, diff};
 pub use keys::Key;
+
+/// Whether Vim mode runs this Ex command line (`w`, `noh`, `m .+1`); the Neovim import
+/// (V-02) asks before it writes `:x<CR>` into a mapping.
+pub fn ex_ok(line: &str) -> bool {
+    ex::parse(line).is_ok()
+}

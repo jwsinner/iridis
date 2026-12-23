@@ -1,0 +1,76 @@
+Neovim import report
+Source: init.vim (read without Neovim)
+Mappings: 20 mapped to an action, 14 imported as keys, 3 skipped
+Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 0 select/terminal mode only, 0 options at Neovim's default
+
+## Leader and options
+[x] leader ,  let mapleader = ','
+      Iridis's default is Space; its <leader> mappings move to this key too
+      Iridis has no local leader: mappings that use it (\) are written with that key
+[ ] option ignorecase=true  = same as Iridis's default
+[ ] option smartcase=true  = same as Iridis's default
+[x] option shiftwidth=4  set shiftwidth=4
+      for >> and <<; mix format still indents Elixir by 2
+[ ] option clipboard="unnamedplus"  = same as Iridis's default (yanks go to the system clipboard)
+[x] option timeoutlen=500  set timeoutlen=500
+[ ] option number=true  = Iridis always shows line numbers
+[ ] option relativenumber=true  skipped: Iridis has no relative line numbers yet
+[ ] option wrap=false  = Iridis does not wrap lines (ADR 0150)
+[ ] option expandtab=true  = Iridis indents with spaces; Elixir files follow mix format
+[ ] option cursorline=true  = Iridis highlights the current line
+[ ] option tabstop=4  skipped: Iridis shows tabs as 2 columns; Elixir files follow mix format
+[ ] option scrolloff=8  skipped: Iridis has no scroll margin setting yet
+
+## Mapped to an Iridis action
+[x] n    <leader>b  → QuickOpen  (init.vim:62)
+      ≈ Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)
+[x] n    <leader>ca  → RefactorThis  (init.vim:53)
+      same as Iridis's default
+[x] n    <leader>e  → ShowHover  (init.vim:57)
+      replaces Iridis's default ToggleNavigator
+[x] n    <leader>f  → FormatDocument (visual: FormatSelection)  (init.vim:54)
+[x] n    <leader>g  → FindInProject  (init.vim:61)
+[x] n    <leader>gs  → ShowChanges  (init.vim:64)
+[x] n    <leader>n  → ToggleNavigator  (init.vim:63)
+[x] n    <leader>rn  → RenameSymbol  (init.vim:52)
+[x] n    <leader>w  → Save  (init.vim:21)
+[x] n    <leader>x  → CloseTab  (init.vim:35)
+[x] n    <C-p>  → QuickOpen  (init.vim:60)
+[x] n    <S-Tab>  → PreviousTab  (init.vim:34)
+[x] n    <Tab>  → NextTab  (init.vim:33)
+[x] n    K  → ShowHover  (init.vim:51)
+      same as Iridis's default
+[x] n    [d  → PreviousDiagnostic  (init.vim:55)
+      same as Iridis's default
+[x] n    \T  → RunTestFile  (init.vim:69)
+[x] n    \t  → RunTestAtCursor  (init.vim:68)
+[x] n    ]d  → NextDiagnostic  (init.vim:56)
+      same as Iridis's default
+[x] n    gd  → GoToDefinition  (init.vim:49)
+      same as Iridis's default
+[x] n    gr  → FindReferences  (init.vim:50)
+      same as Iridis's default
+
+## Imported as keys
+[x] n    <leader>h  keys :noh<CR>  (init.vim:23)
+[x] n    <leader>q  keys :q<CR>  (init.vim:22)
+[x] n    <leader>v  keys :vsplit<CR>  (init.vim:30)
+[x] n    <C-h>  keys <C-w>h  (init.vim:26)
+[x] n    <C-j>  keys <C-w>j  (init.vim:27)
+[x] n    <C-k>  keys <C-w>k  (init.vim:28)
+[x] n    <C-l>  keys <C-w>l  (init.vim:29)
+[x] n    <M-j>  keys :m<Space>.+1<CR>==  (init.vim:45)
+[x] n    <M-k>  keys :m<Space>.-2<CR>==  (init.vim:46)
+[x] x    <lt>  keys <lt>gv  (init.vim:38)
+[x] x    >  keys >gv  (init.vim:39)
+[x] n    Y  keys y$  (init.vim:42)
+[x] i    jk  keys <Esc>  (init.vim:17)
+[x] i    kj  keys <Esc>  (init.vim:18)
+
+## Skipped
+[ ] n    <leader>gb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  (init.vim:65)
+[ ] n    <leader>j  skipped: moves by screen line when lines wrap; Iridis does not wrap lines, so j and k already do this  (init.vim:73)
+[ ] n    <leader>z  skipped: runs Vim script (:call ToggleZen()), which Iridis does not run  (init.vim:72)
+
+## Notes
+- Read without running Neovim: only mappings, the leader and options written out in these files came over. Mappings that plugins make themselves (LazyVim's defaults, a plugin's on_attach) need Neovim: install it and import again for those.

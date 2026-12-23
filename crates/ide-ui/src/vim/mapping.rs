@@ -125,6 +125,8 @@ pub enum Line {
     Map(Vec<MapMode>, Mapping),
     /// `unmap`: remove in some modes.
     Unmap(Vec<MapMode>, Vec<Key>),
+    /// `set ic sw=4`: options, as `:set` takes them (V-02 writes these from Neovim).
+    Set(String),
 }
 
 /// The modes and the "noremap" flag of a map command (`nnoremap` → normal, true).
@@ -186,11 +188,11 @@ fn map_command(cmd: &str) -> Option<(Vec<MapMode>, bool, bool)> {
     Some((modes, noremap, false))
 }
 
-/// Whether a keymap line is about Vim (a map command or `let mapleader`), so the GPUI
-/// keymap parser leaves it alone.
+/// Whether a keymap line is about Vim (a map command, `let mapleader` or `set`), so the
+/// GPUI keymap parser leaves it alone.
 pub fn is_vim_line(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or("");
-    first == "let" || map_command(first).is_some()
+    first == "let" || first == "set" || map_command(first).is_some()
 }
 
 /// Parses one line. `leader` is the leader key at this point of the file; `is_action`
@@ -224,6 +226,9 @@ pub fn parse_line(
             [_] => Ok(None),
             _ => Err("the leader must be one key".to_owned()),
         };
+    }
+    if cmd == "set" {
+        return Ok(Some(Line::Set(rest.to_owned())));
     }
     let Some((modes, noremap, unmap)) = map_command(cmd) else {
         return Ok(None);

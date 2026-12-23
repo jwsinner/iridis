@@ -119,13 +119,13 @@ pub enum ExEffect {
     SaveQuitAll,
     Open(String),
     /// `:sp`/`:vsp` (`vertical`) and `<C-w>s`/`<C-w>v`, with an optional file: a split
-    /// editor group (B-07's hook; until then the adapter says there are no splits).
+    /// editor group (B-08's hook; until then the adapter says there are no splits).
     Split {
         vertical: bool,
         path: Option<String>,
     },
     /// A `<C-w>` window command, by its key (`h j k l w W p t b` move, `q c` close, `o`
-    /// only). With one editor group the adapter maps the moves to tabs (B-07's hook).
+    /// only). With one editor group the adapter maps the moves to tabs (B-08's hook).
     Window(char),
     /// `:e!`: the file from disk again.
     Reload,
@@ -224,6 +224,44 @@ impl Default for Options {
             unnamedplus: true,
             timeoutlen: 300,
         }
+    }
+}
+
+impl Options {
+    /// One `:set` item (`ic`, `noignorecase`, `sw=4`). `Ok(true)` when it turned the
+    /// search highlight off. The keymap's `set` lines (V-02) and `:set` share it.
+    pub fn set(&mut self, item: &str) -> Result<bool, String> {
+        let (name, value) = match item.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (item, None),
+        };
+        let (name, on) = match name.strip_prefix("no") {
+            Some(n) if value.is_none() && n != "ne" => (n, false),
+            _ => (name.trim_end_matches('!'), true),
+        };
+        match (name, value) {
+            ("ignorecase" | "ic", None) => self.ignorecase = on,
+            ("smartcase" | "scs", None) => self.smartcase = on,
+            ("hlsearch" | "hls", None) => {
+                self.hlsearch = on;
+                return Ok(!on);
+            }
+            ("incsearch" | "is", None) => self.incsearch = on,
+            ("wrapscan" | "ws", None) => self.wrapscan = on,
+            ("shiftwidth" | "sw", Some(v)) => match v.parse::<usize>() {
+                Ok(n) if (1..=16).contains(&n) => self.shiftwidth = n,
+                _ => return Err(format!("E487: Argument must be positive: {item}")),
+            },
+            ("clipboard" | "cb", Some(v)) => {
+                self.unnamedplus = v.split(',').any(|x| x == "unnamedplus" || x == "unnamed")
+            }
+            ("timeoutlen" | "tm", Some(v)) => match v.parse::<u64>() {
+                Ok(n) => self.timeoutlen = n.min(10_000),
+                _ => return Err(format!("E521: Number required after =: {item}")),
+            },
+            _ => return Err(format!("E518: Unknown option: {item}")),
+        }
+        Ok(false)
     }
 }
 

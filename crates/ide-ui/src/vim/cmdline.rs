@@ -713,38 +713,10 @@ impl Vim {
     /// `:set`.
     fn set_option(&mut self, s: &str) {
         for item in s.split_whitespace() {
-            let (name, value) = match item.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (item, None),
-            };
-            let (name, on) = match name.strip_prefix("no") {
-                Some(n) if value.is_none() && n != "ne" => (n, false),
-                _ => (name.trim_end_matches('!'), true),
-            };
-            let o = &mut self.options;
-            match (name, value) {
-                ("ignorecase" | "ic", None) => o.ignorecase = on,
-                ("smartcase" | "scs", None) => o.smartcase = on,
-                ("hlsearch" | "hls", None) => {
-                    o.hlsearch = on;
-                    if !on {
-                        self.emit(Effect::Highlight(None));
-                    }
-                }
-                ("incsearch" | "is", None) => o.incsearch = on,
-                ("wrapscan" | "ws", None) => o.wrapscan = on,
-                ("shiftwidth" | "sw", Some(v)) => match v.parse::<usize>() {
-                    Ok(n) if (1..=16).contains(&n) => o.shiftwidth = n,
-                    _ => self.error(format!("E487: Argument must be positive: {item}")),
-                },
-                ("clipboard" | "cb", Some(v)) => {
-                    o.unnamedplus = v.split(',').any(|x| x == "unnamedplus" || x == "unnamed")
-                }
-                ("timeoutlen" | "tm", Some(v)) => match v.parse::<u64>() {
-                    Ok(n) => o.timeoutlen = n.min(10_000),
-                    _ => self.error(format!("E521: Number required after =: {item}")),
-                },
-                _ => self.error(format!("E518: Unknown option: {item}")),
+            match self.options.set(item) {
+                Ok(true) => self.emit(Effect::Highlight(None)),
+                Ok(false) => {}
+                Err(e) => self.error(e),
             }
         }
     }

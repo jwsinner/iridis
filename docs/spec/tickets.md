@@ -1112,7 +1112,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - The Watches panel is correct at its minimum height in both themes.
 
 ### V-01 — Vim mode: modal editing that a Neovim user accepts
-**Status:** done on Linux, awaiting the lead's review, the founder's macOS and Windows check and the Neovim tester (2026-12-23; ADRs 0670–0685, `docs/alpha/vim-mode.md`). Scripted suite of 377 cases plus a 162-case dot-repeat matrix; `edit.input` unchanged in paired runs with Vim on and off (docs/progress.md). Not landed: split editors (`:sp`/`:vsp`/`<C-w>` are a hook for B-07), the `:s` inline replacement preview, `:normal`/`:g`/`:sort`, `za`/`zc`/`zo` · **Crates:** `ide-ui` (a new `vim/` module), `ide-index` (`do_blocks_at`) · **Budgets:** `edit.input` must not regress, with Vim mode on or off
+**Status:** done on Linux, awaiting the lead's review, the founder's macOS and Windows check and the Neovim tester (2026-12-23; ADRs 0670–0685, `docs/alpha/vim-mode.md`). Scripted suite of 377 cases plus a 162-case dot-repeat matrix; `edit.input` unchanged in paired runs with Vim on and off (docs/progress.md). Not landed: split editors (`:sp`/`:vsp`/`<C-w>` are a hook for B-08), the `:s` inline replacement preview, `:normal`/`:g`/`:sort`, `za`/`zc`/`zo` · **Crates:** `ide-ui` (a new `vim/` module), `ide-index` (`do_blocks_at`) · **Budgets:** `edit.input` must not regress, with Vim mode on or off
 
 **Why:** a Neovim user judges an editor in the first minute by its keys. Without modal editing, nothing else gets a fair look. The editor component has no Vim mode. Zed's `vim` crate is GPL, so it is off-limits, including ports and translations. We build our own, as IntelliJ did with IdeaVim.
 
@@ -1140,7 +1140,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - An experienced Vim user can edit a Phoenix controller without reaching for the mouse. The founder's tester is the real check.
 
 ### V-02 — Bring your Neovim: import mappings, leader and options
-**Status:** ready (alpha, 2026-12-22; founder: "What about their predefined shortcuts and bindings?") · **Depends on:** V-01 · **Crates:** `ide-ui` (`vim/`), a small `ide-nvim` · **Budgets:** none (an explicit, one-off import)
+**Status:** done on Linux, awaiting the lead's review, the founder's macOS and Windows check and the Neovim tester (2026-12-23; ADRs 0740–0750, `docs/alpha/neovim.md`). The three fixtures import as their goldens say; the import stops at 10 s with a report (checked on Neovim 0.9.5, 0.11.7 and 0.13.0); with no Neovim the static path imports every kickstart `vim.keymap.set` line. **Not met:** 71 of LazyVim's 162 leader mappings (43.8 %) land on an Iridis action, not 80 %: the 85 misses each name a missing Iridis feature (ADR 0750 lists them) · **Depends on:** V-01 · **Crates:** `ide-nvim` (new), `ide-ui` (`nvim_import/`, `vim/`) · **Budgets:** none (an explicit, one-off import)
 
 **Why:** a Neovim user's muscle memory is his own config: leader mappings, plugin keys (Telescope, the file tree, LSP, git) and options. Without them, even a good Vim mode feels foreign.
 
@@ -1190,8 +1190,8 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - Each listed error shows its explanation, with tests on real compiler output from Elixir 1.19 and 1.20.
 - The Neovim page is reviewed by the founder.
 
-### B-07 — Editor split groups
-**Status:** ready (alpha; ADR 0711; spec ED-01 lists "split" as P0) · **Crates:** `ide-ui` · **Budgets:** `edit.input`, `edit.open` unchanged; `ttw.s1` unchanged with a restored split layout
+### B-08 — Editor split groups
+**Status:** ready (alpha; ADR 0711; renamed from B-07, which is the themes ticket: ADRs 0679, 0685, 0711 and 0750 say B-07; spec ED-01 lists "split" as P0) · **Crates:** `ide-ui` · **Budgets:** `edit.input`, `edit.open` unchanged; `ttw.s1` unchanged with a restored split layout
 
 **Scope:**
 - **Groups:**

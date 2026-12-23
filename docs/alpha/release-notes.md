@@ -66,6 +66,12 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   text objects (`ie`/`ae` for `do … end` blocks); `gd`, `gr`, `K`, `]d`/`[d` and a
   Space leader in the LazyVim style. Your own `nmap`/`imap` lines go in keymap.txt.
   Details: [vim-mode.md](vim-mode.md).
+- **Import from Neovim.** Bring your Neovim mappings, leader and options. Iridis runs
+  your Neovim headless, with your consent, downloads blocked and a 10-second limit, or reads
+  your init.lua without running anything. You tick what to keep, and it goes into keymap.txt
+  as one block you can re-import. LazyVim, Telescope, fzf-lua, snacks, neo-tree, oil,
+  gitsigns, trouble, conform, neotest and the built-in LSP keys map to Iridis's actions.
+  Details: [neovim.md](neovim.md#importing-your-neovim-config).
 - **New to Elixir?** New Project → Learn Elixir creates a small project of eight
   exercises (patterns, guards, pipes, maps, structs, `with`, a GenServer and, optionally, a
   Phoenix route) as failing tests; TESTS shows how many you've solved. Common errors

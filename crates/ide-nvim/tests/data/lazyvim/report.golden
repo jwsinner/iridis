@@ -1,0 +1,355 @@
+Neovim import report
+Source: Neovim 0.13.0 · lazy.nvim · 32 plugins
+Mappings: 95 mapped to an action, 12 imported as keys, 162 skipped
+Left out: 66 Neovim defaults, 17 plugin-internal (<Plug>), 1 which-key groups, 6 select/terminal mode only, 3 options at Neovim's default
+
+## Leader and options
+[x] leader Space  let mapleader = ' '
+      same as Iridis's default
+      Iridis has no local leader: mappings that use it (\) are written with that key
+[ ] option ignorecase=true  = same as Iridis's default
+[ ] option smartcase=true  = same as Iridis's default
+[ ] option shiftwidth=2  = same as Iridis's default (Elixir's 2)
+[ ] option clipboard="unnamedplus"  = same as Iridis's default (yanks go to the system clipboard)
+[ ] option timeoutlen=300  = same as Iridis's default
+[ ] option number=true  = Iridis always shows line numbers
+[ ] option relativenumber=true  skipped: Iridis has no relative line numbers yet
+[ ] option wrap=false  = Iridis does not wrap lines (ADR 0150)
+[ ] option expandtab=true  = Iridis indents with spaces; Elixir files follow mix format
+[ ] option cursorline=true  = Iridis highlights the current line
+[ ] option tabstop=2  = same as Elixir's 2
+[ ] option scrolloff=4  skipped: Iridis has no scroll margin setting yet
+
+## Mapped to an Iridis action
+[x] n    <leader>,  → QuickOpen  "Buffers"  (LazyVim)
+      ≈ Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)
+[x] n    <leader>/  → FindInProject  "Grep (Root Dir)"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader><Space>  → QuickOpen  "Find Files (Root Dir)"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader><Tab><Tab>  → NewFile  "New Tab"  (init.lua)
+[x] n    <leader><Tab>[  → PreviousTab  "Previous Tab"  (init.lua)
+[x] n    <leader><Tab>]  → NextTab  "Next Tab"  (init.lua)
+[x] n    <leader><Tab>d  → CloseTab  "Close Tab"  (init.lua)
+[x] n    <leader>?  → KeysForThisView  "Buffer Keymaps (which-key)"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>E  → ToggleNavigator  "Explorer Snacks (cwd)"  (init.lua)
+[x] n    <leader>K  → ShowHover  "Keywordprg"  (init.lua)
+      ≈ Iridis shows the hover docs (Neovim runs keywordprg)
+[x] n    <leader>bD  → CloseTab  "Delete Buffer and Window"  (init.lua)
+[x] n    <leader>bd  → CloseTab  "Delete Buffer"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>cA  → RefactorThis  "Source Action"  (LazyVim (LSP))
+[x] nx   <leader>cF  → FormatDocument (visual: FormatSelection)  "Format Injected Langs"  (conform.nvim (LazyVim))
+[x] n    <leader>cS  → FindReferences  "LSP references/definitions/... (Trouble)"  (init.lua)
+[x] nx   <leader>ca  → RefactorThis  "Code Action"  (Neovim (LSP))
+      same as Iridis's default
+[x] n    <leader>cd  → ShowHover  "Line Diagnostics"  (Neovim)
+[x] nx   <leader>cf  → FormatDocument (visual: FormatSelection)  "Format"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>cl  → ExpertDetails  "Lsp Info"  (LazyVim (LSP))
+[x] n    <leader>cm  → ToolchainDoctor  "Mason"  (init.lua)
+      ≈ Iridis installs Expert itself; Toolchain Doctor checks Elixir, Erlang and the rest
+[x] n    <leader>co  → RefactorThis  "Organize Imports"  (LazyVim (LSP))
+[x] n    <leader>cr  → RenameSymbol  "Rename"  (Neovim (LSP))
+      same as Iridis's default
+[x] n    <leader>cs  → ShowOutline  "Symbols (Trouble)"  (init.lua)
+[x] n    <leader>dpp  → AboutPerformance  "Toggle Profiler"  (snacks.nvim)
+      ≈ About Performance is Iridis's own profiler view
+[x] n    <leader>dps  → AboutPerformance  "Profiler Scratch Buffer"  (LazyVim)
+      ≈ About Performance is Iridis's own profiler view
+[x] n    <leader>e  → ToggleNavigator  "Explorer Snacks (root dir)"  (init.lua)
+      same as Iridis's default
+[x] n    <leader>fB  → QuickOpen  "Buffers (all)"  (LazyVim)
+      ≈ Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)
+[x] n    <leader>fE  → ToggleNavigator  "Explorer Snacks (cwd)"  (LazyVim)
+[x] n    <leader>fF  → QuickOpen  "Find Files (cwd)"  (LazyVim)
+[x] n    <leader>fR  → QuickOpen  "Recent (cwd)"  (LazyVim)
+      ≈ Go to File: Iridis has no recent-files list yet
+[x] n    <leader>fT  → ShowTerminal  "Terminal (cwd)"  (LazyVim)
+[x] n    <leader>fb  → QuickOpen  "Buffers"  (LazyVim)
+      ≈ Go to File: Iridis has no picker over open tabs yet (the tab bar lists them)
+[x] n    <leader>fe  → ToggleNavigator  "Explorer Snacks (root dir)"  (LazyVim)
+      replaces Iridis's default ShowFiles
+[x] n    <leader>ff  → QuickOpen  "Find Files (Root Dir)"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>fg  → QuickOpen  "Find Files (git-files)"  (LazyVim)
+[x] n    <leader>fn  → NewFile  "New File"  (init.lua)
+      same as Iridis's default
+[x] n    <leader>fp  → OpenFolder  "Projects"  (LazyVim)
+      ≈ Open Folder: Iridis has no recent-projects picker yet
+[x] n    <leader>fr  → QuickOpen  "Recent"  (LazyVim)
+      ≈ Go to File: Iridis has no recent-files list yet
+[x] n    <leader>ft  → ShowTerminal  "Terminal (Root Dir)"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>gD  → ShowChanges  "Git Diff (origin)"  (LazyVim)
+[x] n    <leader>gd  → ShowChanges  "Git Diff (hunks)"  (LazyVim)
+      replaces Iridis's default OpenChanges
+[x] n    <leader>ghD  → OpenChanges  "Diff This ~"  (LazyVim)
+[x] n    <leader>ghd  → OpenChanges  "Diff This"  (gitsigns.nvim)
+[x] n    <leader>ghp  → OpenChanges  "Preview Hunk Inline"  (gitsigns.nvim)
+[x] n    <leader>gs  → ShowChanges  "Git Status"  (LazyVim)
+[x] n    <leader>qS  → OpenFolder  "Select Session"  (persistence.nvim (LazyVim))
+      ≈ Iridis reopens folders, not sessions
+[x] n    <leader>qq  → Quit  "Quit All"  (init.lua)
+      same as Iridis's default
+[x] n    <leader>sB  → FindInProject  "Grep Open Buffers"  (LazyVim)
+      ≈ Find in Project searches every file, not only the open ones
+[x] n    <leader>sC  → CommandPalette  "Commands"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>sD  → ToggleProblems  "Buffer Diagnostics"  (LazyVim)
+[x] n    <leader>sG  → FindInProject  "Grep (cwd)"  (LazyVim)
+[x] n    <leader>sS  → GoToSymbol  "LSP Workspace Symbols"  (LazyVim (LSP))
+      same as Iridis's default
+[x] nx   <leader>sW  → FindInProject  "Visual selection or word (cwd)"  (LazyVim)
+      ≈ Find in Project: type or paste the word (it does not search the word under the cursor yet)
+[x] n    <leader>sd  → ToggleProblems  "Diagnostics"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>sg  → FindInProject  "Grep (Root Dir)"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>sk  → KeysForThisView  "Keymaps"  (LazyVim)
+      same as Iridis's default
+[x] n    <leader>sl  → ToggleProblems  "Location List"  (LazyVim)
+      ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
+[x] n    <leader>sq  → ToggleProblems  "Quickfix List"  (LazyVim)
+      ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
+[x] nx   <leader>sr  → FindInProject  "Search and Replace"  (grug-far.nvim (LazyVim))
+[x] n    <leader>ss  → GoToSymbol  "LSP Symbols"  (LazyVim (LSP))
+      same as Iridis's default
+[x] nx   <leader>sw  → FindInProject  "Visual selection or word (Root Dir)"  (LazyVim)
+      ≈ Find in Project: type or paste the word (it does not search the word under the cursor yet)
+[x] n    <leader>uC  → ToggleTheme  "Colorschemes"  (LazyVim)
+      ≈ Iridis has a light and a dark theme, no colour schemes
+[x] n    <leader>uF  → ToggleFormatOnSave  "Toggle Auto Format (Buffer)"  (snacks.nvim)
+      ≈ Format on Save, for every file
+[x] n    <leader>ub  → ToggleTheme  "Toggle Dark Background"  (snacks.nvim)
+[x] n    <leader>uf  → ToggleFormatOnSave  "Toggle Auto Format (Global)"  (snacks.nvim)
+      ≈ Format on Save, for every file
+[x] n    <leader>xL  → ToggleProblems  "Location List (Trouble)"  (init.lua)
+      ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
+[x] n    <leader>xQ  → ToggleProblems  "Quickfix List (Trouble)"  (init.lua)
+      ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
+[x] n    <leader>xX  → ToggleProblems  "Buffer Diagnostics (Trouble)"  (init.lua)
+[x] n    <leader>xl  → ToggleProblems  "Location List"  (LazyVim)
+      ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
+[x] n    <leader>xq  → ToggleProblems  "Quickfix List"  (LazyVim)
+      ≈ Iridis has no quickfix or location list; Problems lists the compile errors and diagnostics
+[x] n    <leader>xx  → ToggleProblems  "Diagnostics (Trouble)"  (init.lua)
+      same as Iridis's default
+[x] n    <C-/>  → ShowTerminal  "Terminal (Root Dir)"  (LazyVim)
+      takes these keys from the IDE's Toggle Comment
+[x] n    <C-_>  → ShowTerminal  "which_key_ignore"  (LazyVim)
+[x] nxi  <C-s>  → Save  "Save File"  (init.lua)
+[x] n    <C-w><Space>  → KeysForThisView  "Window Hydra Mode (which-key)"  (LazyVim)
+[x] n    H  → PreviousTab  "Prev Buffer"  (init.lua)
+[x] n    K  → ShowHover  "Hover"  (LazyVim (LSP))
+      same as Iridis's default
+[x] n    L  → NextTab  "Next Buffer"  (init.lua)
+[x] n    [b  → PreviousTab  "Prev Buffer"  (init.lua)
+      same as Iridis's default
+[x] n    [d  → PreviousDiagnostic  "Prev Diagnostic"  (LazyVim)
+      same as Iridis's default
+[x] n    [e  → PreviousDiagnostic  "Prev Error"  (LazyVim)
+      same as Iridis's default
+[x] n    [h  → PreviousChange  "Prev Hunk"  (LazyVim)
+      same as Iridis's default
+[x] n    [q  → PreviousDiagnostic  "Previous Trouble/Quickfix Item"  (LazyVim)
+      ≈ Iridis has no quickfix list; this moves to the previous problem
+[x] n    [w  → PreviousDiagnostic  "Prev Warning"  (LazyVim)
+[x] n    ]b  → NextTab  "Next Buffer"  (init.lua)
+      same as Iridis's default
+[x] n    ]d  → NextDiagnostic  "Next Diagnostic"  (LazyVim)
+      same as Iridis's default
+[x] n    ]e  → NextDiagnostic  "Next Error"  (LazyVim)
+      same as Iridis's default
+[x] n    ]h  → NextChange  "Next Hunk"  (LazyVim)
+      same as Iridis's default
+[x] n    ]q  → NextDiagnostic  "Next Trouble/Quickfix Item"  (LazyVim)
+      ≈ Iridis has no quickfix list; this moves to the next problem
+[x] n    ]w  → NextDiagnostic  "Next Warning"  (LazyVim)
+[x] n    gD  → GoToDefinition  "Goto Declaration"  (Neovim (LSP))
+      same as Iridis's default
+[x] n    gcO  → ToggleComment  "Add Comment Above"  (init.lua)
+[x] n    gco  → ToggleComment  "Add Comment Below"  (init.lua)
+[x] n    gd  → GoToDefinition  "Goto Definition"  (LazyVim (LSP))
+      same as Iridis's default
+[x] n    gr  → FindReferences  "References"  (LazyVim (LSP))
+      same as Iridis's default
+
+## Imported as keys
+[x] n    <leader>-  keys <C-w>s  "Split Window Below"  (init.lua)
+[x] n    <leader>s"  keys :registers<CR>  "Registers"  (LazyVim)
+[x] n    <leader>sm  keys :marks<CR>  "Marks"  (LazyVim)
+[x] n    <leader>ur  keys :noh<CR>  "Redraw / Clear hlsearch / Diff Update"  (init.lua)
+[x] n    <leader>wd  keys <C-w>c  "Delete Window"  (init.lua)
+[x] n    <leader>|  keys <C-w>v  "Split Window Right"  (init.lua)
+[x] n    <C-h>  keys <C-w>h  "Go to Left Window"  (init.lua)
+[x] n    <C-j>  keys <C-w>j  "Go to Lower Window"  (init.lua)
+[x] n    <C-k>  keys <C-w>k  "Go to Upper Window"  (init.lua)
+[x] n    <C-l>  keys <C-w>l  "Go to Right Window"  (init.lua)
+[x] x    <lt>  keys <lt>gv  (init.lua)
+[x] x    >  keys >gv  (init.lua)
+
+## Skipped
+[ ] n    <leader>.  skipped: Iridis has no scratch buffers  "Toggle Scratch Buffer"  (LazyVim)
+[ ] n    <leader>:  skipped: Iridis has no command or search history picker  "Command History"  (LazyVim)
+[ ] n    <leader><Tab>f  skipped: Iridis has no command for this tab move yet  "First Tab"  (init.lua)
+[ ] n    <leader><Tab>l  skipped: Iridis has no command for this tab move yet  "Last Tab"  (init.lua)
+[ ] n    <leader><Tab>o  skipped: Iridis has no command for this tab move yet  "Close Other Tabs"  (init.lua)
+[ ] n    <leader>L  skipped: lazy.nvim and LazyVim's own windows: Iridis has no plugins  "LazyVim Changelog"  (LazyVim)
+[ ] n    <leader>S  skipped: Iridis has no scratch buffers  "Select Scratch Buffer"  (LazyVim)
+[ ] n    <leader>`  skipped: Vim mode has no alternate file (:e #) yet  "Switch to Other Buffer"  (init.lua)
+[ ] n    <leader>bP  skipped: bufferline's tab management has no Iridis equivalent  "Delete Non-Pinned Buffers"  (init.lua)
+[ ] n    <leader>bb  skipped: Vim mode has no alternate file (:e #) yet  "Switch to Other Buffer"  (init.lua)
+[ ] n    <leader>bi  skipped: bufferline's tab management has no Iridis equivalent  "Delete Invisible Buffers"  (LazyVim)
+[ ] n    <leader>bj  skipped: bufferline's tab management has no Iridis equivalent  "Pick Buffer"  (init.lua)
+[ ] n    <leader>bl  skipped: bufferline's tab management has no Iridis equivalent  "Delete Buffers to the Left"  (init.lua)
+[ ] n    <leader>bo  skipped: Iridis has no Close Other Tabs yet  "Delete Other Buffers"  (LazyVim)
+[ ] n    <leader>bp  skipped: bufferline's tab management has no Iridis equivalent  "Toggle Pin"  (init.lua)
+[ ] n    <leader>br  skipped: bufferline's tab management has no Iridis equivalent  "Delete Buffers to the Right"  (init.lua)
+[ ] n    <leader>cC  skipped: Expert shows no code lenses or inlay hints in Iridis yet  "Refresh & Display Codelens"  (Neovim (LSP))
+[ ] n    <leader>cR  skipped: Iridis renames files from the file tree (F2), not the editor, for now  "Rename File"  (LazyVim (LSP))
+[ ] nx   <leader>cc  skipped: Expert shows no code lenses or inlay hints in Iridis yet  "Run Codelens"  (Neovim (LSP))
+[ ] n    <leader>dph  skipped: Neovim's profiler; Iridis's is About Performance  "Toggle Profiler Highlights"  (snacks.nvim)
+[ ] n    <leader>fc  skipped: searches your Neovim config files  "Find Config File"  (LazyVim)
+[ ] nx   <leader>gB  skipped: Iridis cannot open a file on the git host yet  "Git Browse (open)"  (LazyVim)
+[ ] n    <leader>gI  skipped: Iridis has no GitHub pull request or issue view  "GitHub Issues (all)"  (LazyVim)
+[ ] n    <leader>gL  skipped: Iridis has no git log view yet  "Git Log (cwd)"  (LazyVim)
+[ ] n    <leader>gP  skipped: Iridis has no GitHub pull request or issue view  "GitHub Pull Requests (all)"  (LazyVim)
+[ ] n    <leader>gS  skipped: Iridis has no git stash view  "Git Stash"  (LazyVim)
+[ ] nx   <leader>gY  skipped: Iridis cannot open a file on the git host yet  "Git Browse (copy)"  (LazyVim)
+[ ] n    <leader>gb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "Git Blame Line"  (LazyVim)
+[ ] n    <leader>gf  skipped: Iridis has no git log view yet  "Git Current File History"  (LazyVim)
+[ ] n    <leader>ghB  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "Blame Buffer"  (LazyVim)
+[ ] n    <leader>ghR  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Reset Buffer"  (gitsigns.nvim)
+[ ] n    <leader>ghS  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Stage Buffer"  (gitsigns.nvim)
+[ ] n    <leader>ghb  skipped: git blame comes with C-09b (git: stage, commit, blame, branches)  "Blame Line"  (LazyVim)
+[ ] nx   <leader>ghr  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Reset Hunk"  (gitsigns (when a file opens))
+[ ] nx   <leader>ghs  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Stage Hunk"  (gitsigns (when a file opens))
+[ ] n    <leader>ghu  skipped: staging hunks comes with C-09b (git: stage, commit, blame, branches)  "Undo Stage Hunk"  (gitsigns.nvim)
+[ ] n    <leader>gi  skipped: Iridis has no GitHub pull request or issue view  "GitHub Issues (open)"  (LazyVim)
+[ ] n    <leader>gl  skipped: Iridis has no git log view yet  "Git Log"  (LazyVim)
+[ ] n    <leader>gp  skipped: Iridis has no GitHub pull request or issue view  "GitHub Pull Requests (open)"  (LazyVim)
+[ ] n    <leader>l  skipped: lazy.nvim and LazyVim's own windows: Iridis has no plugins  "Lazy"  (init.lua)
+[ ] n    <leader>n  skipped: Iridis has no notification history  "Notification History"  (LazyVim)
+[ ] n    <leader>qd  skipped: Iridis restores the last session itself  "Don't Save Current Session"  (persistence.nvim (LazyVim))
+[ ] n    <leader>ql  skipped: Iridis restores the last session itself  "Restore Last Session"  (persistence.nvim (LazyVim))
+[ ] n    <leader>qs  skipped: Iridis restores the last session itself  "Restore Session"  (persistence.nvim (LazyVim))
+[ ] n    <leader>s/  skipped: Iridis has no command or search history picker  "Search History"  (LazyVim)
+[ ] n    <leader>sH  skipped: a picker Iridis has no equivalent for  "Highlights"  (LazyVim)
+[ ] n    <leader>sM  skipped: a picker Iridis has no equivalent for  "Man Pages"  (LazyVim)
+[ ] n    <leader>sR  skipped: Iridis's pickers do not resume yet  "Resume"  (LazyVim)
+[ ] n    <leader>sT  skipped: Iridis has no TODO comment list yet  "Todo/Fix/Fixme"  (todo-comments.nvim (LazyVim))
+[ ] n    <leader>sa  skipped: a picker Iridis has no equivalent for  "Autocmds"  (LazyVim)
+[ ] n    <leader>sb  skipped: Iridis has no fuzzy search in the current file; use / in Vim mode  "Buffer Lines"  (LazyVim)
+[ ] n    <leader>sc  skipped: Iridis has no command or search history picker  "Command History"  (LazyVim)
+[ ] n    <leader>sh  skipped: Neovim's help; Iridis's docs are in the hover and the Elixir guides  "Help Pages"  (LazyVim)
+[ ] n    <leader>si  skipped: a picker Iridis has no equivalent for  "Icons"  (LazyVim)
+[ ] n    <leader>sj  skipped: a picker Iridis has no equivalent for  "Jumps"  (LazyVim)
+[ ] n    <leader>sna  skipped: Iridis has no notification history  "Noice All"  (LazyVim)
+[ ] n    <leader>snd  skipped: Iridis has no notification history  "Dismiss All"  (LazyVim)
+[ ] n    <leader>snh  skipped: Iridis has no notification history  "Noice History"  (LazyVim)
+[ ] n    <leader>snl  skipped: Iridis has no notification history  "Noice Last Message"  (LazyVim)
+[ ] n    <leader>snt  skipped: Iridis has no notification history  "Noice Picker (Telescope/FzfLua)"  (LazyVim)
+[ ] n    <leader>sp  skipped: lazy.nvim and LazyVim's own windows: Iridis has no plugins  "Search for Plugin Spec"  (LazyVim)
+[ ] n    <leader>st  skipped: Iridis has no TODO comment list yet  "Todo"  (todo-comments.nvim (LazyVim))
+[ ] n    <leader>su  skipped: Iridis has no undo tree  "Undotree"  (LazyVim)
+[ ] n    <leader>uA  skipped: Iridis has no setting for this toggle yet  "Toggle Tabline"  (snacks.nvim)
+[ ] n    <leader>uD  skipped: Iridis has no setting for this toggle yet  "Toggle Dimming"  (snacks.nvim)
+[ ] n    <leader>uI  skipped: Neovim's syntax inspector  "Inspect Tree"  (LazyVim)
+[ ] n    <leader>uL  skipped: Iridis has no setting for this toggle yet  "Toggle Relative Number"  (snacks.nvim)
+[ ] n    <leader>uS  skipped: Iridis has no setting for this toggle yet  "Toggle Smooth Scroll"  (snacks.nvim)
+[ ] n    <leader>uT  skipped: Iridis has no setting for this toggle yet  "Toggle Treesitter Highlight"  (snacks.nvim)
+[ ] n    <leader>uZ  skipped: Iridis has no setting for this toggle yet  "Toggle Zoom Mode"  (snacks.nvim)
+[ ] n    <leader>ua  skipped: Iridis has no setting for this toggle yet  "Toggle Animations"  (snacks.nvim)
+[ ] n    <leader>uc  skipped: Iridis has no setting for this toggle yet  "Toggle Conceal Level"  (snacks.nvim)
+[ ] n    <leader>ud  skipped: Iridis has no setting for this toggle yet  "Toggle Diagnostics"  (snacks.nvim)
+[ ] n    <leader>ug  skipped: Iridis has no setting for this toggle yet  "Toggle Indent Guides"  (snacks.nvim)
+[ ] n    <leader>uh  skipped: Iridis has no setting for this toggle yet  "Toggle Inlay Hints"  (snacks.nvim)
+[ ] n    <leader>ui  skipped: Neovim's syntax inspector  "Inspect Pos"  (Neovim)
+[ ] n    <leader>ul  skipped: Iridis has no setting for this toggle yet  "Toggle Line Numbers"  (snacks.nvim)
+[ ] n    <leader>un  skipped: Iridis has no notification history  "Dismiss All Notifications"  (LazyVim)
+[ ] n    <leader>up  skipped: Iridis has no setting for this toggle yet  "Toggle Mini Pairs"  (snacks.nvim)
+[ ] n    <leader>us  skipped: Iridis has no setting for this toggle yet  "Toggle Spelling"  (snacks.nvim)
+[ ] n    <leader>uw  skipped: Iridis has no setting for this toggle yet  "Toggle Wrap"  (snacks.nvim)
+[ ] n    <leader>uz  skipped: Iridis has no setting for this toggle yet  "Toggle Zen Mode"  (snacks.nvim)
+[ ] n    <leader>wm  skipped: Iridis has no setting for this toggle yet  "Toggle Zoom Mode"  (snacks.nvim)
+[ ] n    <leader>xT  skipped: Iridis has no TODO comment list yet  "Todo/Fix/Fixme (Trouble)"  (todo-comments.nvim)
+[ ] n    <leader>xt  skipped: Iridis has no TODO comment list yet  "Todo (Trouble)"  (todo-comments.nvim)
+[ ] ic   "  skipped: auto-pairs: Iridis's editor closes brackets itself  "Closeopen action for '""' pair"  (init.lua)
+[ ] ic   '  skipped: auto-pairs: Iridis's editor closes brackets itself  "Closeopen action for "''" pair"  (init.lua)
+[ ] ic   (  skipped: auto-pairs: Iridis's editor closes brackets itself  "Open action for "()" pair"  (init.lua)
+[ ] ic   )  skipped: auto-pairs: Iridis's editor closes brackets itself  "Close action for "()" pair"  (init.lua)
+[ ] nxo  ,  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  (flash.nvim)
+[ ] i    ,  skipped: adds an undo break point; Iridis's undo already groups typing  (init.lua)
+[ ] i    .  skipped: adds an undo break point; Iridis's undo already groups typing  (init.lua)
+[ ] nxo  ;  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  (flash.nvim)
+[ ] i    ;  skipped: adds an undo break point; Iridis's undo already groups typing  (init.lua)
+[ ] ic   <BS>  skipped: auto-pairs: Iridis's editor closes brackets itself  "MiniPairs <BS>"  (init.lua)
+[ ] n    <C-Down>  skipped: runs :resize, which Iridis does not have  "Decrease Window Height"  (init.lua)
+[ ] n    <C-Left>  skipped: runs :vertical, which Iridis does not have  "Decrease Window Width"  (init.lua)
+[ ] n    <C-Right>  skipped: runs :vertical, which Iridis does not have  "Increase Window Width"  (init.lua)
+[ ] nxo  <C-Space>  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  "Treesitter Incremental Selection"  (LazyVim)
+[ ] n    <C-Up>  skipped: runs :resize, which Iridis does not have  "Increase Window Height"  (init.lua)
+[ ] ni   <C-b>  skipped: scrolls Noice's LSP popups; Ctrl-f and Ctrl-b keep scrolling the editor  "Scroll Backward"  (LazyVim)
+[ ] ni   <C-f>  skipped: scrolls Noice's LSP popups; Ctrl-f and Ctrl-b keep scrolling the editor  "Scroll Forward"  (LazyVim)
+[ ] i    <C-k>  skipped: Iridis has no signature help popup yet  "Signature Help"  (LazyVim (LSP))
+[ ] c    <C-s>  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  "Toggle Flash Search"  (LazyVim)
+[ ] i    <CR>  skipped: auto-pairs: Iridis's editor closes brackets itself  "MiniPairs <CR>"  (init.lua)
+[ ] nx   <Down>  skipped: moves by screen line when lines wrap; Iridis does not wrap lines, so j and k already do this  "Down"  (init.lua)
+[ ] ni   <Esc>  skipped: Esc stays Iridis's: it leaves insert mode and closes popups (Vim mode's :noh clears the search highlight)  "Escape and Clear hlsearch"  (LazyVim)
+[ ] n    <M-j>  skipped: runs Vim script (:execute 'move .+' . v:count1), which Iridis does not run  "Move Down"  (init.lua)
+[ ] x    <M-j>  skipped: runs Vim script (:execute "'<lt>,'>move '>+" . v:count1), which Iridis does not run  "Move Down"  (init.lua)
+[ ] i    <M-j>  skipped: uses <Cmd> outside normal mode, which Iridis does not support  "Move Down"  (init.lua)
+[ ] n    <M-k>  skipped: runs Vim script (:execute 'move .-' . (v:count1 + 1)), which Iridis does not run  "Move Up"  (init.lua)
+[ ] x    <M-k>  skipped: runs Vim script (:execute "'<lt>,'>move '<lt>-" . (v:count1 + 1)), which Iridis does not run  "Move Up"  (init.lua)
+[ ] i    <M-k>  skipped: uses <Cmd> outside normal mode, which Iridis does not support  "Move Up"  (init.lua)
+[ ] n    <M-n>  skipped: Iridis has no jump between highlighted references yet  "Next Reference"  (LazyVim (LSP))
+[ ] n    <M-p>  skipped: Iridis has no jump between highlighted references yet  "Prev Reference"  (LazyVim (LSP))
+[ ] c    <S-CR>  skipped: Iridis has no notification history  "Redirect Cmdline"  (LazyVim)
+[ ] nx   <Up>  skipped: moves by screen line when lines wrap; Iridis does not wrap lines, so j and k already do this  "Up"  (init.lua)
+[ ] nxo  F  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  (flash.nvim)
+[ ] n    N  skipped: keeps n and N in one direction with Vim script; Iridis's n and N work as in Vim  "Prev Search Result"  (init.lua)
+[ ] xo   N  skipped: keeps n and N in one direction with Vim script; Iridis's n and N work as in Vim  "Prev Search Result"  (init.lua)
+[ ] xo   R  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  "Treesitter Search"  (LazyVim)
+[ ] nxo  S  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  "Flash Treesitter"  (LazyVim)
+[ ] nxo  T  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  (flash.nvim)
+[ ] ic   [  skipped: auto-pairs: Iridis's editor closes brackets itself  "Open action for "[]" pair"  (init.lua)
+[ ] n    [B  skipped: runs :BufferLineMovePrev, which Iridis does not have  "Move buffer prev"  (init.lua)
+[ ] n    [H  skipped: Iridis has no first/last change jump; use ]h and [h  "First Hunk"  (LazyVim)
+[ ] n    [[  skipped: Iridis has no jump between highlighted references yet  "Prev Reference"  (LazyVim (LSP))
+[ ] nxo  [i  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "jump to top edge of scope"  (snacks.nvim)
+[ ] n    [t  skipped: Iridis has no TODO comment list yet  "Previous Todo Comment"  (todo-comments.nvim (LazyVim))
+[ ] ic   ]  skipped: auto-pairs: Iridis's editor closes brackets itself  "Close action for "[]" pair"  (init.lua)
+[ ] n    ]B  skipped: runs :BufferLineMoveNext, which Iridis does not have  "Move buffer next"  (init.lua)
+[ ] n    ]H  skipped: Iridis has no first/last change jump; use ]h and [h  "Last Hunk"  (LazyVim)
+[ ] n    ]]  skipped: Iridis has no jump between highlighted references yet  "Next Reference"  (LazyVim (LSP))
+[ ] nxo  ]i  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "jump to bottom edge of scope"  (snacks.nvim)
+[ ] n    ]t  skipped: Iridis has no TODO comment list yet  "Next Todo Comment"  (todo-comments.nvim (LazyVim))
+[ ] ic   `  skipped: auto-pairs: Iridis's editor closes brackets itself  "Closeopen action for "``" pair"  (init.lua)
+[ ] xo   a  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Around textobject"  (mini.ai)
+[ ] xo   ai  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "full scope"  (snacks.nvim)
+[ ] xo   al  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Around last textobject"  (mini.ai)
+[ ] xo   an  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Around next textobject"  (mini.ai)
+[ ] nxo  f  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  (flash.nvim)
+[ ] n    gI  skipped: Iridis has no Go to Implementation yet (Elixir behaviours: use Go to Definition on the callback)  "Goto Implementation"  (LazyVim (LSP))
+[ ] n    gK  skipped: Iridis has no signature help popup yet  "Signature Help"  (LazyVim (LSP))
+[ ] nxo  g[  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Move to left "around""  (mini.ai)
+[ ] nxo  g]  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Move to right "around""  (mini.ai)
+[ ] n    gai  skipped: Iridis has no call hierarchy yet  "C[a]lls Incoming"  (LazyVim (LSP))
+[ ] n    gao  skipped: Iridis has no call hierarchy yet  "C[a]lls Outgoing"  (LazyVim (LSP))
+[ ] n    gy  skipped: Iridis has no Go to Type Definition yet  "Goto T[y]pe Definition"  (LazyVim (LSP))
+[ ] xo   i  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Inside textobject"  (mini.ai)
+[ ] xo   ih  skipped: Iridis has no hunk text object yet  "GitSigns Select Hunk"  (gitsigns (when a file opens))
+[ ] xo   ii  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "inner scope"  (snacks.nvim)
+[ ] xo   il  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Inside last textobject"  (mini.ai)
+[ ] xo   in  skipped: plugin text objects: Iridis has its own (ie/ae, i(, it …)  "Inside next textobject"  (mini.ai)
+[ ] nx   j  skipped: moves by screen line when lines wrap; Iridis does not wrap lines, so j and k already do this  "Down"  (init.lua)
+[ ] nx   k  skipped: moves by screen line when lines wrap; Iridis does not wrap lines, so j and k already do this  "Up"  (init.lua)
+[ ] n    n  skipped: keeps n and N in one direction with Vim script; Iridis's n and N work as in Vim  "Next Search Result"  (init.lua)
+[ ] xo   n  skipped: keeps n and N in one direction with Vim script; Iridis's n and N work as in Vim  "Next Search Result"  (init.lua)
+[ ] o    r  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  "Remote Flash"  (LazyVim)
+[ ] nxo  s  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  "Flash"  (LazyVim)
+[ ] nxo  t  skipped: jump plugins (flash, leap, hop) have no Iridis equivalent; Vim's f t / ? work  (flash.nvim)
+[ ] ic   {  skipped: auto-pairs: Iridis's editor closes brackets itself  "Open action for "{}" pair"  (init.lua)
+[ ] ic   }  skipped: auto-pairs: Iridis's editor closes brackets itself  "Close action for "{}" pair"  (init.lua)

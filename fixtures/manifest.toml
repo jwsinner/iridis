@@ -269,3 +269,13 @@ size = "19 files; search-http-client.json 293 KB"
 budgets = ["hex.search"]
 produced_by = "committed"
 
+[[fixture]]
+name = "nvim-import-configs"
+kind = "committed"
+path = "crates/ide-nvim/tests/data"
+spec = "V-02 (ADR 0748)"
+description = "LazyVim starter @ 803bc181 and kickstart.nvim @ 33f589f6 config files, a hand-written init.vim, the JSON each produced under Neovim 0.13.0 (paths redacted), and the import's golden reports, keymap blocks and LazyVim coverage; re-captured by IRIDIS_NVIM=<nvim> IRIDIS_NVIM_FIXTURE_HOMES=<homes> cargo test -p ide-nvim --test fixtures recapture"
+licence = "LazyVim starter Apache-2.0; kickstart.nvim MIT; callback excerpts Apache-2.0/MIT (see tests/data/README.md); init.vim and goldens LicenseRef-Proprietary (Iridis)"
+size = "29 files, 520 KB"
+budgets = []
+produced_by = "committed"

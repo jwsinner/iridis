@@ -39,6 +39,7 @@ mod macos;
 mod macro_ui;
 mod memory;
 mod new_project;
+mod nvim_import;
 mod outline;
 mod paths;
 mod perf;
