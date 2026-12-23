@@ -117,6 +117,7 @@ a full run), it fits least-squares slopes and judges them against these threshol
 | Series | Threshold |
 |---|---|
 | IDE RSS | ≤ 64 MiB/h |
+| IDE anonymous RSS (Linux; informational on macOS) | ≤ 64 MiB/h (ADR 1060) |
 | IDE open handles | ≤ 30 /h |
 | IDE threads | ≤ 10 /h |
 | Descendant processes at a cycle's end | ≤ warm-up count + 2 |
@@ -151,6 +152,41 @@ How to read them:
 - **Allocator retention:** RSS grows while `heap_kib` stays flat. ADR 0625 found this:
   glibc kept ~16 MiB of free pages per Refresh Project. Iridis now calls `malloc_trim(0)`
   15 s after each folder open and each test run.
+- **Allocator spread:** anonymous RSS grows in the thread arenas of `smaps.csv` (below)
+  while `heap_kib` stays flat. Hardening batch G found this: ~75 threads had used 103
+  glibc arenas, each keeping its own part-used pages. Iridis now limits glibc to 2 arenas
+  (ADR 1061).
+
+**Where the anonymous memory is (Linux, ADR 1060).** The soak starts the IDE with
+`GLIBC_TUNABLES=glibc.mem.decorate_maps=1`, so glibc 2.39 names its mappings, and at each
+sample it sums `/proc/<pid>/smaps` by kind into `smaps.csv`:
+
+| Column | What it holds |
+|---|---|
+| `brk_heap_kib` | the main arena (the main thread's small blocks) |
+| `arenas_kib` | the other threads' arenas: each 64 MiB heap block whose first mapping glibc named |
+| `malloc_mmap_kib` | blocks above malloc's mmap threshold |
+| `stacks_kib` | thread stacks |
+| `other_anon_kib` | anonymous mappings outside malloc: GPU and renderer buffers, JIT code, libraries' pools |
+| `shared_kib` | resident shared memory (memfd, SysV, devices); not in RssAnon |
+| `file_private_kib` | file mappings' copied-on-write pages |
+
+The report adds a table of each kind's value after the warm-up, at the end, and its slope,
+and the number of thread arenas. `smaps-growth.txt` lists the 40 mappings (an arena counts
+as one) that grew most between the first sample after the warm-up and the last.
+
+**Per hour.** A run of more than an hour also reports the RSS, anonymous and heap slopes of
+each clock hour, the first from the warm-up's end, so a slope that is slowing shows.
+
+For a shorter attribution loop, run 20–40 minutes and read `smaps.csv`:
+
+```sh
+cargo xtask soak --minutes 30 --keep --work /tmp/iridis-soak
+```
+
+To try an allocator setting without a rebuild, export it for the run: glibc reads
+`GLIBC_TUNABLES` (for example `glibc.malloc.arena_max=2`) and Iridis leaves an arena limit
+set there, or in `MALLOC_ARENA_MAX`, alone.
 
 ## Results (F-03a, 2026-12-22, Linux, debug build under Xvfb)
 
@@ -191,7 +227,7 @@ and every quit was clean.
 The negative RSS slope comes from the host evicting the debug binary's file pages under
 memory pressure. On a busy machine, read the anonymous series beside RSS.
 
-The 2-hour run has not been done here.
+The 2-hour run has not been done here (see hardening batch G below).
 
 ## Results (hardening batch B, 2026-12-23, Linux, debug build under Xvfb)
 
@@ -239,6 +275,50 @@ all of them were reaped.
 of `learn-elixir` and `mid-edit`. Both were harness races, fixed at their cause (ADR 0959).
 An earlier, aborted round failed `new-project` and `mid-fetch`, because an exported
 `HEX_OFFLINE=1` reached the local Hex repository's Mix (ADR 0958).
+
+## Results (hardening batch G, 2026-12-23, Linux, debug build under Xvfb)
+
+**Journeys and crash cases** (`iridis-linux-run:spike`, `HEX_OFFLINE=1`, beside the 2-hour
+soak, load 6–16): journeys 13/13 and crash cases 8/8, redaction pass both, on the branch
+head's binary and on the one before the first-view change.
+
+| Journey | Time (s) | Crash case | Time (s) |
+|---|---:|---|---:|
+| failure-cockpit | 30 | mid-edit | 6 |
+| new-project | 26 | kill-expert | 8 |
+| big-project | 31 | kill-runtime-vm | 5 |
+| runtime-view | 6 | mid-generate | 18 |
+| vim-mode | 8 | mid-fetch | 8 |
+| editor-groups | 14 | mid-commit | 9 |
+| learn-elixir | 23 | mid-credo | 12 |
+| supervision-graph | 6 | mid-credo-deps | 14 |
+| readable-output | 12 | | |
+| git-workflow | 28 | | |
+| credo | 16 | | |
+| phoenix-view | 14 | | |
+| go-to-suspect | 35 | | |
+
+**Soak, 40 minutes each** (main's binary, the arena limit set through `GLIBC_TUNABLES`;
+warm-up 480 s; the three side by side, ADR 1061):
+
+| glibc arenas | Load | Anonymous RSS after warm-up → end | Anonymous slope | RSS slope | Live heap slope |
+|---|---:|---:|---:|---:|---:|
+| default (8 per core; 103 used) | 65 | 232 → 302 MiB | 90.7 MiB/h | 92.3 MiB/h (fail) | 4.5 MiB/h |
+| 4 | 14 | 136 → 159 MiB | 30.3 MiB/h | 32.2 MiB/h | 0.0 MiB/h |
+| 2 | 48 | 140 → 139 MiB | −0.8 MiB/h | −0.3 MiB/h | 1.8 MiB/h |
+
+**Soak, 2 hours** (`--minutes 120`, the branch with 2 arenas, against the lead's run of main;
+ADR 1061 has the full table): **pass**.
+
+| | Lead, main | Batch G |
+|---|---:|---:|
+| anonymous RSS after warm-up → end | 100 → 416 MiB | 105 → 105 MiB |
+| RSS / anonymous / heap slope after warm-up | 47.3 / 46.0 / 0.8 MiB/h | 1.3 / 1.4 / 0.8 MiB/h |
+| hour 1 (1440–3600 s) | 104.6 / 96.5 / 1.2 MiB/h | −0.4 / −0.4 / 1.6 MiB/h |
+| hour 2 (3600–7200 s) | 36.4 / 37.2 / 0.4 MiB/h | −1.3 / −1.7 / 0.7 MiB/h |
+
+244 cycles (81 test runs cancelled), 233 samples, 1 thread arena throughout. Handles,
+threads and owned processes were flat; there were no lost edits and redaction passed.
 
 ## Platforms
 

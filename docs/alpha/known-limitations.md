@@ -177,4 +177,4 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - At 1280×720 a Packages row with a long name still cuts its lock text, e.g. `phoenix_live_reload ~> 1.2 · locked 1…`. The tooltip has it all.
 - Generate's field hint "Array items: string, integer, boolean, decimal, floa…" is cut at 1440×900 (`hf-generate-options-after.png`).
 - The Keys sheet says "Keys for Workspace" when the window itself has the keyboard (no panel focused).
-- The Supervision graph opens at 1440×900 with nodes past the right edge, under the inspector. It is not fitted to the view on first show (batch G's area: the graph's layout).
+- The Supervision graph's minimap covers the bottom-right corner of the canvas, over nodes when the graph is taller than the view (`hg-graph-first-view-after.png`).

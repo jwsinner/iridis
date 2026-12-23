@@ -603,3 +603,6 @@ decision and the Gate A record. Other decisions start at 0005.
 | [1044](1044-show-commands-move-focus.md) | Show commands and clicks on a sidebar icon or a dock tab move the keyboard into the panel (IntelliJ, VS Code, Zed); References keeps the editor's focus | accepted |
 | [1045](1045-icon-button-tooltips.md) | Every icon-only control has a tooltip with its key where it has one; tree disclosure chevrons excluded | accepted |
 | [1046](1046-packages-row-actions-on-hover.md) | Packages rows show Open Source, Docs and Remove on hover, so the requirement and the lock are readable | accepted |
+| [1060](1060-soak-memory-by-mapping-and-anon-slope.md) | The soak sums the IDE's anonymous memory by kind of mapping (glibc's arenas, large blocks, stacks, the rest) from smaps and lists the mappings that grew; `soak.anon_slope` ≤ 64 MiB/h is judged on Linux (budget proposed) | accepted |
+| [1061](1061-glibc-arena-limit.md) | glibc malloc is limited to 2 arenas on Linux, set first in `main`; a limit in the environment wins | accepted |
+| [1065](1065-graph-refresh-one-ordered-match.md) | `runtime.graph.layout` at 4 ms was the host, not a regression (budget unchanged); a refresh matches old nodes in one ordered pass; the first view fits the graph's width when the whole graph would be too small to read, and follows the canvas's size | accepted |

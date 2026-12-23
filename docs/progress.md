@@ -2785,3 +2785,49 @@ Running log of ticket work, decisions and deviations, newest first.
   - fmt, check-budgets (45), xtask tests (77), check-hot, known-limitations `--check`, cargo deny and helper `--check` pass.
   - ide-ui clippy and tests in Docker: 296 passed, 2 ignored.
   - The merged tree is identical to the branch head (411fc09), so the agent's runs stand: journeys 13/13, crash 8/8, check-macos, Windows clippy, and `edit.input` paired −0.01 frames.
+
+## 2026-12-23 — Hardening batch G: memory outside the heap and the graph layout's margin (ADRs 1060, 1061, 1065)
+
+- **Memory: what grew.** The lead's 2-hour soak had anonymous RSS going 100 → 416 MiB while the live heap stayed flat (ADR 1061's context).
+  - **Measured by mapping** (ADR 1060). The soak now starts the IDE with `GLIBC_TUNABLES=glibc.mem.decorate_maps=1` (glibc 2.39 names its mappings). At each sample it sums `/proc/<pid>/smaps` by kind: the main arena, thread arenas, large blocks, stacks, other anonymous memory, shared, file-private. That goes to `smaps.csv`, and `smaps-growth.txt` lists the mappings that grew most. The report adds a table by kind, the thread-arena count and the slopes of each hour.
+  - **Found:** about 94 % of anonymous memory was glibc heaps in **103 thread arenas**. glibc allows 8 per core (128 here), and the IDE's ~75 threads, plus short-lived ones, had each taken one. Memory outside malloc (GPU and renderer buffers, the JIT, libraries' pools) was 1 MiB and flat; stacks 2 MiB. `malloc_trim` returns only whole free pages, so each arena kept its part-used pages, and transient work landing in a different arena each time crept up.
+  - **The fix** (ADR 1061): `mallopt(M_ARENA_MAX, 2)` as the first statement of `main`, glibc only. It logs `memory: malloc arenas limited to 2`. A `MALLOC_ARENA_MAX` or `glibc.malloc.arena_max` in the environment wins. Rejected: 4 arenas (still 30 MiB/h), 1, periodic trims, another allocator (mimalloc or jemalloc: too large for the hardening window), bounding caches (the live heap was flat).
+  - **40-minute soaks**, the same binary with the limit set through `GLIBC_TUNABLES`: anonymous slope 90.7 MiB/h by default (RSS 92.3, fail), 30.3 with 4 arenas, **−0.8 with 2**. Live heap 0.0–4.5 MiB/h in all three.
+  - **No performance cost.** These were release builds in rotating rounds at loads 0.3–8.
+    - `edit.input` work p95 was 0.37 frames, median of 8 runs, for the default, 2, 4 and the first `mallopt` build alike. Painted p95 was 0.61–0.62 and no frames were lost.
+    - Idle on phoenix-with-deps was 221–225 MiB RSS against 227 by default, and anonymous 65.5–66.5 against 67.9–68.6 MiB.
+    - Cold `index.workspace.cold` and `workspace.tree.cold` on every core were the same within run-to-run spread.
+  - **`soak.anon_slope` is judged** at 64 MiB/h on Linux; macOS reports it. The TOML for `perf/budgets.toml` and `fixtures/manifest.toml` is proposed in ADR 1060.
+  - **The 2-hour soak** on this branch (`--minutes 120`, debug build, hexpm on phoenix-with-deps, warm-up 1440 s) **passes**, beside the lead's run of main:
+    - anonymous RSS after the warm-up stayed at 105 MiB (97–156), against 100 → 416 MiB;
+    - after the warm-up, RSS 1.3 MiB/h, anonymous 1.4, live heap 0.8 (lead: 47.3, 46.0, 0.8);
+    - hour 1 (1440–3600 s): RSS −0.4, anonymous −0.4, heap 1.6 MiB/h (lead: 104.6, 96.5, 1.2);
+    - hour 2 (3600–7200 s): RSS −1.3, anonymous −1.7, heap 0.7 MiB/h (lead: 36.4, 37.2, 0.4);
+    - 244 cycles, 81 test runs cancelled, 1 thread arena throughout; handles, threads and owned processes flat; no lost edits; redaction pass.
+    - It ran 845142a's build. The head adds the graph's first-view width and a report table fix, which the soak does not reach.
+- **`runtime.graph.layout`: noise, not a regression** (ADR 1065).
+  - The graph's code did not change between 0dac4d2 and main. The lead's own 5 runs of one binary had p95 1.8 ms in runs 1–2 and 4.0–4.3 in runs 3–5.
+  - Paired rotations of release builds were 0dac4d2, main and this branch, 2 runs a round, 15 rounds in all, load beside each in the ADR. 0dac4d2 and main reached 2.8–4.0 ms in some rounds and 1.8–1.9 ms in others.
+  - The driver's CPU-time p95 equals its wall-time p95, so the tail is slower work, not waiting for a core. The host's `powersave` governor (0.8–4.8 GHz) and shared caches make whole runs fast or slow.
+  - **Margin restored anyway.** A refresh matched every new node to the old model three times by key (flashes, fades, the animation). `GraphModel::match_old` now does it once, in walk order: it guesses the node after the last match, checks the key, and asks the map only on a miss. Adopting fell from 0.51–0.67 ms p50 to 0.27–0.45 ms. Layout p95 was 1.4–1.5 ms in 2 of 3 rounds and 2.9 ms in the third, against main's 1.9 ms. `runtime.graph.frame` p95 was 1.4–1.8 ms (budget 8).
+  - **Budget unchanged** at 4 ms: on this host a p95 near 4 ms is the host. Rerun the scenario before reading it as a regression.
+- **The Supervision graph's first view** (batch F's item).
+  - **Reproduced** on the journey's path at 1440×900, with the Files sidebar, the Console dock and the inspector open. The 27-node graph needed zoom 0.51 to fit whole, under the 0.6 floor, so it opened at 80 % from its top left and the workers' column ran off the right edge (`docs/demo/img/hg-graph-first-view-before.png`).
+  - It now opens as wide as the canvas when the whole graph would be too small to read: every level is in view and the rows scroll (67 % here, `hg-graph-first-view-after.png`). It stays at 80 % for graphs too wide even for that.
+  - It is fitted again when the canvas changes size, until the user moves the camera.
+  - Nothing runs on a refresh's path.
+- **Checks** (Linux):
+  - ide-ui clippy (`-D warnings`, with and without the driver feature) and tests in Docker: 299 passed, 2 ignored.
+  - Journeys 13/13 and crash cases 8/8, redaction pass both, on the final binary and on the one before.
+  - fmt; `perf check-budgets` (45); xtask tests (81) and clippy; `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`; `check-macos`; Windows xwin clippy for ide-ui and xtask.
+  - Every commit builds.
+- **Proposed protected-file changes** (lead): `soak.anon_slope` in `perf/budgets.toml` (Linux, phoenix-with-deps, 64 MiB/h) and in phoenix-with-deps' budgets list in `fixtures/manifest.toml`. The exact TOML is in ADR 1060. No other protected file. No helper change.
+- **Upstream:** nothing found in GPUI or gpui-kit. The arenas are glibc's defaults, and the graph's time is Iridis's own.
+- **U-01 open items after hardening G** (the design pass; the graph's first view is fixed, the rest as batch F left them):
+  - **Not done:**
+    - The Runtime header's "…" sits at the end of the row, not right after the last field shown (`hf-runtime-header-after.png`).
+    - At 1280×720 the debugger's Breakpoints tab cuts the end of a long location, e.g. "product_controller.ex:7" (1280×720 dark, Breakpoints).
+    - At 1280×720 a Packages row with a long name still cuts its lock text, e.g. `phoenix_live_reload ~> 1.2 · locked 1…`. The tooltip has it all.
+    - Generate's field hint "Array items: string, integer, boolean, decimal, floa…" is cut at 1440×900 (`hf-generate-options-after.png`).
+    - The Keys sheet says "Keys for Workspace" when the window itself has the keyboard (no panel focused).
+    - The Supervision graph's minimap covers the bottom-right corner of the canvas, over nodes when the graph is taller than the view (`hg-graph-first-view-after.png`).
