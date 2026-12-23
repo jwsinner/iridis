@@ -87,6 +87,18 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
 - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
 
+### Actionable errors: jump to the suspect line, offer the fix [O-02]
+
+- A missing-LiveView-assign fix for KeyError.
+- A guard or nil clause for Protocol.UndefinedError (`x || default` is offered)
+- An end-to-end Ecto test against a database (unit-tested on recorded text)
+- Reading colour-only blame marks in a terminal (the helper is asked instead)
+- A banner for recompiles typed in a TERMINAL tab's own IEx (F4 still finds them)
+- Running Expert's command-only code actions.
+- An inline popover anchored at the line (the card sits at the editor's top right)
+- A GUI test of F4 with Vim mode on.
+- The likely-suspect accuracy on real alpha errors: add the cases the alpha meets.
+
 ### Git: stage, commit, blame, branches [C-09b]
 
 - No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
