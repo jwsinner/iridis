@@ -8,7 +8,7 @@
 //! keystrokes costs one comparison each and one write per second at most. Quitting saves
 //! synchronously.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -203,5 +203,40 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+}
+
+/// Whether a startup restore of `tabs` in `root` gets the session's editor groups: only when
+/// `tabs` are the session's own (those in the folder, in order). Files named on the command
+/// line replace the session's tabs (B-06), and the saved layout would show them half-placed:
+/// a split of the wrong files, a pin on a file that was not pinned (ADR 0953).
+pub(super) fn groups_apply(session_tabs: &[PathBuf], root: &Path, tabs: &[PathBuf]) -> bool {
+    session_tabs
+        .iter()
+        .filter(|t| t.starts_with(root))
+        .eq(tabs.iter())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::groups_apply;
+
+    #[test]
+    fn saved_groups_only_for_the_saved_tabs() {
+        let root = Path::new("/p");
+        let saved: Vec<PathBuf> = ["/p/a.ex", "/elsewhere/x.ex", "/p/b.ex"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        // The session's own tabs (outside the folder dropped, as `restore_plan` does).
+        let own = vec![PathBuf::from("/p/a.ex"), PathBuf::from("/p/b.ex")];
+        assert!(groups_apply(&saved, root, &own));
+        // A file named on the command line instead: one group.
+        assert!(!groups_apply(&saved, root, &[PathBuf::from("/p/a.ex")]));
+        assert!(!groups_apply(&saved, root, &[PathBuf::from("/p/c.ex")]));
+        // No session tabs and none restored: nothing to place either way.
+        assert!(groups_apply(&[], root, &[]));
     }
 }

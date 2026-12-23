@@ -29,6 +29,7 @@ pub mod format;
 mod framework;
 mod git_marks;
 pub mod groups;
+mod journey;
 mod lint_sync;
 mod live_marks;
 mod lsp_sync;

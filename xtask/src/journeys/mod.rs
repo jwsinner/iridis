@@ -21,6 +21,7 @@
 //! Every run also checks redaction ([`redact`]): secret canaries seeded into the app's
 //! environment and the projects must not appear in anything the IDE wrote.
 
+pub mod alpha;
 pub mod app;
 pub mod crash;
 pub mod flows;

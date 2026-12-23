@@ -176,6 +176,11 @@ impl ConsoleView {
         }
     }
 
+    /// The failed-recompile banner's text, if shown (the journey probe; ADR 0950).
+    pub fn failed_text(&self) -> Option<&str> {
+        self.failed.as_ref().map(|f| f.text.as_ref())
+    }
+
     /// The IEx run's terminal session (its text is the compile error's source).
     pub fn term_session(&self, cx: &App) -> Option<Arc<ide_term::session::Session>> {
         self.term

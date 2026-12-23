@@ -459,6 +459,54 @@ impl ProblemsPanel {
         cx.notify();
     }
 
+    /// The rows as the list shows them, for the journey probe (ADR 0950): each problem's
+    /// producer, file, 1-based line, severity, message and check (at most the first 64), the
+    /// shown count per producer, and Credo's and Dialyzer's toolbar state.
+    pub fn journey_json(&self) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item {
+                    path,
+                    producer,
+                    problem,
+                } => Some(serde_json::json!({
+                    "producer": producer.label(),
+                    "path": path,
+                    "line": problem.start.line + 1,
+                    "severity": severity_word(problem.severity),
+                    "message": problem.message.as_ref(),
+                    "check": problem.lint.as_deref().map(|i| match &i.kind {
+                        IssueKind::Credo { check, .. } => check.clone(),
+                        IssueKind::Dialyzer { warning } => warning.clone(),
+                    }),
+                })),
+                Row::File { .. } => None,
+            })
+            .take(64)
+            .collect();
+        let tool = |t: &ToolState| {
+            serde_json::json!({
+                "available": t.available,
+                "running": t.running.as_ref().map(|s| s.as_ref()),
+                "last": t.last.as_ref().map(|s| s.as_ref()),
+                "failed": t.failed,
+                "blocked": t.blocked.as_ref().map(|s| s.as_ref()),
+            })
+        };
+        let by: serde_json::Map<String, serde_json::Value> = Producer::ALL
+            .iter()
+            .map(|p| (p.label().to_owned(), self.by_producer[*p as usize].into()))
+            .collect();
+        serde_json::json!({
+            "items": items,
+            "by_producer": by,
+            "credo": tool(&self.credo),
+            "dialyzer": tool(&self.dialyzer),
+        })
+    }
+
     /// Totals for the status bar and the tab title.
     pub fn counts(&self) -> Counts {
         self.counts

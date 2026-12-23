@@ -76,6 +76,43 @@ pub(crate) struct SuspectUi {
     clause_task: Option<Task<()>>,
 }
 
+impl SuspectUi {
+    /// The card as the journey probe reports it (ADR 0950): what failed, where and how
+    /// sure, the clause comparison's size, the fixes in order, the explanation's title;
+    /// and whether a failed recompile is waiting for Go to Suspect.
+    pub(crate) fn journey_json(&self, cx: &App) -> serde_json::Value {
+        let card = self.card.as_ref().map(|(c, _)| {
+            let s = c.read(cx).shown();
+            serde_json::json!({
+                "title": s.title.as_ref(),
+                "message": s.message.as_ref(),
+                "at": s.at.as_ref().map(|w| serde_json::json!({
+                    "path": w.path,
+                    "text": w.text.as_ref(),
+                    "line": w.line,
+                    "label": w.label.confidence.word(),
+                    "why": w.label.why,
+                })),
+                "clauses": s.clauses.as_ref().map(|r| serde_json::json!({
+                    "function": r.function,
+                    "args": r.args,
+                    "count": r.clauses.len(),
+                })),
+                "offers": s.offers.iter().map(|o| serde_json::json!({
+                    "title": o.title,
+                    "badge": o.badge(),
+                    "disabled": o.disabled,
+                })).collect::<Vec<_>>(),
+                "explained": s.explanation.as_ref().map(|e| e.title.clone()),
+            })
+        });
+        serde_json::json!({
+            "card": card,
+            "recompile_failed": self.recompile.as_ref().and_then(|f| f.reported.clone()),
+        })
+    }
+}
+
 /// Registers Go to Suspect on the workspace root.
 pub(super) fn on_actions(el: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     el.on_action(

@@ -2379,3 +2379,83 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-runtime, ide-debug and ide-mix clippy and tests;
   - ide-ui clippy and tests in Docker: 284 passed, 2 ignored.
 - Gated suites, release build, Elixir 1.20.5 / OTP 29: running_app 3, session 3, lines 2; test_run 3 in 9 of 11 runs, with the failures above.
+
+## 2026-12-23 — F-03a hardening batch B (implementing agent)
+
+- **F-03a hardening batch B** (ADRs 0950–0959; `docs/testing/journeys-and-soak.md`), on branch `ticket/hardening-b`, awaiting the lead's review. Every alpha feature landed since F-03a now has a GUI journey that checks what a user sees. The suite was run repeatedly and the bugs it found were fixed. No new features.
+  - **Journeys added** (`cargo xtask journeys`: 13 journeys plus redaction; ADR 0951):
+    - vim-mode (V-01, V-02): motions, `dd`, `u`, `.`, `:w`, `/`, then Import from Neovim… from a scratch `init.lua`, whose `jk` mapping works without a restart;
+    - learn-elixir (N-01): New Project → Learn Elixir, the progress strip, `?` in TESTS, Run All Tests, one exercise solved;
+    - editor-groups (B-08): split right and down, shared undo, pin, Close Other Tabs, move a tab to the next group, and the layout restored at the next start;
+    - supervision-graph (E-06, behaviour only): search, select, Escape, arrow keys, Workers only;
+    - readable-output (O-01): a 3,000-line log flood counted in full, a crash card with a masked field, folded frames, Errors Only, Raw and Pause;
+    - git-workflow (C-09b): stage one hunk, commit, amend, blame (behaviour only), branch create and switch, then push and pull to and from a local bare remote, and Git Log;
+    - credo (C-22): Problems after save, Apply Suggested Fix and its undo, Run Credo;
+    - phoenix-view (C-23): routes, a route click, F12 on a component, an attribute warning, schemas, and Roll Back One… cancelled at its confirmation;
+    - go-to-suspect (O-02): F4 on a FunctionClauseError, the "Recompile failed" banner in IEx, preview, Apply, one undo, one redo.
+  - **Crash cases added** (`cargo xtask crash`: 7 cases plus redaction; ADR 0955):
+    - mid-commit: the IDE killed while a pre-commit hook runs;
+    - mid-credo: the IDE killed during `mix credo`, a Mix job. mid-generate and mid-fetch already kill during Mix jobs.
+  - **Probe and redaction** (ADRs 0950, 0954):
+    - with the probe on, it shows the new views' state: groups, blame, Problems, the suspect card, readable output, the graph, CHANGES, the Phoenix view, Vim's command line and open dialogs;
+    - the journeys read those views' text and fail on any environment canary;
+    - the new runs' files go through the canary scan.
+  - **Product bugs fixed**, each with a unit test:
+    - **TESTS froze the window as soon as tests could run, since DBG-08** (2026-12-19). The Debug button's tooltip locked the test catalog that the row renderer already held (`exunit_ui/nav.rs`; ADR 0957).
+    - Vim `u` and Ctrl+R left the restored text selected, which put Vim into visual mode. The caret now goes to the change's start (`editor/vim_keys.rs`; ADR 0952).
+    - With files named on the command line, the saved editor groups were applied to the wrong tabs. They now apply only when the saved tabs are restored (`workspace.rs`, `workspace_session.rs`; ADR 0953).
+    - After a dialog opened from the command palette closed (Import from Neovim…, for one), the editor never got the keyboard back. It now does, checked in render, because focus events skip inactive windows (`workspace.rs`; ADR 0956).
+  - **Harness fixes:**
+    - The local Hex repository now overrides an exported `HEX_OFFLINE=1` and `HEX_MIRROR` (ADR 0958).
+    - Two flakes were fixed at their cause, with no retries (ADR 0959):
+      - Expert wrote `mix.lock` on its own during `mid-edit`;
+      - `learn-elixir` read the Phoenix exercise's checkbox before its default was set.
+  - **Results** (Linux, debug build, Xvfb, `iridis-linux-run:spike`, journeys and crash running at the same time beside other agents' work):
+    - final round, after the last fix: three full runs each. Every journey and crash case passed 3 of 3. Journeys load 22–29, crash load 32–53.
+    - The round before (load 11–67) passed everything except one run each of learn-elixir and mid-edit, both fixed above.
+    - Times per case are in `docs/testing/journeys-and-soak.md`.
+  - **Checks** (all pass):
+    - fmt;
+    - `perf check-budgets` (43);
+    - xtask tests (74) and clippy;
+    - `check-hot`;
+    - `known-limitations` (regenerated, `--check`);
+    - `cargo deny check`;
+    - `check-macos`;
+    - ide-ui clippy and tests in Docker;
+    - Windows xwin clippy for ide-ui and xtask.
+  - **Scope** (left out on purpose):
+    - DBG-*;
+    - Dialyzer (a PLT takes minutes);
+    - Learn Elixir's Phoenix route exercise and a real migration rollback (the Hex cache has no `ecto_sql`);
+    - E-06's details pane and links, and blame's rendering (batch A).
+    - No Postgres container was needed.
+  - **Open:**
+    - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
+    - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+    - Generate LiveView Resource allows Preview with no fields.
+    - After Undo of a module rename, Go to File may list the old path for a moment.
+    - The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
+    - Killing the IDE while the first Run Credo compiles the project's dependencies can leave Mix's half-written `deps/erlex/src/erlex_parser.erl`. Every later Run Credo then fails with "could not compile dependency :erlex" until `mix deps.compile erlex --force`. Repro: a copy of `crates/ide-mix/tests/data/lint_demo` with dependencies fetched but not compiled; Run Credo; kill the IDE about 1.5 s after `mix credo` starts; restart; Run Credo (C-22).
+    - The suspect card and TEST RESULTS show a FunctionClauseError's arguments unmasked, so a `password:` value appears in full. Repro: a test that calls a function with `%{password: "x"}` matching none of its clauses; Run Tests in Current File; F4 (O-02, O-01).
+    - Run Tests in the first 1–2 s after a trusted project opens only shows "Preparing the IDE's ExUnit formatter" and drops the request, so it must be run again. Repro: open `fixtures/library` trusted and run Run All Tests at once (D-01).
+  - **No protected-file changes are proposed.**
+
+## 2026-12-23 — Lead: hardening batch B merged
+
+- **Batch B merged** (ADRs 0950–0959): nine alpha journeys (13 in all) and two crash cases (7 in all). The redaction scan now covers the new outputs.
+- **Bugs fixed:**
+  - the TESTS freeze (ADR 0957);
+  - Vim `u` and Ctrl+R entering visual mode;
+  - saved groups being applied to files named on the command line;
+  - the editor losing the keyboard after a palette dialog.
+- **Rerun on the merged tree** (with DBG-09) in `iridis-linux-run:spike`, with the toolchains on PATH and `IRIDIS_FIXTURES_DIR` pointing at the shared fixture cache:
+  - journeys 13/13 pass, `big-project` included once the fixture cache was set;
+  - crash 7/7 pass, with redaction clean.
+- **Open, for the next fix batch:**
+  - **Privacy, must fix before the alpha:** a FunctionClauseError's arguments are not masked in the suspect card and TEST RESULTS, so a `password:` value shows in full.
+  - A killed first Credo run leaves `deps/erlex` half compiled.
+  - Run Tests in the first 1–2 s after a trusted open is dropped.
+- Checks on the merged tree:
+  - fmt, check-budgets (43), xtask tests (74) and xtask clippy, check-hot, known-limitations (regenerated), deny, check-macos;
+  - ide-ui clippy and tests in Docker: 288 passed, 2 ignored.

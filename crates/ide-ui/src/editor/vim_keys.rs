@@ -326,6 +326,13 @@ impl Editors {
                         fh.dispatch_action(&Redo, window, cx);
                     }
                 }
+                // The editor's undo selects the text it brings back; in normal mode the
+                // caret goes to the change's start instead, or the caret observer would take
+                // the selection for a mouse one and enter visual mode (ADR 0952).
+                let sel = state.read(cx).selected_range();
+                if let Some(c) = history_caret(sel) {
+                    state.update(cx, |s, cx| s.set_selected_range(c..c, cx));
+                }
             }
             Effect::Action(name) => {
                 let full = if name.contains("::") {
@@ -1108,4 +1115,22 @@ pub fn register_keys_provider(cx: &mut App) {
     }
     cx.set_global(Registered);
     crate::learn_ui::keys::register(cx, std::rc::Rc::new(VimKeysProvider));
+}
+
+/// Where the caret goes after an undo or redo that left `selected` (the restored text)
+/// selected: its start. `None` when nothing is selected (the caret stays).
+fn history_caret(selected: std::ops::Range<usize>) -> Option<usize> {
+    (!selected.is_empty()).then_some(selected.start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::history_caret;
+
+    #[test]
+    fn undo_selection_collapses_to_the_change_start() {
+        // `dd` then `u`: the line comes back selected; normal mode wants a caret at its start.
+        assert_eq!(history_caret(40..72), Some(40));
+        assert_eq!(history_caret(40..40), None);
+    }
 }

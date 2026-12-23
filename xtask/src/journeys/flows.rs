@@ -19,31 +19,36 @@ pub const NAMES: &[&str] = &[
     "runtime-view",
 ];
 
+/// F-03a's journeys, then the alpha features' (hardening batch B, [`super::alpha`]).
+pub fn all_names() -> impl Iterator<Item = &'static str> {
+    NAMES.iter().chain(super::alpha::NAMES).copied()
+}
+
 /// `cargo xtask journeys`.
 pub fn run(opts: &Opts) -> Res<()> {
     let mut env = Env::new(opts, "journeys")?;
     let want = |n: &str| opts.only.is_empty() || opts.only.iter().any(|o| o == n);
     let mut outcomes: Vec<Outcome> = Vec::new();
-    for name in NAMES.iter().copied().filter(|n| want(n)) {
+    for name in all_names().filter(|n| want(n)) {
         let o = run_case(name, |steps, notes| match name {
             "failure-cockpit" => failure_cockpit(&mut env, steps, notes),
             "new-project" => new_project(&mut env, steps, notes),
             "big-project" => big_project(&mut env, steps, notes),
             "runtime-view" => runtime_view(&mut env, steps, notes),
-            _ => unreachable!(),
+            other => super::alpha::run_one(other, &mut env, steps, notes),
         });
         outcomes.push(o);
     }
     let redaction = run_case("redaction", |_, notes| redaction_check(&env, notes));
     outcomes.push(redaction);
-    super::report(&env, "F-03a journeys", &outcomes, "")?;
+    super::report(&env, "Journeys (F-03a, hardening batch B)", &outcomes, "")?;
     let failed = outcomes.iter().filter(|o| o.result.is_err()).count();
     if failed > 0 {
         return Err(format!("{failed} journey(s) failed"));
     }
     if !opts.keep {
         // Keep the report; drop the projects and data.
-        for name in NAMES {
+        for name in all_names() {
             let _ = super::remove_dir(&env.work.join(name));
         }
     }
@@ -84,7 +89,7 @@ pub(crate) fn redaction_check(env: &Env, notes: &mut Vec<String>) -> Res<()> {
 }
 
 /// Copies fixture `name` (under `fixtures/`) to `<work>/<run>/project`, as a git repository.
-fn project_copy(env: &Env, run: &str, fixture: &str) -> Res<PathBuf> {
+pub(super) fn project_copy(env: &Env, run: &str, fixture: &str) -> Res<PathBuf> {
     let to = env.work.join(run).join("project");
     copy_tree(&util::root().join("fixtures").join(fixture), &to, false)?;
     env.canaries.seed_project(&to)?;
@@ -92,19 +97,19 @@ fn project_copy(env: &Env, run: &str, fixture: &str) -> Res<PathBuf> {
     std::fs::canonicalize(&to).map_err(|e| e.to_string())
 }
 
-fn s(p: &Path) -> String {
+pub(super) fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
 /// Waits until the opened folder's first file is visible and the toolchain is resolved.
-fn wait_open(a: &mut App, root: &Path) -> Res<Value> {
+pub(super) fn wait_open(a: &mut App, root: &Path) -> Res<Value> {
     let root_s = s(root);
     a.wait_state("folder open, file visible", MIN, |st| {
         st["root"].as_str() == Some(root_s.as_str()) && st["ttw_s1"] == Value::Bool(true)
     })
 }
 
-fn wait_trusted_ready(a: &mut App) -> Res<Value> {
+pub(super) fn wait_trusted_ready(a: &mut App) -> Res<Value> {
     a.wait_state(
         "trusted, toolchain resolved, tests discovered",
         2 * MIN,
@@ -119,7 +124,7 @@ fn wait_trusted_ready(a: &mut App) -> Res<Value> {
 }
 
 /// Opens a project file with Go to File (Ctrl/Cmd+P) by a query; waits for it to be active.
-fn go_to_file(a: &mut App, query: &str, expect_suffix: &str) -> Res<Value> {
+pub(super) fn go_to_file(a: &mut App, query: &str, expect_suffix: &str) -> Res<Value> {
     a.step(&format!("go to file: {query}"));
     a.key("secondary-p")?;
     a.frames(2)?;
@@ -143,7 +148,7 @@ fn go_to_file(a: &mut App, query: &str, expect_suffix: &str) -> Res<Value> {
 }
 
 /// Saves the active file and waits until it is clean.
-fn save(a: &mut App) -> Res<Value> {
+pub(super) fn save(a: &mut App) -> Res<Value> {
     a.step("save (Ctrl/Cmd+S)");
     a.key("secondary-s")?;
     a.wait_state("active file saved", MIN, |st| {
@@ -152,7 +157,7 @@ fn save(a: &mut App) -> Res<Value> {
 }
 
 /// Puts the cursor at the start of line `line` (0-based) of the active editor.
-fn go_to_line(a: &mut App, line: u32) -> Res<()> {
+pub(super) fn go_to_line(a: &mut App, line: u32) -> Res<()> {
     a.key("secondary-home")?;
     for _ in 0..line {
         a.key("down")?;
@@ -164,7 +169,7 @@ fn go_to_line(a: &mut App, line: u32) -> Res<()> {
 }
 
 /// Puts the cursor at the start of the first line of the active text containing `needle`.
-fn go_to_text(a: &mut App, needle: &str) -> Res<u32> {
+pub(super) fn go_to_text(a: &mut App, needle: &str) -> Res<u32> {
     let st = a.state().ok_or("no probe state")?;
     let line = active_text(&st)
         .lines()
@@ -175,7 +180,7 @@ fn go_to_text(a: &mut App, needle: &str) -> Res<u32> {
 }
 
 /// The 0-based line of the active text containing `needle`.
-fn go_to_text_line(a: &App, needle: &str) -> Res<u32> {
+pub(super) fn go_to_text_line(a: &App, needle: &str) -> Res<u32> {
     let st = a.state().ok_or("no probe state")?;
     active_text(&st)
         .lines()
@@ -186,7 +191,12 @@ fn go_to_text_line(a: &App, needle: &str) -> Res<u32> {
 
 /// Clicks the text input whose placeholder (label) or value satisfies `pred`, selects its
 /// text and types `text` over it.
-fn fill_input(a: &mut App, what: &str, pred: impl Fn(&str, &str) -> bool, text: &str) -> Res<()> {
+pub(super) fn fill_input(
+    a: &mut App,
+    what: &str,
+    pred: impl Fn(&str, &str) -> bool,
+    text: &str,
+) -> Res<()> {
     a.step(&format!("fill {what}: {text}"));
     let inputs = a.find("role:textinput")?;
     let e = inputs
@@ -212,7 +222,7 @@ fn fill_input(a: &mut App, what: &str, pred: impl Fn(&str, &str) -> bool, text: 
 }
 
 /// Types `text` on a new line after the first line containing `needle`.
-fn insert_after(a: &mut App, needle: &str, text: &str) -> Res<()> {
+pub(super) fn insert_after(a: &mut App, needle: &str, text: &str) -> Res<()> {
     go_to_text(a, needle)?;
     a.key("end")?;
     a.key("enter")?;
@@ -225,7 +235,7 @@ fn insert_after(a: &mut App, needle: &str, text: &str) -> Res<()> {
 /// driver answers a key before the window has handled it; a slow frame (the debug build
 /// drawing a busy terminal under Xvfb's software renderer) leaves keys queued, and a save
 /// sent at once would save the text without them.
-fn wait_typed(a: &mut App, text: &str) -> Res<()> {
+pub(super) fn wait_typed(a: &mut App, text: &str) -> Res<()> {
     let lines: Vec<String> = text
         .lines()
         .map(str::trim)
@@ -241,7 +251,7 @@ fn wait_typed(a: &mut App, text: &str) -> Res<()> {
 
 /// Types `text` on new lines just before the module's last `end` (the file's last line
 /// that is exactly `end`).
-fn insert_before_last_end(a: &mut App, text: &str) -> Res<()> {
+pub(super) fn insert_before_last_end(a: &mut App, text: &str) -> Res<()> {
     let st = a.state().ok_or("no probe state")?;
     let lines: Vec<&str> = active_text(&st).lines().collect();
     let line = lines
@@ -256,7 +266,7 @@ fn insert_before_last_end(a: &mut App, text: &str) -> Res<()> {
 
 /// Waits for a finished test run whose status bar text satisfies `pred`, started after
 /// `since` (a status text seen before the run).
-fn wait_tests(
+pub(super) fn wait_tests(
     a: &mut App,
     what: &str,
     timeout: Duration,
@@ -268,7 +278,7 @@ fn wait_tests(
 }
 
 /// The quit at the end of a journey: the app must exit cleanly and leave no owned process.
-fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
+pub(super) fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
     let st = a.quit(MIN)?;
     notes.push(format!(
         "exit: {st}; {} descendant process(es) seen while running",
@@ -281,7 +291,7 @@ fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
     Ok(())
 }
 
-fn keep_steps(a: &App, steps: &mut Vec<String>) {
+pub(super) fn keep_steps(a: &App, steps: &mut Vec<String>) {
     steps.extend(a.steps.iter().cloned());
 }
 

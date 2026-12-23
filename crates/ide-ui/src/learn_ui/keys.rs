@@ -272,6 +272,7 @@ fn focused_contexts(window: &Window) -> Vec<KeyContext> {
 pub fn open(window: &mut Window, cx: &mut App) {
     let contexts = focused_contexts(window);
     let title: SharedString = format!("Keys for {}", view_name(&contexts)).into();
+    crate::journey::shown("keys_sheet", &title);
     let sections = Rc::new(sections(&contexts, cx));
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
         let p = *design::colors(cx);

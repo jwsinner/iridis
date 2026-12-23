@@ -138,6 +138,9 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Generate LiveView Resource allows Preview with no fields.
 - After Undo of a module rename, Go to File may list the old path for a moment.
 - The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
+- Killing the IDE while the first Run Credo compiles the project's dependencies can leave Mix's half-written `deps/erlex/src/erlex_parser.erl`. Every later Run Credo then fails with "could not compile dependency :erlex" until `mix deps.compile erlex --force`. Repro: a copy of `crates/ide-mix/tests/data/lint_demo` with dependencies fetched but not compiled; Run Credo; kill the IDE about 1.5 s after `mix credo` starts; restart; Run Credo (C-22).
+- The suspect card and TEST RESULTS show a FunctionClauseError's arguments unmasked, so a `password:` value appears in full. Repro: a test that calls a function with `%{password: "x"}` matching none of its clauses; Run Tests in Current File; F4 (O-02, O-01).
+- Run Tests in the first 1–2 s after a trusted project opens only shows "Preparing the IDE's ExUnit formatter" and drops the request, so it must be run again. Repro: open `fixtures/library` trusted and run Run All Tests at once (D-01).
 
 ### Variables, evaluate in frame, watches, conditional and log breakpoints [DBG-05]
 
