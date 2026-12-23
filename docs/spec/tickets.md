@@ -1219,7 +1219,7 @@ Then decide in an ADR between three options: map breakpoints and frames back to 
 **Acceptance:** an ADR with measurements on a real Gleam project, and a go/no-go for a Gleam debugger ticket.
 
 ### F-03a — End-to-end journeys, soak and crash recovery
-**Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
+**Status:** done on Linux, awaiting the founder's macOS run (2026-12-22; ADRs 0620–0628, `docs/testing/journeys-and-soak.md`; `cargo xtask journeys | crash | soak`; focus, test results, reload badge, Recompile, new repository, Stop and memory retention bugs fixed; 25-minute soak passes, the 2-hour run is still to do; open findings in the progress log feed `cargo xtask known-limitations`; leak thresholds proposed for `perf/budgets.toml` in ADR 0625) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 
 **Scope:**
 - **Scripted GUI journeys** through the existing driver, covering:

@@ -326,3 +326,31 @@ fixture = "phoenix-with-deps"
 percentile = 95
 unit = "ms"
 threshold = 250.0
+
+[[budget]]
+metric = "soak.rss_slope"
+fixture = "phoenix-with-deps"
+unit = "MiB"
+threshold = 64.0
+note = "IDE RSS growth per hour after the warm-up (least squares), cargo xtask soak (ADR 0625)"
+
+[[budget]]
+metric = "soak.fds_slope"
+fixture = "phoenix-with-deps"
+unit = "count"
+threshold = 30.0
+note = "IDE open handles growth per hour after the warm-up (ADR 0625)"
+
+[[budget]]
+metric = "soak.threads_slope"
+fixture = "phoenix-with-deps"
+unit = "count"
+threshold = 10.0
+note = "IDE threads growth per hour after the warm-up (ADR 0625)"
+
+[[budget]]
+metric = "soak.extra_procs"
+fixture = "phoenix-with-deps"
+unit = "count"
+threshold = 2.0
+note = "descendant processes at a cycle's end above the count after the warm-up (ADR 0625)"

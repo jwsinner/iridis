@@ -343,6 +343,8 @@ impl PackagesPanel {
         let name = r.name.to_string();
         div()
             .id(("hex-row", ix))
+            .role(Role::ListItem)
+            .aria_label(r.name.clone())
             .h(size::ROW)
             .px_2()
             .flex()
@@ -374,6 +376,7 @@ impl PackagesPanel {
                     .child(r.status.clone()),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(PackagesEvent::Open(name.clone()))))
+            .test_support()
             .into_any_element()
     }
 

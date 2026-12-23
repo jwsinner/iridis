@@ -1413,6 +1413,55 @@ Running log of ticket work, decisions and deviations, newest first.
     - L-01/L-02: Erlang editing, then rebar3.
     - L-03: Gleam editing, build and test.
     - L-04: a Gleam debugging spike.
+- **F-03a done on Linux** (ADRs 0620–0628; `docs/testing/journeys-and-soak.md`). End-to-end journeys, crash recovery, redaction canaries and the soak, driving the real debug build through gpui-kit's stdin driver.
+  - **Commands:** `cargo xtask journeys`, `cargo xtask crash`, `cargo xtask soak --hours N` (or `--minutes N`).
+    - Linux runs everything; Xvfb is started when there is no display.
+    - macOS is expected to run all three natively, but was not run here.
+    - Windows builds the journeys but skips the reaping checks; crash and soak need Unix signals and `ps`.
+    - Each command writes `report.md` and `report.json` with the load average. A failure adds a screenshot.
+  - **Journeys:**
+    - failure-cockpit;
+    - new-project: New Project, add jason from the local Hex, test, Run in IEx, edit, Recompile, Stop, then `git init` and commit in the terminal;
+    - big-project on phoenix-with-deps: search, Rename Module with a file move, Apply, Undo, Format;
+    - runtime-view;
+    - redaction.
+    - No hex.pm traffic: recorded answers, a local Hex repository and `HEX_OFFLINE=1`.
+  - **Crash cases** kill only pids the test started:
+    - mid-edit;
+    - kill Expert;
+    - kill the app VM that hosts the helper;
+    - mid-generate, during `phx.gen.live` in the scratch mirror;
+    - mid-fetch, during a tarball the local Hex server stalls.
+    - Each checks that every owned process is reaped, that the project is byte-identical or consistent, and that unsaved text and state come back at the next start.
+  - **Product bugs fixed:**
+    - Keyboard focus was lost after New Project's Create, when one view replaced another, after a palette command, and seconds after Run in IEx (the terminal took it). ADR 0623.
+    - TEST RESULTS opened empty when nothing was selected. It now shows the first failure (ADR 0622).
+    - Every Run showed "reloaded": the boot compile counted as a reload (`ide-mix`, ADR 0627).
+    - Recompile never typed at an idle IEx prompt: `prompt_state` misread the terminal's trimmed row (`ide-mix`, ADR 0627).
+    - `git init` in an open folder was not noticed until a reopen (ADR 0628).
+    - Stop or Detach pressed during a NODES refresh was dropped with "Busy; try again" (ADR 0626).
+    - glibc kept ~16 MiB of free pages per Refresh Project, plus more after test runs. The live heap was flat, so this was retention, not a leak. A `malloc_trim(0)` now runs 15 s after each open and each test run, off the UI thread (ADR 0625).
+    - Rows, cards, tabs and compact buttons got accessibility roles (ADR 0622).
+  - **Results** (Linux, debug build, Xvfb, load 20–55 from parallel work):
+    - journeys (load 51): failure-cockpit 34 s, new-project 31 s, big-project 14 s (87 s with a cold Expert cache), runtime-view 7 s, redaction pass;
+    - crash (load 39): mid-edit 6 s (14 owned processes at the kill, all reaped), kill-expert 16 s, kill-runtime-vm 5 s, mid-generate 29 s, mid-fetch 10 s, redaction pass;
+    - soak, 25 min (load 15): 47 cycles, 9 refreshes. Pass. RSS −170 MiB/h, anonymous RSS +79 MiB/h (+28 from 10 minutes in), live heap +6 MiB/h; handles, threads and processes flat. Before the trim: 523 MiB/h, a fail.
+  - **Open:**
+    - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
+    - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+    - Generate LiveView Resource allows Preview with no fields.
+    - After Undo of a module rename, Go to File may list the old path for a moment.
+    - The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
+  - **Checks still to do** (not product limitations):
+    - the 2-hour soak, to confirm that anonymous RSS stays in its 217–285 MiB band (live heap ~100 MiB) past 25 minutes; the journeys, crash cases and soak on the founder's Mac;
+    - the flaky `ide-runtime` test `mix_events::tests::listener_receives_frames_for_its_keys_only` (ENOTCONN at load ~50; passes 5/5 alone), for C-20 or Q.
+    - The debug build under Xvfb's software renderer queues keys behind slow frames, so the journeys wait for typed text before saving.
+
+## 2026-12-23 — Lead: F-03a merged
+
+- Merged `ticket/f-03a-hardening`: `cargo xtask journeys`, `crash` and `soak`, plus the product fixes found doing them. Those fixes cover focus after New Project, view swaps, the palette and Run in IEx; TEST RESULTS showing the first failure; boot compile not counting as a reload; Recompile at an idle IEx prompt; `git init` in an open folder; Stop/Detach queued during a node refresh; and `malloc_trim` after folder opens and test runs (ADRs 0620–0628).
+- Applied ADR 0625's soak budgets to `perf/budgets.toml` (now 36) and added them to `phoenix-with-deps` in `fixtures/manifest.toml`. `soak.anon_slope` waits for the 2-hour soak.
+- Still open: the 2-hour soak, and journeys, crash and soak on macOS. Remaining product items are in `docs/alpha/known-limitations.md`.
 - **C-20 done on Linux** (ADRs 0640–0648, `docs/perf/c-20-eval-trace.md`, screenshots `docs/demo/img/c20-*.png` in both themes). Evaluate an expression in the running app and trace a function's calls, on OTP 27+ without `+D`.
   - **Helper** (ADRs 0640, 0642–0644): methods 0x0360–0x0365 (EVAL, EVAL_VALUE, EVAL_RELEASE, TRACE_START, TRACE_STOP, TRACE_READ) and capability bit 8, in the new module `iridis_helper_live`.
     - It reuses DBG-05's `iridis_dbg_eval` (now with the unsaved buffer's directives) and DBG-07's `iridis_dbg_trace` (a new `calls` kind).

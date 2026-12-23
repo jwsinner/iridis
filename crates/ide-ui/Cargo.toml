@@ -71,6 +71,9 @@ libc = "0.2.191"
 gpui_platform = { version = "=0.3.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# glibc's malloc_trim after a folder's open, and mallinfo2 for the journey probe's live-heap
+# figure (ADR 0625); already in the tree.
+libc = "0.2.191"
 # gpui-kit enables X11 only; add Wayland.
 gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
 

@@ -262,6 +262,8 @@ pub struct Slot {
     boot: Option<Reservation>,
     run: Option<RuntimeRun>,
     pub busy: Option<Busy>,
+    /// Stop or Detach asked for while a node refresh had the run: done when it returns.
+    queued: Option<Busy>,
     /// The RT-01 header as of the last tick.
     pub status: RunStatus,
     pub console: ConsoleData,
@@ -865,6 +867,7 @@ impl RuntimeService {
             boot,
             run: Some(run),
             busy: None,
+            queued: None,
             status,
             console,
             wake: wake_rx,
@@ -1385,6 +1388,7 @@ impl RuntimeService {
                     return;
                 };
                 slot.run = Some(run);
+                let queued = slot.queued.take();
                 match r {
                     Ok((own, peers, omitted)) => {
                         slot.nodes_fp = node_fingerprint(&own, &peers);
@@ -1395,6 +1399,9 @@ impl RuntimeService {
                         this.nodes.error = None;
                     }
                     Err(e) => this.nodes.error = Some(e.into()),
+                }
+                if let Some(what) = queued {
+                    this.blocking(what, cx);
                 }
                 cx.notify();
             })
@@ -1421,9 +1428,10 @@ impl RuntimeService {
         if slot.busy.is_some() {
             return;
         }
-        // Wait for a node refresh to bring the run back.
+        // A node refresh has the run (tens of milliseconds): do it when the run returns.
+        // It used to say "Busy; try again in a moment" and drop the Stop (F-03a).
         let Some(mut run) = slot.run.take() else {
-            cx.emit(RuntimeEvent::Notice("Busy; try again in a moment".into()));
+            slot.queued = Some(what);
             return;
         };
         slot.busy = Some(what);

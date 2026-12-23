@@ -120,10 +120,13 @@ pub fn button(
     hover: Hsla,
     border: Hsla,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> AnyElement {
     // A compact outline button (ADR 0453): the control height of a header, tokens only.
+    // A button to assistive technology and the journeys' driver (ADR 0622).
     let d = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .flex_none()
         .h(crate::design::size::ICON_BUTTON)
         .flex()
@@ -141,6 +144,8 @@ pub fn button(
     } else {
         d.opacity(crate::design::opacity::DISABLED)
     }
+    .test_support()
+    .into_any_element()
 }
 
 impl RuntimeView {
@@ -621,6 +626,8 @@ impl RuntimeView {
                 let on = this.tab == which;
                 div()
                     .id(id)
+                    .role(Role::Tab)
+                    .aria_selected(on)
                     .px_3()
                     .h_full()
                     .flex()
@@ -638,6 +645,7 @@ impl RuntimeView {
                             cx.notify();
                         }
                     }))
+                    .test_support()
             };
         div()
             .h(px(30.))
@@ -708,6 +716,7 @@ impl RuntimeView {
             let indent = px(10. + 16. * row.depth() as f32);
             let base = div()
                 .id(("rt-tree-row", i))
+                .role(Role::TreeItem)
                 .w_full()
                 .h(px(ROW_H))
                 .flex()
@@ -1013,6 +1022,7 @@ impl RuntimeView {
             out.push(
                 div()
                     .id(("rt-proc", i))
+                    .role(Role::Row)
                     .w_full()
                     .h(px(ROW_H))
                     .flex()
@@ -1063,6 +1073,7 @@ impl RuntimeView {
                         this.selected = Some(Selected::Proc(pid));
                         cx.notify();
                     }))
+                    .test_support()
                     .into_any_element(),
             );
         }
@@ -1533,6 +1544,7 @@ impl RuntimeView {
             out.push(
                 div()
                     .id(("rt-ins", i))
+                    .role(Role::TreeItem)
                     .w_full()
                     .h(px(ROW_H))
                     .flex()
@@ -1603,6 +1615,7 @@ impl RuntimeView {
                                 this.service.update(cx, |s, cx| s.inspect_toggle(i, cx))
                             }))
                     })
+                    .test_support()
                     .into_any_element(),
             );
         }

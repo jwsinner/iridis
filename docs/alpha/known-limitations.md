@@ -32,6 +32,14 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ## Open items by feature
 
+### End-to-end journeys, soak and crash recovery [F-03a]
+
+- The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
+- On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+- Generate LiveView Resource allows Preview with no fields.
+- After Undo of a module rename, Go to File may list the old path for a moment.
+- The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
+
 ### Variables, evaluate in frame, watches, conditional and log breakpoints [DBG-05]
 
 - Opening a result or watch as a tree in the UI (the engine already serves it).
