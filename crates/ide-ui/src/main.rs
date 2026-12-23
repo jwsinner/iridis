@@ -44,6 +44,7 @@ mod outline;
 mod paths;
 mod perf;
 mod perf_edit;
+mod phoenix_ui;
 mod picker;
 mod prefetch;
 mod problems;

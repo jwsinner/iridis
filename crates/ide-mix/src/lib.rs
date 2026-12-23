@@ -68,6 +68,7 @@ pub mod launch_env;
 pub mod lint;
 pub mod manager;
 pub mod new_project;
+pub mod phoenix;
 pub mod probe;
 pub mod project;
 pub mod reload;

@@ -19,6 +19,7 @@ mod dump;
 mod editing;
 mod extract;
 mod feed;
+pub mod framework;
 mod grammar;
 mod highlight;
 mod intern;

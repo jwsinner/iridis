@@ -62,6 +62,14 @@ actions!(
         RunDialyzer,
         CancelLintRuns,
         ToggleCredoOnSave,
+        // Phoenix and Ecto (C-23; ADR 0903).
+        ShowRoutes,
+        ShowSchemas,
+        ShowMigrations,
+        CheckRoutesWithMix,
+        RefreshMigrationStatus,
+        EctoMigrate,
+        EctoRollback,
         CompletionAcceptBoth,
         CompletionAcceptTab,
         CompletionAcceptEnter,
@@ -1117,6 +1125,49 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "credo lint on save setting",
         shortcut: "",
         action: || Box::new(ToggleCredoOnSave),
+    },
+    // Phoenix and Ecto (C-23; ADR 0903).
+    CommandSpec {
+        name: "Phoenix: Show Routes",
+        aliases: "router routes explorer phx.routes controller liveview path url verified ~p",
+        shortcut: "",
+        action: || Box::new(ShowRoutes),
+    },
+    CommandSpec {
+        name: "Phoenix: Check Routes with mix phx.routes",
+        aliases: "router routes compare confirm phx.routes",
+        shortcut: "",
+        action: || Box::new(CheckRoutesWithMix),
+    },
+    CommandSpec {
+        name: "Ecto: Show Schemas",
+        aliases: "schema browser fields associations embeds changeset table database model",
+        shortcut: "",
+        action: || Box::new(ShowSchemas),
+    },
+    CommandSpec {
+        name: "Ecto: Show Migrations",
+        aliases: "migrations panel status database ecto.migrations",
+        shortcut: "",
+        action: || Box::new(ShowMigrations),
+    },
+    CommandSpec {
+        name: "Ecto: Refresh Migration Status",
+        aliases: "ecto.migrations status database up down",
+        shortcut: "",
+        action: || Box::new(RefreshMigrationStatus),
+    },
+    CommandSpec {
+        name: "Ecto: Migrate (dev)…",
+        aliases: "ecto.migrate run pending migrations database",
+        shortcut: "",
+        action: || Box::new(EctoMigrate),
+    },
+    CommandSpec {
+        name: "Ecto: Roll Back One Migration (dev)…",
+        aliases: "ecto.rollback step undo revert migration database",
+        shortcut: "",
+        action: || Box::new(EctoRollback),
     },
     // Which keys insert the selected completion (ADR 0590).
     CommandSpec {

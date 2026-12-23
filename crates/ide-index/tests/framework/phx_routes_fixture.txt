@@ -1,0 +1,12 @@
+Compiling 1 file (.ex)
+  GET   /                                      ShopWeb.ProductController :index
+  GET   /products                              ShopWeb.ProductController :index
+  GET   /products/new                          ShopWeb.ProductController :new
+  GET   /products/:id                          ShopWeb.ProductController :show
+  POST  /products                              ShopWeb.ProductController :create
+  GET   /live/products                         ShopWeb.ProductLive.Index :index
+  GET   /api/products                          ShopWeb.ProductController :index
+  WS    /live/websocket                        Phoenix.LiveView.Socket
+  GET   /live/longpoll                         Phoenix.LiveView.Socket
+  POST  /live/longpoll                         Phoenix.LiveView.Socket
+

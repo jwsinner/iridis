@@ -1152,6 +1152,59 @@ Use a project that depends on `credo` and `dialyxir` (the fixture
   `img/c22-dialyzer-*.png` (a Dialyzer entry's details), `img/c22-squiggle-*.png` (the
   popover) and `img/c22-plt-progress-*.png`.
 
+## Phoenix routes, HEEx and Ecto (C-23)
+
+Routes, HEEx navigation and the schema browser are read from the source, so steps 1–6 also
+work in a folder you have not trusted. Steps 7–10 run Mix and need a trusted Phoenix
+project with `ecto_sql` and a running dev database (a project from New Project → Phoenix
+with Postgres, after `mix ecto.create`).
+
+1. Open `fixtures/phoenix` **without trusting it** and run **Phoenix: Show Routes** from the
+   palette (⇧⌘P). The Phoenix view opens in the editor area on **Routes**: one row per
+   route with verb, path, handler (controller and action, or LiveView), pipelines and the
+   count of `~p` uses. The `resources "/products", … only: [...]` line gives four rows in
+   Phoenix's order. A banner says "Restricted Mode: read from the source only."
+2. Type `live` in the filter (⌘F): the LiveView row and the endpoint's socket rows
+   stay. Clear it, click a row and press Enter: the controller action (or the LiveView's `mount`)
+   opens. The detail strip under the table has **Defined in**, **Route at** (the router
+   line) and **Find Uses**. Find Uses lists the `~p` uses of that path in REFERENCES.
+3. In a template or `~H` with `~p"/products/#{p}"`, press F12 (or ⌘-click) on the path: the
+   router opens at `resources "/products"`.
+4. In `lib/shop_web/controllers/product_html/index.html.heex` (or any template), F12 on
+   `<.header>` opens `def header` in `core_components.ex`. F12 on an attribute name opens
+   its `attr` line, and on `<:actions>` its `slot` line. `<.link>` opens `Phoenix.Component`
+   in `deps/` when the deps are fetched.
+5. Inside `<.input ` type a space: completion lists the component's attributes, required
+   ones first, with type and default (`field`, `label`, `type` …). After `<.` it lists
+   components, after `<:` the slots.
+6. Write `<.input fild={@f} />` and pause: within a moment a warning underlines it,
+   `undefined attribute "fild" for component ShopWeb.CoreComponents.input/1`, and Problems
+   (⇧⌘M) lists it under **Phoenix**. Remove a required attribute from a call: "missing
+   required attribute …". Fix it: the entry goes.
+7. Trust the folder and press **Check with mix phx.routes**. The line above the table
+   reads "Running mix phx.routes…", then "Matches mix phx.routes (N routes)". Rows Mix
+   confirmed are marked. In a generated app, the `live_dashboard` row (a library macro) and the
+   rows under `if Application.compile_env(:app, :dev_routes)` say so, with Mix's
+   expansion listed under the macro row.
+8. In the trusted Phoenix project with Ecto, run **Ecto: Show Schemas**: each schema with its
+   table, fields (foreign keys and timestamps marked as implied), associations, embeds,
+   changesets and the migrations that touch its table. Each is a link.
+9. Open the **Migrations** tab. The status is read once ("Shop.Repo · N migrations, all up
+   (mix ecto.migrations)"); each row has an up or down badge. Click **Roll Back One…**: a
+   dialog shows "Iridis runs this command in the project folder:", the command
+   `MIX_ENV=dev mix ecto.rollback --step 1`, which migration it reverts, and a warning.
+   Press **Roll Back**: the run appears in the RUN dock, and the status is read again with
+   that migration down. Press **Migrate (1)…** and confirm: all up again.
+10. **New Migration…** opens the generator dialog for `mix ecto.gen.migration`. In an untrusted
+    folder the Check, Refresh, Roll Back and Migrate buttons are disabled with the reason,
+    and nothing runs.
+
+- Screenshots from Linux, both themes: `img/c23-routes-*.png` (routes confirmed by Mix),
+  `img/c23-schemas-*.png` (a schema's detail), `img/c23-migrations-*.png` (status),
+  `img/c23-migrations-confirm-*.png` (the rollback confirmation),
+  `img/c23-heex-completion-*.png` (attribute completion) and `img/c23-heex-problems-dark.png`
+  (component-call warnings in Problems).
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

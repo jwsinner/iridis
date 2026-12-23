@@ -203,6 +203,7 @@ impl Workspace {
         self.hex_trust_changed(cx);
         self.warm_trust_changed(cx);
         self.lint_runnable_changed(cx);
+        self.phoenix_runnable_changed(cx);
         let msg = if elsewhere {
             format!("{} was trusted in another window", self.project_name)
         } else {
@@ -310,6 +311,7 @@ impl Workspace {
         self.hex_trust_changed(cx);
         self.warm_trust_changed(cx);
         self.lint_runnable_changed(cx);
+        self.phoenix_runnable_changed(cx);
         let what = if stopped == 0 {
             String::new()
         } else {

@@ -133,6 +133,8 @@ impl Workspace {
         }
         // The Application view rebuilds from it (C-03).
         self.app_index_published(cx);
+        // Routes, schemas and HEEx navigation (C-23).
+        self.phoenix_index_published(cx);
         if rebuild_forever()
             && let Some(w) = &self.index.worker
         {
