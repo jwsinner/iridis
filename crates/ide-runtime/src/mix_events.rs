@@ -494,7 +494,20 @@ pub fn send_frame(port: u16, key: &str, payload: &[u8]) -> io::Result<()> {
     f.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     f.extend_from_slice(payload);
     s.write_all(&f)?;
-    s.shutdown(std::net::Shutdown::Both)
+    // The listener may already have read the frame and closed: it drops a frame for
+    // another key unread, which resets the connection, and a loaded machine can deliver
+    // that reset before this shutdown (ENOTCONN). The frame was sent either way.
+    match s.shutdown(std::net::Shutdown::Both) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotConnected | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(())
+        }
+        r => r,
+    }
 }
 
 #[cfg(test)]

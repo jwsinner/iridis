@@ -132,6 +132,10 @@ pub enum ServiceEvent {
         /// Time in the VM's answer (send to reply).
         vm: Duration,
     },
+    /// The VM's helper client: `Some` once it is ready, `None` when it goes away. Other
+    /// features (Evaluate Selection's scratch target, ADR 0647) send their own requests
+    /// through it; the client is a cheap clone.
+    Client(Option<RuntimeClient>),
 }
 
 enum Cmd {
@@ -287,6 +291,7 @@ impl Worker {
         ) {
             let why = exit_text(vm);
             self.vm = None;
+            (self.emit)(ServiceEvent::Client(None));
             (self.emit)(ServiceEvent::Vm(VmState::Failed(why)));
         }
     }
@@ -312,12 +317,14 @@ impl Worker {
         let t0 = Instant::now();
         match start_vm(&self.cfg) {
             Ok((vm, elixir)) => {
+                let client = vm.client.clone();
                 self.vm = Some(vm);
                 self.last_failure = None;
                 (self.emit)(ServiceEvent::Vm(VmState::Ready {
                     elixir,
                     boot: t0.elapsed(),
                 }));
+                (self.emit)(ServiceEvent::Client(Some(client)));
             }
             Err(e) => {
                 self.last_failure = Some(e.clone());
@@ -328,6 +335,7 @@ impl Worker {
 
     fn shutdown_vm(&mut self) {
         if let Some(mut vm) = self.vm.take() {
+            (self.emit)(ServiceEvent::Client(None));
             let _ = vm
                 .run
                 .stop(StopOptions::with_grace(Duration::from_millis(500)));
@@ -420,6 +428,7 @@ impl Worker {
                         }
                         Err(RuntimeError::TargetDown(r)) => {
                             self.vm = None;
+                            (self.emit)(ServiceEvent::Client(None));
                             let mut m = String::from("the scratch VM stopped (");
                             let _ = std::fmt::Write::write_fmt(&mut m, format_args!("{r:?})"));
                             Err(ServiceError::VmDown(m))

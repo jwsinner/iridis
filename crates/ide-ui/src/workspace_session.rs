@@ -91,7 +91,13 @@ impl Workspace {
             Some(Bottom::Problems) => Some("problems"),
             Some(Bottom::Run) => Some("run"),
             Some(Bottom::Results) => Some("results"),
-            Some(Bottom::References | Bottom::Console | Bottom::Terminal | Bottom::Debug)
+            Some(
+                Bottom::References
+                | Bottom::Console
+                | Bottom::Terminal
+                | Bottom::Debug
+                | Bottom::Calls,
+            )
             | None => None,
         };
         if let Some(b) = bottom {

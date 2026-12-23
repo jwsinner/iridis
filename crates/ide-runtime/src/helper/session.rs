@@ -12,9 +12,9 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_NODE_EVENTS, CAP_PROCESSES, CAP_SCRATCH,
-    CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate, DeltaBase,
-    ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
+    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_LIVE, CAP_NODE_EVENTS, CAP_PROCESSES,
+    CAP_SCRATCH, CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions, ChildrenUpdate,
+    DeltaBase, ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot, PROCESSES_DEFAULT_TIMEOUT, PROTOCOL,
     PROTOCOL_VERSION, PathStep, ProcessList, ProcessOptions, ProcessSelection, RuntimeError,
     SourceInfo, StateOptions, StateSnapshot, Target, method,
 };
@@ -41,7 +41,8 @@ pub fn channel_config() -> ChannelConfig {
             | CAP_SOURCE
             | CAP_STATE_PATH
             | CAP_DEBUG
-            | CAP_SCRATCH,
+            | CAP_SCRATCH
+            | CAP_LIVE,
         // A dev VM's helper sends few events; never let them stall responses.
         overflow: crate::channel::Overflow::DropNewest,
         allow_reconnect: false,
@@ -330,7 +331,7 @@ macro_rules! decoder {
 }
 
 impl RuntimeClient {
-    fn send<T>(
+    pub(crate) fn send<T>(
         &self,
         method: u16,
         payload: &[u8],
@@ -383,7 +384,7 @@ impl RuntimeClient {
         self.caps
     }
 
-    fn require(&self, cap: u64, what: &str) -> Result<(), RuntimeError> {
+    pub(crate) fn require(&self, cap: u64, what: &str) -> Result<(), RuntimeError> {
         if self.caps & cap == cap {
             Ok(())
         } else {

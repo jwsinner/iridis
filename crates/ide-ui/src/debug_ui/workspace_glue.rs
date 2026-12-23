@@ -76,6 +76,7 @@ impl Workspace {
         self.debug
             .service
             .update(cx, |s, cx| s.set_trust(token, cx));
+        self.live_trust_changed(cx);
     }
 
     /// The breakpoint editor's options and scope for `path`:`line` (DBG-05, DBG-07).

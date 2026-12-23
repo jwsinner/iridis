@@ -20,10 +20,12 @@ mod completion_keys;
 mod debug_marks;
 mod debug_scope;
 pub use debug_marks::DebugMark;
+pub use live_marks::TraceMark;
 mod deps;
 pub mod elixir;
 pub mod format;
 mod git_marks;
+mod live_marks;
 mod lsp_sync;
 mod macro_marks;
 mod refactored;
@@ -166,6 +168,8 @@ pub struct Tab {
     /// The macro viewer's `unquote` marks and error underline (C-18).
     macro_marks: Option<RangeDecorationCollection>,
     macro_error: Option<gpui_kit::component::input::TextDecorationCollection>,
+    /// Evaluate Selection's syntax error under the expression (C-20).
+    live_error: Option<gpui_kit::component::input::TextDecorationCollection>,
     _subs: [Subscription; 1],
 }
 
@@ -221,6 +225,8 @@ pub enum EditorsEvent {
     SessionChanged,
     /// The mouse moved onto (`Some`) or off an `unquote` the macro viewer marked (C-18).
     MacroHover(Option<u32>),
+    /// Trace Calls on the function at (file, 1-based line), from the gutter (C-20).
+    TraceCalls(PathBuf, u32),
 }
 
 /// The tabbed editor area.
@@ -267,6 +273,8 @@ pub struct Editors {
     read_only_next: Vec<PathBuf>,
     /// The debugger's marks, tooltip, breakpoint editor and inline values (DBG-10).
     debug: debug_marks::EditorDebug,
+    /// Evaluate Selection's result card and Trace Calls' marks (C-20).
+    live: live_marks::EditorLive,
     /// The gutter's open Run/Debug menu of a test marker (DBG-08).
     test_menu: Option<test_menu::TestMenu>,
     /// The macro viewer's marks and hover, while it watches a file (C-18).
@@ -338,6 +346,7 @@ impl Editors {
             index: crate::windex::Handle::default(),
             read_only_next: Vec::new(),
             debug: Default::default(),
+            live: Default::default(),
             test_menu: None,
             macro_watch: None,
             completion_accept: Default::default(),
@@ -825,6 +834,7 @@ impl Editors {
             git: None,
             macro_marks: None,
             macro_error: None,
+            live_error: None,
             _subs: [sub],
         };
         let ix = self.active.map_or(self.tabs.len(), |a| a + 1);
@@ -874,6 +884,10 @@ impl Editors {
         ev: &InputEditsEvent,
         cx: &mut Context<Self>,
     ) {
+        // An edit under Evaluate Selection's result closes it (C-20; one compare).
+        if self.live.result_tab == Some(state.entity_id()) {
+            self.live_edited(state.entity_id(), cx);
+        }
         let Some(ix) = self.tabs.iter().position(|t| t.state == *state) else {
             return;
         };
@@ -1071,6 +1085,14 @@ impl Editors {
             } => return self.debug_gutter_press(row, Some(GutterColumn::LineNumbers), cx),
             _ => return false,
         }
+        // A traced function's mark opens its popover (C-20); breakpoints stay on the line
+        // numbers and on rows without a trace.
+        if self.trace_gutter_press(row, ev, cx) {
+            return true;
+        }
+        let Some(tab) = self.active() else {
+            return false;
+        };
         let marked = tab
             .gutter
             .as_ref()
@@ -2171,7 +2193,9 @@ impl Render for Editors {
         if active.lang.is_elixir() {
             let state = active.state.downgrade();
             editor = editor.context_menu(move |menu, _, cx| {
-                let menu = crate::debug_ui::context_menu(crate::refactor::context_menu(menu));
+                let menu = crate::live_ui::context_menu(crate::debug_ui::context_menu(
+                    crate::refactor::context_menu(menu),
+                ));
                 match state.upgrade() {
                     Some(s) => gpui_kit::component::input::default_context_menu(
                         menu,
@@ -2230,6 +2254,7 @@ impl Render for Editors {
                     }))
                     .child(editor)
                     .children(self.debug_overlay(cx))
+                    .children(self.live_overlay(cx))
                     .children(self.test_menu_overlay(cx)),
             )
             .when(crate::perf_edit::active(), |d| {

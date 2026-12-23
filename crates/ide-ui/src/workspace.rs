@@ -69,6 +69,9 @@ mod index_flow;
 mod iterate_flow;
 #[path = "workspace_journey.rs"]
 mod journey_flow;
+/// Evaluate and trace in the running app (C-20).
+#[path = "workspace_live.rs"]
+mod live_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
 #[path = "workspace_macro.rs"]
@@ -251,6 +254,8 @@ pub struct Workspace {
     iterate: iterate_flow::IterateUi,
     /// The debugger: breakpoints, the Debug panel, debug runs (DBG-10).
     debug: debug_flow::DebugUi,
+    /// Evaluate Selection and Trace Calls (C-20).
+    live: live_flow::LiveUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -322,6 +327,9 @@ impl Workspace {
         let terminal = terminal_flow::TerminalUi::new(window, cx);
         let iterate = iterate_flow::IterateUi::new(window, cx);
         let debug = debug_flow::DebugUi::new(window, cx);
+        let live = live_flow::LiveUi::new(window, cx);
+        let live_service = live.service.clone();
+        editors.update(cx, |e, cx| e.set_live_service(live_service, cx));
         runtime
             .service
             .update(cx, |s, _| s.reload_tx = Some(iterate.tx.clone()));
@@ -411,6 +419,10 @@ impl Workspace {
                     EditorsEvent::TabOpened(path) => {
                         this.git_read_bases(vec![path.clone()], cx);
                         this.debug_push_marks(Some(path), cx);
+                        this.live_tab_opened(cx);
+                    }
+                    EditorsEvent::TraceCalls(path, line) => {
+                        this.trace_calls_at(path.clone(), *line, window, cx)
                     }
                     EditorsEvent::Breakpoint(path, line, module) => {
                         this.debug_breakpoint(path.clone(), *line, module.clone(), cx)
@@ -558,6 +570,7 @@ impl Workspace {
             macro_ui: Default::default(),
             iterate,
             debug,
+            live,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -1426,6 +1439,8 @@ impl Workspace {
             },
             // Built off the UI thread from the cursor (`refactor_flow`).
             PickerMode::Refactor => return,
+            // Built from the targets (`live_flow`).
+            PickerMode::EvalTarget => return,
         };
         self.show_picker(mode, source, window, cx);
     }
@@ -1446,7 +1461,9 @@ impl Workspace {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
                 PickerEvent::Disabled(why) => {
                     // In a restricted folder the reason is trust: ask (ADR 0455).
-                    if mode != PickerMode::Refactor && !this.trust_ui.trusted && this.root.is_some()
+                    if !matches!(mode, PickerMode::Refactor | PickerMode::EvalTarget)
+                        && !this.trust_ui.trusted
+                        && this.root.is_some()
                     {
                         this.close_picker(window, cx);
                         this.needs_trust(cx);
@@ -1483,6 +1500,7 @@ impl Workspace {
             Payload::Symbol(path, line) => {
                 self.open_file(path.to_path_buf(), Some(line), window, cx)
             }
+            Payload::EvalTarget(i) => self.live_pick_target(i, window, cx),
             Payload::Command(i) => {
                 let action = (actions::COMMANDS[i].action)();
                 // Dispatch from the workspace root so the handlers below see it regardless of
@@ -2155,6 +2173,16 @@ impl Render for Workspace {
                     .update(cx, |s, cx| s.clear_all_breakpoints(cx))
             }))
             .on_action(cx.listener(|this, _: &ShowDebug, window, cx| this.show_debug(window, cx)))
+            // Evaluate and trace (C-20).
+            .on_action(cx.listener(|this, _: &EvaluateSelection, window, cx| {
+                this.evaluate_selection(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ChooseEvaluationTarget, window, cx| {
+                this.choose_evaluation_target(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TraceCalls, window, cx| this.trace_calls(window, cx)))
+            .on_action(cx.listener(|this, _: &StopTracing, _, cx| this.stop_tracing(cx)))
+            .on_action(cx.listener(|this, _: &ShowCalls, _, cx| this.show_calls(cx)))
             .on_action(cx.listener(|this, _: &StopApp, _, cx| {
                 this.runtime.service.update(cx, |s, cx| s.stop(cx))
             }))

@@ -20,11 +20,22 @@
 %%             (iridis_dbg_beam). One notice per exception and process (deduplicated as it
 %%             leaves several traced frames), at most ?MAX_NOTICES a second.
 %%
+%%   calls     (C-20, ADRs 0642, 0643) one session per call trace: meta patterns on the
+%%             traced functions (no process flags: setting `call` on every process cost every
+%%             request ~0.25 ms, traced or not), `exception_trace` with a
+%%             `{message, {Id, caller_line}}` tag (tail loops: calls only). Bounded entries (args, return or exception, caller, timing) rendered to
+%%             previews as they arrive; stops by itself after N calls (waiting up to
+%%             ?DRAIN_MS for the last calls' returns), after T ms, above a call rate or a
+%%             backlog. Readers long-poll by revision (calls_read/5).
+%%
 %% Crash events come from a logger handler (iridis_dbg_crash, nothing to pay until something
 %% crashes) and, for processes whose history is recorded, from a monitor; both are merged for
 %% ?MERGE_MS, so a crash is one event with its reason, stack, last message and history.
 %%
-%% OTP 29+ only (the agent starts it); compiled with OTP 27.
+%% History, raise notices and crash events: OTP 29+ (the debug agent starts the engine).
+%% Call traces: OTP 27+ (trace sessions), in any VM with the runtime helper, without `+D`
+%% (iridis_helper_live starts its own engine, registered under another name). Compiled
+%% with OTP 27.
 -module(iridis_dbg_trace).
 
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
@@ -34,9 +45,11 @@
 %% pid whose exit ends it and that its events name. C-20 (tracing in the running app) starts
 %% one the same way. Asynchronous: `From = {ReplyTo, Tag}` gets `{iridis_dbg_reply, Tag, R}`;
 %% events go to `Owner` as `{iridis_dbg_event, Agent, {raised | crashed | history_stopped, Map}}`.
--export([start/3, stop/2, options/2, policy/2, history_start/3, history_stop/3, history/5,
-         raise_stopped/3]).
--export([init/4]).
+-export([start/3, start/4, stop/2, options/2, policy/2, history_start/3, history_stop/3,
+         history/5, raise_stopped/3]).
+%% Call traces (C-20; ADR 0642).
+-export([calls_start/3, calls_stop/3, calls_read/6]).
+-export([init/5]).
 
 -define(NAME, iridis_dbg_trace).
 -define(RING, 1000).
@@ -56,6 +69,21 @@
 %% Crash events carry the last events of the history.
 -define(CRASH_HISTORY, 200).
 -define(PREVIEW, 160).
+%% Call traces (ADR 0642): at most this many at once, finished ones kept for reading, and the
+%% bounds a request is clamped to.
+-define(MAX_CALL_TRACES, 4).
+-define(KEEP_FINISHED, 8).
+-define(MAX_CALLS, 1000).
+-define(MAX_CALLS_MS, 300000).
+-define(MAX_CALLS_RATE, 5000).
+-define(CALLS_PREVIEW, 480).
+%% After the N-th call: how long the last calls' returns are waited for.
+-define(DRAIN_MS, 1000).
+%% A reader's answer waits this long for more changes (one answer per burst).
+-define(COALESCE_MS, 20).
+%% Trace messages waiting in the engine's mailbox before every call trace stops.
+-define(CALLS_BACKLOG, 20000).
+-define(CALLS_CHECK_EVERY, 256).
 
 -record(h, {
     agent :: pid(),
@@ -87,13 +115,26 @@
     crashes = #{} :: map(),
     %% Module => {MD5, Project :: boolean(), Analysis}
     cache = #{} :: map(),
-    tick = undefined :: reference() | undefined
+    tick = undefined :: reference() | undefined,
+    %% Call traces (ADR 0642): Id => trace map (calls_new/4); Pid => stack of
+    %% {Id, {M, F, A}, Seq | ignore, Ts} for calls whose return is awaited.
+    calls = #{} :: map(),
+    stacks = #{} :: map(),
+    calls_next = 1 :: pos_integer(),
+    calls_msgs = 0 :: non_neg_integer()
 }).
 
 -spec start(pid(), pid(), fun()) -> {ok, pid()} | {error, term()}.
 start(Agent, Owner, Secret) ->
+    start(Agent, Owner, Secret, #{}).
+
+%% Opts: `name` (default iridis_dbg_trace), the name the engine registers under: a VM can
+%% run the debugger's engine and C-20's side by side, each with its own sessions.
+-spec start(pid(), pid(), fun(), map()) -> {ok, pid()} | {error, term()}.
+start(Agent, Owner, Secret, Opts) ->
     Ref = make_ref(),
-    {Pid, MRef} = spawn_monitor(?MODULE, init, [Agent, Owner, Secret, {self(), Ref}]),
+    Name = maps:get(name, Opts, ?NAME),
+    {Pid, MRef} = spawn_monitor(?MODULE, init, [Agent, Owner, Secret, Name, {self(), Ref}]),
     receive
         {Ref, Reply} ->
             erlang:demonitor(MRef, [flush]),
@@ -151,8 +192,31 @@ raise_stopped(T, Pid, Reason) ->
     T ! {raise_stopped, Pid, Reason},
     ok.
 
--spec init(pid(), pid(), fun(), {pid(), reference()}) -> ok.
-init(Agent, Owner, Secret, {Parent, Ref}) ->
+%% Call trace Spec (ADR 0642): #{module, function ('_' for the module), arity ('_' for
+%% any), max_calls, max_ms, max_rate, preview}. {ok, #{id, functions, loops, setup_us}}.
+-spec calls_start(pid(), map(), {pid(), term()}) -> ok.
+calls_start(T, Spec, {ReplyTo, Tag}) ->
+    T ! {calls_start, Spec, ReplyTo, Tag},
+    ok.
+
+%% Stops call trace Id (its entries stay readable): {ok, Summary}.
+-spec calls_stop(pid(), pos_integer(), {pid(), term()}) -> ok.
+calls_stop(T, Id, {ReplyTo, Tag}) ->
+    T ! {calls_stop, Id, ReplyTo, Tag},
+    ok.
+
+%% Entries of call trace Id changed after revision After (new calls, and calls that
+%% returned since), at most Lim, oldest change first. With none yet and the trace running,
+%% the answer waits up to Wait ms for some (then ?COALESCE_MS more, so a burst is one
+%% answer). {ok, #{id, rev, more, entries, state, reason, calls, ...}}.
+-spec calls_read(pid(), pos_integer(), non_neg_integer(), pos_integer(), non_neg_integer(),
+                 {pid(), term()}) -> ok.
+calls_read(T, Id, After, Lim, Wait, {ReplyTo, Tag}) ->
+    T ! {calls_read, Id, After, Lim, Wait, ReplyTo, Tag},
+    ok.
+
+-spec init(pid(), pid(), fun(), atom(), {pid(), reference()}) -> ok.
+init(Agent, Owner, Secret, Name, {Parent, Ref}) ->
     process_flag(message_queue_data, off_heap),
     %% Low priority: a traced process's trace messages make this process runnable in the
     %% traced process's run queue, ahead of whoever it answers next; at normal priority the
@@ -160,7 +224,7 @@ init(Agent, Owner, Secret, {Parent, Ref}) ->
     %% Under sustained load the backlog guard stops recording instead.
     process_flag(priority, low),
     _ = put(iridis_dbg_secret, Secret),
-    case ?TRY(register(?NAME, self())) of
+    case ?TRY(register(Name, self())) of
         true ->
             erlang:monitor(process, Agent),
             Parent ! {Ref, ok},
@@ -185,7 +249,15 @@ arm(#h{tick = undefined} = H) ->
 arm(H) ->
     H.
 
-%% History events first: they are the bulk.
+%% Call trace events (tagged with their trace's Id), then the history's: they are the bulk.
+handle({trace_ts, Pid, call, {M, F, Args}, {Id, Caller}, Ts}, H) when is_integer(Id) ->
+    calls_guard(calls_call(Id, Pid, {M, F, length(Args)}, Args, Caller, Ts, H));
+handle({trace_ts, Pid, return_from, MFA, Value, Ts}, #h{stacks = St} = H)
+  when is_map_key(Pid, St) ->
+    calls_guard(calls_return(Pid, MFA, {return, Value}, Ts, H));
+handle({trace_ts, Pid, exception_from, MFA, {Class, Value}, Ts}, #h{stacks = St} = H)
+  when is_map_key(Pid, St) ->
+    calls_guard(calls_return(Pid, MFA, {exception, Class, Value}, Ts, H));
 handle({trace_ts, Pid, call, {M, F, Args}, Ts}, H) ->
     history(Pid, Ts, call, {M, F, length(Args)}, Args, H);
 handle({trace_ts, Pid, return_from, MFA, Value, Ts}, H) ->
@@ -236,6 +308,30 @@ handle({history_stop, Which, ReplyTo, Tag}, H) ->
 handle({history, Pid, Before, Lim, ReplyTo, Tag}, H) ->
     reply(ReplyTo, Tag, history_page(Pid, Before, Lim, H)),
     H;
+handle({calls_start, Spec, ReplyTo, Tag}, H) ->
+    {Reply, H1} = calls_new(Spec, H),
+    reply(ReplyTo, Tag, Reply),
+    H1;
+handle({calls_stop, Id, ReplyTo, Tag}, H) ->
+    case maps:find(Id, H#h.calls) of
+        {ok, C} ->
+            H1 = calls_finish(Id, stopped, H),
+            reply(ReplyTo, Tag, {ok, calls_summary(maps:get(Id, H1#h.calls, C))}),
+            H1;
+        error ->
+            reply(ReplyTo, Tag, {error, not_found}),
+            H
+    end;
+handle({calls_read, Id, After, Lim, Wait, ReplyTo, Tag}, H) ->
+    calls_read_1(Id, After, Lim, Wait, {ReplyTo, Tag}, H);
+handle({timeout, _, {calls_time, Id}}, H) ->
+    calls_finish(Id, time, H);
+handle({timeout, _, {calls_drain, Id}}, H) ->
+    calls_finish(Id, calls, H);
+handle({timeout, _, {calls_flush, Id}}, H) ->
+    calls_flush(Id, H);
+handle({timeout, _, {calls_wait, Id, Ref}}, H) ->
+    calls_wait_expired(Id, Ref, H);
 handle({stop, Agent}, #h{agent = Agent} = H) ->
     shutdown(H);
 handle(_, H) ->
@@ -252,6 +348,8 @@ event(Kind, Map, #h{owner = Owner, agent = Agent}) ->
 shutdown(H) ->
     _ = crash_off(H),
     [?TRY(trace:session_destroy(S)) || S <- [H#h.hist, H#h.raise], S =/= undefined],
+    [?TRY(trace:session_destroy(S)) || #{session := S} <- maps:values(H#h.calls),
+                                        S =/= undefined],
     stop.
 
 now_ms() ->
@@ -292,7 +390,8 @@ instrumented(M) ->
         _ -> false
     end.
 
-tick(H0) ->
+tick(H00) ->
+    H0 = calls_tick(H00),
     H1 = case H0#h.hist of
              undefined -> H0;
              _ -> hist_patterns(H0)
@@ -688,3 +787,395 @@ frame_view({M, F, A, Loc}) when is_atom(M), is_atom(F) ->
               end};
 frame_view(_) ->
     #{mfa => undefined, file => undefined, line => undefined}.
+
+%% ---------------------------------------------------------------------------------------
+%% Call traces (C-20; ADRs 0642, 0643)
+%%
+%% A trace map: #{id, session, module, function, arity, spec, patterns => [{F, A}],
+%% loops => [{F, A}], md5, max, max_ms, max_rate, preview, state => running | draining |
+%% stopped, reason, n (calls recorded), seen (calls seen, the drained ones too), rev,
+%% entries => #{Seq => Entry}, log => gb_tree(Rev => Seq), rate => {Second, Count},
+%% waiters => [{ReplyTo, Tag, After, Lim, Ref, Timer}], flush => Timer | undefined,
+%% timer, started (monotonic ms), stopped_at, pending (recorded calls awaiting a return)}.
+
+calls_new(Spec, H) ->
+    T0 = erlang:monotonic_time(microsecond),
+    Running = [I || I := #{state := S} <- H#h.calls, S =/= stopped],
+    case length(Running) >= ?MAX_CALL_TRACES of
+        true ->
+            {{error, too_many}, H};
+        false ->
+            M = maps:get(module, Spec),
+            F = maps:get(function, Spec, '_'),
+            A = maps:get(arity, Spec, '_'),
+            case calls_functions(M, F, A) of
+                [] ->
+                    {{error, no_function}, H};
+                Funs ->
+                    Id = H#h.calls_next,
+                    Loops = case iridis_dbg_beam:analyse(M) of
+                                {ok, _, L} -> [FA || FA <- L, lists:member(FA, Funs)];
+                                _ -> []
+                            end,
+                    S = trace:session_create(iridis_calls, self(), []),
+                    calls_arm(S, Id, M, Funs, Loops),
+                    Max = clamp(maps:get(max_calls, Spec, 100), 1, ?MAX_CALLS),
+                    MaxMs = clamp(maps:get(max_ms, Spec, 30000), 100, ?MAX_CALLS_MS),
+                    C = #{id => Id, session => S, module => M, function => F, arity => A,
+                          patterns => Funs, loops => Loops,
+                          md5 => ?TRY(erlang:get_module_info(M, md5)),
+                          max => Max, max_ms => MaxMs,
+                          max_rate => clamp(maps:get(max_rate, Spec, 1000), 1, ?MAX_CALLS_RATE),
+                          preview => clamp(maps:get(preview, Spec, ?CALLS_PREVIEW), 64, 4096),
+                          state => running, reason => undefined, n => 0, seen => 0, rev => 0,
+                          entries => #{}, log => gb_trees:empty(), rate => {0, 0},
+                          waiters => [], flush => undefined, pending => 0,
+                          timer => erlang:start_timer(MaxMs, self(), {calls_time, Id}),
+                          started => now_ms(), stopped_at => undefined},
+                    H1 = arm(H#h{calls = (H#h.calls)#{Id => C}, calls_next = Id + 1}),
+                    {{ok, #{id => Id, functions => [{Fx, Ax} || {Fx, Ax} <- Funs],
+                            loops => Loops, max_calls => Max, max_ms => MaxMs,
+                            setup_us => erlang:monotonic_time(microsecond) - T0}},
+                     calls_evict(H1)}
+            end
+    end.
+
+clamp(V, Lo, Hi) when is_integer(V) -> max(Lo, min(Hi, V));
+clamp(_, Lo, _) -> Lo.
+
+%% The functions of a loaded module that a trace of {M, F, A} covers ('_' for any),
+%% without generated reflection.
+calls_functions(M, F, A) ->
+    case ?TRY(M:module_info(functions)) of
+        Fs when is_list(Fs) ->
+            [{Fx, Ax} || {Fx, Ax} <- Fs,
+                         F =:= '_' orelse Fx =:= F,
+                         A =:= '_' orelse Ax =:= A,
+                         not lists:member({Fx, Ax}, [{module_info, 0}, {module_info, 1},
+                                                    {'__info__', 1}]),
+                         not is_generated(Fx)];
+        _ ->
+            []
+    end.
+
+%% Compiler-generated functions (`-fun-…`, `-inlined-…`) are traced as part of their
+%% parent's calls, never on their own.
+is_generated(Name) ->
+    case atom_to_binary(Name, utf8) of
+        <<"-", _/binary>> -> true;
+        _ -> false
+    end.
+
+%% The trace patterns, meta (ADR 0643): any process's calls are traced without trace flags on
+%% the processes, so nothing else in the VM pays. Calls carry {Id, caller_line}; every
+%% function's return or exception is traced, except tail loops (calls only: a return trace
+%% would keep every iteration's frame, ADR 0605). Meta messages carry `erlang:now/0`-style
+%% timestamps (µs).
+calls_arm(S, Id, M, Funs, Loops) ->
+    Tag = {message, {{Id, {caller_line}}}},
+    [?TRY(trace:function(S, {M, Fx, Ax},
+                         case lists:member({Fx, Ax}, Loops) of
+                             true -> [{'_', [], [Tag]}];
+                             false -> [{'_', [], [{exception_trace}, Tag]}]
+                         end, [meta]))
+     || {Fx, Ax} <- Funs],
+    ok.
+
+%% A trace timestamp in µs: {Mega, Sec, Micro} (meta, `timestamp`) or ns (monotonic).
+ts_us({Mega, Sec, Micro}) -> (Mega * 1000000 + Sec) * 1000000 + Micro;
+ts_us(Ns) when is_integer(Ns) -> Ns div 1000.
+
+%% On the engine's tick: a traced module that was reloaded lost its patterns; arm it again
+%% (its functions may have changed). Dead processes' awaited returns are dropped.
+calls_tick(#h{calls = Cs} = H) when map_size(Cs) =:= 0 ->
+    H;
+calls_tick(H) ->
+    Calls = maps:map(
+              fun(_, #{state := stopped} = C) -> C;
+                 (Id, #{module := M, md5 := Md5, session := S, function := F, arity := A} = C) ->
+                      case ?TRY(erlang:get_module_info(M, md5)) of
+                          Md5 -> C;
+                          New when is_binary(New) ->
+                              Funs = calls_functions(M, F, A),
+                              Loops = case iridis_dbg_beam:analyse(M) of
+                                          {ok, _, L} -> [FA || FA <- L, lists:member(FA, Funs)];
+                                          _ -> []
+                                      end,
+                              calls_arm(S, Id, M, Funs, Loops),
+                              C#{md5 := New, patterns := Funs, loops := Loops};
+                          _ -> C
+                      end
+              end, H#h.calls),
+    Stacks = maps:filter(fun(P, _) -> is_process_alive(P) end, H#h.stacks),
+    H#h{calls = Calls, stacks = Stacks}.
+
+calls_call(Id, Pid, MFA, Args, Caller, Ts, H) ->
+    case maps:find(Id, H#h.calls) of
+        {ok, #{state := running} = C0} ->
+            Sec = second(),
+            {Rate, C1} = case maps:get(rate, C0) of
+                             {Sec, K} -> {K + 1, C0#{rate := {Sec, K + 1}}};
+                             _ -> {1, C0#{rate := {Sec, 1}}}
+                         end,
+            case Rate > maps:get(max_rate, C1) of
+                true ->
+                    calls_finish(Id, rate, H#h{calls = (H#h.calls)#{Id := C1}});
+                false ->
+                    N = maps:get(n, C1) + 1,
+                    Rev = maps:get(rev, C1) + 1,
+                    Bytes = maps:get(preview, C1),
+                    Returns = not lists:member(drop_mod(MFA), maps:get(loops, C1)),
+                    E = #{seq => N, pid => Pid, mfa => MFA, t => ts_us(Ts) * 1000,
+                          args => calls_args(Args, Bytes),
+                          caller => caller_view(Caller),
+                          result => case Returns of
+                                        true -> pending;
+                                        false -> untraced
+                                    end,
+                          us => undefined, rev => Rev},
+                    C2 = C1#{n := N, seen := maps:get(seen, C1) + 1, rev := Rev,
+                             entries := (maps:get(entries, C1))#{N => E},
+                             log := gb_trees:insert(Rev, N, maps:get(log, C1)),
+                             pending := maps:get(pending, C1) + case Returns of
+                                                                     true -> 1;
+                                                                     false -> 0
+                                                                 end},
+                    H1 = case Returns of
+                             true -> push(Pid, {Id, MFA, N, Ts}, H);
+                             false -> H
+                         end,
+                    C3 = calls_changed(Id, C2),
+                    case N >= maps:get(max, C3) of
+                        true -> calls_drain(Id, C3, H1);
+                        false -> H1#h{calls = (H1#h.calls)#{Id := C3}}
+                    end
+            end;
+        {ok, #{state := draining, loops := Loops} = C} ->
+            %% After the N-th call: not recorded, but its return must not be taken for an
+            %% outer recorded call's.
+            C1 = C#{seen := maps:get(seen, C) + 1},
+            H1 = H#h{calls = (H#h.calls)#{Id := C1}},
+            case lists:member(drop_mod(MFA), Loops) of
+                true -> H1;
+                false -> push(Pid, {Id, MFA, ignore, Ts}, H1)
+            end;
+        _ ->
+            H
+    end.
+
+drop_mod({_, F, A}) -> {F, A}.
+
+push(Pid, Frame, #h{stacks = St} = H) ->
+    H#h{stacks = St#{Pid => [Frame | maps:get(Pid, St, [])]}}.
+
+calls_args(Args, Bytes) ->
+    Inner = iridis_dbg_beam:preview(Args, Bytes),
+    case Inner of
+        <<"[", Rest/binary>> when byte_size(Rest) > 0 ->
+            case binary:last(Rest) of
+                $] -> <<"(", (binary:part(Rest, 0, byte_size(Rest) - 1))/binary, ")">>;
+                _ -> <<"(", Rest/binary>>
+            end;
+        _ -> Inner
+    end.
+
+%% `caller_line`: {M, F, A, {File, Line}} (OTP 26+), or `undefined`.
+caller_view({M, F, A, {File, Line}}) when is_atom(M), is_atom(F) ->
+    #{mfa => {M, F, A},
+      file => case File of
+                  L when is_list(L) -> unicode:characters_to_binary(L);
+                  B when is_binary(B) -> B;
+                  _ -> undefined
+              end,
+      line => case Line of
+                  N when is_integer(N) -> N;
+                  _ -> undefined
+              end};
+caller_view({M, F, A, _}) when is_atom(M), is_atom(F) ->
+    #{mfa => {M, F, A}, file => undefined, line => undefined};
+caller_view({M, F, A}) when is_atom(M), is_atom(F) ->
+    #{mfa => {M, F, A}, file => undefined, line => undefined};
+caller_view(_) ->
+    undefined.
+
+%% A return or exception of a traced call: the innermost awaited call of the process (calls
+%% nest strictly: traced returns keep their frames). Not one of ours: the history's.
+calls_return(Pid, MFA, Result, Ts, H) ->
+    case maps:get(Pid, H#h.stacks, []) of
+        [{Id, MFA, Seq, T0} | Rest] ->
+            Stacks = case Rest of
+                         [] -> maps:remove(Pid, H#h.stacks);
+                         _ -> (H#h.stacks)#{Pid := Rest}
+                     end,
+            H1 = H#h{stacks = Stacks},
+            case {Seq, maps:find(Id, H1#h.calls)} of
+                {ignore, _} -> H1;
+                {_, {ok, #{entries := Es} = C}} when is_map_key(Seq, Es) ->
+                    #{rev := Old} = E0 = maps:get(Seq, Es),
+                    Rev = maps:get(rev, C) + 1,
+                    Bytes = maps:get(preview, C),
+                    E = E0#{result := result_view(Result, Bytes),
+                            us := max(0, ts_us(Ts) - ts_us(T0)), rev := Rev},
+                    Log = gb_trees:insert(Rev, Seq, gb_trees:delete_any(Old, maps:get(log, C))),
+                    C1 = C#{entries := Es#{Seq := E}, rev := Rev, log := Log,
+                            pending := max(0, maps:get(pending, C) - 1)},
+                    C2 = calls_changed(Id, C1),
+                    H2 = H1#h{calls = (H1#h.calls)#{Id := C2}},
+                    case maps:get(state, C2) =:= draining andalso maps:get(pending, C2) =:= 0 of
+                        true -> calls_finish(Id, calls, H2);
+                        false -> H2
+                    end;
+                _ -> H1
+            end;
+        _ ->
+            case Result of
+                {return, V} -> history(Pid, Ts, return, MFA, V, H);
+                {exception, Class, V} -> history(Pid, Ts, exception, MFA, {Class, V}, H)
+            end
+    end.
+
+result_view({return, V}, Bytes) ->
+    {return, iridis_dbg_beam:preview(V, Bytes)};
+result_view({exception, Class, V}, Bytes) ->
+    {Kind, Msg} = iridis_dbg_beam:exception(Class, V),
+    {exception, Class, Kind, Msg, iridis_dbg_beam:preview(V, Bytes)}.
+
+%% The N-th call was recorded: new calls are not, the awaited returns are, for ?DRAIN_MS.
+calls_drain(Id, C, H) ->
+    case maps:get(pending, C) of
+        0 ->
+            calls_finish(Id, calls, H#h{calls = (H#h.calls)#{Id := C}});
+        _ ->
+            erlang:start_timer(?DRAIN_MS, self(), {calls_drain, Id}),
+            H#h{calls = (H#h.calls)#{Id := C#{state := draining}}}
+    end.
+
+%% Ends a call trace: its session goes (its patterns with it), its awaited returns are
+%% dropped, its readers answered.
+calls_finish(Id, Reason, H) ->
+    case maps:find(Id, H#h.calls) of
+        {ok, #{state := stopped}} ->
+            H;
+        {ok, #{session := S, timer := Timer} = C} ->
+            _ = ?TRY(trace:session_destroy(S)),
+            _ = erlang:cancel_timer(Timer),
+            Stacks = maps:filtermap(
+                       fun(_, Frames) ->
+                               case [Fr || Fr <- Frames, element(1, Fr) =/= Id] of
+                                   [] -> false;
+                                   Keep -> {true, Keep}
+                               end
+                       end, H#h.stacks),
+            C1 = C#{state := stopped, reason := Reason, session := undefined,
+                    stopped_at := now_ms(), rev := maps:get(rev, C) + 1},
+            calls_flush(Id, H#h{calls = (H#h.calls)#{Id := C1}, stacks = Stacks});
+        error ->
+            H
+    end.
+
+%% At most ?KEEP_FINISHED stopped traces are kept (the oldest go).
+calls_evict(H) ->
+    Done = lists:sort([I || I := #{state := stopped} <- H#h.calls]),
+    case length(Done) > ?KEEP_FINISHED of
+        true ->
+            Drop = lists:sublist(Done, length(Done) - ?KEEP_FINISHED),
+            H#h{calls = maps:without(Drop, H#h.calls)};
+        false ->
+            H
+    end.
+
+%% Every ?CALLS_CHECK_EVERY trace messages: a backlog stops every call trace.
+calls_guard(#h{calls_msgs = N} = H) ->
+    H1 = H#h{calls_msgs = N + 1},
+    case (N + 1) rem ?CALLS_CHECK_EVERY =:= 0 andalso
+         element(2, erlang:process_info(self(), message_queue_len)) > ?CALLS_BACKLOG of
+        true ->
+            lists:foldl(fun(Id, Acc) -> calls_finish(Id, overload, Acc) end, H1,
+                        [I || I := #{state := S} <- H1#h.calls, S =/= stopped]);
+        false ->
+            H1
+    end.
+
+%% Something changed: readers get it within ?COALESCE_MS.
+calls_changed(Id, #{waiters := [_ | _], flush := undefined} = C) ->
+    C#{flush := erlang:start_timer(?COALESCE_MS, self(), {calls_flush, Id})};
+calls_changed(_Id, C) ->
+    C.
+
+calls_flush(Id, H) ->
+    case maps:find(Id, H#h.calls) of
+        {ok, #{waiters := Ws, flush := F} = C} ->
+            _ = is_reference(F) andalso erlang:cancel_timer(F),
+            C1 = C#{waiters := [], flush := undefined},
+            [begin
+                 _ = erlang:cancel_timer(Timer),
+                 reply(R, Tag, {ok, calls_page(C1, After, Lim)})
+             end || {R, Tag, After, Lim, _Ref, Timer} <- Ws],
+            H#h{calls = (H#h.calls)#{Id := C1}};
+        error ->
+            H
+    end.
+
+calls_read_1(Id, After, Lim0, Wait, {ReplyTo, Tag}, H) ->
+    Lim = clamp(Lim0, 1, ?MAX_CALLS),
+    case maps:find(Id, H#h.calls) of
+        error ->
+            reply(ReplyTo, Tag, {error, not_found}),
+            H;
+        {ok, #{rev := Rev, state := State} = C} when Rev > After; State =:= stopped; Wait =< 0 ->
+            reply(ReplyTo, Tag, {ok, calls_page(C, After, Lim)}),
+            H;
+        {ok, C} ->
+            Ref = make_ref(),
+            Timer = erlang:start_timer(min(Wait, 10000), self(), {calls_wait, Id, Ref}),
+            Ws = [{ReplyTo, Tag, After, Lim, Ref, Timer} | maps:get(waiters, C)],
+            H#h{calls = (H#h.calls)#{Id := C#{waiters := Ws}}}
+    end.
+
+calls_wait_expired(Id, Ref, H) ->
+    case maps:find(Id, H#h.calls) of
+        {ok, #{waiters := Ws} = C} ->
+            {Mine, Rest} = lists:partition(fun(W) -> element(5, W) =:= Ref end, Ws),
+            [reply(R, Tag, {ok, calls_page(C, After, Lim)})
+             || {R, Tag, After, Lim, _, _} <- Mine],
+            H#h{calls = (H#h.calls)#{Id := C#{waiters := Rest}}};
+        error ->
+            H
+    end.
+
+%% Entries changed after revision After, oldest change first, at most Lim.
+calls_page(C, After, Lim) ->
+    It = gb_trees:iterator_from(After + 1, maps:get(log, C)),
+    {Seqs, Last, More} = take_log(It, Lim, [], After),
+    Es = maps:get(entries, C),
+    Next = case More of
+               true -> Last;
+               false -> max(Last, maps:get(rev, C))
+           end,
+    (calls_summary(C))#{rev => Next, more => More,
+                        entries => [entry_view(maps:get(S, Es)) || S <- Seqs],
+                        %% Entries' `t` is Unix ns already (meta timestamps are system time).
+                        offset_ns => 0}.
+
+take_log(It, 0, Acc, Last) ->
+    {lists:reverse(Acc), Last, gb_trees:next(It) =/= none};
+take_log(It, N, Acc, Last) ->
+    case gb_trees:next(It) of
+        none -> {lists:reverse(Acc), Last, false};
+        {Rev, Seq, It1} -> take_log(It1, N - 1, [Seq | Acc], Rev)
+    end.
+
+calls_summary(C) ->
+    #{id => maps:get(id, C), module => maps:get(module, C), function => maps:get(function, C),
+      arity => maps:get(arity, C), state => maps:get(state, C), reason => maps:get(reason, C),
+      calls => maps:get(n, C), seen => maps:get(seen, C), max_calls => maps:get(max, C),
+      max_ms => maps:get(max_ms, C), pending => maps:get(pending, C),
+      elapsed_ms => case maps:get(stopped_at, C) of
+                        undefined -> now_ms() - maps:get(started, C);
+                        At -> At - maps:get(started, C)
+                    end}.
+
+entry_view(#{seq := Seq, pid := Pid, mfa := MFA, t := T, args := Args, caller := Caller,
+             result := R, us := Us}) ->
+    #{seq => Seq, pid => Pid, mfa => MFA, t => T, args => Args, caller => Caller,
+      result => R, us => Us}.
