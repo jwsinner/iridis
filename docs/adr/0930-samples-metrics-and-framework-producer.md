@@ -1,8 +1,8 @@
 # 0930 — perf-e2e "samples" metrics, and the producer for the framework budgets
 
-**Status:** accepted (the harness change and the producer). The scenario, the two budgets Lead note (2026-12-23, batch A merge): the proposed `perf/e2e.toml`, `perf/budgets.toml` and `fixtures/manifest.toml` changes were applied as written.
+**Status:** accepted (the harness change and the producer). The scenario, the two budgets
 and the manifest change below are proposals for the lead: `perf/*.toml` and
-`fixtures/manifest.toml` are protected.
+`fixtures/manifest.toml` are protected. Lead note (2026-12-23, batch A merge): the proposed `perf/e2e.toml`, `perf/budgets.toml` and `fixtures/manifest.toml` changes were applied as written.
 **Date:** 2026-12-23 · **Decided by:** implementing agent for hardening batch A, under spec §13.0 · **Tickets:** hardening A item 1, C-23 · **Related:** ADRs 0346, 0890, 0907, 0931
 
 ## Context
