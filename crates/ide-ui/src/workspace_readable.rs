@@ -166,3 +166,144 @@ impl Workspace {
             .into_any_element()
     }
 }
+
+impl Workspace {
+    /// The `log.flood` driver (`IRIDIS_PERF_LOG_FLOOD`; [`crate::readable::perf`]).
+    pub(super) fn log_flood_start(&mut self, cx: &mut Context<Self>) {
+        use crate::readable::feed::LogFeed;
+        use crate::readable::perf;
+        use crate::runtime_ui::log::LogBuf;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        let Some(file) = perf::file() else { return };
+        if STARTED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let bytes = match std::fs::read(file) {
+            Ok(b) => b,
+            Err(e) => {
+                ::log::warn!("perf: log.flood: {}: {e}", file.display());
+                cx.quit();
+                return;
+            }
+        };
+        let raw = perf::raw();
+        let buf = Arc::new(Mutex::new(LogBuf::new()));
+        let model = Readable::shared(ide_output::frames::Classifier::with_apps(&["shop"]));
+        let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+        let feed = (!raw).then(|| LogFeed::start(buf.clone(), model.clone(), done_tx));
+        let view = cx.new(|cx| ReadableView::new(model.clone(), done_rx, cx));
+        view.update(cx, |v, cx| {
+            v.set_tail(Some(buf.clone()));
+            if raw {
+                v.toggle_raw(cx);
+            }
+        });
+        let sub = cx.subscribe(&view, |_, _, _: &ReadableEvent, _| {});
+        self.aux = Some(Aux::Readable {
+            view: view.clone(),
+            title: std::env::var("IRIDIS_PERF_LOG_FLOOD_TITLE")
+                .unwrap_or_else(|_| "Log Flood (perf driver)".into())
+                .into(),
+            _sub: sub,
+        });
+        perf::arm();
+        let prod: perf::Shared = Default::default();
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
+        {
+            let (buf, prod) = (buf.clone(), prod.clone());
+            std::thread::Builder::new()
+                .name("iridis-perf-flood".into())
+                .spawn(move || {
+                    // The view's first frames come before the flood.
+                    std::thread::sleep(Duration::from_millis(800));
+                    let mut pushes = Vec::with_capacity(bytes.len() / 4096 + 1);
+                    let mut append = Vec::with_capacity(bytes.len() / 4096 + 1);
+                    let start = Instant::now();
+                    let mut lines = 0;
+                    for chunk in bytes.chunks(4096) {
+                        let t = Instant::now();
+                        lines = {
+                            let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());
+                            b.push(chunk);
+                            b.dropped_lines() + b.complete() as u64
+                        };
+                        append.push(t.elapsed().as_nanos() as u64);
+                        pushes.push((lines, Instant::now()));
+                        let _ = wake_tx.try_send(());
+                    }
+                    let mut p = prod.lock().unwrap_or_else(|e| e.into_inner());
+                    p.start = Some(start);
+                    p.end = Some(Instant::now());
+                    p.pushes = pushes;
+                    p.append_ns = append;
+                    p.lines = lines;
+                })
+                .ok();
+        }
+        // The console's path: the reader's wake-up kicks the feed (Raw: redraws).
+        let v2 = view.clone();
+        cx.spawn(async move |_, cx| {
+            while wake_rx.recv().await.is_ok() {
+                if let Some(f) = &feed {
+                    f.kick();
+                }
+                v2.update(cx, |v, cx| v.raw_arrived(cx));
+            }
+            // Keep the feed until the flood ends.
+            drop(feed);
+        })
+        .detach();
+        cx.spawn(async move |_, cx| {
+            let deadline = Instant::now() + Duration::from_secs(180);
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let done = {
+                    let p = prod.lock().unwrap_or_else(|e| e.into_inner());
+                    p.end.is_some() && {
+                        let shown = if raw {
+                            p.lines
+                        } else {
+                            crate::readable::model::lock(&model).out.end_line()
+                        };
+                        shown >= p.lines
+                    }
+                };
+                if done || Instant::now() > deadline {
+                    break;
+                }
+            }
+            // A few frames after the last line.
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let (line, json) = {
+                let p = prod.lock().unwrap_or_else(|e| e.into_inner());
+                perf::report(&p, raw)
+            };
+            ::log::info!("{line}");
+            eprintln!("{line}");
+            if let Some(out) = std::env::var_os("IRIDIS_PERF_LOG_FLOOD_OUT") {
+                let _ = std::fs::write(out, json);
+            }
+            // Screenshots: show one kind of entry, then hold the window.
+            if let Ok(kind) = std::env::var("IRIDIS_PERF_LOG_FLOOD_SHOW") {
+                view.update(cx, |v, cx| v.show_first(&kind, cx));
+                let hold = std::env::var("IRIDIS_PERF_LOG_FLOOD_HOLD")
+                    .ok()
+                    .and_then(|h| h.parse().ok())
+                    .unwrap_or(10);
+                cx.background_executor()
+                    .timer(Duration::from_secs(hold))
+                    .await;
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        cx.notify();
+    }
+}

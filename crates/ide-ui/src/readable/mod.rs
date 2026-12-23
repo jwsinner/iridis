@@ -10,6 +10,7 @@
 
 pub mod feed;
 pub mod model;
+pub mod perf;
 
 use std::sync::{Arc, Mutex};
 
@@ -309,6 +310,44 @@ impl ReadableView {
         cx.notify();
     }
 
+    /// The screenshot driver: scrolls to the first entry of a kind (`crash`, `trace`,
+    /// `request`, `cascade`) and opens what it shows.
+    pub fn show_first(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let mut m = lock(&self.model);
+        let id = m
+            .out
+            .entries()
+            .find(|e| {
+                e.parent.is_none()
+                    && match kind {
+                        "crash" => e.kind == Kind::Crash,
+                        "trace" => e.kind == Kind::Exception && e.frames.len() > 3,
+                        "request" => e.request.as_ref().is_some_and(|r| r.error.is_some()),
+                        "cascade" => e.compile.as_ref().is_some_and(|c| c.likely_cause),
+                        _ => false,
+                    }
+            })
+            .map(|e| e.id);
+        let Some(id) = id else { return };
+        if kind == "request" {
+            let err = m.out.get(id).and_then(|e| e.request.as_ref()?.error);
+            m.open_entry(id);
+            if let Some(err) = err {
+                m.open_entry(err);
+            }
+        } else {
+            m.open_entry(id);
+        }
+        let at = m.row_of(id);
+        drop(m);
+        self.follow = false;
+        if let Some(i) = at {
+            self.scroll
+                .scroll_to_item(i.saturating_sub(2), ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
     fn update_filter(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ide_output::Filter)) {
         let mut m = lock(&self.model);
         let mut filter = m.filter.clone();
@@ -589,6 +628,19 @@ impl ReadableView {
         &mut self,
         range: std::ops::Range<usize>,
         _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t0 = perf::armed().then(std::time::Instant::now);
+        let out = self.rows_elements(range, cx);
+        if let Some(t) = t0 {
+            perf::add_work(t.elapsed());
+        }
+        out
+    }
+
+    fn rows_elements(
+        &mut self,
+        range: std::ops::Range<usize>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let p = *design::colors(cx);
@@ -1036,6 +1088,19 @@ impl ReadableView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let t0 = perf::armed().then(std::time::Instant::now);
+        let out = self.raw_elements(range, cx);
+        if let Some(t) = t0 {
+            perf::add_work(t.elapsed());
+        }
+        out
+    }
+
+    fn raw_elements(
+        &mut self,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let p = *design::colors(cx);
         let mono = cx.theme().mono_font_family.clone();
         let me = cx.entity().downgrade();
@@ -1078,6 +1143,18 @@ impl ReadableView {
         range
             .map(|i| line(i, m.out.line(first + i as u64).to_owned().into()))
             .collect()
+    }
+
+    /// The last line (absolute) a frame now shows at the end: recognised and in the rows,
+    /// or in Raw, in the buffer (the perf driver's line latency).
+    fn shown_end(&self) -> u64 {
+        match (&self.tail, self.raw) {
+            (Some(t), true) => {
+                let b = t.lock().unwrap_or_else(|e| e.into_inner());
+                b.dropped_lines() + b.complete() as u64
+            }
+            _ => lock(&self.model).out.end_line(),
+        }
     }
 
     /// Lines Raw mode shows.
@@ -1165,6 +1242,10 @@ impl ReadableView {
 
 impl Render for ReadableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t0 = perf::armed().then(std::time::Instant::now);
+        if t0.is_some() {
+            perf::frame(self.shown_end());
+        }
         let p = *design::colors(cx);
         let toolbar = self.toolbar(window, cx);
         let (count, empty) = if self.raw {
@@ -1217,6 +1298,9 @@ impl Render for ReadableView {
                 .into_any_element()
         };
         let card = self.explain_card(cx);
+        if let Some(t) = t0 {
+            perf::add_work(t.elapsed());
+        }
         div()
             .key_context("ReadableOutput")
             .track_focus(&self.focus)

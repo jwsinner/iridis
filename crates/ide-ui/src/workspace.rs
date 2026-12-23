@@ -1035,6 +1035,7 @@ impl Workspace {
             crate::perf_edit::start(self.editors.clone(), self.window, cx);
         }
         self.macro_driver_start(cx);
+        self.log_flood_start(cx);
     }
 
     /// Hands the restored active file to the services once the workspace index names the
