@@ -925,6 +925,63 @@ Please check on your PC:
    the row: *Debug test GET /products lists products* is under *Run …*.
 7. Tell us how this compares with debugging a test in IntelliJ or Visual Studio.
 
+## Evaluate and trace in the running app (C-20)
+
+Run Elixir from the editor in the VM Iridis started, and watch a function's calls as they
+happen. It works on OTP 27 and later, with or without the debugger.
+
+- **Evaluate Selection (Ctrl+Shift+Enter):** select an expression and press Ctrl+Shift+Enter. With no selection,
+  the cursor's line is evaluated. It runs with the file's aliases and imports, even ones
+  you have not saved yet. The result shows as a card under the expression. Click a row's
+  arrow to open a list, map or struct; large values load as you expand them. Escape, or
+  any edit to that file, closes the card. An error shows in the card, and the expression
+  gets a red squiggle.
+- **Where it runs:** in the app (**Run**), else in the IEx session (**Run in IEx**), else
+  in the macro viewer's scratch VM, which has your code but does not start the app. The
+  chip in the card's header shows the target. Click it, or use *Evaluate: Choose
+  Target…* in the palette, to pick one. When the VM runs with a `MIX_ENV` other than
+  `dev`, or a custom run configuration started it, Iridis asks once before the first
+  evaluation there.
+- **Trace Calls:** right-click in a function and choose *Trace Calls*, or use the palette,
+  or right-click a line number and use *Trace Calls* in the breakpoint editor.
+  - A pulse icon marks the function's first line while it is traced. Click it for the
+    last calls, Stop, and Show Calls.
+  - The **Calls** tab in the bottom dock lists every call: when it happened, the process,
+    the arguments, the return value or the exception, and how long it took. Select a row
+    for the details and a link to the caller's line.
+  - A trace stops by itself after 100 calls or 30 seconds. *Trace Again* starts the same
+    trace once more.
+- Nothing runs in a folder you have not trusted: the card says so, and Trace Calls says
+  so in the status bar.
+- Screenshots from Linux, in both themes: `img/c20-eval-*.png` (a value, expanded),
+  `img/c20-error-*.png`, `img/c20-trace-*.png` (the gutter popover and the Calls tab),
+  `img/c20-calls-*.png` and `img/c20-untrusted-*.png`.
+
+Please check on Windows:
+1. Open `fixtures/phoenix` (trusted) and press **Run**. Wait until the Application view
+   shows the app.
+2. Open `lib/shop_web/controllers/product_controller.ex`. On line 7, select
+   `Catalog.list_products()` and press **Ctrl+Shift+Enter**. A card shows a list of 3 products, with
+   the time it took. Expand the list, then one product. Press Escape.
+3. Type `Shop.Catalog.list_products() |> length()` on a new line, select it and press
+   **Ctrl+Shift+Enter**: the card shows `3`. Undo the line.
+4. Select `Catalog.get_product!(id)` on line 16 and press **Ctrl+Shift+Enter**: the card shows a
+   error (`id` is not defined here) and the expression is underlined in red.
+5. Right-click inside `index` (line 6) and choose *Trace Calls*. The Calls tab opens and a
+   pulse icon appears on line 6. Open http://localhost:4000/products in your browser and
+   reload it (F5) a few times: each load adds a row with `conn` and the return.
+   Click a row and then *Called from*.
+6. Click the pulse icon on line 6: the popover shows the last calls. Click **Stop**. The
+   icon greys out and the Calls tab says why the trace stopped.
+7. Start the trace again and do not reload for 30 seconds: it stops by itself
+   (*reached its time limit*).
+8. Stop the app. On a new line, select `Enum.map(1..5, &(&1 * 2))` and press
+   **Ctrl+Shift+Enter**: it runs in the scratch VM (the chip says *Scratch VM*) and shows
+   `[2, 4, 6, 8, 10]`. Undo the line.
+9. Open a copy of the fixture that you do not trust and press **Ctrl+Shift+Enter**: the card says
+   the folder is not trusted, and nothing runs (no new `erl.exe` process).
+10. Tell us how this compares with evaluating in the IntelliJ or VS Code debug console.
+
 ## Help, Export Diagnostics and the first-run sheet (F-05a)
 
 - **First launch:** once the project (or the welcome page) is on screen, a sheet titled
@@ -981,6 +1038,7 @@ Please check on Windows:
 | Find in file | Ctrl+F |
 | Show / hide terminal, new terminal | Ctrl+` / Ctrl+Shift+` |
 | Macro viewer | Ctrl+Shift+X |
+| Evaluate Selection | Ctrl+Shift+Enter |
 | Rename symbol / Refactor This (in the editor) | Shift+F6 or F2 / Ctrl+. |
 | Debug: continue (or start) / stop | F5 / Shift+F5 |
 | Debug: step over / into / out, run to cursor | F10 / F11 / Shift+F11, Ctrl+F10 |

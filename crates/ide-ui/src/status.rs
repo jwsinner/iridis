@@ -198,6 +198,34 @@ impl StatusBar {
         cx.notify();
     }
 
+    /// The items as the journey probe reports them (F-03a; ADR 0620).
+    pub fn journey_json(&self) -> serde_json::Value {
+        let toolchain = match &self.toolchain {
+            Toolchain::NoProject => "none".to_owned(),
+            Toolchain::Checking => "checking".to_owned(),
+            Toolchain::Unverified(s) => format!("unverified: {s}"),
+            Toolchain::Done(p) => format!("{p:?}"),
+        };
+        let trust = match &self.trust {
+            TrustBadge::None => "none",
+            TrustBadge::Restricted => "restricted",
+            TrustBadge::Trusted { .. } => "trusted",
+        };
+        serde_json::json!({
+            "project": self.project.as_ref(),
+            "trust": trust,
+            "path": self.path.as_ref(),
+            "toolchain": toolchain,
+            "notice": self.notice.as_ref().map(|n| n.to_string()),
+            "expert": self.expert.label().as_ref(),
+            "expert_state": format!("{:?}", self.expert),
+            "problems": { "errors": self.problems.errors, "warnings": self.problems.warnings },
+            "tests": self.tests.as_ref().map(|(t, f)| serde_json::json!({ "text": t.as_ref(), "failing": f })),
+            "git": self.git.as_ref().map(|(b, n)| serde_json::json!({ "branch": b.as_ref(), "changed": n })),
+            "warm": self.warm.as_ref().map(|(t, _)| t.to_string()),
+        })
+    }
+
     /// Toolchain state (for the About panel).
     pub fn toolchain(&self) -> &Toolchain {
         &self.toolchain
@@ -205,6 +233,7 @@ impl StatusBar {
 
     /// Show `msg` for a few seconds.
     pub fn notice(&mut self, msg: SharedString, cx: &mut Context<Self>) {
+        crate::journey::notice(&msg);
         self.notice = Some(msg);
         self.notice_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()

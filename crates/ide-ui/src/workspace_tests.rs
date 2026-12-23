@@ -46,6 +46,8 @@ pub(super) struct TestsUi {
     s2f_since: Option<std::time::Instant>,
     /// Saves so far: the source version recorded with each Mix job (C-05 step 3).
     saves: u64,
+    /// A run was in progress at the last change (its end gives memory back, ADR 0625).
+    was_running: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -141,6 +143,7 @@ impl TestsUi {
             s2f_retry: false,
             s2f_since: None,
             saves: 0,
+            was_running: false,
             _subs: subs,
         }
     }
@@ -160,6 +163,12 @@ impl Workspace {
                     .update(cx, |n, cx| n.refresh(structure, cx));
                 self.sync_tests_state(cx);
                 self.debug_tests_changed(cx);
+                // A run's output, events and results are parsed on background threads:
+                // once it ends, give the free pages back (ADR 0625).
+                let running = self.tests_ui.service.read(cx).active_run().is_some();
+                if std::mem::replace(&mut self.tests_ui.was_running, running) && !running {
+                    crate::memory::release_soon(cx);
+                }
                 // Event → frame latency (the frame after this handler shows the change).
                 if let Some(t) = self.tests_ui.service.read(cx).take_undrawn() {
                     window.on_next_frame(move |_, _| shared::record_latency(t.elapsed()));

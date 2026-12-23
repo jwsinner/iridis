@@ -38,6 +38,10 @@ pub const CAP_DEBUG: u64 = 64;
 /// Capability bit: scratch-VM methods for the macro viewer (`MACRO_PREPARE`, `MACRO_EXPAND`;
 /// ADR 0500). Only a VM started as a scratch VM sends it.
 pub const CAP_SCRATCH: u64 = 128;
+/// Capability bit: evaluate and trace in the running app (EVAL, EVAL_VALUE, EVAL_RELEASE,
+/// TRACE_START, TRACE_STOP, TRACE_READ; C-20, ADR 0640). Every helper on OTP 27+ sends it
+/// (trace sessions); the host sends the requests only for a trusted folder ([`super::live`]).
+pub const CAP_LIVE: u64 = 256;
 /// Incremental PROCESSES streams per session (`0..STREAMS`).
 pub const STREAMS: u8 = 16;
 /// How long the helper may take for a process-list refresh before it gives up itself.
@@ -66,6 +70,19 @@ pub mod method {
     pub const MACRO_PREPARE: u16 = 0x0501;
     /// One macro expansion in a scratch VM (ADR 0500).
     pub const MACRO_EXPAND: u16 = 0x0502;
+    /// Evaluate Elixir in the VM at a file position (C-20; `0x0360..=0x036F`: live methods,
+    /// capability bit 8, ADR 0640).
+    pub const EVAL: u16 = 0x0360;
+    /// A part (path, page) of a kept evaluation result.
+    pub const EVAL_VALUE: u16 = 0x0361;
+    /// Drop kept evaluation results.
+    pub const EVAL_RELEASE: u16 = 0x0362;
+    /// Start a bounded call trace.
+    pub const TRACE_START: u16 = 0x0363;
+    /// Stop a call trace.
+    pub const TRACE_STOP: u16 = 0x0364;
+    /// Read a call trace's changed entries (long poll).
+    pub const TRACE_READ: u16 = 0x0365;
     /// Event: a node connected.
     pub const EV_NODE_UP: u16 = 0x0201;
     /// Event: a node disconnected.
@@ -136,6 +153,8 @@ pub enum RuntimeError {
     Busy,
     /// The request was cancelled.
     Cancelled,
+    /// The folder is not trusted (or its trust was revoked): nothing was sent (G9).
+    Untrusted,
     /// The target VM is gone: the connection closed without detach (crash or kill) or was
     /// detached.
     TargetDown(CloseReason),
@@ -160,6 +179,9 @@ impl fmt::Display for RuntimeError {
             RuntimeError::HostTimeout => f.write_str("the runtime helper did not answer in time"),
             RuntimeError::Busy => f.write_str("too many runtime requests in flight"),
             RuntimeError::Cancelled => f.write_str("cancelled"),
+            RuntimeError::Untrusted => {
+                f.write_str("this folder is not trusted: trust it to run code in the app")
+            }
             RuntimeError::TargetDown(r) => write!(f, "the target VM is gone ({r:?})"),
             RuntimeError::Decode(e) => e.fmt(f),
             RuntimeError::Remote(e) => e.fmt(f),
@@ -523,13 +545,13 @@ pub(crate) fn encode_state_at(
 // ---------------------------------------------------------------------------------------
 // Decoding helpers
 
-const SHAPE: fn(&'static str) -> DecodeError = DecodeError::Shape;
+pub(crate) const SHAPE: fn(&'static str) -> DecodeError = DecodeError::Shape;
 
-fn field(t: &TermTree, map: NodeId, key: &'static str) -> Result<NodeId, DecodeError> {
+pub(crate) fn field(t: &TermTree, map: NodeId, key: &'static str) -> Result<NodeId, DecodeError> {
     t.map_get(map, key).ok_or(SHAPE(key))
 }
 
-fn uint(t: &TermTree, n: NodeId, what: &'static str) -> Result<u64, DecodeError> {
+pub(crate) fn uint(t: &TermTree, n: NodeId, what: &'static str) -> Result<u64, DecodeError> {
     match t.get(n) {
         Term::Int(i) if i >= 0 => Ok(i as u64),
         // Counters such as reductions can exceed i64 only in theory; saturate.
@@ -540,7 +562,7 @@ fn uint(t: &TermTree, n: NodeId, what: &'static str) -> Result<u64, DecodeError>
     }
 }
 
-fn text(t: &TermTree, n: NodeId) -> String {
+pub(crate) fn text(t: &TermTree, n: NodeId) -> String {
     match t.get(n) {
         Term::Binary { bytes, .. } => String::from_utf8_lossy(bytes).into_owned(),
         Term::Atom(a) => t.atom(a).to_owned(),
@@ -552,7 +574,7 @@ fn opt_atom(t: &TermTree, n: NodeId) -> Option<AtomId> {
     t.as_atom_id(n).filter(|a| t.atom(*a) != "undefined")
 }
 
-fn boolean(t: &TermTree, n: NodeId) -> bool {
+pub(crate) fn boolean(t: &TermTree, n: NodeId) -> bool {
     t.as_atom(n) == Some("true")
 }
 

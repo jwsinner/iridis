@@ -1413,6 +1413,85 @@ Running log of ticket work, decisions and deviations, newest first.
     - L-01/L-02: Erlang editing, then rebar3.
     - L-03: Gleam editing, build and test.
     - L-04: a Gleam debugging spike.
+- **F-03a done on Linux** (ADRs 0620–0628; `docs/testing/journeys-and-soak.md`). End-to-end journeys, crash recovery, redaction canaries and the soak, driving the real debug build through gpui-kit's stdin driver.
+  - **Commands:** `cargo xtask journeys`, `cargo xtask crash`, `cargo xtask soak --hours N` (or `--minutes N`).
+    - Linux runs everything; Xvfb is started when there is no display.
+    - macOS is expected to run all three natively, but was not run here.
+    - Windows builds the journeys but skips the reaping checks; crash and soak need Unix signals and `ps`.
+    - Each command writes `report.md` and `report.json` with the load average. A failure adds a screenshot.
+  - **Journeys:**
+    - failure-cockpit;
+    - new-project: New Project, add jason from the local Hex, test, Run in IEx, edit, Recompile, Stop, then `git init` and commit in the terminal;
+    - big-project on phoenix-with-deps: search, Rename Module with a file move, Apply, Undo, Format;
+    - runtime-view;
+    - redaction.
+    - No hex.pm traffic: recorded answers, a local Hex repository and `HEX_OFFLINE=1`.
+  - **Crash cases** kill only pids the test started:
+    - mid-edit;
+    - kill Expert;
+    - kill the app VM that hosts the helper;
+    - mid-generate, during `phx.gen.live` in the scratch mirror;
+    - mid-fetch, during a tarball the local Hex server stalls.
+    - Each checks that every owned process is reaped, that the project is byte-identical or consistent, and that unsaved text and state come back at the next start.
+  - **Product bugs fixed:**
+    - Keyboard focus was lost after New Project's Create, when one view replaced another, after a palette command, and seconds after Run in IEx (the terminal took it). ADR 0623.
+    - TEST RESULTS opened empty when nothing was selected. It now shows the first failure (ADR 0622).
+    - Every Run showed "reloaded": the boot compile counted as a reload (`ide-mix`, ADR 0627).
+    - Recompile never typed at an idle IEx prompt: `prompt_state` misread the terminal's trimmed row (`ide-mix`, ADR 0627).
+    - `git init` in an open folder was not noticed until a reopen (ADR 0628).
+    - Stop or Detach pressed during a NODES refresh was dropped with "Busy; try again" (ADR 0626).
+    - glibc kept ~16 MiB of free pages per Refresh Project, plus more after test runs. The live heap was flat, so this was retention, not a leak. A `malloc_trim(0)` now runs 15 s after each open and each test run, off the UI thread (ADR 0625).
+    - Rows, cards, tabs and compact buttons got accessibility roles (ADR 0622).
+  - **Results** (Linux, debug build, Xvfb, load 20–55 from parallel work):
+    - journeys (load 51): failure-cockpit 34 s, new-project 31 s, big-project 14 s (87 s with a cold Expert cache), runtime-view 7 s, redaction pass;
+    - crash (load 39): mid-edit 6 s (14 owned processes at the kill, all reaped), kill-expert 16 s, kill-runtime-vm 5 s, mid-generate 29 s, mid-fetch 10 s, redaction pass;
+    - soak, 25 min (load 15): 47 cycles, 9 refreshes. Pass. RSS −170 MiB/h, anonymous RSS +79 MiB/h (+28 from 10 minutes in), live heap +6 MiB/h; handles, threads and processes flat. Before the trim: 523 MiB/h, a fail.
+  - **Open:**
+    - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
+    - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+    - Generate LiveView Resource allows Preview with no fields.
+    - After Undo of a module rename, Go to File may list the old path for a moment.
+    - The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
+  - **Checks still to do** (not product limitations):
+    - the 2-hour soak, to confirm that anonymous RSS stays in its 217–285 MiB band (live heap ~100 MiB) past 25 minutes; the journeys, crash cases and soak on the founder's Mac;
+    - the flaky `ide-runtime` test `mix_events::tests::listener_receives_frames_for_its_keys_only` (ENOTCONN at load ~50; passes 5/5 alone), for C-20 or Q.
+    - The debug build under Xvfb's software renderer queues keys behind slow frames, so the journeys wait for typed text before saving.
+
+## 2026-12-23 — Lead: F-03a merged
+
+- Merged `ticket/f-03a-hardening`: `cargo xtask journeys`, `crash` and `soak`, plus the product fixes found doing them. Those fixes cover focus after New Project, view swaps, the palette and Run in IEx; TEST RESULTS showing the first failure; boot compile not counting as a reload; Recompile at an idle IEx prompt; `git init` in an open folder; Stop/Detach queued during a node refresh; and `malloc_trim` after folder opens and test runs (ADRs 0620–0628).
+- Applied ADR 0625's soak budgets to `perf/budgets.toml` (now 36) and added them to `phoenix-with-deps` in `fixtures/manifest.toml`. `soak.anon_slope` waits for the 2-hour soak.
+- Still open: the 2-hour soak, and journeys, crash and soak on macOS. Remaining product items are in `docs/alpha/known-limitations.md`.
+- **C-20 done on Linux** (ADRs 0640–0648, `docs/perf/c-20-eval-trace.md`, screenshots `docs/demo/img/c20-*.png` in both themes). Evaluate an expression in the running app and trace a function's calls, on OTP 27+ without `+D`.
+  - **Helper** (ADRs 0640, 0642–0644): methods 0x0360–0x0365 (EVAL, EVAL_VALUE, EVAL_RELEASE, TRACE_START, TRACE_STOP, TRACE_READ) and capability bit 8, in the new module `iridis_helper_live`.
+    - It reuses DBG-05's `iridis_dbg_eval` (now with the unsaved buffer's directives) and DBG-07's `iridis_dbg_trace` (a new `calls` kind).
+    - Values stay in keeper processes (≤ 32 per connection) and are paged lazily.
+    - A trace is one OTP 27+ trace session with a meta pattern and no process flags. The first design, a `call` flag on every process, cost every request ~0.25 ms.
+    - A trace stops by itself on calls, time, rate or backlog. Reads are long polls by revision.
+  - **Host** (`ide-runtime::helper::live`): typed results and errors, `CallLog`, and a trust check on every evaluate and trace start (ADR 0641). An untrusted folder runs nothing.
+  - **UI** (ADRs 0646–0648):
+    - **Evaluate Selection** (Ctrl+Shift+Enter / ⇧⌘↩) shows an anchored, lazily expanding result card. Errors are shown in the card, with a squiggle on the expression.
+    - **Targets:** the app, IEx, or the macro viewer's scratch VM (shared, and held while needed), picked automatically or with *Evaluate: Choose Target…*.
+    - **Confirmation:** asked once per VM when its `MIX_ENV` is not `dev` or a custom run configuration started it.
+    - **Trace Calls** is in the context menu, the palette and the breakpoint editor. It puts a gutter mark on the function, with a popover (last calls, Stop, Show Calls), and fills the **Calls** panel (time, process, arguments, result or exception, duration, caller link).
+  - **Measured** (gated `live_elixir`, release, load 8–17):
+    - `eval.inline` p95 0.50–0.77 ms on OTP 29.2 and 0.52–0.73 ms on OTP 27.3;
+    - `trace.overhead` 0.96–1.15 on OTP 29.2 (1.06 with the final 16 alternating rounds) and 0.98–1.02 on OTP 27.3;
+    - 50 traced requests gave 50 entries with args, returns and callers, then the trace stopped.
+    - The proposed TOML (`eval.inline` p95 ≤ 20 ms, `trace.overhead` ≤ 1.15 x-floor) is in ADR 0645, for the lead to add to `perf/budgets.toml`.
+  - **Shared services:** the macro service now announces its scratch VM's client (`ServiceEvent::Client`), and the runtime service exposes the attached run as a live target, with its kind and whether it needs confirming.
+  - **Pending:** the founder's macOS and Windows check (README "Evaluate and trace in the running app" sections). The lead's copy of the budgets into `perf/budgets.toml`.
+
+## 2026-12-23 — Lead: C-20 merged
+
+- Merged `ticket/c-20-eval-trace`, adding Evaluate Selection (Ctrl+Shift+Enter / ⇧⌘↩) with a lazily paged result card, and Trace Calls with a gutter mark and a Calls panel. Both run in the app, IEx or the scratch VM, and are trust-gated. Helper methods 0x0360–0x0365, capability bit 8 (ADRs 0640–0648).
+- Applied ADR 0645's `eval.inline` (p95 ≤ 20 ms; measured 0.5–0.8 ms) and `trace.overhead` (≤ 1.15×; measured 0.98–1.06) budgets, now 38 in all.
+- Fixed the `mix_events` listener test race (ENOTCONN at shutdown).
+- Open: `edit.input` paired runs gave p95 within budget for both binaries, but the branch's median work landed in the slower of two speed modes more often (15/20 vs 10/20). Rerun on a quiet machine before the alpha build (see `docs/perf/c-20-eval-trace.md`). macOS and Windows checks are pending with the founder.
+
+## 2026-12-23 — Lead: plugins and framework adapters (tickets FW-01–FW-04, ADR 0710)
+
+- Founder asked about plugin support, and about Oban and Absinthe. Decision (ADR 0710): one internal framework adapter contract (declarative DSL rules for the index, runtime inspectors through the helper, checks), proved first-party on Oban (FW-02) and Absinthe (FW-03). After that, narrow user integrations (FW-04): declarative packs, and project-side Elixir integrations in trusted projects. No marketplace or in-process plugins, per spec §8.9 and the anti-goals. All post-alpha.
 - **DBG-13 done on Linux** (ADRs 0650–0654; README "Debugger" check steps 12–14; screenshots `docs/demo/img/dbg13-inline-after-click-*.png` in both themes). Debugger polish from DBG-05/07/10.
   - **1. Startup message** (ADR 0650): a `NOT_FOUND` refusal that comes before the link's first `ModulesChanged` is now a pending breakpoint with the reason "The app is still starting; the breakpoint arms once its module is on the code path". It raises no notice and is sent again on `ModulesChanged`. Test: `tests/session.rs::an_early_refusal_is_pending_and_sent_again_on_modules_changed`.
   - **2. Missed raise** (ADR 0651, amends 0603): the recorder's raise session also sets `trace:function(S, on_load, …)`, so the loader arms a module before any of its code runs. A module's first event narrows it to its raising functions, or untraces it when it is not the project's. The 1 s tick stays as a backstop. Gated test: `beam_elixir` raises from the first call into a module that this call loads; the notice came 41.1 ms after the command (load ~24–45). Loading 102 Mix modules took 40–49 ms with the pattern and without it.

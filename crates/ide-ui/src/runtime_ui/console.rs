@@ -163,7 +163,10 @@ impl ConsoleView {
             TerminalEvent::Notice(n) => cx.emit(ConsoleEvent::Notice(n.clone())),
             TerminalEvent::Title(_) | TerminalEvent::Ended => cx.notify(),
         });
-        if std::mem::take(&mut self.focus_term) {
+        // Only if focus is still where Run in IEx put it: the VM takes seconds to start,
+        // and taking focus from an editor the user went back to dropped their keystrokes
+        // (F-03a, ADR 0623).
+        if std::mem::take(&mut self.focus_term) && self.focus.is_focused(window) {
             let f = view.read(cx).focus_handle().clone();
             window.focus(&f, cx);
         }

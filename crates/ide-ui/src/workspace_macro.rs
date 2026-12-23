@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 use ide_index::{DefKind, ParsedFile};
 use ide_mix::ToolKind;
-use ide_runtime::helper::{HelperDist, default_cache_dir};
+use ide_runtime::helper::{HelperDist, RuntimeClient, default_cache_dir};
 use ide_runtime::macros::service::{
     MacroService, ServiceConfig, ServiceError, ServiceEvent, VmState,
 };
@@ -53,6 +53,8 @@ const SCAN_FILE_BYTES_MAX: u64 = 1 << 20;
 /// What the service thread sends to the UI thread.
 enum Msg {
     Vm(VmState),
+    /// The scratch VM's helper client (C-20's scratch target).
+    Client(Option<RuntimeClient>),
     Done {
         serial: u64,
         result: Result<Box<Outcome>, ServiceError>,
@@ -117,7 +119,7 @@ pub(super) struct MacroUi {
     /// The service is being prepared (helper install, command) off the UI thread.
     starting: Option<Task<()>>,
     /// Bumped whenever the service is replaced: messages of an older one are ignored.
-    generation: u64,
+    pub(super) generation: u64,
     drain: Option<Task<()>>,
     /// A send at the end of this turn of the event loop (several edits in one turn send
     /// once).
@@ -135,6 +137,13 @@ pub(super) struct MacroUi {
     /// The `macro.expand` driver's record of the last applied answer, and the VM's boot.
     applied: Option<driver::Applied>,
     boot: Option<Duration>,
+    /// Evaluate Selection holds the scratch VM (C-20, ADR 0647): it keeps running with the
+    /// panel closed, and starts without it.
+    pub(super) held: bool,
+    /// The scratch VM's client while it is ready.
+    pub(super) client: Option<RuntimeClient>,
+    /// The scratch VM's last state (the target picker says why it is not ready).
+    pub(super) vm: Option<VmState>,
 }
 
 impl MacroUi {
@@ -174,7 +183,9 @@ impl Workspace {
     }
 
     fn macro_close(&mut self, cx: &mut Context<Self>) {
-        self.macro_stop_service();
+        if !self.macro_ui.held {
+            self.macro_stop_service();
+        }
         self.macro_ui.panel = None;
         self.macro_ui.pending = None;
         self.macro_ui.queued = false;
@@ -189,6 +200,8 @@ impl Workspace {
         self.macro_ui.generation += 1;
         self.macro_ui.starting = None;
         self.macro_ui.drain = None;
+        self.macro_ui.client = None;
+        self.macro_ui.vm = None;
         // Dropping the handle stops the VM on the service thread, without blocking here.
         self.macro_ui.service = None;
     }
@@ -204,6 +217,7 @@ impl Workspace {
     /// Another folder: its own VM, examples and marks.
     pub(super) fn macro_folder_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.macro_stop_service();
+        self.macro_ui.held = false;
         self.macro_ui.examples = None;
         self.macro_ui.last_key = None;
         self.macro_ui.inflight = None;
@@ -221,6 +235,9 @@ impl Workspace {
 
     /// Trust or the toolchain changed.
     pub(super) fn macro_runnable_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.macro_ui.panel.is_none() && self.macro_ui.held {
+            self.macro_check_ready(window, cx);
+        }
         if self.macro_ui.panel.is_some() {
             let was_running = self.macro_ui.service.is_some();
             self.macro_check_ready(window, cx);
@@ -235,6 +252,9 @@ impl Workspace {
     /// when they cannot.
     fn macro_check_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.macro_ui.panel().cloned() else {
+            if self.macro_ui.held {
+                self.macro_check_held(window, cx);
+            }
             return;
         };
         let blocked = match (&self.root, self.trust_ui.trusted) {
@@ -261,6 +281,49 @@ impl Workspace {
                 p.set_blocked(blocked.or(Some(Blocked::Idle)), cx)
             });
         }
+    }
+
+    /// Starts or stops the scratch VM for Evaluate Selection (C-20; ADR 0647). Holding it
+    /// starts it when the folder can run it; releasing it stops it unless the panel is
+    /// open.
+    pub(super) fn macro_hold_scratch(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.macro_ui.held = on;
+        if on {
+            self.macro_check_ready(window, cx);
+        } else if self.macro_ui.panel.is_none() {
+            self.macro_stop_service();
+        }
+    }
+
+    /// The scratch VM without the panel: start it when it can run, say why when not.
+    fn macro_check_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let why: Option<String> = match (&self.root, self.trust_ui.trusted) {
+            (None, _) => Some("Open a Mix project first.".into()),
+            (Some(_), false) => Some(crate::exunit_ui::UNTRUSTED.into()),
+            (Some(root), true) => match self.services.read(cx).mix_context() {
+                Err(why) => Some(why.to_string()),
+                Ok(_) if !root.join("_build").is_dir() => {
+                    Some("Build the project first (`mix compile`).".into())
+                }
+                Ok((token, toolchain)) => {
+                    if self.macro_ui.service.is_none() && self.macro_ui.starting.is_none() {
+                        self.macro_start_service(root.clone(), token, toolchain, window, cx);
+                        self.macro_ui.vm = Some(VmState::Starting);
+                    }
+                    None
+                }
+            },
+        };
+        if let Some(why) = why {
+            self.macro_stop_service();
+            self.macro_ui.vm = Some(VmState::Failed(why));
+        }
+        self.live_targets_changed(cx);
     }
 
     fn macro_start_service(
@@ -305,6 +368,8 @@ impl Workspace {
                 match cfg {
                     Ok(cfg) => this.macro_install_service(cfg, generation, window, cx),
                     Err(why) => {
+                        this.macro_ui.vm = Some(VmState::Failed(why.clone()));
+                        this.live_targets_changed(cx);
                         if let Some(p) = this.macro_ui.panel() {
                             p.update(cx, |p, cx| {
                                 p.set_vm(VmLine::Off, cx);
@@ -333,6 +398,7 @@ impl Workspace {
             Box::new(move |ev| {
                 let msg = match ev {
                     ServiceEvent::Vm(s) => Msg::Vm(s),
+                    ServiceEvent::Client(c) => Msg::Client(c),
                     ServiceEvent::Done { serial, result, .. } => {
                         // The highlighting parse, here rather than on the UI thread.
                         let parse = match &result {
@@ -536,6 +602,20 @@ impl Workspace {
     }
 
     fn macro_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        // The scratch VM's state and client, for Evaluate Selection's target (C-20), with
+        // the panel open or not.
+        match &msg {
+            Msg::Client(c) => {
+                self.macro_ui.client = c.clone();
+                self.live_targets_changed(cx);
+                return;
+            }
+            Msg::Vm(s) => {
+                self.macro_ui.vm = Some(s.clone());
+                self.live_targets_changed(cx);
+            }
+            Msg::Done { .. } => {}
+        }
         let Some(panel) = self.macro_ui.panel().cloned() else {
             return;
         };
@@ -563,6 +643,7 @@ impl Workspace {
                 });
             }
             Msg::Vm(VmState::Stopped) => panel.update(cx, |p, cx| p.set_vm(VmLine::Off, cx)),
+            Msg::Client(_) => {}
             Msg::Done {
                 serial,
                 result,

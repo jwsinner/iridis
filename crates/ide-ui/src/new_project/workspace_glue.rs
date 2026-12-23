@@ -68,7 +68,10 @@ impl Workspace {
                 // The next New Project starts fresh.
                 self.new_project_ui.view = None;
                 if matches!(self.aux, Some(Aux::NewProject { .. })) {
-                    self.aux = None;
+                    // close_aux, not `aux = None`: the wizard held keyboard focus, and
+                    // dropping it without moving focus left the window with none, so
+                    // every shortcut and the palette stopped working (F-03a, ADR 0623).
+                    self.close_aux(window, cx);
                 }
                 self.status
                     .update(cx, |s, cx| s.notice(summary.clone(), cx));

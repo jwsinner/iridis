@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{GutterColumn, Input, InputEvent, InputHitArea, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
@@ -542,6 +543,9 @@ impl Editors {
             );
         }
         let (path, line) = (pop.path.clone(), pop.line);
+        // Trace Calls on the function this line is in (C-20).
+        let traceable = self.trace_at_line(&path, line).is_ok();
+        let trace_path = path.clone();
         let title: SharedString = if has_bp {
             format!("Breakpoint at Line {line}").into()
         } else {
@@ -646,6 +650,22 @@ impl Editors {
                     .justify_end()
                     .gap(space::S2)
                     .pt(space::S1)
+                    .when(traceable, |d| {
+                        d.child(
+                            Button::new("bp-editor-trace")
+                                .label("Trace Calls")
+                                .icon(Lucide::Activity)
+                                .ghost()
+                                .small()
+                                .tooltip("Record this function's next calls (arguments, results, timing)")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.debug.popover = None;
+                                    this.trace_from_gutter(trace_path.clone(), line, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().flex_1())
+                    })
                     .child(
                         Button::new("bp-editor-toggle")
                             .label(if has_bp { "Remove" } else { "Add Breakpoint" })

@@ -27,13 +27,16 @@ mod generators;
 mod git_ui;
 mod hex_ui;
 mod iterate;
+mod journey;
 mod keymap;
 mod languages;
+mod live_ui;
 mod logging;
 mod lsp;
 #[cfg(target_os = "macos")]
 mod macos;
 mod macro_ui;
+mod memory;
 mod new_project;
 mod outline;
 mod paths;

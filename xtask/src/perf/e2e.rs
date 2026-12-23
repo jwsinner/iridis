@@ -691,14 +691,15 @@ fn elixir_on_path() -> bool {
     std::env::split_paths(&path).any(|d| names.iter().any(|n| d.join(n).is_file()))
 }
 
-/// A private X server for GUI scenarios on a Linux host without a display.
-struct Xvfb {
+/// A private X server for GUI scenarios on a Linux host without a display (also used by
+/// `cargo xtask journeys`, `soak` and `crash`).
+pub(crate) struct Xvfb {
     child: Child,
-    display: String,
+    pub(crate) display: String,
 }
 
 impl Xvfb {
-    fn start() -> Res<Xvfb> {
+    pub(crate) fn start() -> Res<Xvfb> {
         for n in 90..120u32 {
             let sock = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
             let lock = PathBuf::from(format!("/tmp/.X{n}-lock"));
@@ -748,7 +749,7 @@ impl Drop for Xvfb {
     }
 }
 
-fn needs_xvfb() -> bool {
+pub(crate) fn needs_xvfb() -> bool {
     cfg!(target_os = "linux")
         && std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty())
         && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty())
@@ -787,7 +788,7 @@ const RACY_WAIT: Duration = Duration::from_millis(2100);
 /// (`_build`, `.expert`, `.elixir_ls`) left out: files are hard links where the file system
 /// allows (fast, no space, modification times kept), else copies whose modification time
 /// is set to the source's; symlinks are recreated.
-fn link_dir(from: &Path, to: &Path) -> Res<()> {
+pub(crate) fn link_dir(from: &Path, to: &Path) -> Res<()> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let rd = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
     for e in rd {

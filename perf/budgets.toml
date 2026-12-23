@@ -326,3 +326,57 @@ fixture = "phoenix-with-deps"
 percentile = 95
 unit = "ms"
 threshold = 250.0
+
+[[budget]]
+metric = "soak.rss_slope"
+fixture = "phoenix-with-deps"
+unit = "MiB"
+threshold = 64.0
+note = "IDE RSS growth per hour after the warm-up (least squares), cargo xtask soak (ADR 0625)"
+
+[[budget]]
+metric = "soak.fds_slope"
+fixture = "phoenix-with-deps"
+unit = "count"
+threshold = 30.0
+note = "IDE open handles growth per hour after the warm-up (ADR 0625)"
+
+[[budget]]
+metric = "soak.threads_slope"
+fixture = "phoenix-with-deps"
+unit = "count"
+threshold = 10.0
+note = "IDE threads growth per hour after the warm-up (ADR 0625)"
+
+[[budget]]
+metric = "soak.extra_procs"
+fixture = "phoenix-with-deps"
+unit = "count"
+threshold = 2.0
+note = "descendant processes at a cycle's end above the count after the warm-up (ADR 0625)"
+
+# Evaluate Selection (C-20; ADRs 0640, 0645, 0648): RuntimeClient::evaluate leaves the
+# IDE -> the decoded result (keeper made, first page of the value as a TermView). In the
+# running phoenix app (`mix phx.server` through the helper), the acceptance expression
+# `Shop.Catalog.list_products() |> length()` evaluated in ProductController's env, 100
+# runs. Gated test live_elixir evaluate_in_the_running_app, release build (prints
+# `PERF eval.inline`). 2026-12-22: p95 0.50-0.73 ms (OTP 29.2), 0.73 ms (OTP 27.3), load
+# ~8-10. The paint is a frame tick later (ADR 0430), not budgeted.
+[[budget]]
+metric = "eval.inline"
+fixture = "phoenix"
+percentile = 95
+unit = "ms"
+threshold = 20.0
+
+# Call-trace overhead (C-20; ADRs 0642, 0643, 0645): median over 16 interleaved rounds
+# (alternating which half goes first) of (request p50 with ProductController.index/2 traced, 100 sequential keep-alive
+# GET /api/products) / (the same 100 requests untraced). OTP 27+ trace session, meta
+# pattern, no process flags. Gated test live_elixir trace_calls_in_the_running_app (prints
+# `PERF trace.overhead`). 2026-12-23, 16 rounds: 1.063 (OTP 29.2; +163 us), 0.980
+# (OTP 27.3), load ~10-14; 10-round runs before: 0.96-1.15.
+[[budget]]
+metric = "trace.overhead"
+fixture = "phoenix"
+unit = "x-floor"
+threshold = 1.15

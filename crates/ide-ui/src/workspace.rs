@@ -67,6 +67,11 @@ mod hex_flow;
 mod index_flow;
 #[path = "workspace_iterate.rs"]
 mod iterate_flow;
+#[path = "workspace_journey.rs"]
+mod journey_flow;
+/// Evaluate and trace in the running app (C-20).
+#[path = "workspace_live.rs"]
+mod live_flow;
 #[path = "workspace_lsp.rs"]
 mod lsp_ui;
 #[path = "workspace_macro.rs"]
@@ -162,6 +167,24 @@ pub(crate) enum Aux {
     },
 }
 
+impl Aux {
+    /// The view's entity (to notice that the editor area changed view).
+    fn entity_id(&self) -> EntityId {
+        match self {
+            Aux::Diff { view, .. } => view.entity_id(),
+            Aux::Package { view, .. } => view.entity_id(),
+            Aux::Remove { view, .. } => view.entity_id(),
+            Aux::Runtime { view, .. } => view.entity_id(),
+            Aux::Toolchain { view } => view.entity_id(),
+            Aux::Fetch { view } => view.entity_id(),
+            Aux::NewProject { view } => view.entity_id(),
+            Aux::Generate { view } => view.entity_id(),
+            Aux::Refactor { view } => view.entity_id(),
+            Aux::Diagnostics { view, .. } => view.entity_id(),
+        }
+    }
+}
+
 /// The main window's root view.
 pub struct Workspace {
     root: Option<PathBuf>,
@@ -231,6 +254,8 @@ pub struct Workspace {
     iterate: iterate_flow::IterateUi,
     /// The debugger: breakpoints, the Debug panel, debug runs (DBG-10).
     debug: debug_flow::DebugUi,
+    /// Evaluate Selection and Trace Calls (C-20).
+    live: live_flow::LiveUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -240,6 +265,8 @@ pub struct Workspace {
     probe_doc: Option<(PathBuf, SharedString)>,
     tasks: Vec<Task<()>>,
     first_render: bool,
+    /// The editor-area view drawn last (ADR 0623: focus check when it changes).
+    drawn_aux: Option<EntityId>,
     window: AnyWindowHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -300,6 +327,9 @@ impl Workspace {
         let terminal = terminal_flow::TerminalUi::new(window, cx);
         let iterate = iterate_flow::IterateUi::new(window, cx);
         let debug = debug_flow::DebugUi::new(window, cx);
+        let live = live_flow::LiveUi::new(window, cx);
+        let live_service = live.service.clone();
+        editors.update(cx, |e, cx| e.set_live_service(live_service, cx));
         runtime
             .service
             .update(cx, |s, _| s.reload_tx = Some(iterate.tx.clone()));
@@ -389,6 +419,10 @@ impl Workspace {
                     EditorsEvent::TabOpened(path) => {
                         this.git_read_bases(vec![path.clone()], cx);
                         this.debug_push_marks(Some(path), cx);
+                        this.live_tab_opened(cx);
+                    }
+                    EditorsEvent::TraceCalls(path, line) => {
+                        this.trace_calls_at(path.clone(), *line, window, cx)
                     }
                     EditorsEvent::Breakpoint(path, line, module) => {
                         this.debug_breakpoint(path.clone(), *line, module.clone(), cx)
@@ -536,6 +570,7 @@ impl Workspace {
             macro_ui: Default::default(),
             iterate,
             debug,
+            live,
             prefetch,
             ttw: TtwState::default(),
             probe_doc: None,
@@ -546,6 +581,7 @@ impl Workspace {
             op_sub: None,
             name_op: None,
             first_render: true,
+            drawn_aux: None,
             window: window.window_handle(),
             focus: cx.focus_handle(),
             _subs: subs,
@@ -561,6 +597,7 @@ impl Workspace {
         });
         this.session.startup = Some(startup.session);
         this.format_init(cx);
+        this.start_journey_probe(window, cx);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
             None => {
@@ -672,7 +709,9 @@ impl Workspace {
         self.root = Some(root.clone());
         self.debug_folder_changed(cx);
         self.tree = None;
-        self.aux = None;
+        // Through close_aux so keyboard focus moves to the editor or the workspace when
+        // the view that held it goes away (ADR 0623).
+        self.close_aux(window, cx);
         self.macro_folder_changed(window, cx);
         self.terminal_context_changed(cx);
         self.apply_layout(&layout, cx);
@@ -1400,6 +1439,8 @@ impl Workspace {
             },
             // Built off the UI thread from the cursor (`refactor_flow`).
             PickerMode::Refactor => return,
+            // Built from the targets (`live_flow`).
+            PickerMode::EvalTarget => return,
         };
         self.show_picker(mode, source, window, cx);
     }
@@ -1420,7 +1461,9 @@ impl Workspace {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
                 PickerEvent::Disabled(why) => {
                     // In a restricted folder the reason is trust: ask (ADR 0455).
-                    if mode != PickerMode::Refactor && !this.trust_ui.trusted && this.root.is_some()
+                    if !matches!(mode, PickerMode::Refactor | PickerMode::EvalTarget)
+                        && !this.trust_ui.trusted
+                        && this.root.is_some()
                     {
                         this.close_picker(window, cx);
                         this.needs_trust(cx);
@@ -1457,12 +1500,21 @@ impl Workspace {
             Payload::Symbol(path, line) => {
                 self.open_file(path.to_path_buf(), Some(line), window, cx)
             }
+            Payload::EvalTarget(i) => self.live_pick_target(i, window, cx),
             Payload::Command(i) => {
                 let action = (actions::COMMANDS[i].action)();
                 // Dispatch from the workspace root so the handlers below see it regardless of
                 // where focus went when the picker closed.
                 window.focus(&self.focus.clone(), cx);
                 window.dispatch_action(action, cx);
+                // Then back to the editor, unless the command moved focus or opened a view
+                // in the editor area: without this every palette command left the editor
+                // deaf to the keyboard (F-03a, ADR 0623). Runs after the deferred dispatch.
+                cx.defer_in(window, |this, window, cx| {
+                    if this.aux.is_none() && this.focus.is_focused(window) {
+                        this.editors.update(cx, |e, cx| e.focus_active(window, cx));
+                    }
+                });
             }
         }
     }
@@ -1727,6 +1779,28 @@ impl Render for Workspace {
             crate::perf_edit::frame_started();
         }
         perf::diag_line(format_args!("render"));
+        // The element holding keyboard focus went away without handing it on (one view in
+        // the editor area replaced by another, a wizard closing): the window then had no
+        // focus, so no shortcut reached the workspace (F-03a, ADR 0623).
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus.clone(), cx);
+        }
+        // A replaced view can keep its focus handle alive (the workspace owns many of
+        // them) while it is no longer drawn: check after the frame that shows the new one.
+        let aux_now = self.aux.as_ref().map(Aux::entity_id);
+        if aux_now != self.drawn_aux {
+            self.drawn_aux = aux_now;
+            let weak = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                weak.update(cx, |this, cx| {
+                    let lost = window.focused(cx).is_none_or(|f| !f.is_rendered(window));
+                    if lost {
+                        window.focus(&this.focus.clone(), cx);
+                    }
+                })
+                .ok();
+            });
+        }
         self.schedule_trust_dialog(window, cx);
         if self.first_render {
             self.first_render = false;
@@ -2099,6 +2173,16 @@ impl Render for Workspace {
                     .update(cx, |s, cx| s.clear_all_breakpoints(cx))
             }))
             .on_action(cx.listener(|this, _: &ShowDebug, window, cx| this.show_debug(window, cx)))
+            // Evaluate and trace (C-20).
+            .on_action(cx.listener(|this, _: &EvaluateSelection, window, cx| {
+                this.evaluate_selection(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ChooseEvaluationTarget, window, cx| {
+                this.choose_evaluation_target(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TraceCalls, window, cx| this.trace_calls(window, cx)))
+            .on_action(cx.listener(|this, _: &StopTracing, _, cx| this.stop_tracing(cx)))
+            .on_action(cx.listener(|this, _: &ShowCalls, _, cx| this.show_calls(cx)))
             .on_action(cx.listener(|this, _: &StopApp, _, cx| {
                 this.runtime.service.update(cx, |s, cx| s.stop(cx))
             }))
@@ -2275,6 +2359,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowTestResults, _, cx| {
                 this.lsp_ui.bottom = Some(lsp_ui::Bottom::Results);
+                this.tests_ui
+                    .results
+                    .update(cx, |r, cx| r.show_first_failure(cx));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &MixCompile, window, cx| {

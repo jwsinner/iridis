@@ -81,6 +81,8 @@ pub(super) struct DiagGutter {
     pub(super) tests: RefCell<Vec<(usize, crate::exunit_ui::gutter::Mark)>>,
     /// Breakpoints and execution points (DBG-10): they win their row.
     pub(super) debug: RefCell<Vec<super::debug_marks::DebugMark>>,
+    /// Traced functions (C-20): after breakpoints, before tests and diagnostics.
+    pub(super) traces: RefCell<Vec<super::live_marks::TraceMark>>,
 }
 
 impl LineDecorationProvider for DiagGutter {
@@ -104,7 +106,26 @@ impl LineDecorationProvider for DiagGutter {
                 }
             })
             .collect();
-        let taken = |r: &usize| dbg.binary_search_by_key(r, |m| m.0).is_ok();
+        let traces = self.traces.borrow();
+        let trfrom = traces.partition_point(|m| m.0 < rows.start);
+        let p = crate::design::colors(cx);
+        let (on, off) = (p.accent, p.text_muted);
+        let traced: Vec<(usize, bool)> = traces[trfrom..]
+            .iter()
+            .take_while(|m| m.0 < rows.end)
+            .filter(|m| dbg.binary_search_by_key(&m.0, |d| d.0).is_err())
+            .map(|&(r, running, _)| (r, running))
+            .collect();
+        out.extend(traced.iter().map(|&(r, running)| {
+            LineDecoration::new(r).with_gutter_icon(
+                super::live_marks::TRACE_ICON,
+                if running { on } else { off },
+            )
+        }));
+        let taken = |r: &usize| {
+            dbg.binary_search_by_key(r, |m| m.0).is_ok()
+                || traced.binary_search_by_key(r, |t| t.0).is_ok()
+        };
         out.extend(
             tests[tfrom..]
                 .iter()

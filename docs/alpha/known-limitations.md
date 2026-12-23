@@ -6,7 +6,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Evaluate and trace in the running app [C-20]
 - Debugger polish from DBG-05/07/10 [DBG-13]
 - Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
@@ -21,6 +20,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Preview generators before they write [C-17]
 - Live macro expansion viewer [C-18]
 - Safe refactoring: rename and restructure with preview [C-19]
+- Evaluate and trace in the running app [C-20]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
@@ -31,6 +31,14 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Visual design pass: a polished native feel [U-01]
 
 ## Open items by feature
+
+### End-to-end journeys, soak and crash recovery [F-03a]
+
+- The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
+- On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+- Generate LiveView Resource allows Preview with no fields.
+- After Undo of a module rename, Go to File may list the old path for a moment.
+- The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
 
 ### Variables, evaluate in frame, watches, conditional and log breakpoints [DBG-05]
 

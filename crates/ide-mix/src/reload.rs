@@ -231,6 +231,9 @@ pub enum Applied {
     },
     /// Someone else compiled; the session loads it later.
     Elsewhere,
+    /// The session's own boot compile (`mix run`, `iex -S mix` compile before they start
+    /// the app): nothing was saved or recompiled since it started, so nothing reloaded.
+    Booted,
 }
 
 impl Iteration {
@@ -270,6 +273,14 @@ impl Iteration {
         if !own {
             self.last = Some(Outcome::CompiledElsewhere(now));
             return Applied::Elsewhere;
+        }
+        // Before this, every start showed "reloaded" with no change made (F-03a).
+        if self.last.is_none()
+            && self.pending.is_none()
+            && !matches!(self.inflight, Some(Inflight::Recompile(_)))
+        {
+            self.inflight = None;
+            return Applied::Booted;
         }
         let after_save = self
             .pending
@@ -641,7 +652,10 @@ pub fn prompt_state(row: &str, col: Option<u16>) -> PromptState {
     // `iex(1)> `, `iex(node@host)1> `: the prompt ends at the first `> ` (or `>` at the end).
     let end = match row.find("> ") {
         Some(i) => i + 2,
-        None if r.ends_with('>') => r.len(),
+        // The row as the terminal gives it has its trailing blanks trimmed: IEx's prompt
+        // still ends one column after the `>` (F-03a: an idle prompt read as unsent input,
+        // so Recompile never typed).
+        None if r.ends_with('>') => r.len() + 1,
         None => return PromptState::NotPrompt,
     };
     if cont {
@@ -796,6 +810,45 @@ mod tests {
     }
 
     #[test]
+    fn the_boot_compile_is_not_a_reload() {
+        let t = t0();
+        for reloader in [
+            Reloader::None,
+            Reloader::Iex { server: false },
+            Reloader::CodeReloader,
+        ] {
+            let mut it = Iteration::new(reloader);
+            assert!(it.output(&OutputEvent::Compiling, t));
+            assert_eq!(
+                it.compiled(true, 8, t + Duration::from_millis(400)),
+                Applied::Booted
+            );
+            let s = it.status();
+            assert_eq!(
+                (s.level, s.badge.as_str()),
+                (Level::Idle, ""),
+                "{reloader:?}"
+            );
+            assert!(it.inflight.is_none() && it.last.is_none());
+        }
+        // A save during the boot compile: the boot loaded it.
+        let mut it = Iteration::new(Reloader::Iex { server: false });
+        it.saved(SaveKind::Code, t);
+        assert!(matches!(
+            it.compiled(true, 1, t + Duration::from_millis(100)),
+            Applied::Loaded { .. }
+        ));
+        // After the boot, a Recompile with nothing saved is still a load.
+        let mut it = Iteration::new(Reloader::Iex { server: false });
+        assert_eq!(it.compiled(true, 8, t), Applied::Booted);
+        it.recompile_sent(t + Duration::from_secs(5));
+        assert!(matches!(
+            it.compiled(true, 1, t + Duration::from_secs(6)),
+            Applied::Loaded { .. }
+        ));
+    }
+
+    #[test]
     fn compiles_elsewhere_do_not_count_as_loaded() {
         let t = t0();
         let mut it = Iteration::new(Reloader::Iex { server: false });
@@ -922,6 +975,9 @@ mod tests {
             PromptState::HasInput
         );
         assert_eq!(prompt_state("iex(3)>  ", Some(12)), PromptState::HasInput);
+        // The terminal's row comes trimmed: the cursor after IEx's trailing space is idle.
+        assert_eq!(prompt_state("iex(1)>", Some(8)), PromptState::Idle);
+        assert_eq!(prompt_state("iex(1)>", Some(10)), PromptState::HasInput);
         assert_eq!(prompt_state("...(3)> ", Some(8)), PromptState::Continuation);
         assert_eq!(
             prompt_state("Compiling 1 file (.ex)", Some(0)),

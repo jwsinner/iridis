@@ -37,6 +37,8 @@ pub(super) struct GitUi {
     pub status: Option<Arc<Status>>,
     drain: Option<Task<()>>,
     discover: Option<Task<()>>,
+    /// No repository: watch for `<root>/.git` appearing (`git init` in the terminal).
+    no_repo_poll: Option<Task<()>>,
     view_task: Option<Task<()>>,
     view_again: bool,
     watch_noted: bool,
@@ -67,6 +69,7 @@ impl GitUi {
             status: None,
             drain: None,
             discover: None,
+            no_repo_poll: None,
             view_task: None,
             view_again: false,
             watch_noted: false,
@@ -98,10 +101,54 @@ impl Workspace {
         }));
     }
 
+    /// A folder without a repository: `git init` (in the TERMINAL, say) creates
+    /// `<root>/.git`, which the file watcher drops with everything under it (it is never
+    /// in the tree). One `stat` every few seconds, off the UI thread, while there is no
+    /// repository, then discover again (F-03a: the status bar never showed the new
+    /// repository until the folder was reopened).
+    fn git_poll_for_repository(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let dot_git = root.join(".git");
+        self.git.no_repo_poll = Some(cx.spawn(async move |this, cx| {
+            // A `.git` already there that is not a repository: nothing will change by itself.
+            let p = dot_git.clone();
+            if cx
+                .background_executor()
+                .spawn(async move { p.exists() })
+                .await
+            {
+                return;
+            }
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let p = dot_git.clone();
+                let exists = cx
+                    .background_executor()
+                    .spawn(async move { p.exists() })
+                    .await;
+                if exists {
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| {
+                if this.git.generation == generation && this.root.as_ref() == Some(&root) {
+                    log::info!("git: {} appeared", root.join(".git").display());
+                    this.git_open(root, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// Drops the service (off the UI thread: its drop joins the thread) and every view of it.
     pub(super) fn git_close(&mut self, cx: &mut Context<Self>) {
         self.git.generation += 1;
         self.git.discover = None;
+        self.git.no_repo_poll = None;
         self.git.drain = None;
         self.git.view_task = None;
         self.git.view_again = false;
@@ -139,6 +186,7 @@ impl Workspace {
         let state = match found {
             Ok(Discovery::NoRepository) => {
                 log::info!("git: no repository");
+                self.git_poll_for_repository(generation, cx);
                 State::NoRepository
             }
             Ok(Discovery::Bare { git_dir }) => {

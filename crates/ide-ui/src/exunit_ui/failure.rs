@@ -99,11 +99,14 @@ pub fn render(
         meta = meta.child(
             div()
                 .id("fail-loc")
+                .role(Role::Link)
+                .aria_label(SharedString::from(format!("{file}:{line}")))
                 .text_color(link)
                 .cursor_pointer()
                 .font_family(mono.clone())
                 .child(format!("{file}:{line}"))
-                .on_click(act(PanelAction::Open(path.clone(), line))),
+                .on_click(act(PanelAction::Open(path.clone(), line)))
+                .test_support(),
         );
     }
     meta = meta.child(format!("{} ", super::nav::fmt_us(v.time_us)));
@@ -296,6 +299,7 @@ pub fn render(
                 let first = f.first_project_frame == Some(i);
                 let row = div()
                     .id(("frame", fi * 1000 + i))
+                    .when(target.is_some(), |d| d.role(Role::Link))
                     .flex()
                     .gap_2()
                     .text_small()
@@ -311,7 +315,7 @@ pub fn render(
                             .child(loc),
                     )
                     .when_some(target, |d, (p, l)| d.on_click(act(PanelAction::Open(p, l))));
-                frames = frames.child(row);
+                frames = frames.child(row.test_support());
             }
             fb = fb.child(frames);
         }
@@ -384,6 +388,8 @@ fn button(
     let enabled = on_click.is_some();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .flex()
         .items_center()
         .gap_1()
@@ -403,6 +409,7 @@ fn button(
             })
         })
         .when_some(on_click, |d, f| d.on_click(f))
+        .test_support()
         .into_any_element()
 }
 

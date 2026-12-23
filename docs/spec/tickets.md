@@ -1020,7 +1020,7 @@ Agents measured both on a loaded machine, so first establish how much of each is
 - Pipe ↔ call and extract function round-trip on the B-02 fixtures and stay `mix format`-clean.
 
 ### C-20 — Evaluate and trace in the running app
-**Status:** ready (alpha feature, 2026-12-19) · **Depends on:** E-01 (runtime helper), C-08/C-10 (warm VM and running app) · **Coordinates with:** DBG-05 (evaluate in frame) and DBG-07 (call history), which should reuse its evaluation and trace engines · **Crates:** `ide-runtime`, `helper/`, `ide-ui` · **Budgets:** proposes `eval.inline` (request to result) and `trace.overhead`
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-23; ADRs 0640–0648, `docs/perf/c-20-eval-trace.md`). Evaluate Selection (Ctrl+Shift+Enter / ⇧⌘↩) in the running app, IEx or the scratch VM, with a lazy result card; Trace Calls with a gutter mark, popover and Calls panel, stopping by itself; helper methods 0x0360–0x0365 on OTP 27+ without `+D`, reusing DBG-05's evaluator and DBG-07's trace engine (meta patterns). `Shop.Catalog.list_products() |> length()` → 3; 50 traced requests → 50 entries, then stop. Proposed budgets: `eval.inline` p95 ≤ 20 ms (measured 0.5–0.8 ms), `trace.overhead` ≤ 1.15 (measured 0.96–1.15, 0.98–1.02 on OTP 27); an untrusted folder runs nothing (alpha feature) · **Depends on:** E-01 (runtime helper), C-08/C-10 (warm VM and running app) · **Coordinates with:** DBG-05 (evaluate in frame) and DBG-07 (call history), which should reuse its evaluation and trace engines · **Crates:** `ide-runtime`, `helper/`, `ide-ui` · **Budgets:** proposes `eval.inline` (request to result) and `trace.overhead`
 
 **Goal:** select an expression and see its value inline, evaluated in the running app or the IEx session; turn on "Trace calls" for a function and watch live calls next to the code.
 
@@ -1218,8 +1218,95 @@ Then decide in an ADR between three options: map breakpoints and frames back to 
 
 **Acceptance:** an ADR with measurements on a real Gleam project, and a go/no-go for a Gleam debugger ticket.
 
+### FW-01 — Framework adapter contract: DSL rules, runtime inspectors, checks
+**Status:** later (post-alpha; ADR 0710) · **Crates:** `ide-index` (hot), `ide-runtime` (hot), `ide-ui`, `helper/` · **Budgets:** index budgets unchanged with no adapter active; `index.cold` within 5 % with both FW-02 and FW-03 active on their fixtures
+
+**Why:** Elixir libraries define things with macros, so a generic index doesn't see them. One contract lets every library adapter plug into the index, the runtime view and Problems the same way. It is proved on Oban and Absinthe before anything is public (ADR 0710).
+
+**Scope:**
+- **Activation:** an adapter turns on when its package is in `mix.lock`, with a version range, and costs nothing otherwise.
+- **DSL rules (declarative, data not code):** macro call patterns, plus their nesting, map to symbols (name, kind, parent, range). The index, outline, Go to Symbol, references and breadcrumbs consume them. The rules are evaluated during indexing, against the parsed tree.
+- **Runtime inspectors:**
+  - Helper methods per adapter in their own protocol range, behind a capability bit.
+  - Typed results (table, tree, detail, actions) rendered by shared native components.
+  - Pull-only, paged, time-limited and trust-gated, like C-20.
+- **Checks:** adapter diagnostics carry N-01's plain-language explanation and an optional safe fix.
+- **Actions:** adapter commands are registered in the palette and the context menu.
+
+**Acceptance:**
+- FW-02 and FW-03 use only the contract, with no adapter-specific code in the index or the runtime view.
+- With no adapter active, the index budgets are unchanged in paired runs.
+
+### FW-02 — Oban: workers, queues and jobs
+**Status:** later (post-alpha) · **Depends on:** FW-01 · **Fixture:** a Phoenix + Postgres + Oban project (New Project can already generate one)
+
+**Scope:**
+- **Navigation:**
+  - Workers (`use Oban.Worker`, with their `queue:`, `max_attempts:` and `unique:` options) are symbols.
+  - From `MyWorker.new(args) |> Oban.insert()` you can go to `perform/1`, and back to where the worker is enqueued.
+  - Queues and cron entries in `config/*.exs` link to their workers.
+- **Checks:**
+  - Atom-key matches on job args in `perform/1`, with an explanation: args are stored as JSON and come back with string keys.
+  - A cron entry naming a worker that doesn't exist.
+  - An invalid cron expression.
+  - A queue used by a worker but not configured.
+- **Runtime inspector, in the running app:**
+  - Counts per queue and state: available, scheduled, executing, retryable, completed, discarded and cancelled.
+  - A jobs table with args (secrets masked), attempts, errors and their stack traces linked to source.
+  - Actions in dev only, with a confirmation: retry, cancel, or run now.
+  - The data comes through the app's own Oban and Repo via the helper, with no separate database credentials.
+- **Tests:** jump between `assert_enqueued` / `perform_job` and the worker. Trace Calls (C-20) on `perform/1` works from the worker.
+
+**Not in scope:** Oban Pro features (workflows, batches, the smart engine), beyond not breaking when Oban Pro is present.
+
+**Acceptance:**
+- On the fixture: enqueue a job from IEx and see it in the inspector; a failing job shows its error with a source link; retry works.
+- The arg-key check fires on real code and is silent on string-key code.
+- Gated tests on the Oban versions the fixture pins.
+
+### FW-03 — Absinthe: schema navigation, query runner and resolver trace
+**Status:** later (post-alpha) · **Depends on:** FW-01 · **Fixture:** a Phoenix + Absinthe (+ Dataloader) project
+
+**Scope:**
+- **Navigation:**
+  - `object`, `input_object`, `enum`, `interface`, `union`, `field`, `query`/`mutation`/`subscription` blocks and `import_types` are symbols with a schema outline.
+  - From a field you can go to its resolver (`resolve &Resolvers.User.get/3`, `dataloader(...)`), and from a resolver to the fields that use it.
+- **Checks:**
+  - A field referencing an undefined type.
+  - A resolver function that doesn't exist or has the wrong arity.
+  - Types defined but never reachable from the schema root.
+- **Query runner:**
+  - A panel that runs a GraphQL document with variables against the running app's schema through the helper (`Absinthe.run/3`), with an optional context.
+  - Results and errors show in a tree, and errors link to the resolver.
+  - Completion and validation of the document come from the running schema's introspection.
+- **Resolver trace:**
+  - Per-field resolver timings for one query, built on C-20's trace infrastructure.
+  - It flags repeated resolver calls for the same field, the usual N+1 sign when Dataloader isn't used.
+- **GraphQL in strings:**
+  - Highlighting and schema completion inside GraphQL documents in test files and module attributes.
+  - Needs a GraphQL grammar under an allowed licence. Check before adopting one.
+
+**Acceptance:**
+- On the fixture: field to resolver and back; a query runs from the panel with variables; a query that causes N+1 is flagged and the Dataloader version is not.
+- Gated tests on the Absinthe versions the fixture pins.
+
+### FW-04 — User integrations: declarative packs, then project-side Elixir integrations
+**Status:** later (after FW-02 and FW-03 ship; needs its own ADR first, per ADR 0710)
+
+**Scope (for the ADR to settle):**
+- **Declarative packs in TOML:** DSL rules (FW-01's format), snippets, tasks, keymaps and themes, from a project folder or the user's config. They are data only and run nothing.
+- **Project-side Elixir integrations:**
+  - A dev-only dependency implementing a small behaviour.
+  - It runs in the project's own VM, so only in trusted projects (G9), and adds inspectors and checks through FW-01's contract.
+- **Contract rules:** versioning, compatibility checks, error isolation (an integration that fails or times out is disabled, with a notice), and limits.
+- **Not in scope:** a marketplace, arbitrary UI code, and in-process native or script plugins. A WASM host is reconsidered only if packs plus project-side Elixir can't meet real requests (ADR 0710).
+
+**Acceptance:**
+- An ADR covering the questions above.
+- One external-style pack (for example, DSL rules for a library we don't ship an adapter for) works end to end from a fixture.
+
 ### F-03a — End-to-end journeys, soak and crash recovery
-**Status:** ready (Phase F refinement, 2026-12-19) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
+**Status:** done on Linux, awaiting the founder's macOS run (2026-12-22; ADRs 0620–0628, `docs/testing/journeys-and-soak.md`; `cargo xtask journeys | crash | soak`; focus, test results, reload badge, Recompile, new repository, Stop and memory retention bugs fixed; 25-minute soak passes, the 2-hour run is still to do; open findings in the progress log feed `cargo xtask known-limitations`; leak thresholds proposed for `perf/budgets.toml` in ADR 0625) · **Crates:** `xtask`, `ide-ui` (driver), all · **Spec:** §9.1, G1–G16
 
 **Scope:**
 - **Scripted GUI journeys** through the existing driver, covering:
