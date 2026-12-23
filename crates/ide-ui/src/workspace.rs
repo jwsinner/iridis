@@ -678,6 +678,7 @@ impl Workspace {
         this.session.startup = Some(startup.session);
         this.format_init(cx);
         this.lint_init(cx);
+        this.debug_launch_init(cx);
         this.start_journey_probe(window, cx);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
@@ -2308,6 +2309,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DebugApp, window, cx| this.debug_app(window, cx)))
             .on_action(
                 cx.listener(|this, _: &DebugContinue, window, cx| this.debug_continue(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleDebugOnLaunch, _, cx| this.debug_toggle_on_launch(cx)),
             )
             .on_action(cx.listener(|this, _: &DebugResumeAll, _, cx| {
                 this.debug.service.update(cx, |s, cx| s.resume_all(cx))

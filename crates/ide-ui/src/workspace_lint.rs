@@ -134,7 +134,9 @@ impl Workspace {
             })
             .ok();
         });
-        self.tasks.push(task);
+        // Detached, not in `self.tasks`: `open_folder` (called right after this at startup)
+        // drops those, which cancelled the read before it ran (DBG-09 found it).
+        task.detach();
     }
 
     /// A folder is opening, or trust changed: the old folder's runs end (cancelled), its

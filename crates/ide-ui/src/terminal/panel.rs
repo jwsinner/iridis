@@ -128,7 +128,23 @@ pub struct TerminalPanel {
     pub secrets: SessionSecrets,
     /// Where run configurations' output taps send reload-relevant lines (C-10).
     pub reload_tx: Option<Sink>,
+    /// The setting `debug.enable_on_launch` (DBG-09; set by the workspace): a run
+    /// configuration that boots the app starts its VM with `+D` on OTP 29+.
+    pub debug_on_launch: bool,
     focus: FocusHandle,
+}
+
+/// Whether a run configuration boots the app (`mix phx.server`, `mix run --no-halt`,
+/// `iex -S mix …`): those VMs get `+D` (DBG-09; ADR 0910). Short tasks, tests and custom
+/// programs do not.
+pub fn boots_app(cfg: &RunConfig) -> bool {
+    match &cfg.command {
+        run_config::Command::Mix { task, args } => {
+            task == "phx.server" || (task == "run" && args.iter().any(|a| a == "--no-halt"))
+        }
+        run_config::Command::Iex { args } => args.first().is_none_or(|t| t != "test"),
+        run_config::Command::Custom { .. } => false,
+    }
 }
 
 impl EventEmitter<PanelEvent> for TerminalPanel {}
@@ -177,6 +193,7 @@ impl TerminalPanel {
             },
             pending: Vec::new(),
             secrets: SessionSecrets::default(),
+            debug_on_launch: crate::settings::Debug::default().enable_on_launch,
             reload_tx: None,
             focus: cx.focus_handle(),
         }
@@ -533,6 +550,28 @@ impl TerminalPanel {
 
     /// Runs `cfg` in a new tab (see the module docs). Missing secrets must have been asked
     /// for already ([`SessionSecrets::missing`]).
+    /// `+D` for a configuration that boots the app, on OTP 29+, with the setting on
+    /// (DBG-09; ADRs 0910, 0911): the user's own flags are kept.
+    fn with_debug_flag(
+        &self,
+        cfg: &RunConfig,
+        tc: &Toolchain,
+        spec: ide_proc::CommandSpec,
+    ) -> ide_proc::CommandSpec {
+        use ide_runtime::helper::debug_launch::{self, NoDebug};
+        if !boots_app(cfg) {
+            return spec;
+        }
+        let otp = tc.versions.otp.as_ref();
+        let wanted = if self.debug_on_launch {
+            Ok(())
+        } else {
+            Err(NoDebug::Setting)
+        };
+        let plan = debug_launch::plan(wanted, otp.map(|o| o.major), otp.map(|o| o.full.as_str()));
+        debug_launch::apply(spec, plan).0
+    }
+
     pub fn run_config(&mut self, cfg: RunConfig, cx: &mut Context<Self>) {
         let Some(ctx) = self.ctx.clone() else {
             return;
@@ -544,7 +583,10 @@ impl TerminalPanel {
             return;
         };
         let spec = match run_config::command_spec(&cfg, &ctx.root, &tc, &self.secrets) {
-            Ok(s) => shell::terminal_env(s, env!("CARGO_PKG_VERSION")),
+            Ok(s) => {
+                let s = shell::terminal_env(s, env!("CARGO_PKG_VERSION"));
+                self.with_debug_flag(&cfg, &tc, s)
+            }
             Err(e) => {
                 cx.emit(PanelEvent::Notice(format!("{}: {e}", cfg.name).into()));
                 return;
@@ -890,5 +932,47 @@ impl Render for TerminalPanel {
             .flex_col()
             .child(strip)
             .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::boots_app;
+    use ide_mix::run_config::{Command, RunConfig};
+
+    fn cfg(command: Command) -> RunConfig {
+        RunConfig {
+            name: "x".into(),
+            command,
+            cwd: None,
+            env: Vec::new(),
+        }
+    }
+
+    fn mix(task: &str, args: &[&str]) -> RunConfig {
+        cfg(Command::Mix {
+            task: task.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        })
+    }
+
+    #[test]
+    fn only_configurations_that_boot_the_app_get_plus_d() {
+        assert!(boots_app(&mix("phx.server", &[])));
+        assert!(boots_app(&mix("run", &["--no-halt"])));
+        assert!(!boots_app(&mix("run", &["priv/seeds.exs"])));
+        assert!(!boots_app(&mix("test", &[])));
+        assert!(!boots_app(&mix("ecto.migrate", &[])));
+        assert!(boots_app(&cfg(Command::Iex { args: vec![] })));
+        assert!(boots_app(&cfg(Command::Iex {
+            args: vec!["phx.server".into()]
+        })));
+        assert!(!boots_app(&cfg(Command::Iex {
+            args: vec!["test".into()]
+        })));
+        assert!(!boots_app(&cfg(Command::Custom {
+            program: "elixir".into(),
+            args: vec![]
+        })));
     }
 }

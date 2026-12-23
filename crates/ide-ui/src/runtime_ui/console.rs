@@ -49,6 +49,9 @@ pub enum ConsoleEvent {
     Recompile,
     /// A crash card's Show Process (its registered name; O-01).
     ShowProcess(String),
+    /// The Debug button of a run the debugger is not bound to: attach without a restart,
+    /// or offer Restart with Debugging (DBG-09).
+    Debug,
     /// Go to Suspect for an entry of the output (O-02).
     Suspect(ide_output::EntryId),
     /// The failed-recompile notice's Go to Suspect and Fix (O-02; C-10).
@@ -412,6 +415,16 @@ impl ConsoleView {
                     ))
                 },
             )
+            .when(alive && !slot.debug, |d| {
+                d.child(super::view::button(
+                    "console-debug",
+                    "Debug",
+                    true,
+                    hover,
+                    border,
+                    cx.listener(|_, _, _, cx| cx.emit(ConsoleEvent::Debug)),
+                ))
+            })
             .child(super::view::button(
                 "console-runtime",
                 "Runtime",

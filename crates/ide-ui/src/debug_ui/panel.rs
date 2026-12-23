@@ -36,7 +36,9 @@ use super::console::{Entry, Outcome};
 use super::present::{self, FrameClass, StackRow};
 use super::result_tree::{self, ValueKey};
 use super::value::Kind;
-use super::{DebugEvent, DebugService, NoticeKind, Start, Tab, gutter, process_label, stack};
+use super::{
+    DebugEvent, DebugService, NotDebuggable, NoticeKind, Start, Tab, gutter, process_label, stack,
+};
 use crate::actions::{self, *};
 use crate::design::{self, TypeScale as _, icon, radius, size, space, ui};
 
@@ -476,22 +478,10 @@ impl DebugPanel {
                             .into_any_element(),
                     ),
                 ),
-                (Start::RunningPlain, _) => (
-                    Icon::new(Lucide::Bug),
-                    "The App Runs Without the Debugger",
-                    "It was started with Run. Restart it with the debugger attached (the VM starts with +D)."
-                        .to_owned(),
-                    Some(
-                        Button::new("dbg-restart")
-                            .label("Restart with Debugger")
-                            .primary()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.service.update(cx, |_, cx| cx.emit(DebugEvent::Restart))
-                            }))
-                            .into_any_element(),
-                    ),
-                ),
+                (Start::RunningPlain(why), _) => {
+                    let (title, body) = not_debuggable(why);
+                    (Icon::new(Lucide::Bug), title, body, Some(restart_button(cx)))
+                }
                 (Start::Starting, _) if s.test_run.is_some() => (
                     Icon::new(IconName::LoaderCircle),
                     "Starting the Test with the Debugger",
@@ -533,7 +523,7 @@ impl DebugPanel {
                     "This VM Cannot Be Debugged",
                     "The debug engine needs OTP 29 or later and an emulator started with +D."
                         .to_owned(),
-                    Some(debug_button("Restart with Debugger").into_any_element()),
+                    Some(restart_button(cx)),
                 ),
                 (_, LinkState::Busy { holder }) => (
                     Icon::new(IconName::TriangleAlert),
@@ -560,6 +550,26 @@ impl DebugPanel {
                             .into_any_element(),
                     ),
                 ),
+                // An app started with Run (DBG-09; ADR 0919): Debug attaches to it as it
+                // runs, or says why it cannot and offers the restart.
+                (_, _) if s.running.is_some() => {
+                    let r = s.running.as_ref().expect("checked");
+                    match &r.attach {
+                        Ok(()) => (
+                            Icon::new(Lucide::BugPlay),
+                            "The App Is Running",
+                            format!(
+                                "{} runs with the debugger engine on. Attach without a restart; only the process that hits a breakpoint pauses.",
+                                r.command
+                            ),
+                            Some(debug_button("Attach Debugger").into_any_element()),
+                        ),
+                        Err(why) => {
+                            let (title, body) = not_debuggable(why);
+                            (Icon::new(Lucide::Bug), title, body, Some(restart_button(cx)))
+                        }
+                    }
+                }
                 _ => (
                     Icon::new(Lucide::BugPlay),
                     "Debug the App",
@@ -2298,6 +2308,45 @@ impl Render for DebugPanel {
                 .child(right),
         )
     }
+}
+
+/// The panel's Restart with Debugging button (DBG-09; ADR 0913): stops the app and starts
+/// it again with `+D`, as the same kind of run.
+fn restart_button(cx: &Context<DebugPanel>) -> AnyElement {
+    Button::new("dbg-restart")
+        .label("Restart with Debugging")
+        .primary()
+        .small()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.service
+                .update(cx, |_, cx| cx.emit(DebugEvent::Restart))
+        }))
+        .into_any_element()
+}
+
+/// Why the running app cannot take the debugger, for the empty state (DBG-09; ADR 0913).
+pub(crate) fn not_debuggable(why: &NotDebuggable) -> (&'static str, String) {
+    let body = match why {
+        NotDebuggable::Setting => {
+            "Started without the debugger engine (Debugger on Launch is off). Restart with Debugging starts it again with +D; breakpoints are kept.".to_owned()
+        }
+        NotDebuggable::Plain => {
+            "Started with Run Plain, which runs no IDE helper. Restart with Debugging starts it again with the helper and +D; breakpoints are kept.".to_owned()
+        }
+        NotDebuggable::Otp(v) => match v {
+            Some(v) => format!(
+                "It runs on OTP {v}; the debugger engine needs OTP 29 or later. Install OTP 29 from the toolchain page, then Restart with Debugging."
+            ),
+            None => "The debugger engine needs OTP 29 or later, and this app's OTP is not known.".to_owned(),
+        },
+        NotDebuggable::NoHelper => {
+            "The IDE's helper is not connected to this VM. Restart with Debugging starts it again with the helper and +D; breakpoints are kept.".to_owned()
+        }
+        NotDebuggable::NoEngine => {
+            "The VM has no debugger engine (the emulator did not take +D). Restart with Debugging starts it again with +D; breakpoints are kept.".to_owned()
+        }
+    };
+    ("The App Runs Without the Debugger", body)
 }
 
 #[cfg(test)]

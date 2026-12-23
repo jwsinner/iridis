@@ -208,6 +208,8 @@ actions!(
         DebugStop,
         DebugDetach,
         DebugResumeAll,
+        // DBG-09: `+D` on every app launch (ADR 0917).
+        ToggleDebugOnLaunch,
         ToggleBreakpoint,
         ClearAllBreakpoints,
         ShowDebug,
@@ -1439,6 +1441,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "stop debugging end session kill app vm debugger",
         shortcut: debug_keys::STOP,
         action: || Box::new(DebugStop),
+    },
+    CommandSpec {
+        name: "Toggle Debugger on Launch",
+        aliases: "debug debugger +d erl_debugger enable_on_launch attach running app without restart setting launch flag",
+        shortcut: "",
+        action: || Box::new(ToggleDebugOnLaunch),
     },
     CommandSpec {
         name: "Debug: Detach",

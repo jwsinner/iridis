@@ -26,6 +26,7 @@
 //! 0103 (masking), 0104 (methods and schema), 0105 (loading), 0106 (shipping).
 
 pub mod clause;
+pub mod debug_launch;
 pub mod inspect;
 mod launch;
 pub mod live;

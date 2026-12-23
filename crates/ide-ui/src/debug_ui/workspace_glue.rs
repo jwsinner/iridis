@@ -13,16 +13,23 @@ use super::lsp_ui::Bottom;
 use crate::debug_ui::gutter::{self, Mark};
 use crate::debug_ui::panel::DebugPanel;
 use crate::debug_ui::perf::{self, Mode, Stage};
-use crate::debug_ui::{DebugEvent, DebugService, FrameSource, Start, launch, process_label};
+use crate::debug_ui::{
+    DebugEvent, DebugService, FrameSource, RunningApp, Start, launch, process_label,
+};
 use crate::editor::DebugMark;
-use crate::runtime_ui::{Launch, RunKind, RuntimeEvent};
+use crate::runtime_ui::{DebugAttach, Launch, NotDebuggable, RunKind, RuntimeEvent};
 
 /// The workspace's debugger state.
 pub(super) struct DebugUi {
     pub service: Entity<DebugService>,
     pub panel: Entity<DebugPanel>,
-    /// Stop the plain run, then Debug (the panel's Restart with Debugger).
-    restart: bool,
+    /// Stop the run, then start it again as this kind with the debugger (the panel's
+    /// Restart with Debugging; DBG-09, ADR 0913).
+    restart: Option<RunKind>,
+    /// Debug was asked while a Run was starting: attach when its helper connects (DBG-09).
+    attach_pending: bool,
+    /// The run whose "Debug attaches" hint was shown (once per run; DBG-09).
+    hinted: Option<u64>,
     /// Debug test runs (DBG-08).
     pub(super) test: super::debug_test_flow::TestDebugState,
     _subs: Vec<Subscription>,
@@ -41,7 +48,9 @@ impl DebugUi {
         DebugUi {
             service,
             panel,
-            restart: false,
+            restart: None,
+            attach_pending: false,
+            hinted: None,
             test: Default::default(),
             _subs: subs,
         }
@@ -59,6 +68,57 @@ fn instant_of_unix_ns(t: i64) -> Option<Instant> {
 }
 
 impl Workspace {
+    /// Startup: reads `debug.enable_on_launch` off the UI thread (DBG-09).
+    pub(super) fn debug_launch_init(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let on = cx
+                .background_executor()
+                .spawn(async move { crate::settings::Settings::load().debug.enable_on_launch })
+                .await;
+            this.update(cx, |this, cx| this.debug_set_on_launch(on, cx))
+                .ok();
+        });
+        // Detached: `open_folder` drops `self.tasks` right after startup.
+        task.detach();
+    }
+
+    fn debug_set_on_launch(&mut self, on: bool, cx: &mut Context<Self>) {
+        ::log::info!(
+            "debug: debugger on launch: {}",
+            if on { "on" } else { "off" }
+        );
+        self.runtime
+            .service
+            .update(cx, |s, _| s.debug_on_launch = on);
+        self.terminal
+            .panel
+            .update(cx, |p, _| p.debug_on_launch = on);
+    }
+
+    /// Toggle Debugger on Launch (persisted; DBG-09, ADR 0917): whether app VMs start with
+    /// `+D`, so Debug attaches without a restart. Takes effect at the next launch.
+    pub(super) fn debug_toggle_on_launch(&mut self, cx: &mut Context<Self>) {
+        let on = !self.runtime.service.read(cx).debug_on_launch;
+        self.debug_set_on_launch(on, cx);
+        cx.background_executor()
+            .spawn(
+                async move { crate::settings::Settings::update(|s| s.debug.enable_on_launch = on) },
+            )
+            .detach();
+        let running = self.runtime.service.read(cx).active();
+        let msg = match (on, running) {
+            (true, false) => "Debugger on launch: on (Debug attaches to a running app, OTP 29+)",
+            (true, true) => {
+                "Debugger on launch: on from the next launch (the app that runs keeps its flags)"
+            }
+            (false, false) => "Debugger on launch: off (Debug restarts a running app)",
+            (false, true) => {
+                "Debugger on launch: off from the next launch (the app that runs keeps its flags)"
+            }
+        };
+        self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+    }
+
     /// A new folder (or none): the session and its breakpoints belong to the old one.
     pub(super) fn debug_folder_changed(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
@@ -114,9 +174,107 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Debug: the project's app (`mix phx.server` or `mix run --no-halt`) with `+D`.
+    /// Debug: the project's app (`mix phx.server` or `mix run --no-halt`) with `+D`, or the
+    /// app that runs now, attached without a restart (DBG-09).
     pub(super) fn debug_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.debug_start(None, window, cx);
+        self.debug_start(None, RunKind::Run, window, cx);
+    }
+
+    /// Restart with Debugging, once the old run stopped: the same kind of run, with `+D`
+    /// (DBG-09; ADR 0913).
+    fn debug_restart(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_start(None, kind, window, cx);
+    }
+
+    /// The app run the Debug view describes when the session is not bound to it (DBG-09):
+    /// follows the runtime service (cheap: a few field reads per change).
+    pub(super) fn debug_sync_running(&mut self, cx: &mut Context<Self>) {
+        let running = {
+            let r = self.runtime.service.read(cx);
+            let command = r
+                .slot
+                .as_ref()
+                .filter(|s| s.alive() && !s.debug)
+                .map(|s| s.command.clone());
+            command.and_then(|command| {
+                let attach = match r.debug_attach() {
+                    DebugAttach::Now(_) | DebugAttach::AtHelper(_) => Ok(()),
+                    DebugAttach::Restart(why) => Err(why),
+                    DebugAttach::NoRun | DebugAttach::Starting | DebugAttach::Bound => {
+                        return None;
+                    }
+                };
+                Some(RunningApp { command, attach })
+            })
+        };
+        if self.debug.service.read(cx).running != running {
+            self.debug
+                .service
+                .update(cx, |s, cx| s.set_running(running, cx));
+        }
+    }
+
+    /// Debug on the app that runs now (DBG-09; ADR 0912): binds it without a restart when
+    /// its VM has the engine, or says why not and offers Restart with Debugging. `false`
+    /// when no app runs (Debug starts one).
+    fn debug_attach_running(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let state = self.runtime.service.read(cx).debug_attach();
+        match state {
+            DebugAttach::NoRun => return false,
+            DebugAttach::Bound => {}
+            DebugAttach::Starting => {
+                // A Run is compiling: the debugger attaches when its helper connects.
+                self.debug.attach_pending = true;
+                self.debug.service.update(cx, |s, cx| s.starting(cx));
+            }
+            DebugAttach::AtHelper(serial) => {
+                // Bound at RuntimeEvent::Attached, like a Debug start.
+                let _ = self
+                    .runtime
+                    .service
+                    .update(cx, |s, _| s.attach_debugger(serial));
+                self.debug.service.update(cx, |s, cx| s.starting(cx));
+            }
+            DebugAttach::Now(serial) => self.debug_bind_running(serial, cx),
+            DebugAttach::Restart(NotDebuggable::Otp(found)) => {
+                self.debug
+                    .service
+                    .update(cx, |s, cx| s.refused(Start::NeedsOtp(found), cx));
+            }
+            DebugAttach::Restart(why) => {
+                self.debug
+                    .service
+                    .update(cx, |s, cx| s.refused(Start::RunningPlain(why), cx));
+            }
+        }
+        self.show_debug(window, cx);
+        true
+    }
+
+    /// Hands run `serial`'s DEBUG lane to the session: the debugger attaches to the
+    /// running VM (no restart) and arms the breakpoints.
+    fn debug_bind_running(&mut self, serial: u64, cx: &mut Context<Self>) {
+        let t0 = Instant::now();
+        let link = self
+            .runtime
+            .service
+            .update(cx, |s, _| s.attach_debugger(serial));
+        let msg: SharedString = match link {
+            Some((client, lane)) => {
+                self.debug
+                    .service
+                    .update(cx, |s, cx| s.bind_running(serial, client, lane, cx));
+                ::log::info!(
+                    "debug: attached to the running app (run {serial}) in {:?}",
+                    t0.elapsed()
+                );
+                "Debugger attached to the running app (no restart)".into()
+            }
+            // The lane went to an earlier session of this run (or the helper is gone).
+            None => "Could not attach the debugger: the run's connection is not available".into(),
+        };
+        self.status.update(cx, |s, cx| s.notice(msg, cx));
+        self.debug_sync_running(cx);
     }
 
     /// Debug a run configuration's command (C-06) instead of the project's.
@@ -126,12 +284,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.debug_start(Some(cfg), window, cx);
+        self.debug_start(Some(cfg), RunKind::Run, window, cx);
     }
 
     fn debug_start(
         &mut self,
         cfg: Option<ide_mix::run_config::RunConfig>,
+        kind: RunKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -175,17 +334,8 @@ impl Workspace {
             });
             return;
         }
-        let (active, debugging) = {
-            let r = self.runtime.service.read(cx);
-            (r.active(), r.slot.as_ref().is_some_and(|s| s.debug))
-        };
-        if active {
-            if !debugging {
-                self.debug
-                    .service
-                    .update(cx, |s, cx| s.refused(Start::RunningPlain, cx));
-            }
-            self.show_debug(window, cx);
+        // An app runs: attach to it, no restart (DBG-09).
+        if self.debug_attach_running(window, cx) {
             return;
         }
         let custom = match cfg {
@@ -212,7 +362,7 @@ impl Workspace {
             custom,
         };
         self.runtime.service.update(cx, |s, cx| {
-            s.start_with(RunKind::Run, root, token, toolchain, launch, cx)
+            s.start_with(kind, root, token, toolchain, launch, cx)
         });
         cx.notify();
     }
@@ -229,7 +379,8 @@ impl Workspace {
         };
         if paused {
             self.debug.service.update(cx, |s, cx| s.resume_selected(cx));
-        } else if !running && !self.runtime.service.read(cx).active() {
+        } else if !running {
+            // Starts the app, or attaches to the one that runs (DBG-09).
             self.debug_app(window, cx);
         }
     }
@@ -336,6 +487,25 @@ impl Workspace {
         self.debug
             .service
             .update(cx, |s, cx| s.toggle_breakpoint(path, line, module, cx));
+        self.debug_attach_hint(cx);
+    }
+
+    /// A breakpoint set while an app runs that the debugger is not attached to: once per
+    /// run, the status bar says that Debug attaches to it as it runs (DBG-09; ADR 0912).
+    fn debug_attach_hint(&mut self, cx: &mut Context<Self>) {
+        let serial = match self.runtime.service.read(cx).debug_attach() {
+            DebugAttach::Now(s) | DebugAttach::AtHelper(s) => s,
+            _ => return,
+        };
+        if self.debug.hinted == Some(serial) || self.debug.service.read(cx).attached() {
+            return;
+        }
+        self.debug.hinted = Some(serial);
+        let msg = format!(
+            "Breakpoint kept: Debug ({}) attaches to the running app, no restart",
+            crate::actions::shortcut_label(crate::actions::debug_keys::CONTINUE)
+        );
+        self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
     }
 
     /// The runtime service's events the debugger follows.
@@ -347,6 +517,27 @@ impl Workspace {
     ) {
         match ev {
             RuntimeEvent::Attached(serial) => {
+                // Debug was asked while this Run was compiling (DBG-09).
+                if std::mem::take(&mut self.debug.attach_pending) {
+                    match self.runtime.service.read(cx).debug_attach() {
+                        DebugAttach::Now(s) => {
+                            let _ = self.runtime.service.update(cx, |r, _| {
+                                r.slot
+                                    .as_mut()
+                                    .filter(|x| x.serial == s)
+                                    .map(|x| x.debug = true)
+                            });
+                        }
+                        DebugAttach::Restart(why) => {
+                            let start = match why {
+                                NotDebuggable::Otp(found) => Start::NeedsOtp(found),
+                                why => Start::RunningPlain(why),
+                            };
+                            self.debug.service.update(cx, |s, cx| s.refused(start, cx));
+                        }
+                        _ => {}
+                    }
+                }
                 let link = self
                     .runtime
                     .service
@@ -356,6 +547,7 @@ impl Workspace {
                         .service
                         .update(cx, |s, cx| s.bind(*serial, client, lane, cx));
                 }
+                self.debug_sync_running(cx);
             }
             // The app is up: its modules are on the code path now. Breakpoints the engine
             // refused while Mix was still starting the VM are sent again.
@@ -386,8 +578,9 @@ impl Workspace {
                         s.run_ended(serial, cx)
                     }
                 });
-                if std::mem::take(&mut self.debug.restart) {
-                    self.debug_app(window, cx);
+                self.debug.attach_pending = false;
+                if let Some(kind) = self.debug.restart.take() {
+                    self.debug_restart(kind, window, cx);
                 }
             }
             _ => {}
@@ -451,8 +644,18 @@ impl Workspace {
             DebugEvent::Trust => self.open_trust_dialog(window, cx),
             DebugEvent::DebugTestAgain => self.debug_tests_again(window, cx),
             DebugEvent::Restart => {
-                self.debug.restart = true;
-                self.runtime.service.update(cx, |s, cx| s.stop(cx));
+                // Restart with Debugging keeps the kind of run: IEx stays IEx (DBG-09).
+                let kind = self.runtime.service.read(cx).slot.as_ref().map(|s| s.kind);
+                let kind = match kind {
+                    Some(RunKind::Iex) => RunKind::Iex,
+                    _ => RunKind::Run,
+                };
+                if self.runtime.service.read(cx).active() {
+                    self.debug.restart = Some(kind);
+                    self.runtime.service.update(cx, |s, cx| s.stop(cx));
+                } else {
+                    self.debug_restart(kind, window, cx);
+                }
             }
         }
     }

@@ -6,7 +6,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 - Attach to remote and distributed nodes [DBG-11]
 - `:int` fallback for OTP 27/28, after the alpha [DBG-12]
 
@@ -36,6 +35,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - BEAM-only: mailboxes, waiting callers, scoped breakpoints, raise and crash, call history [DBG-07]
 - Debug one test [DBG-08]
+- Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 - Debugger UI [DBG-10]
 - Visual design pass: a polished native feel [U-01]
 
@@ -160,6 +160,15 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 - `assert_receive` timeouts still apply while paused.
 - There is no Debug for the whole suite or an umbrella.
+
+### Debug the running app: warm VM and Phoenix without a restart [DBG-09]
+
+- Run configurations get `+D` but run in a terminal without the runtime helper, so Debug cannot attach to them yet (Debug a configuration starts it under the debugger, as before).
+- A compile in another OS process (a terminal `mix compile`, the IDE's compile job) is picked up by Phoenix's listener and loaded lazily: the first request(s) after it run uninstrumented until MODULES_CHANGED or the 1 s tick re-arms them, within a second.
+- Mix's purge on reload kills a process paused in the old code of the reloaded module (as before DBG-09).
+- Breakpoints don't follow line edits; an edit that moves lines keeps the breakpoint on its old line number.
+- During a compile the breakpoint may show "not loaded" for up to a second before `on_module` re-arms it (gutter flicker).
+- Toggle Debugger on Launch is a palette toggle only; no settings page row.
 
 ### Debugger UI [DBG-10]
 

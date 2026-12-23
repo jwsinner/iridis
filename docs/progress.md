@@ -2329,3 +2329,53 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-debug: lines_elixir 2, beam_elixir 2;
   - ide-exunit: elixir 7;
   - ide-suspect: corpus fixes 1 (22 of 22 fixes compile or pass).
+
+## 2026-12-23 — DBG-09 done on Linux (ADRs 0910–0920)
+
+- **DBG-09 done on Linux** (ADRs 0910–0920; screenshots `docs/demo/img/dbg09-{console-debug,attach,stop-after-reload,restart}-{dark,light}.png`). The app you started with Run is debuggable as it runs: Debug attaches to the same VM with no restart, and a Phoenix reload keeps the breakpoints armed.
+  - **Launch flags** (ADRs 0910, 0911, 0917): Run, Run in IEx and run configurations that boot the app (`mix phx.server`, `mix run --no-halt`, `iex -S mix`) start with `+D` on OTP 29+, behind the setting `debug.enable_on_launch` (default on; palette **Toggle Debugger on Launch**, applies from the next launch). Not Run Plain, test runs or compile/scratch VMs. `+D` goes in front of the effective `ERL_AFLAGS`, once; a `+D` the user already has in `ERL_AFLAGS`, `ERL_ZFLAGS` or `ELIXIR_ERL_OPTIONS` is kept. One pure module, `ide_runtime::helper::debug_launch`, is used by the runtime service, the terminal's run configurations and the gated suite. On OTP 27/28 nothing changes.
+  - **Attach** (ADRs 0912, 0919): Run never attaches by itself. Debug (toolbar bug, F5 / ⌃⌘Y with nothing paused, the Console header's new **Debug** button, the Debug view's **Attach Debugger**) binds the run's DEBUG lane and arms the breakpoints in the running VM. A Run that is still starting is bound when its helper connects. A breakpoint set during an unattached Run hints once: "Breakpoint kept: Debug (F5) attaches to the running app, no restart".
+  - **Restart with Debugging** (ADR 0913): when the VM cannot take the debugger, the Debug view says why (setting off, Run Plain, helper not connected, no engine; OTP < 29 shows the toolchain page) and restarts the same kind of run with `+D` (IEx stays IEx), keeping the breakpoints.
+  - **Reloads** (ADRs 0914, 0915): an Elixir compiler tracer (`iridis_dbg_capture:trace/2`), installed in `Code`'s global tracers only while breakpoints exist, hands a watched module's `on_module` bytes to the agent, which instruments and loads them before the module runs. Elixir 1.20's Mix compile does not load modules at definition, so `iridis_dbg_compile:instrument_bin/4` instruments a module that is not loaded yet. The reload request itself stops. Compiles in another OS process are re-armed by MODULES_CHANGED and the 1 s tick, as before.
+  - **Found by the screenshots and fixed** (ADR 0920): the startup settings reads (`format_init`, `lint_init`, and the new `debug_launch_init`) were pushed into `Workspace::tasks`, which `open_folder` clears right after; on a start with a folder, `format.on_save`, completion keys, editor toggles, Vim mode and `credo.on_save` from `settings.txt` were never applied. They are now detached.
+  - **Acceptance** (`crates/ide-debug/tests/running_app_elixir.rs`, gated, Elixir 1.20.5 / OTP 29.2, release; ADR 0918):
+    - `mix phx.server` in a fixture copy, launched as Run launches it (`ERL_AFLAGS` = `+D -kernel shell_history disabled` from the user's own value), serves requests unattached; the session attaches to the same OS pid in 0.5–1.1 ms; the breakpoint on `ProductController.index/2` line 7 is armed in 20–52 ms; a real `curl` stops there.
+    - The controller is edited on disk; the next `curl` makes Phoenix's code reloader recompile it ("Compiling 1 file"), and that same request stops at line 7, still verified at its resolved line, 89–229 ms after it was sent; its response is the new code's. IEx `recompile()` through the helper (67–182 ms): the next request stops, same pid throughout.
+    - Without `+D` (setting off on OTP 29, and the OTP 28.5 cell): the app runs, the helper offers no debugger, the session reports `Unavailable`.
+    - In the GUI (Xvfb, both themes): Run, a breakpoint, Debug view "The App Is Running", Attach Debugger, `curl` stops; an edit plus a request stops in the new code; with the setting off, "The App Runs Without the Debugger" and Restart with Debugging, after which a `curl` stops.
+  - **`debug.idle_overhead`** (ADR 0916): A = main's Run launch (helper, no `+D`), B = `+D` with the engine attached and registered, no breakpoint; both VMs at once, bursts A B B A; the metric is the median of the rounds' ratios (6 rounds, as `trace.overhead`, ADR 0645). Five runs on the shared host (load 4–40): **0.992, 0.939, 0.978, 1.020, 1.018 x-floor** (≤ 1.05). The first version took the ratio of the overall medians over 3 rounds; one stalled round decided it (1.122 from rounds 0.886, 1.647, 1.020 at load 7 → 40, and one more failed run in the first full gated pass), so it was changed. The host stalls (0.5–1.2 s medians on both sides) make it unable to resolve better than about ±5 %: `+D` with the engine attached is not measurably slower than the floor. Holds; no budget change.
+  - **Helper:** changes only in `iridis_dbg.erl`, `iridis_dbg_capture.erl` and `iridis_dbg_compile.erl` (beams rebuilt with OTP 27). No new module, method, event or capability bit; no wire change (`docs/debug-protocol.md` describes the tracer).
+  - **Checks** (merged with main ebc21fd first; helper beams rebuilt with OTP 27):
+    - fmt; `perf check-budgets` (43, valid); xtask tests (73); `check-hot`; `known-limitations` (regenerated) and `--check`; `cargo deny check`; `helper --check`; `check-macos`.
+    - Workspace clippy `-D warnings` and tests without ide-ui: 1,111 passed, 0 failed, 129 ignored. ide-ui clippy and tests in Docker: 284 passed, 2 ignored (main 281 + 3). Windows clippy (`cargo xwin clippy`) for ide-runtime, ide-debug and ide-ui.
+    - Gated, Elixir 1.20.5 / OTP 29.2, release: ide-debug `running_app_elixir` 3, `lines_elixir` 2, `beam_elixir` 2, `values_elixir` 4, `stepping_elixir` 1, `session_elixir` 3, `test_run_elixir` 3; ide-runtime `live_elixir` 4. On the OTP 28.5 cell: `running_app_elixir` 3 (the no-`+D` path; the other two skip).
+    - `test_run_elixir` failed once in the first full pass at load ~40 (a stop not seen in time; it took 116 s against 28 s) and passed on three reruns. To rule the new tracer out, the agent now leaves alone a module whose `on_module` bytes are the ones it is already instrumented from and whose copy is still loaded (a test module DBG-08's capture armed in the same compile).
+  - **Not landed:**
+    - Run configurations get `+D` but run in a terminal without the runtime helper, so Debug cannot attach to them yet (Debug a configuration starts it under the debugger, as before).
+    - A compile in another OS process (a terminal `mix compile`, the IDE's compile job) is picked up by Phoenix's listener and loaded lazily: the first request(s) after it run uninstrumented until MODULES_CHANGED or the 1 s tick re-arms them, within a second.
+    - Mix's purge on reload kills a process paused in the old code of the reloaded module (as before DBG-09).
+    - Breakpoints don't follow line edits; an edit that moves lines keeps the breakpoint on its old line number.
+    - During a compile the breakpoint may show "not loaded" for up to a second before `on_module` re-arms it (gutter flicker).
+    - Toggle Debugger on Launch is a palette toggle only; no settings page row.
+  - **Open:**
+    - The founder's macOS and Windows checks (steps in `docs/demo/README-macos.md` and `README-windows.md`, "Debug the running app (DBG-09)").
+    - Re-measure the `debug.idle_overhead` budget on an unshared host in the hardening window.
+  - **For the lead:**
+    - No protected file was edited and none needs to be: `debug.idle_overhead` holds (ADR 0916). The test's statistic is now the median of the rounds' ratios, like `trace.overhead`; `perf/budgets.toml`'s comment for the budget still reads as before and needs no change.
+    - Helper changes are only in `iridis_dbg.erl`, `iridis_dbg_capture.erl` and `iridis_dbg_compile.erl`; `BEAMS` and `iridis_helper.erl` are unchanged.
+    - Outside DBG-09's own code: the startup settings fix (ADR 0920) in `workspace_format.rs` and `workspace_lint.rs` (format on save, completion keys, editor toggles, Vim mode and Credo on save were not applied on starts with a folder).
+
+## 2026-12-23 — Lead: DBG-09 merged
+
+- **DBG-09 merged** (ADRs 0910–0920): the app, the IEx session and the app-booting run configurations start with `+D` on OTP 29+, under the setting `debug.enable_on_launch` (on by default). Debug attaches to the running VM without a restart. When a VM can't be debugged, the Debug view says why and offers Restart with Debugging. A compiler tracer re-instruments modules with breakpoints as Phoenix's code reloader or IEx `recompile` compiles them, so the reload request itself stops.
+- **Accepted:**
+  - ADR 0916's `debug.idle_overhead` metric, the median of the rounds' ratios. It measured 0.94–1.02 against ≤ 1.05 at load 4–40; re-measure on a quiet host.
+  - ADR 0920's fix to `workspace_format.rs` and `workspace_lint.rs`. Before it, `settings.txt` values (format on save, completion keys, editor toggles, Vim mode, Credo on save) were never applied when Iridis started with a folder, because `open_folder` cleared the task that read them.
+- **Open (pre-existing, DBG-08):** `test_run_elixir` sometimes fails with "no stop at line 5". The test body's breakpoint stays `Unverified` / `not_loaded`, so the test module ran before it was armed, and the rest of the suite then fails in turn (`Lost(PeerClosed)`).
+  - It failed in 1 of 6 runs on main 7a324a9 and in 1 of 6 runs with DBG-09, alternating, at load 2–14. The same signature showed on both, and earlier in the DBG-09 agent's runs at load about 40.
+  - Assigned to the next debugger fix batch, with the C-10 reload-badge race.
+- Checks on the merged tree:
+  - fmt, check-budgets (43), xtask (73), check-hot, known-limitations (regenerated), deny, `helper --check`, check-macos;
+  - ide-runtime, ide-debug and ide-mix clippy and tests;
+  - ide-ui clippy and tests in Docker: 284 passed, 2 ignored.
+- Gated suites, release build, Elixir 1.20.5 / OTP 29: running_app 3, session 3, lines 2; test_run 3 in 9 of 11 runs, with the failures above.

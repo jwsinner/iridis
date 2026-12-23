@@ -40,6 +40,7 @@ use ide_mix::jobs::{JobKind, JobRequest, Reservation};
 use ide_mix::toolchain::Toolchain;
 use ide_mix::{ToolKind, TrustedProject};
 use ide_proc::{PtySize, StopOptions};
+use ide_runtime::helper::debug_launch::{self, DebugFlag, NoDebug};
 use ide_runtime::helper::live::{EvalOutcome, EvalRequest};
 use ide_runtime::helper::model::{
     ApplyStats, ExpandPolicy, PidKey, ProcessTable, SupervisionTree, TreeNodeId, TreeRefresh,
@@ -47,9 +48,9 @@ use ide_runtime::helper::model::{
 };
 use ide_runtime::helper::source::{self, BufferState, SourceLink};
 use ide_runtime::helper::{
-    ChildrenOptions, HelperDist, LaunchMode, OwnNode, Peer, ProcessOptions, ProcessSelection,
-    ReplyTimes, RunOptions, RunState, RunStatus, RuntimeClient, RuntimeRun, Stdio, Uninstrumented,
-    default_cache_dir, take_reply_times,
+    CAP_DEBUG, ChildrenOptions, HelperDist, LaunchMode, OwnNode, Peer, ProcessOptions,
+    ProcessSelection, ReplyTimes, RunOptions, RunState, RunStatus, RuntimeClient, RuntimeRun,
+    Stdio, Uninstrumented, default_cache_dir, take_reply_times,
 };
 
 use crate::perf::{self, Phase};
@@ -210,6 +211,82 @@ pub struct Launch {
     pub custom: Option<(ide_proc::CommandSpec, String, Vec<String>)>,
 }
 
+/// Whether Debug can attach to the running app (DBG-09; ADR 0912).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DebugAttach {
+    /// No app runs.
+    NoRun,
+    /// A start is in progress (the run does not exist yet).
+    Starting,
+    /// The debugger is bound to it already.
+    Bound,
+    /// Attach now: the VM has `+D` and the helper offers the debugger.
+    Now(u64),
+    /// The VM starts with `+D`; bind when the helper attaches.
+    AtHelper(u64),
+    /// It cannot be debugged as it runs: Restart with Debugging (why).
+    Restart(NotDebuggable),
+}
+
+/// Why a running VM cannot take the debugger (DBG-09; ADR 0913).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotDebuggable {
+    /// Started without `+D` because the setting is off.
+    Setting,
+    /// Run Plain: no runtime helper.
+    Plain,
+    /// The project's OTP is older than 29 (the version found, if known).
+    Otp(Option<String>),
+    /// The runtime helper is not connected (why, as the run's banner says it).
+    NoHelper,
+    /// The VM has no debugger although `+D` was asked for (the user's flags or an emulator
+    /// that refused it).
+    NoEngine,
+}
+
+/// When Debug attaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachWhen {
+    Now,
+    AtHelper,
+}
+
+/// Whether `+D` is wanted for a launch of `kind` (before the OTP check): Debug always,
+/// Run Plain never, otherwise the setting.
+pub fn wanted_flag(kind: RunKind, debug: bool, on_launch: bool) -> Result<(), NoDebug> {
+    match kind {
+        RunKind::Plain if !debug => Err(NoDebug::Plain),
+        _ if debug || on_launch => Ok(()),
+        _ => Err(NoDebug::Setting),
+    }
+}
+
+/// Whether a live run can take the debugger: its kind, what the launch did about `+D`,
+/// the helper's state, and (asked only when attached) whether the helper offers the
+/// debugger.
+pub fn attach_state(
+    kind: RunKind,
+    flag: &DebugFlag,
+    state: &RunState,
+    offers_debugger: impl FnOnce() -> bool,
+) -> Result<AttachWhen, NotDebuggable> {
+    if kind == RunKind::Plain {
+        return Err(NotDebuggable::Plain);
+    }
+    match flag {
+        DebugFlag::Off(NoDebug::Setting) => return Err(NotDebuggable::Setting),
+        DebugFlag::Off(NoDebug::Plain) => return Err(NotDebuggable::Plain),
+        DebugFlag::Off(NoDebug::Otp(v)) => return Err(NotDebuggable::Otp(v.clone())),
+        DebugFlag::Added | DebugFlag::Present => {}
+    }
+    match state {
+        RunState::Starting => Ok(AttachWhen::AtHelper),
+        RunState::Attached if offers_debugger() => Ok(AttachWhen::Now),
+        RunState::Attached => Err(NotDebuggable::NoEngine),
+        _ => Err(NotDebuggable::NoHelper),
+    }
+}
+
 /// A runtime → source navigation result (E-04).
 #[derive(Clone, Debug)]
 pub struct OpenRequest {
@@ -278,8 +355,11 @@ pub struct Slot {
     pub remaining: Vec<String>,
     pub stop_error: Option<SharedString>,
     nodes_fp: u64,
-    /// Started with `+D` for the debugger (DBG-10).
+    /// The debugger is (or is to be) bound to this run: Debug started it, or attached to it
+    /// (DBG-10, DBG-09).
     pub debug: bool,
+    /// What the launch did about `+D` (DBG-09; ADR 0910).
+    pub debug_flag: DebugFlag,
     /// What was started (the evaluation target's kind, C-20).
     pub kind: RunKind,
     /// Why this VM may not be the user's dev VM, so Evaluate Selection asks before its
@@ -490,6 +570,9 @@ pub struct RuntimeService {
     last_uptime_s: u64,
     /// Where the readers send reload-relevant output (C-10; set by the workspace).
     pub reload_tx: Option<crate::iterate::Sink>,
+    /// The setting `debug.enable_on_launch` (DBG-09; set by the workspace): app VMs start
+    /// with `+D` on OTP 29+, so Debug attaches without a restart.
+    pub debug_on_launch: bool,
     _quit: Option<Subscription>,
 }
 
@@ -552,6 +635,7 @@ impl RuntimeService {
             },
             last_uptime_s: 0,
             reload_tx: None,
+            debug_on_launch: crate::settings::Debug::default().enable_on_launch,
             _quit: Some(quit),
         }
     }
@@ -559,6 +643,43 @@ impl RuntimeService {
     /// A run exists and its VM is alive (or it is being started).
     pub fn active(&self) -> bool {
         self.starting.is_some() || self.slot.as_ref().is_some_and(Slot::alive)
+    }
+
+    /// Whether Debug can attach to the app that runs now, without a restart (DBG-09; ADR
+    /// 0912).
+    pub fn debug_attach(&self) -> DebugAttach {
+        let Some(s) = self.slot.as_ref().filter(|s| s.alive()) else {
+            return if self.starting.is_some() {
+                DebugAttach::Starting
+            } else {
+                DebugAttach::NoRun
+            };
+        };
+        if s.debug {
+            return DebugAttach::Bound;
+        }
+        attach_state(s.kind, &s.debug_flag, &s.status.state, || {
+            s.run
+                .as_ref()
+                .and_then(RuntimeRun::client)
+                .is_some_and(|c| c.capabilities() & CAP_DEBUG != 0)
+        })
+        .map_or_else(DebugAttach::Restart, |when| match when {
+            AttachWhen::Now => DebugAttach::Now(s.serial),
+            AttachWhen::AtHelper => DebugAttach::AtHelper(s.serial),
+        })
+    }
+
+    /// Attaches the debugger to run `serial` (Debug on a running app, DBG-09): marks the
+    /// run as debugged and hands over its connection and DEBUG lane. `None` before the
+    /// helper attached (the lane is then taken at [`RuntimeEvent::Attached`]).
+    pub fn attach_debugger(
+        &mut self,
+        serial: u64,
+    ) -> Option<(RuntimeClient, ide_runtime::helper::DebugLane)> {
+        let s = self.slot.as_mut().filter(|s| s.serial == serial)?;
+        s.debug = true;
+        self.take_debug_link(serial)
     }
 
     /// The attached debug run's connection and DEBUG lane, for the debugger (DBG-10). The
@@ -656,6 +777,7 @@ impl RuntimeService {
         }
         self.starting = Some(kind);
         cx.notify();
+        let on_launch = self.debug_on_launch;
         let dist = self.dist.clone();
         let size = self.term_size;
         let task = cx.background_spawn(async move {
@@ -687,11 +809,15 @@ impl RuntimeService {
                 }
             };
             let not_dev = not_dev_reason(&spec, owned_args.is_some(), &command);
-            let spec = if launch.debug {
-                crate::debug_ui::launch::with_debugger(spec)
-            } else {
-                spec
-            };
+            // `+D` on every app VM (DBG-09; ADRs 0910, 0911): Debug attaches without a
+            // restart. Debug itself always asks for it; Run Plain never (no helper).
+            let otp = toolchain.versions.otp.as_ref();
+            let plan = debug_launch::plan(
+                wanted_flag(kind, launch.debug, on_launch),
+                otp.map(|o| o.major),
+                otp.map(|o| o.full.as_str()),
+            );
+            let (spec, flag) = debug_launch::apply(spec, plan);
             // The VM compiles the project before it boots: take the build root through the
             // job queue like any user compile (queued behind one, recorded, Expert yields;
             // not a `compile.redundant`), until the run leaves Starting.
@@ -744,7 +870,7 @@ impl RuntimeService {
                 root,
                 project_app(&mix_exs),
                 boot,
-                not_dev,
+                (not_dev, flag),
             ))
         });
         let debug = launch.debug;
@@ -753,12 +879,14 @@ impl RuntimeService {
             this.update(cx, |this, cx| {
                 this.starting = None;
                 match r {
-                    Ok((run, dist, command, root, app, boot, not_dev)) => {
+                    Ok((run, dist, command, root, app, boot, (not_dev, flag))) => {
+                        ::log::info!("runtime: +D for the debugger: {flag:?}");
                         this.dist = Some(dist);
                         this.install(kind, run, command, root, app, boot, cx);
                         if let Some(s) = this.slot.as_mut() {
                             s.debug = debug;
                             s.not_dev = not_dev;
+                            s.debug_flag = flag;
                         }
                     }
                     Err(e) => {
@@ -882,6 +1010,7 @@ impl RuntimeService {
             stop_error: None,
             nodes_fp: 0,
             debug: false,
+            debug_flag: DebugFlag::Off(NoDebug::Plain),
             kind,
             not_dev: None,
         });
@@ -1805,6 +1934,74 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn plus_d_is_wanted_for_debug_always_for_run_and_iex_by_setting_never_for_plain() {
+        assert_eq!(wanted_flag(RunKind::Run, true, false), Ok(()));
+        assert_eq!(wanted_flag(RunKind::Run, false, true), Ok(()));
+        assert_eq!(wanted_flag(RunKind::Iex, false, true), Ok(()));
+        assert_eq!(
+            wanted_flag(RunKind::Run, false, false),
+            Err(NoDebug::Setting)
+        );
+        assert_eq!(
+            wanted_flag(RunKind::Iex, false, false),
+            Err(NoDebug::Setting)
+        );
+        assert_eq!(
+            wanted_flag(RunKind::Plain, false, true),
+            Err(NoDebug::Plain)
+        );
+    }
+
+    #[test]
+    fn attach_needs_plus_d_a_helper_and_the_engine() {
+        let yes = || true;
+        let no = || false;
+        let on = DebugFlag::Added;
+        assert_eq!(
+            attach_state(RunKind::Run, &on, &RunState::Attached, yes),
+            Ok(AttachWhen::Now)
+        );
+        assert_eq!(
+            attach_state(RunKind::Iex, &DebugFlag::Present, &RunState::Attached, yes),
+            Ok(AttachWhen::Now)
+        );
+        assert_eq!(
+            attach_state(RunKind::Run, &on, &RunState::Starting, no),
+            Ok(AttachWhen::AtHelper)
+        );
+        assert_eq!(
+            attach_state(RunKind::Run, &on, &RunState::Attached, no),
+            Err(NotDebuggable::NoEngine)
+        );
+        assert_eq!(
+            attach_state(RunKind::Run, &on, &RunState::Detached, yes),
+            Err(NotDebuggable::NoHelper)
+        );
+        assert_eq!(
+            attach_state(
+                RunKind::Run,
+                &DebugFlag::Off(NoDebug::Setting),
+                &RunState::Attached,
+                yes
+            ),
+            Err(NotDebuggable::Setting)
+        );
+        assert_eq!(
+            attach_state(
+                RunKind::Run,
+                &DebugFlag::Off(NoDebug::Otp(Some("28.5".into()))),
+                &RunState::Attached,
+                yes
+            ),
+            Err(NotDebuggable::Otp(Some("28.5".into())))
+        );
+        assert_eq!(
+            attach_state(RunKind::Plain, &on, &RunState::Attached, yes),
+            Err(NotDebuggable::Plain)
+        );
+    }
 
     #[test]
     fn project_app_reads_the_app_keyword() {
