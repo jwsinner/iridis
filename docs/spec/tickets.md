@@ -1096,7 +1096,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - `values_elixir` passes 20 times in a row in the full gated suite.
 
 ### DBG-14 — Regression: held callers not released after resume on Phoenix; Watches layout
-**Status:** ready (alpha, lead 2026-12-23; found by DBG-13) · **Crates:** `helper/` (`iridis_dbg_*`, `iridis_dbg_trace.erl`), `ide-debug`, `ide-ui` (`debug_ui/`)
+**Status:** done on Linux, awaiting the lead's review (2026-12-23; ADRs 0760–0764). `beam_only_on_phoenix` and the new `call_trace_beside_held_callers` passed 20 of 20 full gated suites at load 3–58 (main in the same window: `beam_only_on_phoenix` 4 of 8 failed); Watches checked at its minimum height in both themes (`docs/demo/img/dbg14-watches-*.png`) · **Crates:** `helper/` (`iridis_dbg_*`, `iridis_dbg_trace.erl`), `ide-debug`, `ide-ui` (`debug_ui/`)
 
 **Scope:**
 - **The regression:** `beam_elixir::beam_only_on_phoenix` fails with "held b got its reply". A caller held by DBG-07's "hold the waiting caller" is not released after resume.

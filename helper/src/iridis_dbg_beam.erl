@@ -83,14 +83,8 @@ after_request(Req, Bps) when element(1, Req) =:= set_breakpoint;
                              element(1, Req) =:= set_pending;
                              element(1, Req) =:= clear_pending;
                              element(1, Req) =:= arm_pending ->
-    case erlang:whereis(iridis_dbg_watch) of
-        W when is_pid(W) ->
-            Targets = lists:usort([T || _ := #{scope := {message, T, _, _}} <- Bps]),
-            W ! {targets, Targets},
-            ok;
-        _ ->
-            ok
-    end;
+    %% Synchronous: the request is answered once the targets are traced (ADR 0762).
+    iridis_dbg_watch:targets(lists:usort([T || _ := #{scope := {message, T, _, _}} <- Bps]));
 after_request(_, _) ->
     ok.
 

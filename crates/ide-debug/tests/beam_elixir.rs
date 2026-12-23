@@ -41,6 +41,9 @@ use ide_debug::wire::{
     BeamOptions, BreakpointOptions, HitCount, HitMode, MessageTarget, ProcId, Scope,
 };
 use ide_runtime::helper::TermTree;
+use ide_runtime::helper::live::{
+    CallLog, CallResult, StopReason as TraceStop, TraceSpec, TraceState,
+};
 use phoenix::*;
 
 const LAB: &str = "lib/shop/beam_lab.ex";
@@ -171,6 +174,189 @@ fn beam_only_on_phoenix() {
     assert_eq!(snap.stats.decode_errors, 0);
 }
 
+/// DBG-14: a C-20 call trace and a DBG-07 hold at the same time, with the raise session
+/// on. Two call traces (each its own trace session, in C-20's engine) record the callers'
+/// `Cart.add/2` and the cart's `handle_call/3` while the cart is paused and its callers are
+/// held past their timeout; stopping one trace leaves the callers held; once the cart
+/// resumes, both callers get their reply and the other trace has their returns. Raise
+/// notices still come after both traces stop (no session cleared another's patterns).
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn call_trace_beside_held_callers() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("hold-trace");
+    let (s, _ui) = start(&shop().dir);
+    s.bind_session(vm.session()).unwrap();
+    let snap = attached(&s);
+    assert!(snap.features.has(Feature::HoldCallers));
+    let opts = BeamOptions {
+        break_on_raise: true,
+        ..BeamOptions::default()
+    };
+    s.set_beam_options(opts).unwrap();
+    until(&s, "options", |snap| snap.beam.applied == Some(opts));
+    let cart = pid_of(&vm.cmd("beam cart_start nil"), "cart");
+
+    // Breakpoints first: instrumenting the cart reloads it. A second one, never hit, keeps
+    // it instrumented when the scoped one is cleared (no reload under the traces).
+    let file = source(LAB);
+    let (add_line, keep_line) = (line_of(LAB, "add"), line_of(LAB, "crash"));
+    s.set_breakpoint(&file, keep_line, &module_of(LAB, keep_line), Scope::Any)
+        .unwrap();
+    s.set_breakpoint(
+        &file,
+        add_line,
+        &module_of(LAB, add_line),
+        Scope::Message {
+            target: MessageTarget::Name(CART.into()),
+            pattern: "{:add, \"b\"}".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        resolved(&s, LAB, add_line),
+        (Status::Verified, Some(add_line))
+    );
+    assert_eq!(resolved(&s, LAB, keep_line).0, Status::Verified);
+
+    let client = vm.run.client().unwrap();
+    let project = &shop().project;
+    let trace = |function: &str, arity: u8| {
+        let mut spec = TraceSpec::new(CART, Some(function));
+        spec.arity = Some(arity);
+        spec.max_time = Duration::from_secs(120);
+        client.trace_start(project, &spec).unwrap().wait().unwrap()
+    };
+    let t_add = trace("add", 2);
+    let t_call = trace("handle_call", 3);
+    let read = |id: u64| {
+        let mut log = CallLog::new(id);
+        loop {
+            let page = client
+                .trace_read(id, log.rev, 1000, Duration::ZERO)
+                .unwrap()
+                .wait()
+                .unwrap();
+            let more = page.more;
+            log.apply(page);
+            if !more {
+                return log;
+            }
+        }
+    };
+
+    vm.cmd("beam call {\"a\", 5000}");
+    assert_eq!(wait_result(&mut vm, "a"), "ok");
+    let b = pid_of(&vm.cmd("beam call {\"b\", 5000}"), "caller");
+    let p = stop_of(&s, "the cart handling {:add, \"b\"}", |p| same(p, cart));
+    let h = p.handle;
+    s.clear_breakpoint(&file, add_line).unwrap();
+    let c = pid_of(&vm.cmd("beam call {\"c\", 5000}"), "caller");
+    s.callers(vec![h]).unwrap();
+    until(&s, "b and c call the paused cart", |snap| {
+        snap.beam.callers.as_ref().is_some_and(|(m, _)| {
+            m.servers
+                .first()
+                .is_some_and(|sv| m.callers_of(sv).len() >= 2)
+        })
+    });
+    s.hold_callers(h, true).unwrap();
+    until(&s, "held", |snap| snap.beam.holds(h.pid));
+
+    // Stopping a call trace while callers are held does not release them.
+    let stopped = client.trace_stop(t_call.id).unwrap().wait().unwrap();
+    assert_eq!(stopped.state, TraceState::Stopped);
+    std::thread::sleep(Duration::from_millis(5500));
+    assert_eq!(result(&mut vm, "b"), "pending");
+    assert_eq!(result(&mut vm, "c"), "pending");
+    s.callers(vec![h]).unwrap();
+    let snap = until(&s, "still held", |snap| {
+        snap.beam.callers.as_ref().is_some_and(|(m, _)| {
+            m.servers.first().is_some_and(|sv| {
+                let cs = m.callers_of(sv);
+                cs.len() >= 2 && cs.iter().all(|x| x.held)
+            })
+        })
+    });
+    assert!(snap.beam.holds(h.pid));
+    let t_release = Instant::now();
+    s.resume(h).unwrap();
+    assert_eq!(wait_result(&mut vm, "b"), "ok", "held b got its reply");
+    assert_eq!(wait_result(&mut vm, "c"), "ok", "held c got its reply");
+    let release_ms = t_release.elapsed().as_secs_f64() * 1e3;
+
+    // The running trace has a's, b's and c's calls, each returned :ok; b's and c's took
+    // their hold.
+    let deadline = Instant::now() + W;
+    let log = loop {
+        let log = read(t_add.id);
+        let done = log.entries.len() >= 3
+            && log
+                .entries
+                .iter()
+                .all(|e| matches!(e.result, CallResult::Returned(_)));
+        if done || Instant::now() >= deadline {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let calls: Vec<String> = log
+        .entries
+        .iter()
+        .map(|e| format!("{} {:?} {:?}", e.args, e.result, e.duration))
+        .collect();
+    assert_eq!(log.entries.len(), 3, "{calls:#?}");
+    for (e, who) in log.entries.iter().zip(["a", "b", "c"]) {
+        assert!(e.args.contains(&format!("\"{who}\"")), "{calls:#?}");
+        assert!(
+            matches!(&e.result, CallResult::Returned(r) if r.contains("ok")),
+            "{calls:#?}"
+        );
+    }
+    for (e, who) in [(&log.entries[1], b), (&log.entries[2], c)] {
+        assert_eq!((e.pid.id, e.pid.serial), who, "{calls:#?}");
+        assert!(
+            e.duration.is_some_and(|d| d >= Duration::from_secs(5)),
+            "held past the timeout: {calls:#?}"
+        );
+    }
+    assert_eq!(log.last.as_ref().unwrap().state, TraceState::Running);
+    // The stopped trace kept what it had: a's call, and b's, which it saw begin.
+    let calls_log = read(t_call.id);
+    let last = calls_log.last.as_ref().unwrap();
+    assert_eq!(
+        (last.state, last.reason),
+        (TraceState::Stopped, Some(TraceStop::Stopped))
+    );
+    assert_eq!(calls_log.entries.len(), 2, "{:#?}", calls_log.entries);
+    assert!(matches!(&calls_log.entries[0].result, CallResult::Returned(r) if r.contains("reply")));
+    assert!(calls_log.entries[1].args.contains("\"b\""));
+    assert_eq!(calls_log.entries[1].result, CallResult::Pending);
+    let snap = s.snapshot();
+    assert!(!snap.beam.holds(h.pid));
+
+    // The raise session still has its patterns: a notice from a module it armed.
+    client.trace_stop(t_add.id).unwrap().wait().unwrap();
+    vm.cmd("beam load_other nil");
+    let before = s.snapshot().beam.notices.len();
+    vm.cmd("beam other 7");
+    until(&s, "a raise notice after the traces stopped", |snap| {
+        snap.beam.notices[before.min(snap.beam.notices.len())..]
+            .iter()
+            .any(|n| matches!(&n.kind, NoticeKind::Raised(r) if r.message.is_some_and(|m| r.text.get(m) == "other 7")))
+    });
+    eprintln!(
+        "ok  call traces beside held callers: both replies {release_ms:.0} ms after resume, \
+         b's add/2 took {:?}; load {}",
+        log.entries[1].duration.unwrap(),
+        load()
+    );
+    s.set_beam_options(BeamOptions::default()).unwrap();
+    s.clear_breakpoint(&file, keep_line).unwrap();
+}
+
 /// An Agent's closure on the caller's own line: the message scope stops the Agent handling
 /// `{:get, _}` and lets the caller (which runs the same line first) pass.
 fn agent_scope(s: &DebugSession, vm: &mut Vm) {
@@ -273,6 +459,21 @@ fn callers_mailbox_and_hold(s: &DebugSession, vm: &mut Vm, cart: (u32, u32)) -> 
     let h = p.handle;
     s.clear_breakpoint(&file, line).unwrap();
     let c = pid_of(&vm.cmd("beam call {\"c\", 5000}"), "caller");
+    // c's process calls after the command returns (later under load): wait until its call
+    // is queued, then 400 ms, so both callers have waited at least that long.
+    let deadline = Instant::now() + W;
+    loop {
+        s.mailbox(h, 0, 50).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        if s.snapshot()
+            .beam
+            .mailbox(h.pid)
+            .is_some_and(|m| m.total >= 1)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "c's call never queued");
+    }
     std::thread::sleep(Duration::from_millis(400));
 
     let t_ask = Instant::now();

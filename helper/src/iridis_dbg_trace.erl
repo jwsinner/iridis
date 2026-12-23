@@ -23,7 +23,7 @@
 %%             runs (`on_load`, every function), so a raise right after a lazy load or a
 %%             reload is seen; the module's first event (or the tick) narrows it to its own
 %%             raising functions, or untraces it when it is not the project's (DBG-13,
-%%             ADR 0651).
+%%             ADR 0651), keeping those traced throughout (DBG-14, ADR 0764).
 %%
 %%   calls     (C-20, ADRs 0642, 0643) one session per call trace: meta patterns on the
 %%             traced functions (no process flags: setting `call` on every process cost every
@@ -258,14 +258,15 @@ arm(#h{tick = undefined} = H) ->
 arm(H) ->
     H.
 
-%% Call trace events (tagged with their trace's Id), then the history's: they are the bulk.
+%% Call trace events, then the history's: they are the bulk. Which session sent an event is
+%% told by its shape, never guessed (DBG-14, ADR 0761): call traces' meta events carry
+%% `{Mega, Sec, Micro}` timestamps (and calls their trace's Id), the history's are integers
+%% (`monotonic_timestamp`), and raise notices have none (`{trace, ...}`).
 handle({trace_ts, Pid, call, {M, F, Args}, {Id, Caller}, Ts}, H) when is_integer(Id) ->
     calls_guard(calls_call(Id, Pid, {M, F, length(Args)}, Args, Caller, Ts, H));
-handle({trace_ts, Pid, return_from, MFA, Value, Ts}, #h{stacks = St} = H)
-  when is_map_key(Pid, St) ->
+handle({trace_ts, Pid, return_from, MFA, Value, Ts}, H) when is_tuple(Ts) ->
     calls_guard(calls_return(Pid, MFA, {return, Value}, Ts, H));
-handle({trace_ts, Pid, exception_from, MFA, {Class, Value}, Ts}, #h{stacks = St} = H)
-  when is_map_key(Pid, St) ->
+handle({trace_ts, Pid, exception_from, MFA, {Class, Value}, Ts}, H) when is_tuple(Ts) ->
     calls_guard(calls_return(Pid, MFA, {exception, Class, Value}, Ts, H));
 handle({trace_ts, Pid, call, {M, F, Args}, Ts}, H) ->
     history(Pid, Ts, call, {M, F, length(Args)}, Args, H);
@@ -355,7 +356,7 @@ event(Kind, Map, #h{owner = Owner, agent = Agent}) ->
     ok.
 
 shutdown(H) ->
-    _ = crash_off(H),
+    _ = H#h.crash andalso crash_off(H),
     [?TRY(trace:session_destroy(S)) || S <- [H#h.hist, H#h.raise], S =/= undefined],
     [?TRY(trace:session_destroy(S)) || #{session := S} <- maps:values(H#h.calls),
                                         S =/= undefined],
@@ -672,8 +673,8 @@ classify(M, Md5, #h{cache = Cache} = H) ->
     end.
 
 %% Only the uninstrumented project module's own raising functions stay traced (not those
-%% that loop by tail calls or return too often). Everything else is untraced first: the
-%% loader may have traced every function.
+%% that loop by tail calls or return too often). Everything else is untraced, after the
+%% kept ones are traced: the loader may have traced every function.
 raise_narrow(M, Md5, Project, An, H) ->
     S = H#h.raise,
     Keep = case {Project andalso not instrumented(M), An} of
@@ -682,9 +683,33 @@ raise_narrow(M, Md5, Project, An, H) ->
                _ ->
                    []
            end,
-    _ = ?TRY(trace:function(S, {M, '_', '_'}, false, [local])),
-    [?TRY(trace:function(S, {M, F, A}, ?RAISE_MS, [local])) || {F, A} <- Keep],
+    narrow_patterns(S, M, Keep),
     H#h{raise_mods = (H#h.raise_mods)#{M => {Md5, Keep}}}.
+
+%% Never a moment with a kept function untraced (DBG-14, ADR 0764): untracing the module and
+%% then tracing the kept ones again left them untraced for as long as the second call took
+%% (it waits for every scheduler), and a raise in that window had no notice. So the kept
+%% functions are traced first and the others untraced one by one, only those still traced
+%% (the loader's on_load pattern traced them all). Nothing to keep: the module at once.
+narrow_patterns(S, M, []) ->
+    _ = ?TRY(trace:function(S, {M, '_', '_'}, false, [local])),
+    ok;
+narrow_patterns(S, M, Keep) ->
+    [?TRY(trace:function(S, {M, F, A}, ?RAISE_MS, [local])) || {F, A} <- Keep],
+    Fs = case ?TRY(erlang:get_module_info(M, functions)) of
+             L when is_list(L) -> L;
+             _ -> []
+         end,
+    [?TRY(trace:function(S, {M, F, A}, false, [local]))
+     || {F, A} <- Fs -- Keep, traced(S, {M, F, A})],
+    ok.
+
+traced(S, MFA) ->
+    case ?TRY(trace:info(S, MFA, traced)) of
+        {traced, local} -> true;
+        {traced, global} -> true;
+        _ -> false
+    end.
 
 %% A traced function returned normally: counted; one that returns too often is untraced.
 returned({M, F, A} = MFA, H0) ->
@@ -763,7 +788,7 @@ crash_on(H) ->
     H#h{crash = true}.
 
 crash_off(H) ->
-    _ = iridis_dbg_crash:remove(),
+    _ = iridis_dbg_crash:remove(self()),
     H#h{crash = false}.
 
 %% A report from the logger handler (sent from the crashing process, before it exits).
@@ -1070,7 +1095,8 @@ caller_view(_) ->
     undefined.
 
 %% A return or exception of a traced call: the innermost awaited call of the process (calls
-%% nest strictly: traced returns keep their frames). Not one of ours: the history's.
+%% nest strictly: traced returns keep their frames). One with no awaited call (its trace
+%% stopped, or its process's stack was dropped) is nobody's.
 calls_return(Pid, MFA, Result, Ts, H) ->
     case maps:get(Pid, H#h.stacks, []) of
         [{Id, MFA, Seq, T0} | Rest] ->
@@ -1099,10 +1125,7 @@ calls_return(Pid, MFA, Result, Ts, H) ->
                 _ -> H1
             end;
         _ ->
-            case Result of
-                {return, V} -> history(Pid, Ts, return, MFA, V, H);
-                {exception, Class, V} -> history(Pid, Ts, exception, MFA, {Class, V}, H)
-            end
+            H
     end.
 
 result_view({return, V}, Bytes) ->

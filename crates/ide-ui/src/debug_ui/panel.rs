@@ -16,7 +16,9 @@
 //! Before a debug run the panel is an empty state that starts one, or says why it cannot
 //! (OTP older than 29, an untrusted folder, a run without the debugger).
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -49,6 +51,22 @@ const CHEVRON_W: Pixels = px(14.);
 /// Widest an expression is drawn before its value (watches, the console).
 const EXPR_W: Pixels = px(260.);
 
+/// The heights [`DebugPanel::fitted_empty`] decides by, from the last layout.
+#[derive(Default)]
+struct EmptyFit {
+    /// The box the empty state fills.
+    space: Cell<Pixels>,
+    /// The full empty state's own height (0 until first laid out).
+    need: Cell<Pixels>,
+}
+
+impl EmptyFit {
+    fn full(&self) -> bool {
+        let need = self.need.get();
+        need <= Pixels::ZERO || self.space.get() >= need
+    }
+}
+
 /// See the module docs.
 pub struct DebugPanel {
     service: Entity<DebugService>,
@@ -65,6 +83,9 @@ pub struct DebugPanel {
     eval_input: Entity<InputState>,
     /// The Watches tab's field.
     watch_input: Entity<InputState>,
+    /// The tab body's empty-state box and its full content's height, as last laid out
+    /// (DBG-14, ADR 0763): a box too short for the full one shows its one-row form.
+    empty_fit: Rc<EmptyFit>,
     focus: FocusHandle,
     _sub: Subscription,
     _inputs: Vec<Subscription>,
@@ -131,6 +152,7 @@ impl DebugPanel {
             transcript_seen: 0,
             eval_input,
             watch_input,
+            empty_fit: Rc::default(),
             focus: cx.focus_handle(),
             _sub: sub,
             _inputs: inputs,
@@ -1192,38 +1214,114 @@ impl DebugPanel {
         strip
     }
 
+    /// A tab body's empty state, fitted to its box (DBG-14, ADR 0763): the full one when it
+    /// fits, else one row (the title and `short`, the text in its tooltip), so a short panel
+    /// never draws it over the fields below. Both
+    /// heights come from the last layout; a change that flips the choice redraws once.
+    fn fitted_empty(
+        &self,
+        icon_name: Icon,
+        title: &str,
+        body: &str,
+        short: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fit = self.empty_fit.clone();
+        let full = fit.full();
+        let panel = cx.entity().downgrade();
+        // Notified after this frame when the choice the new heights give differs.
+        let watch = move |fit: &EmptyFit, cx: &mut App| {
+            if fit.full() != full {
+                let panel = panel.clone();
+                cx.defer(move |cx| {
+                    panel.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        };
+        let space = {
+            let (fit, watch) = (fit.clone(), watch.clone());
+            canvas(
+                move |bounds, _, cx| {
+                    fit.space.set(bounds.size.height);
+                    watch(&fit, cx);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+        let content = if full {
+            let need = canvas(
+                move |bounds, _, cx| {
+                    fit.need.set(bounds.size.height);
+                    watch(&fit, cx);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(
+                    ui::empty_state_content(icon_name, title.to_owned(), body.to_owned(), cx)
+                        .relative()
+                        .flex_none()
+                        .child(need),
+                )
+                .into_any_element()
+        } else {
+            let tip: SharedString = format!("{title}\n\n{body}").into();
+            ui::empty_state_row(icon_name, title.to_owned(), short.to_owned(), cx)
+                .id("dbg-empty-row")
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element()
+        };
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(space)
+            .child(content)
+            .into_any_element()
+    }
+
     fn tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.service.read(cx).tab;
         if let Some(body) = self.beam_tab_body(tab, cx) {
             return body;
         }
         let s = self.service.read(cx);
-        let empty = |icon_name: Icon, title: &str, body: &str, cx: &App| {
-            ui::empty_state(icon_name, title.to_owned(), body.to_owned(), cx).into_any_element()
-        };
         match tab {
             Tab::Variables => {
                 if s.selected().is_none() {
-                    return empty(
+                    return self.fitted_empty(
                         Icon::new(Lucide::Variable),
                         "No Process Selected",
                         "Variables of the selected frame show here, named as in your code.",
+                        "Select a paused process",
                         cx,
                     );
                 }
                 if s.loading_vars() {
-                    return empty(
+                    return self.fitted_empty(
                         Icon::new(IconName::LoaderCircle),
                         "Reading Variables…",
                         "Asked the paused process's frame for its variables.",
+                        "Asked the frame",
                         cx,
                     );
                 }
                 if s.tree.rows.is_empty() {
-                    return empty(
+                    return self.fitted_empty(
                         Icon::new(Lucide::Variable),
                         "No Variables",
                         "This frame has no bound variables at this line.",
+                        "None bound at this line",
                         cx,
                     );
                 }
@@ -1243,10 +1341,11 @@ impl DebugPanel {
             Tab::Breakpoints => {
                 let n = s.snap.breakpoints.len();
                 if n == 0 {
-                    return empty(
+                    return self.fitted_empty(
                         Icon::new(Lucide::CircleDot),
                         "No Breakpoints",
                         "Click the gutter beside a line number to set one.",
+                        "Click the gutter to set one",
                         cx,
                     );
                 }
@@ -1264,22 +1363,25 @@ impl DebugPanel {
             }
             Tab::Watches => self.watches_body(cx),
             Tab::Console => self.console_body(cx),
-            Tab::Mailbox => empty(
+            Tab::Mailbox => self.fitted_empty(
                 Icon::new(IconName::Inbox),
                 "Mailbox",
                 "Messages waiting for the paused process, with their senders, plus its links and monitors. Available while debugging, when the engine reports it.",
+                "Available while debugging",
                 cx,
             ),
-            Tab::Callers => empty(
+            Tab::Callers => self.fitted_empty(
                 Icon::new(Lucide::PhoneIncoming),
                 "Waiting Callers",
                 "Processes blocked in a call to the paused process, and how long until their call times out. Available while debugging, when the engine reports it.",
+                "Available while debugging",
                 cx,
             ),
-            Tab::History => empty(
+            Tab::History => self.fitted_empty(
                 Icon::new(Lucide::Clock),
                 "Call History",
                 "The calls and returns that led to this stop. Available while debugging, when the engine records them.",
+                "Available while debugging",
                 cx,
             ),
         }
@@ -1484,15 +1586,14 @@ impl DebugPanel {
                 .sum::<usize>();
         let version = s.console.version;
         if entries == 0 {
-            return ui::empty_state(
+            return self.fitted_empty(
                 Icon::new(IconName::SquareTerminal),
-                "Console".to_owned(),
+                "Console",
                 "Expressions you evaluate below, with their results, and the messages of log \
-                 points (right-click a breakpoint to add one)."
-                    .to_owned(),
+                 points (right-click a breakpoint to add one).",
+                "Evaluate an expression below",
                 cx,
-            )
-            .into_any_element();
+            );
         }
         if version != self.transcript_seen {
             self.transcript_seen = version;
@@ -1748,20 +1849,22 @@ impl DebugPanel {
         let n = watches + watch_subs(s).iter().sum::<usize>();
         let why = s.eval_blocked();
         let list: AnyElement = if watches == 0 {
-            ui::empty_state(
+            self.fitted_empty(
                 Icon::new(IconName::Eye),
-                "No Watches".to_owned(),
+                "No Watches",
                 "Add an expression below: it is evaluated in the top frame of every process \
-                 that pauses, without touching the process."
-                    .to_owned(),
+                 that pauses, without touching the process.",
+                "Add an expression below",
                 cx,
             )
-            .into_any_element()
         } else {
+            // Clipped: in a short panel the rows scroll under their own edge, never over the
+            // field below (DBG-14).
             div()
                 .relative()
                 .flex_1()
                 .min_h_0()
+                .overflow_hidden()
                 .child(
                     uniform_list("dbg-watches", n, cx.processor(Self::render_watches))
                         .size_full()
@@ -1776,25 +1879,34 @@ impl DebugPanel {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().flex().flex_col().child(list))
-            .children(why.map(|w| {
+            // The field under a divider: rows scroll under the line, not into the field.
+            .child(
                 div()
                     .flex_none()
                     .flex()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .px(space::S2)
-                    .pb(space::S1)
-                    .text_small()
-                    .text_color(p.text_muted)
-                    .child(Icon::new(IconName::Info).size(icon::XS))
-                    .child(div().flex_1().min_w_0().truncate().child(w))
-            }))
-            .child(
-                div().flex_none().px(space::S2).pb(space::S1).child(
-                    Input::new(&self.watch_input)
-                        .small()
-                        .prefix(Icon::new(IconName::Plus).xsmall()),
-                ),
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .pt(space::S1)
+                    .children(why.map(|w| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .px(space::S2)
+                            .pb(space::S1)
+                            .text_small()
+                            .text_color(p.text_muted)
+                            .child(Icon::new(IconName::Info).size(icon::XS))
+                            .child(div().flex_1().min_w_0().truncate().child(w))
+                    }))
+                    .child(
+                        div().px(space::S2).pb(space::S1).child(
+                            Input::new(&self.watch_input)
+                                .small()
+                                .prefix(Icon::new(IconName::Plus).xsmall()),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -2110,7 +2222,15 @@ impl Render for DebugPanel {
             .flex()
             .flex_col()
             .child(tabs)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
             .child(console);
         root.child(
             div()
@@ -2121,5 +2241,24 @@ impl Render for DebugPanel {
                 .child(frames)
                 .child(right),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EmptyFit;
+    use gpui_kit::px;
+
+    /// Unmeasured, the full empty state is drawn (and measured); then it stays only while
+    /// its box holds it (DBG-14).
+    #[test]
+    fn empty_state_fits_its_box() {
+        let fit = EmptyFit::default();
+        assert!(fit.full(), "unmeasured: full");
+        fit.need.set(px(180.));
+        fit.space.set(px(40.));
+        assert!(!fit.full(), "a short box: one row");
+        fit.space.set(px(180.));
+        assert!(fit.full(), "room for it: full");
     }
 }

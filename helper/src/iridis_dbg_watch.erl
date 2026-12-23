@@ -19,13 +19,20 @@
 %% resumes, after 30 s at the latest, when the hold is turned off, or when this process
 %% exits (the VM undoes a dead process's suspensions).
 %%
+%% "Their reply arrives" means the reply itself (or the server's 'DOWN') is in the caller's
+%% mailbox: the call's monitor reference is taken when the caller is suspended (from the
+%% `'$gen_call'` the server received, or from the caller's `gen:do_call/4` frame), so the
+%% answer does not depend on when this process hears that the server resumed. The server
+%% runs (and may reply) before then: a mailbox length taken at the resume could already
+%% count the reply, and the caller stayed suspended for 30 s (DBG-14, ADR 0760).
+%%
 %% OTP 29+ only (the agent starts it); compiled with OTP 27.
 -module(iridis_dbg_watch).
 
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([start/2, init/3, handling/1, callers/4]).
+-export([start/2, init/3, handling/1, targets/1, callers/4]).
 
 -define(NAME, iridis_dbg_watch).
 -define(TICK_MS, 1000).
@@ -34,6 +41,8 @@
 -define(RELEASE_MS, 30000).
 %% Answer for the message being handled, at a hit (the agent waits this long at most).
 -define(HANDLING_MS, 250).
+%% Longest a breakpoint request waits for its targets to be armed (then it answers anyway).
+-define(TARGETS_MS, 5000).
 -define(MAX_ARRIVALS, 10000).
 -define(MAX_MAILBOX_READ, 50000).
 -define(CALLBACKS, [{handle_call, 3}, {handle_cast, 2}, {handle_info, 2}]).
@@ -46,7 +55,10 @@
     paused = #{} :: map(),
     %% Caller => Server: suspended by us
     held = #{} :: map(),
-    %% Caller => #{server, base => queue length, until => ms}: held, server resumed
+    %% Caller => #{ref => call monitor reference | undefined, seen => mailbox length}: what a
+    %% caller suspended by us waits for, and how much of its mailbox has been searched
+    waits = #{} :: map(),
+    %% Caller => #{server, until => ms}: held, server resumed
     releasing = #{} :: map(),
     %% Message-scope targets as the breakpoints name them
     targets = [] :: list(),
@@ -93,6 +105,27 @@ init(Agent, Secret, {Parent, Ref}) ->
             ok
     end.
 
+%% Arms the message-scope targets and returns once they are traced (DBG-14, ADR 0762):
+%% the agent answers a breakpoint request after this, so a breakpoint shown as set is in
+%% force for the next message. Setting trace patterns waits for every scheduler, which took
+%% up to 0.4 s under heavy load; a hit meanwhile found nothing traced and did not stop.
+-spec targets(list()) -> ok.
+targets(Targets) ->
+    case erlang:whereis(?NAME) of
+        W when is_pid(W) ->
+            Ref = erlang:monitor(process, W),
+            W ! {targets, Targets, self(), Ref},
+            receive
+                {iridis_dbg_targets, Ref} -> erlang:demonitor(Ref, [flush]), ok;
+                {'DOWN', Ref, process, W, _} -> ok
+            after ?TARGETS_MS ->
+                erlang:demonitor(Ref, [flush]),
+                ok
+            end;
+        _ ->
+            ok
+    end.
+
 %% The message Pid is handling (the first argument of its last callback), asked at a hit.
 -spec handling(pid()) -> {ok, term()} | none.
 handling(Pid) ->
@@ -119,8 +152,8 @@ loop(W0) ->
             end
     end.
 
-handle({trace, Server, 'receive', {'$gen_call', {Caller, _}, _}}, W) when is_pid(Caller) ->
-    arrived(Server, Caller, W);
+handle({trace, Server, 'receive', {'$gen_call', {Caller, Tag}, _}}, W) when is_pid(Caller) ->
+    arrived(Server, Caller, Tag, W);
 handle({trace, Pid, call, {_M, F, A}, Msg}, #w{tracked = T} = W) when is_map_key(Pid, T) ->
     case lists:member({F, A}, ?CALLBACKS) of
         true ->
@@ -170,12 +203,14 @@ handle({resumed, Pid}, W) ->
     {Mine, Others} = maps:fold(fun(C, S, {M, O}) when S =:= Pid -> {[C | M], O};
                                   (C, S, {M, O}) -> {M, O#{C => S}}
                                end, {[], #{}}, W#w.held),
-    Rel = maps:from_list([{C, #{server => Pid, base => queue_len(C),
-                                until => Now + ?RELEASE_MS}} || C <- Mine]),
-    arm_poll(W#w{paused = maps:remove(Pid, W#w.paused), held = Others,
-                 releasing = maps:merge(W#w.releasing, Rel)});
-handle({targets, Ts}, W) ->
-    sync_targets(W#w{targets = Ts});
+    Rel = maps:from_list([{C, #{server => Pid, until => Now + ?RELEASE_MS}} || C <- Mine]),
+    %% The server already runs: replies that came first release their callers now.
+    arm_poll(release_due(W#w{paused = maps:remove(Pid, W#w.paused), held = Others,
+                             releasing = maps:merge(W#w.releasing, Rel)}));
+handle({targets, Ts, ReplyTo, Ref}, W) ->
+    W1 = sync_targets(W#w{targets = Ts}),
+    ReplyTo ! {iridis_dbg_targets, Ref},
+    W1;
 handle({callers, Servers, ReplyTo, Tag}, W) ->
     Snap = [{S, maps:get(S, W#w.paused, undefined)} || S <- Servers],
     _ = spawn(?MODULE, callers, [Snap, W#w.held, W#w.secret, {ReplyTo, Tag}]),
@@ -183,7 +218,7 @@ handle({callers, Servers, ReplyTo, Tag}, W) ->
 handle({hold, Server, true, ReplyTo, Tag}, W) ->
     case maps:find(Server, W#w.paused) of
         {ok, P} ->
-            W1 = lists:foldl(fun(C, Acc) -> hold(Server, C, Acc) end,
+            W1 = lists:foldl(fun(C, Acc) -> hold(Server, C, undefined, Acc) end,
                              W#w{paused = (W#w.paused)#{Server := P#{hold := true}}},
                              callers_of(Server)),
             reply(ReplyTo, Tag, {ok, #{pid => Server, hold => true,
@@ -218,7 +253,7 @@ reply(ReplyTo, Tag, Result) ->
     ok.
 
 shutdown(W) ->
-    [?TRY(erlang:resume_process(C)) || C <- maps:keys(W#w.held) ++ maps:keys(W#w.releasing)],
+    [?TRY(erlang:resume_process(C)) || C <- maps:keys(W#w.waits)],
     _ = ?TRY(trace:session_destroy(W#w.session)),
     stop.
 
@@ -228,7 +263,7 @@ now_ms() ->
 %% ---------------------------------------------------------------------------------------
 %% Callers
 
-arrived(Server, Caller, W) ->
+arrived(Server, Caller, Tag, W) ->
     case maps:find(Server, W#w.paused) of
         {ok, #{arrivals := A, hold := Hold} = P} ->
             A1 = case is_map_key(Caller, A) orelse map_size(A) >= ?MAX_ARRIVALS of
@@ -237,24 +272,80 @@ arrived(Server, Caller, W) ->
                  end,
             W1 = W#w{paused = (W#w.paused)#{Server := P#{arrivals := A1}}},
             case Hold of
-                true -> hold(Server, Caller, W1);
+                true -> hold(Server, Caller, call_ref(Tag), W1);
                 false -> W1
             end;
         error ->
             W
     end.
 
-hold(Server, Caller, W) ->
+%% Suspends Caller, noting what its reply will look like: Ref, the call's monitor reference
+%% (known from the `'$gen_call'` the server received), or read from its `gen:do_call/4` frame.
+hold(Server, Caller, Ref0, W) ->
     case is_map_key(Caller, W#w.held) orelse Caller =:= self() orelse Caller =:= W#w.agent
          orelse Caller =:= Server of
         true ->
             W;
         false ->
             case ?TRY(erlang:suspend_process(Caller)) of
-                true -> W#w{held = (W#w.held)#{Caller => Server}};
-                _ -> W
+                true ->
+                    Ref = case Ref0 of
+                              undefined -> frame_ref(Caller);
+                              _ -> Ref0
+                          end,
+                    Wait = #{ref => Ref, seen => queue_len(Caller)},
+                    W#w{held = (W#w.held)#{Caller => Server},
+                        waits = (W#w.waits)#{Caller => Wait}};
+                _ ->
+                    W
             end
     end.
+
+%% A `'$gen_call'` tag's monitor reference: `[alias | Mref]` (OTP 24+, with a timeout) or
+%% `Mref` (`infinity`).
+call_ref([alias | Ref]) when is_reference(Ref) -> Ref;
+call_ref(Ref) when is_reference(Ref) -> Ref;
+call_ref(_) -> undefined.
+
+%% The monitor reference live in a caller's `gen:do_call/4` frame (its only reference: the
+%% others are the timeout, the server and nils), or undefined.
+frame_ref(C) ->
+    case iridis_dbg_step:stack(C, 4) of
+        {ok, Stack} ->
+            case [[R || {value, R} <- Slots, is_reference(R)]
+                  || {_, #{function := {gen, do_call, 4}}, #{slots := Slots}} <- Stack] of
+                [[R] | _] -> R;
+                _ -> undefined
+            end;
+        error ->
+            undefined
+    end.
+
+%% Whether a held caller's reply (or its server's 'DOWN') is in its mailbox: true, false
+%% (with what was searched) or gone. The mailbox is read only when it grew. A caller whose
+%% call is unknown goes on any message that came after it was suspended.
+replied(C, #{ref := Ref, seen := Seen} = Wait) ->
+    case queue_len(C) of
+        undefined -> gone;
+        N when not is_integer(Seen); N =< Seen -> {false, Wait};
+        _ when Ref =:= undefined -> true;
+        N when N > ?MAX_MAILBOX_READ -> true;
+        N ->
+            case ?TRY(erlang:process_info(C, messages)) of
+                {messages, Ms} ->
+                    case lists:any(fun(M) -> is_reply(M, Ref) end, Ms) of
+                        true -> true;
+                        false -> {false, Wait#{seen := N}}
+                    end;
+                _ ->
+                    gone
+            end
+    end.
+
+is_reply({[alias | Ref], _}, Ref) -> true;
+is_reply({Ref, _}, Ref) -> true;
+is_reply({'DOWN', Ref, process, _, _}, Ref) -> true;
+is_reply(_, _) -> false.
 
 held_of(Server, W) ->
     [C || C := S <- W#w.held, S =:= Server].
@@ -263,26 +354,28 @@ release_server(Server, W) ->
     {Mine, Others} = maps:fold(fun(C, S, {M, O}) when S =:= Server -> {[C | M], O};
                                   (C, S, {M, O}) -> {M, O#{C => S}}
                                end, {[], #{}}, W#w.held),
-    [?TRY(erlang:resume_process(C)) || C <- Mine],
-    Rel = maps:filter(fun(C, #{server := S}) ->
-                              S =/= Server orelse ?TRY(erlang:resume_process(C)) =:= error
-                      end, W#w.releasing),
-    W#w{held = Others, releasing = Rel}.
+    {Done, Rel} = maps:fold(fun(C, #{server := S}, {D, R}) when S =:= Server -> {[C | D], R};
+                               (C, V, {D, R}) -> {D, R#{C => V}}
+                            end, {[], #{}}, W#w.releasing),
+    [?TRY(erlang:resume_process(C)) || C <- Mine ++ Done],
+    W#w{held = Others, releasing = Rel, waits = maps:without(Mine ++ Done, W#w.waits)}.
 
 release_due(W) ->
     Now = now_ms(),
-    Rel = maps:filter(fun(C, #{base := Base, until := Until}) ->
-                              Release = case queue_len(C) of
-                                            undefined -> gone;
-                                            N -> N > Base orelse Now >= Until
-                                        end,
-                              case Release of
-                                  gone -> false;
-                                  true -> _ = ?TRY(erlang:resume_process(C)), false;
-                                  false -> true
-                              end
-                      end, W#w.releasing),
-    W#w{releasing = Rel}.
+    {Rel, Waits} =
+        maps:fold(fun(C, #{until := Until} = V, {R, Ws}) ->
+                          Wait = maps:get(C, Ws, #{ref => undefined, seen => undefined}),
+                          case replied(C, Wait) of
+                              gone ->
+                                  {R, maps:remove(C, Ws)};
+                              {false, Wait1} when Now < Until ->
+                                  {R#{C => V}, Ws#{C => Wait1}};
+                              _ ->
+                                  _ = ?TRY(erlang:resume_process(C)),
+                                  {R, maps:remove(C, Ws)}
+                          end
+                  end, {#{}, W#w.waits}, W#w.releasing),
+    W#w{releasing = Rel, waits = Waits}.
 
 arm_poll(#w{poll = undefined, releasing = R} = W) when map_size(R) > 0 ->
     W#w{poll = erlang:start_timer(?POLL_MS, self(), poll)};

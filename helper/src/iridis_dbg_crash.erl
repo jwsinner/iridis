@@ -18,7 +18,7 @@
 %% `catch Expr` is deprecated from OTP 29; the helper builds warning-free on 27 and later.
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
--export([install/2, remove/0, log/2, classify/2]).
+-export([install/2, remove/1, log/2, classify/2]).
 
 -define(ID, iridis_dbg_crash).
 
@@ -31,10 +31,15 @@ install(Tracer, Policy) ->
         Other -> {error, Other}
     end.
 
--spec remove() -> ok.
-remove() ->
-    _ = ?TRY(logger:remove_handler(?ID)),
-    ok.
+%% Removes the handler if Tracer installed it: a VM can run more than one recorder (the
+%% debugger's and C-20's, ADR 0642), and one that stops must not take the other's crash
+%% events with it (DBG-14, ADR 0761).
+-spec remove(pid()) -> ok.
+remove(Tracer) ->
+    case ?TRY(logger:get_handler_config(?ID)) of
+        {ok, #{config := #{tracer := Tracer}}} -> _ = ?TRY(logger:remove_handler(?ID)), ok;
+        _ -> ok
+    end.
 
 %% logger handler callback.
 -spec log(map(), map()) -> ok.
