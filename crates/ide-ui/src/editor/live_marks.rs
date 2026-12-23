@@ -60,8 +60,9 @@ pub struct EditorLive {
     pub(super) service: Option<Entity<LiveService>>,
     /// The editor whose buffer the shown result is for: an edit there closes the card.
     pub(super) result_tab: Option<EntityId>,
-    /// The result serial the squiggle was drawn for.
-    squiggled: Option<u64>,
+    /// The result serial and error range the squiggle was drawn for (a result first shows
+    /// as running, then as its error: both are drawn).
+    squiggled: Option<(u64, Option<Range<usize>>)>,
     /// The open trace popover: its trace and where it points.
     popover: Option<(u64, Point<Pixels>)>,
     rows: UniformListScrollHandle,
@@ -98,8 +99,9 @@ impl Editors {
             .as_ref()
             .and_then(|p| self.tabs.iter().find(|t| &t.path == p))
             .map(|t| t.state.entity_id());
-        if self.live.squiggled != serial || squiggle.is_none() {
-            self.live.squiggled = serial;
+        let key = serial.map(|n| (n, squiggle.clone()));
+        if self.live.squiggled != key {
+            self.live.squiggled = key;
             let danger = design::colors(cx).danger;
             for tab in &mut self.tabs {
                 let mine = path.as_ref() == Some(&tab.path);
@@ -316,12 +318,13 @@ impl Editors {
             return None;
         }
         let st = tab.state.read(cx);
-        let end = r.input.range.end.min(st.text().len());
-        let start = st
-            .value()
-            .get(..end)
-            .and_then(|t| t.rfind('\n'))
-            .map_or(0, |i| i + 1)
+        // The card hangs under the expression's last line (rope lookups: no copy of the
+        // buffer per frame).
+        let rope = st.text();
+        let end = r.input.range.end.min(rope.len());
+        let lt = ide_doc::ropey::LineType::LF;
+        let start = rope
+            .line_to_byte_idx(rope.byte_to_line_idx(end, lt), lt)
             .max(r.input.range.start);
         let b = st.range_to_bounds(&(start..end))?;
         let at = point(b.left(), b.bottom());

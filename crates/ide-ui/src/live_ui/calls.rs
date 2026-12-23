@@ -95,6 +95,14 @@ impl CallsPanel {
     pub fn select(&mut self, seq: u64, cx: &mut Context<Self>) {
         self.selected = Some(seq);
         self.follow = false;
+        let ix = self
+            .service
+            .read(cx)
+            .shown_trace()
+            .and_then(|t| t.log.entries.binary_search_by_key(&seq, |e| e.seq).ok());
+        if let Some(ix) = ix {
+            self.list.scroll_to_item(ix, ScrollStrategy::Center);
+        }
         cx.notify();
     }
 

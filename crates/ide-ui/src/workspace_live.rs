@@ -86,7 +86,13 @@ impl Workspace {
                     kind,
                     client: Some(r.client.clone()),
                     vm: r.serial,
-                    detail: r.node.clone().unwrap_or_default().into(),
+                    // A VM without distribution is `nonode@nohost`: say nothing then.
+                    detail: r
+                        .node
+                        .clone()
+                        .filter(|n| n != "nonode@nohost")
+                        .unwrap_or_default()
+                        .into(),
                     unavailable: None,
                     confirm: r.not_dev.clone(),
                     starting: false,
