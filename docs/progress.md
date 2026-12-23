@@ -1449,9 +1449,6 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Open:**
     - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
     - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
-    - Generate LiveView Resource allows Preview with no fields.
-    - After Undo of a module rename, Go to File may list the old path for a moment.
-    - The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
   - **Checks still to do** (not product limitations):
     - the 2-hour soak, to confirm that anonymous RSS stays in its 217–285 MiB band (live heap ~100 MiB) past 25 minutes; the journeys, crash cases and soak on the founder's Mac;
     - the flaky `ide-runtime` test `mix_events::tests::listener_receives_frames_for_its_keys_only` (ENOTCONN at load ~50; passes 5/5 alone), for C-20 or Q.
@@ -2433,12 +2430,6 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Open:**
     - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
     - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
-    - Generate LiveView Resource allows Preview with no fields.
-    - After Undo of a module rename, Go to File may list the old path for a moment.
-    - The generators' scratch mirror holds a copy of the project's `.env` and `config/*.secret.exs` for up to 14 days.
-    - Killing the IDE while the first Run Credo compiles the project's dependencies can leave Mix's half-written `deps/erlex/src/erlex_parser.erl`. Every later Run Credo then fails with "could not compile dependency :erlex" until `mix deps.compile erlex --force`. Repro: a copy of `crates/ide-mix/tests/data/lint_demo` with dependencies fetched but not compiled; Run Credo; kill the IDE about 1.5 s after `mix credo` starts; restart; Run Credo (C-22).
-    - The suspect card and TEST RESULTS show a FunctionClauseError's arguments unmasked, so a `password:` value appears in full. Repro: a test that calls a function with `%{password: "x"}` matching none of its clauses; Run Tests in Current File; F4 (O-02, O-01).
-    - Run Tests in the first 1–2 s after a trusted project opens only shows "Preparing the IDE's ExUnit formatter" and drops the request, so it must be run again. Repro: open `fixtures/library` trusted and run Run All Tests at once (D-01).
   - **No protected-file changes are proposed.**
 
 ## 2026-12-23 — Lead: hardening batch B merged
@@ -2452,7 +2443,7 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Rerun on the merged tree** (with DBG-09) in `iridis-linux-run:spike`, with the toolchains on PATH and `IRIDIS_FIXTURES_DIR` pointing at the shared fixture cache:
   - journeys 13/13 pass, `big-project` included once the fixture cache was set;
   - crash 7/7 pass, with redaction clean.
-- **Open, for the next fix batch:**
+- **Found by batch B, fixed by batch D** (ADRs 1000–1002):
   - **Privacy, must fix before the alpha:** a FunctionClauseError's arguments are not masked in the suspect card and TEST RESULTS, so a `password:` value shows in full.
   - A killed first Credo run leaves `deps/erlex` half compiled.
   - Run Tests in the first 1–2 s after a trusted open is dropped.
@@ -2581,3 +2572,57 @@ Running log of ticket work, decisions and deviations, newest first.
   - `test_run_elixir` 4/4 in 5 of 5 runs (before the fix it failed 1 run in 6);
   - running_app 3, reload 1;
   - `session_elixir` passed 7 of 8 runs. The failure's output was not kept; the suite asserts step-time budgets, and that run was at load above 20. Confirm in the quiet-host reruns, which already list `session_elixir`'s step budget.
+
+## 2026-12-23 — Hardening batch D (implementing agent)
+
+- **Hardening batch D done on Linux** (ADRs 1000–1006), on branch `ticket/hardening-d`. It is awaiting the lead's review. No new features (ADR 0711). Batch C's area (ide-debug, `debug_ui/`, the helper's debugger modules, reload, the debug-run options in ide-exunit) was not touched; ide-exunit is only called (`value_diff`, `Limits`).
+  - **Privacy: runtime values masked wherever they are shown or copied** (ADR 1000). The suspect card's clause comparison, value against pattern, mismatch and notes; every TEST RESULTS failure detail (message, assertion sides and diff, formatted report, logs, console, tags); the O-01 crash headline and explanations. The last was a second leak found by the audit: a MatchError's value in a crash card's headline. The rule is the debugger's: `ide_output::mask`, by name. An argument is also masked when a clause head names its parameter with a secret word.
+    - "Use Actual Value as Expected" is not offered for a value with a secret-named field, and the card says why. Writing the real value would put the secret into a committed test; writing the mask would make the test fail.
+    - CLAUSE_MATCH returns only true, false or unknown, so no helper change was needed.
+    - The audit of every display, log, export and clipboard path is listed in ADR 1000. O-01's Raw view stays unmasked by design (the program's own output, as in a terminal).
+    - Corpus case `function_clause_secret`, captured on 1.20.5 and 1.19.7. Its `expect.secret` checks that the raw arguments hold the secret and the masked ones and every fix do not. Unit tests in ide-suspect, ide-output (fails without the fix) and ide-ui.
+    - The `go-to-suspect` journey runs a FunctionClauseError whose `password:` is a redaction canary. It requires `**masked**` on the card and in TEST RESULTS and fails if the canary is shown. The probe now reports TEST RESULTS for every journey's canary scan.
+    - Screenshots `docs/demo/img/o02-function-clause-secret-{dark,light}.png`. The earlier O-02 and TEST RESULTS images show no secret-named value, so they are unchanged.
+  - **An interrupted dependency build is named and repaired** (ADR 1001; C-22, O-02).
+    - **Root cause:** yecc and leex write `deps/<dep>/src/*.erl` in place, and Mix judges staleness by mtime only. A VM stopped mid-write, by SIGTERM as much as SIGKILL, leaves a half-written parser newer than its `.yrl`. Mix then never regenerates it.
+    - Mix's own `mix deps.compile erlex --force` does **not** repair it (checked on 1.20.5): `--force` removes only `_build/<env>/lib/erlex`.
+    - **Fix:** Problems' Credo row says "failed: the dependency erlex did not compile" and offers **Rebuild erlex**. The suspect card offers the same for any task's "could not compile dependency :X". The rebuild is a queued, trust-gated job that deletes the dependency's generated `.erl` files right before `mix deps.compile <dep> --force`, then Run Credo runs again.
+    - Gated test `an_interrupted_dependency_build_is_named_and_rebuilt` and crash case `mid-credo-deps`. In one run the kill landed for real (107,379 of 130,523 bytes), and Rebuild repaired it.
+  - **Run Tests during the first second after a trusted open waits instead of being dropped** (ADR 1002; D-01). The request is queued while the toolchain or the IDE's formatter is getting ready, with a notice. Stop cancels it. In `failure-cockpit`, Run All Tests was asked for while blocked and ran when the formatter was ready ("the queued run started" 0.5 ms after "ExUnit formatter compiled"). In a later full run the formatter won the race: the check depends on timing (ADR 1002).
+  - **F-03a's open items:**
+    - fixed: Generate LiveView, HTML and JSON Resource need a field before Preview (ADR 1003);
+    - fixed: a refactoring's apply and Undo re-read the folders they moved files in, so Go to File is right at once. `big-project` now uses Go to File right after Undo (ADR 1004);
+    - fixed: the generators' scratch copy keeps `.env`, `.env.*`, `.envrc` and `*.secret.exs` only while a preview runs. A crash's leftovers are deleted by the next prepare, and the redaction scan no longer skips the mirror (ADR 1005);
+    - not fixed (ADR 1006): the fetch panel's Undo after a crash needs an on-disk journal and a new restart offer, which is a feature. Format Document with an uncompiled formatter plugin is by design (ADR 0360: formatting never compiles).
+  - **Demo READMEs:** O-02 step 9 (secrets stay masked) and C-22 step 12 (a first run cut short).
+  - **Checks** (Linux, load 15–50 from parallel work):
+    - journeys 13/13 and redaction pass; crash cases 8/8 (with `mid-credo-deps`) and redaction pass;
+    - gated suites (`--ignored`, release):
+      - the ide-suspect corpus including `fixes_compile_or_pass`: 34 cases, each recorded on 1.19.7 and 1.20.5;
+      - ide-mix `lint` (5, with the new interrupted-build test), `generators` (3), `phoenix_ecto` (with a Postgres container of this batch's, removed afterwards);
+      - ide-exunit `elixir` (7) and ide-output `log_elixir` (1);
+    - ide-mix lib (203), ide-suspect (32 and the corpus), ide-output, `g9`, `phoenix_static`;
+    - ide-ui clippy and tests in Docker: 292 passed, 2 ignored;
+    - fmt; `perf check-budgets` (45); xtask tests (77) and clippy; `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`; `check-macos`;
+    - Windows xwin clippy for ide-ui, ide-mix, ide-suspect, ide-output and xtask.
+  - **No protected-file changes are proposed. No helper change.**
+  - **Not done:**
+    - O-01's Raw view and "Copy All Raw" show a crash's values unmasked, as a terminal does (ADR 1000).
+    - Masking also hides some source text in TEST RESULTS' report: a clause head's `token: token`, and the rest of a `password: …` expression on ExUnit's `code:` line.
+    - (The fetch panel's Undo after a crash and Format Document with an uncompiled plugin stay in F-03a's open list; ADR 1006.)
+  - **Checks still to do** (not product limitations): the journeys, crash cases and gated suites on macOS and Windows.
+
+## 2026-12-23 — Lead: hardening batch D merged
+
+- **Batch D merged** (ADRs 1000–1006):
+  - **Runtime values are masked wherever they are shown:** the suspect card, TEST RESULTS, and O-01 crash headlines and explanations, with an audit list in ADR 1000. "Use Actual Value as Expected" is not offered when the value holds a secret-named field.
+  - **Interrupted dependency builds** are detected for any dependency, and Rebuild <dep> deletes its generated sources before `deps.compile --force`.
+  - **Early Run Tests requests** are queued, not dropped.
+  - **Three F-03a items:** LiveView Resource Preview needs a field, Go to File is fresh after an Undo, and secret files are never kept in the generators' scratch.
+- **Lead fix in the merge:** `generators::scratch::tests::secrets_are_copied_for_the_run_only` failed once in a parallel workspace run. A process another test forks before its exec briefly holds a copy of the dropped scratch's flock, and `sweep` rightly leaves a locked entry alone. The test now waits until the lock is free before sweeping. ide-mix lib tests then passed 8 of 8 runs.
+- Checks on the merged tree (with batch C):
+  - fmt, check-budgets (45), xtask (77), check-hot, known-limitations (regenerated), deny, check-macos;
+  - workspace clippy, and tests without ide-ui: 1128 passed, 0 failed, 131 ignored;
+  - ide-ui clippy and tests in Docker: 293 passed, 2 ignored;
+  - journeys 13/13 and crash 8/8 (with `mid-credo-deps`), redaction clean;
+  - gated suites: ide-suspect corpus, ide-exunit elixir 7, ide-mix lint 5, ide-debug test_run 4, ide-output log_elixir 1.

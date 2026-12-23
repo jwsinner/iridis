@@ -57,6 +57,7 @@
 //! in `crates/ide-mix/README.md`.
 
 pub mod decl;
+pub mod deps_build;
 pub mod doctor;
 pub mod env;
 pub mod explain;

@@ -505,6 +505,55 @@ fn strip_test<'a>(name: &'a str, describe: &str) -> &'a str {
         .unwrap_or(n)
 }
 
+/// The view as TEST RESULTS, its "In plain words" notes, Go to Suspect and the readable
+/// views may use it (ADR 1000): every value the test VM reported masked by the rule the
+/// debugger and O-01 use ([`ide_output::mask`]): the failures' messages, the assertion's
+/// code and sides (the diff is made again on the masked sides), ExUnit's report, the
+/// captured log, the console (its colours removed first) and the tags. Built once per view,
+/// off the UI thread, so the raw values never reach the UI's state.
+pub fn masked(mut v: FailureView) -> FailureView {
+    use ide_output::mask::mask_text;
+    use std::borrow::Cow;
+    fn mask_in(s: &mut String) -> bool {
+        match mask_text(s) {
+            Cow::Owned(m) => {
+                *s = m;
+                true
+            }
+            Cow::Borrowed(_) => false,
+        }
+    }
+    let mask_opt = |s: &mut Option<String>| s.as_mut().is_some_and(mask_in);
+    for f in &mut v.failures {
+        mask_opt(&mut f.message);
+        if let Some(a) = &mut f.assertion {
+            let x = &mut a.assertion;
+            mask_opt(&mut x.message);
+            mask_opt(&mut x.expr);
+            mask_opt(&mut x.context);
+            let left = mask_opt(&mut x.left);
+            let right = mask_opt(&mut x.right);
+            if left || right {
+                a.diff = ide_exunit::cockpit::value_diff(
+                    &a.assertion,
+                    &v.truncated,
+                    ide_exunit::Limits::default().diff_tokens,
+                );
+            }
+        }
+    }
+    mask_opt(&mut v.formatted);
+    mask_in(&mut v.logs.text);
+    if let Some(c) = &mut v.console {
+        let plain = strip_ansi(&c.text);
+        c.text = mask_text(&plain).into_owned();
+    }
+    for (_, val) in &mut v.tags {
+        mask_in(val);
+    }
+    v
+}
+
 /// Removes ANSI escape sequences (colored ExUnit output).
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -528,7 +577,9 @@ pub fn strip_ansi(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_ansi, strip_test};
+    use super::{masked, strip_ansi, strip_test};
+    use ide_exunit::cockpit::{AssertionView, Bounded, FailureDetail, value_diff};
+    use ide_exunit::{FailureView, Status};
 
     #[test]
     fn names_and_ansi() {
@@ -538,5 +589,83 @@ mod tests {
             "adds money"
         );
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m ok"), "red ok");
+    }
+
+    fn view(left: &str, message: &str) -> FailureView {
+        let a = ide_exunit::event::Assertion {
+            message: Some("Assertion with == failed".into()),
+            expr: Some("assert Shop.login(params) == %{password: \"expected\"}".into()),
+            left: Some(left.into()),
+            right: Some("%{password: \"expected\"}".into()),
+            doctest: None,
+            context: None,
+        };
+        FailureView {
+            module: "ShopTest".into(),
+            name: "test login".into(),
+            describe: None,
+            file: None,
+            path: None,
+            line: None,
+            status: Status::Failed,
+            time_us: 0,
+            seed: None,
+            tags: vec![("api_key".into(), "\"k\"".into())],
+            run_id: 1,
+            failures: vec![FailureDetail {
+                kind: "error".into(),
+                exception: Some("FunctionClauseError".into()),
+                message: Some(message.into()),
+                assertion: Some(AssertionView {
+                    diff: value_diff(&a, &[], 4096),
+                    assertion: a,
+                }),
+                frames: Vec::new(),
+                first_project_frame: None,
+            }],
+            formatted: Some(format!("** (FunctionClauseError) {message}")),
+            logs: Bounded {
+                text: "[info] login token=abc123".into(),
+                ..Bounded::default()
+            },
+            console: Some(Bounded {
+                text: "\u{1b}[32mpassword: \"pw1\"\u{1b}[0m".into(),
+                ..Bounded::default()
+            }),
+            console_exclusive: true,
+            truncated: Vec::new(),
+            rerun_test: None,
+            rerun_selection: None,
+            rerun_caveat: "",
+            reproduction: None,
+        }
+    }
+
+    #[test]
+    fn every_reported_value_is_masked() {
+        let msg = "no function clause matching in Shop.login/1\n\nThe following arguments were given to Shop.login/1:\n\n    # 1\n    %{password: \"hunter2\"}\n";
+        let v = masked(view("%{password: \"hunter2\", id: 1}", msg));
+        let all = format!("{v:?}");
+        for secret in ["hunter2", "abc123", "pw1", "\"k\"", "expected"] {
+            assert!(!all.contains(secret), "{secret} shown: {all}");
+        }
+        let f = &v.failures[0];
+        assert!(
+            f.message
+                .as_deref()
+                .unwrap()
+                .contains("%{password: **masked**}")
+        );
+        let a = f.assertion.as_ref().unwrap();
+        assert_eq!(
+            a.assertion.left.as_deref(),
+            Some("%{password: **masked**, id: 1}")
+        );
+        // The diff is over the masked sides: its spans cover them exactly.
+        let covered: u32 = a.diff.left.iter().map(|s| s.end - s.start).sum();
+        assert_eq!(covered as usize, a.assertion.left.as_deref().unwrap().len());
+        // Masking again changes nothing.
+        let again = masked(v.clone());
+        assert_eq!(format!("{again:?}"), all);
     }
 }

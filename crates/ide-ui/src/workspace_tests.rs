@@ -48,6 +48,9 @@ pub(super) struct TestsUi {
     pub(super) saves: u64,
     /// A run was in progress at the last change (its end gives memory back, ADR 0625).
     was_running: bool,
+    /// A run asked for while the toolchain or the IDE's ExUnit formatter was still being
+    /// prepared (ADR 1002): the folder, the target and its title. It starts once runs can.
+    queued: Option<(PathBuf, Target, SharedString)>,
     _subs: Vec<Subscription>,
 }
 
@@ -155,6 +158,7 @@ impl TestsUi {
             s2f_since: None,
             saves: 0,
             was_running: false,
+            queued: None,
             _subs: subs,
         }
     }
@@ -358,6 +362,7 @@ impl Workspace {
         self.tests_ui
             .service
             .update(cx, |t, cx| t.set_runnable(trusted, ctx, why, cx));
+        self.tests_run_queued(cx);
         self.sync_tests_state(cx);
         if crate::perf::s2f_driver() && self.tests_ui.service.read(cx).blocked().is_none() {
             self.tests_ui
@@ -479,6 +484,19 @@ impl Workspace {
             return;
         }
         if let Some(why) = self.tests_ui.service.read(cx).blocked() {
+            // Still preparing (the first seconds after a trusted open): the run waits for
+            // it instead of being dropped (ADR 1002).
+            if self.services.read(cx).tests_coming()
+                && let Some(root) = self.root.clone()
+            {
+                self.with_saved(window, cx, move |this, _, cx| {
+                    let msg = format!("{title}: starts once test runs are ready ({why})");
+                    this.tests_ui.queued = Some((root, target, title));
+                    this.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                    this.tests_run_queued(cx);
+                });
+                return;
+            }
             self.status.update(cx, |s, cx| s.notice(why, cx));
             return;
         }
@@ -497,11 +515,60 @@ impl Workspace {
         });
     }
 
+    /// Starts the queued run once runs can start; drops it, saying why, when they no
+    /// longer will (trust revoked, the toolchain not usable, the formatter failed) or the
+    /// folder changed.
+    fn tests_run_queued(&mut self, cx: &mut Context<Self>) {
+        let Some((root, _, _)) = &self.tests_ui.queued else {
+            return;
+        };
+        if self.root.as_deref() != Some(root.as_path()) {
+            self.tests_ui.queued = None;
+            return;
+        }
+        let blocked = self.tests_ui.service.read(cx).blocked();
+        let why = match blocked {
+            None => None,
+            Some(_) if self.services.read(cx).tests_coming() => return,
+            Some(why) => Some(why),
+        };
+        let Some((_, target, title)) = self.tests_ui.queued.take() else {
+            return;
+        };
+        let r = match why {
+            Some(why) => Err(why),
+            None => self
+                .tests_ui
+                .service
+                .update(cx, |t, cx| t.run(target, title.clone(), cx))
+                .map(drop),
+        };
+        match r {
+            Ok(()) => log::info!("tests: the queued run started: {title}"),
+            Err(why) => {
+                let msg = format!("{title}: not run: {why}");
+                self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+            }
+        }
+    }
+
+    /// The queued run's title, for the journey probe.
+    pub(super) fn tests_queued(&self) -> Option<&str> {
+        self.tests_ui.queued.as_ref().map(|(_, _, t)| t.as_ref())
+    }
+
     /// Stops the newest test run that is not over.
     pub(super) fn stop_tests(&mut self, cx: &mut Context<Self>) {
         let active = self.tests_ui.service.read(cx).active_run();
         // A debug test run: detach first, then cancel (DBG-08).
         if active.is_some() && active == self.debug.test.job() && self.debug_tests_stop(cx) {
+            return;
+        }
+        if active.is_none()
+            && let Some((_, _, title)) = self.tests_ui.queued.take()
+        {
+            let msg = format!("{title}: cancelled before it started");
+            self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
             return;
         }
         match active {
@@ -611,6 +678,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_mix_with(kind, args, title, None, window, cx);
+    }
+
+    /// [`run_mix`](Self::run_mix) with a hook the queue runs right before the job starts.
+    pub(super) fn run_mix_with(
+        &mut self,
+        kind: JobKind,
+        args: Vec<String>,
+        title: SharedString,
+        hook: Option<ide_mix::jobs::StartHook>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.needs_trust(cx) {
             return;
         }
@@ -630,6 +710,9 @@ impl Workspace {
                 .args(args.iter())
                 .origin(Origin::User)
                 .source_version(this.tests_ui.saves);
+            if let Some(h) = hook {
+                req = req.before_start(h);
+            }
             let tests = this.tests_ui.service.read(cx);
             let env = if kind == JobKind::Test { "test" } else { "dev" };
             if let Some(bp) = tests.build_path_for(env) {

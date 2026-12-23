@@ -17,6 +17,11 @@
 //! - **Explanations** come from the installed packages' own docs (`Code.fetch_docs` on
 //!   their `ebin`, through `ide_hex::docs`), read once per folder when the first issue of
 //!   that tool arrives: Credo's `## Explanation` section, Dialyxir's warning modules.
+//! - **A dependency that does not compile** (ADR 1001): when a run fails with Mix's "could
+//!   not compile dependency :x", the toolbar says so in plain words (an interrupted build
+//!   when the files show one) and offers **Rebuild x**: a Mix job that removes the
+//!   dependency's generated parser and lexer sources and runs `mix deps.compile x --force`
+//!   (listed in the RUN dock), then the tool runs again.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use ide_hex::docs::{Anchor, Block, DocText, InstalledDocsRequest, SanitizedDoc};
+use ide_mix::deps_build;
 use ide_mix::jobs::{JobHandle, JobState, Origin, Outcome, Stream};
 use ide_mix::lint::disable::CommentStyle;
 use ide_mix::lint::schedule::{Decision, SaveScheduler};
@@ -64,6 +70,11 @@ struct Run {
     /// The last run's result ("No issues · 0.5 s") or failure.
     last: Option<SharedString>,
     failed: bool,
+    /// The last run failed because Mix could not compile this dependency: (name, what
+    /// happened in plain words). Offered as Rebuild (ADR 1001).
+    rebuild: Option<(String, String)>,
+    /// The handle is a rebuild of this dependency, not the tool's run.
+    rebuilding: Option<String>,
 }
 
 /// The window's Credo and Dialyzer state.
@@ -115,7 +126,8 @@ enum Parsed {
         style: Option<CommentStyle>,
     },
     Cancelled,
-    Failed(String),
+    /// Why, and the dependency Mix could not compile (name, plain words), if that was it.
+    Failed(String, Option<(String, String)>),
 }
 
 impl Workspace {
@@ -295,6 +307,123 @@ impl Workspace {
         self.lint_start(tool, Scope::Project, false, cx);
     }
 
+    /// Rebuild (ADR 1001): the dependency the last run could not compile, then the tool's
+    /// project run again. The rebuild is a Mix job in the tool's environment, in the RUN
+    /// dock; it holds the tool's slot, so the toolbar shows it and Cancel stops it.
+    pub(super) fn lint_rebuild(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        let Some((name, _)) = self.lint.run(tool).rebuild.clone() else {
+            return;
+        };
+        if self.lint.run(tool).handle.is_some() {
+            return;
+        }
+        let Some(dep) = self.lint.linters.get(tool).cloned() else {
+            return;
+        };
+        let (token, toolchain) = match self.services.read(cx).mix_context() {
+            Ok(c) => c,
+            Err(why) => {
+                let msg = format!("Rebuild {name}: {why}");
+                self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                return;
+            }
+        };
+        let mut req = deps_build::rebuild_request(&dep.root, &name, &dep.mix_env)
+            .origin(Origin::User)
+            .source_version(self.tests_ui.saves);
+        if let Some(bp) = self.tests_ui.service.read(cx).build_path_for(&dep.mix_env) {
+            req = req.build_path(bp);
+        }
+        let args: Vec<String> = req
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let command: SharedString = mix_command(&req.kind, &args).into();
+        match job_queue().submit(&token, &toolchain, req) {
+            Ok(handle) => {
+                log::info!("lint: rebuilding {name} as {}", handle.id());
+                let title: SharedString = format!("Rebuild {name}").into();
+                let h = handle.clone();
+                let cwd = dep.root.clone();
+                self.tests_ui
+                    .dock
+                    .update(cx, |d, cx| d.add_mix(h, title, command, cwd, cx));
+                let task = self.lint_rebuild_watch(tool, name.clone(), handle.clone(), cx);
+                let run = self.lint.run_mut(tool);
+                run.handle = Some(handle);
+                run.task = Some(task);
+                run.rebuilding = Some(name);
+                run.started = Some(Instant::now());
+            }
+            Err(e) => {
+                let msg = format!("Rebuild {name}: could not start: {e}");
+                self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+            }
+        }
+        self.lint_push(cx);
+    }
+
+    /// Follows a rebuild; when it succeeds, the tool runs on the project.
+    fn lint_rebuild_watch(
+        &mut self,
+        tool: Tool,
+        name: String,
+        handle: JobHandle,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let over = !matches!(
+                    handle.state(),
+                    Some(
+                        JobState::Queued { .. }
+                            | JobState::Running { .. }
+                            | JobState::WaitingForMix { .. }
+                    )
+                );
+                if this.update(cx, |this, cx| this.lint_push(cx)).is_err() {
+                    return;
+                }
+                if over {
+                    break;
+                }
+            }
+            let outcome = match handle.state() {
+                Some(JobState::Finished(o)) => Some(o),
+                _ => None,
+            };
+            let ok = outcome.as_ref().is_some_and(Outcome::success);
+            let cancelled = matches!(outcome, Some(Outcome::Cancelled { .. }));
+            this.update(cx, |this, cx| {
+                let run = this.lint.run_mut(tool);
+                if run.handle.as_ref().is_none_or(|h| h.id() != handle.id()) {
+                    return;
+                }
+                run.handle = None;
+                run.task = None;
+                run.rebuilding = None;
+                run.started = None;
+                if ok {
+                    run.rebuild = None;
+                    run.last = Some(format!("{name} rebuilt").into());
+                    run.failed = false;
+                    this.lint_start(tool, Scope::Project, false, cx);
+                } else {
+                    run.last = Some(if cancelled {
+                        format!("the rebuild of {name} was cancelled").into()
+                    } else {
+                        format!("the rebuild of {name} failed (see RUN)").into()
+                    });
+                    run.failed = !cancelled;
+                    this.lint_push(cx);
+                }
+            })
+            .ok();
+        })
+    }
+
     /// Cancel (the toolbar, the command): every Credo and Dialyzer run.
     pub(super) fn lint_cancel(&mut self, tool: Option<Tool>, cx: &mut Context<Self>) {
         let mut any = false;
@@ -407,6 +536,8 @@ impl Workspace {
                     progress: (tool == Tool::Dialyzer).then(dialyzer::Progress::default),
                     last: run.last.take(),
                     failed: false,
+                    rebuild: None,
+                    rebuilding: None,
                 };
             }
             Err(e) => {
@@ -514,10 +645,23 @@ impl Workspace {
                 run.last = Some("cancelled".into());
                 run.failed = false;
             }
-            Parsed::Failed(why) => {
+            Parsed::Failed(why, dep) => {
                 log::warn!("lint: {} failed after {secs}: {why}", tool.label());
-                run.last = Some(format!("failed: {why}").into());
+                run.last = Some(
+                    match &dep {
+                        Some((name, _)) => format!("failed: the dependency {name} did not compile"),
+                        None => format!("failed: {why}"),
+                    }
+                    .into(),
+                );
                 run.failed = true;
+                if let Some((name, words)) = &dep {
+                    let msg = format!("{}: {words}", tool.label());
+                    log::info!("lint: {} offers Rebuild {name}", tool.label());
+                    self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                }
+                let run = self.lint.run_mut(tool);
+                run.rebuild = dep;
                 if from_save {
                     // Its output is worth seeing: in the RUN dock, like an on-demand run.
                     let dep = self.lint.linters.get(tool).cloned();
@@ -671,6 +815,9 @@ impl Workspace {
             if let Some(JobState::Queued { .. } | JobState::WaitingForMix { .. }) = h.state() {
                 return "queued…".into();
             }
+            if let Some(dep) = &run.rebuilding {
+                return format!("rebuilding {dep}…").into();
+            }
             match tool {
                 Tool::Credo => match &run.scope {
                     Some(f) if f.len() == 1 => "checking the saved file…".into(),
@@ -691,6 +838,10 @@ impl Workspace {
             last: run.last.clone(),
             failed: run.failed,
             blocked,
+            rebuild: run
+                .rebuild
+                .as_ref()
+                .map(|(d, w)| (d.clone().into(), w.clone().into())),
         }
     }
 }
@@ -705,24 +856,35 @@ fn parse_result(
 ) -> Parsed {
     let outcome = match h.state() {
         Some(JobState::Finished(o)) => o,
-        _ => return Parsed::Failed("the run ended without a result".into()),
+        _ => return Parsed::Failed("the run ended without a result".into(), None),
     };
     match &outcome {
         Outcome::Cancelled { .. } => return Parsed::Cancelled,
-        Outcome::Revoked { .. } => return Parsed::Failed("trust was revoked".into()),
+        Outcome::Revoked { .. } => return Parsed::Failed("trust was revoked".into(), None),
         Outcome::FailedToSpawn { message, .. } => {
-            return Parsed::Failed(format!("could not start mix: {message}"));
+            return Parsed::Failed(format!("could not start mix: {message}"), None);
         }
         Outcome::Completed { .. } => {}
     }
     let stream = |s| h.stream_output(s, 0).map(|o| o.bytes).unwrap_or_default();
     let (stdout, stderr) = (stream(Stream::Stdout), stream(Stream::Stderr));
+    // Mix could not compile a dependency (ADR 1001): which, and what the files show.
+    let dep_failed = || {
+        let name = deps_build::failed_dependency(&String::from_utf8_lossy(&stderr))
+            .or_else(|| deps_build::failed_dependency(&String::from_utf8_lossy(&stdout)))?;
+        let state = root.map_or(deps_build::BuildState::Unknown, |r| {
+            deps_build::inspect(r, &name)
+        });
+        let words = deps_build::explain(&name, &state);
+        Some((name, words))
+    };
     let mut issues = match tool {
         Tool::Credo => match credo::parse(&stdout, cwd) {
             Ok(i) => i,
             Err(e) => {
                 return Parsed::Failed(
                     last_line(&stderr, &stdout).unwrap_or_else(|| e.to_string()),
+                    dep_failed(),
                 );
             }
         },
@@ -733,6 +895,7 @@ fn parse_result(
             if !matches!(p.phase, dialyzer::Phase::Done { .. }) && !outcome.success() {
                 return Parsed::Failed(
                     last_line(&stderr, &stdout).unwrap_or_else(|| "Dialyzer did not finish".into()),
+                    dep_failed(),
                 );
             }
             dialyzer::parse(&String::from_utf8_lossy(&stderr), cwd)

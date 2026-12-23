@@ -12,6 +12,19 @@ use crate::{
     line_range,
 };
 
+/// Why "Use Actual Value as Expected" is not offered for a value with a secret.
+pub const SECRET_NOTE: &str = "Use Actual Value as Expected is not offered: the value has a \
+     secret-named field, which Iridis neither shows nor writes into the test.";
+
+/// Whether an inspected value has a secret-named field (already masked or not).
+pub fn holds_secret(value: &str) -> bool {
+    value.contains(ide_output::mask::MASK)
+        || matches!(
+            ide_output::mask::mask_text(value),
+            std::borrow::Cow::Owned(_)
+        )
+}
+
 /// Splits `assert a == b` into the code of `a` and `b`.
 pub fn sides(expr: &str) -> Option<(&str, &str)> {
     let e = expr.trim();
@@ -150,6 +163,12 @@ pub fn analyze(a: &Assertion<'_>, frames: &[Frame], src: &dyn Sources) -> Analys
         return an;
     };
     an.mismatch = Some((a.right.to_owned(), a.left.to_owned()));
+    // A value with a secret-named field is shown masked, so the fix would write either the
+    // secret into the test or a placeholder that breaks it: it is not offered (ADR 1000).
+    if holds_secret(a.left) {
+        an.notes.push(SECRET_NOTE.to_owned());
+        return an;
+    }
     if !is_literal(right) || !is_literal(a.left) {
         return an;
     }
@@ -234,5 +253,30 @@ mod tests {
         let t = S.read("").unwrap();
         let e: Vec<_> = an.fixes[0].edits().iter().collect();
         assert!(crate::apply_edits(&t, &e).unwrap().contains("== :none"));
+    }
+
+    #[test]
+    fn a_value_with_a_secret_is_not_written_into_the_test() {
+        struct S;
+        impl Sources for S {
+            fn read(&self, _: &str) -> Option<std::sync::Arc<str>> {
+                Some("  test \"eq\" do\n    assert Demo.user() == %{name: \"A\"}\n  end\n".into())
+            }
+        }
+        for left in [
+            "%{name: \"A\", password: \"hunter2\"}",
+            "%{name: \"A\", password: **masked**}",
+        ] {
+            let a = Assertion {
+                expr: "assert Demo.user() == %{name: \"A\"}",
+                left,
+                right: "%{name: \"A\"}",
+                at: ("test/demo_test.exs", 2),
+            };
+            let an = analyze(&a, &[], &S);
+            assert!(an.fixes.is_empty(), "{left}: {:?}", an.fixes);
+            assert_eq!(an.notes, vec![SECRET_NOTE.to_owned()]);
+        }
+        assert!(!holds_secret("%{name: \"A\"}"));
     }
 }

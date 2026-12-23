@@ -32,6 +32,7 @@ pub const NAMES: &[&str] = &[
     "mid-fetch",
     "mid-commit",
     "mid-credo",
+    "mid-credo-deps",
 ];
 
 /// `cargo xtask crash`.
@@ -51,6 +52,7 @@ pub fn run(opts: &Opts) -> Res<()> {
             "mid-fetch" => mid_fetch(&mut env, steps, notes),
             "mid-commit" => mid_commit(&mut env, steps, notes),
             "mid-credo" => mid_credo(&mut env, steps, notes),
+            "mid-credo-deps" => mid_credo_deps(&mut env, steps, notes),
             _ => unreachable!(),
         }));
     }
@@ -413,8 +415,7 @@ fn mid_generate(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
     let start_preview = |a: &mut App| -> Res<()> {
         a.palette("Generate LiveView Resource…")?;
         a.wait_state("the Generate page", MIN, |st| st["aux"] == "generate")?;
-        // phx.gen.live needs at least one field (the form lets Preview run without one,
-        // and Mix then says so in the output).
+        // phx.gen.live needs at least one field: Preview stays disabled until there is one.
         for (ph, value) in [
             ("Catalog", "F03aShop"),
             ("Product", "Widget"),
@@ -849,6 +850,156 @@ fn mid_credo(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) ->
             "after the restart: {}",
             st["problems"]["credo"]["last"]
         ));
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(env, &mut b, steps, "restart");
+    r
+}
+
+/// Kill during the first Run Credo's dependency compile, as yecc writes erlex's parser
+/// (ADR 1001): the reaper's SIGTERM stops the VM mid-write. After the restart Run Credo
+/// either works, or fails naming erlex with Rebuild offered; Rebuild repairs it and Credo
+/// then finds the issue.
+fn mid_credo_deps(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = super::alpha::lint_demo_copy(env, "mid-credo-deps")?;
+    let parser = project.join("deps/erlex/src/erlex_parser.erl");
+    if parser.exists() {
+        return Err("erlex is already generated: the case needs uncompiled dependencies".into());
+    }
+    let file = project.join("lib/lint_demo.ex");
+    let mut spec = env.spec("mid-credo-deps", vec![s(&project), s(&file)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let trusted = |st: &Value| {
+        st["trusted"] == Value::Bool(true)
+            && st["status"]["toolchain"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Found"))
+    };
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<bool> {
+        a.wait_state("open and trusted", 2 * MIN, trusted)?;
+        a.palette("Run Credo")?;
+        // The kill as yecc starts writing the parser (polled from here, every millisecond).
+        let deadline = std::time::Instant::now() + 3 * MIN;
+        while !parser.exists() {
+            if std::time::Instant::now() > deadline {
+                return Err("erlex's parser was never generated".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        a.kill()?;
+        reaped(&a, notes)?;
+        let meta = std::fs::metadata(&parser).map_err(|e| e.to_string())?;
+        notes.push(format!(
+            "erlex_parser.erl after the kill: {} bytes",
+            meta.len()
+        ));
+        // Mix stamps a finished parser with a whole second. When the kill missed the
+        // write (the VM can finish it before it dies), leave what a kill that lands
+        // leaves, so the restart always goes through the repair: the first 36 KB, a
+        // sub-second mtime, and erlex's build gone (ADR 1001).
+        let finished = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|d| d.subsec_nanos() == 0);
+        if finished {
+            let text = std::fs::read(&parser).map_err(|e| e.to_string())?;
+            std::fs::write(&parser, &text[..text.len().min(36_317)]).map_err(|e| e.to_string())?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?;
+            std::fs::File::options()
+                .write(true)
+                .open(&parser)
+                .and_then(|f| {
+                    f.set_modified(
+                        std::time::UNIX_EPOCH + Duration::new(now.as_secs(), 123_456_789),
+                    )
+                })
+                .map_err(|e| e.to_string())?;
+            for b in std::fs::read_dir(project.join("_build"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let _ = std::fs::remove_dir_all(b.path().join("lib/erlex"));
+            }
+            notes.push("the kill missed the parser's write: left it half written".into());
+        }
+        Ok(finished)
+    })();
+    keep(env, &mut a, steps, "first start");
+    let simulated = r?;
+    let mut b = App::start(&spec, 1)?;
+    let issue_found = |st: &Value| {
+        st["problems"]["items"].as_array().is_some_and(|i| {
+            i.iter().any(|p| {
+                p["producer"] == "Credo"
+                    && p["check"]
+                        .as_str()
+                        .is_some_and(|c| c.ends_with("IoInspect"))
+            })
+        })
+    };
+    let r = (|| -> Res<()> {
+        b.wait_state("open and trusted", 2 * MIN, trusted)?;
+        b.palette("Run Credo")?;
+        let st = b.wait_state(
+            "Run Credo after the restart finds the issue or fails",
+            5 * MIN,
+            |st| {
+                st["problems"]["credo"]["running"].is_null()
+                    && (st["problems"]["credo"]["failed"] == Value::Bool(true) || issue_found(st))
+            },
+        )?;
+        let credo = &st["problems"]["credo"];
+        if credo["failed"] == Value::Bool(true) {
+            if credo["rebuild"] != "erlex" {
+                return Err(format!(
+                    "Run Credo failed with no Rebuild of erlex: {credo}"
+                ));
+            }
+            notes.push(format!(
+                "after the restart: {} (Rebuild erlex offered)",
+                credo["last"]
+            ));
+            // Problems shows the button (Run Credo put RUN in front).
+            b.palette("Toggle Problems")?;
+            if b.wait_find("id:problems-rebuild-0", Duration::from_secs(5))
+                .is_err()
+            {
+                b.palette("Toggle Problems")?;
+            }
+            b.click_when_enabled("problems-rebuild-0", MIN)?;
+            b.wait_state("Rebuild erlex started", MIN, |st| {
+                !st["problems"]["credo"]["running"].is_null() || issue_found(st)
+            })?;
+            let st = b.wait_state("Rebuild erlex, then Credo finds the issue", 5 * MIN, |st| {
+                (st["problems"]["credo"]["running"].is_null()
+                    && st["problems"]["credo"]["failed"] == Value::Bool(true))
+                    || issue_found(st)
+            })?;
+            if !issue_found(&st) {
+                return Err(format!("after Rebuild erlex: {}", st["problems"]["credo"]));
+            }
+            notes.push(format!(
+                "after Rebuild: {}",
+                st["problems"]["credo"]["last"]
+            ));
+        } else if simulated {
+            return Err(format!(
+                "Run Credo passed over a half-written parser: {}",
+                credo["last"]
+            ));
+        } else {
+            // Only when the kill landed between the parser's last byte and Mix's stamp.
+            notes.push(format!(
+                "the parser was whole but not stamped; after the restart: {}",
+                credo["last"]
+            ));
+        }
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut b, notes));

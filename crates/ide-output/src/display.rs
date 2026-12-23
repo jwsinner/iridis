@@ -22,7 +22,7 @@ pub fn headline(out: &Output, e: &Entry) -> String {
                 .as_deref()
                 .map(|r| format!(" · {}", first_line_of(&r.module, &r.message)))
                 .unwrap_or_default();
-            format!("{behaviour} {name} crashed{reason}")
+            mask_text(&format!("{behaviour} {name} crashed{reason}")).into_owned()
         }
         Kind::Exception => match e.error.as_deref() {
             Some(r) => mask_text(&first_line_of(&r.module, &r.message)).into_owned(),
@@ -251,17 +251,18 @@ pub fn copy_text(out: &Output, e: &Entry) -> String {
 pub fn explanation(e: &Entry) -> Option<ide_mix::explain::Explanation> {
     use ide_mix::explain::{Report, explain};
     let err = e.error.as_deref()?;
-    if err.diagnostic {
-        return explain(&Report::Diagnostic {
+    let x = if err.diagnostic {
+        explain(&Report::Diagnostic {
             message: &err.message,
-        });
-    }
-    if err.module.is_empty() {
-        return None;
-    }
-    explain(&Report::Exception {
-        module: &err.module,
-        message: &err.message,
-        code: None,
-    })
+        })
+    } else if err.module.is_empty() {
+        None
+    } else {
+        explain(&Report::Exception {
+            module: &err.module,
+            message: &err.message,
+            code: None,
+        })
+    };
+    x.map(crate::mask::mask_explanation)
 }

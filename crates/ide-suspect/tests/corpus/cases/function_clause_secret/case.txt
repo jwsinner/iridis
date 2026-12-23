@@ -1,0 +1,9 @@
+base: library
+run: mix test test/o02/secret_clause_test.exs
+select: first-error
+expect.kind: function_clause
+expect.suspect: test/o02/secret_clause_test.exs:5
+expect.label: certain
+expect.fix: Add a clause of `unlock/1` for these arguments
+expect.secret: O02SECRET
+check: compile

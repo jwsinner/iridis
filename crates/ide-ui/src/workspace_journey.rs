@@ -193,12 +193,14 @@ impl Workspace {
             _ => None,
         };
         let changes = self.git.changes.read(cx).journey_json(cx);
+        let test_results = self.tests_ui.results.read(cx).journey_json();
         let tests = self.tests_ui.service.read(cx);
         serde_json::json!({
             "groups": groups,
             "blame": blame,
             "problems": problems,
             "suspect": suspect,
+            "test_results": test_results,
             "recompile_banner": recompile_banner,
             "console_readable": console_readable,
             "console_raw": console_raw,
@@ -218,6 +220,7 @@ impl Workspace {
             "tests_ready": tests.is_ready(),
             "tests_running": tests.active_run().is_some(),
             "tests_blocked": tests.blocked().map(|b| b.to_string()),
+            "tests_queued": self.tests_queued(),
             "runtime": runtime,
             "search": search,
             "procs": procs,

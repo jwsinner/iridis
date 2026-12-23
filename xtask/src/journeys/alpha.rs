@@ -242,6 +242,7 @@ pub(crate) fn shown_texts(st: &Value) -> Vec<String> {
     };
     push(&st["problems"]);
     push(&st["suspect"]);
+    push(&st["test_results"]);
     push(&st["changes"]);
     push(&st["console_readable"]);
     push(&st["run_dock"]);
@@ -255,13 +256,25 @@ pub(crate) fn shown_texts(st: &Value) -> Vec<String> {
 /// The project's own seeded files may show (they are the user's text); the environment's
 /// secrets never should.
 fn check_views_clean(env: &Env, a: &App, notes: &mut Vec<String>, at: &str) -> Res<()> {
+    check_hidden(env, a, notes, at, &[])
+}
+
+/// [`check_views_clean`], and also no runtime `values` (a secret-keyed field's value the
+/// app computed, ADR 1000) in those views.
+fn check_hidden(
+    env: &Env,
+    a: &App,
+    notes: &mut Vec<String>,
+    at: &str,
+    values: &[String],
+) -> Res<()> {
     let Some(st) = a.state() else { return Ok(()) };
     let texts = shown_texts(&st);
-    let hits: Vec<&String> = env
-        .canaries
-        .env()
+    let mut secrets: Vec<String> = env.canaries.env().into_iter().map(|(_, v)| v).collect();
+    secrets.extend(values.iter().cloned());
+    let hits: Vec<&String> = secrets
         .iter()
-        .flat_map(|(_, v)| texts.iter().filter(move |t| t.contains(v.as_str())))
+        .flat_map(|v| texts.iter().filter(move |t| t.contains(v.as_str())))
         .collect();
     notes.push(format!(
         "views checked for environment canaries {at}: {} hit(s)",
@@ -1668,7 +1681,20 @@ fn go_to_suspect(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>
     copy_tree(&util::root().join("fixtures/library"), &project, false)?;
     let cases = util::root().join("crates/ide-suspect/tests/corpus/cases");
     copy_tree(&cases.join("function_clause_test/files"), &project, true)?;
+    copy_tree(&cases.join("function_clause_secret/files"), &project, true)?;
     copy_tree(&cases.join("missing_end_def/files"), &project, true)?;
+    // The password the test passes, made at run time (the source holds it reversed): a
+    // canary, so the views and the redaction scan catch it if it is ever shown or written
+    // (ADR 1000).
+    let password = env.canaries.value("clausepassword");
+    let secret_test = project.join("test/o02/secret_clause_test.exs");
+    let t = std::fs::read_to_string(&secret_test).map_err(|e| e.to_string())?;
+    let reversed: String = password.chars().rev().collect();
+    let t2 = t.replace("TERCES20O-2retnuh", &reversed);
+    if t2 == t {
+        return Err("the secret clause test has no password to replace".into());
+    }
+    std::fs::write(&secret_test, t2).map_err(|e| e.to_string())?;
     // The greeter as it was before its `end` went missing: the journey deletes it.
     let greeter = project.join("lib/sample_bank/o02/greeter.ex");
     let g = std::fs::read_to_string(&greeter).map_err(|e| e.to_string())?;
@@ -1682,7 +1708,7 @@ fn go_to_suspect(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>
     git_init(&project)?;
     let project = std::fs::canonicalize(&project).map_err(|e| e.to_string())?;
     let greeter = project.join("lib/sample_bank/o02/greeter.ex");
-    let test = project.join("test/o02/clause_test.exs");
+    let test = project.join("test/o02/secret_clause_test.exs");
     let mut spec = env.spec("go-to-suspect", vec![s(&project), s(&test)], &project);
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
     drive(env, &spec, 0, steps, notes, |a, notes| {
@@ -1691,7 +1717,7 @@ fn go_to_suspect(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>
         a.wait_state("the test file active", MIN, |st| {
             st["active"]["path"]
                 .as_str()
-                .is_some_and(|p| p.ends_with("test/o02/clause_test.exs"))
+                .is_some_and(|p| p.ends_with("test/o02/secret_clause_test.exs"))
         })?;
         wait_runnable(a)?;
         a.palette("Run Tests in Current File")?;
@@ -1708,7 +1734,7 @@ fn go_to_suspect(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>
                 && c["at"]["line"].as_u64() == Some(5)
                 && c["at"]["path"]
                     .as_str()
-                    .is_some_and(|p| p.ends_with("clause_test.exs"))
+                    .is_some_and(|p| p.ends_with("secret_clause_test.exs"))
                 && c["clauses"]["count"].as_u64() == Some(2)
         })?;
         let c = card(&st);
@@ -1733,7 +1759,31 @@ fn go_to_suspect(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>
         }) {
             return Err(format!("no Add a clause fix: {}", c["offers"]));
         }
-        check_views_clean(env, a, notes, "on the suspect card")?;
+        // The password is masked where the card and TEST RESULTS show the arguments.
+        let masked = |v: &Value| v.to_string().contains("**masked**");
+        if !masked(&c["clauses"]["args"]) {
+            return Err(format!(
+                "the card's arguments are not masked: {}",
+                c["clauses"]
+            ));
+        }
+        // ExUnit lists the arguments in the failure's report ("The following arguments
+        // were given"), not in its one-line message.
+        let r = &st["test_results"];
+        if !r["formatted"]
+            .as_str()
+            .is_some_and(|f| f.contains("password: **masked**"))
+        {
+            return Err(format!("TEST RESULTS' failure is not masked: {r}"));
+        }
+        notes.push(format!("card arguments: {}", c["clauses"]["args"]));
+        check_hidden(
+            env,
+            a,
+            notes,
+            "on the suspect card and TEST RESULTS",
+            std::slice::from_ref(&password),
+        )?;
         a.key("escape")?;
         a.wait_state("Escape closes the card", MIN, |st| card(st).is_null())?;
         // A failed recompile in an IEx run: the banner, F4, the fix previewed and applied,

@@ -142,6 +142,11 @@ pub fn analyze(out: &Output, e: &Entry, src: &dyn Sources) -> Option<Analysis> {
 /// under the readable model's lock, then analyses on a worker).
 pub fn analyze_text(text: &str, e: &Entry, src: &dyn Sources) -> Option<Analysis> {
     let text = text.to_owned();
+    // Mix could not compile a dependency (ADR 1001): its own diagnostics point into
+    // `deps/`, which is not the project's to fix; rebuilding the dependency is.
+    if let Some(dep) = ide_mix::deps_build::failed_dependency(&text) {
+        return Some(dependency_failed(&dep));
+    }
     let err = e.error();
     let diagnostic = err.is_some_and(|x| x.diagnostic) || e.kind == Kind::Compile;
     if diagnostic {
@@ -174,6 +179,24 @@ pub fn analyze_text(text: &str, e: &Entry, src: &dyn Sources) -> Option<Analysis
         },
         src,
     ))
+}
+
+/// "could not compile dependency :x": the rebuild, in Mix's own words (certain: Mix named
+/// the dependency).
+pub fn dependency_failed(dep: &str) -> Analysis {
+    use ide_mix::deps_build::{BuildState, explain};
+    Analysis {
+        notes: vec![explain(dep, &BuildState::Unknown)],
+        fixes: vec![crate::QuickFix {
+            title: format!("Rebuild `{dep}`"),
+            action: crate::Action::Command(crate::Command::RebuildDependency {
+                dep: dep.to_owned(),
+            }),
+            label: crate::Label::certain(format!("Mix could not compile `{dep}`")),
+            origin: crate::Origin::Runtime,
+        }],
+        ..Analysis::default()
+    }
 }
 
 /// An ExUnit failure block (`  1) test … (Mod)`, `test/x_test.exs:3`, the error or the
@@ -248,6 +271,19 @@ mod tests {
         assert_eq!(
             diagnostic_location(t),
             Some(("lib/shop/catalog.ex".into(), 57, Some(4)))
+        );
+    }
+
+    #[test]
+    fn a_dependency_mix_could_not_compile_is_rebuilt() {
+        let a = dependency_failed("erlex");
+        assert_eq!(a.fixes[0].title, "Rebuild `erlex`");
+        assert!(a.fixes[0].needs_trust());
+        assert_eq!(
+            a.fixes[0].action,
+            crate::Action::Command(crate::Command::RebuildDependency {
+                dep: "erlex".into()
+            })
         );
     }
 
