@@ -1,0 +1,184 @@
+//! The workspace's side of the journey probe (F-03a; ADR 0620; [`crate::journey`]): every
+//! 250 ms, with `IRIDIS_JOURNEY_STATE` set, a snapshot of the window's state built from
+//! cheap reads on the UI thread (no locks held across views, the active text only when it
+//! is under 256 KiB), written by a background task when it differs from the last one.
+
+use std::time::Duration;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::*;
+
+use super::{Aux, Workspace};
+
+/// The active text is reported in full up to this size (journeys compare it), else only its
+/// length.
+const TEXT_LIMIT: usize = 256 << 10;
+
+impl Workspace {
+    /// Starts the probe loop when `IRIDIS_JOURNEY_STATE` is set (from `Workspace::new`).
+    pub(super) fn start_journey_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::journey::active() {
+            return;
+        }
+        log::info!(
+            "journey: probe writing {}",
+            crate::journey::path().map_or_else(String::new, |p| p.display().to_string())
+        );
+        // Detached (opening a folder drops the workspace's tasks); it ends with the window.
+        cx.spawn_in(window, async move |this, cx| {
+            let mut last = String::new();
+            let mut seq = 0u64;
+            let mut written = std::time::Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let Ok(snap) =
+                    this.update_in(cx, |this, window, cx| this.journey_snapshot(window, cx))
+                else {
+                    return;
+                };
+                let body = snap.to_string();
+                // Unchanged: rewritten every few seconds anyway, for `usage` (the soak reads
+                // the live heap from it).
+                if body == last && written.elapsed() < Duration::from_secs(5) {
+                    continue;
+                }
+                written = std::time::Instant::now();
+                seq += 1;
+                let mut full = snap;
+                full["seq"] = seq.into();
+                full["usage"] = crate::journey::self_usage();
+                let json = full.to_string();
+                last = body;
+                cx.background_executor()
+                    .spawn(async move { crate::journey::write(&json) })
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn journey_snapshot(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> serde_json::Value {
+        let dialog = window.has_active_dialog(cx);
+        // Where keyboard input goes (ADR 0623's bugs showed as keys going nowhere).
+        let focus = match window.focused(cx) {
+            None => "none",
+            Some(f) if !f.is_rendered(window) => "unrendered",
+            Some(f) => {
+                let editor = self
+                    .editors
+                    .read(cx)
+                    .active()
+                    .map(|t| t.state.read(cx).focus_handle(cx));
+                if editor.is_some_and(|e| e.contains_focused(window, cx)) {
+                    "editor"
+                } else if f == self.focus {
+                    "workspace"
+                } else if self.focus.contains_focused(window, cx) {
+                    "in-workspace"
+                } else {
+                    "outside-workspace"
+                }
+            }
+        };
+        let editors = self.editors.read(cx);
+        let tabs: Vec<serde_json::Value> = editors
+            .journey_tabs()
+            .into_iter()
+            .map(|(p, dirty)| serde_json::json!({ "path": p, "dirty": dirty }))
+            .collect();
+        let active = editors.active().map(|t| {
+            let text = editors.text_of(&t.path).unwrap_or_default();
+            let cursor = editors.cursor_line(cx).map(|(_, l)| l);
+            serde_json::json!({
+                "path": t.path,
+                "dirty": t.dirty,
+                "len": text.len(),
+                "text": (text.len() <= TEXT_LIMIT).then_some(text),
+                "cursor_line": cursor,
+            })
+        });
+        let aux = self.aux.as_ref().map(|a| match a {
+            Aux::Diff { .. } => "diff",
+            Aux::Package { .. } => "package",
+            Aux::Remove { .. } => "remove",
+            Aux::Runtime { .. } => "runtime",
+            Aux::Toolchain { .. } => "toolchain",
+            Aux::Fetch { .. } => "fetch",
+            Aux::NewProject { .. } => "new_project",
+            Aux::Generate { .. } => "generate",
+            Aux::Refactor { .. } => "refactor",
+            Aux::Diagnostics { .. } => "diagnostics",
+        });
+        let reload = self
+            .runtime
+            .service
+            .read(cx)
+            .slot
+            .as_ref()
+            .and_then(|s| self.iterate_badge(s.serial));
+        let rt = self.runtime.service.read(cx);
+        let run = rt.slot.as_ref().map(|s| {
+            serde_json::json!({
+                "serial": s.serial,
+                "reload": reload,
+                "command": s.command.as_ref(),
+                "state": format!("{:?}", s.status.state),
+                "alive": s.alive(),
+                "attached": s.attached(),
+                "waiting_for_app": s.waiting_for_app,
+                "remaining": s.remaining,
+                "stop_error": s.stop_error.as_ref().map(|e| e.to_string()),
+            })
+        });
+        let runtime = serde_json::json!({
+            "starting": rt.starting.map(|k| k.label()),
+            "run": run,
+            "tree_rows": rt.tree.rows.len(),
+            "tree_error": rt.tree.error.as_ref().map(|e| e.to_string()),
+        });
+        let procs: Vec<serde_json::Value> = crate::services::supervisor()
+            .audit()
+            .iter()
+            .filter(|r| matches!(r.state, ide_proc::JobState::Running))
+            .map(|r| {
+                let argv: Vec<String> = r
+                    .argv
+                    .iter()
+                    .take(4)
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                serde_json::json!({ "pid": r.pid, "argv": argv })
+            })
+            .collect();
+        let search = self.search.as_ref().map(|(p, _)| {
+            let (files, lines) = p.read(cx).journey_counts();
+            serde_json::json!({ "files": files, "lines": lines })
+        });
+        let tests = self.tests_ui.service.read(cx);
+        serde_json::json!({
+            "root": self.root,
+            "trusted": self.trust_ui.trusted,
+            "trust_dialog": self.trust_ui.dialog_open,
+            "dialog": dialog,
+            "status": self.status.read(cx).journey_json(),
+            "tabs": tabs,
+            "active": active,
+            "aux": aux,
+            "focus": focus,
+            "tests_ready": tests.is_ready(),
+            "tests_running": tests.active_run().is_some(),
+            "tests_blocked": tests.blocked().map(|b| b.to_string()),
+            "runtime": runtime,
+            "search": search,
+            "procs": procs,
+            "notices": crate::journey::notices(),
+            "ttw_s1": self.ttw.s1_marked,
+        })
+    }
+}

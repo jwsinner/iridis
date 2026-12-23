@@ -18,6 +18,8 @@
 //! - `cargo xtask demo macos`: build and package `Iridis.app` on a Mac (ADR 0374).
 //! - `cargo xtask check-macos`: type-check and clippy the workspace for macOS from Linux,
 //!   without Apple's SDK (ADR 0373).
+//! - `cargo xtask journeys|crash|soak`: scripted GUI journeys, crash recovery and the soak
+//!   (ticket F-03a; docs/testing/journeys-and-soak.md).
 //! - `cargo xtask known-limitations [--check]`: render `docs/alpha/known-limitations.md`
 //!   from the tickets and the progress log (F-05a, ADR 0635).
 
@@ -31,6 +33,7 @@ use serde::Deserialize;
 mod check_macos;
 mod demo;
 mod fixtures;
+mod journeys;
 mod known_limitations;
 mod notices;
 mod perf;
@@ -266,6 +269,11 @@ const USAGE: &str = "usage: cargo xtask <command>
       --gpu software|intel|system (Linux GUI renderer; default software = Mesa lavapipe)
       --shader-cache warm|cold    (Mesa shader cache across runs; default warm)
       --scenarios-file <toml>     (scenarios from this file instead of perf/e2e.toml)
+  journeys [opts]            scripted GUI journeys (F-03a; docs/testing/journeys-and-soak.md)
+  crash [opts]               crash recovery: kill the IDE/Expert/helper mid-work, restart, check
+  soak [opts]                long run with a leak threshold (--hours <n> | --minutes <n>; default 2 h)
+      --only <name>[,<name>…]  --exe <debug iridis built with --features driver>
+      --no-xvfb  --keep (keep projects and data)  --work <dir>
   perf check-budgets         validate perf/budgets.toml
   perf check-waivers         fail on expired or malformed waivers  [--today YYYY-MM-DD]
   perf ratchet [opts]        propose tightened budgets from recent results
@@ -486,6 +494,42 @@ fn e2e_cmd(mut a: Args) -> Res<()> {
     perf::e2e::run(&opts)
 }
 
+/// `cargo xtask journeys|crash|soak` (F-03a; docs/testing/journeys-and-soak.md).
+fn journeys_cmd(mut a: Args, which: &str) -> Res<()> {
+    let only = a
+        .values("--only")?
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let minutes = match (a.value("--hours")?, a.value("--minutes")?) {
+        (Some(h), _) => {
+            h.parse::<f64>()
+                .map_err(|_| format!("--hours: bad number {h:?}"))?
+                * 60.0
+        }
+        (None, Some(m)) => m
+            .parse::<f64>()
+            .map_err(|_| format!("--minutes: bad number {m:?}"))?,
+        (None, None) => 120.0,
+    };
+    let opts = journeys::Opts {
+        only,
+        exe: a.value("--exe")?.map(PathBuf::from),
+        no_xvfb: a.flag("--no-xvfb"),
+        keep: a.flag("--keep"),
+        work: a.value("--work")?.map(PathBuf::from),
+    };
+    a.done()?;
+    match which {
+        "journeys" => journeys::flows::run(&opts),
+        "crash" => journeys::crash::run(&opts),
+        _ => journeys::soak::run(&opts, minutes),
+    }
+}
+
 /// Compiles `helper/src/*.erl` deterministically with OTP 27 `erlc`. The beams are committed
 /// and embedded in `ide-runtime`; OTP 27 is the oldest supported release, and its beams load
 /// on every later one (ADR 0106).
@@ -594,6 +638,9 @@ fn main() -> ExitCode {
         ("notices", _) => notices::cmd(&a.rest),
         ("known-limitations", _) => known_limitations::cmd(&a.rest),
         ("check-macos", _) => check_macos_cmd(a),
+        ("journeys", _) => journeys_cmd(a, "journeys"),
+        ("crash", _) => journeys_cmd(a, "crash"),
+        ("soak", _) => journeys_cmd(a, "soak"),
         _ => Err(USAGE.into()),
     };
     match result {
