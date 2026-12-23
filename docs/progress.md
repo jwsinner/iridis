@@ -2696,3 +2696,22 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Not done:** U-01 polish items, now in known-limitations. These are a cramped Runtime header, an enabled Debug button in Restricted Mode, side tabs that hide History and Breakpoints at 1280×720, empty states in the top-left corner, truncated Packages rows, Show* commands that don't move focus, and no tooltip audit yet. They are queued for the next polish batch.
 - The agent briefly pulled `alpine:latest` to delete a root-owned folder, then removed the image. It was a public image, but this is noted because it was a network pull no brief asked for.
 - Checks: ide-ui clippy and tests in Docker 296 passed, 2 ignored; fmt, check-budgets (45), known-limitations, check-hot, check-macos. The agent reported journeys 13/13, crash 8/8 and `edit.input` paired +0.00 frames.
+
+## 2026-12-23 — Lead: quiet-host reruns and the 2-hour soak
+
+- **Quiet-host reruns** (no agents running, load about 1–7, release build under Xvfb). All pass.
+  - `edit.input`, 10 runs on large-file-10k: work p95 0.36–0.37 frames (budget 1.0), painted 0.61–0.68, no lost frames.
+  - `framework-phoenix`: build p95 44.8 ms (100), rebuild 6.5 ms (10).
+  - `graph-otp-lab-10k`: `runtime.graph.frame` p95 1.7 ms (8). **`runtime.graph.layout` p95 4.0 ms against its 4 ms budget**, so it passes with no margin. Batch A measured 2.5 ms. Queued for a look.
+  - `log-flood-50k`: `log.flood.frame` 2.2 ms (8), `log.flood.latency` 56.9 ms (100).
+  - Debugger: `debug.break_shown` p95 32.6 ms and `debug.step_shown` 32.0 ms (no budget). `session_elixir` 5/5 with `debug.step` p95 1.45 ms. `debug.idle_overhead` 1.005, 1.001 and 1.002 (≤ 1.05).
+- **2-hour soak** (`cargo xtask soak --hours 2`, debug build, hexpm on phoenix-with-deps, load about 4): **pass**.
+  - 245 cycles, of which 81 cancelled their test run, and 233 samples. The warm-up was 1440 s.
+  - IDE RSS slope 47.3 MiB/h (budget 64). Handles 0.05/h (30), threads 0.07/h (10), extra processes 0 (2).
+  - Redaction passed. There were no lost edits, crashes or leftover processes.
+  - **Growth outside the live heap.** RSS went from 280 to 597 MiB (max 612), and anonymous RSS from 100 to 416 MiB. The glibc live heap stayed at 104–113 MiB (slope 0.8 MiB/h).
+    - Anonymous RSS left the 217–285 MiB band that the 25-minute soak saw (ADR 0625).
+    - Its slope was 96.5 MiB/h in the first hour after warm-up and 37.2 MiB/h in the second, so it is slowing but has not stopped.
+    - The memory is not held by live allocations. It is freed memory glibc keeps, or mappings outside malloc (GPU buffers, glyph atlases).
+    - At 37 MiB/h, a working day adds about 300 MiB. Queued for a look.
+  - Decision on ADR 0625's open `soak.anon_slope` (Linux, 64 MiB/h): judge it. This run's anonymous slope was 46.0 MiB/h, so it passes. It goes in with the memory fix.
