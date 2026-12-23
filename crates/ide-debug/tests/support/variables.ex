@@ -112,7 +112,7 @@ defmodule Shop.Stepping.Vars do
   # Large values, paged lazily.
   def large(n) do
     list = Enum.to_list(1..n)
-    map = Map.new(1..n, &{&1, &1 * &1})
+    map = Map.new(list, &square/1)
     {length(list), map_size(map)}
   end
 
@@ -128,4 +128,8 @@ defmodule Shop.Stepping.Vars do
     acc = acc + n
     loop(n - 1, acc)
   end
+
+  # Not a `&{&1, &1 * &1}` on line 115: an anonymous function is a function of its own on
+  # its line, so a breakpoint there would stop again in it once per element (DBG-13).
+  defp square(x), do: {x, x * x}
 end

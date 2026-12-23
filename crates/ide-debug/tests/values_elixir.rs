@@ -150,7 +150,47 @@ fn trusted() -> (Arc<DebugSession>, Ui) {
     (d, ui)
 }
 
-fn on(s: &DebugSession, vm: &mut Vm) {
+thread_local! {
+    /// The test's session, for what a timeout reports.
+    static SESSION: std::cell::RefCell<Option<Arc<DebugSession>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What the session holds when a wait fails: paused processes and breakpoint reports.
+fn state() -> String {
+    SESSION.with(|c| {
+        let Some(s) = c.borrow().clone() else {
+            return String::new();
+        };
+        let snap = s.snapshot();
+        let paused: Vec<String> = snap
+            .paused
+            .iter()
+            .map(|p| {
+                format!(
+                    "{:?} at {:?} ({:?}, resuming {}, error {:?})",
+                    p.handle.pid,
+                    p.stop.paused.line,
+                    p.stop.paused.reason,
+                    p.resuming,
+                    p.stop.paused.condition_error.map(|e| p.stop.text.get(e))
+                )
+            })
+            .collect();
+        let bps: Vec<String> = snap
+            .breakpoints
+            .iter()
+            .map(|b| format!("{}: {:?} {:?}", b.line, b.state, b.report))
+            .collect();
+        format!(
+            "paused {paused:?}; breakpoints {bps:?}; last error {:?}",
+            snap.last_error
+        )
+    })
+}
+
+fn on(s: &Arc<DebugSession>, vm: &mut Vm) {
+    SESSION.with(|c| *c.borrow_mut() = Some(s.clone()));
     s.bind_session(vm.session()).unwrap();
     attached(s);
     wait_for(s, W, |snap| snap.evaluation == EvalGate::On)
@@ -336,7 +376,7 @@ fn result(vm: &Vm, prefix: &str, after: usize) -> String {
                 return x.clone();
             }
         }
-        assert!(Instant::now() < deadline, "no result {prefix}");
+        assert!(Instant::now() < deadline, "no result {prefix}: {}", state());
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -450,7 +490,11 @@ fn variables_and_evaluation_on_phoenix() {
     }
 
     // Large values page lazily, through the same TermView as the state inspector.
+    // Line 115 calls a named function: it used to hold `&{&1, &1 * &1}`, a function of its
+    // own on that line, so the process stopped again in it, once per element, after the
+    // resume, and the test raced that stop (DBG-13, ADR 0653).
     set_at(&s, VARS, 115, BreakpointOptions::default());
+    let n = runs(&vm);
     vm.cmd("run Vars.large 500");
     let p = paused_at(&s, 115, None);
     let h = p.handle;
@@ -481,6 +525,8 @@ fn variables_and_evaluation_on_phoenix() {
     .unwrap();
     assert_eq!(m.tree().as_int(m.root()), Some(49));
     resume(&s, h);
+    // It ran to the end: nothing stopped it again.
+    assert_eq!(result(&vm, "large: ", n), "large: {500, 500}");
     clear(&s, VARS, 115);
 }
 
@@ -755,6 +801,46 @@ fn conditions_hit_counts_log_points_and_their_costs_on_phoenix() {
             .is_none()
     );
     resume(&s, h);
+
+    // A log message that does not finish in time is the log point's error: the process runs
+    // on (it used to stop as if a condition had failed; DBG-13, ADR 0653).
+    s.set_breakpoint_options(
+        &file,
+        128,
+        BreakpointOptions {
+            log_message: Some("slow #{Process.sleep(1500)}".into()),
+            ..BreakpointOptions::default()
+        },
+    )
+    .unwrap();
+    wait_for(&s, W, |snap| {
+        snap.breakpoint_at(&file, 128)
+            .is_some_and(|b| b.state.is_armed() && b.options.log_message.is_some())
+    })
+    .unwrap();
+    let before = runs(&vm);
+    let t0 = Instant::now();
+    vm.cmd("run Vars.timed 2");
+    result(&vm, "timed: ", before);
+    let snap = wait_for(&s, W, |snap| {
+        // New options start the breakpoint's counters again.
+        snap.breakpoint_at(&file, 128).is_some_and(|b| {
+            b.report.errors >= 2
+                && b.report
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("did not finish"))
+        })
+    })
+    .unwrap_or_else(|_| panic!("no log errors: {}", state()));
+    let b = snap.breakpoint_at(&file, 128).unwrap();
+    let e = b.report.last_error.as_deref().unwrap_or_default();
+    assert!(e.contains("did not finish within 1000 ms"), "{e}");
+    assert!(snap.paused.is_empty(), "a log point stopped: {}", state());
+    eprintln!(
+        "slow log message: 2 hits ran on in {:.1} s ({e})",
+        t0.elapsed().as_secs_f64()
+    );
 
     // Hit counts: every 3rd counted hit, after the condition (n odd: 9, 7, 5, 3, 1).
     s.set_breakpoint_options(

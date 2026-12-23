@@ -1578,3 +1578,35 @@ Running log of ticket work, decisions and deviations, newest first.
     - `d%` backward from an `end` leaves part of the token.
     - The block cursor does not show on an empty line.
     - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+
+## 2026-12-23 — DBG-13: debugger polish
+
+- **DBG-13 done on Linux** (ADRs 0650–0654; README "Debugger" check steps 12–14; screenshots `docs/demo/img/dbg13-inline-after-click-*.png` in both themes). Debugger polish from DBG-05/07/10.
+  - **1. Startup message** (ADR 0650): a `NOT_FOUND` refusal that comes before the link's first `ModulesChanged` is now a pending breakpoint with the reason "The app is still starting; the breakpoint arms once its module is on the code path". It raises no notice and is sent again on `ModulesChanged`. Test: `tests/session.rs::an_early_refusal_is_pending_and_sent_again_on_modules_changed`.
+  - **2. Missed raise** (ADR 0651, amends 0603): the recorder's raise session also sets `trace:function(S, on_load, …)`, so the loader arms a module before any of its code runs. A module's first event narrows it to its raising functions, or untraces it when it is not the project's. The 1 s tick stays as a backstop. Gated test: `beam_elixir` raises from the first call into a module that this call loads; the notice came 41.1 ms after the command (load ~24–45). Loading 102 Mix modules took 40–49 ms with the pattern and without it.
+  - **3. Inline value after a click** (ADR 0654): not reproduced. Nine driven GUI runs on the phoenix fixture (breakpoint at 9, and at 7 plus F10; clicks at three places; 0.05–2.5 s timings; both themes) all kept line 6's `_params: %{}`, and so do DBG-10's own screenshots. No shim was added. Regression test: `inline.rs::run_to_cursor_from_line_9_to_11_keeps_line_6s_value`. Founder check step 14 asks for a recheck; ADR 0654 names the shim to add (a second `refresh()` 150 ms later) if it shows up again.
+  - **4. Flaky `values_elixir`** (ADR 0653): three causes, all fixed at the source, not with longer timeouts. Line 115 of `variables.ex` had a capture, and `erl_debugger` line breakpoints also stop in the anonymous function on the line, so the process stopped a second time after Continue; it now calls a named function. A log-only breakpoint whose message fails is a log error and the process runs on. The decider gets 10 s to compile a condition or message (`DECIDE_PREP_MS`) and 1 s to run it. A new gated test checks a slow log message. Measured at load ~54: a false condition costs 86.1 µs per hit, a hit count 4.0 µs and a log point 80.2 µs.
+  - **5. Expandable values** (ADR 0652): console results and watch values open as lazy trees (`debug_ui::result_tree`, a `TermView<TermPart>` per open value). "… N more" and cut rows fetch their part through `DebugSession::fetch_value`, show "loading…", and say why when the stop has gone. A watch tree closes when its stop ends. Checked in the GUI: `conn`, `Enum.to_list(1..500)` ("… 400 more" loads the next 100) and the watch `conn.req_headers`. Five unit tests.
+  - **Acceptance:** `values_elixir` passed 20 times in a row in the full gated ide-debug suite (`--no-fail-fast`), twice: before merging main (load 2–37) and again after merging F-03a and C-20 (load 4–42). The slow log message ran on in 2.0–2.1 s every time. Per hit after the merge (median of 20): a false condition 29.7 µs, a hit count 6.7 µs, a log point 47.8 µs.
+  - **Other gated failures in those 40 runs** (none in DBG-13's code; each was compared with main):
+    - `test_run_elixir` (DBG-08's barrier: "no stop at line 5", the VM gone or held before ExUnit starts): 10 of the 20 runs before the merge, 0 of 20 after it. A/B before the merge: main (already with F-03a and C-20) 1 of 8, the branch 6 of 9. Swapping in main's fixtures or helper beams did not stop it, so whatever main fixed came in with the merge.
+    - `beam_elixir::beam_only_on_phoenix` (DBG-07's held callers: "held b got its reply", once an Agent `{:get, _}` timeout): 4 of the 20 runs after the merge, none before. Main without DBG-13 failed it 2 of 4, so it came with the merge.
+    - `session_elixir::debug_break_and_step_budgets_on_phoenix` (step p95 above 15 ms): 3 of 20 before the merge, 1 of 20 after. Step p95 swung from 1.3 to 58 ms between runs, and did not track the 1-minute load. In an interleaved A/B, main reached 16.4 ms and the branch 10.0 ms (3 pairs, load 27–39).
+  - **Checks** (after merging main): fmt, workspace clippy and tests, `check-hot`, `perf check-budgets`, `cargo deny`, xtask tests (72), `check-macos`, `helper --check` (OTP 27; beams rebuilt after the merge), ide-ui clippy and tests in Docker (164 pass, 1 ignored), and Windows clippy for `ide-debug` and `ide-ui`.
+  - **Open:**
+    - Item 3 needs the founder's recheck on a real display (step 14).
+    - In a short Watches panel, the empty state and the rows overlap the input. This was there before DBG-13.
+    - The `session_elixir` step budget (15 ms) is noisy on the shared machine, on main too.
+    - The founder's macOS and Windows check (steps 12–14).
+  - **For the lead** (test and merge notes, not product limits):
+    - `beam_only_on_phoenix` fails in about 1 run in 5 on main since the F-03a/C-20 merges (held callers not released after resume). It is for C-20 or DBG-07 follow-up.
+    - `iridis_dbg_trace.erl` now holds DBG-13's raise session next to C-20's `calls` sessions. Git merged them without a conflict, and the beams were rebuilt. C-20's owner may want to read the merged file.
+
+## 2026-12-23 — Lead: DBG-13 merged; DBG-14 opened
+
+- Merged `ticket/dbg-13-polish` (ADRs 0650–0654):
+  - a breakpoint refused during startup now waits for the app instead of failing;
+  - raises are caught in modules loaded by the same call (an `on_load` trace pattern);
+  - `values_elixir` is no longer flaky (three causes fixed);
+  - console results and watches open as lazy trees.
+- New alpha ticket DBG-14, first in the queue because it is a regression: held callers are not released after resume on Phoenix (`beam_only_on_phoenix`, 4 of 20 runs). It came in with the C-20 and F-03a merges. DBG-14 also covers the Watches layout overlap.

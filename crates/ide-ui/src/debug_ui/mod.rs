@@ -29,6 +29,7 @@ pub mod launch;
 pub mod panel;
 pub(crate) mod perf;
 pub mod present;
+pub mod result_tree;
 pub mod scope;
 pub mod value;
 
@@ -248,6 +249,8 @@ pub struct DebugService {
     trust: Option<ide_mix::TrustedProject>,
     /// The console's transcript (DBG-05).
     pub console: console::Console,
+    /// Console results and watch values opened as trees (DBG-13).
+    pub values: result_tree::ValueTrees,
     _wake: Option<Task<()>>,
     tick: Option<Task<()>>,
 }
@@ -283,6 +286,7 @@ impl DebugService {
             last_error: None,
             trust: None,
             console: console::Console::default(),
+            values: result_tree::ValueTrees::default(),
             _wake: None,
             tick: None,
         }
@@ -305,6 +309,7 @@ impl DebugService {
         self.beam = beam::BeamUi::default();
         self.trust = None;
         self.console = console::Console::default();
+        self.values.clear();
         cx.emit(DebugEvent::Marks);
         cx.notify();
     }
@@ -823,6 +828,7 @@ impl DebugService {
             self.beam_notices();
         }
         self.console.sync(&snap, self.root.as_deref());
+        self.values.sync(&snap);
         self.sync_tree(cx);
         self.beam_sync(cx);
         self.ensure_tick(cx);

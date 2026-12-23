@@ -6,7 +6,7 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 
 ## Not in the alpha yet
 
-- Debugger polish from DBG-05/07/10 [DBG-13]
+- Regression: held callers not released after resume on Phoenix; Watches layout [DBG-14]
 - Bring your Neovim: import mappings, leader and options [V-02]
 - Editor split groups [B-07]
 - Interactive supervision graph [E-06]
@@ -29,6 +29,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Live macro expansion viewer [C-18]
 - Safe refactoring: rename and restructure with preview [C-19]
 - Evaluate and trace in the running app [C-20]
+- Debugger polish from DBG-05/07/10 [DBG-13]
 - Vim mode: modal editing that a Neovim user accepts [V-01]
 - New to Elixir: learn while you work [N-01]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
@@ -41,6 +42,10 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Visual design pass: a polished native feel [U-01]
 
 ## Open items by feature
+
+### Debugger polish from DBG-05/07/10 [DBG-13]
+
+- In a short Watches panel, the empty state and the rows overlap the input. This was there before DBG-13.
 
 ### Vim mode: modal editing that a Neovim user accepts [V-01]
 

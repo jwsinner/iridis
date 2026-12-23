@@ -625,35 +625,33 @@ fn raise_in_a_controller(s: &DebugSession, vm: &mut Vm) {
         "the exception went on after continue"
     );
 
-    // An uninstrumented project module: a notice.
-    // The recorder arms newly loaded modules on its 1 s tick (ADR 0603): a raise in the first
-    // second after the load may go unnoticed, so the call is repeated a few times.
+    // An uninstrumented project module: a notice. The loader arms a module as it loads it
+    // (DBG-13, ADR 0651): the first raise after the load is seen, with no wait.
     vm.cmd("beam load_other nil");
-    std::thread::sleep(Duration::from_millis(1300));
     let before = s.snapshot().beam.notices.len();
-    let raised = |snap: &DebugSnapshot| {
+    // The raise notice whose message starts with `what` (the controller's re-raise above
+    // gives one too, in the router).
+    fn notice<'a>(
+        snap: &'a DebugSnapshot,
+        before: usize,
+        what: &str,
+    ) -> Option<&'a ide_debug::decode::beam::RaisedMsg> {
         snap.beam.notices[before.min(snap.beam.notices.len())..]
             .iter()
-            .any(|n| matches!(&n.kind, NoticeKind::Raised(_)))
-    };
-    let mut tries = 0;
-    let snap = loop {
-        tries += 1;
-        vm.cmd("beam other 3");
-        match wait_for(s, Duration::from_millis(1500), raised) {
-            Ok(snap) => break (*snap).clone(),
-            Err(_) if tries < 4 => {}
-            Err(_) => break until(s, "raise notice", raised),
-        }
-    };
-    eprintln!("raise notice after {tries} call(s)");
-    let r = snap.beam.notices[before..]
-        .iter()
-        .find_map(|n| match &n.kind {
-            NoticeKind::Raised(r) => Some(r),
-            _ => None,
-        })
-        .unwrap();
+            .find_map(|n| match &n.kind {
+                NoticeKind::Raised(r)
+                    if r.message.is_some_and(|m| r.text.get(m).starts_with(what)) =>
+                {
+                    Some(r)
+                }
+                _ => None,
+            })
+    }
+    vm.cmd("beam other 3");
+    let snap = until(s, "raise notice", |snap| {
+        notice(snap, before, "other").is_some()
+    });
+    let r = notice(&snap, before, "other").unwrap();
     let t = &r.text;
     let mfa = r.mfa.unwrap();
     assert_eq!(t.get(mfa.module), "Elixir.Shop.BeamLab.Other");
@@ -665,6 +663,23 @@ fn raise_in_a_controller(s: &DebugSession, vm: &mut Vm) {
         t.get(mfa.function),
         mfa.arity,
         t.get(r.preview)
+    );
+    // A module loaded by the very call that raises in it, microseconds later.
+    let t0 = now_ns();
+    let fresh = atom_of(&vm.cmd("beam fresh 4"), "fresh");
+    assert_eq!(fresh, "spawned", "Fresh was loaded before the call");
+    let snap = until(s, "raise notice in a module just loaded", |snap| {
+        notice(snap, before, "fresh").is_some()
+    });
+    let r = notice(&snap, before, "fresh").unwrap();
+    let t = &r.text;
+    let mfa = r.mfa.unwrap();
+    assert_eq!(t.get(mfa.module), "Elixir.Shop.BeamLab.Fresh");
+    assert_eq!(t.get(mfa.function), "boom");
+    assert_eq!(r.message.map(|m| t.get(m)), Some("fresh 4"));
+    eprintln!(
+        "raise notice in a module loaded by the raising call: {:.1} ms after the command",
+        ms(now_ns() - t0)
     );
     s.set_beam_options(BeamOptions::default()).unwrap();
     s.clear_breakpoint(&file, ok_line).unwrap();

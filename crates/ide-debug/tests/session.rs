@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use ide_debug::decode::Status;
 use ide_debug::model::{BpState, CommandError, DebugSnapshot, LinkState, Rearm, SourceCheck};
 use ide_debug::session::{DebugSession, SessionConfig, wait_for};
-use ide_debug::wire::{Scope, event, method};
+use ide_debug::wire::{MessageTarget, Scope, event, method};
 use ide_runtime::channel::{ErrorCode, Flags};
 use ide_runtime::helper::{
     CAP_DEBUG, CAP_SOURCE, ProcessOptions, ProcessSelection, RuntimeListener, TermTree,
@@ -606,17 +606,7 @@ fn features_and_initial_calls_reach_the_snapshot() {
     drop(rs);
 }
 
-/// DBG-10: a breakpoint set while Mix was still starting the VM (its module not on the code
-/// path yet) fails; the next MODULES_CHANGED (the app is up, or a compile) sends it again.
-#[test]
-fn a_failed_breakpoint_is_sent_again_on_modules_changed() {
-    let (mut rs, mut f) = attach();
-    let d = session();
-    d.set_breakpoint(FILE, 7, CTRL, Scope::Any).unwrap();
-    d.bind_session(&mut rs).unwrap();
-    let r = f.expect(method::DEBUG_INFO);
-    f.ok(r.id, &debug_info(vec![]));
-    let r = f.expect(method::BREAKPOINT_SET);
+fn not_on_code_path(f: &mut Fake, id: u32) {
     let mut detail = Vec::new();
     ide_runtime::channel::RemoteError::encode(
         ErrorCode(0x8001),
@@ -628,20 +618,60 @@ fn a_failed_breakpoint_is_sent_again_on_modules_changed() {
         ide_runtime::channel::Kind::Error,
         Flags::NONE,
         0,
-        r.id,
+        id,
         &detail,
     )
     .unwrap();
-    until(&d, "failed", |s| {
-        matches!(s.breakpoints[0].state, BpState::Failed(_))
+}
+
+/// DBG-10, DBG-13 (ADR 0650): a breakpoint set while Mix was still starting the VM (its module
+/// not on the code path yet) is refused; that refusal is shown as pending, with no error in
+/// the status line, and the next MODULES_CHANGED (the app is up) sends it again. Once the
+/// app is up, the same refusal is a real error.
+#[test]
+fn an_early_refusal_is_pending_and_sent_again_on_modules_changed() {
+    let (mut rs, mut f) = attach();
+    let d = session();
+    // A message-scoped one, as the founder saw it, and a plain one.
+    let scope = Scope::Message {
+        target: MessageTarget::Name("Shop.Cart".into()),
+        pattern: "{:add, _}".into(),
+    };
+    d.set_breakpoint(FILE, 7, CTRL, scope).unwrap();
+    d.set_breakpoint(FILE, 9, CTRL, Scope::Any).unwrap();
+    d.bind_session(&mut rs).unwrap();
+    let r = f.expect(method::DEBUG_INFO);
+    f.ok(r.id, &debug_info(vec![]));
+    for _ in 0..2 {
+        let r = f.expect(method::BREAKPOINT_SET);
+        not_on_code_path(&mut f, r.id);
+    }
+    let s = until(&d, "pending", |s| {
+        s.breakpoints.iter().all(|b| b.state.waits_for_code_path())
     });
+    assert!(s.last_error.is_none(), "silent: {:?}", s.last_error);
+    assert!(s.breakpoints.iter().all(|b| matches!(
+        b.state,
+        BpState::Resolved {
+            status: Status::Pending,
+            ..
+        }
+    )));
     d.modules_changed(None).unwrap();
     let r = f.expect(method::MODULES_CHANGED);
     f.ok(r.id, &m(vec![]));
     let r = f.expect(method::BREAKPOINT_SET);
     f.ok(r.id, &bp(CTRL, 7, Some(7), "verified"));
-    until(&d, "verified", |s| {
+    // The app is up: a module still not on the code path is an error now.
+    let r = f.expect(method::BREAKPOINT_SET);
+    not_on_code_path(&mut f, r.id);
+    let s = until(&d, "verified and failed", |s| {
         resolved(s, 7) == Some((Status::Verified, Some(7)))
+            && s.breakpoints
+                .iter()
+                .any(|b| b.line == 9 && matches!(b.state, BpState::Failed(_)))
     });
+    let e = s.last_error.as_ref().expect("an error once the app is up");
+    assert!(e.to_string().contains("no such module"), "{e}");
     drop(rs);
 }

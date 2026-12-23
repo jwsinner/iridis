@@ -32,6 +32,7 @@ use ide_debug::wire::StepKind;
 
 use super::console::{Entry, Outcome};
 use super::present::{self, FrameClass, StackRow};
+use super::result_tree::{self, ValueKey};
 use super::value::Kind;
 use super::{DebugEvent, DebugService, NoticeKind, Start, Tab, gutter, process_label, stack};
 use crate::actions::{self, *};
@@ -1473,9 +1474,16 @@ impl DebugPanel {
     /// The Console tab (DBG-05): every evaluation and log point message, newest last.
     fn console_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = self.service.read(cx);
-        let n = s.console.entries.len();
+        let entries = s.console.entries.len();
+        // An opened result adds its rows below its entry (DBG-13).
+        let n = entries
+            + s.console
+                .entries
+                .iter()
+                .map(|e| console_key(e).map_or(0, |k| s.values.rows(k)))
+                .sum::<usize>();
         let version = s.console.version;
-        if n == 0 {
+        if entries == 0 {
             return ui::empty_state(
                 Icon::new(IconName::SquareTerminal),
                 "Console".to_owned(),
@@ -1512,13 +1520,112 @@ impl DebugPanel {
     ) -> Vec<AnyElement> {
         let s = self.service.read(cx);
         let mut out = Vec::with_capacity(range.len());
+        let subs: Vec<usize> = s
+            .console
+            .entries
+            .iter()
+            .map(|e| console_key(e).map_or(0, |k| s.values.rows(k)))
+            .collect();
         for ix in range {
-            let Some(e) = s.console.entries.get(ix) else {
+            let Some((item, sub)) = result_tree::locate(subs.iter().copied(), ix) else {
                 break;
             };
-            out.push(self.entry_row(ix, e, cx));
+            let Some(e) = s.console.entries.get(item) else {
+                break;
+            };
+            match (sub, console_key(e)) {
+                (Some(sub), Some(key)) => {
+                    if let Some(row) = s.values.row(key, sub) {
+                        out.push(self.value_sub_row("dbg-console-sub", ix, key, sub, row, cx));
+                    }
+                }
+                _ => out.push(self.entry_row(ix, e, cx)),
+            }
         }
         out
+    }
+
+    /// A row below an opened console result or watch value (DBG-13): its label and value,
+    /// a chevron when it opens, and "… N more" or a cut part fetched on click.
+    fn value_sub_row(
+        &self,
+        id: &'static str,
+        ix: usize,
+        key: ValueKey,
+        sub: usize,
+        row: result_tree::SubRow,
+        cx: &App,
+    ) -> AnyElement {
+        let p = *design::colors(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let depth = row.depth as f32;
+        let clickable = row.expandable || row.fetchable;
+        let color = match (&row.error, row.fetchable) {
+            (Some(_), _) => p.warning,
+            (None, true) => p.link,
+            (None, false) => p.text,
+        };
+        let tip: SharedString = match (&row.error, row.fetchable, row.loading) {
+            (Some(e), _, _) => format!("{}\n\n{e}", row.text).into(),
+            (None, _, true) => "Loading from the paused process…".into(),
+            (None, true, false) => format!(
+                "{}\n\nThe answer carried a bounded copy; click to load this part from the \
+                 paused process",
+                row.text
+            )
+            .into(),
+            (None, false, false) => row.text.clone().into(),
+        };
+        let weak = self.service.downgrade();
+        div()
+            .id((id, ix))
+            .h(size::ROW)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(space::S1)
+            .px(space::S1)
+            .rounded(radius::SM)
+            .hover(|st| st.bg(p.hover))
+            .when(clickable, |d| d.cursor_pointer())
+            .child(div().flex_none().w(INDENT * depth))
+            .child(div().w(CHEVRON_W).flex_none().when(row.expandable, |d| {
+                d.child(
+                    Icon::new(if row.expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall()
+                    .text_color(p.text_muted),
+                )
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono)
+                    .text_color(color)
+                    .child(row.text),
+            )
+            .when(row.loading, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_small()
+                        .text_color(p.text_subtle)
+                        .child("loading…"),
+                )
+            })
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .when(clickable, |d| {
+                d.on_click(move |_, _, cx| {
+                    weak.update(cx, |s, cx| s.value_row_click(key, sub, cx))
+                        .ok();
+                })
+            })
+            .into_any_element()
     }
 
     /// One console entry: `expr = value  in Process`, or a log point's message.
@@ -1538,20 +1645,39 @@ impl DebugPanel {
         let el = match e {
             Entry::Eval {
                 handle,
+                id,
                 expr,
                 context,
                 outcome,
-                ..
+                result,
             } => {
                 let (shown, color, tip) = outcome_text(outcome, &p);
+                let s = self.service.read(cx);
                 // Where it ran, when that is not the selected process's top frame.
-                let other = self.service.read(cx).sel != Some(*handle) || context.contains(" · ");
+                let other = s.sel != Some(*handle) || context.contains(" · ");
+                let key = ValueKey::Eval(*handle, *id);
+                let opens = result.as_deref().is_some_and(result_tree::expandable);
+                let open = opens && s.values.is_open(key);
                 let tip: SharedString = format!("{expr}\n\n{tip}\n\nIn {context}").into();
-                row.child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(icon::XS)
-                        .flex_none()
-                        .text_color(p.text_subtle),
+                let weak = self.service.downgrade();
+                row.when(opens, |d| {
+                    d.cursor_pointer().on_click(move |_, _, cx| {
+                        weak.update(cx, |s, cx| s.toggle_value(key, cx)).ok();
+                    })
+                })
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(icon::XS)
+                    .flex_none()
+                    .text_color(if opens {
+                        p.text_muted
+                    } else {
+                        p.text_subtle
+                    }),
                 )
                 .child(
                     div()
@@ -1618,9 +1744,10 @@ impl DebugPanel {
     fn watches_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = self.service.read(cx);
         let p = *design::colors(cx);
-        let n = s.snap.watches.len();
+        let watches = s.snap.watches.len();
+        let n = watches + watch_subs(s).iter().sum::<usize>();
         let why = s.eval_blocked();
-        let list: AnyElement = if n == 0 {
+        let list: AnyElement = if watches == 0 {
             ui::empty_state(
                 Icon::new(IconName::Eye),
                 "No Watches".to_owned(),
@@ -1683,11 +1810,26 @@ impl DebugPanel {
         let mono = cx.theme().mono_font_family.clone();
         let paused = s.selected().is_some();
         let mut out = Vec::with_capacity(range.len());
+        let subs = watch_subs(s);
         for ix in range {
-            let Some(w) = s.snap.watches.get(ix) else {
+            let Some((item, sub)) = result_tree::locate(subs.iter().copied(), ix) else {
+                break;
+            };
+            let Some(w) = s.snap.watches.get(item) else {
                 break;
             };
             let id = w.id;
+            let key = s.sel.map(|h| ValueKey::Watch(h, id));
+            if let (Some(sub), Some(key)) = (sub, key) {
+                if let Some(row) = s.values.row(key, sub) {
+                    out.push(self.value_sub_row("dbg-watch-sub", ix, key, sub, row, cx));
+                }
+                continue;
+            }
+            let opens = key
+                .and_then(|k| s.value_result(k))
+                .is_some_and(|r| result_tree::expandable(&r));
+            let open = opens && key.is_some_and(|k| s.values.is_open(k));
             let (shown, color, tip): (SharedString, Hsla, SharedString) = match s.watch_value(id) {
                 Some(o) => outcome_text(&o, &p),
                 None if paused => (
@@ -1706,6 +1848,7 @@ impl DebugPanel {
             let expr: SharedString = w.expr.to_string().into();
             let tip: SharedString = format!("{expr}\n\n{tip}").into();
             let weak = self.service.downgrade();
+            let toggle = self.service.downgrade();
             out.push(
                 div()
                     .id(("dbg-watch", ix))
@@ -1715,9 +1858,25 @@ impl DebugPanel {
                     .flex()
                     .items_center()
                     .gap(space::S1)
-                    .px(space::S2)
+                    .px(space::S1)
                     .rounded(radius::SM)
                     .hover(|st| st.bg(p.hover))
+                    .when_some(key.filter(|_| opens), |d, key| {
+                        d.cursor_pointer().on_click(move |_, _, cx| {
+                            toggle.update(cx, |s, cx| s.toggle_value(key, cx)).ok();
+                        })
+                    })
+                    .child(div().w(CHEVRON_W).flex_none().when(opens, |d| {
+                        d.child(
+                            Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall()
+                            .text_color(p.text_muted),
+                        )
+                    }))
                     .child(
                         div()
                             .flex_none()
@@ -1752,6 +1911,8 @@ impl DebugPanel {
                                     cx,
                                 )
                                 .on_click(move |_, _, cx| {
+                                    // Not a click on the row (which opens the value).
+                                    cx.stop_propagation();
                                     weak.update(cx, |s, cx| s.remove_watch(id, cx)).ok();
                                 }),
                             ),
@@ -1761,6 +1922,23 @@ impl DebugPanel {
         }
         out
     }
+}
+
+/// The tree key of a console entry that can show one.
+fn console_key(e: &Entry) -> Option<ValueKey> {
+    match e {
+        Entry::Eval { handle, id, .. } => Some(ValueKey::Eval(*handle, *id)),
+        Entry::Log { .. } => None,
+    }
+}
+
+/// Rows below each watch: its open tree's, in the selected process.
+fn watch_subs(s: &DebugService) -> Vec<usize> {
+    s.snap
+        .watches
+        .iter()
+        .map(|w| s.sel.map_or(0, |h| s.values.rows(ValueKey::Watch(h, w.id))))
+        .collect()
 }
 
 /// The text, colour and tooltip of an evaluation's outcome.

@@ -1081,7 +1081,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 3. Have the lead apply it.
 
 ### DBG-13 — Debugger polish from DBG-05/07/10
-**Status:** ready (lead, 2026-12-19) · **Crates:** `ide-debug`, `helper/`, `ide-ui`
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-23; ADRs 0650–0654; README "Debugger" check steps 12–14). An early refusal is pending, not an error; raise notices arm modules on load (`trace:function` `on_load`); results and watches open as lazy term trees; `values_elixir` made deterministic. Item 3 was not reproduced (9 driven GUI runs), so there is no shim, only a regression test · **Crates:** `ide-debug`, `helper/`, `ide-ui`
 
 1. **Startup message:** at Debug start, the status bar briefly shows "Debugger: no such module on the code path", seen with a message-scoped breakpoint. The breakpoint request arrives before the project is on the code path. DBG-10 made such breakpoints retry once the app is up. The early refusal should be silent: show it as pending, not as an error.
 2. **Missed raise:** a raise in a module loaded less than 1 s earlier can go unnoticed, because new modules are only picked up on DBG-07's 1 s re-arm tick. Arm a module when it is loaded, for example through the code-server or loader events available in OTP 29, or say why it can't be done.
@@ -1094,6 +1094,22 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 **Acceptance:**
 - There is a test for each item, gated where needed.
 - `values_elixir` passes 20 times in a row in the full gated suite.
+
+### DBG-14 — Regression: held callers not released after resume on Phoenix; Watches layout
+**Status:** ready (alpha, lead 2026-12-23; found by DBG-13) · **Crates:** `helper/` (`iridis_dbg_*`, `iridis_dbg_trace.erl`), `ide-debug`, `ide-ui` (`debug_ui/`)
+
+**Scope:**
+- **The regression:** `beam_elixir::beam_only_on_phoenix` fails with "held b got its reply". A caller held by DBG-07's "hold the waiting caller" is not released after resume.
+  - It failed 4 of 20 runs after main gained C-20 and F-03a, and 0 of 20 before. Main without DBG-13 failed 2 of 4.
+  - Find the cause. The suspects are C-20's trace sessions sharing `iridis_dbg_trace.erl` with DBG-07 and DBG-13's raise session (`calls` kind next to `raise` and holds), and F-03a's IEx and reload changes.
+  - Fix it at the source, and record the cause in an ADR.
+- **Review the merged trace module:** read the merged raise, calls and hold paths in `iridis_dbg_trace.erl` as one design. Sessions must not clear each other's patterns, and stopping one session must not release or keep another's holds.
+- **Watches layout:** in a short Watches panel the empty state and the rows overlap the input. Fix it to the U-01 bar.
+
+**Acceptance:**
+- `beam_only_on_phoenix` passes 20 times in a row in the full gated ide-debug suite under load.
+- A new test runs a C-20 call trace and a DBG-07 hold at the same time, and both work.
+- The Watches panel is correct at its minimum height in both themes.
 
 ### V-01 — Vim mode: modal editing that a Neovim user accepts
 **Status:** done on Linux, awaiting the lead's review, the founder's macOS and Windows check and the Neovim tester (2026-12-23; ADRs 0670–0685, `docs/alpha/vim-mode.md`). Scripted suite of 377 cases plus a 162-case dot-repeat matrix; `edit.input` unchanged in paired runs with Vim on and off (docs/progress.md). Not landed: split editors (`:sp`/`:vsp`/`<C-w>` are a hook for B-07), the `:s` inline replacement preview, `:normal`/`:g`/`:sort`, `za`/`zc`/`zo` · **Crates:** `ide-ui` (a new `vim/` module), `ide-index` (`do_blocks_at`) · **Budgets:** `edit.input` must not regress, with Vim mode on or off

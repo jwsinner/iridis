@@ -124,8 +124,12 @@
                    call_history,
                    %% DBG-08
                    test_modules]).
-%% A condition or log point that has not been decided by then is an error (ADR 0574).
+%% A condition or log point that has not been decided by then is an error (ADR 0574). The
+%% bound is for running them; reading the frame and compiling (a first hit) get
+%% ?DECIDE_PREP_MS, so a slow compile on a busy machine is not the expression's fault
+%% (DBG-13, ADR 0653).
 -define(DECIDE_MS, 1000).
+-define(DECIDE_PREP_MS, 10000).
 %% Evaluation in a frame: default and largest timeout.
 -define(EVAL_MS, 5000).
 -define(EVAL_MAX_MS, 60000).
@@ -376,8 +380,10 @@ handle_1({timeout, _, {reader, R}}, St) ->
     {continue, reader_timeout(R, St)};
 handle_1({iridis_dbg_decided, D, Result}, St) ->
     {continue, decided(D, Result, St)};
+handle_1({iridis_dbg_deciding, D}, St) ->
+    {continue, deciding(D, St)};
 handle_1({timeout, _, {decider, D}}, St) ->
-    {continue, decider_failed(D, <<"the breakpoint's expression did not finish within 1000 ms">>, St)};
+    {continue, decider_failed(D, decider_timeout(D, St), St)};
 handle_1({iridis_dbg_evaluated, E, Result, Env}, St) ->
     {continue, evaluated(E, Result, Env, St)};
 handle_1({timeout, _, {evaluator, E}}, St) ->
@@ -1550,10 +1556,18 @@ consider(Pid, {M, _, _} = MFA, Line, T, Key, Bp, St) ->
                      compiled => Compiled, env => Env,
                      module => M, line => Line, ctx => DCtx},
             {D, Mon} = spawn_monitor(?MODULE, decide, [self(), Pid, Plan]),
-            Timer = erlang:start_timer(?DECIDE_MS, self(), {decider, D}),
+            %% Nothing compiled yet (a first hit): the decider compiles first, then says so
+            %% (iridis_dbg_deciding) and the run's bound starts. Otherwise no extra message.
+            Running = map_size(Compiled) > 0,
+            Ms = case Running of
+                     true -> ?DECIDE_MS;
+                     false -> ?DECIDE_PREP_MS
+                 end,
+            Timer = erlang:start_timer(Ms, self(), {decider, D}),
             St1#st{deciders = (St#st.deciders)#{D => #{mon => Mon, timer => Timer, pid => Pid,
                                                       mfa => MFA, line => Line, t => T,
-                                                      key => Key, vsn => maps:get(vsn, Bp, 0)}}}
+                                                      key => Key, vsn => maps:get(vsn, Bp, 0),
+                                                      running => Running}}}
     end.
 
 first_error({error, _, Msg}, _) -> {error, condition, Msg};
@@ -1595,12 +1609,17 @@ decide(Agent, Pid, #{names := Names, ctx := Ctx} = Plan) ->
         case iridis_dbg_vars:binding(Pid, top, Names, Ctx) of
             {ok, Binding, Info} ->
                 Ctx1 = #{binding => Binding, info => Info, plan => Plan, env => maps:get(env, Plan)},
-                {CondR, Ctx2, C1} = run_part(maps:get(condition, Plan), condition, Ctx1, maps:get(compiled, Plan)),
-                {LogR, Ctx3, C2} = case {truthy(CondR), maps:get(log, Plan)} of
-                                       {true, LogP} when LogP =/= undefined ->
-                                           run_part(LogP, log, Ctx2, C1);
-                                       _ -> {none, Ctx2, C1}
-                                   end,
+                %% Compiled first (the module's environment is read on a first hit); the
+                %% agent's DECIDE_MS bound starts when the code runs (ADR 0653).
+                C0 = maps:get(compiled, Plan),
+                {CondP, Ctx2, C1} = prepare_part(maps:get(condition, Plan), condition, Ctx1, C0),
+                {LogP, Ctx3, C2} = prepare_part(maps:get(log, Plan), log, Ctx2, C1),
+                _ = map_size(C2) > map_size(C0) andalso (Agent ! {iridis_dbg_deciding, self()}),
+                CondR = run_prepared(CondP),
+                LogR = case truthy(CondR) of
+                           true -> run_prepared(LogP);
+                           false -> none
+                       end,
                 %% Text that may show a secret value of the binding is redacted (ADR 0572);
                 %% a false condition never pays for it.
                 Hide = fun(X) -> iridis_dbg_eval:redact(X, iridis_dbg_eval:secrets(Binding)) end,
@@ -1634,30 +1653,36 @@ truthy(nil) -> false;
 truthy({error, _}) -> false;
 truthy(_) -> true.
 
-%% Runs one prepared part (condition or log) against the binding, compiling it for this
-%% set of variables first if needed (the compiled fun is cached by the agent).
-%% {none | {ok, V} | {error, Msg}, Ctx, Compiled}.
-run_part(undefined, _Kind, Ctx, Compiled) ->
+%% Prepares one part (condition or log) for the binding, compiling it for this set of
+%% variables first if needed (the compiled fun is cached by the agent).
+%% {none | {run, Fun, Args} | {error, Msg}, Ctx, Compiled}.
+prepare_part(undefined, _Kind, Ctx, Compiled) ->
     {none, Ctx, Compiled};
-run_part(#{refs := Refs} = P, Kind, #{binding := Binding} = Ctx, Compiled) ->
+prepare_part(#{refs := Refs} = P, Kind, #{binding := Binding} = Ctx, Compiled) ->
     Params = [{A, V} || A <- Refs, {N, V} <- Binding, N =:= atom_to_binary(A, utf8)],
     Key = {Kind, [A || {A, _} <- Params]},
+    Args = [V || {_, V} <- Params],
     case maps:find(Key, Compiled) of
         {ok, Fun} ->
-            {result(iridis_dbg_eval:run(Fun, [V || {_, V} <- Params]), Ctx), Ctx, Compiled};
+            {{run, Fun, Args}, Ctx, Compiled};
         error ->
             {Env, Ctx1} = env_of(Ctx),
             case iridis_dbg_eval:compile(P, [A || {A, _} <- Params], Env) of
                 {ok, Fun} ->
-                    {result(iridis_dbg_eval:run(Fun, [V || {_, V} <- Params]), Ctx1), Ctx1,
-                     Compiled#{Key => Fun}};
+                    {{run, Fun, Args}, Ctx1, Compiled#{Key => Fun}};
                 {error, #{message := Msg}} ->
                     {{error, too_large_hint(Msg, Ctx1)}, Ctx1, Compiled}
             end
     end.
 
-result({ok, V}, _) -> {ok, V};
-result({error, #{message := M}}, _) -> {error, M}.
+%% Runs a prepared part: none | {ok, V} | {error, Msg}.
+run_prepared({run, Fun, Args}) ->
+    case iridis_dbg_eval:run(Fun, Args) of
+        {ok, V} -> {ok, V};
+        {error, #{message := M}} -> {error, M}
+    end;
+run_prepared(Other) ->
+    Other.
 
 %% "undefined variable "conn"" when the variable is only too large to copy says so.
 too_large_hint(Msg, #{info := #{too_large := [_ | _] = Big}}) ->
@@ -1691,7 +1716,7 @@ decided(D, Result, St0) ->
                                            St0#st{deciders = Ds})),
             case maps:get(condition, Result) of
                 {error, Msg} ->
-                    bp_error(Pid, MFA, Line, T, Key, condition, Msg, St1);
+                    bp_error(Pid, MFA, Line, T, Key, decision_kind(Key, St1), Msg, St1);
                 false ->
                     continue_hit(Pid, MFA, Line, T, St1);
                 true ->
@@ -1701,16 +1726,47 @@ decided(D, Result, St0) ->
             St0
     end.
 
-%% A decider that crashed or timed out: the hit is a condition error.
+%% The decider read the frame and compiled (a first hit): its code runs now, within
+%% DECIDE_MS.
+deciding(D, St) ->
+    case maps:find(D, St#st.deciders) of
+        {ok, #{timer := Timer} = Dc} ->
+            erlang:cancel_timer(Timer),
+            New = erlang:start_timer(?DECIDE_MS, self(), {decider, D}),
+            St#st{deciders = (St#st.deciders)#{D := Dc#{timer := New, running := true}}};
+        error ->
+            St
+    end.
+
+decider_timeout(D, St) ->
+    case maps:find(D, St#st.deciders) of
+        {ok, #{running := false}} ->
+            <<"the breakpoint's expression could not be read or compiled within 10 s">>;
+        _ ->
+            <<"the breakpoint's expression did not finish within 1000 ms">>
+    end.
+
+%% A decider that crashed or timed out: an error of the condition, or of the log message
+%% when the breakpoint has no condition.
 decider_failed(D, Msg, St0) ->
     case maps:take(D, St0#st.deciders) of
         {#{mon := Mon, timer := Timer, pid := Pid, mfa := MFA, line := Line, t := T, key := Key}, Ds} ->
             exit(D, kill),
             erlang:demonitor(Mon, [flush]),
             erlang:cancel_timer(Timer),
-            bp_error(Pid, MFA, Line, T, Key, condition, Msg, St0#st{deciders = Ds});
+            bp_error(Pid, MFA, Line, T, Key, decision_kind(Key, St0), Msg, St0#st{deciders = Ds});
         error ->
             St0
+    end.
+
+%% What a failed decision is (ADR 0653): the condition's error when the breakpoint has one
+%% (the process stops with it, ADR 0574), else the log message's (reported; a log point
+%% never stops the process, even when its message cannot be worked out).
+decision_kind(Key, St) ->
+    case maps:find(Key, St#st.bps) of
+        {ok, #{condition := _}} -> condition;
+        {ok, #{log := _}} -> log;
+        _ -> condition
     end.
 
 decided_crash(D, St) ->

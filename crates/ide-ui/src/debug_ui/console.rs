@@ -17,14 +17,16 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::*;
-use ide_debug::decode::EvalOutcome;
+use ide_debug::decode::{EvalOutcome, EvalResult};
 use ide_debug::model::{
     DebugSnapshot, EvalGate, EvalId, EvalState, LogLine, ProcessHandle, WatchId,
 };
 use ide_debug::wire::{BreakpointOptions, HitCount, HitMode, Scope};
 
+use super::result_tree::ValueKey;
 use super::{DebugEvent, DebugService, present, process_label, stack};
 
 /// Most transcript entries kept (older ones are dropped).
@@ -91,6 +93,9 @@ pub enum Entry {
         context: SharedString,
         /// Its answer.
         outcome: Outcome,
+        /// The engine's answer when it is a value: the console opens it as a tree
+        /// ([`super::result_tree`]).
+        result: Option<Arc<EvalResult>>,
     },
     /// A log point's message.
     Log {
@@ -149,6 +154,7 @@ impl Console {
                 handle,
                 id,
                 outcome,
+                result,
                 ..
             } = e
             else {
@@ -159,7 +165,14 @@ impl Console {
             }
             let next = match snap.paused(*handle) {
                 Some(p) => match p.eval(*id) {
-                    Some(ev) => Outcome::of(&ev.state),
+                    Some(ev) => {
+                        if let EvalState::Done(r) = &ev.state
+                            && matches!(r.outcome, EvalOutcome::Value { .. })
+                        {
+                            *result = Some(r.clone());
+                        }
+                        Outcome::of(&ev.state)
+                    }
                     None => Outcome::Failed("Not evaluated".into()),
                 },
                 None => Outcome::Failed("The process resumed before the answer came".into()),
@@ -331,6 +344,7 @@ impl DebugService {
                     expr: expr.to_owned().into(),
                     context,
                     outcome: Outcome::Pending,
+                    result: None,
                 });
                 cx.notify();
                 true
@@ -346,6 +360,54 @@ impl DebugService {
     pub fn clear_console(&mut self, cx: &mut Context<Self>) {
         self.console.entries.clear();
         self.console.version += 1;
+        self.values.close_evals();
+        cx.notify();
+    }
+
+    /// The answer `key` shows, when it is a value.
+    pub fn value_result(&self, key: ValueKey) -> Option<Arc<EvalResult>> {
+        match key {
+            ValueKey::Eval(h, id) => self.console.entries.iter().find_map(|e| match e {
+                Entry::Eval {
+                    handle,
+                    id: i,
+                    result,
+                    ..
+                } if *handle == h && *i == id => result.clone(),
+                _ => None,
+            }),
+            ValueKey::Watch(h, w) => match self.snap.paused(h)?.watch(w)? {
+                EvalState::Done(r) => Some(r.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Opens or closes the tree of a console result or a watch value (no request).
+    pub fn toggle_value(&mut self, key: ValueKey, cx: &mut Context<Self>) {
+        if self.values.is_open(key) {
+            self.values.close(key);
+        } else if let Some(r) = self.value_result(key) {
+            self.values.toggle(key, &r);
+        }
+        cx.notify();
+    }
+
+    /// A click on row `sub` below an open value: opens or closes it, or fetches the part
+    /// the bounded copy left out (a "… N more" page or a cut subterm).
+    pub fn value_row_click(&mut self, key: ValueKey, sub: usize, cx: &mut Context<Self>) {
+        match self.values.fetch(key, sub) {
+            Some(f) => {
+                let token = match &self.session {
+                    Some(s) => s
+                        .fetch_value(f.handle, f.target, f.path, f.offset)
+                        .map_err(|e| e.to_string()),
+                    None => Err("The debug session ended".to_owned()),
+                };
+                self.values.sent(key, sub, token);
+            }
+            None => self.values.toggle_row(key, sub),
+        }
         cx.notify();
     }
 
