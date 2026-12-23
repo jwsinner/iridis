@@ -241,10 +241,13 @@ pub struct Satellite {
 pub struct GraphStats {
     /// Prepaint + paint of the canvas per frame, µs (the first 8,192 after a reset).
     pub frame_us: Vec<u32>,
-    /// Model build + layout per rebuild, µs.
+    /// Model build per new tree, µs.
     pub layout_us: Vec<u32>,
-    /// Of which the tidy layout and placement alone.
+    /// The tidy layout and placement per relayout, µs.
     pub tidy_us: Vec<u32>,
+    /// A new tree to its new places (build, layout, colours, search), µs: the
+    /// `runtime.graph.layout` metric (ADR 0730).
+    pub refresh_us: Vec<u32>,
     /// Quads and text lines painted in the last frame.
     pub quads: u32,
     pub texts: u32,
@@ -279,6 +282,9 @@ pub struct GraphView {
     auto_collapsed: std::collections::HashSet<u64>,
     /// The run (by serial) Expand All was sent for.
     expanded_for: Option<u64>,
+    /// The first view is taken again when that Expand All arrives (the tree, by pointer,
+    /// it was sent on is replaced), unless the camera was moved in between.
+    refit: Option<usize>,
     tidy: Tidy,
     laid: Option<(u64, Orientation, u64)>,
     target: Placement,
@@ -365,6 +371,7 @@ impl GraphView {
             view: ViewState::default(),
             auto_collapsed: Default::default(),
             expanded_for: None,
+            refit: None,
             tidy: Tidy::default(),
             laid: None,
             target: Placement::default(),
@@ -467,15 +474,17 @@ impl GraphView {
     /// listed yet is listed once per run (depth 8, 500 children each), as Expand All does
     /// in the tree.
     fn maybe_expand_all(&mut self, cx: &mut Context<Self>) {
-        let (serial, has_tree) = {
+        let (serial, has_tree, at) = {
             let svc = self.service.read(cx);
             (
                 svc.slot.as_ref().map(|s| s.serial),
                 svc.client().is_some() && !svc.tree.tree.roots().is_empty() && !svc.tree.busy,
+                Arc::as_ptr(&svc.tree.tree) as usize,
             )
         };
         if has_tree && serial.is_some() && self.expanded_for != serial {
             self.expanded_for = serial;
+            self.refit = Some(at);
             self.service.update(cx, |s, cx| {
                 s.tree_job(vec![TreeOp::ExpandAll], false, None, cx)
             });
@@ -643,51 +652,60 @@ impl GraphView {
         this.update(cx, |this, _| {
             this.stats.layout_us.clear();
             this.stats.tidy_us.clear();
+            this.stats.refresh_us.clear();
         })
         .ok();
-        // 50 dynamic workers killed (their supervisor restarts them under new PIDs: 50
-        // nodes leave, 50 arrive), then refreshes that change nothing.
-        this.update(cx, |this, cx| {
-            let victims: Vec<(PidKey, SharedString)> = this
-                .model
-                .nodes
-                .iter()
-                .filter(|n| n.kind == Kind::Worker && !n.pinnable)
-                .filter_map(|n| Some((n.pid?, n.label.clone())))
-                .take(50)
-                .collect();
-            log::info!("perf: graph: killing {} workers", victims.len());
-            for (pid, label) in victims {
-                cx.emit(GraphEvent::Kill { pid, label });
-            }
-        })
-        .ok();
-        wait(4000).await;
-        for _ in 0..6 {
+        // Rounds of 50 dynamic workers killed (their supervisor restarts them under new
+        // PIDs: 50 nodes leave, 50 arrive), each followed by a refresh.
+        for round in 0..driver::ROUNDS {
+            this.update(cx, |this, cx| {
+                let victims: Vec<(PidKey, SharedString)> = this
+                    .model
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == Kind::Worker && !n.pinnable)
+                    .filter_map(|n| Some((n.pid?, n.label.clone())))
+                    .skip(round * 50)
+                    .take(50)
+                    .collect();
+                log::info!(
+                    "perf: graph: round {round}: killing {} workers",
+                    victims.len()
+                );
+                for (pid, label) in victims {
+                    cx.emit(GraphEvent::Kill { pid, label });
+                }
+            })
+            .ok();
+            wait(1500).await;
             this.update(cx, |this, cx| {
                 this.service.update(cx, |s, cx| s.refresh_all(cx));
             })
             .ok();
-            wait(1200).await;
+            wait(1000).await;
         }
-        let (rb, tidy) = this
+        let (rb, tidy, all, n) = this
             .update(cx, |this, _| {
                 (
                     driver::summary(&this.stats.layout_us),
                     driver::summary(&this.stats.tidy_us),
+                    driver::summary(&this.stats.refresh_us),
+                    this.stats.refresh_us.len(),
                 )
             })
             .unwrap_or_default();
         log::info!(
-            "perf: graph: rebuild p50 {} µs, p95 {} µs; relayout p50 {} µs, p95 {} µs",
-            rb.0,
+            "perf: graph: {n} refreshes: new tree to new places p50 {} µs, p95 {} µs, max {} µs \
+             (build p95 {} µs, relayout p95 {} µs)",
+            all.0,
+            all.1,
+            all.2,
             rb.1,
-            tidy.0,
             tidy.1
         );
         out.push_str(&format!(
-            "  ],\n  \"rebuild_us\": [{}, {}, {}],\n  \"relayout_us\": [{}, {}, {}]\n}}\n",
-            rb.0, rb.1, rb.2, tidy.0, tidy.1, tidy.2
+            "  ],\n  \"refreshes\": {n},\n  \"refresh_us\": [{}, {}, {}],\n  \"rebuild_us\": [{}, {}, {}],\n  \"relayout_us\": [{}, {}, {}]\n}}\n",
+            all.0, all.1, all.2, rb.0, rb.1, rb.2, tidy.0, tidy.1, tidy.2
         ));
         if let Some(p) = driver::out()
             && let Err(e) = std::fs::write(&p, out)
@@ -769,6 +787,8 @@ impl GraphView {
                 relight = true;
             }
         }
+        let t0 = Instant::now();
+        let fresh_tree = tp != self.tree_ptr;
         if tp != self.tree_ptr || self.view_dirty {
             if self.active && tp != self.tree_ptr {
                 self.maybe_expand_all(cx);
@@ -782,9 +802,17 @@ impl GraphView {
         if self.laid != Some(laid) && !self.model.is_empty() {
             self.relayout(laid);
         }
+        if self.refit.is_some_and(|at| at != tp) && !self.service.read(cx).tree.busy {
+            self.refit = None;
+            self.fitted = false;
+            self.first_view();
+        }
         if relight {
             self.remetric();
             self.relight(cx);
+        }
+        if fresh_tree && !self.model.is_empty() {
+            GraphStats::push(&mut self.stats.refresh_us, t0.elapsed());
         }
     }
 
@@ -1108,6 +1136,7 @@ impl GraphView {
     }
 
     fn zoom_by(&mut self, f: f32, cx: &mut Context<Self>) {
+        self.refit = None;
         let at = Pt {
             x: self.size.x / 2.,
             y: self.size.y / 2.,
@@ -1567,7 +1596,7 @@ impl GraphView {
             return;
         }
         let w = self.cam.to_world(at);
-        let hit = scene::hit(&self.model, &self.shown, w).or_else(|| self.satellite_at(w));
+        let hit = scene::hit(&self.model, &self.shown, w);
         if ev.button == MouseButton::Right {
             self.menu_target = hit;
             if let Some(v) = hit
@@ -1625,12 +1654,6 @@ impl GraphView {
         }
     }
 
-    fn satellite_at(&self, w: Pt) -> Option<u32> {
-        // Satellites are not selectable; they are hit only for the hover card.
-        let _ = w;
-        None
-    }
-
     pub fn mouse_move(&mut self, ev: &MouseMoveEvent, over: bool, cx: &mut Context<Self>) {
         let at = self.local(ev.position);
         if let Some(mut d) = self.drag {
@@ -1645,6 +1668,7 @@ impl GraphView {
             d.moved = true;
             match d.kind {
                 DragKind::Pan { pan0 } => {
+                    self.refit = None;
                     self.cam.pan = Pt {
                         x: pan0.x + dx,
                         y: pan0.y + dy,
@@ -1727,6 +1751,7 @@ impl GraphView {
     }
 
     pub fn scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        self.refit = None;
         let at = self.local(ev.position);
         let zoom = ev.modifiers.secondary(cx) || ev.modifiers.control || !ev.delta.precise();
         if zoom {
@@ -1750,12 +1775,14 @@ impl GraphView {
     }
 
     pub fn pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
+        self.refit = None;
         let at = self.local(ev.position);
         self.cam.zoom_at(1. + ev.delta, at);
         cx.notify();
     }
 
     fn minimap_pan(&mut self, at: Pt) {
+        self.refit = None;
         if let Some(w) = self.paint.minimap_world(at) {
             self.cam.pan = Pt {
                 x: self.size.x / 2. - w.x * self.cam.zoom,
@@ -2050,7 +2077,11 @@ impl GraphView {
                         } else {
                             p.text_muted
                         })
-                        .child(format!("{} match", rows::grouped(self.lit_count as u64))),
+                        .child(match self.lit_count {
+                            0 => "No match".to_owned(),
+                            1 => "1 match".to_owned(),
+                            n => format!("{} matches", rows::grouped(n as u64)),
+                        }),
                 )
             })
             .child(filter_btn)

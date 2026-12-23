@@ -471,11 +471,14 @@ fn add(
                     } else {
                         app
                     };
-                    match n.name {
-                        Some(name) => rows::module_text(tree.sym(name), text),
-                        None => text.push_str(tree.sym(n.label)),
+                    let anonymous = tree.sym(n.label) == ":undefined";
+                    match (n.name, n.module) {
+                        (Some(name), _) => rows::module_text(tree.sym(name), text),
+                        // A DynamicSupervisor's child has no ID: its module says more.
+                        (None, Some(m)) if anonymous => rows::module_text(tree.sym(m), text),
+                        _ => text.push_str(tree.sym(n.label)),
                     }
-                    g.pinnable = tree.sym(n.label) != ":undefined";
+                    g.pinnable = !anonymous;
                 }
             }
             g.label = SharedString::from(text.clone());

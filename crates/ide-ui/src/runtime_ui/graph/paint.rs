@@ -804,7 +804,7 @@ impl GraphView {
                 quads += q;
                 texts += t;
             }
-            // Restart callouts (screen-sized, above their card).
+            // Restart callouts (screen-sized, beside their card).
             for f in &self.flashes {
                 let Some(v) = model.of_key(f.key) else {
                     continue;
@@ -817,8 +817,15 @@ impl GraphView {
                 let left = CALLOUT.as_secs_f32() - age;
                 let k = left.clamp(0., 0.4) / 0.4;
                 let (w, h) = (f32::from(line.width()) + 16., CALLOUT_PX + 10.);
-                let x = f32::from(r.origin.x);
-                let y = f32::from(r.origin.y) - h - 6.;
+                // Beside the card where its siblings are not: right of it left to right
+                // (a worker has nothing there), above it top-down.
+                let (x, y) = match self.orientation {
+                    Orientation::LeftToRight => (
+                        f32::from(r.origin.x + r.size.width) + 8.,
+                        f32::from(r.origin.y) + (f32::from(r.size.height) - h) / 2.,
+                    ),
+                    Orientation::TopDown => (f32::from(r.origin.x), f32::from(r.origin.y) - h - 6.),
+                };
                 let b = Bounds::new(point(wpx(x), wpx(y)), size_px(w, h));
                 window.paint_quad(q(
                     b,
@@ -945,7 +952,10 @@ impl GraphView {
             .filter(|t| *t < 1.);
         if let Some(t) = flash {
             let left = 1. - t;
-            fill_c = Palette::over(c.warning.opacity(left * FLASH_TINT), fill_c);
+            // Towards the theme's amber tint (mixing raw amber into a selected card's blue
+            // turns it grey).
+            let amber = Palette::over(c.warning.opacity(FLASH_AMBER), c.raised);
+            fill_c = Palette::over(amber.opacity(left * FLASH_TINT), fill_c);
             let grow = 4. + t * 18.;
             window.paint_quad(
                 outline(
@@ -1354,7 +1364,10 @@ impl GraphView {
 }
 
 const HEAT_TINT: f32 = 0.32;
-const FLASH_TINT: f32 = 0.45;
+/// How much of the flash colour a restarted card starts with, and that colour: amber
+/// over the card colour (an opaque colour, so a selected card goes amber, not grey).
+const FLASH_TINT: f32 = 0.9;
+const FLASH_AMBER: f32 = 0.35;
 const STRIP_OK: f32 = 0.55;
 const MM_ALPHA: f32 = 0.94;
 const MM_VIEW_FILL: f32 = 0.12;

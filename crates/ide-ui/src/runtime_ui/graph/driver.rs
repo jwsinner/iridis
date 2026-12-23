@@ -88,6 +88,9 @@ pub fn children_limit() -> Option<u32> {
 }
 
 /// Frames per camera phase of `measure`.
+/// Refresh rounds of the `measure` driver (50 workers killed in each).
+pub const ROUNDS: usize = 20;
+
 pub const FRAMES: u32 = 240;
 
 /// The camera phases of `measure`: a name, a zoom, and a pan per frame (screen pixels).
