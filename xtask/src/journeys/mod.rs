@@ -28,6 +28,7 @@ pub mod flows;
 pub mod hexrepo;
 pub mod procs;
 pub mod redact;
+pub mod smaps;
 pub mod soak;
 
 use std::path::{Path, PathBuf};
