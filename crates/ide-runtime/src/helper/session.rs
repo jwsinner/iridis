@@ -12,7 +12,7 @@ use ide_proc::{CommandSpec, OwnedProcess, Supervisor};
 use super::launch::{HelperDist, InjectError, instrument};
 use super::nodes::NodeTable;
 use super::protocol::{
-    self, Applications, CAP_DEBUG, CAP_INCREMENTAL, CAP_LIVE, CAP_LOG, CAP_NODE_EVENTS,
+    self, Applications, CAP_CLAUSE, CAP_DEBUG, CAP_INCREMENTAL, CAP_LIVE, CAP_LOG, CAP_NODE_EVENTS,
     CAP_PROCESSES, CAP_SCRATCH, CAP_SOURCE, CAP_STATE, CAP_STATE_PATH, Children, ChildrenOptions,
     ChildrenUpdate, DeltaBase, ENV_PREFIX, NodeEvent, NodeInfo, NodeSnapshot,
     PROCESSES_DEFAULT_TIMEOUT, PROTOCOL, PROTOCOL_VERSION, PathStep, ProcessList, ProcessOptions,
@@ -43,7 +43,8 @@ pub fn channel_config() -> ChannelConfig {
             | CAP_DEBUG
             | CAP_SCRATCH
             | CAP_LIVE
-            | CAP_LOG,
+            | CAP_LOG
+            | CAP_CLAUSE,
         // A dev VM's helper sends few events; never let them stall responses.
         overflow: crate::channel::Overflow::DropNewest,
         allow_reconnect: false,
