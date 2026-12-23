@@ -27,9 +27,10 @@
 %% breakpoints after that request has gone by. While some module holds a breakpoint, this
 %% module is also an Elixir compiler tracer (`trace/2`, in `Code`'s global `tracers`, which
 %% Mix's compile.elixir keeps): at a breakpoint module's `on_module` event, in the process
-%% that compiles it and right after Elixir loaded it, the engine instruments the new code
-%% from those bytes (the `.beam` on disk is written later) and re-resolves its breakpoints
-%% before the compile goes on. Every other event returns at once; with no breakpoint the
+%% that compiles it (Mix's compile has not loaded it yet; the `.beam` on disk is written
+%% later), the engine instruments the new code from those bytes, loads it, and re-resolves
+%% its breakpoints before the compile goes on. Bytes it is already instrumented from (a
+%% test module this module's `put/2` armed in the same compile) are left alone. Every other event returns at once; with no breakpoint the
 %% tracer is not installed at all. The engine owns the table of watched modules
 %% (`reload_watch/1`), so it goes away with the engine.
 -module(iridis_dbg_capture).

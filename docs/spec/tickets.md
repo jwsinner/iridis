@@ -1904,7 +1904,7 @@ Then decide in an ADR between three options: map breakpoints and frames back to 
 - **Cancel:** cancelling while paused ends the run with no VM left behind.
 
 ### DBG-09 — Debug the running app: warm VM and Phoenix without a restart
-**Status:** ready (alpha; ADR 0711) · **Depends on:** DBG-03, C-08, C-10 · **Crates:** `ide-runtime`, `ide-mix`, `ide-debug` · **Spec:** DBG-00, T5 · **Budgets:** `debug.idle_overhead`
+**Status:** done on Linux, awaiting the founder's macOS and Windows check (2026-12-23; ADRs 0910–0920; README "Debug the running app (DBG-09)" steps). Run and Run in IEx start with `+D` on OTP 29 (setting `debug.enable_on_launch`); Debug attaches to the running app with no restart; in-VM recompiles re-instrument synchronously through a compiler tracer, so the reload request itself stops; `debug.idle_overhead` 0.94–1.02 x-floor (loaded host) · **Depends on:** DBG-03, C-08, C-10 · **Crates:** `ide-runtime`, `ide-mix`, `ide-debug` · **Spec:** DBG-00, T5 · **Budgets:** `debug.idle_overhead`
 
 **Goal:** Every VM the IDE starts is debuggable at once. No "restart in debug mode".
 

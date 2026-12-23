@@ -718,7 +718,7 @@ instrument(M, St) ->
 %% before anything runs it (Mix would load the new `.beam` lazily, at the first call), then
 %% re-resolve M's breakpoints (each gets a BREAKPOINT_RESOLVED).
 reloaded(M, Bin, St0) ->
-    case lists:member(M, St0#st.reload) of
+    case lists:member(M, St0#st.reload) andalso not unchanged(M, Bin, St0) of
         false ->
             St0;
         true ->
@@ -747,6 +747,22 @@ reloaded(M, Bin, St0) ->
                           St#st{waiting = (St#st.waiting)#{M => Reason}}
                   end,
             resolve_module(M, St1, true, true)
+    end.
+
+%% Bin is the code M is instrumented from and our copy is still loaded (a test module that
+%% DBG-08's capture armed a moment ago, in the same compile): nothing to redo.
+unchanged(M, Bin, St) ->
+    case maps:find(M, St#st.mods) of
+        {ok, #{disk_md5 := Disk} = Info} ->
+            Md5 = try beam_lib:md5(Bin) of
+                      {ok, {_, X}} -> X;
+                      _ -> undefined
+                  catch
+                      _:_ -> undefined
+                  end,
+            Md5 =:= Disk andalso iridis_dbg_compile:is_current(Info);
+        error ->
+            false
     end.
 
 %% The compiler tracer watches the modules that hold a breakpoint (installed while there is

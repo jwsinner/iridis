@@ -78,10 +78,15 @@ impl Workspace {
             this.update(cx, |this, cx| this.debug_set_on_launch(on, cx))
                 .ok();
         });
-        self.tasks.push(task);
+        // Detached: `open_folder` drops `self.tasks` right after startup.
+        task.detach();
     }
 
     fn debug_set_on_launch(&mut self, on: bool, cx: &mut Context<Self>) {
+        ::log::info!(
+            "debug: debugger on launch: {}",
+            if on { "on" } else { "off" }
+        );
         self.runtime
             .service
             .update(cx, |s, _| s.debug_on_launch = on);
@@ -497,7 +502,7 @@ impl Workspace {
         }
         self.debug.hinted = Some(serial);
         let msg = format!(
-            "Breakpoints arm when the debugger attaches: Debug ({}) attaches to the running app without a restart",
+            "Breakpoint kept: Debug ({}) attaches to the running app, no restart",
             crate::actions::shortcut_label(crate::actions::debug_keys::CONTINUE)
         );
         self.status.update(cx, |s, cx| s.notice(msg.into(), cx));

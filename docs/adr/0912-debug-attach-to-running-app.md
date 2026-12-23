@@ -42,7 +42,8 @@ the debugger binds to a run that was started with Run.
 
 ## Consequences
 - Attach costs one DEBUG round trip and the instrumenting of the breakpoint modules
-  (measured: attach 0.5–0.7 ms, breakpoint armed 20–23 ms on the `phoenix` fixture).
+  (measured on the `phoenix` fixture, host load 4–25: attach 0.5–1.1 ms, breakpoint armed
+  20–52 ms; in the GUI the attach itself took 23 µs on the UI thread).
 - `Slot::debug` now means "the debugger is (or is to be) bound to this run", set by Debug
   or by attach.
 

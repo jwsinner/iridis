@@ -18,7 +18,7 @@ needs to know which (and whether a restart helps at all).
   - `NoHelper`: the helper is not connected (detached, or it never attached);
   - `NoEngine`: `+D` was asked for but the VM has no engine (an emulator that ignored it);
   - `Otp(v)`: no restart helps; the OTP 29 page (Open Toolchain…) instead.
-  Each restart text ends with "your breakpoints are kept".
+  Each restart text ends with "breakpoints are kept".
 - Restart stops the run and starts **the same kind** with `+D`: IEx stays IEx, Run and Run
   Plain become Run (with the helper). If nothing runs any more, it starts at once.
 

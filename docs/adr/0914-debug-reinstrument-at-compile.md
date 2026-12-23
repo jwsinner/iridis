@@ -46,8 +46,10 @@ already loaded, instrumented. Unwatched modules cost one `ets:member/2` per modu
   modules on disk, or replaces a process-wide handler the app may rely on.
 
 ## Consequences
-- Measured (`running_app_elixir`): the reload request stops at the breakpoint 89–90 ms
-  after it was sent, compile included; IEx `recompile` 67 ms, next request stops.
+- Measured (`running_app_elixir`, host load 4–25): the reload request stops at the
+  breakpoint 89–229 ms after it was sent, compile included; IEx `recompile` 67–182 ms,
+  and the next request stops. In the GUI the same edit-and-request stopped the request
+  in the new code (`docs/demo/img/dbg09-stop-after-reload-*.png`).
 - Compile cost with the tracer installed: no measurable difference (lab, the fixture's
   in-VM compile: median 438 ms without, 406 ms with, noise-dominated).
 - The agent's reply bounds a compile's wait at 5 s if the agent is stuck.

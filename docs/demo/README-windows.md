@@ -1706,6 +1706,58 @@ the steps say (for example `Copy-Item -Recurse -Force crates\ide-suspect\tests\c
   - `img/o02-missing-end-card-*.png`, `img/o02-fix-preview-*.png` and
     `img/o02-fix-undone-*.png`: the card, the preview, and the file after one undo.
 
+## Debug the running app (DBG-09)
+
+On OTP 29, **Run** and **Run in IEx** now start the VM with the debugger engine on (`+D`).
+Nothing is attached and no breakpoint stops a plain Run. When you want to debug, **Debug**
+attaches to the app that is already running: same VM, same state, no restart.
+
+- **Debug** is the toolbar's bug button, F5 when nothing is paused, the **Debug** button in the
+  Console header, or **Attach Debugger** in the Debug view. The status bar says
+  "Debugger attached to the running app (no restart)".
+- If you set a breakpoint while only Run is going, the status bar says once that Debug
+  attaches without a restart.
+- When the app was code-reloaded (Phoenix's code reloader on a request, or IEx
+  `recompile`), the modules with breakpoints are instrumented again before the new code
+  runs, and the breakpoints stay at their lines.
+- When the VM cannot take the debugger (the setting below is off, Run Plain, OTP 27/28,
+  or the helper is not connected), the Debug view says why and offers
+  **Restart with Debugging**. It restarts the same kind of run (IEx stays IEx) and keeps
+  your breakpoints.
+- **Toggle Debugger on Launch** (Ctrl+Shift+P) turns `+D` on launches off or on. It is saved,
+  and applies from the next launch. Run configurations that start the app
+  (`mix phx.server`, `mix run --no-halt`, `iex -S mix`) get the flag too. Your own
+  `ERL_AFLAGS` are kept: `+D` goes in front of them.
+
+Please check on your PC:
+1. In `fixtures/phoenix` (trusted, OTP 29), press **Run** (the toolbar's play button). Wait for
+   "Running ShopWeb.Endpoint" in the Console. Run `curl http://127.0.0.1:4000/api/products`
+   a few times: it answers at once.
+2. Open `lib/shop_web/controllers/product_controller.ex` and set a breakpoint on line 7
+   (click the line number, or F9). The status bar says "Breakpoint kept: Debug (F5)
+   attaches to the running app, no restart". `curl` still answers at once.
+3. Click **Debug** in the Console header. The Debug view says "Attached", and `curl` now
+   stops on line 7 with `conn` in Variables. The Console shows the same run as before: the
+   app was not restarted. Press F5 to continue; `curl` gets its answer.
+4. Change line 10's `%{data:` to `%{reloaded: 1, data:` and save. Run `curl` again: the
+   same request stops on line 7 (Phoenix recompiled the controller for it). Continue: the
+   answer ends with `"reloaded":1`. Undo the change.
+5. **Stop** (Shift+F5), then run **Toggle Debugger on Launch** from the palette (status bar:
+   "Debugger on launch: off …"). Press **Run**, then **Debug**. The Debug view says
+   "The App Runs Without the Debugger" and why. Click **Restart with Debugging**: the app
+   restarts and `curl` stops on line 7. Turn the setting back on.
+6. Optional: Run in IEx, then Debug. The breakpoint stops a `curl`; in IEx, `recompile`
+   after an edit keeps it armed.
+7. Tell us how this compares with attaching a debugger to a running app in Visual Studio or VS Code.
+
+- Screenshots from Linux, both themes:
+  - `img/dbg09-console-debug-*.png`: a Run with the Console's Debug button and the
+    breakpoint hint;
+  - `img/dbg09-attach-*.png`: the Debug view on a running app, **Attach Debugger**;
+  - `img/dbg09-stop-after-reload-*.png`: the request that reloaded the controller, stopped
+    at the breakpoint in the new code;
+  - `img/dbg09-restart-*.png`: the setting was off, **Restart with Debugging**.
+
 ## Performance numbers to look at
 
 Open **About / Performance** from the palette after startup. It shows the time from process

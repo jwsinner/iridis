@@ -14,7 +14,8 @@
 //!   engine attached and registered, no breakpoint, nothing instrumented) divided by the
 //!   floor (the same command without `+D` or engine, as Run starts it with the setting
 //!   off). Both VMs run at once and the bursts alternate A B B A, so a change in the
-//!   machine's load hits both alike (ADR 0916).
+//!   machine's load hits both alike; the metric is the median of the rounds' ratios
+//!   (ADR 0916).
 //! - **Without `+D`** (OTP 27/28, or `debug.enable_on_launch` off): the launch leaves the
 //!   flag out, the VM runs, the helper offers no debugger, and attaching reports the VM as
 //!   not debuggable (the UI offers "Restart with Debugging").
@@ -403,7 +404,7 @@ fn idle_overhead_of_a_debuggable_launch() {
     let rounds: usize = std::env::var("IRIDIS_DBG09_ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(3);
+        .unwrap_or(6);
     let secs: u64 = std::env::var("IRIDIS_DBG09_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -446,12 +447,17 @@ fn idle_overhead_of_a_debuggable_launch() {
         .zip(b.chunks(2))
         .map(|(a, b)| (b[0] + b[1]) / (a[0] + a[1]))
         .collect();
-    let ratio = med(&b) / med(&a);
+    // The metric is the median of the rounds' ratios (as `trace.overhead`, ADR 0645): each
+    // round's A B B A cancels drift inside it, and a round the shared host stalled in does
+    // not decide the result (ADR 0916).
+    let ratio = med(&pairs);
     eprintln!(
-        "debug.idle_overhead: {ratio:.3} x-floor (median B {:.0} µs / median A {:.0} µs); per round {:?}",
+        "debug.idle_overhead: {ratio:.3} x-floor (median of {} rounds {:?}; medians B {:.0} µs / A {:.0} µs = {:.3})",
+        pairs.len(),
+        pairs.iter().map(|p| format!("{p:.3}")).collect::<Vec<_>>(),
         med(&b),
         med(&a),
-        pairs.iter().map(|p| format!("{p:.3}")).collect::<Vec<_>>()
+        med(&b) / med(&a)
     );
     if !cfg!(debug_assertions) {
         assert!(ratio <= 1.05, "debug.idle_overhead {ratio:.3} > 1.05");

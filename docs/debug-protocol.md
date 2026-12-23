@@ -211,6 +211,13 @@ ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_cal
 - **Masking.** Mailbox, caller, history and crash previews use the agent's secret
   predicate (the helper's `is_secret/1`, as in DBG-05): secret map keys, struct fields
   and keyword keys show `"*****"`.
+- **Recompiles in the VM (DBG-09, ADRs 0914, 0915).** While some module has a breakpoint,
+  the agent puts `iridis_dbg_capture` in Elixir's global compiler tracers. At
+  `{on_module, Bytes, _}` for such a module (Phoenix's code reloader, IEx `recompile`), the
+  compiling process hands the bytes to the agent and waits (at most 5 s) while it
+  instruments them, loads the copy and re-resolves the module's breakpoints
+  (BREAKPOINT_RESOLVED). The new code never runs uninstrumented. A compile in another OS
+  process is caught by MODULES_CHANGED or the 1 s tick, as before. No wire change.
 
 ### Steps (DBG-04)
 

@@ -559,7 +559,7 @@ impl DebugPanel {
                             Icon::new(Lucide::BugPlay),
                             "The App Is Running",
                             format!(
-                                "{} runs with the debugger engine on. Attach to it without a restart: breakpoints arm in the running VM, and only the process that hits one pauses.",
+                                "{} runs with the debugger engine on. Attach without a restart; only the process that hits a breakpoint pauses.",
                                 r.command
                             ),
                             Some(debug_button("Attach Debugger").into_any_element()),
@@ -2328,10 +2328,10 @@ fn restart_button(cx: &Context<DebugPanel>) -> AnyElement {
 pub(crate) fn not_debuggable(why: &NotDebuggable) -> (&'static str, String) {
     let body = match why {
         NotDebuggable::Setting => {
-            "It was started without the debugger engine (the setting Debugger on Launch is off). Restart with Debugging stops it and starts it again with +D; your breakpoints are kept.".to_owned()
+            "Started without the debugger engine (Debugger on Launch is off). Restart with Debugging starts it again with +D; breakpoints are kept.".to_owned()
         }
         NotDebuggable::Plain => {
-            "It was started with Run Plain, which runs no IDE helper. Restart with Debugging stops it and starts it again with the helper and +D; your breakpoints are kept.".to_owned()
+            "Started with Run Plain, which runs no IDE helper. Restart with Debugging starts it again with the helper and +D; breakpoints are kept.".to_owned()
         }
         NotDebuggable::Otp(v) => match v {
             Some(v) => format!(
@@ -2340,10 +2340,10 @@ pub(crate) fn not_debuggable(why: &NotDebuggable) -> (&'static str, String) {
             None => "The debugger engine needs OTP 29 or later, and this app's OTP is not known.".to_owned(),
         },
         NotDebuggable::NoHelper => {
-            "The IDE's helper is not connected to this VM, so the debugger cannot reach it. Restart with Debugging stops it and starts it again; your breakpoints are kept.".to_owned()
+            "The IDE's helper is not connected to this VM. Restart with Debugging starts it again with the helper and +D; breakpoints are kept.".to_owned()
         }
         NotDebuggable::NoEngine => {
-            "The VM's debugger engine is off: the emulator did not start with +D. Restart with Debugging stops it and starts it again with +D; your breakpoints are kept.".to_owned()
+            "The VM has no debugger engine (the emulator did not take +D). Restart with Debugging starts it again with +D; breakpoints are kept.".to_owned()
         }
     };
     ("The App Runs Without the Debugger", body)

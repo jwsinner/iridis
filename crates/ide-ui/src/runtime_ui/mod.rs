@@ -880,6 +880,7 @@ impl RuntimeService {
                 this.starting = None;
                 match r {
                     Ok((run, dist, command, root, app, boot, (not_dev, flag))) => {
+                        ::log::info!("runtime: +D for the debugger: {flag:?}");
                         this.dist = Some(dist);
                         this.install(kind, run, command, root, app, boot, cx);
                         if let Some(s) = this.slot.as_mut() {
