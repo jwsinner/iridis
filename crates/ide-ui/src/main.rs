@@ -76,6 +76,8 @@ static ALLOC: ide_perf::alloc::CountingAlloc = ide_perf::alloc::CountingAlloc::s
 use gpui_kit::*;
 
 fn main() {
+    // Before any thread (ADR 1061).
+    let arenas = memory::limit_arenas();
     perf::start();
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|a| a == "--perf-floor") {
@@ -93,6 +95,9 @@ fn main() {
     }
     logging::init();
     log::info!("Iridis {} starting", env!("CARGO_PKG_VERSION"));
+    if arenas {
+        log::info!("memory: malloc arenas limited to {}", memory::ARENA_MAX);
+    }
     if !launch_env.is_empty() {
         log::info!(
             "launch environment: appended to PATH {:?}; LC_CTYPE {:?}",
