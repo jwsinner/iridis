@@ -1,0 +1,106 @@
+# Vim mode (alpha)
+
+Iridis has a built-in Vim mode (V-01). It is off by default.
+
+## Turning it on
+
+- On the first-run sheet, switch on **Use Vim keys?**
+- Or open the Command Palette (Ctrl+Shift+P, ⇧⌘P on macOS) and run **Toggle Vim Mode**.
+- Or put `editor.vim on` in `settings.txt` in the app-data folder.
+
+The choice is saved, and it applies at once: there is no restart. The status bar's left
+end shows the mode (NORMAL, INSERT, VISUAL, V-LINE, V-BLOCK, REPLACE, COMMAND). In normal
+mode the cursor is a block.
+
+## What works
+
+- **Modes:** normal, insert, replace, and visual (charwise, linewise and block). `Esc` and
+  `Ctrl-[` leave insert mode.
+- **Motions:**
+  - `h j k l`, `w b e ge W B E gE`, `0 ^ $ g_ |`, `gg G`, `{ }`, `%`;
+  - `f t F T ; ,`, `H M L`, `Ctrl-d/u/f/b/e/y`, `zz zt zb`;
+  - all with counts.
+- **Operators:** `d c y > < = gU gu g~ gc`, with `p P x X r R J gJ ~ s S C D Y`,
+  `Ctrl-a`/`Ctrl-x`, `.`, `u` and `Ctrl-r`. One Vim change is one step in the editor's
+  undo, so Edit → Undo agrees with `u`.
+- **Text objects:**
+  - `iw aw iW aW ip ap`;
+  - brackets `( [ { <` and `b B`, quotes `" ' \``, and tags `it at`;
+  - in Elixir, `ie`/`ae` for the enclosing `do … end` or `fn … end`, from the syntax tree.
+    `dae` on a `def` deletes the function, `cie` empties its body, and `2ae` takes the
+    block around it.
+- **Search:**
+  - `/ ? n N * # g* g#`, highlighted as you type;
+  - `:noh` clears the highlight;
+  - case is ignored unless the pattern has a capital (smartcase);
+  - `:s` and `:%s` with flags `g i I n &`. While you type, the matches in the range are
+    highlighted and counted.
+- **Registers:**
+  - the unnamed register, `"a`–`"z` (`"A` appends), `"0`–`"9`, `"-`, `"_`, `"+`, and the
+    read-only `".`, `"/` and `":`;
+  - yanks and deletes also go to the system clipboard (`clipboard=unnamedplus`, as in
+    LazyVim);
+  - `:reg` lists the registers.
+- **Macros and marks:** `q{a-z}` … `q`, `@a`, `@@`; `m{a-z}`, `'a`, `` `a ``, `''`, and
+  `Ctrl-o`/`Ctrl-i` for jumps.
+- **Ex commands:**
+  - files and tabs: `:w :q :q! :wq :x :wa :qa :e <file> :e! :bn :bp :bd`;
+  - `:<line>`, `:noh`, `:set`;
+  - editing: `:d :y :m :t :> :< :j :s :&`, with ranges (`%`, `.`, `$`, `'a`,
+    `'<,'>`, `+N`);
+  - Tab completes commands, `:e` paths and `:set` options. Up and Down go through the
+    history.
+- **IDE keys (LazyVim habits, Space is the leader):**
+  - `gd` definition, `gr` references, `K` hover;
+  - `]d`/`[d` next and previous problem, `]h`/`[h` next and previous change, `gt`/`gT`
+    tabs;
+  - `<leader><Space>` or `<leader>ff` files, `<leader>/` or `<leader>sg` search,
+    `<leader>e` file tree;
+  - `<leader>ca` code actions, `<leader>cr` rename, `<leader>cf` format;
+  - `<leader>bd` close tab, `<leader>gg` changes;
+  - `<leader>tt` test file, `<leader>tr` test at cursor;
+  - `<leader>db` breakpoint, `<leader>dc` continue.
+- **The IDE's own keys still work.** Ctrl+S, Ctrl+P, Ctrl+Shift+P, F-keys, Cmd chords on
+  macOS and the completion menu keep their keys. With the menu open in insert mode,
+  `Ctrl-n`/`Ctrl-p` move through it.
+
+## Your own mappings
+
+Add Vim lines to `keymap.txt` (Settings → Open Keymap File). They apply when Vim mode is
+turned on, or at the next launch:
+
+```text
+iridis-keymap 1
+let mapleader = " "
+nmap <leader>ff QuickOpen
+imap jk <Esc>
+nnoremap <C-h> <C-w>h
+nnoremap <leader>w :w<CR>
+```
+
+The right-hand side is either an Iridis action by name (the file's comments list them) or
+keys. Keys are remapped with `map`/`nmap`/`imap`, and not remapped with the `noremap`
+forms. `unmap` removes a mapping. A line that does not parse is skipped and logged.
+
+## Not there yet
+
+- **Splits:** there are none yet. `:sp`, `:vsp` and `Ctrl-w` window commands say so or
+  act on tabs.
+- **`:s`:** the live preview highlights and counts the matches, but does not show the
+  replaced text. The `c` (confirm) flag is ignored.
+- **Search:**
+  - no search offsets (`/foo/e`);
+  - no `\zs`, `\ze` or `\%V`;
+  - no back-references inside the pattern.
+- **Commands:** no `:normal`, `:g` or `:sort`.
+- **Folds:** `zR` and `zM` work. `za`, `zc` and `zo` do not.
+- **Command line:** you cannot move the cursor in it with Left and Right.
+- **Insert mode:** `Ctrl-o` splits that insert into two undo steps.
+- **Block cursor:** it does not show on an empty line. The mode badge still says NORMAL.
+- **Ctrl keys:** these stay the IDE's: `Ctrl-q`, `Ctrl-p`, `Ctrl-n`, `Ctrl-s`, `Ctrl-c`,
+  `Ctrl-z`, and the other Ctrl chords Vim mode does not take.
+- **Configs:** no vimrc, no Lua, no plugins, no `:terminal`. Importing your Neovim config
+  is V-02.
+
+Found something that behaves differently from Vim? Please report it with the keys you
+pressed (see [Reporting issues](release-notes.md#reporting-issues)).

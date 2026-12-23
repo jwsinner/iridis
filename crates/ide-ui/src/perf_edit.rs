@@ -341,7 +341,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"input_next_frame_ms\": {},\
              \n     \"lsp_keystroke_us\": {},\
              \n     \"lsp_flush_us\": {}, \"lsp_diagnostics\": {},\
-             \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {},\
+             \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}, \"text_hash\": \"{:016x}\",\
              \n     \"bulk\": {}}}",
             r.open_first,
             stats(&r.opens),
@@ -367,6 +367,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             frames(&r.work),
             frames(&r.painted),
             r.lost,
+            r.text_hash,
             bulk,
         );
     }
@@ -418,6 +419,8 @@ struct Run {
     lsp_flush: Vec<f64>,
     lsp_diags: usize,
     lost: usize,
+    /// A hash of the file's text after the keystrokes (Vim on and off must agree).
+    text_hash: u64,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -613,6 +616,9 @@ async fn measure(
             _ => r.lost += 1,
         }
     }
+    r.text_hash = cx
+        .update(|_, cx| editors.read(cx).perf_text_hash(path, cx))
+        .unwrap_or(0);
     // The last throttled flush.
     sleep(cx, Duration::from_millis(100)).await;
     PROBE.with(|p| {

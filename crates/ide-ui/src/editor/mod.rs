@@ -1987,6 +1987,16 @@ impl Editors {
             .is_none_or(|t| t.parse.as_ref().is_none_or(|p| !p.borrow().partial))
     }
 
+    /// Perf driver: a hash of `path`'s text (paired runs check that they typed the same).
+    pub(crate) fn perf_text_hash(&self, path: &Path, cx: &App) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some(t) = self.tabs.iter().find(|t| t.path == path) {
+            t.state.read(cx).text().to_string().hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// Perf driver: whether `path`'s parse is the editor's text (no reparse in flight).
     pub(crate) fn perf_parse_settled(&self, path: &Path) -> bool {
         self.tabs.iter().find(|t| t.path == path).is_none_or(|t| {
