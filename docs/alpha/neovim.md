@@ -88,12 +88,13 @@ file lists every action name. Changes apply at the next launch.
 
 ## New to Elixir too?
 
-- **File → New Project → Learn Elixir** creates a small project with eight exercises
-  (pattern matching, pipes, structs, a GenServer, and optionally a Phoenix route). Each
-  is a failing test. Make it pass, and TESTS counts "N of 8 solved".
+- **File → New Project → Learn Elixir** creates a small project with nine exercises
+  (pattern matching, pipes, structs, a GenServer, a supervisor you crash from the
+  supervision graph, and optionally a Phoenix route). Each is a failing test. Make it
+  pass, and TESTS counts "N of 9 solved".
 - **The macro viewer**: Ctrl+Shift+X (⇧⌘X) shows what `use` or a macro call expands to.
 - **The runtime view** (Show Runtime in the palette) shows the running app's supervision
-  tree and processes.
+  tree and processes, as a list or as a graph you can search, filter and rearrange.
 
 ## Tests
 

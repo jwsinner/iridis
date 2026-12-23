@@ -102,15 +102,16 @@ actions!(
         GraphDown,
         GraphLeft,
         GraphRight,
-        GraphOpen,
-        GraphSearch,
-        GraphZoomIn,
-        GraphZoomOut,
-        GraphFit,
-        GraphFocusSubtree,
-        GraphToggle,
-        GraphEscape,
-        GraphCopyPid,
+        InspectState,
+        SearchGraph,
+        ZoomIn,
+        ZoomOut,
+        FitToView,
+        FocusThisSubtree,
+        ExpandOrCollapse,
+        Back,
+        CopyPid,
+        DoneSearching,
     ]
 );
 
@@ -122,16 +123,25 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", GraphDown, c),
         KeyBinding::new("left", GraphLeft, c),
         KeyBinding::new("right", GraphRight, c),
-        KeyBinding::new("enter", GraphOpen, c),
-        KeyBinding::new("/", GraphSearch, c),
-        KeyBinding::new("=", GraphZoomIn, c),
-        KeyBinding::new("+", GraphZoomIn, c),
-        KeyBinding::new("-", GraphZoomOut, c),
-        KeyBinding::new("0", GraphFit, c),
-        KeyBinding::new("f", GraphFocusSubtree, c),
-        KeyBinding::new("space", GraphToggle, c),
-        KeyBinding::new("escape", GraphEscape, c),
-        KeyBinding::new("secondary-c", GraphCopyPid, c),
+        KeyBinding::new("enter", InspectState, c),
+        KeyBinding::new("/", SearchGraph, c),
+        KeyBinding::new("=", ZoomIn, c),
+        KeyBinding::new("+", ZoomIn, c),
+        KeyBinding::new("-", ZoomOut, c),
+        KeyBinding::new("0", FitToView, c),
+        KeyBinding::new("f", FocusThisSubtree, c),
+        KeyBinding::new("space", ExpandOrCollapse, c),
+        KeyBinding::new("escape", Back, c),
+        KeyBinding::new("escape", DoneSearching, Some("RuntimeGraphSearch")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            CopyPid,
+            c,
+        ),
     ]);
 }
 
@@ -1712,7 +1722,7 @@ impl GraphView {
         }
     }
 
-    fn on_open(&mut self, _: &GraphOpen, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_open(&mut self, _: &InspectState, _: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.sel else { return };
         match self.model.nodes[v as usize].kind {
             Kind::More | Kind::Notice => self.toggle(v, cx),
@@ -1724,7 +1734,18 @@ impl GraphView {
         }
     }
 
-    fn on_escape(&mut self, _: &GraphEscape, window: &mut Window, cx: &mut Context<Self>) {
+    /// Escape in the search field: the search is cleared and the graph has the keys again.
+    fn on_search_done(&mut self, _: &DoneSearching, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            self.query.clear();
+            self.relight(cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn on_escape(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
         if !self.query.is_empty() {
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
             self.query.clear();
@@ -1926,13 +1947,18 @@ impl GraphView {
             .border_color(p.border)
             .bg(p.panel)
             .child(
-                div().w(px(TOOLBAR_SEARCH_W)).flex_none().child(
-                    Input::new(&self.search).small().cleanable(true).prefix(
-                        Icon::new(Lucide::Search)
-                            .size(icon::SM)
-                            .text_color(p.text_subtle),
+                div()
+                    .key_context("RuntimeGraphSearch")
+                    .on_action(cx.listener(Self::on_search_done))
+                    .w(px(TOOLBAR_SEARCH_W))
+                    .flex_none()
+                    .child(
+                        Input::new(&self.search).small().cleanable(true).prefix(
+                            Icon::new(Lucide::Search)
+                                .size(icon::SM)
+                                .text_color(p.text_subtle),
+                        ),
                     ),
-                ),
             )
             .when(!self.query.is_empty() || !self.filter.is_empty(), |d| {
                 d.child(
@@ -2562,44 +2588,48 @@ impl Render for GraphView {
         self.render_took = t0.elapsed();
         div()
             .id("runtime-graph")
-            .key_context("RuntimeGraph")
-            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|this, _: &GraphUp, _, cx| this.arrow(Dir::Up, cx)))
-            .on_action(cx.listener(|this, _: &GraphDown, _, cx| this.arrow(Dir::Down, cx)))
-            .on_action(cx.listener(|this, _: &GraphLeft, _, cx| this.arrow(Dir::Left, cx)))
-            .on_action(cx.listener(|this, _: &GraphRight, _, cx| this.arrow(Dir::Right, cx)))
-            .on_action(cx.listener(Self::on_open))
-            .on_action(cx.listener(Self::on_escape))
-            .on_action(cx.listener(|this, _: &GraphSearch, window, cx| {
-                this.search.update(cx, |s, cx| s.focus(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &GraphZoomIn, _, cx| this.zoom_by(KEY_ZOOM, cx)))
-            .on_action(cx.listener(|this, _: &GraphZoomOut, _, cx| this.zoom_by(1. / KEY_ZOOM, cx)))
-            .on_action(cx.listener(|this, _: &GraphFit, _, cx| {
-                this.fit();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &GraphFocusSubtree, _, cx| {
-                let v = this.sel;
-                this.focus_subtree(v, cx);
-            }))
-            .on_action(cx.listener(|this, _: &GraphToggle, _, cx| {
-                if let Some(v) = this.sel {
-                    this.toggle(v, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &GraphCopyPid, _, cx| {
-                if let Some(v) = this.sel {
-                    this.copy_pid(v, cx);
-                }
-            }))
             .child(toolbar)
             .child(
                 div()
                     .id("runtime-graph-canvas-area")
+                    .key_context("RuntimeGraph")
+                    .track_focus(&self.focus)
+                    .on_action(cx.listener(|this, _: &GraphUp, _, cx| this.arrow(Dir::Up, cx)))
+                    .on_action(cx.listener(|this, _: &GraphDown, _, cx| this.arrow(Dir::Down, cx)))
+                    .on_action(cx.listener(|this, _: &GraphLeft, _, cx| this.arrow(Dir::Left, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &GraphRight, _, cx| this.arrow(Dir::Right, cx)),
+                    )
+                    .on_action(cx.listener(Self::on_open))
+                    .on_action(cx.listener(Self::on_escape))
+                    .on_action(cx.listener(|this, _: &SearchGraph, window, cx| {
+                        this.search.update(cx, |s, cx| s.focus(window, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(KEY_ZOOM, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(1. / KEY_ZOOM, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &FitToView, _, cx| {
+                        this.fit();
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusThisSubtree, _, cx| {
+                        let v = this.sel;
+                        this.focus_subtree(v, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ExpandOrCollapse, _, cx| {
+                        if let Some(v) = this.sel {
+                            this.toggle(v, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &CopyPid, _, cx| {
+                        if let Some(v) = this.sel {
+                            this.copy_pid(v, cx);
+                        }
+                    }))
                     .relative()
                     .flex_1()
                     .min_h_0()

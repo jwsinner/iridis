@@ -80,6 +80,7 @@ const VIEWS: &[(&str, &str)] = &[
     ("Terminal", "Terminal"),
     ("DiffView", "Diff"),
     ("RuntimeView", "Runtime"),
+    ("RuntimeGraph", "Supervision Graph"),
     ("AppBrowser", "Applications"),
     ("SearchPanel", "Find in Project"),
     ("Refactor", "Refactor"),
