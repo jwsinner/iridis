@@ -160,15 +160,15 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Debug one test [DBG-08]
 
-- `assert_receive` timeouts still apply while paused.
+- While a debug test run is paused, a timeout written in the test (`assert_receive msg, 500`), `refute_receive` and the app's own timeouts (`GenServer.call`, `Task.await`) still run. The default `assert_receive` wait is 5 minutes in debug runs.
 - There is no Debug for the whole suite or an umbrella.
 
 ### Debug the running app: warm VM and Phoenix without a restart [DBG-09]
 
 - Run configurations get `+D` but run in a terminal without the runtime helper, so Debug cannot attach to them yet (Debug a configuration starts it under the debugger, as before).
 - A compile in another OS process (a terminal `mix compile`, the IDE's compile job) is picked up by Phoenix's listener and loaded lazily: the first request(s) after it run uninstrumented until MODULES_CHANGED or the 1 s tick re-arms them, within a second.
-- Mix's purge on reload kills a process paused in the old code of the reloaded module (as before DBG-09).
-- Breakpoints don't follow line edits; an edit that moves lines keeps the breakpoint on its old line number.
+- A process paused in a module survives the first reload of that module, but a second reload while it is still paused (or still in the old code) ends it: Mix purges old code with `code:purge/1`. Resume before saving that module again.
+- Breakpoints follow edits made in Iridis only: a file changed outside it (another editor, a git checkout) keeps its breakpoints on their line numbers.
 - During a compile the breakpoint may show "not loaded" for up to a second before `on_module` re-arms it (gutter flicker).
 - Toggle Debugger on Launch is a palette toggle only; no settings page row.
 

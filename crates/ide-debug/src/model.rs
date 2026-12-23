@@ -288,8 +288,13 @@ pub struct Breakpoint {
     pub id: BreakpointId,
     /// The editor file.
     pub file: FileId,
-    /// The editor line (1-based), as requested.
+    /// The editor line (1-based), as requested. Follows edits of the open file at once
+    /// ([`Command::ShiftLines`]).
     pub line: u32,
+    /// The line the engine holds it at (what BREAKPOINT_SET sent, the saved file's line,
+    /// which the VM's code has). It differs from `line` after an edit moved lines above
+    /// the breakpoint, until the file is saved ([`Command::FileSaved`]; ADR 0984).
+    pub armed: u32,
     /// The module the line belongs to (from the workspace index, [`crate::locate`]).
     pub module: ModuleId,
     /// Which processes it stops.
@@ -634,6 +639,21 @@ pub enum Command {
         /// Editor line.
         line: u32,
     },
+    /// The open `file` was edited: its breakpoints follow their lines in the editor
+    /// ([`Breakpoint::line`]), the engine keeps them where the VM's code has them until the
+    /// file is saved (ADR 0984). Nothing is sent.
+    ShiftLines {
+        /// Editor file.
+        file: PathBuf,
+        /// The edits, in order.
+        edits: Vec<crate::lines::LineEdit>,
+    },
+    /// `file` was saved: breakpoints whose line moved are armed again at their new line
+    /// (cleared at the old one first).
+    FileSaved(PathBuf),
+    /// `file`'s unsaved edits were thrown away (reverted, reloaded from disk, closed
+    /// without saving): its breakpoints go back to the lines the engine holds.
+    FileReverted(PathBuf),
     /// Resume a paused process (or cancel the step of a stepping one: it runs on).
     Continue(ProcessHandle),
     /// Step a paused process over, into or out of its line (DBG-04). [`StepKind::RunTo`]
@@ -1090,9 +1110,15 @@ impl Model {
     }
 
     fn set_request(&mut self, id: BreakpointId) {
-        let Some(b) = self.breakpoints.iter().find(|b| b.id == id) else {
+        // What is sent is where the engine holds it from now on.
+        let Some(i) = self.breakpoints.iter().position(|b| b.id == id) else {
             return;
         };
+        if self.breakpoints[i].armed != self.breakpoints[i].line {
+            let b = &mut Arc::make_mut(&mut self.breakpoints)[i];
+            b.armed = b.line;
+        }
+        let b = &self.breakpoints[i];
         if b.options.evaluates() && !self.trusted() {
             // The host gate (ADR 0573): not sent, so the engine never sees the code.
             let msg: Box<str> = Self::eval_off(method::BREAKPOINT_SET).to_string().into();
@@ -1244,6 +1270,119 @@ impl Model {
         self.dirty = true;
     }
 
+    /// [`Command::ShiftLines`]: the file's breakpoints move with their code; two that end
+    /// on one line become one (the first in line order stays). The engine is not told
+    /// until the save.
+    fn shift_lines(&mut self, file: &Path, edits: &[crate::lines::LineEdit]) {
+        let Some(f) = self.find_file(file) else {
+            return;
+        };
+        if !self.breakpoints.iter().any(|b| b.file == f) {
+            return;
+        }
+        let mut moved = false;
+        for b in Arc::make_mut(&mut self.breakpoints)
+            .iter_mut()
+            .filter(|b| b.file == f)
+        {
+            let to = crate::lines::shift_line(b.line, edits);
+            if to != b.line {
+                b.line = to;
+                moved = true;
+            }
+        }
+        if !moved {
+            return;
+        }
+        // Lines only ever move in order, so the store stays sorted but may hold two
+        // breakpoints on one line (the lines between them were deleted).
+        let bps = Arc::make_mut(&mut self.breakpoints);
+        bps.sort_by_key(|b| (b.file.0, b.line));
+        let mut dropped = Vec::new();
+        bps.dedup_by(|later, kept| {
+            let same = later.file == kept.file && later.line == kept.line;
+            if same {
+                dropped.push(later.clone());
+            }
+            same
+        });
+        for b in dropped {
+            self.clear_in_engine(&b);
+        }
+        self.dirty = true;
+    }
+
+    /// [`Command::FileSaved`]: the VM's code will be the saved file's, so a breakpoint whose
+    /// line moved is armed again at its new line.
+    fn file_saved(&mut self, file: &Path) {
+        let Some(f) = self.find_file(file) else {
+            return;
+        };
+        let moved: Vec<Breakpoint> = self
+            .breakpoints
+            .iter()
+            .filter(|b| b.file == f && b.line != b.armed)
+            .cloned()
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let (connected, link) = (self.connected(), self.link);
+        for b in moved {
+            let sent = self.clear_in_engine(&b);
+            if let Some(x) = Arc::make_mut(&mut self.breakpoints)
+                .iter_mut()
+                .find(|x| x.id == b.id)
+            {
+                x.armed = x.line;
+                if connected && sent {
+                    x.state = BpState::Sending;
+                    x.link = link;
+                    x.prior = None;
+                }
+            }
+            if connected && sent {
+                self.set_request(b.id);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// [`Command::FileReverted`]: the edits that moved the file's breakpoints are gone.
+    fn file_reverted(&mut self, file: &Path) {
+        let Some(f) = self.find_file(file) else {
+            return;
+        };
+        if !self
+            .breakpoints
+            .iter()
+            .any(|b| b.file == f && b.line != b.armed)
+        {
+            return;
+        }
+        let bps = Arc::make_mut(&mut self.breakpoints);
+        for b in bps.iter_mut().filter(|b| b.file == f) {
+            b.line = b.armed;
+        }
+        bps.sort_by_key(|b| (b.file.0, b.line));
+        self.dirty = true;
+    }
+
+    /// Clears `b` where the engine holds it (if it was sent in this link). True if it was.
+    fn clear_in_engine(&mut self, b: &Breakpoint) -> bool {
+        if !(self.connected() && b.link == self.link && b.state != BpState::Unarmed) {
+            return false;
+        }
+        let module = self.modules[b.module.0 as usize].clone();
+        let m = if self.test_run {
+            method::BREAKPOINT_CLEAR_PENDING
+        } else {
+            method::BREAKPOINT_CLEAR
+        };
+        self.push_req(Kind::ClearBp, m, encode::clear_breakpoint(&module, b.armed));
+        true
+    }
+
     fn unarm_all(&mut self) {
         if self.breakpoints.is_empty() {
             return;
@@ -1342,12 +1481,13 @@ impl Model {
                             let b = &self.breakpoints[i];
                             (
                                 b.module,
-                                b.line,
+                                b.armed,
                                 b.state != BpState::Unarmed && b.link == link,
                             )
                         };
-                        if old != m && connected && sent {
-                            // The line now belongs to another module: clear the old one.
+                        if (old != m || old_line != line) && connected && sent {
+                            // The line now belongs to another module, or the engine holds
+                            // it at the line it had before an edit moved it: clear that.
                             let name = self.modules[old.0 as usize].clone();
                             let payload = encode::clear_breakpoint(&name, old_line);
                             self.push_req(Kind::ClearBp, method::BREAKPOINT_CLEAR, payload);
@@ -1372,6 +1512,7 @@ impl Model {
                                 id,
                                 file: f,
                                 line,
+                                armed: line,
                                 module: m,
                                 scope,
                                 state: BpState::Unarmed,
@@ -1420,9 +1561,21 @@ impl Model {
                     } else {
                         method::BREAKPOINT_CLEAR
                     };
-                    self.push_req(Kind::ClearBp, m, encode::clear_breakpoint(&module, b.line));
+                    self.push_req(Kind::ClearBp, m, encode::clear_breakpoint(&module, b.armed));
                 }
                 self.dirty = true;
+                Ok(())
+            }
+            Command::ShiftLines { file, edits } => {
+                self.shift_lines(&file, &edits);
+                Ok(())
+            }
+            Command::FileSaved(file) => {
+                self.file_saved(&file);
+                Ok(())
+            }
+            Command::FileReverted(file) => {
+                self.file_reverted(&file);
                 Ok(())
             }
             Command::Continue(h) => {
@@ -1567,6 +1720,11 @@ impl Model {
                     .map_err(|_| CommandError::NoBreakpoint)?;
                 let connected = self.connected();
                 let link = self.link;
+                if self.breakpoints[i].armed != line {
+                    // Sent again at its new line: the engine's copy at the old one goes.
+                    let b = self.breakpoints[i].clone();
+                    self.clear_in_engine(&b);
+                }
                 let b = &mut Arc::make_mut(&mut self.breakpoints)[i];
                 b.options = options;
                 let id = b.id;
@@ -1785,7 +1943,7 @@ impl Model {
         self.breakpoints
             .iter()
             .enumerate()
-            .filter(move |(_, b)| Some(b.module) == m && b.line == line)
+            .filter(move |(_, b)| Some(b.module) == m && b.armed == line)
             .map(|(i, _)| i)
     }
 

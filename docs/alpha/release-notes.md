@@ -46,7 +46,10 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   filters and bodies; one-line `fn`s. A line only a macro's code holds says which macro.
   Debug attaches to the app you started with Run or Run in IEx, without a restart, and
   breakpoints stay armed when Phoenix or IEx `recompile` reloads the code (Toggle
-  Debugger on Launch turns this off). The debugger needs OTP 29.
+  Debugger on Launch turns this off). Breakpoints move with their code as you add or
+  remove lines, and are armed at the new line when you save. In a debug test run,
+  `assert_receive` waits up to 5 minutes, so a process paused at a breakpoint doesn't fail
+  the test waiting for its message. The debugger needs OTP 29.
 - **Safe refactoring.** Rename a module (and its file), a function at every arity, or a
   variable. Restructure with pipe ↔ call, extract function, inline variable, extract
   attribute and introduce alias. Every change is previewed across files, and one undo

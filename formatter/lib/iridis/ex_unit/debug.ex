@@ -11,7 +11,8 @@ defmodule Iridis.ExUnit.Debug do
   #     each module defined in one to the engine (`:iridis_dbg_capture.put/2`, which arms its
   #     pending breakpoints before ExUnit can run it) and reports each compiled file.
   #   * await/0 runs in the formatter's `init`, which holds the ExUnit runner: the first test
-  #     starts once the IDE has sent its breakpoints and the run's files are compiled.
+  #     starts once the IDE has sent its breakpoints and the run's files are compiled. It
+  #     also raises `assert_receive`'s default wait (ADR 0985).
   #
   # Nothing here runs unless the variable is set, and nothing may raise.
 
@@ -50,6 +51,25 @@ defmodule Iridis.ExUnit.Debug do
         Code.put_compiler_option(:tracers, [__MODULE__ | Code.get_compiler_option(:tracers)])
         :ok
     end
+  end
+
+  # `assert_receive`'s default wait in a debug run (ADR 0985). A test that waits for a
+  # message from a process paused at a breakpoint must not fail at ExUnit's 100 ms while the
+  # user looks around: the default goes up to this (never down). Only the default: a
+  # timeout written in the test, and `refute_receive` (whose wait is the passing case), stay
+  # as they are. The test's own timeout is already off (`--trace`, ADR 0612).
+  @receive_ms 300_000
+
+  defp receive_timeout do
+    case Application.fetch_env(:ex_unit, :assert_receive_timeout) do
+      {:ok, ms} when is_integer(ms) and ms < @receive_ms ->
+        Application.put_env(:ex_unit, :assert_receive_timeout, @receive_ms)
+
+      _ ->
+        :ok
+    end
+  catch
+    _, _ -> :ok
   end
 
   @doc false
@@ -97,6 +117,8 @@ defmodule Iridis.ExUnit.Debug do
         :ok
 
       files ->
+        receive_timeout()
+
         try do
           case :iridis_dbg_capture.await(files, @await_ms) do
             :ok ->

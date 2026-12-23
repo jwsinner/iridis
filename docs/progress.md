@@ -1034,8 +1034,8 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Lead applied** ADRs 0472/0473: the `s2f-app-phoenix` scenario, the `s2f.app.ide`
     budget (p95 ≤ 100 ms on phoenix), the `vm.restart` budget (0 on e2e-suite), and the
     manifest entries.
-  - **Follow-ups:** a rare badge race under heavy load, and a per-file "not loaded yet"
-    marker.
+  - **Follow-ups:** a rare badge race under heavy load (fixed in hardening batch C,
+    ADR 0982), and a per-file "not loaded yet" marker.
 - **DBG-01 done** (ADRs 0490–0495, `docs/perf/dbg-01-spike.md`, prototype in
   `spikes/dbg-01/`).
   - **Decision:** our own non-stop debugger agent on OTP's `erl_debugger`, for OTP 29+.
@@ -1334,7 +1334,7 @@ Running log of ticket work, decisions and deviations, newest first.
     - `--trace` turns ExUnit timeouts off while debugging.
   - **Speed:** about 30–80 ms on top of a ~0.5 s `mix test file:line`. Cancel while paused ends the run in 44–55 ms with no VM left.
   - **Open:**
-    - `assert_receive` timeouts still apply while paused.
+    - While a debug test run is paused, a timeout written in the test (`assert_receive msg, 500`), `refute_receive` and the app's own timeouts (`GenServer.call`, `Task.await`) still run. The default `assert_receive` wait is 5 minutes in debug runs.
     - There is no Debug for the whole suite or an umbrella.
   - **Lead note:** gated ide-exunit `phase_d::stale_run_after_editing_one_module` is flaky on main as well (2 of 4 runs fail; it passes alone). The likely cause is `--stale` mtime resolution when the edit lands in the same second. Q-02 below.
 - **DBG-07 done on Linux** (ADRs 0600–0609). The BEAM-only debugger features (mailboxes, waiting callers, message-scoped breakpoints, break on raise, crash events, call history) on DBG-04's non-stop engine and in DBG-10/DBG-05's window.
@@ -2352,8 +2352,8 @@ Running log of ticket work, decisions and deviations, newest first.
   - **Not landed:**
     - Run configurations get `+D` but run in a terminal without the runtime helper, so Debug cannot attach to them yet (Debug a configuration starts it under the debugger, as before).
     - A compile in another OS process (a terminal `mix compile`, the IDE's compile job) is picked up by Phoenix's listener and loaded lazily: the first request(s) after it run uninstrumented until MODULES_CHANGED or the 1 s tick re-arms them, within a second.
-    - Mix's purge on reload kills a process paused in the old code of the reloaded module (as before DBG-09).
-    - Breakpoints don't follow line edits; an edit that moves lines keeps the breakpoint on its old line number.
+    - A process paused in a module survives the first reload of that module, but a second reload while it is still paused (or still in the old code) ends it: Mix purges old code with `code:purge/1`. Resume before saving that module again.
+    - Breakpoints follow edits made in Iridis only: a file changed outside it (another editor, a git checkout) keeps its breakpoints on their line numbers.
     - During a compile the breakpoint may show "not loaded" for up to a second before `on_module` re-arms it (gutter flicker).
     - Toggle Debugger on Launch is a palette toggle only; no settings page row.
   - **Open:**
@@ -2373,6 +2373,7 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Open (pre-existing, DBG-08):** `test_run_elixir` sometimes fails with "no stop at line 5". The test body's breakpoint stays `Unverified` / `not_loaded`, so the test module ran before it was armed, and the rest of the suite then fails in turn (`Lost(PeerClosed)`).
   - It failed in 1 of 6 runs on main 7a324a9 and in 1 of 6 runs with DBG-09, alternating, at load 2–14. The same signature showed on both, and earlier in the DBG-09 agent's runs at load about 40.
   - Assigned to the next debugger fix batch, with the C-10 reload-badge race.
+  - Fixed in hardening batch C (ADR 0980).
 - Checks on the merged tree:
   - fmt, check-budgets (43), xtask (73), check-hot, known-limitations (regenerated), deny, `helper --check`, check-macos;
   - ide-runtime, ide-debug and ide-mix clippy and tests;
@@ -2515,3 +2516,68 @@ Running log of ticket work, decisions and deviations, newest first.
   - fmt, check-budgets (45), xtask (77), check-hot, known-limitations (regenerated), deny, check-macos;
   - xtask and ide-index clippy and tests;
   - ide-ui clippy and tests in Docker: 290 passed, 2 ignored.
+
+## 2026-12-23 — Hardening batch C: debugger and reload races (ADRs 0980–0986)
+
+- **Hardening batch C** (ADR 0711's window: root causes and fixes, no new features). Branch `ticket/hardening-c`.
+  - **Debug test runs lost the test body's breakpoint** (ADR 0980; the DBG-08 `test_run_elixir` flake).
+    - **Root cause:** the engine's SET_PENDING and TEST_READY could arrive before the formatter's boot had created the capture table (`-s iridis_helper start` runs before `-s Elixir.Iridis.ExUnit.Boot start`). Both were then dropped: the breakpoint stayed `not_loaded` and the barrier waited the full 60 s for a TEST_READY it had already been sent. When only the test body's breakpoint was lost, the test stopped and stayed at the controller's breakpoint while the suite waited 90 s for line 5. That gave the 110–200 s runs and the next test's `Lost(PeerClosed)`.
+    - **Fix:** `iridis_dbg_capture:ensure/0`: the first of SET_PENDING, TEST_READY or the boot starts the capture. No wire change.
+    - **Fail fast:** the suite's `paused_at` fails at once, with the reason, the time, the load, the breakpoints, the paused lines and the last 40 output lines, when any of these happens first: a stop at another line, a lost link, the run's end, or the barrier's `Iridis:` line. It cancels the run first, so no VM is left for the next test.
+    - **Evidence:**
+      - Main's code failed 2 of 4 suite runs at load 3–14.
+      - With a 500 ms delay forced into the boot: unfixed, the run failed after 174 s; fixed, 3 of 3 passed in 28 s.
+      - Unfixed with the delay, each of the three tests failed on its own at 61 s with "the barrier gave up (Iridis: the debugger did not attach within 60 s …)", with no cascade.
+      - The final code passed **22 of 22 consecutive runs** of the whole suite (4 tests), release, no trace, at a 1-minute load of 14.9–36.1 at the start of each run, 27–90 s per run.
+  - **Reload badge race** (ADR 0982; C-10's follow-up).
+    - **Root cause:** `Iteration` took the save, the `Compiling` line and Mix's notification in the order the UI thread handled them. They come from three threads (the save's writer, the reader thread, the listener). Under load, a late save left *saved · next request* on the badge, and a late compile line left *reloading…*.
+    - **Fix:** each signal carries the instant it was read. The save is stamped on the writing thread. The iteration notes the latest compile (start, end, modules) and judges a save by whether that compile covers it.
+    - **Test:** `ide-mix` `reload::tests::late_signals_keep_the_badge_right`, six orders. Replayed on main's code, the same orders left both stuck badges.
+  - **Breakpoints follow line edits** (ADR 0984). Lines added or removed above a breakpoint move it at once, in the gutter and in the session model. The engine keeps the saved file's line (the VM's code) until the save, which clears the breakpoint at the old line and sets it at the new one. Reverting the file, reloading it, or closing it unsaved puts the breakpoint back. The tooltip of a moved breakpoint says so. The typing path pays one comparison per edit.
+    - **Tests:** `ide-debug` `lines::tests` (3) and `session::breakpoints_follow_line_edits_and_are_rearmed_on_save`; `ide-ui` `editor::debug_marks::tests`.
+    - **`edit.input`:** 32 paired rounds against main 3b06d98 (release, the in-app driver, 10k lines, llvmpipe under Xvfb, load 1.3–32). In the budget's unit, work p95 differs by **+0.01 frames** at the paired median (IQR −0.01 to +0.14; threshold 1.0). That is +0.17 ms. Painted p95 differs by +0.01 frames. Every run typed the same text with 0 lost frames.
+      - The host switches between a fast speed and a slow one (about 2x), for both binaries. Pairs at the same speed are equal (−0.06 ms).
+      - A control binary without the typing-path call was fast as often as main or more often (3 of 8 against 1 of 8, the branch 1 of 8).
+      - No budget change. Details in ADR 0984.
+  - **`assert_receive` while a test is paused** (ADR 0985). Debug test runs raise `:assert_receive_timeout` to 5 minutes, only upwards, in the formatter's `init` after `test_helper.exs`. A test waiting for a message from a process paused at a breakpoint no longer fails on resume.
+    - **Gated test:** `test_run_elixir::assert_receive_waits_while_the_sender_is_paused` waits 1.5 s at the breakpoint, then passes. Without the change it fails with "Assertion failed, no matching message after 100ms" (run at load 25).
+    - **Not fixable from outside the code:** a timeout written in the test, `refute_receive` (it waits its whole timeout when it passes), and the app's own timeouts.
+    - **Measured:** a suspended process's `receive … after` timer does not run out while it is suspended (OTP 29.2). Suspending the test process while anything is paused would also cover written timeouts. It needs the test's pid, so it is recorded as a follow-up.
+  - **Mix's purge and a paused process** (ADR 0986): researched, documented, not changed.
+    - Mix's `remove_and_purge` (`code:purge/1`, then `code:delete/1`) runs before anything compiles, and no hook runs before it.
+    - Measured on OTP 29.2: the first reload leaves the paused process alive in the old code. The second reload's purge kills it.
+    - The known limitation now says exactly that, and a Debug view notice is the follow-up.
+  - **Helper:** only `iridis_dbg_capture.erl` and its beam (rebuilt with OTP 27). No new module, method, event or capability bit. `docs/debug-protocol.md` is unchanged (no wire change).
+  - **Outside the debugger's helper modules:** `formatter/lib/iridis/ex_unit/debug.ex` (ADR 0985) and `ide-mix` `reload.rs` (ADR 0982). In ide-ui: `editor/mod.rs` (the `Saved` instant, two new events, the `on_edits` call, `apply_reload`, `remove_tab`), `editor/debug_marks.rs`, `debug_ui/{mod,gutter}.rs`, `workspace.rs` and `workspace_iterate.rs`. Batch A's `editor/split.rs` and `editor/blame.rs` are untouched.
+  - **Checks** (on main 3b06d98):
+    - fmt; `perf check-budgets` (43, valid); xtask tests (73); `check-hot`; `known-limitations` (regenerated) and `--check`; `cargo deny check`; `helper --check` (OTP 27); `check-macos`.
+    - Clippy `-D warnings` and tests for ide-debug, ide-mix, ide-exunit and ide-runtime: 418 passed, 0 failed, 89 ignored.
+    - ide-ui clippy and tests in Docker: 285 passed, 2 ignored (main 284 + 1).
+    - Windows clippy (`cargo xwin clippy`, all targets) for ide-debug, ide-mix, ide-exunit and ide-ui.
+    - Gated, release, Elixir 1.20.5 / OTP 29.2:
+      - ide-debug: `running_app_elixir` 3, `lines_elixir` 2, `beam_elixir` 2, `values_elixir` 4, `stepping_elixir` 1, `session_elixir` 3, `test_run_elixir` 4;
+      - ide-runtime: `live_elixir` 4, `helper_elixir` 13, `reload_elixir` 1;
+      - ide-exunit: `elixir` 7.
+    - OTP 28.5 cell: `running_app_elixir` 3 (started without `+D`), `test_run_elixir` and `session_elixir` (skip without the debugger), ide-exunit `elixir` 7.
+  - **For the lead:** no protected file was edited, and none needs to be: `edit.input` does not move, and the gated suites keep their budgets. Helper: only `iridis_dbg_capture.erl` and its beam; `BEAMS` and `iridis_helper.erl` are unchanged.
+  - **Not done:**
+    - Suspending the test process while a debug test run is paused (ADR 0985, F), which would also cover written `assert_receive` timeouts.
+    - A Debug view notice for a paused process running replaced code (ADR 0986, C).
+    - Breakpoints of a file changed outside Iridis (another editor, a git checkout) keep their line numbers.
+
+## 2026-12-23 — Lead: hardening batch C merged
+
+- **Batch C merged** (ADRs 0980, 0982, 0984–0986):
+  - **Debug test runs:** breakpoints are armed before the test runs (`iridis_dbg_capture:ensure/0`), and the suite fails fast with the reason.
+  - **Reload badge:** it orders a save, Mix's `Compiling` line and the reload by when each happened, not by when the UI handled them.
+  - **Breakpoints follow line edits:** they are re-armed at the new line on save and put back on revert. `edit.input` paired +0.01 frames.
+  - **`assert_receive` in debug test runs:** the timeout is raised to 5 minutes.
+  - **Mix's purge:** a paused process is killed by a second reload. Documented, with no code change.
+- Checks on the merged tree:
+  - fmt, check-budgets (45), xtask (77), check-hot, known-limitations (regenerated), deny, `helper --check`, check-macos;
+  - ide-debug, ide-mix, ide-exunit and ide-runtime clippy and tests;
+  - ide-ui clippy and tests in Docker: 291 passed, 2 ignored.
+- Gated suites, release build, Elixir 1.20.5 / OTP 29, at load 19–36:
+  - `test_run_elixir` 4/4 in 5 of 5 runs (before the fix it failed 1 run in 6);
+  - running_app 3, reload 1;
+  - `session_elixir` passed 7 of 8 runs. The failure's output was not kept; the suite asserts step-time budgets, and that run was at load above 20. Confirm in the quiet-host reruns, which already list `session_elixir`'s step budget.

@@ -219,6 +219,43 @@ pub struct Iteration {
     pub inflight: Option<Inflight>,
     /// The last outcome.
     pub last: Option<Outcome>,
+    /// The session's VM's latest compile, whatever it concluded (ADR 0982).
+    pub compile: Option<OwnCompile>,
+}
+
+/// One compile of the session's own VM, by the times its signals were read (ADR 0982).
+///
+/// The signals come on three threads: a save's `Saved` on the UI thread after the write
+/// finished on a background one, the compile line on the session's reader thread, Mix's
+/// notification on the listener's. On a loaded machine they reach the UI out of order, so
+/// the state follows the instants at which each was read, never the arrival order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnCompile {
+    /// When it started: the IDE typed `recompile`, or the output said `Compiling` (Mix
+    /// prints it once it has picked the stale files). `None` when neither was seen.
+    pub started: Option<Instant>,
+    /// When Mix's notification was read.
+    pub done: Instant,
+    /// Modules changed, added or removed.
+    pub modules: u32,
+    /// It was the session's boot compile (nothing reloaded).
+    pub booted: bool,
+    /// The earliest save judged in it by `done` alone (no start seen yet): a start that
+    /// shows up later, before that save's write, takes it back out.
+    covered: Option<Instant>,
+}
+
+impl OwnCompile {
+    /// A file written at `written` is in this compile: Mix picked the stale files after
+    /// it was on disk. Without a start, a compile that ended after the write is taken to
+    /// have it (a compile already running when a save lands is the rare case; the next
+    /// request or Recompile loads it anyway).
+    pub fn covers(&self, written: Instant) -> bool {
+        match self.started {
+            Some(s) => s >= written,
+            None => self.done > written,
+        }
+    }
 }
 
 /// What [`Iteration::compiled`] concluded.
@@ -234,6 +271,9 @@ pub enum Applied {
     /// The session's own boot compile (`mix run`, `iex -S mix` compile before they start
     /// the app): nothing was saved or recompiled since it started, so nothing reloaded.
     Booted,
+    /// The session's VM compiled, but the saves pending were written after that compile
+    /// had picked its files: they are still not loaded.
+    Older,
 }
 
 impl Iteration {
@@ -244,14 +284,34 @@ impl Iteration {
             pending: None,
             inflight: None,
             last: None,
+            compile: None,
         }
     }
 
-    /// A file of the project was saved.
-    pub fn saved(&mut self, kind: SaveKind, now: Instant) {
+    /// A file of the project was saved; `written`: when the write had finished (read on
+    /// the thread that wrote it, not when the UI heard of it).
+    pub fn saved(&mut self, kind: SaveKind, written: Instant) {
         if kind == SaveKind::Other {
             return;
         }
+        // Mix's notification of a compile that already has this file came first (the UI
+        // thread was late with the save; C-10's badge race, ADR 0982).
+        if let Some(c) = self.compile.as_mut()
+            && c.covers(written)
+        {
+            if c.started.is_none() && c.covered.is_none_or(|w| written < w) {
+                c.covered = Some(written);
+            }
+            let (done, booted) = (c.done, c.booted);
+            if !booted
+                && let Some(Outcome::Loaded { at, after_save, .. }) = self.last.as_mut()
+                && *at == done
+            {
+                after_save.get_or_insert(done.saturating_duration_since(written));
+            }
+            return;
+        }
+        let now = written;
         let p = self.pending.get_or_insert(Pending {
             first: now,
             last: now,
@@ -269,27 +329,61 @@ impl Iteration {
     }
 
     /// Mix compiled the project's modules: in this session's VM (`own`) or elsewhere.
+    /// `now`: when the notification was read.
     pub fn compiled(&mut self, own: bool, modules: usize, now: Instant) -> Applied {
         if !own {
             self.last = Some(Outcome::CompiledElsewhere(now));
             return Applied::Elsewhere;
         }
+        let modules = modules.min(u32::MAX as usize) as u32;
+        let started = match self.inflight {
+            Some(Inflight::Recompile(t) | Inflight::Compiling(t)) => Some(t),
+            None => None,
+        };
         // Before this, every start showed "reloaded" with no change made (F-03a).
-        if self.last.is_none()
+        let booted = self.last.is_none()
             && self.pending.is_none()
-            && !matches!(self.inflight, Some(Inflight::Recompile(_)))
-        {
-            self.inflight = None;
+            && !matches!(self.inflight, Some(Inflight::Recompile(_)));
+        self.inflight = None;
+        let c = OwnCompile {
+            started,
+            done: now,
+            modules,
+            booted,
+            covered: None,
+        };
+        self.compile = Some(c);
+        if booted {
             return Applied::Booted;
         }
-        let after_save = self
-            .pending
-            .take()
-            .map(|p| now.saturating_duration_since(p.first));
-        self.inflight = None;
+        // Saves whose write came after the compile picked its files are not in it (the
+        // notification was read before the UI heard of an earlier save, or the save landed
+        // while this compile ran).
+        let after_save = match self.pending {
+            Some(p) if c.covers(p.last) => {
+                self.pending = None;
+                Some(now.saturating_duration_since(p.first))
+            }
+            Some(p) => {
+                if c.covers(p.first) {
+                    self.pending = Some(Pending {
+                        first: p.last,
+                        saves: 1,
+                        ..p
+                    });
+                }
+                self.last = Some(Outcome::Loaded {
+                    at: now,
+                    modules,
+                    after_save: None,
+                });
+                return Applied::Older;
+            }
+            None => None,
+        };
         self.last = Some(Outcome::Loaded {
             at: now,
-            modules: modules.min(u32::MAX as usize) as u32,
+            modules,
             after_save,
         });
         Applied::Loaded { after_save }
@@ -299,6 +393,28 @@ impl Iteration {
     pub fn output(&mut self, ev: &OutputEvent, now: Instant) -> bool {
         match ev {
             OutputEvent::Compiling => {
+                // The start line of a compile whose notification was read after it: read
+                // late on the reader thread, it is not a new compile (ADR 0982).
+                if let Some(c) = self.compile.as_mut()
+                    && now <= c.done
+                {
+                    if c.started.is_none() {
+                        c.started = Some(now);
+                        // A save judged in it by its end alone was written after it began.
+                        if let Some(w) = c.covered.take()
+                            && now < w
+                        {
+                            self.pending = Some(Pending {
+                                first: w,
+                                last: w,
+                                saves: 1,
+                                config: false,
+                            });
+                            return true;
+                        }
+                    }
+                    return false;
+                }
                 if self.inflight.is_none() {
                     self.inflight = Some(Inflight::Compiling(now));
                     return true;
@@ -881,6 +997,7 @@ mod tests {
         // A user's own `:ok` evaluation outside a Recompile is ignored.
         assert!(!it.output(&OutputEvent::Iex(IexResult::Ok), t));
         // Without notifications (older Elixir), `:ok` alone means loaded.
+        let t = t + Duration::from_secs(1);
         it.saved(SaveKind::Code, t);
         it.recompile_sent(t + Duration::from_secs(10));
         assert!(it.output(
@@ -889,6 +1006,7 @@ mod tests {
         ));
         assert_eq!(it.status().badge, "reloaded · 10 s");
         // Error.
+        let t = t + Duration::from_secs(11);
         it.saved(SaveKind::Code, t);
         it.recompile_sent(t);
         it.output(
@@ -902,6 +1020,100 @@ mod tests {
         let s = it.status();
         assert_eq!(s.level, Level::Error);
         assert!(s.detail.contains("lib/a.ex"));
+    }
+
+    /// C-10's badge race (ADR 0982): on a loaded machine the UI hears of a save after Mix's
+    /// notification of the compile that has it (the write ends on a background thread, the
+    /// `Saved` event waits for the UI thread), and of the compile's `Compiling` line after
+    /// the notification (the reader thread sends late). Before the fix the first left
+    /// "saved · next request" and the second "reloading…" on screen until the next compile.
+    #[test]
+    fn late_signals_keep_the_badge_right() {
+        let ms = Duration::from_millis;
+        let t = t0();
+        // 1. Written at t, compile line at t+20, notification at t+180; the UI takes the
+        //    notification first, then the save, then the line.
+        let mut it = Iteration::new(Reloader::CodeReloader);
+        it.saved(SaveKind::Code, t - ms(5000));
+        assert_eq!(
+            it.compiled(true, 1, t - ms(4800)),
+            Applied::Loaded {
+                after_save: Some(ms(200))
+            }
+        );
+        assert_eq!(
+            it.compiled(true, 1, t + ms(180)),
+            Applied::Loaded { after_save: None }
+        );
+        it.saved(SaveKind::Code, t);
+        assert!(!it.output(&OutputEvent::Compiling, t + ms(20)));
+        let s = it.status();
+        assert_eq!(
+            (s.level, s.badge.as_str()),
+            (Level::Ok, "reloaded · 0.18 s")
+        );
+        assert!(it.pending.is_none() && it.inflight.is_none());
+
+        // 2. The first compile of the session: its notification looked like the boot's
+        //    until the late save came; the save is still loaded, not pending.
+        let mut it = Iteration::new(Reloader::CodeReloader);
+        assert_eq!(it.compiled(true, 1, t + ms(180)), Applied::Booted);
+        it.saved(SaveKind::Code, t);
+        assert!(it.pending.is_none());
+        assert_ne!(it.status().level, Level::Pending);
+
+        // 3. Only the compile line is late: no "reloading…" after "reloaded".
+        let mut it = Iteration::new(Reloader::CodeReloader);
+        it.saved(SaveKind::Code, t);
+        it.compiled(true, 1, t + ms(180));
+        assert!(!it.output(&OutputEvent::Compiling, t + ms(20)));
+        assert_eq!(it.status().badge, "reloaded · 0.18 s");
+        // A compile that starts after that one is a new one.
+        assert!(it.output(&OutputEvent::Compiling, t + ms(400)));
+        assert_eq!(it.status().badge, "reloading…");
+
+        // 4. A save that lands while a compile runs is not in it: still pending after.
+        let mut it = Iteration::new(Reloader::CodeReloader);
+        it.saved(SaveKind::Code, t);
+        assert!(it.output(&OutputEvent::Compiling, t + ms(20)));
+        it.saved(SaveKind::Code, t + ms(50));
+        assert_eq!(it.compiled(true, 1, t + ms(180)), Applied::Older);
+        let s = it.status();
+        assert_eq!(
+            (s.level, s.badge.as_str()),
+            (Level::Pending, "saved · next request")
+        );
+        assert_eq!(
+            it.pending.map(|p| (p.first, p.saves)),
+            Some((t + ms(50), 1))
+        );
+        // The next request's compile has it.
+        assert!(it.output(&OutputEvent::Compiling, t + ms(300)));
+        assert!(matches!(
+            it.compiled(true, 1, t + ms(450)),
+            Applied::Loaded { .. }
+        ));
+        assert!(it.pending.is_none());
+
+        // 5. A notification read before the write ended, handled after the save: the
+        //    compile cannot have the change.
+        let mut it = Iteration::new(Reloader::CodeReloader);
+        it.saved(SaveKind::Code, t - ms(5000));
+        it.compiled(true, 1, t - ms(4800));
+        it.saved(SaveKind::Code, t);
+        assert_eq!(it.compiled(true, 1, t - ms(10)), Applied::Older);
+        assert_eq!(it.status().level, Level::Pending);
+
+        // 6. All three late, and the start line shows the compile began before the write:
+        //    the save judged in it by its end alone goes back to pending.
+        let mut it = Iteration::new(Reloader::CodeReloader);
+        it.saved(SaveKind::Code, t - ms(5000));
+        it.compiled(true, 1, t - ms(4800));
+        it.compiled(true, 1, t + ms(180));
+        it.saved(SaveKind::Code, t);
+        assert!(it.pending.is_none());
+        assert!(it.output(&OutputEvent::Compiling, t - ms(30)));
+        assert_eq!(it.status().badge, "saved · next request");
     }
 
     #[test]

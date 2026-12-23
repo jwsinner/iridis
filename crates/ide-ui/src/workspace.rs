@@ -458,19 +458,29 @@ impl Workspace {
                     EditorsEvent::Outline(path, outline) => {
                         this.app_buffer_outline(path.clone(), outline.clone(), cx)
                     }
-                    EditorsEvent::Saved(path) => {
+                    EditorsEvent::Saved(path, written) => {
                         this.user_file_saved(path, cx);
                         this.format_saved(path);
                         this.services.update(cx, |s, cx| s.file_changed(path, cx));
                         this.tests_saved(path, cx);
                         this.hex_file_changed(path, cx);
                         this.fetch_saved(path, window, cx);
-                        this.iterate_saved(path, cx);
+                        this.iterate_saved(path, *written, cx);
+                        this.debug.service.update(cx, |d, _| d.file_saved(path));
                         this.lint_saved(path, cx);
                         // "Since last save" in the console's readable output (O-01).
                         let ro = this.runtime.console.read(cx).readable().clone();
                         ro.update(cx, |r, cx| r.mark("Saved", cx));
                         this.git_blame_saved(path, window, cx);
+                    }
+                    EditorsEvent::BreakpointLines(path, edits) => {
+                        let (path, edits) = (path.clone(), edits.clone());
+                        this.debug
+                            .service
+                            .update(cx, |d, _| d.breakpoint_lines(path, edits));
+                    }
+                    EditorsEvent::EditsDiscarded(path) => {
+                        this.debug.service.update(cx, |d, _| d.file_reverted(path));
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {

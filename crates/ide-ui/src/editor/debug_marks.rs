@@ -110,6 +110,60 @@ impl Editors {
         tab.state.update(cx, |_, cx| cx.notify());
     }
 
+    /// Every edit of tab `ix` (the typing path; ADR 0984): breakpoints follow their code
+    /// when lines are added or removed above them. An edit that stays on one row (typing)
+    /// returns after one comparison; a tab without breakpoints after one more. The marks
+    /// move here at once, and the session hears of it (`EditorsEvent::BreakpointLines`).
+    pub(super) fn debug_follow_edits(
+        &mut self,
+        ix: usize,
+        edits: &[(
+            gpui_kit::component::input::InputEdit,
+            gpui_kit::component::input::Rope,
+        )],
+        cx: &mut Context<Self>,
+    ) {
+        if edits.iter().all(|(e, _)| {
+            e.start_position.row == e.old_end_position.row
+                && e.start_position.row == e.new_end_position.row
+        }) {
+            return;
+        }
+        let Some((_, g)) = self.tabs.get(ix).and_then(|t| t.gutter.as_ref()) else {
+            return;
+        };
+        if !g.debug.borrow().iter().any(|(_, m, _)| m.is_breakpoint()) {
+            return;
+        }
+        let lines: Vec<ide_debug::lines::LineEdit> = edits
+            .iter()
+            .map(|(e, after)| line_edit(e, after))
+            .filter(|l| l.moves_lines())
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        {
+            let mut marks = g.debug.borrow_mut();
+            // Breakpoints and where moved ones stop follow the code; a paused process's
+            // line is the VM's and stays until the session says otherwise.
+            for (row, m, _) in marks.iter_mut() {
+                if m.is_breakpoint() || *m == Mark::MovedHere {
+                    let mut r = *row as u32;
+                    for l in &lines {
+                        r = ide_debug::lines::shift(r, l);
+                    }
+                    *row = r as usize;
+                }
+            }
+            marks.sort_by_key(|(row, ..)| *row);
+            marks.dedup_by_key(|(row, ..)| *row);
+        }
+        let path = self.tabs[ix].path.clone();
+        self.tabs[ix].state.update(cx, |_, cx| cx.notify());
+        cx.emit(EditorsEvent::BreakpointLines(path, lines));
+    }
+
     /// Paths of the open tabs.
     pub fn open_paths(&self) -> Vec<PathBuf> {
         self.tabs.iter().map(|t| t.path.clone()).collect()
@@ -697,5 +751,84 @@ impl Editors {
                     ),
             );
         deferred(anchored().position(pop.at).child(card)).into_any_element()
+    }
+}
+
+/// The rows an editor edit spans, and whether it starts in front of its row's code (at
+/// column 0 or inside the indentation), which decides if new lines push that row down.
+fn line_edit(
+    e: &gpui_kit::component::input::InputEdit,
+    after: &gpui_kit::component::input::Rope,
+) -> ide_debug::lines::LineEdit {
+    let start = e.start_position.row;
+    let col = e.start_position.column;
+    // Only an insertion of rows needs the text (Enter, a paste): the indent before it.
+    let before_code = col == 0
+        || (e.new_end_position.row > start && {
+            let lt = ide_doc::ropey::LineType::LF;
+            let from = e.start_byte.saturating_sub(col);
+            from <= e.start_byte
+                && e.start_byte <= after.len()
+                && after.line_to_byte_idx(start, lt) == from
+                && after
+                    .slice(from..e.start_byte)
+                    .chars()
+                    .all(|c| c == ' ' || c == '\t')
+        });
+    ide_debug::lines::LineEdit {
+        start: start as u32,
+        before_code,
+        old_end: e.old_end_position.row as u32,
+        new_end: e.new_end_position.row as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_edit;
+    use gpui_kit::component::input::{InputEdit, Point, Rope};
+
+    /// Inserts `with` at (row, col) of `text` and returns the edit as the editor reports it.
+    fn insert(text: &str, row: usize, col: usize, with: &str) -> ide_debug::lines::LineEdit {
+        let mut rope = Rope::from(text);
+        let lt = ide_doc::ropey::LineType::LF;
+        let at = rope.line_to_byte_idx(row, lt) + col;
+        rope.insert(at, with);
+        let rows = with.matches('\n').count();
+        let last = with.rsplit('\n').next().unwrap_or("").len();
+        let end = if rows == 0 {
+            Point::new(row, col + with.len())
+        } else {
+            Point::new(row + rows, last)
+        };
+        let e = InputEdit {
+            start_byte: at,
+            old_end_byte: at,
+            new_end_byte: at + with.len(),
+            start_position: Point::new(row, col),
+            old_end_position: Point::new(row, col),
+            new_end_position: end,
+        };
+        line_edit(&e, &rope)
+    }
+
+    #[test]
+    fn enter_in_front_of_the_code_moves_the_line_and_after_it_does_not() {
+        let text = "defmodule A do\n  def f do\n    x = 1\n  end\nend\n";
+        // Enter in the indentation of row 2 (`    x = 1`): the code moves to row 3.
+        let e = insert(text, 2, 4, "\n    ");
+        assert!(e.before_code && e.moves_lines());
+        assert_eq!(ide_debug::lines::shift_line(3, &[e]), 4);
+        // Enter at column 0 of row 2.
+        let e = insert(text, 2, 0, "\n");
+        assert_eq!(ide_debug::lines::shift_line(3, &[e]), 4);
+        // Enter at the end of row 2: the line stays, rows below move.
+        let e = insert(text, 2, 9, "\n    ");
+        assert!(!e.before_code);
+        assert_eq!(ide_debug::lines::shift_line(3, &[e]), 3);
+        assert_eq!(ide_debug::lines::shift_line(4, &[e]), 5);
+        // Typing in the line moves nothing.
+        let e = insert(text, 2, 5, "y");
+        assert!(!e.moves_lines());
     }
 }

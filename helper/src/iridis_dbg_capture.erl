@@ -19,7 +19,8 @@
 %% OTP-only, like the engine (ADR 0526). One public ETS table, owned by a process that
 %% does nothing else; every operation is a few ETS calls in the caller's process, so the
 %% engine never waits for this module and this module never waits for itself. Started only
-%% in a debug test run (the formatter's boot); without it every function is a no-op.
+%% in a debug test run: by the formatter's boot, or by the engine's first SET_PENDING or
+%% TEST_READY if those come first (ADR 0980); without it every function is a no-op.
 %%
 %% Recompiled breakpoint modules (DBG-09; ADR 0914). The Phoenix code reloader and IEx's
 %% `recompile` compile in the app's own VM, and the request that triggered the reload runs
@@ -98,6 +99,15 @@ owner() ->
 table() ->
     ets:whereis(?TAB) =/= undefined.
 
+%% The table, created now if the formatter's boot has not got to it yet (ADR 0980). Only
+%% the engine's SET_PENDING and TEST_READY call this, and a host sends those only to a
+%% debug test run. The runtime helper starts before the formatter's boot hook (`-s` flags
+%% run in order), and the IDE sends its breakpoints as soon as the helper connects: they
+%% can arrive before Iridis.ExUnit.Debug.boot/0 has started this module. They were dropped
+%% then (and the barrier waited 60 s for a TEST_READY it had already been sent).
+ensure() ->
+    table() orelse (start() =:= ok andalso table()).
+
 %% ---------------------------------------------------------------------------------------
 %% Bytecode
 
@@ -166,10 +176,10 @@ arm(Name, M) ->
 
 %% Keeps a breakpoint at Line of the module named Name (a binary: the module may not
 %% exist yet); Spec is the engine's (scope and options), handed back when it arms. `{captured, M}` when M is already defined: the caller sets it as usual.
-%% `pending` otherwise (also when this is not a debug test run: it then never arms).
+%% `pending` otherwise (in a VM where nothing calls put/2 it then never arms).
 -spec add_pending(binary(), pos_integer(), term()) -> pending | {captured, module()}.
 add_pending(Name, Line, Spec) when is_binary(Name), is_integer(Line) ->
-    case table() of
+    case ensure() of
         false ->
             pending;
         true ->
@@ -350,7 +360,7 @@ file_done(File) ->
 %% The IDE has sent every breakpoint it holds (TEST_READY; requests are handled in order).
 -spec ready() -> boolean().
 ready() ->
-    case table() of
+    case ensure() of
         false ->
             false;
         true ->

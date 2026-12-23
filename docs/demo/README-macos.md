@@ -598,8 +598,10 @@ well as in the code it calls.
   right-click the row for *Debug …*.
 - It runs the test's own command (`mix test path:line --trace`) with the debugger. Before
   the first test starts, it waits until your breakpoints are armed. ExUnit's timeouts are
-  off while you are paused (`--trace` also runs tests one at a time). Results still go to
-  the Tests view and the Run dock.
+  off while you are paused (`--trace` also runs tests one at a time). `assert_receive`
+  waits up to 5 minutes by default, so a process paused at a breakpoint does not fail the
+  test waiting for its message; a timeout you wrote (`assert_receive msg, 500`) and
+  `refute_receive` still apply. Results still go to the Tests view and the Run dock.
 - **Stop** (the Debug view, or the Tests view's Stop) resumes everything, then ends the
   run; the VM exits.
 - It needs OTP 29 and a trusted folder. On OTP 27/28 the Debug view explains this and
@@ -1284,6 +1286,11 @@ attaches to the app that is already running: same VM, same state, no restart.
   or the helper is not connected), the Debug view says why and offers
   **Restart with Debugging**. It restarts the same kind of run (IEx stays IEx) and keeps
   your breakpoints.
+- **Breakpoints follow your edits.** Lines added or removed above a breakpoint move it
+  with its code at once. The VM still runs the saved file, so until you save, the
+  breakpoint's tooltip says where it moved from, and the engine keeps it at the old line.
+  Saving re-arms it at the new line. Reverting the file, or closing it without saving,
+  puts it back.
 - **Toggle Debugger on Launch** (⇧⌘P) turns `+D` on launches off or on. It is saved,
   and applies from the next launch. Run configurations that start the app
   (`mix phx.server`, `mix run --no-halt`, `iex -S mix`) get the flag too. Your own
@@ -1302,6 +1309,10 @@ Please check on your Mac:
 4. Change line 10's `%{data:` to `%{reloaded: 1, data:` and save. Run `curl` again: the
    same request stops on line 7 (Phoenix recompiled the controller for it). Continue: the
    answer ends with `"reloaded":1`. Undo the change.
+   Then put the cursor at the end of line 6 (`def index(conn, _params) do`) and press
+   Enter twice: the breakpoint moves to line 9 with its code, and its tooltip says
+   "Moved with your edit from line 7". Save (⌘S) and `curl` again: it stops on line 9.
+   Continue, undo the two lines and save: the breakpoint is back on line 7.
 5. **Stop** (⇧⌘.), then run **Toggle Debugger on Launch** from the palette (status bar:
    "Debugger on launch: off …"). Press **Run**, then **Debug**. The Debug view says
    "The App Runs Without the Debugger" and why. Click **Restart with Debugging**: the app

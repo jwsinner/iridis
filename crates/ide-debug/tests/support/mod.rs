@@ -228,6 +228,22 @@ impl Fake {
         }
     }
 
+    /// The next REQUEST if one comes within `within` (skipping CANCELs and events).
+    pub fn req_within(&mut self, within: Duration) -> Option<Req> {
+        let end = std::time::Instant::now() + within;
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let h = self.c.recv_timeout(left).ok()??;
+            if h.kind == Kind::Request {
+                return Some(Req {
+                    id: h.id,
+                    method: h.method,
+                    payload: self.c.payload().to_vec(),
+                });
+            }
+        }
+    }
+
     /// The next REQUEST, which must be `method`.
     pub fn expect(&mut self, method: u16) -> Req {
         let r = self.req().expect("a request");
