@@ -1,0 +1,267 @@
+# Elixir 1.20.5 / OTP 29 (capture.exs)
+
+## compiler.missing_end
+from: compiler
+severity: error
+message:
+** (TokenMissingError) token missing on nofile/missing_end.ex:4:4:
+    error: missing terminator: end
+    │
+  1 │ defmodule Greeter do
+    │                   └ unclosed delimiter
+  2 │   def hello(name) do
+  3 │     "Hello, " <> name
+  4 │ end
+    │    └ missing closing delimiter (expected "end")
+    │
+    └─ nofile/missing_end.ex:4:4
+    (elixir 1.20.5) lib/kernel/parallel_compiler.ex:546: anonymous fn/5 in Kernel.ParallelCompiler.spawn_workers/8
+##end
+
+## compiler.unexpected_end
+from: compiler
+severity: error
+message:
+** (SyntaxError) invalid syntax found on nofile/unexpected_end.ex:6:1:
+    error: unexpected reserved word: end
+    hint: the "end" on line 5 may not have a matching "do" defined before it (based on indentation)
+    │
+  6 │ end
+    │ ^
+    │
+    └─ nofile/unexpected_end.ex:6:1
+    (elixir 1.20.5) lib/kernel/parallel_compiler.ex:546: anonymous fn/5 in Kernel.ParallelCompiler.spawn_workers/8
+##end
+
+## compiler.undefined_local_function
+from: compiler
+severity: error
+message:
+undefined function greeting/1 (expected Greeter to define such a function or for it to be imported, but none are available)
+##end
+
+## compiler.undefined_remote_function
+from: compiler
+severity: warning
+message:
+String.upcse/1 is undefined or private. Did you mean:
+
+    * upcase/1
+    * upcase/2
+##end
+
+## compiler.undefined_module
+from: compiler
+severity: warning
+message:
+Welcome.say/1 is undefined (module Welcome is not available or is yet to be defined). Make sure the module name is correct and has been specified in full (or that an alias has been defined)
+##end
+
+## compiler.missing_alias
+from: compiler
+severity: warning
+message:
+Pipes.shout/1 is undefined (module Pipes is not available or is yet to be defined). Did you mean:
+
+      * Learn.Pipes.shout/1
+##end
+
+## compiler.undefined_struct
+from: compiler
+severity: error
+message:
+Person.__struct__/1 is undefined, cannot expand struct Person. Make sure the struct name is correct. If the struct name exists and is correct but it still cannot be found, you likely have cyclic module usage in your code
+##end
+
+## compiler.undefined_variable
+from: compiler
+severity: error
+message:
+undefined variable "nmae"
+##end
+
+## compiler.undefined_variable.1
+from: compiler
+severity: warning
+message:
+variable "name" is unused (if the variable is not meant to be used, prefix it with an underscore)
+##end
+
+## compiler.pin_undefined
+from: compiler
+severity: error
+message:
+undefined variable ^expected. No variable "expected" has been defined before the current pattern
+##end
+
+## compiler.key_literal
+from: compiler
+severity: warning
+message:
+unknown key .nmae in expression:
+
+    person.nmae
+
+the given type does not have the given key:
+
+    %{name: binary()}
+
+where "person" was given the type:
+
+    # type: %{name: binary()}
+    # from: nofile/key_literal.ex:3:12
+    person = %{name: "Ada"}
+##end
+
+## compiler.clause_literal
+from: compiler
+severity: warning
+message:
+incompatible types given to area/1:
+
+    area({:circle, 2})
+
+given types:
+
+    -{:circle, integer()}-
+
+but expected one of:
+
+    {:square, float() or integer()}
+##end
+
+## compiler.unused_variable
+from: compiler
+severity: warning
+message:
+variable "greeting" is unused (if the variable is not meant to be used, prefix it with an underscore)
+##end
+
+## runtime.function_clause
+from: runtime
+exception: FunctionClauseError
+message:
+no function clause matching in Shapes.area/1
+##end
+
+## runtime.match
+from: runtime
+exception: MatchError
+message:
+no match of right hand side value:
+
+    {:error, :enoent}
+##end
+
+## runtime.pin_match
+from: runtime
+exception: MatchError
+message:
+no match of right hand side value:
+
+    2
+##end
+
+## runtime.pin_case
+from: runtime
+exception: CaseClauseError
+message:
+no case clause matching:
+
+    :error
+##end
+
+## runtime.undefined_remote_function
+from: runtime
+exception: UndefinedFunctionError
+message:
+function String.upcse/1 is undefined or private
+##end
+
+## runtime.undefined_module
+from: runtime
+exception: UndefinedFunctionError
+message:
+function Welcome.say/1 is undefined (module Welcome is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)
+##end
+
+## runtime.undefined_private
+from: runtime
+exception: UndefinedFunctionError
+message:
+function Secret.hidden/0 is undefined or private
+##end
+
+## runtime.key_dot
+from: runtime
+exception: KeyError
+message:
+key :nmae not found in:
+
+    %{name: "Ada"}
+##end
+
+## runtime.key_fetch
+from: runtime
+exception: KeyError
+message:
+key :nmae not found in:
+
+    %{name: "Ada"}
+##end
+
+## runtime.key_update
+from: runtime
+exception: KeyError
+message:
+key :nmae not found
+##end
+
+## runtime.protocol_enumerable
+from: runtime
+exception: Protocol.UndefinedError
+message:
+protocol Enumerable not implemented for Integer
+
+Got value:
+
+    42
+##end
+
+## runtime.arithmetic
+from: runtime
+exception: ArithmeticError
+message:
+bad argument in arithmetic expression
+##end
+
+## exunit.pin_assert
+from: exunit
+exception: ExUnit.AssertionError
+assertion: match (=) failed\nThe following variables were pinned:\n  expected = 1
+expr: assert ^expected = Function.identity(2)
+message:
+
+
+match (=) failed
+     The following variables were pinned:
+       expected = 1
+code:  assert ^expected = Function.identity(2)
+left:  ^expected
+right: 2
+##end
+
+## exunit.equal_assert
+from: exunit
+exception: ExUnit.AssertionError
+assertion: Assertion with == failed
+expr: assert Function.identity("hello") == "Hello"
+message:
+
+
+Assertion with == failed
+code:  assert Function.identity("hello") == "Hello"
+left:  "hello"
+right: "Hello"
+##end
+
