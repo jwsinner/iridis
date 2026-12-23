@@ -203,6 +203,7 @@ fn issue(i: OutIssue, cwd: &Path) -> Issue {
         column: i.column.filter(|&c| c > 0),
         column_end: i.column_end.filter(|&c| c > 0),
         span: None,
+        offsets: None,
         message: i.message,
         level,
         kind: IssueKind::Credo {

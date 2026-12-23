@@ -111,6 +111,7 @@ fn finish_header(
         column: column.filter(|&c| c > 0),
         column_end: None,
         span: None,
+        offsets: None,
         message: rest.unwrap_or_default().to_owned(),
         level: Level::Warning,
         kind: IssueKind::Dialyzer {

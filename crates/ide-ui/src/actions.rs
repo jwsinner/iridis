@@ -57,6 +57,11 @@ actions!(
         FormatDocument,
         FormatSelection,
         ToggleFormatOnSave,
+        // Credo and Dialyzer in Problems (C-22).
+        RunCredo,
+        RunDialyzer,
+        CancelLintRuns,
+        ToggleCredoOnSave,
         CompletionAcceptBoth,
         CompletionAcceptTab,
         CompletionAcceptEnter,
@@ -943,6 +948,31 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "format on save setting formatter mix format",
         shortcut: "",
         action: || Box::new(ToggleFormatOnSave),
+    },
+    // Credo and Dialyzer (C-22; ADR 0830).
+    CommandSpec {
+        name: "Run Credo",
+        aliases: "credo lint static analysis code style mix credo problems",
+        shortcut: "",
+        action: || Box::new(RunCredo),
+    },
+    CommandSpec {
+        name: "Run Dialyzer",
+        aliases: "dialyzer dialyxir types success typing plt static analysis mix dialyzer",
+        shortcut: "",
+        action: || Box::new(RunDialyzer),
+    },
+    CommandSpec {
+        name: "Cancel Credo and Dialyzer Runs",
+        aliases: "stop lint credo dialyzer plt",
+        shortcut: "",
+        action: || Box::new(CancelLintRuns),
+    },
+    CommandSpec {
+        name: "Toggle Credo on Save",
+        aliases: "credo lint on save setting",
+        shortcut: "",
+        action: || Box::new(ToggleCredoOnSave),
     },
     // Which keys insert the selected completion (ADR 0590).
     CommandSpec {

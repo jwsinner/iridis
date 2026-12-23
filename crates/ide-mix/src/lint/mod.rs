@@ -290,6 +290,9 @@ pub struct Issue {
     /// The byte columns on the line (0-based, end exclusive) once [`resolve`] read it:
     /// the reported span, or the line from its first non-blank character to its end.
     pub span: Option<(u32, u32)>,
+    /// The span as byte offsets into the file's text as [`resolve`] read it (the editor maps
+    /// them through later edits, as it does Expert's).
+    pub offsets: Option<(u32, u32)>,
     /// The message (Dialyzer's: several lines).
     pub message: String,
     /// How it is shown.
@@ -300,6 +303,9 @@ pub struct Issue {
     /// [`resolve`] (Credo: disable for this line); O-02 adds its own.
     pub fixes: Vec<Fix>,
 }
+
+/// A file's text and where each of its lines starts.
+type FileLines = (String, Vec<usize>);
 
 /// Places issues on their lines: reads each file once through `read` (absolute path →
 /// text; `None` when it cannot be read), sets [`Issue::span`] from the reported columns
@@ -312,25 +318,34 @@ pub fn resolve(
 ) {
     let mut order: Vec<usize> = (0..issues.len()).collect();
     order.sort_by(|&a, &b| issues[a].path.cmp(&issues[b].path));
-    let mut current: Option<(PathBuf, Option<String>)> = None;
+    // The file's text and where each of its lines starts.
+    let mut current: Option<(PathBuf, Option<FileLines>)> = None;
     for i in order {
         let path = issues[i].path.clone();
         if current.as_ref().is_none_or(|(p, _)| *p != path) {
-            current = Some((path.clone(), read(&path)));
+            let text = read(&path).map(|t| {
+                let starts = std::iter::once(0)
+                    .chain(t.match_indices('\n').map(|(at, _)| at + 1))
+                    .collect();
+                (t, starts)
+            });
+            current = Some((path.clone(), text));
         }
-        let Some((_, Some(text))) = &current else {
+        let Some((_, Some((text, starts)))) = &current else {
             continue;
         };
         let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-        let Some(line) = text
-            .split('\n')
-            .nth(issues[i].line.saturating_sub(1) as usize)
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        else {
+        let n = issues[i].line.saturating_sub(1) as usize;
+        let Some(&start) = starts.get(n) else {
             continue;
         };
+        let end = starts.get(n + 1).map_or(text.len(), |&e| e - 1);
+        let line = &text[start..end.max(start)];
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let issue = &mut issues[i];
-        issue.span = Some(span_on(line, issue.column, issue.column_end));
+        let span = span_on(line, issue.column, issue.column_end);
+        issue.span = Some(span);
+        issue.offsets = Some((start as u32 + span.0, start as u32 + span.1));
         if let IssueKind::Credo { check, .. } = &issue.kind
             && let Some(fix) = disable::disable_fix(check, line, style, eol)
             && !issue.fixes.contains(&fix)

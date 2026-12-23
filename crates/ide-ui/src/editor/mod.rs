@@ -27,6 +27,7 @@ mod explain;
 pub mod format;
 mod git_marks;
 pub mod groups;
+mod lint_sync;
 mod live_marks;
 mod lsp_sync;
 mod macro_marks;
@@ -166,8 +167,11 @@ pub struct Tab {
     lsp: Option<lsp_sync::TabSync>,
     /// Hover / definition / completion providers (Elixir files in the project).
     providers: Option<TabLsp>,
-    /// Expert's diagnostics, in byte offsets of the current text.
+    /// Expert's, Credo's and Dialyzer's diagnostics, in byte offsets of the current text.
     diags: Vec<lsp_sync::Diag>,
+    /// The document version the file on disk has (set on open, save and reload): lint
+    /// results, which are for the file on disk, are moved from it (C-22).
+    disk_version: Option<ide_doc::Version>,
     /// `diags` moved with edits since Problems last saw them.
     diags_moved: bool,
     gutter: Option<(LineDecorationCollection, Rc<lsp_sync::DiagGutter>)>,
@@ -281,6 +285,16 @@ pub struct Editors {
     /// The last diagnostics of files that were not open when they arrived (shown when the
     /// file opens; Expert's positions are for the file on disk).
     closed_diags: std::collections::HashMap<PathBuf, Vec<ide_lsp::Diagnostic>>,
+    /// Credo's and Dialyzer's latest issues per file (offsets in the file on disk): shown
+    /// when the file opens (C-22).
+    closed_lint: std::collections::HashMap<
+        (PathBuf, crate::problems::Producer),
+        Vec<std::sync::Arc<ide_mix::lint::Issue>>,
+    >,
+    /// The checks' own documentation, for the popover (C-22).
+    lint_docs: Rc<crate::problems::LintDocs>,
+    /// Problems' fix waiting for its file to open (C-22).
+    pending_fix: Option<PathBuf>,
     /// The active editor and cursor the session last heard of.
     session_cursor: Option<(EntityId, usize)>,
     /// The workspace index (P-06): syntactic go to definition.
@@ -369,6 +383,9 @@ impl Editors {
             references_task: None,
             awaiting_diag: Vec::new(),
             closed_diags: std::collections::HashMap::new(),
+            closed_lint: std::collections::HashMap::new(),
+            lint_docs: Rc::default(),
+            pending_fix: None,
             session_cursor: None,
             index: crate::windex::Handle::default(),
             read_only_next: Vec::new(),
@@ -870,6 +887,7 @@ impl Editors {
             lsp: None,
             providers,
             diags: Vec::new(),
+            disk_version: self.store.get(doc).map(|d| d.version()),
             diags_moved: false,
             gutter: None,
             git: None,
@@ -1568,6 +1586,7 @@ impl Editors {
                         };
                         let tab = &mut this.tabs[ix];
                         if let Some(doc) = this.store.get_mut(tab.doc) {
+                            tab.disk_version = Some(done.version());
                             doc.finish_save(done);
                             tab.dirty = doc.is_dirty();
                         }
@@ -1689,9 +1708,11 @@ impl Editors {
                 // `set_value` reports no edit: the other views take the text whole.
                 self.resync_mirrors(ix, window, cx);
                 let tab = &mut self.tabs[ix];
-                // Expert gets the new text now; the old diagnostics no longer apply.
+                // Expert gets the new text now; the old diagnostics no longer apply. Credo's
+                // and Dialyzer's are for the file on disk: back where they were reported.
                 tab.diags.clear();
                 self.lsp_flush_tab(ix);
+                self.lint_reloaded(ix, cx);
                 self.apply_diags(ix, cx);
                 self.git_rediff(ix, cx);
                 cx.emit(EditorsEvent::DirtyChanged);
@@ -1995,8 +2016,9 @@ impl Editors {
             };
             crate::perf::mark(crate::perf::Phase::SaveIssued);
             match doc.save() {
-                Ok(_) => {
+                Ok(v) => {
                     tab.dirty = doc.is_dirty();
+                    tab.disk_version = Some(v);
                     let path = tab.path.clone();
                     self.lsp_saved(ix, issued);
                     cx.emit(EditorsEvent::Saved(path));

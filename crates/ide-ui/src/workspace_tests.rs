@@ -45,7 +45,7 @@ pub(super) struct TestsUi {
     /// When the driver first looked (it waits for Expert at most a minute).
     s2f_since: Option<std::time::Instant>,
     /// Saves so far: the source version recorded with each Mix job (C-05 step 3).
-    saves: u64,
+    pub(super) saves: u64,
     /// A run was in progress at the last change (its end gives memory back, ADR 0625).
     was_running: bool,
     _subs: Vec<Subscription>,
@@ -187,6 +187,7 @@ impl Workspace {
                 self.maybe_drive_s2f(window, cx);
             }
             TestsEvent::RunRequested => {
+                self.lint_test_run_requested(cx);
                 self.lsp_ui.bottom = Some(Bottom::Run);
                 cx.notify();
             }

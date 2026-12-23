@@ -955,6 +955,45 @@ make a good test. Without Neovim, use step 6.
 - Screenshots from Linux: `img/b08-two-groups-*.png` and `img/b08-three-groups-*.png` (both
   themes), `img/b08-tab-drag-dark.png` (the drop preview) and `img/b08-after-drop-dark.png`.
 
+## Credo and Dialyzer (C-22)
+
+Use a project that depends on `credo` and `dialyxir` (the fixture
+`crates/ide-mix/tests/data/lint_demo` has one Credo issue and one Dialyzer warning; run
+`mix deps.get` in it first), and trust the folder.
+
+1. Open `lib/lint_demo.ex` and save it (⌘S). Within about a second, Problems (open it
+   with ⇧⌘M) lists **Credo 1**: `IoInspect` at line 14, a warning, with the status
+   "Credo: 1 issue in the saved file · …". The `|> IO.inspect()` is underlined in the editor.
+2. Hover the underline. The popover names the check (IoInspect · Credo · Warning · high
+   priority), shows Credo's own explanation, the fix "Disable IoInspect for This Line" with
+   its key, and a HexDocs link.
+3. Click the Problems row. The details pane on the right shows the same, with a fix button.
+   Press ⌥↩ on the line (or the button): `# credo:disable-for-next-line …` is inserted
+   above it at the same indent. Undo it.
+4. Delete the `|> IO.inspect()` line and save. Credo's entry disappears.
+5. Run **Run Credo** from the command palette or the Problems toolbar: the whole project is
+   checked, and the run appears in the RUN dock with its output.
+6. Open **Credo Filter** in the Problems toolbar. Tick a category or a priority: only those
+   Credo entries stay (the counts are in the menu). "Show Every Category and Priority" resets
+   it. Click the **Expert**, **Credo** and **Dialyzer** chips to hide and show each source.
+7. Run **Run Dialyzer**. The first run builds the PLT: the toolbar and the status bar say
+   "Building PLT 1 of 3 · Erlang", then Elixir, then deps, with module counts (one to four
+   minutes). When it is done, Problems lists **Dialyzer 1**: `invalid_contract` at
+   `lib/lint_demo/prices.ex:11`. The info row above the list says success typings are not
+   proofs. Run it again: "PLT cached", a few seconds.
+8. Start Dialyzer again and press **Cancel** in the toolbar: it stops within a second.
+9. Run the tests (the TESTS view) and save a file at the same time: Credo waits for the test
+   run and checks the file afterwards.
+10. Run **Toggle Credo on Save**: saves no longer run Credo (Run Credo still does). Toggle it
+    back on.
+11. Open a folder you have not trusted that depends on Credo. Saving runs nothing, and the
+    Run buttons are disabled with "Trust this folder to run project code".
+
+- Screenshots from Linux, both themes: `img/c22-problems-*.png` (Credo and Dialyzer entries
+  and the details pane), `img/c22-filter-*.png` (the Credo Filter menu),
+  `img/c22-dialyzer-*.png` (a Dialyzer entry's details), `img/c22-squiggle-*.png` (the
+  popover) and `img/c22-plt-progress-*.png`.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

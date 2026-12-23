@@ -58,6 +58,13 @@ impl LspUi {
                         this.editors
                             .update(cx, |e, cx| e.jump_to(path, at, true, window, cx));
                     }
+                    ProblemsEvent::Fix(path, at) => {
+                        let (path, at) = (path.clone(), *at);
+                        this.editors
+                            .update(cx, |e, cx| e.apply_fix_at(path, at, window, cx));
+                    }
+                    ProblemsEvent::Run(tool) => this.lint_run(*tool, cx),
+                    ProblemsEvent::Cancel(tool) => this.lint_cancel(Some(*tool), cx),
                 },
             ),
             cx.subscribe_in(
@@ -154,6 +161,12 @@ impl Workspace {
             }
             _ => Some(Bottom::Problems),
         };
+        cx.notify();
+    }
+
+    /// Shows Problems (the Credo/Dialyzer status item).
+    pub(super) fn show_problems(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.lsp_ui.bottom = Some(Bottom::Problems);
         cx.notify();
     }
 

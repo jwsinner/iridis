@@ -334,6 +334,9 @@ fn resolve_places_issues_and_adds_the_disable_fix() {
     assert_eq!(reads, 2, "each file read once");
     assert_eq!(issues[0].path, f);
     assert_eq!(issues[0].span, Some((7, 17)));
+    let text = std::fs::read_to_string(&f).unwrap();
+    let (a, b) = issues[0].offsets.unwrap();
+    assert_eq!(&text[a as usize..b as usize], "IO.inspect");
     let fix = &issues[0].fixes[0];
     assert!(fix.replace.contains("\r\n    |> IO.inspect()"), "{fix:?}");
     assert_eq!(issues[1].span, None, "an unreadable file is not placed");

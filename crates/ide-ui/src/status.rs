@@ -56,6 +56,8 @@ pub enum StatusEvent {
     Toolchain,
     /// The warm-up item was clicked (opens the run dock at the warm-up's job).
     Warm,
+    /// The Credo/Dialyzer item was clicked (opens Problems; C-22).
+    Lint,
 }
 
 /// How the warm-up item is drawn (C-08; ADR 0401).
@@ -88,6 +90,8 @@ pub struct StatusBar {
     git: Option<(SharedString, usize)>,
     /// The warm-up item (C-08): text and tone.
     warm: Option<(SharedString, WarmTone)>,
+    /// Credo's or Dialyzer's run (C-22): text and tone (the warm-up's tones).
+    lint: Option<(SharedString, WarmTone)>,
     /// Vim mode's badge, pending keys and macro recording (V-01; `None`: Vim mode off).
     vim: Option<crate::vim::Status>,
 }
@@ -120,6 +124,7 @@ impl StatusBar {
             tests: None,
             git: None,
             warm: None,
+            lint: None,
             vim: None,
         }
     }
@@ -144,6 +149,14 @@ impl StatusBar {
     pub fn set_warm(&mut self, w: Option<(SharedString, WarmTone)>, cx: &mut Context<Self>) {
         if self.warm != w {
             self.warm = w;
+            cx.notify();
+        }
+    }
+
+    /// The Credo/Dialyzer item (`None`: hidden).
+    pub fn set_lint(&mut self, l: Option<(SharedString, WarmTone)>, cx: &mut Context<Self>) {
+        if self.lint != l {
+            self.lint = l;
             cx.notify();
         }
     }
@@ -234,6 +247,7 @@ impl StatusBar {
             "tests": self.tests.as_ref().map(|(t, f)| serde_json::json!({ "text": t.as_ref(), "failing": f })),
             "git": self.git.as_ref().map(|(b, n)| serde_json::json!({ "branch": b.as_ref(), "changed": n })),
             "warm": self.warm.as_ref().map(|(t, _)| t.to_string()),
+            "lint": self.lint.as_ref().map(|(t, _)| t.to_string()),
             "vim": self.vim.as_ref().map(|v| v.mode),
         })
     }
@@ -447,6 +461,18 @@ impl Render for StatusBar {
                     .child(Icon::new(icon_name).size(icon::XS))
                     .child(text)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Warm)))
+            }))
+            .children(self.lint.clone().map(|(text, tone)| {
+                let (icon_name, color) = match tone {
+                    WarmTone::Busy => (IconName::LoaderCircle, muted),
+                    WarmTone::Done => (IconName::CircleCheck, muted),
+                    WarmTone::Warning => (IconName::TriangleAlert, warn),
+                };
+                item("status-lint")
+                    .text_color(color)
+                    .child(Icon::new(icon_name).size(icon::XS))
+                    .child(text)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Lint)))
             }))
             .child(text(self.path.clone()).min_w_0().truncate())
             .children(

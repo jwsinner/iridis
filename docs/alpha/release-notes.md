@@ -78,6 +78,13 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   comes back when you reopen the project. In Vim mode, `:sp`, `:vsp` and `Ctrl-w` work on
   the groups. Also new: Close Other Tabs, Close Tabs to the Left/Right, Pin Tab, and
   toggles for line numbers, whitespace, indent guides, inline diagnostics and soft wrap.
+- **Credo and Dialyzer in Problems.** If your project depends on `credo`, saving a file
+  runs Credo on it in the background. Its issues show in Problems and as squiggles, with
+  each check's own explanation (from the installed package's docs), filters by category
+  and priority, and Alt+Enter (⌥↩) to disable the check for that line in the comment
+  style your project already uses. Run Dialyzer from the palette or the Problems toolbar.
+  The first run builds the PLT, with progress in the status bar; later runs reuse it.
+  Saves never hold up a test run, and nothing runs in a folder you haven't trusted.
 - **Import from Neovim.** Bring your Neovim mappings, leader and options. Iridis runs
   your Neovim headless, with your consent, downloads blocked and a 10-second limit, or reads
   your init.lua without running anything. You tick what to keep, and it goes into keymap.txt
