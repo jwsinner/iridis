@@ -67,7 +67,9 @@ const KEY_ZOOM: f32 = 1.25;
 const WHEEL_LINE: f32 = 20.;
 /// Margin around the graph when fitting it.
 const FIT_MARGIN: f32 = 32.;
-/// The graph opens fitted if that is at least this zoom, else at [`FIRST_ZOOM`].
+/// The graph opens fitted if that is at least this zoom. Else it opens as wide as the canvas
+/// if that is at least this zoom (the tree's depth in view, its breadth scrolls), else at
+/// [`FIRST_ZOOM`] from its top left (ADR 1065).
 const FIRST_ZOOM_MIN: f32 = 0.6;
 const FIRST_ZOOM: f32 = 0.8;
 const TOOLBAR_SEARCH_W: f32 = 200.;
@@ -1416,7 +1418,7 @@ impl GraphView {
         if fit.zoom >= FIRST_ZOOM_MIN {
             self.cam = fit;
         } else {
-            let z = FIRST_ZOOM;
+            let z = first_zoom(b.w, self.size.x);
             let m = FIT_MARGIN;
             let along = |size: f32, start: f32, len: f32| {
                 if len * z + 2. * m <= size {
@@ -3120,5 +3122,33 @@ impl Render for GraphView {
                         None => menu,
                     }),
             )
+    }
+}
+
+/// The first view's zoom for a graph `w` wide that does not fit whole: as wide as a canvas
+/// `canvas` wide if that is at least [`FIRST_ZOOM_MIN`], at most [`FIRST_ZOOM`].
+fn first_zoom(w: f32, canvas: f32) -> f32 {
+    let across = (canvas - 2. * FIT_MARGIN).max(1.) / w.max(1.);
+    if across >= FIRST_ZOOM_MIN {
+        across.min(FIRST_ZOOM)
+    } else {
+        FIRST_ZOOM
+    }
+}
+
+#[cfg(test)]
+mod first_view_tests {
+    use super::{FIRST_ZOOM, FIT_MARGIN, first_zoom};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_tall_graph_opens_as_wide_as_the_canvas() {
+        // 1,016 wide in a 739 px canvas: 0.66, so every column is in view.
+        let z = first_zoom(1016., 739.);
+        assert!((z * 1016. + 2. * FIT_MARGIN - 739.).abs() < 0.5, "{z}");
+        // Narrow enough for reading distance: no closer than it.
+        assert_eq!(first_zoom(400., 739.), FIRST_ZOOM);
+        // Too wide to read across: reading distance from the top left.
+        assert_eq!(first_zoom(5000., 739.), FIRST_ZOOM);
     }
 }
