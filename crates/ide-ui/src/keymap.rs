@@ -16,6 +16,10 @@
 //! (`picker::Confirm`); `none` unbinds the keys. The context defaults to `Workspace`.
 //! A line that does not parse is skipped and reported in the log; the rest still apply.
 //!
+//! Vim mode's mappings (V-01, ADR 0678) live in the same file in Vim's notation: lines that
+//! start with a map command or `let mapleader` (`nmap <leader>ff GoToFile`, `imap jk
+//! <Esc>`, `nnoremap <C-h> <C-w>h`). This parser leaves them to [`vim_lines`].
+//!
 //! The file applies at startup only: GPUI cannot remove one binding, and clearing them
 //! would drop gpui-kit's own (text input, menus). Saving it says so in the status bar.
 
@@ -51,6 +55,9 @@ pub fn parse(text: &str) -> (Vec<Entry>, Vec<(usize, String)>) {
     }
     let mut out = Vec::new();
     for (i, line) in lines {
+        if crate::vim::mapping::is_vim_line(line.trim()) {
+            continue;
+        }
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
@@ -87,6 +94,20 @@ pub fn parse(text: &str) -> (Vec<Entry>, Vec<(usize, String)>) {
     (out, errors)
 }
 
+/// The file's Vim lines (map commands and `let mapleader`), in order. They are taken whole:
+/// `#` is a key in Vim notation, so only lines that start with it are comments.
+pub fn vim_lines(text: &str) -> Vec<String> {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some(HEADER) {
+        return Vec::new();
+    }
+    lines
+        .map(str::trim)
+        .filter(|l| crate::vim::mapping::is_vim_line(l))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Actions the user keymap binds or unbinds keys of (their palette labels are read from
 /// the live keymap, not the built-in table).
 #[derive(Default)]
@@ -105,6 +126,7 @@ pub fn apply(cx: &mut App) {
     else {
         return;
     };
+    cx.set_global(crate::editor::VimKeymap(vim_lines(&text)));
     let (entries, errors) = parse(&text);
     for (line, why) in errors {
         log::warn!("{FILE}:{line}: {why}");
@@ -242,6 +264,13 @@ pub fn template() -> String {
          # separates the chords of a sequence. `none` unbinds the keys. The context is\n\
          # Workspace unless given (Editor: `Input && mode == editor`; Files: FileTree).\n\
          #\n\
+         # Vim mode (editor.vim on) reads mappings in Vim's notation from this file too:\n\
+         #   let mapleader = \" \"            (Space is the default leader)\n\
+         #   nmap <leader>ff QuickOpen        (an action by name)\n\
+         #   imap jk <Esc>                    (keys; nnoremap/inoremap/vnoremap: not remapped)\n\
+         #   nnoremap <C-h> <C-w>h\n\
+         # Map commands: map nmap vmap xmap omap imap cmap, their noremap forms, and unmap.\n\
+         #\n\
          # Actions:\n"
     );
     let mut names: Vec<&str> = gpui_kit::generate_list_of_all_registered_actions()
@@ -260,8 +289,30 @@ pub fn template() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, format_keys, parse, template};
+    use super::{Entry, format_keys, parse, template, vim_lines};
     use gpui_kit::{KeybindingKeystroke, Keystroke};
+
+    #[test]
+    fn vim_lines_are_kept_apart() {
+        let text = "iridis-keymap 1\n\
+                    secondary-e QuickOpen\n\
+                    let mapleader = \",\"\n\
+                    nmap <leader># QuickOpen\n\
+                    inoremap jk <Esc>\n\
+                    # nmap commented out\n";
+        let (e, errors) = parse(text);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(e.len(), 1);
+        assert_eq!(
+            vim_lines(text),
+            vec![
+                "let mapleader = \",\"",
+                "nmap <leader># QuickOpen",
+                "inoremap jk <Esc>"
+            ]
+        );
+        assert!(vim_lines("no header\nnmap x y").is_empty());
+    }
 
     #[test]
     fn parses_bindings_unbinds_and_contexts() {

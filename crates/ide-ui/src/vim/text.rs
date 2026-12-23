@@ -1,0 +1,235 @@
+//! Text access for the Vim engine: lines, characters and character classes over the
+//! editor's rope (ropey 2, byte offsets, `\n` line breaks).
+//!
+//! Vim's idea of lines: a final line break ends the last line, it does not start an empty
+//! one, so `"a\nb\n"` has two lines. An empty buffer has one empty line.
+
+use std::ops::Range;
+
+use ide_doc::Rope;
+use ide_doc::ropey::LineType;
+
+const LT: LineType = LineType::LF;
+
+/// A read-only view of the text with Vim's line rules.
+#[derive(Clone, Copy)]
+pub struct Text<'a> {
+    pub rope: &'a Rope,
+}
+
+/// A character's class for word motions (`:help word`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Blank,
+    /// End of line (an empty line is a word of its own).
+    Eol,
+    Word,
+    Punct,
+}
+
+impl<'a> Text<'a> {
+    pub fn new(rope: &'a Rope) -> Self {
+        Self { rope }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rope.len() == 0
+    }
+
+    pub fn len(&self) -> usize {
+        self.rope.len()
+    }
+
+    /// The number of lines (at least one).
+    pub fn line_count(&self) -> usize {
+        let n = self.rope.len_lines(LT);
+        if n > 1 && self.ends_with_newline() {
+            n - 1
+        } else {
+            n
+        }
+    }
+
+    fn ends_with_newline(&self) -> bool {
+        let len = self.rope.len();
+        len > 0 && self.rope.byte(len - 1) == b'\n'
+    }
+
+    pub fn last_line(&self) -> usize {
+        self.line_count() - 1
+    }
+
+    /// The line `b` is on.
+    pub fn line_of(&self, b: usize) -> usize {
+        let b = b.min(self.len());
+        self.rope.byte_to_line_idx(b, LT).min(self.last_line())
+    }
+
+    /// The first byte of line `l` (clamped to the last line).
+    pub fn line_start(&self, l: usize) -> usize {
+        let l = l.min(self.last_line());
+        self.rope.line_to_byte_idx(l, LT)
+    }
+
+    /// The end of line `l`, before its line break.
+    pub fn line_end(&self, l: usize) -> usize {
+        let l = l.min(self.last_line());
+        if l + 1 < self.rope.len_lines(LT) {
+            self.rope.line_to_byte_idx(l + 1, LT) - 1
+        } else {
+            self.len()
+        }
+    }
+
+    /// The end of line `l` including its line break (the next line's start, or the end).
+    pub fn line_end_incl(&self, l: usize) -> usize {
+        let l = l.min(self.last_line());
+        if l + 1 < self.rope.len_lines(LT) {
+            self.rope.line_to_byte_idx(l + 1, LT)
+        } else {
+            self.len()
+        }
+    }
+
+    /// Whether line `l` is empty.
+    pub fn line_empty(&self, l: usize) -> bool {
+        self.line_start(l) == self.line_end(l)
+    }
+
+    /// The last character of line `l` (its start when the line is empty): where a normal
+    /// mode cursor may go at most.
+    pub fn last_char(&self, l: usize) -> usize {
+        let (s, e) = (self.line_start(l), self.line_end(l));
+        if e > s { self.prev(e) } else { s }
+    }
+
+    /// The character at `b` (`None` at the end).
+    pub fn char_at(&self, b: usize) -> Option<char> {
+        (b < self.len()).then(|| self.rope.char(b))
+    }
+
+    /// The boundary after the character at `b`.
+    pub fn next(&self, b: usize) -> usize {
+        match self.char_at(b) {
+            Some(c) => b + c.len_utf8(),
+            None => self.len(),
+        }
+    }
+
+    /// The boundary before `b`.
+    pub fn prev(&self, b: usize) -> usize {
+        if b == 0 {
+            return 0;
+        }
+        let b = b.min(self.len());
+        match self.rope.chars_at(b).prev() {
+            Some(c) => b - c.len_utf8(),
+            None => 0,
+        }
+    }
+
+    /// The first non-blank character of line `l` (the line end when it is all blank).
+    pub fn first_non_blank(&self, l: usize) -> usize {
+        let (s, e) = (self.line_start(l), self.line_end(l));
+        let mut b = s;
+        for c in self.rope.slice(s..e).chars() {
+            if c != ' ' && c != '\t' {
+                return b;
+            }
+            b += c.len_utf8();
+        }
+        e
+    }
+
+    /// The text of `r`.
+    pub fn slice(&self, r: Range<usize>) -> String {
+        let r = r.start.min(self.len())..r.end.min(self.len());
+        let mut s = String::with_capacity(r.len());
+        for c in self.rope.slice(r).chunks() {
+            s.push_str(c);
+        }
+        s
+    }
+
+    /// Line `l` without its line break.
+    pub fn line_text(&self, l: usize) -> String {
+        self.slice(self.line_start(l)..self.line_end(l))
+    }
+
+    /// The character column of `b` on its line.
+    pub fn col(&self, b: usize) -> usize {
+        let l = self.line_of(b);
+        let s = self.line_start(l);
+        self.rope.slice(s..b.min(self.len())).chars().count()
+    }
+
+    /// The byte at character column `col` of line `l`, clamped to the line's end.
+    pub fn at_col(&self, l: usize, col: usize) -> usize {
+        let (s, e) = (self.line_start(l), self.line_end(l));
+        let mut b = s;
+        for (i, c) in self.rope.slice(s..e).chars().enumerate() {
+            if i == col {
+                return b;
+            }
+            b += c.len_utf8();
+        }
+        e
+    }
+
+    /// The leading blanks of line `l`.
+    pub fn indent(&self, l: usize) -> String {
+        let s = self.line_start(l);
+        self.slice(s..self.first_non_blank(l))
+    }
+
+    /// The class of the character at `b`, with `extra` counted as word characters
+    /// (Elixir's `?` and `!`).
+    pub fn class(&self, b: usize, extra: &str) -> Class {
+        match self.char_at(b) {
+            None | Some('\n') => Class::Eol,
+            Some(c) => class_of(c, extra),
+        }
+    }
+}
+
+/// A character's class (`\n` is end of line).
+pub fn class_of(c: char, extra: &str) -> Class {
+    if c == '\n' {
+        Class::Eol
+    } else if c == ' ' || c == '\t' || c == '\r' {
+        Class::Blank
+    } else if c.is_alphanumeric() || c == '_' || extra.contains(c) {
+        Class::Word
+    } else {
+        Class::Punct
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Text;
+    use ide_doc::Rope;
+
+    #[test]
+    fn vim_line_rules() {
+        let r = Rope::from_str("ab\ncd\n");
+        let t = Text::new(&r);
+        assert_eq!(t.line_count(), 2);
+        assert_eq!(
+            (t.line_start(1), t.line_end(1), t.line_end_incl(1)),
+            (3, 5, 6)
+        );
+        assert_eq!(t.last_char(1), 4);
+        assert_eq!(t.line_of(6), 1);
+        let e = Rope::from_str("");
+        assert_eq!(Text::new(&e).line_count(), 1);
+        let r = Rope::from_str("  x é\n\n");
+        let t = Text::new(&r);
+        assert_eq!(t.first_non_blank(0), 2);
+        assert_eq!(t.next(4), 6);
+        assert_eq!(t.prev(6), 4);
+        assert!(t.line_empty(1));
+        assert_eq!(t.col(4), 4);
+        assert_eq!(t.at_col(0, 4), 4);
+    }
+}

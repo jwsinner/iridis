@@ -65,10 +65,6 @@ struct Providers(Vec<Rc<dyn KeysProvider>>);
 impl Global for Providers {}
 
 /// Adds `provider` to the sheet. Call once per provider, at startup.
-#[allow(
-    dead_code,
-    reason = "the hook V-01's Vim mode registers with (ADR 0700)"
-)]
 pub fn register(cx: &mut App, provider: Rc<dyn KeysProvider>) {
     cx.default_global::<Providers>().0.push(provider);
 }

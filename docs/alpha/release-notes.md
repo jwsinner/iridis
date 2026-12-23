@@ -60,6 +60,12 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   Ctrl+Shift+Enter (⇧⌘↩) to evaluate it in your running app or IEx; the result appears
   under the code. Trace Calls records each call to a function, with its arguments, result
   and caller, and stops by itself after 100 calls or 30 seconds.
+- **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or
+  `editor.vim on` in settings. Normal, insert, visual and replace modes; motions,
+  operators, counts, dot-repeat, registers, macros, marks, `/` search and `:s`; Elixir
+  text objects (`ie`/`ae` for `do … end` blocks); `gd`, `gr`, `K`, `]d`/`[d` and a
+  Space leader in the LazyVim style. Your own `nmap`/`imap` lines go in keymap.txt.
+  Details: [vim-mode.md](vim-mode.md).
 - **New to Elixir?** New Project → Learn Elixir creates a small project of eight
   exercises (patterns, guards, pipes, maps, structs, `with`, a GenServer and, optionally, a
   Phoenix route) as failing tests; TESTS shows how many you've solved. Common errors

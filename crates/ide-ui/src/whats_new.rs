@@ -321,6 +321,7 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
                             .child(features),
                     )
                     .child(learning.render(cx))
+                    .child(vim_row(cx))
                     .child(
                         div()
                             .flex()
@@ -363,6 +364,50 @@ pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
                     ),
             )
     });
+}
+
+/// "Use Vim keys?" with a switch (V-01, ADR 0683): turns Vim mode on or off at once and
+/// saves `editor.vim`. Toggle Vim Mode in the palette changes it later.
+fn vim_row(cx: &App) -> Div {
+    use gpui_kit::component::switch::Switch;
+    let p = *design::colors(cx);
+    let on = cx
+        .try_global::<crate::editor::VimSetting>()
+        .is_some_and(|v| v.0);
+    div()
+        .flex()
+        .items_center()
+        .gap(space::S3)
+        .p(space::S2)
+        .rounded(radius::MD)
+        .bg(p.inset)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_ui()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child("Use Vim keys?"),
+                )
+                .child(div().text_small().text_color(p.text_muted).child(
+                    "Normal, insert and visual modes, operators, text objects, registers and :w. \
+                     Off by default; Toggle Vim Mode in the palette changes it later.",
+                )),
+        )
+        .child(
+            Switch::new("whats-new-vim")
+                .checked(on)
+                .accessibility_label("Use Vim keys")
+                .on_change(|on, window, cx| {
+                    crate::workspace::set_vim_setting(*on, cx);
+                    window.refresh();
+                }),
+        )
 }
 
 /// Labels such as `⇧⌘P` or `Ctrl+K Ctrl+F` as key chips, one chip per chord, alternatives

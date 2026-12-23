@@ -809,6 +809,23 @@ ADR 0370 instead, and the log says so ("launch environment: appended to PATH …
    Only", "… Enter Only" or "… Tab or Enter" (the default). With Tab only, Enter closes the
    menu and starts a new line. The choice is kept after a restart.
 
+## Vim mode (V-01)
+
+1. Open the Command Palette (⇧⌘P) and run **Toggle Vim Mode**, or switch on "Use
+   Vim keys?" on the first-run sheet. The status bar's left end now says **NORMAL**, and
+   the cursor is a block.
+2. In a Phoenix controller, try `dae` on a `def` line: the whole function goes. `u` brings
+   it back in one step, and Edit → Undo agrees.
+3. `ciw`, type a word, `Esc`, then `w.`: the change repeats on the next word.
+4. `/render` Enter, `n`, `N`; `:noh` Enter clears the highlight. `:%s/conn/c/g` shows the
+   match count as you type it.
+5. `gd` goes to the definition, `K` shows the hover, `]d` the next problem. `Space f f`
+   opens the file picker.
+6. ⌘S, ⌘P and ⇧⌘P still do what they did; Ctrl-d, Ctrl-u, Ctrl-v and Ctrl-r are Vim's. `:w` saves and `:q` closes the
+   tab.
+7. Your own mappings go in keymap.txt in Vim notation (`imap jk <Esc>`). See
+   docs/alpha/vim-mode.md for the list, and for what is not there yet.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

@@ -108,6 +108,10 @@ impl Workspace {
                 this.format.on_save = s.format_on_save;
                 this.editors
                     .update(cx, |e, _| e.set_completion_accept(s.completion_accept));
+                // Only when on: a first-run answer given meanwhile is not undone.
+                if s.vim {
+                    cx.set_global(crate::editor::VimSetting(true));
+                }
             })
             .ok();
         });
@@ -128,6 +132,22 @@ impl Workspace {
             )
             .detach();
         self.notice(format!("Completions insert with {}", accept.label()), cx);
+    }
+
+    /// Toggle Vim Mode (the palette): turns it on or off and saves `editor.vim`.
+    pub(super) fn toggle_vim(&mut self, cx: &mut Context<Self>) {
+        let on = !cx
+            .try_global::<crate::editor::VimSetting>()
+            .is_some_and(|v| v.0);
+        set_vim_setting(on, cx);
+        self.notice(
+            if on {
+                "Vim mode on (Esc for normal mode; Toggle Vim Mode turns it off)"
+            } else {
+                "Vim mode off"
+            },
+            cx,
+        );
     }
 
     /// Format Document (`selection` false) or Format Selection.
@@ -541,4 +561,13 @@ impl Workspace {
                 )
         });
     }
+}
+
+/// Sets Vim mode on or off now and saves it as `editor.vim` (the palette toggle and the
+/// first-run sheet).
+pub fn set_vim_setting(on: bool, cx: &mut App) {
+    cx.set_global(crate::editor::VimSetting(on));
+    cx.background_executor()
+        .spawn(async move { crate::settings::Settings::update(|s| s.vim = on) })
+        .detach();
 }
