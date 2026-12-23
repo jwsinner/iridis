@@ -319,6 +319,9 @@ pub struct GraphView {
     /// The first view is taken again when that Expand All arrives (the tree, by pointer,
     /// it was sent on is replaced), unless the camera was moved in between.
     refit: Option<usize>,
+    /// The camera is the automatic first view, not moved by the user since: a change of the
+    /// canvas's size (the window, the docks, the inspector) takes the first view again.
+    cam_auto: bool,
     tidy: Tidy,
     laid: Option<(u64, Orientation, u64)>,
     target: Placement,
@@ -415,6 +418,7 @@ impl GraphView {
             generation: 0,
             intern: model::Intern::default(),
             refit: None,
+            cam_auto: false,
             tidy: Tidy::default(),
             laid: None,
             target: Placement::default(),
@@ -967,6 +971,7 @@ impl GraphView {
         if zoom > 0. {
             if f == 0 {
                 // Start at the top of the graph, at the phase's zoom.
+                self.cam_auto = false;
                 let b = self.shown.bounds;
                 self.cam.zoom = zoom;
                 self.cam.pan = Pt {
@@ -1429,6 +1434,7 @@ impl GraphView {
             };
         }
         self.fitted = true;
+        self.cam_auto = true;
         if let Some(v) = self.sel {
             self.reveal(v);
         }
@@ -1438,7 +1444,13 @@ impl GraphView {
     pub fn resized(&mut self, size: Pt) {
         let changed = self.size != size;
         self.size = size;
-        if (!self.fitted || changed && self.cam.zoom <= 0.) && !self.model.is_empty() {
+        // A canvas that changed size under an automatic view (the first prepaint can come
+        // before the docks and the inspector have their widths) is fitted again; once the
+        // user has moved the camera, theirs stays. Only on a change of size: nothing on a
+        // refresh's path (ADR 1065).
+        if (!self.fitted || changed && (self.cam.zoom <= 0. || self.cam_auto))
+            && !self.model.is_empty()
+        {
             self.first_view();
         }
     }
@@ -1463,6 +1475,7 @@ impl GraphView {
 
     fn zoom_by(&mut self, f: f32, cx: &mut Context<Self>) {
         self.refit = None;
+        self.cam_auto = false;
         let at = Pt {
             x: self.size.x / 2.,
             y: self.size.y / 2.,
@@ -1998,6 +2011,7 @@ impl GraphView {
             match d.kind {
                 DragKind::Pan { pan0 } => {
                     self.refit = None;
+                    self.cam_auto = false;
                     self.cam.pan = Pt {
                         x: pan0.x + dx,
                         y: pan0.y + dy,
@@ -2081,6 +2095,7 @@ impl GraphView {
 
     pub fn scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         self.refit = None;
+        self.cam_auto = false;
         let at = self.local(ev.position);
         let zoom = ev.modifiers.secondary(cx) || ev.modifiers.control || !ev.delta.precise();
         if zoom {
@@ -2105,6 +2120,7 @@ impl GraphView {
 
     pub fn pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
         self.refit = None;
+        self.cam_auto = false;
         let at = self.local(ev.position);
         self.cam.zoom_at(1. + ev.delta, at);
         cx.notify();
@@ -2112,6 +2128,7 @@ impl GraphView {
 
     fn minimap_pan(&mut self, at: Pt) {
         self.refit = None;
+        self.cam_auto = false;
         if let Some(w) = self.paint.minimap_world(at) {
             self.cam.pan = Pt {
                 x: self.size.x / 2. - w.x * self.cam.zoom,
