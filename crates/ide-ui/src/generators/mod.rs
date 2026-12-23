@@ -1275,10 +1275,13 @@ impl GenerateView {
                     enabled: bool,
                     set: fn(&mut Self, bool)| {
             let w = weak.clone();
+            // The flag goes under its label, right-aligned, when the column is too narrow
+            // for both (`--merge-with-existing-context` overflowed it).
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(space::S2)
+                .gap_x(space::S2)
                 .child(
                     Checkbox::new(id)
                         .label(label)
@@ -1294,9 +1297,11 @@ impl GenerateView {
                             .ok();
                         }),
                 )
-                .child(ui::spacer())
                 .child(
                     div()
+                        .ml_auto()
+                        .min_w_0()
+                        .truncate()
                         .font_family(mono_font.clone())
                         .text_caption()
                         .text_color(p.text_muted)
@@ -2269,6 +2274,7 @@ impl Render for GenerateView {
         };
         let header = ui::panel_header(cx)
             .text_ui()
+            .font_weight(FontWeight::NORMAL)
             .text_color(p.text)
             .child(Icon::new(Lucide::WandSparkles).size(icon::SM))
             .child(div().text_title().child("Generate"))
