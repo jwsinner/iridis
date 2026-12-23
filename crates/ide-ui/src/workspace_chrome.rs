@@ -150,12 +150,13 @@ impl Workspace {
                 .on_click(dispatch(|| Box::new(RunApp))),
             )
             .child(
-                // DBG-10: the same app under the debugger (ADR 0551).
+                // DBG-10: the same app under the debugger (ADR 0551); DBG-09: or attach
+                // to the app that runs, without a restart (ADR 0919).
                 ui::icon_button(
                     "toolbar-debug",
                     gpui_kit::assets::IconName::Bug,
                     tip!(
-                        "Debug the app ({})",
+                        "Debug the app, or attach to the running one ({})",
                         actions::shortcut_label(actions::debug_keys::CONTINUE)
                     ),
                     cx,

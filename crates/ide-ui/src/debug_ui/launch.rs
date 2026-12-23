@@ -1,31 +1,14 @@
-//! Starting a VM the debugger can attach to (DBG-10; ADR 0551).
+//! Starting a VM the debugger can attach to (DBG-10, DBG-09; ADRs 0551, 0910).
 //!
-//! The engine needs OTP 29 or later and an emulator started with `+D` (ADR 0491). A Debug
-//! start therefore checks the project's OTP first (no VM is started when it is older; the
-//! panel offers the toolchain page), then starts the same command as Run with `+D` put in
-//! front of the `ERL_AFLAGS` the VM would get, so a user's own flags stay. Trust is checked
-//! before any of this (G9): an untrusted folder starts nothing.
-
-use ide_proc::CommandSpec;
-use ide_runtime::helper::effective_erl_aflags;
+//! The engine needs OTP 29 or later and an emulator started with `+D` (ADR 0491). Every app
+//! VM gets `+D` on OTP 29+ (`ide_runtime::helper::debug_launch`, with the user's own
+//! `ERL_AFLAGS` kept), so Debug attaches to a running app without a restart. A Debug start
+//! checks the project's OTP first (no VM is started when it is older; the panel offers the
+//! toolchain page). Trust is checked before any of this (G9): an untrusted folder starts
+//! nothing.
 
 /// The oldest OTP the debugger runs on (ADR 0491).
-pub const MIN_OTP: u32 = 29;
-
-/// `spec` with `+D` in front of the `ERL_AFLAGS` it would inherit (once).
-pub fn with_debugger(spec: CommandSpec) -> CommandSpec {
-    let existing = effective_erl_aflags(&spec);
-    let existing = existing.as_deref().and_then(|v| v.to_str()).unwrap_or("");
-    if existing.split_whitespace().any(|f| f == "+D") {
-        return spec;
-    }
-    let value = if existing.trim().is_empty() {
-        "+D".to_owned()
-    } else {
-        format!("+D {existing}")
-    };
-    spec.env("ERL_AFLAGS", value)
-}
+pub const MIN_OTP: u32 = ide_runtime::helper::debug_launch::MIN_OTP;
 
 /// Whether the debugger can run on the project's OTP: `Ok`, or the version found.
 pub fn otp_check(major: Option<u32>, full: Option<&str>) -> Result<(), Option<String>> {
@@ -53,32 +36,6 @@ pub fn boot_task_of(args: &[String]) -> (String, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plus_d_goes_first_and_once() {
-        let s = with_debugger(
-            CommandSpec::new("mix").env("ERL_AFLAGS", "-kernel shell_history enabled"),
-        );
-        assert_eq!(
-            s.get_env("ERL_AFLAGS").flatten().and_then(|v| v.to_str()),
-            Some("+D -kernel shell_history enabled")
-        );
-        let again = with_debugger(s);
-        assert_eq!(
-            again
-                .get_env("ERL_AFLAGS")
-                .flatten()
-                .and_then(|v| v.to_str()),
-            Some("+D -kernel shell_history enabled")
-        );
-        let bare = with_debugger(CommandSpec::new("mix").env("ERL_AFLAGS", ""));
-        assert_eq!(
-            bare.get_env("ERL_AFLAGS")
-                .flatten()
-                .and_then(|v| v.to_str()),
-            Some("+D")
-        );
-    }
 
     #[test]
     fn otp_gate() {

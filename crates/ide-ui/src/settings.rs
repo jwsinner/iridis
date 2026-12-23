@@ -11,7 +11,9 @@
 //! `editor.whitespace`, `editor.indent_guides`, `editor.inline_diagnostics` and
 //! `editor.soft_wrap`, each `on|off`, written only when not the default.
 //! `credo.on_save on|off` (C-22, ADR 0834) runs Credo on the saved files of a project that
-//! depends on it; on by default, written only when off.
+//! depends on it; on by default, written only when off. `debug.enable_on_launch on|off`
+//! (DBG-09, ADR 0917) starts every app VM with `+D` on OTP 29+, so Debug attaches to it
+//! without a restart; on by default, written only when off.
 //!
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
@@ -25,6 +27,7 @@ const HEADER: &str = "iridis-settings 1";
 const KEY_STALE: &str = "tests.stale_on_save";
 const KEY_FORMAT: &str = "format.on_save";
 const KEY_CREDO: &str = "credo.on_save";
+const KEY_DEBUG_LAUNCH: &str = "debug.enable_on_launch";
 const KEY_WARM: &str = "warm.on_open";
 const KEY_WARM_TEST: &str = "warm.test_env";
 const KEY_WARM_DEPS: &str = "warm.fetch_deps";
@@ -267,6 +270,22 @@ impl Default for Lint {
     }
 }
 
+/// Debugger settings (DBG-09).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Debug {
+    /// Start every app VM (Run, Run in IEx, the Phoenix server, run configurations) with
+    /// `+D` on OTP 29+, so Debug attaches without a restart (on by default).
+    pub enable_on_launch: bool,
+}
+
+impl Default for Debug {
+    fn default() -> Self {
+        Self {
+            enable_on_launch: true,
+        }
+    }
+}
+
 /// The settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -288,6 +307,8 @@ pub struct Settings {
     pub toggles: EditorToggles,
     /// Credo and Dialyzer (C-22).
     pub lint: Lint,
+    /// The debugger (DBG-09).
+    pub debug: Debug,
     /// Lines this build does not know, kept verbatim.
     other: Vec<String>,
 }
@@ -307,6 +328,9 @@ impl Settings {
                 Some((KEY_FORMAT, v)) => s.format_on_save = v.trim() == "on",
                 Some((KEY_CREDO, v)) if matches!(v.trim(), "on" | "off") => {
                     s.lint.credo_on_save = v.trim() == "on"
+                }
+                Some((KEY_DEBUG_LAUNCH, v)) if matches!(v.trim(), "on" | "off") => {
+                    s.debug.enable_on_launch = v.trim() == "on"
                 }
                 Some((KEY_WARM, v)) => s.warm.on_open = v.trim() == "on",
                 Some((KEY_WARM_TEST, v)) => s.warm.test_env = v.trim() == "on",
@@ -368,6 +392,10 @@ impl Settings {
         let on_off = |b: bool| if b { " on\n" } else { " off\n" };
         if !self.lint.credo_on_save {
             out.push_str(KEY_CREDO);
+            out.push_str(on_off(false));
+        }
+        if !self.debug.enable_on_launch {
+            out.push_str(KEY_DEBUG_LAUNCH);
             out.push_str(on_off(false));
         }
         for (key, v) in [
@@ -517,6 +545,18 @@ mod tests {
         assert!(!s.lint.credo_on_save);
         assert!(s.to_text().contains("credo.on_save off\n"));
         assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn debug_on_launch_is_on_by_default_and_written_only_when_off() {
+        assert!(Settings::default().debug.enable_on_launch);
+        assert!(!Settings::default().to_text().contains("debug."));
+        let s = Settings::parse("iridis-settings 1\ndebug.enable_on_launch off\n");
+        assert!(!s.debug.enable_on_launch);
+        assert!(s.to_text().contains("debug.enable_on_launch off\n"));
+        assert_eq!(Settings::parse(&s.to_text()), s);
+        let on = Settings::parse("iridis-settings 1\ndebug.enable_on_launch on\n");
+        assert!(on.debug.enable_on_launch && !on.to_text().contains("debug."));
     }
 
     #[test]

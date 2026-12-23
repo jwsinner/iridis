@@ -93,13 +93,14 @@ pub fn with_flag(spec: CommandSpec) -> CommandSpec {
     if has_flag(&spec) {
         return spec;
     }
-    let existing = effective_erl_aflags(&spec);
-    let existing = existing.as_deref().and_then(OsStr::to_str).unwrap_or("");
-    let value = if existing.trim().is_empty() {
-        FLAG.to_owned()
-    } else {
-        format!("{FLAG} {existing}")
-    };
+    // Built as an `OsString`: a value that is not UTF-8 is kept as it is, never dropped.
+    let mut value = std::ffi::OsString::from(FLAG);
+    if let Some(existing) = effective_erl_aflags(&spec)
+        && !existing.to_string_lossy().trim().is_empty()
+    {
+        value.push(" ");
+        value.push(&existing);
+    }
     spec.env("ERL_AFLAGS", value)
 }
 

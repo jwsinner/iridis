@@ -44,8 +44,18 @@ use ide_debug::model::{CommandError, DebugSnapshot, LinkState, Paused, ProcessHa
 use ide_debug::session::{DebugSession, SessionConfig};
 use ide_debug::wire::{ProcId, Scope, StepKind};
 use ide_runtime::helper::{DebugLane, RuntimeClient};
-
 use value::{VarIn, VarTree};
+
+pub use crate::runtime_ui::NotDebuggable;
+
+/// The app that runs now, as the Debug view's empty state describes it (DBG-09).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningApp {
+    /// `mix phx.server`.
+    pub command: SharedString,
+    /// Debug attaches to it now (or when its helper connects), or why it cannot.
+    pub attach: Result<(), NotDebuggable>,
+}
 
 /// Why a Debug start did not (or did) start a VM, for the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,8 +70,9 @@ pub enum Start {
     NoToolchain(String),
     /// The folder is not trusted (G9).
     Untrusted,
-    /// The app runs without the debugger (started with Run).
-    RunningPlain,
+    /// The app runs and cannot take the debugger as it runs: Restart with Debugging (why;
+    /// DBG-09, ADR 0913).
+    RunningPlain(NotDebuggable),
     /// The debug run's VM is up.
     Running(u64),
 }
@@ -237,6 +248,8 @@ pub struct DebugService {
     pub start: Start,
     /// The runtime run the session is bound to.
     pub bound: Option<u64>,
+    /// The app run that the session is not bound to, if one runs (DBG-09).
+    pub running: Option<RunningApp>,
     /// The debugged test run's title (`Debug test GET /products …`) while the session is
     /// for a test run, and after it ended (DBG-08); `None` for the app.
     pub test_run: Option<SharedString>,
@@ -280,6 +293,7 @@ impl DebugService {
             step_sent: None,
             start: Start::Idle,
             bound: None,
+            running: None,
             test_run: None,
             tab: Tab::Variables,
             beam: beam::BeamUi::default(),
@@ -486,6 +500,35 @@ impl DebugService {
     pub fn refused(&mut self, why: Start, cx: &mut Context<Self>) {
         self.start = why;
         cx.notify();
+    }
+
+    /// The app run the session could attach to (DBG-09), or `None` once none runs.
+    pub fn set_running(&mut self, r: Option<RunningApp>, cx: &mut Context<Self>) {
+        if self.running == r {
+            return;
+        }
+        // A refusal for a run that has ended (or can now attach) no longer applies.
+        if matches!(self.start, Start::RunningPlain(_))
+            && r.as_ref().is_none_or(|r| r.attach.is_ok())
+        {
+            self.start = Start::Idle;
+        }
+        self.running = r;
+        cx.notify();
+    }
+
+    /// Binds a run that was started with Run: the debugger attaches with no restart
+    /// (DBG-09; ADR 0912).
+    pub fn bind_running(
+        &mut self,
+        serial: u64,
+        client: RuntimeClient,
+        lane: DebugLane,
+        cx: &mut Context<Self>,
+    ) {
+        self.test_run = None;
+        self.running = None;
+        self.bind(serial, client, lane, cx);
     }
 
     /// The run `serial` ended (or stopped): the engine resumed everyone.

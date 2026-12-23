@@ -45,7 +45,10 @@ impl RuntimeUi {
         let service = cx.new(RuntimeService::new);
         let console = cx.new(|cx| ConsoleView::new(service.clone(), window, cx));
         let subs = vec![
-            cx.observe(&service, |this, _, cx| this.iterate_runtime_changed(cx)),
+            cx.observe(&service, |this, _, cx| {
+                this.iterate_runtime_changed(cx);
+                this.debug_sync_running(cx);
+            }),
             cx.subscribe_in(
                 &service,
                 window,
@@ -69,6 +72,7 @@ impl RuntimeUi {
                             view.update(cx, |v, cx| v.show_process(name, window, cx));
                         }
                     }
+                    ConsoleEvent::Debug => this.debug_app(window, cx),
                     ConsoleEvent::Recompile => {
                         let key = this
                             .runtime
