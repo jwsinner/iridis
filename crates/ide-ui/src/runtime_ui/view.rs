@@ -359,6 +359,16 @@ impl RuntimeView {
         &self.focus
     }
 
+    /// Shows process `name` (a readable-output crash card's Show Process; O-01): the
+    /// process table, searched for it.
+    pub fn show_process(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_processes(cx);
+        let q = SharedString::from(name.to_owned());
+        self.search.update(cx, |s, cx| s.set_value(q, window, cx));
+        self.query = name.to_owned();
+        cx.notify();
+    }
+
     /// Shows the process table and loads it the first time (an explicit user action).
     fn show_processes(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Processes;

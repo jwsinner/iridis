@@ -61,6 +61,17 @@ impl LogBuf {
         self.starts.len() - usize::from(open_empty)
     }
 
+    /// Lines ended by a line break (the readable view takes only those; O-01).
+    pub fn complete(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    /// The open last line (no line break yet; empty when none).
+    pub fn open_line(&self) -> &str {
+        let a = self.starts.last().map_or(0, |&s| s as usize);
+        &self.text[a.min(self.text.len())..]
+    }
+
     /// Line `i` (without its line break).
     pub fn line(&self, i: usize) -> &str {
         let Some(&a) = self.starts.get(i) else {

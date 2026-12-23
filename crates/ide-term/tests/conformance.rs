@@ -342,6 +342,11 @@ fn selection_copies_text_across_rows_and_words() {
     assert_eq!(e.selection_text(), None);
     e.select_all();
     assert!(e.selection_text().unwrap().contains("second line"));
+    // The whole text, without changing the selection (O-01).
+    e.select_clear();
+    let all = e.all_text();
+    assert!(all.starts_with("hello world\nsecond line"), "{all:?}");
+    assert_eq!(e.selection_text(), None);
 }
 
 #[test]

@@ -60,6 +60,8 @@ ide-debug = { path = "../ide-debug" }
 # The terminal panel, IEx sessions and stack-frame links (C-06; ADRs 0410-0415): alacritty's
 # VT core (Apache-2.0) behind ide-term. Replaces vt100 here (ADR 0410).
 ide-term = { path = "../ide-term" }
+# Readable output (O-01; ADRs 0790-0809): entries, folded traces, crash cards, requests.
+ide-output = { path = "../ide-output" }
 # Phase markers are always compiled in and recorded (ADR 0110): ~20 marks per launch at
 # ~110 instructions each, read by the About dialog and, with IRIDIS_TRACE, written out.
 ide-perf = { path = "../ide-perf", features = ["trace"] }

@@ -84,6 +84,8 @@ mod macro_flow;
 mod new_project_flow;
 #[path = "nvim_import/workspace_glue.rs"]
 mod nvim_flow;
+#[path = "workspace_readable.rs"]
+mod readable_flow;
 #[path = "refactor/workspace_glue.rs"]
 mod refactor_flow;
 #[path = "workspace_remove.rs"]
@@ -171,6 +173,12 @@ pub(crate) enum Aux {
         view: Entity<crate::diagnostics_ui::DiagnosticsView>,
         _sub: Subscription,
     },
+    /// Readable output of pasted or terminal text (O-01; ADR 0805).
+    Readable {
+        view: Entity<crate::readable::ReadableView>,
+        title: SharedString,
+        _sub: Subscription,
+    },
 }
 
 impl Aux {
@@ -187,6 +195,7 @@ impl Aux {
             Aux::Generate { view } => view.entity_id(),
             Aux::Refactor { view } => view.entity_id(),
             Aux::Diagnostics { view, .. } => view.entity_id(),
+            Aux::Readable { view, .. } => view.entity_id(),
         }
     }
 }
@@ -418,6 +427,9 @@ impl Workspace {
                         this.hex_file_changed(path, cx);
                         this.fetch_saved(path, window, cx);
                         this.iterate_saved(path, cx);
+                        // "Since last save" in the console's readable output (O-01).
+                        let ro = this.runtime.console.read(cx).readable().clone();
+                        ro.update(cx, |r, cx| r.mark("Saved", cx));
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -1868,6 +1880,10 @@ impl Render for Workspace {
             Some(Aux::Generate { view }) => view.clone().into_any_element(),
             Some(Aux::Refactor { view }) => view.clone().into_any_element(),
             Some(Aux::Diagnostics { view, .. }) => view.clone().into_any_element(),
+            Some(Aux::Readable { view, title, .. }) => {
+                let (view, title) = (view.clone(), title.clone());
+                self.render_readable_aux(&view, &title, cx)
+            }
             None => match self.macro_ui.panel() {
                 // The macro viewer beside the editors (C-18).
                 Some(panel) => h_resizable("macro-split")
@@ -2253,6 +2269,34 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowConsole, _, cx| {
                 this.lsp_ui.bottom = Some(lsp_ui::Bottom::Console);
                 cx.notify();
+            }))
+            // Readable output (O-01): the editor area's readable view, else the console's.
+            .on_action(cx.listener(|this, _: &ToggleReadableOutput, window, cx| {
+                this.output_command(window, cx, |v, _, cx| v.toggle_raw(cx))
+            }))
+            .on_action(cx.listener(|this, _: &OutputErrorsOnly, window, cx| {
+                this.output_command(window, cx, |v, _, cx| v.toggle_errors_only(cx))
+            }))
+            .on_action(cx.listener(|this, _: &OutputShowOnlyNew, window, cx| {
+                this.output_command(window, cx, |v, _, cx| v.toggle_only_new(cx))
+            }))
+            .on_action(cx.listener(|this, _: &OutputCycleLevel, window, cx| {
+                this.output_command(window, cx, |v, _, cx| v.cycle_level(cx))
+            }))
+            .on_action(cx.listener(|this, _: &OutputPause, window, cx| {
+                this.output_command(window, cx, |v, _, cx| v.toggle_pause(cx))
+            }))
+            .on_action(cx.listener(|this, _: &OutputFollow, window, cx| {
+                this.output_command(window, cx, |v, _, cx| v.follow_end(cx))
+            }))
+            .on_action(cx.listener(|this, _: &OutputSearch, window, cx| {
+                this.output_command(window, cx, |v, window, cx| v.focus_search(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenLastErrorReadable, window, cx| {
+                this.open_last_error(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PasteReadableOutput, window, cx| {
+                this.paste_readable(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &ShowTerminal, window, cx| this.toggle_terminal(window, cx)),

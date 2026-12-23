@@ -255,6 +255,8 @@ pub struct Slot {
     pub serial: u64,
     /// `mix phx.server`, `iex -S mix`.
     pub command: SharedString,
+    /// Where it runs (the project; readable output classifies frames against it).
+    pub cwd: PathBuf,
     /// The project's application, waited for after attach.
     pub app: Option<String>,
     /// Waiting for `app` to start (attached, before [`RuntimeEvent::Ready`]).
@@ -864,6 +866,7 @@ impl RuntimeService {
         self.slot = Some(Slot {
             serial: self.serial,
             command: command.into(),
+            cwd: cwd.clone(),
             app,
             waiting_for_app: false,
             boot,

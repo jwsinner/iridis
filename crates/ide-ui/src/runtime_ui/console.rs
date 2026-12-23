@@ -1,9 +1,12 @@
 //! The CONSOLE tab of the bottom panel (E-01 GUI; ADRs 0341, 0342): the running app's
 //! output, or its IEx terminal.
 //!
-//! Pipe output is a [`LogBuf`](super::log::LogBuf) drawn by a `uniform_list` (only the
-//! visible lines are laid out; it follows the end unless the user scrolled up); its
-//! `path:line` stack-frame links are underlined and open on click (C-06, ADR 0413). An IEx
+//! Pipe output is a [`LogBuf`](super::log::LogBuf) shown as readable output (O-01, ADR
+//! 0804): a [`ReadableView`] whose entries a feed thread recognises from the buffer's
+//! complete lines (the reader threads' append is unchanged), and, when the helper is
+//! attached, from its Logger handler. Raw shows the buffer itself, as before: a
+//! `uniform_list` of its lines whose `path:line` stack-frame links are underlined and open
+//! on click (C-06, ADR 0413). An IEx
 //! run is a [`TerminalView`] (C-06, ADR 0410) on the run's [`ide_term::Session`]: the same
 //! terminal as the TERMINAL panel (selection, copy and paste, history, Ctrl/Cmd+click
 //! links); its grid follows the panel's size (the PTY is resized with it). The reader
@@ -15,16 +18,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_term::links::{Link, Roots, Target};
 
-use super::{ConsoleData, RuntimeEvent, RuntimeService, lock};
+use super::{ConsoleData, RuntimeEvent, RuntimeService};
+use crate::readable::feed::{HandlerFeed, LogFeed};
+use crate::readable::model::{Readable, classifier_for};
+use crate::readable::{ReadableEvent, ReadableView};
 use crate::terminal::{TerminalEvent, TerminalView};
 
-const LINE_H: f32 = 17.;
-const FONT: f32 = 12.;
+/// The readable view's feeds for one run.
+struct Feeds {
+    serial: u64,
+    log: LogFeed,
+    handler: Option<HandlerFeed>,
+}
 
 /// What the console asks the workspace for.
 pub enum ConsoleEvent {
@@ -38,14 +47,16 @@ pub enum ConsoleEvent {
     Notice(SharedString),
     /// The Recompile button (an IEx run; C-10).
     Recompile,
+    /// A crash card's Show Process (its registered name; O-01).
+    ShowProcess(String),
 }
 
 /// See the module docs.
 pub struct ConsoleView {
     service: Entity<RuntimeService>,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
-    follow: bool,
+    readable: Entity<ReadableView>,
+    feeds: Option<Feeds>,
     /// The IEx run's terminal (by run serial).
     term: Option<(u64, Entity<TerminalView>, Subscription)>,
     roots: Option<Arc<Roots>>,
@@ -65,25 +76,42 @@ impl ConsoleView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (_, idle) = async_channel::bounded::<()>(1);
+        let readable =
+            cx.new(|cx| ReadableView::new(Readable::shared(classifier_for(None, None)), idle, cx));
         let subs = vec![
-            cx.observe(&service, |_, _, cx| cx.notify()),
+            cx.observe(&service, |this, svc, cx| {
+                let live = svc.read(cx).slot.as_ref().is_some_and(|s| s.attached());
+                this.readable.update(cx, |r, cx| r.set_live(live, cx));
+                cx.notify()
+            }),
             cx.subscribe_in(
                 &service,
                 window,
-                |this, _, ev: &RuntimeEvent, window, cx| {
-                    if let RuntimeEvent::Started = ev {
-                        this.follow = true;
+                |this, _, ev: &RuntimeEvent, window, cx| match ev {
+                    RuntimeEvent::Started => {
                         this.listen(cx);
                         this.attach_terminal(window, cx);
                     }
+                    RuntimeEvent::Attached(serial) => this.attach_handler(*serial, cx),
+                    _ => {}
                 },
             ),
+            cx.subscribe(&readable, |_, _, ev: &ReadableEvent, cx| match ev {
+                ReadableEvent::Link(text, l) => {
+                    cx.emit(ConsoleEvent::Link(text.clone(), l.clone()))
+                }
+                ReadableEvent::ShowProcess(name) => {
+                    cx.emit(ConsoleEvent::ShowProcess(name.clone()))
+                }
+                ReadableEvent::Notice(n) => cx.emit(ConsoleEvent::Notice(n.clone())),
+            }),
         ];
         Self {
             service,
             focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
-            follow: true,
+            readable,
+            feeds: None,
             term: None,
             roots: None,
             focus_term: false,
@@ -173,18 +201,47 @@ impl ConsoleView {
         self.term = Some((serial, view, sub));
     }
 
+    /// The readable view (the workspace forwards the Output commands to it).
+    pub fn readable(&self) -> &Entity<ReadableView> {
+        &self.readable
+    }
+
+    /// A new run: a fresh readable model fed from its console, and the wake-up loop.
     fn listen(&mut self, cx: &mut Context<Self>) {
-        let Some(rx) = self.service.read(cx).slot.as_ref().map(|s| s.wake()) else {
+        let svc = self.service.read(cx);
+        let Some(slot) = svc.slot.as_ref() else {
             return;
         };
+        let rx = slot.wake();
+        let (serial, app, cwd) = (slot.serial, slot.app.clone(), slot.cwd.clone());
+        self.feeds = None;
+        if let ConsoleData::Log(buf) = &slot.console {
+            let model = Readable::shared(classifier_for(Some(&cwd), app.as_deref()));
+            let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+            let log = LogFeed::start(buf.clone(), model.clone(), done_tx);
+            log.kick();
+            let buf = buf.clone();
+            self.readable.update(cx, |r, cx| {
+                r.set_tail(Some(buf));
+                r.set_model(model, done_rx, cx);
+            });
+            self.feeds = Some(Feeds {
+                serial,
+                log,
+                handler: None,
+            });
+        }
         self.wake = Some(cx.spawn(async move |this, cx| {
             while rx.recv().await.is_ok() {
                 if this
                     .update(cx, |this, cx| {
-                        if this.follow {
-                            this.scroll_to_end(cx);
+                        // The feed reads what arrived; it wakes the readable view itself.
+                        if let Some(f) = &this.feeds {
+                            f.log.kick();
                         }
-                        cx.notify();
+                        if this.readable.read(cx).is_raw() {
+                            this.readable.update(cx, |r, cx| r.raw_arrived(cx));
+                        }
                     })
                     .is_err()
                 {
@@ -194,66 +251,23 @@ impl ConsoleView {
         }));
     }
 
-    fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        if let Some(ConsoleData::Log(buf)) = self.console(cx) {
-            let n = lock(&buf).len();
-            if n > 0 {
-                self.scroll.scroll_to_item(n, ScrollStrategy::Top);
-            }
-        }
-    }
-
-    fn console(&self, cx: &App) -> Option<ConsoleData> {
-        self.service
-            .read(cx)
-            .slot
-            .as_ref()
-            .map(|s| s.console.clone())
-    }
-
-    fn render_log_lines(
-        &mut self,
-        range: std::ops::Range<usize>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let Some(ConsoleData::Log(buf)) = self.console(cx) else {
-            return Vec::new();
+    /// The helper attached to run `serial`: its Logger handler gives the entries their
+    /// structure (ADR 0797).
+    fn attach_handler(&mut self, serial: u64, cx: &mut Context<Self>) {
+        let Some(client) = self.service.read(cx).client() else {
+            return;
         };
-        let theme = cx.theme();
-        let (fg, warn, link) = (theme.foreground, theme.warning, theme.link);
-        let mono = theme.mono_font_family.clone();
-        let b = lock(&buf);
-        let extra = usize::from(b.dropped_lines() > 0);
-        let me = cx.entity().downgrade();
-        range
-            .map(|i| {
-                let row = div()
-                    .h(px(LINE_H))
-                    .px_2()
-                    .font_family(mono.clone())
-                    .text_size(px(FONT))
-                    .whitespace_nowrap();
-                if extra == 1 && i == 0 {
-                    let text: SharedString =
-                        format!("[… {} earlier lines dropped …]", b.dropped_lines()).into();
-                    return row.text_color(warn).child(text).into_any_element();
-                }
-                let text: SharedString = b.line(i - extra).to_owned().into();
-                let me = me.clone();
-                row.text_color(fg)
-                    .child(crate::terminal::linked_text(
-                        ("console-line", i),
-                        text,
-                        link,
-                        move |text, l, _, cx| {
-                            me.update(cx, |_, cx| cx.emit(ConsoleEvent::Link(text, l)))
-                                .ok();
-                        },
-                    ))
-                    .into_any_element()
-            })
-            .collect()
+        let Some(f) = self.feeds.as_mut().filter(|f| f.serial == serial) else {
+            return;
+        };
+        if f.handler.is_some() {
+            return;
+        }
+        let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+        let model = self.readable.read(cx).model().clone();
+        f.handler = Some(HandlerFeed::start(client, model, done_tx));
+        self.readable
+            .update(cx, |r, cx| r.listen_extra(done_rx, cx));
     }
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -373,39 +387,11 @@ impl Render for ConsoleView {
         };
         let header = self.header(cx);
         let body = match console {
-            ConsoleData::Log(buf) => {
-                let b = lock(&buf);
-                let count = b.len() + usize::from(b.dropped_lines() > 0);
-                drop(b);
-                if count == 0 {
-                    div()
-                        .p_3()
-                        .text_small()
-                        .text_color(muted)
-                        .child("No output yet.")
-                        .into_any_element()
-                } else {
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            uniform_list(
-                                "console-lines",
-                                count,
-                                cx.processor(Self::render_log_lines),
-                            )
-                            .size_full()
-                            .track_scroll(&self.scroll),
-                        )
-                        .vertical_scrollbar(&self.scroll)
-                        .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                            this.follow = this.scroll.is_scrolled_to_end().unwrap_or(true);
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                }
-            }
+            ConsoleData::Log(_) => div()
+                .flex_1()
+                .min_h_0()
+                .child(self.readable.clone())
+                .into_any_element(),
             ConsoleData::Term { .. } => self.terminal(window, cx),
         };
         div()
