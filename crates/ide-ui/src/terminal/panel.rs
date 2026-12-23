@@ -85,6 +85,8 @@ pub enum PanelEvent {
 enum TabKind {
     Shell,
     Config(String),
+    /// A git command line (fetch, pull, push: C-09b, ADR 0817).
+    Git,
 }
 
 type PtySlot = Arc<Mutex<Option<PtyProcess>>>;
@@ -322,6 +324,32 @@ impl TerminalPanel {
                 }
                 Err(e) => cx.emit(PanelEvent::Notice(
                     format!("Could not start {}: {e}", sh.program.display()).into(),
+                )),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs a git command line in a new tab (fetch, pull, push: C-09b, ADR 0817): git's
+    /// output as it prints it, and its own credential helpers and prompts in the terminal.
+    /// The tab stays after git exits so the output can be read.
+    pub fn run_git(
+        &mut self,
+        spec: ide_proc::CommandSpec,
+        title: SharedString,
+        untrusted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let spec = shell::terminal_env(spec, env!("CARGO_PKG_VERSION"));
+        let size = self.size;
+        let task = cx.background_spawn(async move { supervisor().spawn_pty(&spec, size) });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            this.update(cx, |this, cx| match r {
+                Ok(pty) => this.add_tab(TabKind::Git, title, pty, None, untrusted, None, cx),
+                Err(e) => cx.emit(PanelEvent::Notice(
+                    format!("Could not start git: {e}").into(),
                 )),
             })
             .ok();
@@ -735,7 +763,7 @@ impl TerminalPanel {
         }
         let active_cfg = self.tabs.get(self.active).and_then(|t| match &t.kind {
             TabKind::Config(n) => Some((n.clone(), t.exited.is_none())),
-            TabKind::Shell => None,
+            TabKind::Shell | TabKind::Git => None,
         });
         strip = strip.child(div().flex_1());
         if let Some(id) = self.active_iex_tab() {

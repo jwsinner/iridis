@@ -1741,7 +1741,8 @@ impl Editors {
                         this.macro_mouse_move(ev.position, cx);
                     }
                 }))
-                .child(editor)
+                .child(self.blame_inset(editor.into_any_element()))
+                .children(self.blame_column(cx))
                 .children(self.debug_overlay(cx))
                 .children(self.live_overlay(cx))
                 .children(self.test_menu_overlay(cx))

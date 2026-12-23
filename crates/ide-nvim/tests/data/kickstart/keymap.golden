@@ -1,5 +1,5 @@
 # >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
-# Neovim 0.13.0 · vim.pack · 19 plugins · 30 mapped to actions, 0 as keys, 0 options
+# Neovim 0.13.0 · vim.pack · 19 plugins · 38 mapped to actions, 0 as keys, 0 options
 let mapleader = ' '
 # [ ] Find existing buffers · telescope.nvim
 nmap <leader><Space> QuickOpen
@@ -10,6 +10,12 @@ xmap <leader>f FormatSelection
 nmap <leader>hD OpenChanges
 # git hunk [Q]uickfix list (all files in repo) · init.lua:395
 nmap <leader>hQ ShowChanges
+# git [R]eset buffer · gitsigns.nvim
+nmap <leader>hR DiscardFile
+# git [S]tage buffer · gitsigns.nvim
+nmap <leader>hS StageFile
+# git [b]lame line · init.lua:392
+nmap <leader>hb BlameLine
 # git [d]iff against index · gitsigns.nvim
 nmap <leader>hd OpenChanges
 # git preview hunk [i]nline · gitsigns.nvim
@@ -18,6 +24,14 @@ nmap <leader>hi OpenChanges
 nmap <leader>hp OpenChanges
 # git hunk [q]uickfix list (all changes in this file) · gitsigns.nvim
 nmap <leader>hq ShowChanges
+# git [r]eset hunk · gitsigns.nvim
+nmap <leader>hr DiscardHunk
+# git [r]eset hunk · init.lua:384
+xmap <leader>hr DiscardHunk
+# git [s]tage hunk · gitsigns.nvim
+nmap <leader>hs StageHunk
+# git [s]tage hunk · init.lua:383
+xmap <leader>hs StageHunk
 # Open diagnostic [Q]uickfix list · Neovim
 nmap <leader>q ToggleProblems
 # [S]earch Recent Files ("." for repeat) · telescope.nvim
@@ -37,6 +51,8 @@ nmap <leader>sk KeysForThisView
 # [S]earch current [W]ord · telescope.nvim
 nmap <leader>sw FindInProject
 xmap <leader>sw FindInProject
+# [T]oggle git show [b]lame line · gitsigns.nvim
+nmap <leader>tb ToggleBlame
 # Move focus to the left window · init.lua
 nmap <C-h> FocusGroupLeft
 # Move focus to the lower window · init.lua

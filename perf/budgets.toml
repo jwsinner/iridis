@@ -423,3 +423,13 @@ fixture = "log-flood-50k"
 percentile = 95
 unit = "ms"
 threshold = 100.0
+
+# Blame of a 10,075-line file with 120 commits and a rename (C-09b, ADR 0815), release
+# build, off the UI thread: `git blame --porcelain` plus parsing. C-09b measured p95
+# 224-234 ms (trusted and untrusted, file and unsaved buffer) at load 9-13.
+[[budget]]
+metric = "git.blame"
+fixture = "blame-10k"
+percentile = 95
+unit = "ms"
+threshold = 300.0

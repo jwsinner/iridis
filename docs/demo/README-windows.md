@@ -1456,6 +1456,89 @@ kickstart.nvim make a good test. Without Neovim, use step 6.
 - Screenshots from Linux: `img/b08-two-groups-*.png` and `img/b08-three-groups-*.png` (both
   themes), `img/b08-tab-drag-dark.png` (the drop preview) and `img/b08-after-drop-dark.png`.
 
+## Git: stage, commit, blame, branches (C-09b)
+
+You need git 2.26 or later (Git for Windows has it). Use a throwaway clone with a remote you
+can push to (a local bare repository works: `git init --bare ~/c09b-origin.git`, then
+`git remote add origin ~/c09b-origin.git` and `git push -u origin main`).
+
+1. Open the clone, trust it (**Trust This Folder** in the palette), and change two places
+   in one file and one line in another. Open CHANGES from the navigator rail. The files are
+   under **Changes**.
+2. Click a file: the diff opens. Click the **+** at the first hunk's gutter: that hunk moves
+   to **Staged Changes** and the diff refreshes; the second hunk stays unstaged. Select one
+   added line of the second hunk and click **Stage Selected Lines**.
+3. Type a message in the box above the lists and press Ctrl+Enter. The outcome under the box
+   says "Committed <id>: <message>". **Staged Changes** is empty; the file's unstaged lines
+   and the other file stay under **Changes** (`git status` in the TERMINAL agrees). Run `git log -1 --stat` in the TERMINAL: only the staged lines are in it.
+4. Tick **Amend**: the box fills with the last message. Change it and click **Amend**.
+   `git log -1` shows the new message; `git log --oneline | wc -l` is unchanged.
+5. Hover a file in **Changes**: Open File, Discard Changes… and Stage buttons appear. Discard
+   asks first; with unsaved edits in that file's tab it refuses and says why.
+6. Open a file and run **Git: Toggle Blame** (Ctrl+Shift+P). A column left of the line numbers
+   shows date and author per run of lines, with a coloured bar (recent warm, old cool).
+   Hover it for the commit's summary; click it: the commit opens in the diff view at that
+   file. Type a line: it shows "Not Committed Yet"; save: the blame is read again.
+7. Click the branch name at the top of CHANGES: the branch picker lists branches with
+   ↑ahead ↓behind and their upstream. **Create Branch…**, type `c09b-test`, Enter: the title
+   bar shows the new branch. Switch back to `main` from the picker.
+8. From the **…** menu in CHANGES: **Push**. A TERMINAL tab named "git push" shows git's own
+   output; a push of a new branch sets its upstream. If your remote needs a password, git's
+   own credential helper (Git Credential Manager) answers or git asks in that tab; Iridis never sees it.
+   **Fetch** and **Pull** work the same way.
+9. **Git Log** and **Git: File History** in the palette list commits; picking one opens it.
+10. Untrusted folder: clone again into a new folder, add a `.git/hooks/pre-commit` that
+    writes a file (`#!/bin/sh` then `touch /tmp/c09b-hook-ran`; Git for Windows runs it with its own sh), and open it without trusting. The commit box says "Untrusted folder: git hooks
+    will not run." Commit: the hook does not run, and the outcome names it as skipped.
+    Trust the folder and commit again: the hook runs.
+11. Signing: with `commit.gpgsign true` and Gpg4win's key and pinentry (or `gpg.format ssh` with your key in the OpenSSH agent), commit. Iridis either commits signed
+    (`git log --show-signature -1`) or shows "Signing the commit failed" with git's words. It
+    never waits for ever: Cancel under the box stops it.
+12. External commands still refresh the view: `git add -A` in the TERMINAL moves the files to
+    **Staged Changes** within a moment.
+
+Screenshots (Linux): `docs/demo/img/c09b-changes-*.png`, `c09b-blame-*.png`,
+`c09b-branches-*.png`, `c09b-commit-*.png`. Decisions: ADRs 0810–0827.
+
+## Credo and Dialyzer (C-22)
+
+Use a project that depends on `credo` and `dialyxir` (the fixture
+`crates/ide-mix/tests/data/lint_demo` has one Credo issue and one Dialyzer warning; run
+`mix deps.get` in it first), and trust the folder.
+
+1. Open `lib/lint_demo.ex` and save it (Ctrl+S). Within about a second, Problems (open it
+   with Ctrl+Shift+M) lists **Credo 1**: `IoInspect` at line 14, a warning, with the status
+   "Credo: 1 issue in the saved file · …". The `|> IO.inspect()` is underlined in the editor.
+2. Hover the underline. The popover names the check (IoInspect · Credo · Warning · high
+   priority), shows Credo's own explanation, the fix "Disable IoInspect for This Line" with
+   its key, and a HexDocs link.
+3. Click the Problems row. The details pane on the right shows the same, with a fix button.
+   Press Alt+Enter on the line (or the button): `# credo:disable-for-next-line …` is inserted
+   above it at the same indent. Undo it.
+4. Delete the `|> IO.inspect()` line and save. Credo's entry disappears.
+5. Run **Run Credo** from the command palette or the Problems toolbar: the whole project is
+   checked, and the run appears in the RUN dock with its output.
+6. Open **Credo Filter** in the Problems toolbar. Tick a category or a priority: only those
+   Credo entries stay (the counts are in the menu). "Show Every Category and Priority" resets
+   it. Click the **Expert**, **Credo** and **Dialyzer** chips to hide and show each source.
+7. Run **Run Dialyzer**. The first run builds the PLT: the toolbar and the status bar say
+   "Building PLT 1 of 3 · Erlang", then Elixir, then deps, with module counts (one to four
+   minutes). When it is done, Problems lists **Dialyzer 1**: `invalid_contract` at
+   `lib/lint_demo/prices.ex:11`. The info row above the list says success typings are not
+   proofs. Run it again: "PLT cached", a few seconds.
+8. Start Dialyzer again and press **Cancel** in the toolbar: it stops within a second.
+9. Run the tests (the TESTS view) and save a file at the same time: Credo waits for the test
+   run and checks the file afterwards.
+10. Run **Toggle Credo on Save**: saves no longer run Credo (Run Credo still does). Toggle it
+    back on.
+11. Open a folder you have not trusted that depends on Credo. Saving runs nothing, and the
+    Run buttons are disabled with "Trust this folder to run project code".
+
+- Screenshots from Linux, both themes: `img/c22-problems-*.png` (Credo and Dialyzer entries
+  and the details pane), `img/c22-filter-*.png` (the Credo Filter menu),
+  `img/c22-dialyzer-*.png` (a Dialyzer entry's details), `img/c22-squiggle-*.png` (the
+  popover) and `img/c22-plt-progress-*.png`.
+
 ## Performance numbers to look at
 
 Open **About / Performance** from the palette after startup. It shows the time from process

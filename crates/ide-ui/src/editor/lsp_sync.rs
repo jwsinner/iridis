@@ -22,7 +22,7 @@ use ide_lsp::{
 use super::{Editors, EditorsEvent};
 use crate::lsp::{self, map_range};
 use crate::perf::{self, Phase};
-use crate::problems::{FileProblems, Problem};
+use crate::problems::{FileProblems, Problem, Producer};
 
 /// Flushed versions remembered per tab (to find the version a diagnostics set is for).
 const FLUSHED: usize = 8;
@@ -65,10 +65,14 @@ impl TabSync {
 #[derive(Clone, Debug)]
 pub(super) struct Diag {
     pub(super) range: std::ops::Range<usize>,
-    severity: Severity,
+    pub(super) severity: Severity,
     pub(super) message: SharedString,
-    source: Option<SharedString>,
-    code: Option<SharedString>,
+    pub(super) source: Option<SharedString>,
+    pub(super) code: Option<SharedString>,
+    /// Who reported it: each producer's set is replaced on its own (ADR 0837).
+    pub(super) producer: Producer,
+    /// Credo's or Dialyzer's issue (its check, classification and fixes; C-22).
+    pub(super) lint: Option<std::sync::Arc<ide_mix::lint::Issue>>,
     /// The popover text with the plain-language explanation (N-01; ADR 0696): `None`
     /// until the popover first shows this diagnostic, then `Some(None)` when there is
     /// nothing to add. Never computed on the diagnostics path.
@@ -164,7 +168,7 @@ impl LineDecorationProvider for DiagGutter {
     }
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(super) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || ide_lsp::uri::normalize(a) == ide_lsp::uri::normalize(b)
 }
 
@@ -200,12 +204,14 @@ impl Editors {
             if has {
                 self.lsp_open_tab(ix);
             } else {
-                self.tabs[ix].diags.clear();
+                self.tabs[ix]
+                    .diags
+                    .retain(|d| d.producer != Producer::Expert);
                 self.apply_diags(ix, cx);
             }
         }
         if !has {
-            self.problems.clear();
+            self.problems.clear_producer(Producer::Expert);
             cx.emit(EditorsEvent::Problems);
         }
     }
@@ -552,6 +558,7 @@ impl Editors {
                 self.pending_jump = Some((p, at));
             }
         }
+        self.finish_pending_fix(ix, window, cx);
     }
 
     fn place_cursor(
@@ -671,6 +678,8 @@ impl Editors {
                     message: d.message.clone().into(),
                     source: d.source.clone().map(Into::into),
                     code: d.code.clone().map(Into::into),
+                    producer: Producer::Expert,
+                    lint: None,
                     explained: None,
                 })
                 .collect();
@@ -700,7 +709,7 @@ impl Editors {
             }
             items = diags.iter().map(|d| problem_of(d, doc)).collect();
             self.closed_diags.remove(&fd.path);
-            self.tabs[ix].diags = diags;
+            replace_producer(&mut self.tabs[ix].diags, Producer::Expert, diags);
             self.tabs[ix].diags_moved = false;
             self.apply_diags(ix, cx);
         } else {
@@ -712,6 +721,7 @@ impl Editors {
                     message: d.message.clone().into(),
                     source: d.source.clone().map(Into::into),
                     start: d.range.start,
+                    lint: None,
                 })
                 .collect();
             if fd.diagnostics.is_empty() {
@@ -725,6 +735,7 @@ impl Editors {
         self.problems.set(FileProblems {
             path: fd.path.clone(),
             display,
+            producer: Producer::Expert,
             items,
             received: Instant::now(),
             edited,
@@ -749,8 +760,10 @@ impl Editors {
         }
     }
 
-    /// A tab opened on a file Expert reported diagnostics for while it was closed.
+    /// A tab opened on a file Expert, Credo or Dialyzer reported problems for while it was
+    /// closed.
     pub(super) fn diags_from_closed(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.lint_from_closed(ix, cx);
         let tab = &self.tabs[ix];
         let key = ide_lsp::uri::normalize(&tab.path);
         let Some(set) = self.closed_diags.get(&key) else {
@@ -767,7 +780,7 @@ impl Editors {
             .or_else(|| doc.line_end(p.line as usize))
             .unwrap_or(doc.len())
         };
-        let mut diags: Vec<Diag> = set
+        let diags: Vec<Diag> = set
             .iter()
             .map(|d| {
                 let s = b(d.range.start);
@@ -777,12 +790,13 @@ impl Editors {
                     message: d.message.clone().into(),
                     source: d.source.clone().map(Into::into),
                     code: d.code.clone().map(Into::into),
+                    producer: Producer::Expert,
+                    lint: None,
                     explained: None,
                 }
             })
             .collect();
-        diags.sort_by_key(|d| (d.range.start, d.range.end));
-        self.tabs[ix].diags = diags;
+        replace_producer(&mut self.tabs[ix].diags, Producer::Expert, diags);
         self.apply_diags(ix, cx);
     }
 
@@ -895,9 +909,18 @@ impl Editors {
         let Some(doc) = self.store.get(tab.doc) else {
             return;
         };
-        let items: Vec<Problem> = tab.diags.iter().map(|d| problem_of(d, doc)).collect();
-        if let Some(f) = self.problems.get_mut(&tab.path) {
-            f.items = items;
+        let mut changed = false;
+        for producer in Producer::ALL {
+            let Some(f) = self.problems.get_mut(&tab.path, producer) else {
+                continue;
+            };
+            changed = true;
+            f.items = tab
+                .diags
+                .iter()
+                .filter(|d| d.producer == producer)
+                .map(|d| problem_of(d, doc))
+                .collect();
             f.edited = true;
             if f.items.is_empty() {
                 let path = tab.path.clone();
@@ -905,11 +928,14 @@ impl Editors {
                 self.problems.set(FileProblems {
                     path,
                     display,
+                    producer,
                     items: Vec::new(),
                     received: Instant::now(),
                     edited: true,
                 });
             }
+        }
+        if changed {
             cx.emit(EditorsEvent::Problems);
         }
     }
@@ -920,12 +946,21 @@ impl Editors {
     }
 }
 
-fn problem_of(d: &Diag, doc: &ide_doc::Document) -> Problem {
+pub(super) fn problem_of(d: &Diag, doc: &ide_doc::Document) -> Problem {
     let p = doc.pos(d.range.start);
     Problem {
         severity: d.severity,
         message: d.message.clone(),
         source: d.source.clone(),
         start: TextPos::new(p.line, p.col),
+        lint: d.lint.clone(),
     }
+}
+
+/// Replaces `producer`'s diagnostics in `all` with `new`, keeping the others; sorted by
+/// position.
+pub(super) fn replace_producer(all: &mut Vec<Diag>, producer: Producer, new: Vec<Diag>) {
+    all.retain(|d| d.producer != producer);
+    all.extend(new);
+    all.sort_by_key(|d| (d.range.start, d.range.end));
 }

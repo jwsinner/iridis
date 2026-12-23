@@ -1956,3 +1956,133 @@ Running log of ticket work, decisions and deviations, newest first.
   - fmt, check-budgets (42), xtask (73), check-hot, known-limitations, deny, ide-output tests, `helper --check`, check-macos;
   - ide-ui clippy and tests in Docker: 253 passed, 2 ignored;
   - gated `ide-runtime` `live_elixir`: 3 of 3, plus the ide-runtime unit tests.
+
+## 2026-12-23 — C-09b done on Linux (ADRs 0810–0827)
+
+- **C-09b done on Linux** (ADRs 0810–0827; screenshots `docs/demo/img/c09b-{changes,blame,branches,commit}-{dark,light}.png`). Iridis stages, commits, blames and switches branches by running the installed `git`; status, markers and diffs stay in-process.
+  - **ide-git** (ADRs 0810–0817): `cli` finds `git` by absolute path (≥ 2.26) and runs it through `ide_proc::Supervisor` with fixed arguments, user text on stdin or after `--`, literal pathspecs, no prompt, editor or pager, a timeout and Cancel. `guard` builds the untrusted-folder overrides: hooks from an empty folder, fsmonitor off, and every program-valued key the repository sets replaced by the user's own value, git's default or empty; three keys with no safe value refuse. `write` stages, unstages and discards whole files and any lines of a diff (the new index text is merged from the diff the user saw, written with `hash-object` + `update-index`, refused when stale). `commit` runs `git commit -F -` (amend; signing as configured, failures named). `blame` parses `--porcelain` (`--contents -` for a dirty buffer). `refs` lists branches with ahead/behind, switches, creates, logs, shows a commit and builds fetch/pull/push arguments.
+  - **GUI** (ADRs 0820–0826): CHANGES has a commit box (Ctrl/Cmd+Enter, Amend, "Commit (n)", untrusted note, spinner with Cancel, outcome with git's output), then Staged Changes and Changes with hover buttons, header Stage All/Unstage All, keys and a "…" menu. The diff view stages hunks from +/− gutter markers and lines from a selection. Blame is a column left of the line numbers, painted from the editor's row layout (age bar, hover card, click for the commit). Switch Branch… and Git Log/File History use the picker; a commit opens in the diff view. Fetch, pull and push run in a TERMINAL tab. One write runs at a time; nothing runs on a timer.
+  - **Actions and V-02** (ADR 0827): 19 git actions with stable ids ("Git: …" in the palette). LazyVim leader coverage is now **82 of 162 (50.6 %)**, up from 71 (43.8 %): 56 the same command, 26 nearest, 6 as keys, 74 not imported. Goldens re-blessed (LazyVim, kickstart, init.vim); only git rows changed.
+  - **Acceptance** (`crates/ide-git/tests/writes.rs`, temporary repositories with `Iridis Test <test@example.invalid>`, `GIT_CONFIG_GLOBAL` isolated, `GIT_CONFIG_NOSYSTEM=1`, pushes only to a local bare repository):
+    - stage a hunk, commit, the status clears; lines, CRLF, BOM and new files by line; whole files; unstage before the first commit;
+    - amend replaces the last commit (message, tree, parent);
+    - blame equals `git blame --line-porcelain` per line (commit, original line, path) for a file renamed in its history and for a buffer with unsaved lines;
+    - an untrusted commit runs no hook (`pre-commit`, `commit-msg`, `post-commit`), no fsmonitor, filter or `gpg.program` from the repository, and lists the hooks skipped; the same commit trusted runs them;
+    - a signing program that fails gives a Signing error; one that hangs is stopped by the timeout and by Cancel, and nothing is committed;
+    - the status service sees the writes (C-09 behaviour holds); `tests/no_writes.rs` now also runs blame, log, show and branches in both trust modes and requires no write.
+  - **Perf:**
+    - **Blame** (release, git 2.43, generated `blame-10k`: 10,075 lines, 120 commits, one rename; 30 runs after a warm-up, load 9–13): trusted file p50 221.1 / p95 233.8 / max 255.8 ms; buffer p95 231.5 ms; untrusted file p95 223.8 ms, buffer p95 224.7 ms; parsing 1.6–1.8 ms. Off the UI thread. Budget `git.blame` p95 ≤ 300 ms and the `blame-10k` fixture entry are proposed in ADR 0815 (lead-only files).
+    - **Status refresh unchanged** (paired, `examples/status_vs_git` built from main and from this branch, 10 alternating pairs of 20 runs, order swapped halfway, a clone of this repository, load 64–68): paired median differences: first status −0.95 ms, full refresh −1.39 ms, one-path refresh −1.46 ms, index rewrite +0.03 ms (main medians 18.0 / 12.8 / 6.2 / 0.48 ms). All within the noise of a loaded host; the status code is unchanged.
+  - **Found by the screenshots and fixed:** the blame column painted under the editor (an absolute box without insets sits where the flow puts it: y = 834 px); both CHANGES sections showed `MM` (each now shows its side's letter); the branch picker's names did not line up and showed `↓0`; a commit's subject appeared twice; recent blame runs were cool-coloured (now warm).
+  - **Checks:**
+    - Passed: fmt, workspace clippy and tests without ide-ui (1,019 passed, 116 ignored; ide-git 65), `check-hot`, `perf check-budgets` (40), xtask tests (72), `cargo deny`, ide-nvim tests (26), `known-limitations --check`, `check-macos`, Windows clippy (`cargo xwin clippy`) for ide-git and ide-ui.
+    - ide-ui clippy and tests in Docker: 246 passed, 2 ignored.
+  - **Not done:**
+    - No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
+    - Blame Line opens the commit view, not a popup.
+    - Lines edited since the blame show "Not Committed Yet" until the next save.
+    - Unstage Hunk at the cursor maps editor rows to the staged text approximately when staged and unstaged changes overlap.
+    - The UI finds `git` once per run on `PATH` and the install locations; it does not skip `PATH` entries inside the project.
+    - No ide-ui test spawns git; the git behaviour is tested in ide-git, the UI by unit tests and screenshots.
+    - A push sets an upstream only when the repository has exactly one remote.
+    - No commit graph or log tool window: Git Log is a picker of the last 500 commits.
+  - **Open:**
+    - The founder's macOS and Windows checks (steps in `docs/demo/README-macos.md` and `README-windows.md`).
+  - **For the lead:**
+    - Protected files to add, as proposed in ADR 0815: the `git.blame` budget in `perf/budgets.toml` and the `blame-10k` entry in `fixtures/manifest.toml`. No protected file was edited.
+    - V-02's progress entry (and so the known-limitations page) still says 85 of LazyVim's 162 leader keys are skipped; it is now 74. That entry is V-02's record, so this branch leaves it.
+    - B-08 also re-blesses `crates/ide-nvim/tests/data/lazyvim/coverage.golden`; this branch changes only git rows in it.
+
+## 2026-12-23 — Lead: C-09b merged
+
+- **C-09b merged** (ADRs 0810–0817, 0820–0827): git writes.
+  - Stage and unstage files, hunks and lines; discard; commit and amend.
+  - A blame gutter, branches with ahead/behind, and Git Log/File History.
+  - Fetch, pull and push run in a terminal tab.
+  - In untrusted folders, hooks and repository programs are neutralised.
+- **Merge with B-08:** B-08 moved editor rendering into `editor/split.rs::render_group`, so the blame column is now attached to the focused group's editor there. Mirrors in other groups show no blame column (a known gap).
+- **Neovim goldens re-blessed** on the merged code. LazyVim coverage is 97 of 162 (59.9 %): 71 from V-02, plus 15 from B-08 and 11 from C-09b.
+- **Applied from ADR 0815:** the `git.blame` budget (p95 ≤ 300 ms), unchanged, with `blame-10k` in the manifest as a `harness` fixture. There are now 43 budgets.
+- Checks on the merged tree:
+  - fmt, check-budgets, xtask, check-hot, known-limitations, deny, ide-git, ide-nvim, check-macos;
+  - Windows xwin clippy for ide-git and ide-ui;
+  - ide-ui clippy and tests in Docker: 258 passed, 2 ignored.
+
+## 2026-12-23 — C-22 done on Linux (ADRs 0830–0842)
+
+- **C-22 done on Linux** (ADRs 0830–0842; README "Credo and Dialyzer (C-22)" check steps 1–11 on macOS and Windows; screenshots `docs/demo/img/c22-*.png` in both themes). Credo and Dialyzer results in Problems and the editor.
+  - **Detection** (ADR 0830): from the application model only. Credo or Dialyzer is offered when `credo` / `dialyxir` is a dependency of the root, the single app, or an umbrella child (then it runs in that child's directory).
+  - **Credo** (ADRs 0832, 0834):
+    - `mix credo --format json --mute-exit-status [files]`, so `.credo.exs` (and its `strict:`) applies as on the command line.
+    - It runs on save of the saved files: 300 ms debounce, coalesced, the whole project above 64 files. While a test run is queued or running, the run waits; a test run requested during a save run cancels it and re-checks its files afterwards.
+    - It also runs on demand (Run Credo, the Problems toolbar). `credo.on_save` is on by default (Toggle Credo on Save).
+  - **Dialyzer** (ADR 0833):
+    - `mix dialyzer --format dialyxir --ignore-exit-status`, on demand.
+    - Dialyxir's own PLT cache (`plt_core_path` / `plt_local_path`) is used, shared with the terminal.
+    - Progress is parsed from its step lines: "Building PLT 2 of 3 · Elixir · 271 modules", then "PLT up to date (cached)" on later runs.
+    - The note that success typings are not proofs is in an info row above the list, in the details pane and in the popover.
+  - **Job queue** (ADRs 0831, 0832):
+    - Runs go through C-05 as `Origin::User` jobs in the dependency's `MIX_ENV` (dev, so never in the test lane), with the probe's build path.
+    - On-demand runs are listed in the RUN dock; save runs only when they fail. All of them can be cancelled.
+    - The queue can now keep stdout and stderr apart (`separate_streams`, `JobHandle::stream_output`): Credo's JSON is on stdout, Dialyzer's warnings on stderr.
+  - **Problems** (ADRs 0837, 0839):
+    - One set per (file, producer): a Credo result never erases Expert's or Dialyzer's.
+    - Source chips with counts, and a Credo Filter menu (checkable categories and priorities with counts).
+    - Run and Cancel with live status for each tool.
+    - A details pane: message, the first fix with its key, the check's documentation and a HexDocs link.
+    - The status bar shows a running or failed run (ADR 0840).
+  - **Editor** (ADR 0838):
+    - Issues carry byte offsets in the file on disk. Each tab remembers its disk version, and the issues are moved through the edits made since, so a result that lands after more typing stays on its code.
+    - Issues of closed files are shown when the file opens.
+    - The popover names the check, category and priority, and quotes the check's explanation.
+  - **Explanations** (ADR 0835) are read at runtime from the installed packages' own docs (`Code.fetch_docs` on the `ebin`, through `ide_hex::docs`), once per folder after the first issue:
+    - Credo: the `## Explanation` section. 115 modules in 0.34–0.99 s.
+    - Dialyxir: the warning module (34 modules in 0.23–0.62 s).
+    - Links are versioned from the `.app` file.
+  - **Disable for this line** (ADR 0836): `# credo:disable-for-next-line Check` (or `previous-line`, bare or named, as the project's existing comments do), as an N-01 `Fix`.
+    - Alt+Enter (⌥↩) applies it, as does the details pane's button.
+    - The tool's fixes come first, so O-02 can append its own to `Issue::fixes`.
+  - **For O-02 and N-01's open item:**
+    - `Problem.lint` carries the issue and its fixes.
+    - The details pane is where an Expert entry's explanation can go (`ide_mix::explain::explain`, on selection; ADR 0837).
+  - **Acceptance:**
+    - **Fixture** (ADR 0841): `crates/ide-mix/tests/data/lint_demo`, with one Credo issue (`Warning.IoInspect`, `lib/lint_demo.ex:14:8`) and one Dialyzer warning (`invalid_contract`, `lib/lint_demo/prices.ex:11`). Its lock is resolved offline from the local Hex cache; hex.pm was never contacted.
+    - **Gated tests** (`crates/ide-mix/tests/lint.rs`, 4 tests): pass on Elixir 1.19.7 / OTP 28 and 1.20.5 / OTP 29. They cover both entries at their locations, the fix-and-save clear, the installed check docs, the cached second Dialyzer run, nothing in an untrusted folder, and a cancelled run stopping.
+    - **In the app** (driven under Xvfb on the same fixture):
+      - both entries at [14:8] and [11:3];
+      - deleting the `IO.inspect` line and saving cleared Credo's entry;
+      - in an untrusted folder the Run buttons are disabled, and neither Run Credo nor a save started a run (no `lint:` line in the log).
+  - **Measured:**
+    - **Credo saved-file run:** submit to parsed result 0.54 s (1.19.7, quiet machine) and 1.36–2.02 s at load 30–40. Credo project run: 0.5–1.9 s. The first run after `deps.get` compiles Credo: 3.5–3.8 s, and 13 s at load 40.
+    - **Dialyzer:**
+      - First run with the PLT build: 64 s (1.19.7), 61 s in the app (PLT 55 s), and 126–220 s at load 14–40.
+      - Cached: 2.0–4.8 s.
+      - Cancel: 0.09–1.1 s.
+    - **On the UI thread:**
+      - The save handler does one set insert and arms one timer.
+      - Parsing, file reads and placing the issues on their lines run on the background executor.
+      - A result's apply (`set_lint`) and the 250 ms progress tick are the only UI work: see the `lint: … ms on the UI thread to apply` log line.
+      - Nothing is added to the keystroke path.
+  - **Tests:** workspace without ide-ui 1002 passed, 120 ignored; ide-ui 256 passed, 2 ignored (main 247 + 2); xtask 72 passed; the 4 gated lint tests pass on 1.19.7 / OTP 28 and 1.20.5 / OTP 29.
+  - **Checks:** fmt; clippy `-D warnings` (workspace without ide-ui on the host, ide-ui in Docker, ide-mix and ide-ui for Windows with xwin); `check-hot`; `perf check-budgets` (40 budgets, valid); `cargo deny check`; `known-limitations --check`; `check-macos`. All pass.
+  - **Not done:**
+    - Dialyzer on save (on demand only, as specified).
+    - A UI override of Credo's `strict:` (`.credo.exs` decides).
+    - Disable for several lines or for the file.
+    - Persisted Problems filters.
+    - An IDE perf scenario for Credo on save (`perf/*.toml` is lead-only).
+  - **Open:**
+    - The founder's macOS and Windows check of the Problems panel, the popover and PLT progress.
+    - A save during a run can leave the next result's positions one save behind until the coalesced follow-up run lands.
+    - A diagnostic popover stays open when the pointer leaves the editor straight from a squiggle (gpui-kit closes it on the next move over the text). This is not new: N-01's explained popovers do the same.
+  - **For the lead:** the `fixtures/manifest.toml` entry for `lint-demo` is in ADR 0841.
+
+## 2026-12-23 — Lead: C-22 merged
+
+- **C-22 merged** (ADRs 0830–0842): Credo on save and on demand, and Dialyzer on demand with PLT progress, in Problems and the editor. Problems is kept per producer, "Disable for this line" is an N-01 `Fix`, and the check docs are read from the installed packages.
+- Applied ADR 0841's `lint-demo` fixture to `fixtures/manifest.toml`, rewritten in the manifest's schema.
+- The C-22 screenshots lack the default gpui-kit icons everywhere, toolbar and file tree included: the agent's screenshot environment was missing them. The icons C-22 uses are the same defaults used across the app. Re-shoot the screenshots in the hardening window.
+- Checks on the merged tree:
+  - fmt, check-budgets (43), xtask (73), check-hot, known-limitations, deny, ide-mix tests, check-macos;
+  - Windows xwin clippy for ide-mix and ide-ui;
+  - ide-ui clippy and tests in Docker: 267 passed, 2 ignored.

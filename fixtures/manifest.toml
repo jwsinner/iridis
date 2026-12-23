@@ -290,3 +290,22 @@ licence = "LicenseRef-Proprietary (Iridis)"
 size = "2,036 lines committed; 50,000 lines, 3.89 MB as driven"
 budgets = ["log.flood.frame", "log.flood.latency"]
 produced_by = "IRIDIS_PERF_LOG_FLOOD=crates/ide-output/tests/corpus/elixir-1.20.5/log_flood_sample.log IRIDIS_PERF_LOG_FLOOD_LINES=50000 target/release/iridis fixtures/library (equal to: for i in $(seq 25); do cat <sample>; done | head -n 50000)"
+
+[[fixture]]
+name = "blame-10k"
+kind = "harness"
+spec = "C-09b git.blame (ADR 0815)"
+description = "A temporary git repository built by crates/ide-git/tests/common/blame_fixture.rs from the large-file-10k text: 120 commits by five test authors (example.invalid addresses, fixed dates, stable ids), 25 lines edited per commit, a rename at the middle commit; 10,075 lines at the end"
+licence = "n/a"
+budgets = ["git.blame"]
+produced_by = "cargo run --release -p ide-git --example blame_timing"
+
+[[fixture]]
+name = "lint-demo"
+kind = "committed"
+path = "crates/ide-mix/tests/data/lint_demo"
+spec = "C-22 (ADR 0841)"
+description = "A small Mix project with one Credo issue (Warning.IoInspect, lib/lint_demo.ex 14:8) and one Dialyzer warning (invalid_contract, lib/lint_demo/prices.ex 11:3); deps credo 1.7.19 and dialyxir 1.4.9 (with bunt, erlex, file_system, jason) come from the local Hex cache with HEX_OFFLINE=1"
+licence = "LicenseRef-Proprietary (Iridis)"
+budgets = []
+produced_by = "committed"

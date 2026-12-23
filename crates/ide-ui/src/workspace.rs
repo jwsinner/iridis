@@ -62,6 +62,8 @@ pub use format_flow::set_vim_setting;
 mod generators_flow;
 #[path = "workspace_git.rs"]
 mod git_flow;
+#[path = "workspace_git_ops.rs"]
+mod git_ops_flow;
 /// Editor groups, tab commands and editor toggles (B-08).
 #[path = "workspace_groups.rs"]
 mod groups_flow;
@@ -77,6 +79,8 @@ mod journey_flow;
 #[path = "learn_ui/workspace_glue.rs"]
 mod learn_flow;
 /// Evaluate and trace in the running app (C-20).
+#[path = "workspace_lint.rs"]
+mod lint_flow;
 #[path = "workspace_live.rs"]
 mod live_flow;
 #[path = "workspace_lsp.rs"]
@@ -274,6 +278,8 @@ pub struct Workspace {
     debug: debug_flow::DebugUi,
     /// Evaluate Selection and Trace Calls (C-20).
     live: live_flow::LiveUi,
+    /// Credo and Dialyzer in Problems (C-22).
+    lint: lint_flow::LintUi,
     /// Work `main()` started for the startup folder; consumed by its [`Workspace::open_folder`].
     prefetch: Option<Prefetch>,
     /// `ttw.s1` bookkeeping for the current folder (see the module docs).
@@ -316,6 +322,7 @@ impl Workspace {
     ) -> Self {
         crate::file_tree::bind_keys(cx);
         crate::diff_view::bind_keys(cx);
+        crate::git_ui::changes::bind_keys(cx);
         crate::hex_ui::detail::bind_keys(cx);
         crate::hex_ui::fetch::bind_keys(cx);
         crate::hex_ui::remove::bind_keys(cx);
@@ -430,9 +437,11 @@ impl Workspace {
                         this.hex_file_changed(path, cx);
                         this.fetch_saved(path, window, cx);
                         this.iterate_saved(path, cx);
+                        this.lint_saved(path, cx);
                         // "Since last save" in the console's readable output (O-01).
                         let ro = this.runtime.console.read(cx).readable().clone();
                         ro.update(cx, |r, cx| r.mark("Saved", cx));
+                        this.git_blame_saved(path, window, cx);
                     }
                     EditorsEvent::TestFileEdited(path) => this.tests_edited(path.clone(), cx),
                     EditorsEvent::GutterRun(path, row) => {
@@ -475,6 +484,9 @@ impl Workspace {
                         window,
                         cx,
                     ),
+                    EditorsEvent::BlameCommit(path, id) => {
+                        this.git_show_commit(id.clone(), Some(path.clone()), window, cx)
+                    }
                     EditorsEvent::Compare(path) => this.open_compare(path.clone(), window, cx),
                     EditorsEvent::SessionChanged => {
                         this.save_session(cx);
@@ -491,6 +503,7 @@ impl Workspace {
                         this.status
                             .update(cx, |s, cx| s.set_toolchain(t.clone(), cx));
                         this.toolchain_services_changed(window, cx);
+                        this.lint_runnable_changed(cx);
                         this.terminal_context_changed(cx);
                         this.new_project_toolchain_ready(window, cx);
                     }
@@ -504,6 +517,7 @@ impl Workspace {
                         this.tests_model(model, cx);
                         this.hex_model(model, cx);
                         this.warm_model(model, *probing, cx);
+                        this.lint_model(model, cx);
                     }
                     ServicesEvent::ExpertBuilt => this.app_expert_built(cx),
                     ServicesEvent::Runnable => {
@@ -511,6 +525,7 @@ impl Workspace {
                         this.runtime_runnable_changed(window, cx);
                         this.macro_runnable_changed(window, cx);
                         this.warm_runnable_changed(cx);
+                        this.lint_runnable_changed(cx);
                         this.terminal_context_changed(cx);
                     }
                     ev @ ServicesEvent::ExpertConsent { .. } => {
@@ -534,6 +549,7 @@ impl Workspace {
                     }
                     StatusEvent::Toolchain => this.open_toolchain(window, cx),
                     StatusEvent::Warm => this.warm_status_clicked(cx),
+                    StatusEvent::Lint => this.show_problems(window, cx),
                 },
             ),
             // Quitting: save the project tree for the next open (P-06: the folder's
@@ -576,6 +592,7 @@ impl Workspace {
             hex,
             fetch: fetch_flow::FetchUi::default(),
             warm: warm_flow::WarmUi::new(cx),
+            lint: lint_flow::LintUi::new(),
             format: format_flow::FormatUi::default(),
             file_tree,
             outline,
@@ -630,6 +647,7 @@ impl Workspace {
         });
         this.session.startup = Some(startup.session);
         this.format_init(cx);
+        this.lint_init(cx);
         this.start_journey_probe(window, cx);
         match startup.folder {
             Some(p) => this.open_folder(p, window, cx),
@@ -679,6 +697,7 @@ impl Workspace {
         self.terminal_folder_closed(cx);
         self.iterate_folder_closed(cx);
         self.warm_open(cx);
+        self.lint_open(cx);
         self.fetch_reset();
         self.generators_folder_closed();
         self.refactor_ui = Default::default();
@@ -1490,6 +1509,8 @@ impl Workspace {
             PickerMode::Refactor => return,
             // Built from the targets (`live_flow`).
             PickerMode::EvalTarget => return,
+            // Read from git off the UI thread (`git_ops_flow`).
+            PickerMode::Branches | PickerMode::GitLog => return,
         };
         self.show_picker(mode, source, window, cx);
     }
@@ -1510,8 +1531,13 @@ impl Workspace {
                 PickerEvent::Dismiss => this.close_picker(window, cx),
                 PickerEvent::Disabled(why) => {
                     // In a restricted folder the reason is trust: ask (ADR 0455).
-                    if !matches!(mode, PickerMode::Refactor | PickerMode::EvalTarget)
-                        && !this.trust_ui.trusted
+                    if !matches!(
+                        mode,
+                        PickerMode::Refactor
+                            | PickerMode::EvalTarget
+                            | PickerMode::Branches
+                            | PickerMode::GitLog
+                    ) && !this.trust_ui.trusted
                         && this.root.is_some()
                     {
                         this.close_picker(window, cx);
@@ -1550,6 +1576,7 @@ impl Workspace {
                 self.open_file(path.to_path_buf(), Some(line), window, cx)
             }
             Payload::EvalTarget(i) => self.live_pick_target(i, window, cx),
+            Payload::Git(pick) => self.git_pick(pick, window, cx),
             Payload::Command(i) => {
                 let action = (actions::COMMANDS[i].action)();
                 // Dispatch from the workspace root so the handlers below see it regardless of
@@ -1985,6 +2012,7 @@ impl Render for Workspace {
                 }),
             )
             .map(|el| refactor_flow::on_actions(el, cx))
+            .map(|el| git_ops_flow::on_actions(el, cx))
             .map(|el| learn_flow::on_actions(el, cx))
             .map(|el| groups_flow::on_actions(el, cx))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
@@ -1998,6 +2026,16 @@ impl Render for Workspace {
                 this.editors.update(cx, |e, cx| e.focus_active(window, cx));
                 this.format_command(true, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &RunCredo, _, cx| {
+                this.lint_run(ide_mix::lint::Tool::Credo, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunDialyzer, _, cx| {
+                this.lint_run(ide_mix::lint::Tool::Dialyzer, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CancelLintRuns, _, cx| this.lint_cancel(None, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleCredoOnSave, _, cx| this.lint_toggle_on_save(cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleFormatOnSave, window, cx| {
                 this.editors.update(cx, |e, cx| e.focus_active(window, cx));
                 this.toggle_format_on_save(cx)

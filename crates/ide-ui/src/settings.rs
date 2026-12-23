@@ -10,6 +10,8 @@
 //! off by default. The editor toggles (B-08, ADR 0778) are `editor.line_numbers`,
 //! `editor.whitespace`, `editor.indent_guides`, `editor.inline_diagnostics` and
 //! `editor.soft_wrap`, each `on|off`, written only when not the default.
+//! `credo.on_save on|off` (C-22, ADR 0834) runs Credo on the saved files of a project that
+//! depends on it; on by default, written only when off.
 //!
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
@@ -22,6 +24,7 @@ pub const FILE: &str = "settings.txt";
 const HEADER: &str = "iridis-settings 1";
 const KEY_STALE: &str = "tests.stale_on_save";
 const KEY_FORMAT: &str = "format.on_save";
+const KEY_CREDO: &str = "credo.on_save";
 const KEY_WARM: &str = "warm.on_open";
 const KEY_WARM_TEST: &str = "warm.test_env";
 const KEY_WARM_DEPS: &str = "warm.fetch_deps";
@@ -249,6 +252,21 @@ impl Warm {
     }
 }
 
+/// Credo and Dialyzer settings (C-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lint {
+    /// Run Credo on saved files when the project depends on it (trusted folders only).
+    pub credo_on_save: bool,
+}
+
+impl Default for Lint {
+    fn default() -> Self {
+        Self {
+            credo_on_save: true,
+        }
+    }
+}
+
 /// The settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -268,6 +286,8 @@ pub struct Settings {
     pub vim: bool,
     /// The editor toggles (B-08).
     pub toggles: EditorToggles,
+    /// Credo and Dialyzer (C-22).
+    pub lint: Lint,
     /// Lines this build does not know, kept verbatim.
     other: Vec<String>,
 }
@@ -285,6 +305,9 @@ impl Settings {
             match line.split_once(' ') {
                 Some((KEY_STALE, v)) => s.stale_on_save = v.trim() == "on",
                 Some((KEY_FORMAT, v)) => s.format_on_save = v.trim() == "on",
+                Some((KEY_CREDO, v)) if matches!(v.trim(), "on" | "off") => {
+                    s.lint.credo_on_save = v.trim() == "on"
+                }
                 Some((KEY_WARM, v)) => s.warm.on_open = v.trim() == "on",
                 Some((KEY_WARM_TEST, v)) => s.warm.test_env = v.trim() == "on",
                 Some((KEY_WARM_DEPS, v)) => s.warm.fetch_deps = v.trim() != "off",
@@ -343,6 +366,10 @@ impl Settings {
             " off\n"
         });
         let on_off = |b: bool| if b { " on\n" } else { " off\n" };
+        if !self.lint.credo_on_save {
+            out.push_str(KEY_CREDO);
+            out.push_str(on_off(false));
+        }
         for (key, v) in [
             (KEY_WARM, self.warm.on_open),
             (KEY_WARM_TEST, self.warm.test_env),
@@ -480,6 +507,16 @@ mod tests {
         // An unknown value is kept as an unknown line, not lost.
         assert!(text.contains("editor.whitespace maybe\n"));
         assert_eq!(Settings::parse(&text), s);
+    }
+
+    #[test]
+    fn credo_on_save_is_on_by_default_and_written_only_when_off() {
+        assert!(Settings::default().lint.credo_on_save);
+        assert!(!Settings::default().to_text().contains("credo."));
+        let s = Settings::parse("iridis-settings 1\ncredo.on_save off\n");
+        assert!(!s.lint.credo_on_save);
+        assert!(s.to_text().contains("credo.on_save off\n"));
+        assert_eq!(Settings::parse(&s.to_text()), s);
     }
 
     #[test]

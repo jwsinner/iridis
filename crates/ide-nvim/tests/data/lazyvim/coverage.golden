@@ -1,9 +1,9 @@
 LazyVim leader mappings: 162
-On an Iridis action: 86 (53.1%)
-  the same command: 60 (37.0%)
-  the nearest command (marked ≈ in the report): 26 (16.0%)
+On an Iridis action: 97 (59.9%)
+  the same command: 68 (42.0%)
+  the nearest command (marked ≈ in the report): 29 (17.9%)
 Imported as keys Vim mode runs: 3 (1.9%)
-Not imported: 73 (45.1%)
+Not imported: 62 (38.3%)
 
 Not imported, by what Iridis lacks:
 
@@ -37,13 +37,6 @@ Not imported, by what Iridis lacks:
   <leader>si "Icons"
   <leader>sj "Jumps"
 
-5 · staging hunks comes with C-09b (git: stage, commit, blame, branches)
-  <leader>ghR "Reset Buffer"
-  <leader>ghS "Stage Buffer"
-  <leader>ghr "Reset Hunk"
-  <leader>ghs "Stage Hunk"
-  <leader>ghu "Undo Stage Hunk"
-
 4 · Iridis has no GitHub pull request or issue view
   <leader>gI "GitHub Issues (all)"
   <leader>gP "GitHub Pull Requests (all)"
@@ -61,20 +54,10 @@ Not imported, by what Iridis lacks:
   <leader>s/ "Search History"
   <leader>sc "Command History"
 
-3 · Iridis has no git log view yet
-  <leader>gL "Git Log (cwd)"
-  <leader>gf "Git Current File History"
-  <leader>gl "Git Log"
-
 3 · Iridis restores the last session itself
   <leader>qd "Don't Save Current Session"
   <leader>ql "Restore Last Session"
   <leader>qs "Restore Session"
-
-3 · git blame comes with C-09b (git: stage, commit, blame, branches)
-  <leader>gb "Git Blame Line"
-  <leader>ghB "Blame Buffer"
-  <leader>ghb "Blame Line"
 
 3 · lazy.nvim and LazyVim's own windows: Iridis has no plugins
   <leader>L "LazyVim Changelog"

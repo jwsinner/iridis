@@ -1358,7 +1358,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - Ctrl+. shows Expert's quick fixes alongside Iridis's.
 
 ### C-09b — Git: stage, commit, blame, branches
-**Status:** ready (alpha; ADR 0711 widens VC-01) · **Depends on:** C-09 · **Crates:** `ide-git`, `ide-ui` · **Budgets:** status refresh unchanged; blame for a 10,000-line file p95 ≤ 300 ms off the UI thread
+**Status:** done on Linux, macOS and Windows checks pending (2026-12-23; ADRs 0810–0827; blame-10k p95 234 ms, `git.blame` budget and `blame-10k` fixture proposed in ADR 0815; status refresh unchanged in paired runs; LazyVim coverage 82/162; inline end-of-line blame not landed) · **Depends on:** C-09 · **Crates:** `ide-git`, `ide-ui` · **Budgets:** status refresh unchanged; blame for a 10,000-line file p95 ≤ 300 ms off the UI thread
 
 **Scope:**
 - **Changes view:**
@@ -1378,7 +1378,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - An external `git` command refreshes the view (C-09 behaviour holds).
 
 ### C-22 — Credo and Dialyzer in Problems
-**Status:** ready (alpha; ADR 0711; spec Preview 1) · **Crates:** `ide-mix`, `ide-ui` · **Budgets:** none on the edit path; runs are background jobs
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-23; ADRs 0830–0842; alpha; ADR 0711; spec Preview 1). Credo on save of the saved files (300 ms debounce, coalesced, deferred and cancelled for test runs) and on demand; Dialyzer on demand with PLT progress and Dialyxir's cache; both through the job queue in their own `MIX_ENV`, cancellable, nothing in an untrusted folder. Problems by producer with source chips, a Credo category/priority filter, a details pane with the check's docs read from the installed package, and "Disable for this line" in the project's comment style. Gated tests on `lint_demo` pass on 1.19.7 and 1.20.5. Not landed: ADR 0842 · **Crates:** `ide-mix`, `ide-ui` · **Budgets:** none on the edit path; runs are background jobs
 
 **Scope:**
 - **Credo:**

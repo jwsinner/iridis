@@ -4810,6 +4810,7 @@ dependencies = [
  "ide-doc",
  "ide-fs",
  "ide-perf",
+ "ide-proc",
  "imara-diff",
  "memchr",
  "notify",

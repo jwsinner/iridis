@@ -7,8 +7,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 ## Not in the alpha yet
 
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
-- Git: stage, commit, blame, branches [C-09b]
-- Credo and Dialyzer in Problems [C-22]
 - Phoenix routes, HEEx navigation, Ecto schemas and migrations [C-23]
 - Elixir line fidelity: one-line funs, pipeline stages, clauses, generated code [DBG-06]
 - Debug the running app: warm VM and Phoenix without a restart [DBG-09]
@@ -30,6 +28,8 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - New to Elixir: learn while you work [N-01]
 - Editor split groups [B-08]
 - Readable output: errors, crash reports and logs without the flood [O-01]
+- Git: stage, commit, blame, branches [C-09b]
+- Credo and Dialyzer in Problems [C-22]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
@@ -86,6 +86,26 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
 - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
 - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
+
+### Git: stage, commit, blame, branches [C-09b]
+
+- No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
+- Blame Line opens the commit view, not a popup.
+- Lines edited since the blame show "Not Committed Yet" until the next save.
+- Unstage Hunk at the cursor maps editor rows to the staged text approximately when staged and unstaged changes overlap.
+- The UI finds `git` once per run on `PATH` and the install locations; it does not skip `PATH` entries inside the project.
+- A push sets an upstream only when the repository has exactly one remote.
+- No commit graph or log tool window: Git Log is a picker of the last 500 commits.
+
+### Credo and Dialyzer in Problems [C-22]
+
+- Dialyzer on save (on demand only, as specified).
+- A UI override of Credo's `strict:` (`.credo.exs` decides).
+- Disable for several lines or for the file.
+- Persisted Problems filters.
+- An IDE perf scenario for Credo on save (`perf/*.toml` is lead-only).
+- A save during a run can leave the next result's positions one save behind until the coalesced follow-up run lands.
+- A diagnostic popover stays open when the pointer leaves the editor straight from a squiggle (gpui-kit closes it on the next move over the text). This is not new: N-01's explained popovers do the same.
 
 ### End-to-end journeys, soak and crash recovery [F-03a]
 
