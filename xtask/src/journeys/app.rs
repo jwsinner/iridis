@@ -197,6 +197,12 @@ impl App {
 
     /// Waits until a visible element `id` is enabled, then clicks it.
     pub fn click_when_enabled(&mut self, id: &str, timeout: Duration) -> Res<()> {
+        self.wait_enabled(id, timeout)?;
+        self.click_id(id)
+    }
+
+    /// Waits until a visible element `id` is enabled.
+    pub fn wait_enabled(&mut self, id: &str, timeout: Duration) -> Res<()> {
         self.wait_find(&format!("id:{id}"), timeout)?;
         let deadline = Instant::now() + timeout;
         loop {
@@ -204,7 +210,7 @@ impl App {
             if e.iter()
                 .any(|e| e["visible"] == Value::Bool(true) && e["disabled"] != Value::Bool(true))
             {
-                return self.click_id(id);
+                return Ok(());
             }
             if Instant::now() > deadline {
                 return Err(format!(

@@ -185,6 +185,37 @@ impl Focusable for ChangesPanel {
     }
 }
 
+impl ChangesPanel {
+    /// CHANGES as the journey probe reports it (ADR 0950): the branch, the staged and
+    /// unstaged files (project-relative), the message box, Amend, the command running and
+    /// the last outcome line with git's output under it.
+    pub fn journey_json(&self, cx: &App) -> serde_json::Value {
+        let rel = |r: &ChangeRow| {
+            if r.dir.is_empty() {
+                r.name.to_string()
+            } else {
+                format!("{}/{}", r.dir, r.name)
+            }
+        };
+        let staged: Vec<String> = self.rows.iter().filter(|r| r.staged).map(rel).collect();
+        let unstaged: Vec<String> = self.rows.iter().filter(|r| r.unstaged).map(rel).collect();
+        serde_json::json!({
+            "state": format!("{:?}", self.state),
+            "branch": self.branch.as_ref(),
+            "staged": staged,
+            "unstaged": unstaged,
+            "message": self.message_text(cx),
+            "amend": self.amend,
+            "busy": self.busy.as_ref().map(|b| b.as_ref()),
+            "outcome": self.outcome.as_ref().map(|o| serde_json::json!({
+                "ok": o.ok,
+                "text": o.text.as_ref(),
+                "detail": o.detail.as_ref().map(|d| d.as_ref()),
+            })),
+        })
+    }
+}
+
 const ROW_H: f32 = 24.;
 const XY_W: f32 = 22.;
 

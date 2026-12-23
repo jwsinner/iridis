@@ -88,13 +88,18 @@ impl HexRepo {
         Ok(())
     }
 
-    /// The environment that points Mix and Hex at this repository.
+    /// The environment that points Mix and Hex at this repository. It overrides a
+    /// `HEX_OFFLINE=1` (or a `HEX_MIRROR`) inherited from the shell running the journeys:
+    /// offline, Hex never asks the local repository and the fetch cases fail; a mirror would
+    /// take precedence over the `hexpm` URL set in the private `HEX_HOME` (ADR 0958).
     pub fn env(&self) -> Vec<(String, String)> {
         vec![
             (
                 "HEX_HOME".into(),
                 self.hex_home.to_string_lossy().into_owned(),
             ),
+            ("HEX_OFFLINE".into(), "0".into()),
+            ("HEX_MIRROR".into(), self.url.clone()),
             ("HEX_BUILDS_URL".into(), self.url.clone()),
             ("HEX_API_URL".into(), format!("{}/api", self.url)),
             ("HEX_HTTP_TIMEOUT".into(), "60".into()),

@@ -57,6 +57,31 @@ pub fn notices() -> serde_json::Value {
     )
 }
 
+/// What a dialog or sheet last showed, by kind (`keys_sheet`, `confirm`), for views the
+/// probe cannot read otherwise (a dialog's title and text live in its builder closure).
+/// Hardening batch B (ADR 0950).
+static SHOWN: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+/// Records that a dialog of `kind` showed `text` (only with the probe on).
+pub fn shown(kind: &'static str, text: &str) {
+    if !active() {
+        return;
+    }
+    let mut s = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    s.retain(|(k, _)| *k != kind);
+    s.push((kind, text.to_owned()));
+}
+
+/// The recorded dialogs, by kind.
+pub fn shown_json() -> serde_json::Value {
+    let s = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    serde_json::Value::Object(
+        s.iter()
+            .map(|(k, t)| ((*k).to_owned(), serde_json::Value::String(t.clone())))
+            .collect(),
+    )
+}
+
 /// Writes `json` to the probe file by rename (blocking: call from a background thread).
 pub fn write(json: &str) {
     let Some(p) = path() else { return };

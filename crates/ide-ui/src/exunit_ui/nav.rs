@@ -525,7 +525,10 @@ impl TestsNav {
                             Some(why) => format!("Disabled: {why}").into(),
                             None => {
                                 let mut s = String::from("Debug: ");
-                                s.push_str(&run_tip(&self.shared, None, t));
+                                // From the catalog this function already holds locked:
+                                // `run_tip` would lock it again and hang the window
+                                // (ADR 0957).
+                                s.push_str(&command_tip(c, t));
                                 s.push_str("\nwith +D and the debugger (OTP 29+)");
                                 s.into()
                             }
@@ -831,7 +834,12 @@ pub fn run_tip(shared: &SharedRef, blocked: Option<&SharedString>, target: Targe
     if let Some(why) = blocked {
         return format!("Disabled: {why}").into();
     }
-    match lock(shared).catalog.command(target) {
+    command_tip(&lock(shared).catalog, target)
+}
+
+/// The command `target` runs and where, from catalog `c` (for callers that hold the lock).
+fn command_tip(c: &Catalog, target: Target) -> SharedString {
+    match c.command(target) {
         Ok(cmd) => {
             let mut t = format!("{}\nin {}", cmd.display(), cmd.request.cwd.display());
             if let Some(n) = &cmd.note {
@@ -934,5 +942,33 @@ impl Render for TestsNav {
             .child(header)
             .children(learn)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use ide_exunit::{Catalog, Target};
+
+    use super::super::shared::{Shared, lock};
+    use super::{command_tip, run_tip};
+
+    #[test]
+    fn the_debug_tip_reads_the_catalog_already_locked() {
+        // `render_rows` holds the catalog's lock for every row; the Debug button's tip is
+        // built there. It must read the held catalog: locking again hung the window as soon
+        // as TESTS showed a runnable test row (ADR 0957).
+        let shared = Arc::new(Mutex::new(Shared::new(Catalog::new(
+            PathBuf::from("/p"),
+            false,
+            Vec::new(),
+        ))));
+        let held = command_tip(&lock(&shared).catalog, Target::Suite);
+        assert_eq!(held, run_tip(&shared, None, Target::Suite));
+        let guard = lock(&shared);
+        assert!(shared.try_lock().is_err(), "the guard holds the lock");
+        assert_eq!(command_tip(&guard.catalog, Target::Suite), held);
     }
 }

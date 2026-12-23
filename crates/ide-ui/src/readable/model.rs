@@ -19,6 +19,9 @@ use ide_runtime::helper::inspect::TermView;
 
 /// Lines a feeder pushes per hold of the lock.
 pub const BATCH: usize = 256;
+/// The journey probe's last rows and the entries it counts by kind (ADR 0950).
+const JOURNEY_ROWS: usize = 120;
+const JOURNEY_ENTRIES: usize = 4000;
 
 /// See the module docs.
 pub struct Readable {
@@ -92,6 +95,57 @@ impl Readable {
         if before != after {
             self.rows_version += 1;
         }
+    }
+
+    /// What the view shows, for the journey probe (ADR 0950): the counts of entries, rows
+    /// and folded-frame rows, how many entries of each kind there are, and the last
+    /// [`JOURNEY_ROWS`] rows as their kind and text (the masked text a user reads). Called
+    /// with the lock held, a few times a second, only with the probe on; the entry scan
+    /// stops after [`JOURNEY_ENTRIES`] entries from the end.
+    pub fn journey_json(&self) -> serde_json::Value {
+        let rows = self.rows.rows();
+        let folded = rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Folded { .. }))
+            .count();
+        let mut kinds: std::collections::BTreeMap<String, u64> = Default::default();
+        for e in self.out.entries().rev().take(JOURNEY_ENTRIES) {
+            *kinds.entry(format!("{:?}", e.kind)).or_insert(0) += 1;
+        }
+        let shown: Vec<serde_json::Value> = rows
+            .iter()
+            .skip(rows.len().saturating_sub(JOURNEY_ROWS))
+            .map(|r| {
+                let kind = match r.kind {
+                    RowKind::Head => "head",
+                    RowKind::Marker(_) => "marker",
+                    RowKind::Line(_) => "line",
+                    RowKind::Reason(_) => "reason",
+                    RowKind::Frame(_) => "frame",
+                    RowKind::Folded { .. } => "folded",
+                    RowKind::Term(_) => "term",
+                    RowKind::TermRow(..) => "term_row",
+                    RowKind::Queries => "queries",
+                    RowKind::NPlusOne => "n_plus_one",
+                    RowKind::Explain => "explain",
+                    RowKind::Changeset(_) => "changeset",
+                };
+                let text = match r.kind {
+                    RowKind::TermRow(..) => String::new(),
+                    _ => display::row_text(&self.out, r),
+                };
+                let entry = self.out.get(r.entry).map(|e| format!("{:?}", e.kind));
+                serde_json::json!({ "kind": kind, "entry": entry, "text": text })
+            })
+            .collect();
+        serde_json::json!({
+            "entries": self.out.len(),
+            "rows": rows.len(),
+            "folded": folded,
+            "kinds": kinds,
+            "paused": self.paused,
+            "shown": shown,
+        })
     }
 
     /// Pauses or resumes the rows.

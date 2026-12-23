@@ -173,6 +173,52 @@ impl Focusable for PhoenixView {
 }
 
 impl PhoenixView {
+    /// The view as the journey probe reports it (ADR 0950): the tab, the filter, the shown
+    /// routes (verb, path, handler, action), schemas and migrations, the Mix lines and why
+    /// Mix cannot run.
+    pub fn journey_json(&self) -> serde_json::Value {
+        let mix = |m: &MixState| format!("{m:?}");
+        let routes: Vec<serde_json::Value> = self
+            .shown_routes
+            .iter()
+            .filter_map(|i| self.routes.rows.get(*i))
+            .take(64)
+            .map(|r| {
+                serde_json::json!({
+                    "verb": r.verb.as_ref(),
+                    "path": r.path.as_ref(),
+                    "handler": r.handler.as_ref(),
+                    "action": r.action.as_ref(),
+                })
+            })
+            .collect();
+        let schemas: Vec<&str> = self
+            .shown_schemas
+            .iter()
+            .filter_map(|i| self.schemas.get(*i))
+            .map(|s| s.module.as_ref())
+            .collect();
+        let migrations: Vec<serde_json::Value> = self
+            .migrations
+            .iter()
+            .map(|m| serde_json::json!({ "name": m.name.as_ref(), "state": format!("{:?}", m.state) }))
+            .collect();
+        serde_json::json!({
+            "tab": format!("{:?}", self.tab),
+            "query": self.query,
+            "trusted": self.trusted,
+            "blocked": self.blocked.as_ref().map(|b| b.as_ref()),
+            "routes": routes,
+            "routes_total": self.routes.rows.len(),
+            "schemas": schemas,
+            "migrations": migrations,
+            "routes_mix": mix(&self.routes_mix),
+            "migrations_mix": mix(&self.migrations_mix),
+        })
+    }
+}
+
+impl PhoenixView {
     /// An empty view; the workspace fills it with [`PhoenixView::set_models`].
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));

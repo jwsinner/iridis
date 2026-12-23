@@ -19,6 +19,7 @@
 
 pub mod driver;
 pub mod force;
+mod journey;
 pub mod layout;
 pub mod model;
 pub mod paint;

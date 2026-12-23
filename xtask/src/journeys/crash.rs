@@ -30,6 +30,8 @@ pub const NAMES: &[&str] = &[
     "kill-runtime-vm",
     "mid-generate",
     "mid-fetch",
+    "mid-commit",
+    "mid-credo",
 ];
 
 /// `cargo xtask crash`.
@@ -47,13 +49,20 @@ pub fn run(opts: &Opts) -> Res<()> {
             "kill-runtime-vm" => kill_runtime_vm(&mut env, steps, notes),
             "mid-generate" => mid_generate(&mut env, steps, notes),
             "mid-fetch" => mid_fetch(&mut env, steps, notes),
+            "mid-commit" => mid_commit(&mut env, steps, notes),
+            "mid-credo" => mid_credo(&mut env, steps, notes),
             _ => unreachable!(),
         }));
     }
     outcomes.push(run_case("redaction", |_, notes| {
         super::flows::redaction_check(&env, notes)
     }));
-    super::report(&env, "F-03a crash recovery", &outcomes, "")?;
+    super::report(
+        &env,
+        "Crash recovery (F-03a, hardening batch B)",
+        &outcomes,
+        "",
+    )?;
     let failed = outcomes.iter().filter(|o| o.result.is_err()).count();
     if failed > 0 {
         return Err(format!("{failed} crash case(s) failed"));
@@ -202,6 +211,10 @@ fn keep(env: &Env, a: &mut App, steps: &mut Vec<String>, tag: &str) {
 /// Kill mid-edit: unsaved text survives through the recovery dialog (G7, ADR 0152).
 fn mid_edit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
     let project = copy_fixture(env, "mid-edit", "library")?;
+    // Expert fetches missing dependencies by itself (`autoFetchDependencies`, ADR 0082) and
+    // writes `mix.lock` a few seconds after the open, sometimes before the kill: fetched
+    // first, from the Hex cache, the project holds nothing for it to write (ADR 0959).
+    super::alpha::mix_deps_offline(&project)?;
     let file = project.join("lib/sample_bank/account.ex");
     let mut spec = env.spec("mid-edit", vec![s(&project), s(&file)], &project);
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
@@ -610,6 +623,232 @@ fn mid_fetch(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) ->
             std::thread::sleep(Duration::from_millis(300));
         }
         notes.push("after the restart, Mix: Get Dependencies fetched jason".into());
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(env, &mut b, steps, "restart");
+    r
+}
+
+/// Waits until a descendant of the app whose command line satisfies `pred` runs; returns it.
+fn wait_descendant(
+    a: &mut App,
+    what: &str,
+    timeout: Duration,
+    pred: impl Fn(&str) -> bool,
+) -> Res<procs::Proc> {
+    a.step(&format!("wait for a descendant: {what}"));
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        super::track_descendants(a.pid, &mut a.seen);
+        if let Some(p) = procs::descendants(a.pid)
+            .into_iter()
+            .find(|p| pred(&p.args))
+        {
+            return Ok(p);
+        }
+        if !a.running() {
+            return Err(format!("{what}: the app exited"));
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!("{what}: not seen within {} s", timeout.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Kill the IDE while a commit's pre-commit hook runs (C-09b; ADR 0955): the hook and git
+/// are reaped, HEAD is where it was, the staged change is still staged, and after a restart
+/// the commit can be made.
+fn mid_commit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = copy_fixture(env, "mid-commit", "library")?;
+    let hook = project.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(project.join(".git/hooks")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n# hb: a slow hook, so the kill lands mid-commit\nsleep 45\n",
+    )
+    .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    let gitconfig = env.work.join("mid-commit").join("gitconfig");
+    std::fs::write(
+        &gitconfig,
+        "[user]\n\tname = Iridis Journey\n\temail = journey@example.invalid\n[commit]\n\tgpgsign = false\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let file = project.join("lib/sample_bank/account.ex");
+    let mut spec = env.spec("mid-commit", vec![s(&project), s(&file)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    spec.env.push(("GIT_CONFIG_GLOBAL".into(), s(&gitconfig)));
+    spec.env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    let base = git(&project, &["rev-parse", "HEAD"])?.trim().to_owned();
+    let marker = "# hb committed after a crash";
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        wait_ready(&mut a, &project)?;
+        type_unsaved(&mut a, "defmodule SampleBank.Account do", marker)?;
+        a.key("secondary-s")?;
+        a.wait_state("saved", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(false)
+        })?;
+        a.palette("Git: Stage All Changes")?;
+        a.wait_state("account.ex staged", MIN, |st| {
+            st["changes"]["staged"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|p| p.as_str().is_some_and(|p| p.ends_with("account.ex")))
+            })
+        })?;
+        a.palette("Git: Commit")?;
+        std::thread::sleep(Duration::from_millis(300));
+        a.ok("type hb: commit interrupted")?;
+        a.wait_state("the message typed", MIN, |st| {
+            st["changes"]["message"] == "hb: commit interrupted"
+        })?;
+        a.key("secondary-enter")?;
+        let p = wait_descendant(&mut a, "the pre-commit hook", MIN, |args| {
+            args.contains("sleep 45")
+        })?;
+        notes.push(format!("the hook ran as {} under the commit", p.pid));
+        a.kill()?;
+        reaped(&a, notes)?;
+        let head = git(&project, &["rev-parse", "HEAD"])?.trim().to_owned();
+        if head != base {
+            return Err(format!("HEAD moved under a killed commit: {head}"));
+        }
+        let lock = project.join(".git/index.lock").exists();
+        notes.push(format!(".git/index.lock after the kill: {lock}"));
+        let staged = git(&project, &["diff", "--cached", "--name-only"])?;
+        if !staged.lines().any(|l| l == "lib/sample_bank/account.ex") {
+            return Err(format!("the staged change was lost: {staged:?}"));
+        }
+        Ok(())
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    // The hook is quick now; the commit is made after the restart.
+    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").map_err(|e| e.to_string())?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        wait_ready(&mut b, &project)?;
+        b.palette("Show Changes")?;
+        b.wait_state("CHANGES shows the staged file", MIN, |st| {
+            st["changes"]["staged"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|p| p.as_str().is_some_and(|p| p.ends_with("account.ex")))
+            })
+        })?;
+        b.palette("Git: Commit")?;
+        std::thread::sleep(Duration::from_millis(300));
+        b.ok("type hb: commit after the crash")?;
+        b.wait_state("the message typed", MIN, |st| {
+            st["changes"]["message"] == "hb: commit after the crash"
+        })?;
+        b.key("secondary-enter")?;
+        let st = b.wait_state("the commit's outcome", MIN, |st| {
+            !st["changes"]["outcome"].is_null() && st["changes"]["busy"].is_null()
+        })?;
+        notes.push(format!("after the restart: {}", st["changes"]["outcome"]));
+        if st["changes"]["outcome"]["ok"] != Value::Bool(true) {
+            return Err(format!(
+                "the commit after the crash failed: {}",
+                st["changes"]["outcome"]
+            ));
+        }
+        let shown = git(&project, &["show", "--name-only", "--format=%s", "HEAD"])?;
+        if !shown.starts_with("hb: commit after the crash")
+            || !shown.lines().any(|l| l == "lib/sample_bank/account.ex")
+        {
+            return Err(format!("the commit is not the staged change: {shown}"));
+        }
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(env, &mut b, steps, "restart");
+    r
+}
+
+/// Kill the IDE mid Run Credo (C-22; ADR 0955): Mix and Credo reaped, the project
+/// untouched, and Run Credo works after a restart.
+fn mid_credo(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = super::alpha::lint_demo_copy(env, "mid-credo")?;
+    // The dependencies compiled first, as in a project used before: the kill lands in
+    // Credo's own check. (A kill during the first run's dependency compile can leave a
+    // truncated yecc output in deps/erlex/src, and every later run then fails until
+    // `mix deps.compile erlex --force`: Mix's behaviour, recorded as an open finding.)
+    super::alpha::mix_offline(&project, &["deps.compile"])?;
+    let file = project.join("lib/lint_demo.ex");
+    let mut spec = env.spec("mid-credo", vec![s(&project), s(&file)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let before = snapshot(&project);
+    let trusted = |st: &Value| {
+        st["trusted"] == Value::Bool(true)
+            && st["status"]["toolchain"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Found"))
+    };
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        a.wait_state("open and trusted", 2 * MIN, trusted)?;
+        a.palette("Run Credo")?;
+        // The Mix task itself (`…/mix credo …`): Expert's BEAM also names deps/credo in its
+        // code path, and the toolchain's path holds "iridis".
+        let p = wait_descendant(&mut a, "mix credo", MIN, |args| {
+            let words: Vec<&str> = args.split_whitespace().collect();
+            words
+                .windows(2)
+                .any(|w| w[0].ends_with("mix") && w[1] == "credo")
+        })?;
+        notes.push(format!(
+            "Credo's Mix ran as {}: {}",
+            p.pid,
+            procs::short(&p.args)
+        ));
+        // Let it get going (loading the checks, then checking).
+        std::thread::sleep(Duration::from_millis(1500));
+        a.kill()?;
+        reaped(&a, notes)?;
+        let d = diff(&before, &snapshot(&project));
+        if !d.is_empty() {
+            return Err(format!("a killed Credo run changed the project: {d:?}"));
+        }
+        Ok(())
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        b.wait_state("open and trusted", 2 * MIN, trusted)?;
+        b.palette("Run Credo")?;
+        let st = b.wait_state(
+            "Run Credo finds the issue after the restart (or fails)",
+            5 * MIN,
+            |st| {
+                st["problems"]["credo"]["failed"] == Value::Bool(true)
+                    || st["problems"]["items"].as_array().is_some_and(|i| {
+                        i.iter().any(|p| {
+                            p["producer"] == "Credo"
+                                && p["check"]
+                                    .as_str()
+                                    .is_some_and(|c| c.ends_with("IoInspect"))
+                        })
+                    })
+            },
+        )?;
+        if st["problems"]["credo"]["failed"] == Value::Bool(true) {
+            return Err(format!(
+                "Run Credo failed after the restart: {}",
+                st["problems"]["credo"]["last"]
+            ));
+        }
+        notes.push(format!(
+            "after the restart: {}",
+            st["problems"]["credo"]["last"]
+        ));
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut b, notes));

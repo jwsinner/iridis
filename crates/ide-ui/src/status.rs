@@ -249,6 +249,8 @@ impl StatusBar {
             "warm": self.warm.as_ref().map(|(t, _)| t.to_string()),
             "lint": self.lint.as_ref().map(|(t, _)| t.to_string()),
             "vim": self.vim.as_ref().map(|v| v.mode),
+            "vim_cmdline": self.vim.as_ref().and_then(|v| v.cmdline.as_ref()).map(|(p, t)| format!("{p}{t}")),
+            "vim_showcmd": self.vim.as_ref().map(|v| v.showcmd.clone()),
         })
     }
 

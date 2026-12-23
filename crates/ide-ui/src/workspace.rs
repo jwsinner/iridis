@@ -311,6 +311,9 @@ pub struct Workspace {
     first_render: bool,
     /// The editor-area view drawn last (ADR 0623: focus check when it changes).
     drawn_aux: Option<EntityId>,
+    /// A palette command opened a dialog with a file open: when the dialog gives focus back
+    /// to the workspace root, the editor takes it (ADR 0956).
+    dialog_refocus: bool,
     window: AnyWindowHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -662,6 +665,7 @@ impl Workspace {
             name_op: None,
             first_render: true,
             drawn_aux: None,
+            dialog_refocus: false,
             window: window.window_handle(),
             focus: cx.focus_handle(),
             _subs: subs,
@@ -768,8 +772,14 @@ impl Workspace {
         let restore_later = pf.is_none() && saved.is_none();
         let layout = saved.as_ref().map(|s| s.layout.clone()).unwrap_or_default();
         let mut entries = Vec::new();
+        // The saved groups only for the saved tabs: files named on the command line replace
+        // them (B-06), and the layout would show those half-placed (ADR 0953).
+        let mut groups_layout = String::new();
         if let Some(s) = saved {
-            entries = s.entries;
+            if session_flow::groups_apply(&s.tabs, &root, &tabs) {
+                entries = s.entries;
+                groups_layout = layout.clone();
+            }
             self.editors.update(cx, |e, _| e.set_restore_views(s.views));
         }
         self.editors
@@ -781,7 +791,7 @@ impl Workspace {
             let file = pf.as_mut().and_then(|p| p.file.take());
             let shown = self.editors.update(cx, |e, cx| {
                 // Before the files load: the first frame has the groups (B-08).
-                e.set_restore_groups(&layout, entries);
+                e.set_restore_groups(&groups_layout, entries);
                 e.restore(tabs, active, file, window, cx)
             });
             if let Some((path, text)) = shown {
@@ -1624,6 +1634,11 @@ impl Workspace {
                     if this.aux.is_none() && this.focus.is_focused(window) {
                         this.editors.update(cx, |e, cx| e.focus_active(window, cx));
                     }
+                    // A dialog the command opened (Import from Neovim…, a confirmation)
+                    // hands focus back to where the command was dispatched from, the
+                    // workspace root, when it closes: the editor gets it then (ADR 0956).
+                    this.dialog_refocus =
+                        window.has_active_dialog(cx) && !this.editors.read(cx).is_empty();
                 });
             }
         }
@@ -1894,6 +1909,23 @@ impl Render for Workspace {
         // focus, so no shortcut reached the workspace (F-03a, ADR 0623).
         if window.focused(cx).is_none() {
             window.focus(&self.focus.clone(), cx);
+        }
+        // A palette command's dialog closed and gave focus back to the workspace root: the
+        // editor takes it (ADR 0956). Checked here: the frame after a dialog closes renders
+        // the workspace, and focus events do not reach an inactive window.
+        if self.dialog_refocus {
+            let dialog = window.has_active_dialog(cx);
+            if back_to_editor(
+                true,
+                dialog,
+                self.aux.is_some(),
+                self.focus.is_focused(window),
+            ) {
+                self.editors.update(cx, |e, cx| e.focus_active(window, cx));
+            }
+            if !dialog {
+                self.dialog_refocus = false;
+            }
         }
         // A replaced view can keep its focus handle alive (the workspace owns many of
         // them) while it is no longer drawn: check after the frame that shows the new one.
@@ -2772,5 +2804,29 @@ pub(crate) fn resident_memory_mib() -> Option<f64> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         None
+    }
+}
+
+/// Whether the editor takes focus from the workspace root: a palette command opened a dialog
+/// with a file open (`pending`), the dialog has closed, no view covers the editor area and
+/// focus went back to the root, not somewhere the dialog sent it (ADR 0956).
+fn back_to_editor(pending: bool, dialog_open: bool, aux_open: bool, root_focused: bool) -> bool {
+    pending && !dialog_open && !aux_open && root_focused
+}
+
+#[cfg(test)]
+mod dialog_focus_tests {
+    use super::back_to_editor;
+
+    #[test]
+    fn focus_goes_back_to_the_editor_only_after_the_palette_dialog() {
+        // Import from Neovim… closed: the editor types again.
+        assert!(back_to_editor(true, false, false, true));
+        // Still open, no dialog from the palette, a view over the editor area, or focus
+        // already elsewhere (the dialog opened a panel): left alone.
+        assert!(!back_to_editor(true, true, false, true));
+        assert!(!back_to_editor(false, false, false, true));
+        assert!(!back_to_editor(true, false, true, true));
+        assert!(!back_to_editor(true, false, false, false));
     }
 }

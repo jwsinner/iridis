@@ -340,6 +340,14 @@ impl RuntimeView {
             .into_any_element()
     }
 
+    /// The SUPERVISION tab's mode and the graph, for the journey probe (ADR 0950).
+    pub fn journey_graph(&self, cx: &App) -> serde_json::Value {
+        serde_json::json!({
+            "on": self.graph_on,
+            "graph": self.graph.as_ref().map(|(g, _)| g.read(cx).journey_json()),
+        })
+    }
+
     /// Trust or the toolchain changed.
     pub fn set_runnable(
         &mut self,

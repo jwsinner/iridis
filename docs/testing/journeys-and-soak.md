@@ -5,8 +5,8 @@ user would see, and they also check the disk, git and the process table.
 
 | Command | What it does | Time |
 |---|---|---|
-| `cargo xtask journeys` | Scripted user journeys (below) and a redaction scan | ~3 min |
-| `cargo xtask crash` | Kills the IDE, Expert or the app VM mid-work, restarts, checks | ~1–2 min |
+| `cargo xtask journeys` | Scripted user journeys (below) and a redaction scan | ~6 min |
+| `cargo xtask crash` | Kills the IDE, Expert or the app VM mid-work, restarts, checks | ~2 min |
 | `cargo xtask soak --hours 2` | Hours of edits, test runs, searches and refreshes against a leak threshold | as asked |
 
 **Common options:**
@@ -36,7 +36,10 @@ state. A failed journey also leaves `failure.png` (Linux, needs ImageMagick `imp
   - tests;
   - the run and its reload badge;
   - owned processes;
-  - notices.
+  - notices;
+  - since hardening batch B (ADR 0950), the alpha features' views: editor groups, blame,
+    Problems, the suspect card, the readable console and RUN dock, the graph, CHANGES,
+    the Phoenix view, Vim's command line, the keys sheet and confirmations.
 - **Checks** come from both the probe and the outside:
   - files on disk byte for byte;
   - `git status`;
@@ -46,7 +49,9 @@ state. A failed journey also leaves `failure.png` (Linux, needs ImageMagick `imp
   `git init`. `IRIDIS_DATA_DIR` is per run.
 - **No network.** Hex answers come from `IRIDIS_HEX_RECORDED` and a local Hex repository
   built by `crates/ide-hex/tests/support/fake_hex.exs`, served by the harness. The phoenix
-  fixtures use `HEX_OFFLINE=1` and the `~/.hex` cache. hex.pm is never contacted.
+  fixtures use `HEX_OFFLINE=1` and the `~/.hex` cache. hex.pm is never contacted. The
+  local repository's environment sets `HEX_OFFLINE=0` and `HEX_MIRROR` to itself, so the
+  suite also passes when the shell exports `HEX_OFFLINE=1` (ADR 0958).
 - **Owned processes only.** Crash cases kill by pid the IDE, or a descendant of the IDE
   found in the process table.
 
@@ -64,17 +69,28 @@ state. A failed journey also leaves `failure.png` (Linux, needs ImageMagick `imp
 | `new-project` | open an empty folder untrusted; New Project (Mix) in it; search jason in PACKAGES, Preview, Add; a test using Jason; Run All Tests; Run in IEx; edit; save; Recompile; Stop; `git init`, `add` and `commit` in the TERMINAL | `mix.exs` and `mix.lock` hold jason 1.4.5 (local Hex); tests pass; no "loaded the change" before the edit, one after Recompile; nothing left after Stop; the commit holds the files; the status bar finds the new repository |
 | `big-project` | phoenix-with-deps, trusted from the dialog; Find in Project; Rename Module (Shift+F6) `Hexpm.Accounts.Organizations` to `Hexpm.Accounts.Teams`; Apply; Undo; Format Document | every reference renamed, the file moved and its tab following it; Undo leaves `git status` clean; the formatted text lands on disk and only that file changed |
 | `runtime-view` | otp fixture: Run; Show Runtime; PROCESSES; filter; select; Inspect State; Refresh; Stop | the tree and the table fill; the inspector shows state; no "reloaded" badge on a fresh run; no owned process left |
-| `redaction` | scans every run's data directory and logs | no seeded canary anywhere (ADR 0624) |
+| `vim-mode` | library fixture; Toggle Vim Mode; `:5`, `dd`, `u`, `A` and `.`, `uu`, `:w`, `/`; Import from Neovim… reading a scratch `init.lua`; `o`, `jk` | normal mode after `u` (ADR 0952); one undo step per change; `:w` writes the buffer; keymap.txt holds the import block; the editor has the keyboard after the dialog (ADR 0956); the imported `jk` leaves insert mode without a restart |
+| `learn-elixir` | empty folder, untrusted; New Project → Learn Elixir (Phoenix exercise off); Show Tests; `?`; Run All Tests; solve exercise 1; Run All Tests | the project opens trusted with README.md and exercise 1; the strip starts at 0 solved and ends at 1; `?` in TESTS opens the workspace's keys, not the editor's; Ctrl+K Ctrl+S in the editor opens the editor's (ADR 0957 was found here) |
+| `editor-groups` | Split Right; type; undo; Split Down; Pin Tab; Close Other Tabs; Move Tab to Group Right; close a group's tabs; quit; start with the folder alone | both views show each keystroke and one undo restores both; the pin survives Close Other Tabs; an emptied group closes; the layout and pins come back (ADR 0953) |
+| `supervision-graph` | otp fixture: Run; Show Runtime; Graph; search `vault`; Enter; Escape; Up; Workers only | the match lit and the rest dimmed; Enter selects it; Escape clears the search and keeps the selection; Up moves it; the filter applies. Behaviour only (batch A owns the details pane and links) |
+| `readable-output` | an app that logs 3,000 lines, crashes a GenServer whose state holds a secret-named field, raises deep in Enum; Run; Show Console; Errors Only; Raw; Pause | every flood line counted; the crash card's state shows `**masked**`, never the value; frames folded; Errors Only hides the flood; Raw and back; Pause and Resume; nothing left after Stop |
+| `git-workflow` | library fixture with a local bare remote; two hunks in one file and one in another; Stage Hunk; Commit; Amend; Toggle Blame; Create Branch; Switch Branch; Push; a commit from elsewhere; Pull; Git Log | only the staged hunk is committed, by the journey's generic identity; Amend replaces the message; blame shows commits and an edited line as not committed (behaviour only); push and pull reach and come from the bare remote; the unstaged change survives the pull |
+| `credo` | lint_demo with deps from the Hex cache; save; Apply Suggested Fix; undo; delete the line; Run Credo | IoInspect in Problems at its line; the status names Credo's result; the fix inserts the disable comment and one undo removes it; the entry goes with the line; the project run ends with no issues |
+| `phoenix-view` | phoenix fixture, untrusted then trusted; Show Routes; filter; click a route; F12 on `<.header>`; an undefined attribute; Show Schemas; Roll Back One…; Cancel | routes from the source; the click opens the action; F12 opens `def header`; the attribute warning under Phoenix and gone after undo; the schema listed; the confirmation names `mix ecto.rollback --step 1` and Cancel runs nothing |
+| `go-to-suspect` | library fixture plus O-02's corpus files; Run Tests in Current File; F4; Run in IEx; delete an `end`; save; Recompile in IEx; F4; Enter; Apply; undo; redo | the FunctionClauseError card: certain, both clauses, Add a clause; the "Recompile failed" banner; Insert `end` first; the preview leaves the file alone; Apply restores it; one undo and one redo |
+| `redaction` | scans every run's data directory and logs; the alpha journeys also read their views' text from the probe | no seeded canary anywhere (ADR 0624); no environment canary in Problems, the suspect card, CHANGES or the console (ADR 0954) |
 
 ## Crash cases
 
 | Case | Kill | Then |
 |---|---|---|
-| `mid-edit` | the IDE, 2.5 s after unsaved typing | project unchanged; all owned processes reaped; the restart offers Restore; the text comes back unsaved; Save writes it |
+| `mid-edit` | the IDE, 2.5 s after unsaved typing (the fixture's dependencies fetched first, offline, so Expert writes no `mix.lock` of its own; ADR 0959) | project unchanged; all owned processes reaped; the restart offers Restore; the text comes back unsaved; Save writes it |
 | `kill-expert` | Expert, while text is unsaved | text intact; Expert restarts with a new pid and is ready; Save works |
 | `kill-runtime-vm` | the app's `beam.smp`, which hosts the runtime helper | the run shows it exited; Run attaches again; Stop leaves nothing |
 | `mid-generate` | the IDE while `mix phx.gen.live` runs in the scratch copy | project byte-identical; reaped; after a restart Preview runs again and Apply writes the files |
 | `mid-fetch` | the IDE while Mix downloads a tarball the local Hex server stalls | `mix.exs` holds the whole edit; `mix.lock` untouched; reaped; Mix: Get Dependencies fetches it after the restart |
+| `mid-commit` | the IDE while git runs a slow pre-commit hook of a Commit from CHANGES | reaped, the hook included; HEAD unchanged; the change still staged; no `index.lock` left; after a restart CHANGES shows it staged and Commit makes the commit |
+| `mid-credo` | the IDE while `mix credo` checks the project (dependencies compiled) | reaped; project byte-identical; after a restart Run Credo finds the issue again |
 
 ## The soak
 
@@ -176,6 +192,53 @@ The negative RSS slope comes from the host evicting the debug binary's file page
 memory pressure. On a busy machine, read the anonymous series beside RSS.
 
 The 2-hour run has not been done here.
+
+## Results (hardening batch B, 2026-12-23, Linux, debug build under Xvfb)
+
+Every run used `iridis-linux-run:spike` with `HEX_OFFLINE=1` exported (ADR 0958). The
+journeys and the crash cases ran at the same time, beside other agents' builds. Loads are
+the one-minute averages at the end of each run.
+
+**Final round, after the last fix:** three full runs of each command; every journey and
+crash case passed 3 of 3.
+
+| Journey | Times (s) |
+|---|---|
+| failure-cockpit | 30, 28, 32 |
+| new-project | 30, 26, 25 |
+| big-project | 17, 29, 29 |
+| runtime-view | 8, 5, 7 |
+| vim-mode | 11, 9, 9 |
+| editor-groups | 15, 13, 14 |
+| learn-elixir | 29, 24, 24 |
+| supervision-graph | 9, 6, 6 |
+| readable-output | 14, 13, 13 |
+| git-workflow | 28, 27, 27 |
+| credo | 17, 22, 23 |
+| phoenix-view | 14, 16, 16 |
+| go-to-suspect | 35, 63, 63 (Expert and the IEx recompile under load) |
+| redaction | pass ×3 |
+
+Journeys load: 22, 28, 29.
+
+| Crash case | Times (s) |
+|---|---|
+| mid-edit | 8, 6, 7 |
+| kill-expert | 15, 6, 17 |
+| kill-runtime-vm | 7, 5, 7 |
+| mid-generate | 40, 34, 43 |
+| mid-fetch | 11, 10, 11 |
+| mid-commit | 9, 8, 10 (`index.lock` never left) |
+| mid-credo | 14, 12, 25 |
+| redaction | pass ×3 |
+
+Crash load: 37, 32, 53. Between 9 and 24 owned processes were running at each kill, and
+all of them were reaped.
+
+**The round before** (three runs each, load 11–67) passed everything except one run each
+of `learn-elixir` and `mid-edit`. Both were harness races, fixed at their cause (ADR 0959).
+An earlier, aborted round failed `new-project` and `mid-fetch`, because an exported
+`HEX_OFFLINE=1` reached the local Hex repository's Mix (ADR 0958).
 
 ## Platforms
 

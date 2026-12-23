@@ -584,6 +584,7 @@ impl Workspace {
         let command = cmd.display();
         let this = cx.entity().downgrade();
         log::info!("phoenix: confirm {command}");
+        crate::journey::shown("confirm", &format!("{title} | {command} | {effect}"));
         window.open_dialog(cx, move |dialog: Dialog, _, cx| {
             let p = *crate::design::colors(cx);
             let mono = cx.theme().mono_font_family.clone();

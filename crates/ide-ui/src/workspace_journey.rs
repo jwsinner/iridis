@@ -95,12 +95,14 @@ impl Workspace {
         let active = editors.active().map(|t| {
             let text = editors.text_of(&t.path).unwrap_or_default();
             let cursor = editors.cursor_line(cx).map(|(_, l)| l);
+            let col = t.state.read(cx).cursor_position().character;
             serde_json::json!({
                 "path": t.path,
                 "dirty": t.dirty,
                 "len": text.len(),
                 "text": (text.len() <= TEXT_LIMIT).then_some(text),
                 "cursor_line": cursor,
+                "cursor_col": col,
             })
         });
         let aux = self.aux.as_ref().map(|a| match a {
@@ -163,8 +165,47 @@ impl Workspace {
             let (files, lines) = p.read(cx).journey_counts();
             serde_json::json!({ "files": files, "lines": lines })
         });
+        // Hardening batch B (ADR 0950): the alpha features' views, as a user reads them.
+        let groups = editors.journey_groups(cx);
+        let blame = editors.journey_blame();
+        let problems = self.lsp_ui.problems.read(cx).journey_json();
+        let suspect = self.suspect_ui.journey_json(cx);
+        let console = self.runtime.console.read(cx);
+        let recompile_banner = console.failed_text().map(str::to_owned);
+        let console_raw = console.readable().read(cx).is_raw();
+        let console_model = console.readable().read(cx).model().clone();
+        let console_readable = crate::readable::model::lock(&console_model).journey_json();
+        let run_dock = self
+            .tests_ui
+            .dock
+            .read(cx)
+            .readable_model(cx)
+            .map(|m| crate::readable::model::lock(&m).journey_json());
+        let view = match &self.aux {
+            Some(Aux::Readable { view, title, .. }) => {
+                let m = view.read(cx).model().clone();
+                let r = crate::readable::model::lock(&m).journey_json();
+                Some(serde_json::json!({ "readable": r, "title": title.as_ref() }))
+            }
+            Some(Aux::Phoenix { view }) => Some(view.read(cx).journey_json()),
+            Some(Aux::FixPreview { view, .. }) => Some(view.read(cx).journey_json()),
+            Some(Aux::Runtime { view, .. }) => Some(view.read(cx).journey_graph(cx)),
+            _ => None,
+        };
+        let changes = self.git.changes.read(cx).journey_json(cx);
         let tests = self.tests_ui.service.read(cx);
         serde_json::json!({
+            "groups": groups,
+            "blame": blame,
+            "problems": problems,
+            "suspect": suspect,
+            "recompile_banner": recompile_banner,
+            "console_readable": console_readable,
+            "console_raw": console_raw,
+            "run_dock": run_dock,
+            "view": view,
+            "changes": changes,
+            "shown": crate::journey::shown_json(),
             "root": self.root,
             "trusted": self.trust_ui.trusted,
             "trust_dialog": self.trust_ui.dialog_open,

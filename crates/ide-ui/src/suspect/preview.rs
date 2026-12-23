@@ -73,6 +73,18 @@ impl Focusable for FixPreview {
 }
 
 impl FixPreview {
+    /// The preview as the journey probe reports it (ADR 0950): the fix, whether its diff is
+    /// ready, and why it was refused.
+    pub fn journey_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "title": self.offer.title,
+            "ready": self.ready.as_ref().map(|r| r.rows.len()),
+            "error": self.error.as_ref().map(|e| e.as_ref()),
+        })
+    }
+}
+
+impl FixPreview {
     /// The preview of `offer` (its edits are diffed on a worker).
     pub fn new(offer: Offer, explanation: Option<Explanation>, cx: &mut Context<Self>) -> Self {
         let files: Vec<PreviewFile> = match &offer.action {
