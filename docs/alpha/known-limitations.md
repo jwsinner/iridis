@@ -7,7 +7,6 @@ This page lists what the alpha does not do yet, what has only been checked on Li
 ## Not in the alpha yet
 
 - Regression: held callers not released after resume on Phoenix; Watches layout [DBG-14]
-- Editor split groups [B-08]
 - Interactive supervision graph [E-06]
 - Readable output: errors, crash reports and logs without the flood [O-01]
 - Actionable errors: jump to the suspect line, offer the fix [O-02]
@@ -32,6 +31,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Vim mode: modal editing that a Neovim user accepts [V-01]
 - Bring your Neovim: import mappings, leader and options [V-02]
 - New to Elixir: learn while you work [N-01]
+- Editor split groups [B-08]
 - Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 - Debug protocol and host session (`ide-debug`) [DBG-03]
 - Stepping: over, into, out, run to cursor, across processes [DBG-04]
@@ -72,6 +72,15 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 - The Problems panel shows no explanations yet; only the popover and TEST RESULTS do.
 - `?` is not bound inside the editor. V-01's normal mode decides there.
+
+### Editor split groups [B-08]
+
+- No relative line numbers (gpui-kit draws absolute numbers only) and no zen mode.
+- Vim mode has no `<C-w>` resize-by-count (`+ - < > _ |`) or window moves (`H J K L`).
+- Neovim's `set number`/`wrap` options are still shown, not imported as the new toggles.
+- Mirrors show the owner's gutter and git bars, but not its squiggles, bracket-pair frames or inline values. Hover and completion work in the focused group only.
+- Events that notify the whole editor area (opening a file, new diagnostics, a tab turning dirty) repaint every group once.
+- An older build that reads a split session opens each file once, in one group.
 
 ### End-to-end journeys, soak and crash recovery [F-03a]
 

@@ -862,6 +862,38 @@ make a good test. Without Neovim, use step 6.
    `NVIM_APPNAME=nvim-hang`, and import. After 10 seconds the report says Neovim did not
    finish, and Iridis reads init.lua instead.
 
+## Editor groups (B-08)
+
+1. Open a Phoenix controller and press ⌃⌘\ (or run **Split Editor Right**). A second
+   group opens on the right with the same file. Only the focused group's active tab has the
+   accent underline. Click into each group: each has its own cursor and scroll position.
+2. Type in one group. The other shows each keystroke. ⌘Z undoes in either group, one
+   step per change, as with one view.
+3. Run **Split Editor Down** (⌘K ⌘\) for a third group. Press ⌘K and an arrow key
+   to move focus, and ⌘1, ⌘2 and ⌘3 to jump to a group.
+4. Drag a divider. It highlights under the pointer. Double-click it to make the groups equal
+   again, or run **Reset Group Sizes**.
+5. Drag a tab onto another group. Over an edge, the half that will become a new group lights
+   up; over the middle, the whole group does. Drop it. ⌃⌘← and ⌃⌘→ move the tab to the group
+   on that side.
+6. Right-click a tab. Check Close Other Tabs, Close Tabs to the Left and to the Right, Pin
+   Tab, Split Right and Split Down. A pinned tab moves to the front, shows a pin, and the
+   close commands keep it.
+7. Close a group's last tab. The group closes and its neighbour takes the space.
+8. With three groups open, quit (⌘Q) and reopen the project. The groups, their tabs and
+   their sizes come back.
+9. In a group, go to the definition (F12) of a call into another file. It opens in that
+   group, unless another group already shows the file; then that group is focused.
+10. In Vim mode, `:vsp` and `:sp` split, `Ctrl-w h/j/k/l` move between groups, `Ctrl-w w`
+    cycles, `Ctrl-w q` closes the view, `Ctrl-w o` closes the other groups and `Ctrl-w =`
+    makes them equal.
+11. Run **Toggle Line Numbers**, **Toggle Whitespace**, **Toggle Indent Guides**, **Toggle
+    Inline Diagnostics** and **Toggle Soft Wrap**. Each applies to every group at once, and
+    is kept after a restart.
+
+- Screenshots from Linux: `img/b08-two-groups-*.png` and `img/b08-three-groups-*.png` (both
+  themes), `img/b08-tab-drag-dark.png` (the drop preview) and `img/b08-after-drop-dark.png`.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

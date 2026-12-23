@@ -1,7 +1,7 @@
 # Neovim user? Start here
 
 > **Status:** draft for the founder's review (N-01, ADR 0702; Vim mode rows updated by
-> V-01, the Neovim import by V-02). Keys marked *Vim mode* need Vim mode turned on
+> V-01, the Neovim import by V-02, splits by B-08). Keys marked *Vim mode* need Vim mode turned on
 > (below). Everything else works in this build.
 
 Iridis is an Elixir IDE with the usual IDE keys by default. This page maps the things
@@ -71,6 +71,17 @@ Iridis runs Expert (the Elixir language server) for you. It needs no setup.
 
 Keys typed in the terminal go to the shell, `?` included.
 
+## Windows and splits
+
+| Neovim | In Iridis |
+|---|---|
+| `:vsp`, `:sp`, `<C-w>v`, `<C-w>s` | **Split Editor Right**: Ctrl+\ (⌃⌘\). **Split Editor Down**: Ctrl+K Ctrl+\ (⌘K ⌘\). In Vim mode, the Vim keys and commands too. Each split is an editor group with its own tabs; a file open in two groups shares its text and undo. |
+| `<C-w>h/j/k/l`, `<C-w>w` | **Focus Group Left/Right/Above/Below**: Ctrl+K and an arrow (⌘K and an arrow), or Ctrl+1/2/3 (⌘1/2/3). The Vim keys in Vim mode. |
+| `<C-w>q`, `<C-w>o`, `<C-w>=` | Close the tab (the group closes with its last tab), **Close Other Groups**, **Reset Group Sizes** (or double-click a divider) |
+| `<C-w>H/J/K/L` (move a window) | **Move Tab to Group Left/Right**: Ctrl+Alt+Left/Right (⌃⌘←/→), or drag the tab to a group or an edge |
+| bufferline's close others / left / right, pin | **Close Other Tabs**, **Close Tabs to the Left/Right**, **Pin Tab**: in the palette and the tab's right-click menu |
+| `:set number!`, `:set list!`, `:set wrap!` | **Toggle Line Numbers**, **Toggle Whitespace**, **Toggle Soft Wrap**, plus **Toggle Indent Guides** and **Toggle Inline Diagnostics**. Kept after a restart. There is no relative line number toggle yet. |
+
 ## The space leader
 
 In Vim mode, Space is the leader, with LazyVim's defaults: `<leader>ff` files,
@@ -121,10 +132,12 @@ Options: `shiftwidth`, `ignorecase`/`smartcase`, `hlsearch`, `incsearch`, `wraps
 `clipboard` and `timeoutlen` come over as `set` lines. `number`, `relativenumber`, `wrap`,
 `tabstop`, `expandtab`, `scrolloff` and `cursorline` are shown with what Iridis does instead.
 
-On a stock LazyVim, 71 of its 162 leader keys land on an Iridis action (48 exact and 23
-nearest), and 6 more come over as keys. The rest need features Iridis does not have yet:
-UI toggles, notifications, git blame and staging, bufferline's tab commands and some
-pickers. The report lists each one.
+On a stock LazyVim, 86 of its 162 leader keys land on an Iridis action (60 exact and 26
+nearest), and 3 more come over as keys. The window keys (`<leader>-`, `<leader>|`,
+`<leader>wd`), bufferline's tab commands and the line number, wrap, whitespace, indent and
+diagnostics toggles are now actions. The rest need features Iridis does not have yet: other
+UI toggles, notifications, git blame and staging, and some pickers. The report lists each
+one.
 
 ## New to Elixir too?
 

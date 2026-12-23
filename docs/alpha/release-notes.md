@@ -66,6 +66,13 @@ a keymap you can edit. When you reopen a project, its tabs and cursors come back
   text objects (`ie`/`ae` for `do … end` blocks); `gd`, `gr`, `K`, `]d`/`[d` and a
   Space leader in the LazyVim style. Your own `nmap`/`imap` lines go in keymap.txt.
   Details: [vim-mode.md](vim-mode.md).
+- **Split editors.** Split right or down (Ctrl+\, ⌃⌘\ on macOS; the tab's right-click
+  menu; or drag a tab to an edge) into editor groups, each with its own tabs. One file can
+  be open in two groups, each with its own cursor and scroll, sharing its text and undo.
+  Ctrl+K and an arrow, or Ctrl+1/2/3, moves focus; drag the dividers to resize. The layout
+  comes back when you reopen the project. In Vim mode, `:sp`, `:vsp` and `Ctrl-w` work on
+  the groups. Also new: Close Other Tabs, Close Tabs to the Left/Right, Pin Tab, and
+  toggles for line numbers, whitespace, indent guides, inline diagnostics and soft wrap.
 - **Import from Neovim.** Bring your Neovim mappings, leader and options. Iridis runs
   your Neovim headless, with your consent, downloads blocked and a 10-second limit, or reads
   your init.lua without running anything. You tick what to keep, and it goes into keymap.txt

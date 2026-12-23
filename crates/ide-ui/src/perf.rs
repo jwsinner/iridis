@@ -102,6 +102,21 @@ pub fn terminal_driver() -> Option<&'static std::path::Path> {
     .as_deref()
 }
 
+/// `IRIDIS_PERF_GROUPS=<n>` (B-08, ADR 0784): once the first file is visible, the editor
+/// is split until it has `n` groups (each new one to the right, showing the active file).
+/// A warm `perf-e2e` scenario's warm-up run saves that layout, so the measured runs
+/// restore a split (`ttw.s1` with a restored split layout); they already have `n` groups,
+/// so nothing more is split.
+pub fn groups() -> Option<usize> {
+    static N: OnceLock<Option<usize>> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("IRIDIS_PERF_GROUPS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| (2..=4).contains(n))
+    })
+}
+
 /// `IRIDIS_PERF_APP=1`: the `s2f.app` driver (C-10, ADR 0472). Once the folder is trusted,
 /// its toolchain usable and the file visible, the app fetches dependencies if `deps/` is
 /// missing (through the job queue), starts an instrumented Run (`mix phx.server` on the

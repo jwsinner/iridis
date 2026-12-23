@@ -1,10 +1,10 @@
 # >>> Imported from Neovim (Import from Neovim…). Re-importing replaces this block; your own lines below it win.
-# Neovim 0.13.0 · lazy.nvim · 32 plugins · 95 mapped to actions, 12 as keys, 0 options
+# Neovim 0.13.0 · lazy.nvim · 32 plugins · 114 mapped to actions, 5 as keys, 0 options
 let mapleader = ' '
 # Buffers · LazyVim
 nmap <leader>, QuickOpen
 # Split Window Below · init.lua
-nnoremap <leader>- <C-w>s
+nmap <leader>- SplitDown
 # Grep (Root Dir) · LazyVim
 nmap <leader>/ FindInProject
 # Find Files (Root Dir) · LazyVim
@@ -17,6 +17,12 @@ nmap <leader><Tab>[ PreviousTab
 nmap <leader><Tab>] NextTab
 # Close Tab · init.lua
 nmap <leader><Tab>d CloseTab
+# First Tab · init.lua
+nmap <leader><Tab>f FirstTab
+# Last Tab · init.lua
+nmap <leader><Tab>l LastTab
+# Close Other Tabs · init.lua
+nmap <leader><Tab>o CloseOtherTabs
 # Buffer Keymaps (which-key) · LazyVim
 nmap <leader>? KeysForThisView
 # Explorer Snacks (cwd) · init.lua
@@ -25,8 +31,18 @@ nmap <leader>E ToggleNavigator
 nmap <leader>K ShowHover
 # Delete Buffer and Window · init.lua
 nmap <leader>bD CloseTab
+# Delete Non-Pinned Buffers · init.lua
+nmap <leader>bP CloseOtherTabs
 # Delete Buffer · LazyVim
 nmap <leader>bd CloseTab
+# Delete Buffers to the Left · init.lua
+nmap <leader>bl CloseTabsToLeft
+# Delete Other Buffers · LazyVim
+nmap <leader>bo CloseOtherTabs
+# Toggle Pin · init.lua
+nmap <leader>bp PinTab
+# Delete Buffers to the Right · init.lua
+nmap <leader>br CloseTabsToRight
 # Source Action · LazyVim (LSP)
 nmap <leader>cA RefactorThis
 # Format Injected Langs · conform.nvim (LazyVim)
@@ -141,12 +157,20 @@ nmap <leader>uC ToggleTheme
 nmap <leader>uF ToggleFormatOnSave
 # Toggle Dark Background · snacks.nvim
 nmap <leader>ub ToggleTheme
+# Toggle Diagnostics · snacks.nvim
+nmap <leader>ud ToggleInlineDiagnostics
 # Toggle Auto Format (Global) · snacks.nvim
 nmap <leader>uf ToggleFormatOnSave
+# Toggle Indent Guides · snacks.nvim
+nmap <leader>ug ToggleIndentGuides
+# Toggle Line Numbers · snacks.nvim
+nmap <leader>ul ToggleLineNumbers
 # Redraw / Clear hlsearch / Diff Update · init.lua
 nnoremap <leader>ur :noh<CR>
+# Toggle Wrap · snacks.nvim
+nmap <leader>uw ToggleSoftWrap
 # Delete Window · init.lua
-nnoremap <leader>wd <C-w>c
+nmap <leader>wd CloseTab
 # Location List (Trouble) · init.lua
 nmap <leader>xL ToggleProblems
 # Quickfix List (Trouble) · init.lua
@@ -160,19 +184,19 @@ nmap <leader>xq ToggleProblems
 # Diagnostics (Trouble) · init.lua
 nmap <leader>xx ToggleProblems
 # Split Window Right · init.lua
-nnoremap <leader>| <C-w>v
+nmap <leader>| SplitRight
 # Terminal (Root Dir) · LazyVim
 nmap <C-/> ShowTerminal
 # which_key_ignore · LazyVim
 nmap <C-_> ShowTerminal
 # Go to Left Window · init.lua
-nnoremap <C-h> <C-w>h
+nmap <C-h> FocusGroupLeft
 # Go to Lower Window · init.lua
-nnoremap <C-j> <C-w>j
+nmap <C-j> FocusGroupDown
 # Go to Upper Window · init.lua
-nnoremap <C-k> <C-w>k
+nmap <C-k> FocusGroupUp
 # Go to Right Window · init.lua
-nnoremap <C-l> <C-w>l
+nmap <C-l> FocusGroupRight
 # Save File · init.lua
 nmap <C-s> Save
 xmap <C-s> Save

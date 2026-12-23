@@ -62,6 +62,9 @@ pub use format_flow::set_vim_setting;
 mod generators_flow;
 #[path = "workspace_git.rs"]
 mod git_flow;
+/// Editor groups, tab commands and editor toggles (B-08).
+#[path = "workspace_groups.rs"]
+mod groups_flow;
 #[path = "workspace_hex.rs"]
 mod hex_flow;
 #[path = "workspace_index.rs"]
@@ -701,7 +704,9 @@ impl Workspace {
             .filter(|s| s.folder.as_ref() == Some(&root));
         let restore_later = pf.is_none() && saved.is_none();
         let layout = saved.as_ref().map(|s| s.layout.clone()).unwrap_or_default();
+        let mut entries = Vec::new();
         if let Some(s) = saved {
+            entries = s.entries;
             self.editors.update(cx, |e, _| e.set_restore_views(s.views));
         }
         self.editors
@@ -711,9 +716,11 @@ impl Workspace {
         } else {
             log::info!("restoring {} tab(s)", tabs.len());
             let file = pf.as_mut().and_then(|p| p.file.take());
-            let shown = self
-                .editors
-                .update(cx, |e, cx| e.restore(tabs, active, file, window, cx));
+            let shown = self.editors.update(cx, |e, cx| {
+                // Before the files load: the first frame has the groups (B-08).
+                e.set_restore_groups(&layout, entries);
+                e.restore(tabs, active, file, window, cx)
+            });
             if let Some((path, text)) = shown {
                 self.restored_active(path, text, cx);
             }
@@ -1020,6 +1027,17 @@ impl Workspace {
         self.index_start(cx);
         if crate::perf_edit::active() {
             crate::perf_edit::start(self.editors.clone(), self.window, cx);
+        }
+        if let Some(n) = perf::groups() {
+            // Deferred: this runs inside the window's frame callback.
+            let (editors, window) = (self.editors.clone(), self.window);
+            cx.defer(move |cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        editors.update(cx, |e, cx| e.perf_ensure_groups(n, window, cx))
+                    })
+                    .ok();
+            });
         }
         self.macro_driver_start(cx);
     }
@@ -1950,6 +1968,7 @@ impl Render for Workspace {
             )
             .map(|el| refactor_flow::on_actions(el, cx))
             .map(|el| learn_flow::on_actions(el, cx))
+            .map(|el| groups_flow::on_actions(el, cx))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_command(window, cx)))
             // Formatting commands, like the editor commands below, give the editor its
             // focus back when they come from the palette.

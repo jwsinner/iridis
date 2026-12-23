@@ -110,6 +110,11 @@ impl Workspace {
             out.push_str(&rel);
             out.push('\n');
         }
+        // The editor groups (B-08; ADR 0775): only when split or a tab is pinned.
+        if let Some(line) = self.editors.read(cx).groups_layout_line() {
+            out.push_str(&line);
+            out.push('\n');
+        }
         out
     }
 
@@ -190,6 +195,8 @@ impl Workspace {
                 let active = saved.active.filter(|a| tabs.contains(a));
                 this.editors.update(cx, |e, cx| {
                     e.set_restore_views(saved.views);
+                    // A file outside the folder drops the layout (one group).
+                    e.set_restore_groups(&saved.layout, saved.entries);
                     e.restore(tabs, active, None, window, cx);
                 });
             })

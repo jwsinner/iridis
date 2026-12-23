@@ -7,7 +7,9 @@
 //! picks the keys that insert the selected completion; both by default.
 //! `ui.whats_new_seen <edition>` (F-05a, ADR 0634) records which What's New sheet was shown,
 //! so it opens once per edition. `editor.vim on|off` (V-01, ADR 0683) turns Vim mode on;
-//! off by default.
+//! off by default. The editor toggles (B-08, ADR 0778) are `editor.line_numbers`,
+//! `editor.whitespace`, `editor.indent_guides`, `editor.inline_diagnostics` and
+//! `editor.soft_wrap`, each `on|off`, written only when not the default.
 //!
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
@@ -32,6 +34,68 @@ const KEY_CODE_SIZE: &str = "editor.font_size";
 const KEY_ACCEPT: &str = "editor.completion_accept";
 const KEY_WHATS_NEW: &str = "ui.whats_new_seen";
 const KEY_VIM: &str = "editor.vim";
+const KEY_LINE_NUMBERS: &str = "editor.line_numbers";
+const KEY_WHITESPACE: &str = "editor.whitespace";
+const KEY_INDENT_GUIDES: &str = "editor.indent_guides";
+const KEY_INLINE_DIAGS: &str = "editor.inline_diagnostics";
+const KEY_SOFT_WRAP: &str = "editor.soft_wrap";
+
+/// The editor's view toggles (B-08, ADR 0778): one palette action each, for every editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditorToggles {
+    /// Line numbers in the gutter (on by default).
+    pub line_numbers: bool,
+    /// Spaces and tabs drawn as dots and arrows (off by default).
+    pub whitespace: bool,
+    /// Indent guides (on by default).
+    pub indent_guides: bool,
+    /// Expert's diagnostics underlined in the text, with their hover (on by default). Off,
+    /// the gutter markers and Problems still show them.
+    pub inline_diagnostics: bool,
+    /// Long lines wrap at the editor's width (off by default: ADR 0150).
+    pub soft_wrap: bool,
+}
+
+impl Default for EditorToggles {
+    fn default() -> Self {
+        EditorToggles {
+            line_numbers: true,
+            whitespace: false,
+            indent_guides: true,
+            inline_diagnostics: true,
+            soft_wrap: false,
+        }
+    }
+}
+
+impl EditorToggles {
+    fn keys(&self) -> [(&'static str, bool, bool); 5] {
+        let d = EditorToggles::default();
+        [
+            (KEY_LINE_NUMBERS, self.line_numbers, d.line_numbers),
+            (KEY_WHITESPACE, self.whitespace, d.whitespace),
+            (KEY_INDENT_GUIDES, self.indent_guides, d.indent_guides),
+            (
+                KEY_INLINE_DIAGS,
+                self.inline_diagnostics,
+                d.inline_diagnostics,
+            ),
+            (KEY_SOFT_WRAP, self.soft_wrap, d.soft_wrap),
+        ]
+    }
+
+    fn set(&mut self, key: &str, on: bool) -> bool {
+        match key {
+            KEY_LINE_NUMBERS => self.line_numbers = on,
+            KEY_WHITESPACE => self.whitespace = on,
+            KEY_INDENT_GUIDES => self.indent_guides = on,
+            KEY_INLINE_DIAGS => self.inline_diagnostics = on,
+            KEY_SOFT_WRAP => self.soft_wrap = on,
+            _ => return false,
+        }
+        true
+    }
+}
 
 /// The keys that insert the selected completion (ADR 0590). The other key does what it does
 /// without a menu: Tab indents, Enter starts a new line, and the menu closes.
@@ -202,6 +266,8 @@ pub struct Settings {
     pub whats_new_seen: Option<String>,
     /// Vim mode (V-01). Off by default.
     pub vim: bool,
+    /// The editor toggles (B-08).
+    pub toggles: EditorToggles,
     /// Lines this build does not know, kept verbatim.
     other: Vec<String>,
 }
@@ -248,6 +314,8 @@ impl Settings {
                     s.completion_accept = CompletionAccept::parse(v).unwrap_or_default()
                 }
                 Some((KEY_VIM, v)) if matches!(v.trim(), "on" | "off") => s.vim = v.trim() == "on",
+                Some((k, v))
+                    if matches!(v.trim(), "on" | "off") && s.toggles.set(k, v.trim() == "on") => {}
                 Some((KEY_WHATS_NEW, v)) if !v.trim().is_empty() => {
                     s.whats_new_seen = Some(v.trim().to_owned())
                 }
@@ -320,6 +388,12 @@ impl Settings {
             out.push_str(KEY_VIM);
             out.push_str(" on\n");
         }
+        for (key, v, default) in self.toggles.keys() {
+            if v != default {
+                out.push_str(key);
+                out.push_str(on_off(v));
+            }
+        }
         if let Some(e) = self
             .whats_new_seen
             .as_deref()
@@ -387,6 +461,25 @@ mod tests {
         };
         let back = Settings::parse(&on.to_text());
         assert_eq!(back, on);
+    }
+
+    #[test]
+    fn editor_toggles_round_trip_and_default_writes_nothing() {
+        let d = Settings::default();
+        assert!(d.toggles.line_numbers && d.toggles.indent_guides && d.toggles.inline_diagnostics);
+        assert!(!d.toggles.whitespace && !d.toggles.soft_wrap);
+        assert!(!d.to_text().contains("editor.line_numbers"));
+        let s = Settings::parse(
+            "iridis-settings 1\neditor.line_numbers off\neditor.soft_wrap on\neditor.whitespace maybe\n",
+        );
+        assert!(!s.toggles.line_numbers && s.toggles.soft_wrap && !s.toggles.whitespace);
+        let text = s.to_text();
+        assert!(
+            text.contains("editor.line_numbers off\n") && text.contains("editor.soft_wrap on\n")
+        );
+        // An unknown value is kept as an unknown line, not lost.
+        assert!(text.contains("editor.whitespace maybe\n"));
+        assert_eq!(Settings::parse(&text), s);
     }
 
     #[test]

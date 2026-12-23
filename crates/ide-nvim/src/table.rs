@@ -149,6 +149,7 @@ pub const RULES: &[Rule] = &[
         &["snacks.gitbrowse", "=gbrowse", "gitlinker"],
         miss("Iridis cannot open a file on the git host yet"),
     ),
+    // Tab commands (B-08).
     r(
         &[
             "snacks.bufdelete.other",
@@ -156,20 +157,56 @@ pub const RULES: &[Rule] = &[
             "=bufferlinecloseothers",
             "=%bd|e#",
         ],
-        miss("Iridis has no Close Other Tabs yet"),
+        a("CloseOtherTabs"),
+    ),
+    r(&["=bufferlinecloseleft"], a("CloseTabsToLeft")),
+    r(&["=bufferlinecloseright"], a("CloseTabsToRight")),
+    r(&["=bufferlinetogglepin"], a("PinTab")),
+    r(
+        &["=bufferlinegroupclose ungrouped"],
+        approx(
+            "CloseOtherTabs",
+            "closes the other tabs that are not pinned (this one stays)",
+        ),
     ),
     r(
         &[
             "snacks.bufdelete.invisible",
-            "=bufferlinecloseleft",
-            "=bufferlinecloseright",
             "=bufferlinegroupclose",
-            "=bufferlinetogglepin",
             "=bufferlinepick",
             "=bufferlinemove",
             "=bufferlinesort",
         ],
         miss("bufferline's tab management has no Iridis equivalent"),
+    ),
+    // Editor toggles (B-08), before snacks.toggle's catch-all below.
+    r(
+        &["~toggle line numbers", "=set nu!", "=set number!"],
+        a("ToggleLineNumbers"),
+    ),
+    r(
+        &["~toggle wrap", "~toggle soft wrap", "=set wrap!"],
+        a("ToggleSoftWrap"),
+    ),
+    r(
+        &["~toggle indent guides", "~toggle indent"],
+        a("ToggleIndentGuides"),
+    ),
+    r(&["~toggle whitespace", "=set list!"], a("ToggleWhitespace")),
+    r(
+        &["~toggle diagnostics"],
+        approx(
+            "ToggleInlineDiagnostics",
+            "hides the underlines in the text; the gutter and Problems still show them",
+        ),
+    ),
+    r(
+        &[
+            "~toggle relative number",
+            "=set rnu!",
+            "=set relativenumber!",
+        ],
+        miss("Iridis has no relative line numbers yet"),
     ),
     r(
         &[
@@ -950,7 +987,13 @@ pub const RULES: &[Rule] = &[
     ),
     r(&["=enew", "=tabnew", "=tabedit"], a("NewFile")),
     r(
-        &["=tabonly", "=tabfirst", "=tablast", "=tabmove", "=tabm"],
+        &["=tabfirst", "=tabfir", "=tabrewind", "=tabr"],
+        a("FirstTab"),
+    ),
+    r(&["=tablast", "=tabl"], a("LastTab")),
+    r(&["=tabonly", "=tabo"], a("CloseOtherTabs")),
+    r(
+        &["=tabmove", "=tabm"],
         miss("Iridis has no command for this tab move yet"),
     ),
     r(&["=w", "=write", "=update", "=up", "=w!"], a("Save")),
@@ -1196,14 +1239,7 @@ pub const RULES: &[Rule] = &[
         miss("Neovim's syntax inspector"),
     ),
     r(
-        &[
-            "snacks.toggle",
-            "=set wrap!",
-            "=set nu!",
-            "=set rnu!",
-            "=set spell!",
-            "=set list!",
-        ],
+        &["snacks.toggle", "=set spell!"],
         miss("Iridis has no setting for this toggle yet"),
     ),
     // --- Last resort: what the description says ------------------------------------
@@ -1390,6 +1426,39 @@ fn contains_words(hay: &str, words: &str) -> bool {
     hay.windows(want.len()).any(|w| w == want.as_slice())
 }
 
+/// Window commands a mapping's keys may be (after `<C-w><C-h>` became `<C-w>h`), as the
+/// editor-group actions they are (B-08; ADR 0782): `<leader>|` → `<C-w>v` lands on Split
+/// Editor Right.
+pub const WINDOW: &[(&str, &str, Option<&str>)] = &[
+    ("<C-w>v", "SplitRight", None),
+    ("<C-w>s", "SplitDown", None),
+    ("<C-w>S", "SplitDown", None),
+    ("<C-w>h", "FocusGroupLeft", None),
+    ("<C-w>j", "FocusGroupDown", None),
+    ("<C-w>k", "FocusGroupUp", None),
+    ("<C-w>l", "FocusGroupRight", None),
+    (
+        "<C-w>c",
+        "CloseTab",
+        Some("closes the group's tab; the group closes with its last tab"),
+    ),
+    (
+        "<C-w>q",
+        "CloseTab",
+        Some("closes the group's tab; the group closes with its last tab"),
+    ),
+    ("<C-w>o", "CloseOtherGroups", None),
+    ("<C-w>=", "ResetGroupSizes", None),
+];
+
+/// The editor-group action for keys that are one window command: (action, approximation).
+pub fn window_action(keys: &str) -> Option<(&'static str, Option<&'static str>)> {
+    WINDOW
+        .iter()
+        .find(|(k, _, _)| *k == keys)
+        .map(|(_, a, why)| (*a, *why))
+}
+
 /// Every action the table names (ide-ui checks each one exists).
 pub fn actions() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = RULES
@@ -1399,6 +1468,7 @@ pub fn actions() -> Vec<&'static str> {
             _ => Vec::new(),
         })
         .flatten()
+        .chain(WINDOW.iter().map(|(_, a, _)| *a))
         .collect();
     v.sort_unstable();
     v.dedup();

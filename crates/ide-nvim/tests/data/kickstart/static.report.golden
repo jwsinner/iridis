@@ -1,6 +1,6 @@
 Neovim import report
 Source: init.lua (read without Neovim)
-Mappings: 26 mapped to an action, 4 imported as keys, 19 skipped
+Mappings: 30 mapped to an action, 0 imported as keys, 19 skipped
 Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 1 select/terminal mode only, 0 options at Neovim's default
 
 ## Leader and options
@@ -42,6 +42,10 @@ Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 1 s
       same as Iridis's default
 [x] nx   <leader>sw  → FindInProject  "[S]earch current [W]ord"  (init.lua:559)
       ≈ Find in Project: type or paste the word (it does not search the word under the cursor yet)
+[x] n    <C-h>  → FocusGroupLeft  "Move focus to the left window"  (init.lua:232)
+[x] n    <C-j>  → FocusGroupDown  "Move focus to the lower window"  (init.lua:234)
+[x] n    <C-k>  → FocusGroupUp  "Move focus to the upper window"  (init.lua:235)
+[x] n    <C-l>  → FocusGroupRight  "Move focus to the right window"  (init.lua:233)
 [x] n    [c  → PreviousChange  "Jump to previous git [c]hange"  (init.lua:374)
       same as Iridis's default
 [x] n    ]c  → NextChange  "Jump to next git [c]hange"  (init.lua:366)
@@ -55,10 +59,6 @@ Left out: 0 Neovim defaults, 0 plugin-internal (<Plug>), 0 which-key groups, 1 s
 [x] n    grr  → FindReferences  "[G]oto [R]eferences"  (init.lua:575)
 
 ## Imported as keys
-[x] n    <C-h>  keys <C-w>h  "Move focus to the left window"  (init.lua:232)
-[x] n    <C-j>  keys <C-w>j  "Move focus to the lower window"  (init.lua:234)
-[x] n    <C-k>  keys <C-w>k  "Move focus to the upper window"  (init.lua:235)
-[x] n    <C-l>  keys <C-w>l  "Move focus to the right window"  (init.lua:233)
 
 ## Skipped
 [ ] n    <leader>/  skipped: Iridis has no fuzzy search in the current file; use / in Vim mode  "[/] Fuzzily search in current buffer"  (init.lua:602)

@@ -106,8 +106,10 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.format.on_save = s.format_on_save;
-                this.editors
-                    .update(cx, |e, _| e.set_completion_accept(s.completion_accept));
+                this.editors.update(cx, |e, cx| {
+                    e.set_completion_accept(s.completion_accept);
+                    e.set_toggles(s.toggles, cx);
+                });
                 // Only when on: a first-run answer given meanwhile is not undone.
                 if s.vim {
                     cx.set_global(crate::editor::VimSetting(true));

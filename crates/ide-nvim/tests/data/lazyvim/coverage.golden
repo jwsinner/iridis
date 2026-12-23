@@ -1,28 +1,23 @@
 LazyVim leader mappings: 162
-On an Iridis action: 71 (43.8%)
-  the same command: 48 (29.6%)
-  the nearest command (marked ≈ in the report): 23 (14.2%)
-Imported as keys Vim mode runs: 6 (3.7%)
-Not imported: 85 (52.5%)
+On an Iridis action: 86 (53.1%)
+  the same command: 60 (37.0%)
+  the nearest command (marked ≈ in the report): 26 (16.0%)
+Imported as keys Vim mode runs: 3 (1.9%)
+Not imported: 73 (45.1%)
 
 Not imported, by what Iridis lacks:
 
-17 · Iridis has no setting for this toggle yet
+12 · Iridis has no setting for this toggle yet
   <leader>uA "Toggle Tabline"
   <leader>uD "Toggle Dimming"
-  <leader>uL "Toggle Relative Number"
   <leader>uS "Toggle Smooth Scroll"
   <leader>uT "Toggle Treesitter Highlight"
   <leader>uZ "Toggle Zoom Mode"
   <leader>ua "Toggle Animations"
   <leader>uc "Toggle Conceal Level"
-  <leader>ud "Toggle Diagnostics"
-  <leader>ug "Toggle Indent Guides"
   <leader>uh "Toggle Inlay Hints"
-  <leader>ul "Toggle Line Numbers"
   <leader>up "Toggle Mini Pairs"
   <leader>us "Toggle Spelling"
-  <leader>uw "Toggle Wrap"
   <leader>uz "Toggle Zen Mode"
   <leader>wm "Toggle Zoom Mode"
 
@@ -34,14 +29,6 @@ Not imported, by what Iridis lacks:
   <leader>snl "Noice Last Message"
   <leader>snt "Noice Picker (Telescope/FzfLua)"
   <leader>un "Dismiss All Notifications"
-
-6 · bufferline's tab management has no Iridis equivalent
-  <leader>bP "Delete Non-Pinned Buffers"
-  <leader>bi "Delete Invisible Buffers"
-  <leader>bj "Pick Buffer"
-  <leader>bl "Delete Buffers to the Left"
-  <leader>bp "Toggle Pin"
-  <leader>br "Delete Buffers to the Right"
 
 5 · a picker Iridis has no equivalent for
   <leader>sH "Highlights"
@@ -68,11 +55,6 @@ Not imported, by what Iridis lacks:
   <leader>st "Todo"
   <leader>xT "Todo/Fix/Fixme (Trouble)"
   <leader>xt "Todo (Trouble)"
-
-3 · Iridis has no command for this tab move yet
-  <leader><Tab>f "First Tab"
-  <leader><Tab>l "Last Tab"
-  <leader><Tab>o "Close Other Tabs"
 
 3 · Iridis has no command or search history picker
   <leader>: "Command History"
@@ -119,14 +101,18 @@ Not imported, by what Iridis lacks:
   <leader>` "Switch to Other Buffer"
   <leader>bb "Switch to Other Buffer"
 
-1 · Iridis has no Close Other Tabs yet
-  <leader>bo "Delete Other Buffers"
+2 · bufferline's tab management has no Iridis equivalent
+  <leader>bi "Delete Invisible Buffers"
+  <leader>bj "Pick Buffer"
 
 1 · Iridis has no fuzzy search in the current file; use / in Vim mode
   <leader>sb "Buffer Lines"
 
 1 · Iridis has no git stash view
   <leader>gS "Git Stash"
+
+1 · Iridis has no relative line numbers yet
+  <leader>uL "Toggle Relative Number"
 
 1 · Iridis has no undo tree
   <leader>su "Undotree"

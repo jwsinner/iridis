@@ -66,8 +66,12 @@ pub struct Session {
     pub tabs: Vec<PathBuf>,
     /// The active file (one of `tabs`).
     pub active: Option<PathBuf>,
-    /// The editor's view string per tab (`editor::view_string`), by path.
+    /// The editor's view string per tab (`editor::view_string`), by path: the active
+    /// document's own, else the file's first.
     pub views: HashMap<PathBuf, String>,
+    /// Every saved document with its view, in session order: group after group, a file
+    /// shown in two groups twice (B-08; ADR 0775). `tabs` is these without repeats.
+    pub entries: Vec<(PathBuf, String)>,
     /// The workspace's layout lines (`Workspace::layout_string`).
     pub layout: String,
 }
@@ -75,20 +79,32 @@ pub struct Session {
 impl Session {
     /// The session as the store saved it.
     pub fn from_saved(s: FsSession) -> Session {
-        let active = s.active_doc().map(|d| d.path.clone());
+        let active = s.active_doc().map(|d| (d.path.clone(), d.view.clone()));
         let mut views = HashMap::new();
-        let mut tabs = Vec::with_capacity(s.documents.len());
+        let mut tabs: Vec<PathBuf> = Vec::with_capacity(s.documents.len());
+        let mut entries = Vec::with_capacity(s.documents.len());
         for d in s.documents {
             if !d.view.is_empty() {
-                views.insert(d.path.clone(), d.view);
+                views
+                    .entry(d.path.clone())
+                    .or_insert_with(|| d.view.clone());
             }
-            tabs.push(d.path);
+            if !tabs.contains(&d.path) {
+                tabs.push(d.path.clone());
+            }
+            entries.push((d.path, d.view));
+        }
+        if let Some((p, v)) = &active
+            && !v.is_empty()
+        {
+            views.insert(p.clone(), v.clone());
         }
         Session {
             folder: Some(s.root),
             tabs,
-            active,
+            active: active.map(|(p, _)| p),
             views,
+            entries,
             layout: s.layout,
         }
     }

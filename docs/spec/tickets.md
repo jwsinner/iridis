@@ -1191,7 +1191,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - The Neovim page is reviewed by the founder.
 
 ### B-08 — Editor split groups
-**Status:** ready (alpha; ADR 0711; renamed from B-07, which is the themes ticket: ADRs 0679, 0685, 0711 and 0750 say B-07; spec ED-01 lists "split" as P0) · **Crates:** `ide-ui` · **Budgets:** `edit.input`, `edit.open` unchanged; `ttw.s1` unchanged with a restored split layout
+**Status:** done on Linux, awaiting the lead's review and the founder's macOS and Windows check (2026-12-23; ADRs 0770–0784; alpha; ADR 0711; renamed from B-07, which is the themes ticket: ADRs 0679, 0685, 0711 and 0750 say B-07; spec ED-01 lists "split" as P0). Split right/down, one file in several groups (owner and mirrors, one undo), focus and move keys, dividers, tab drag to an edge, session restore of groups, tabs and sizes, Vim's `:sp`/`:vsp`/`<C-w>`, the tab commands, five editor toggles (soft wrap included). LazyVim coverage 86 of 162. `edit.input`, `edit.open` and `ttw.s1` unchanged in paired runs with 1 and 3 groups (ADR 0784). Not landed: relative line numbers and zen mode (ADR 0783) · **Crates:** `ide-ui`, `ide-nvim` · **Budgets:** `edit.input`, `edit.open` unchanged; `ttw.s1` unchanged with a restored split layout
 
 **Scope:**
 - **Groups:**

@@ -69,6 +69,26 @@ impl Breadcrumbs {
     }
 }
 
+/// The bar of a group without focus (B-08): the file's path, at the bar's height, so the
+/// text below does not move when the group takes focus (its crumbs follow the cursor of
+/// the focused group only).
+pub fn static_bar(path: SharedString, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .h(size::ROW)
+        .flex_none()
+        .flex()
+        .items_center()
+        .px_3()
+        .text_small()
+        .text_color(theme.muted_foreground)
+        .bg(theme.background)
+        .border_b_1()
+        .border_color(theme.border)
+        .overflow_hidden()
+        .child(div().flex_none().child(path))
+}
+
 impl Render for Breadcrumbs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
