@@ -56,14 +56,20 @@ impl Editors {
         });
         let tab = &mut self.tabs[ix];
         tab.diags[i].explained = Some(md.clone());
-        if md.is_none() {
-            return;
-        }
+        let Some(md) = md else { return };
         self.apply_diags(ix, cx);
         let state = self.tabs[ix].state.clone();
         let at = entry.range.start;
         state.update(cx, |s, cx| {
-            let fresh = s.diagnostics().and_then(|set| set.for_offset(at)).cloned();
+            // The same diagnostic, now with its explanation (another may share the offset).
+            let fresh = s
+                .diagnostics()
+                .and_then(|set| {
+                    set.iter()
+                        .find(|e| e.message == md)
+                        .or_else(|| set.for_offset(at))
+                })
+                .cloned();
             if let Some(fresh) = fresh {
                 s.present_diagnostic(fresh, cx);
             }
@@ -87,7 +93,10 @@ impl Editors {
     fn suggested_fix(&self, cx: &App) -> Result<SuggestedFix, &'static str> {
         let ix = self.active.ok_or("Open a file to apply a fix")?;
         let tab = &self.tabs[ix];
-        let doc = self.store.get(tab.doc).ok_or("Open a file to apply a fix")?;
+        let doc = self
+            .store
+            .get(tab.doc)
+            .ok_or("Open a file to apply a fix")?;
         let cursor = tab.state.read(cx).cursor();
         let line = doc.pos(cursor).line;
         // The diagnostic under the cursor first, then the others on its line.

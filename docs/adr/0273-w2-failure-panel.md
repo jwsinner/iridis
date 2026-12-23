@@ -1,6 +1,6 @@
 # 0273 — The W2 failure panel (TEST RESULTS): built off the UI thread, drawn from bounded data
 
-**Status:** accepted  
+**Status:** accepted (the "Expected (left)" / "Actual (right)" labels are superseded by ADR 0698: "left" / "right")  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for the Phase D GUI, under spec §13.0 · **Tickets:** D-03 GUI (panel, jump to code, frame navigation, copy buttons), D-02 GUI (both TE-04 reruns, "Rerun all failed")
 
 ## Context

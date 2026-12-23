@@ -894,7 +894,8 @@ impl Render for TestsNav {
                 let weak = weak.clone();
                 Box::new(move |_, _, cx: &mut App| {
                     let path = path.clone();
-                    weak.update(cx, |_, cx| cx.emit(NavEvent::Open(path, 1))).ok();
+                    weak.update(cx, |_, cx| cx.emit(NavEvent::Open(path, 1)))
+                        .ok();
                 })
             };
             crate::learn_ui::progress::strip(lp, self.learn_open, Box::new(toggle), &open_file, cx)

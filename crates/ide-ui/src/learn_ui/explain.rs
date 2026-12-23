@@ -10,9 +10,9 @@ use std::ops::Range;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    App, Div, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, TestSupportExt as _, div,
+    App, Div, FontWeight, HighlightStyle, InteractiveElement as _, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
+    div,
 };
 use ide_exunit::FailureView;
 use ide_mix::explain::{Explanation, Report, explain};
@@ -279,9 +279,15 @@ mod tests {
     fn the_popover_shows_the_message_then_the_fix_and_links() {
         let e = explain(&Report::Diagnostic { message: UNDEFINED }).expect("explained");
         let md = popover_markdown(UNDEFINED, &e, Some("    String.upcse(name)"), "Alt+Enter");
-        assert!(md.starts_with("String.upcse/1 is undefined or private."), "{md}");
+        assert!(
+            md.starts_with("String.upcse/1 is undefined or private."),
+            "{md}"
+        );
         assert!(md.contains("**In plain words: "), "{md}");
-        assert!(md.contains("# now\nString.upcse(name)\n# fixed\nString.upcase(name)"), "{md}");
+        assert!(
+            md.contains("# now\nString.upcse(name)\n# fixed\nString.upcase(name)"),
+            "{md}"
+        );
         assert!(md.contains("(press Alt+Enter)"), "{md}");
         assert!(md.contains("](https://hexdocs.pm/"), "{md}");
     }

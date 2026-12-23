@@ -161,7 +161,11 @@ impl NewProjectView {
                     target.display()
                 )),
             ),
-            (format!("Trust and open {}", target.display()).into(), false, None),
+            (
+                format!("Trust and open {}", target.display()).into(),
+                false,
+                None,
+            ),
         ];
         if opts.phoenix {
             steps.push((
@@ -319,8 +323,7 @@ impl NewProjectView {
                             t0.elapsed().as_secs_f64() * 1000.0
                         );
                         this.run = Run::Idle;
-                        let open: Vec<PathBuf> =
-                            vec![root.join("README.md"), root.join(first)];
+                        let open: Vec<PathBuf> = vec![root.join("README.md"), root.join(first)];
                         cx.emit(NewProjectEvent::Created {
                             summary: format!("Created {}", root.display()).into(),
                             fetch: opts.phoenix,
@@ -349,7 +352,11 @@ fn tree_box(cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .font_family(gpui_kit::component::ActiveTheme::theme(cx).mono_font_family.clone())
+        .font_family(
+            gpui_kit::component::ActiveTheme::theme(cx)
+                .mono_font_family
+                .clone(),
+        )
         .text_small()
         .p(space::S2)
         .rounded(radius::MD)

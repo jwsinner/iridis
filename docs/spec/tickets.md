@@ -1158,7 +1158,7 @@ DBG-07 measured the history overhead per `GenServer.call` (p50 +3.9 to +9.1 µs)
 - With no `nvim`, the static path imports the `vim.keymap.set` lines of the kickstart fixture.
 
 ### N-01 — New to Elixir: learn while you work
-**Status:** ready (alpha, 2026-12-22; same tester) · **Crates:** `ide-ui`, `ide-mix`, docs
+**Status:** done on Linux, awaiting the lead's review, the founder's review of `docs/alpha/neovim.md` and the macOS and Windows check (2026-12-23; ADRs 0690–0702). New Project's Learn Elixir template (8 exercises as failing tests, Phoenix optional and offline), "N of 8 solved" in TESTS, plain-language explanations of 16 error kinds in the diagnostic popover and TEST RESULTS with Apply Suggested Fix (Alt+Enter), Keys for This View (`?`) with a provider hook for V-01, a "New to Elixir?" first-run section · **Crates:** `ide-ui`, `ide-mix`, docs
 
 **Scope:**
 - **"Learn Elixir in Iridis":** a guided sample project from the New Project wizard. It has short exercises as failing tests (pattern matching, pipes, structs, GenServer, a Phoenix route). The test cockpit shows progress. Each exercise links to the matching HexDocs and Elixir guide page.

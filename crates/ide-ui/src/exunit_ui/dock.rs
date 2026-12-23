@@ -1178,7 +1178,11 @@ impl ResultsPanel {
                 .spawn(async move { crate::learn_ui::explain::failure_notes(&v) })
                 .await;
             this.update(cx, |this, cx| {
-                if this.view.as_ref().is_some_and(|w| std::sync::Arc::ptr_eq(w, &shown)) {
+                if this
+                    .view
+                    .as_ref()
+                    .is_some_and(|w| std::sync::Arc::ptr_eq(w, &shown))
+                {
                     this.notes = notes;
                     cx.notify();
                 }
