@@ -1056,6 +1056,8 @@ pub struct ResultsPanel {
     tests: Entity<TestsService>,
     node: Option<NodeId>,
     view: Option<View>,
+    /// The plain-language notes of `view`'s failures (N-01), made off the UI thread.
+    notes: Vec<Option<crate::learn_ui::explain::FailureNote>>,
     error: Option<SharedString>,
     loading: bool,
     /// The results version the view was built at (rebuild when the node's result changes).
@@ -1077,6 +1079,7 @@ impl ResultsPanel {
             tests,
             node: None,
             view: None,
+            notes: Vec::new(),
             error: None,
             loading: false,
             built_at: 0,
@@ -1147,6 +1150,7 @@ impl ResultsPanel {
                     this.loading = false;
                     match r {
                         Ok(v) => {
+                            this.explain_view(&v, cx);
                             this.view = Some(v);
                             this.error = None;
                         }
@@ -1161,6 +1165,27 @@ impl ResultsPanel {
             })
         });
         cx.notify();
+    }
+
+    /// Makes the notes of `v` off the UI thread (they read the raising line's source).
+    fn explain_view(&mut self, v: &View, cx: &mut Context<Self>) {
+        self.notes.clear();
+        let v = v.clone();
+        cx.spawn(async move |this, cx| {
+            let shown = v.clone();
+            let notes = cx
+                .background_executor()
+                .spawn(async move { crate::learn_ui::explain::failure_notes(&v) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.view.as_ref().is_some_and(|w| std::sync::Arc::ptr_eq(w, &shown)) {
+                    this.notes = notes;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
@@ -1233,7 +1258,7 @@ impl Render for ResultsPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(failure::render(v, &act, blocked.as_ref(), cx))
+                    .child(failure::render(v, &act, blocked.as_ref(), &self.notes, cx))
                     .into_any_element()
             }
             (None, Some(e)) => div()

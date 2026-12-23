@@ -20,6 +20,13 @@
 //!   `String.upcase`, `Pipes.shout` → `Learn.Pipes.shout`), or prefixes an unused
 //!   variable with `_`. Nothing else is rewritten; everything else gets an explanation and,
 //!   for some, an example to compare with.
+//! - **The record:** an [`Explanation`] is keyed on its [`Topic`], whose
+//!   [`key`](Topic::key) is a stable string (`function_clause`, `missing_terminator`). It
+//!   is looked up from the [`Report`] alone and carries no display text beyond its own
+//!   title and paragraph: the UI composes the popover or card from the original message
+//!   and the record, so later layers (O-02's suspect location, confidence and previewed
+//!   fixes) attach to the same key without changing this format. `fixes` is a list, best
+//!   first.
 //! - **Words are ours.** The texts are written for this crate; they link to the Elixir
 //!   documentation (Apache-2.0) rather than quote it.
 
@@ -62,6 +69,57 @@ pub enum Topic {
     Assertion,
     /// Phoenix's `NoRouteError`.
     NoRoute,
+}
+
+impl Topic {
+    /// Every topic, in declaration order.
+    pub const ALL: [Topic; 16] = [
+        Topic::FunctionClause,
+        Topic::Match,
+        Topic::Pin,
+        Topic::CaseClause,
+        Topic::UndefinedFunction,
+        Topic::UndefinedModule,
+        Topic::UndefinedStruct,
+        Topic::MissingTerminator,
+        Topic::UnexpectedEnd,
+        Topic::KeyError,
+        Topic::UndefinedVariable,
+        Topic::UnusedVariable,
+        Topic::Protocol,
+        Topic::Arithmetic,
+        Topic::Assertion,
+        Topic::NoRoute,
+    ];
+
+    /// The stable key of the error kind (`function_clause`, `missing_terminator`): what
+    /// other records (O-02's suspect locations and fixes, settings, telemetry) key on.
+    /// Never renamed once shipped.
+    pub fn key(self) -> &'static str {
+        match self {
+            Topic::FunctionClause => "function_clause",
+            Topic::Match => "match",
+            Topic::Pin => "pin_mismatch",
+            Topic::CaseClause => "case_clause",
+            Topic::UndefinedFunction => "undefined_function",
+            Topic::UndefinedModule => "undefined_module",
+            Topic::UndefinedStruct => "undefined_struct",
+            Topic::MissingTerminator => "missing_terminator",
+            Topic::UnexpectedEnd => "unexpected_end",
+            Topic::KeyError => "key_error",
+            Topic::UndefinedVariable => "undefined_variable",
+            Topic::UnusedVariable => "unused_variable",
+            Topic::Protocol => "protocol_not_implemented",
+            Topic::Arithmetic => "arithmetic",
+            Topic::Assertion => "assertion",
+            Topic::NoRoute => "no_route",
+        }
+    }
+
+    /// The topic whose [`key`](Self::key) is `key`.
+    pub fn from_key(key: &str) -> Option<Topic> {
+        Topic::ALL.into_iter().find(|t| t.key() == key)
+    }
 }
 
 /// What was reported.
@@ -148,8 +206,10 @@ pub struct Explanation {
     pub example: Option<&'static str>,
     /// The guide page first, then the API page.
     pub docs: Vec<Link>,
-    /// A safe edit of the reported line, when the compiler named the right text.
-    pub fix: Option<Fix>,
+    /// Safe edits of the reported line, best first; empty unless the compiler named the
+    /// right text. A list so that more candidates (O-02's previewed fixes) fit the same
+    /// record; today there is at most one.
+    pub fixes: Vec<Fix>,
 }
 
 const fn link(label: &'static str, url: &'static str) -> Link {
@@ -326,7 +386,7 @@ fn function_clause(f: &str, typed: bool) -> Explanation {
                 )
             },
         ],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -357,7 +417,7 @@ fn match_error(value: Option<&str>) -> Explanation {
             ),
             link("MatchError", "https://hexdocs.pm/elixir/MatchError.html"),
         ],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -380,7 +440,7 @@ fn pin_mismatch() -> Explanation {
             "expected = 1\n^expected = 1   # matches\n^expected = 2   # MatchError\nother = 2       # binds other",
         ),
         docs: PIN_DOCS.to_vec(),
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -395,7 +455,7 @@ fn pin_undefined(name: &str) -> Explanation {
         ),
         example: None,
         docs: PIN_DOCS.to_vec(),
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -419,7 +479,7 @@ fn case_clause() -> Explanation {
                 "https://hexdocs.pm/elixir/CaseClauseError.html",
             ),
         ],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -448,7 +508,7 @@ fn undefined_local(mfa: &str) -> Explanation {
         ),
         example: None,
         docs: FUNCTION_DOCS.to_vec(),
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -488,7 +548,7 @@ fn undefined_remote(mfa: &str, suggested: &[&str]) -> Explanation {
         ),
         example: None,
         docs: FUNCTION_DOCS.to_vec(),
-        fix,
+        fixes: fix.into_iter().collect(),
     }
 }
 
@@ -539,7 +599,7 @@ fn undefined_module(module: &str, call: &str, suggested: &[&str]) -> Explanation
                 "https://hexdocs.pm/elixir/UndefinedFunctionError.html",
             ),
         ],
-        fix,
+        fixes: fix.into_iter().collect(),
     }
 }
 
@@ -563,7 +623,7 @@ fn undefined_struct(name: &str) -> Explanation {
                 "https://hexdocs.pm/elixir/Kernel.html#defstruct/1",
             ),
         ],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -601,7 +661,7 @@ fn missing_terminator(t: &str) -> Explanation {
             "Guide: do/end blocks",
             "https://hexdocs.pm/elixir/optional-syntax.html",
         )],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -619,7 +679,7 @@ fn unexpected_end() -> Explanation {
             "Guide: do/end blocks",
             "https://hexdocs.pm/elixir/optional-syntax.html",
         )],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -664,7 +724,7 @@ fn key_error(key: &str, map: Option<&str>, typed: bool) -> Explanation {
             ),
             link("Map.get/3", "https://hexdocs.pm/elixir/Map.html#get/3"),
         ],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -684,7 +744,7 @@ fn undefined_variable(name: &str) -> Explanation {
             "Guide: Pattern matching",
             "https://hexdocs.pm/elixir/pattern-matching.html",
         )],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -703,11 +763,11 @@ fn unused_variable(name: &str) -> Explanation {
             "Reference: Naming conventions",
             "https://hexdocs.pm/elixir/naming-conventions.html",
         )],
-        fix: Some(Fix {
+        fixes: vec![Fix {
             label: format!("Rename to _{name}"),
             find: name.to_owned(),
             replace: format!("_{name}"),
-        }),
+        }],
     }
 }
 
@@ -745,7 +805,7 @@ fn protocol_error(protocol: &str, ty: &str) -> Explanation {
                 "https://hexdocs.pm/elixir/Protocol.UndefinedError.html",
             ),
         ],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -769,7 +829,7 @@ fn arithmetic() -> Explanation {
                 "https://hexdocs.pm/elixir/ArithmeticError.html",
             ),
         ],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -788,7 +848,7 @@ fn assertion() -> Explanation {
             "ExUnit: assert/1",
             "https://hexdocs.pm/ex_unit/ExUnit.Assertions.html#assert/1",
         )],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -807,7 +867,7 @@ fn no_route(route: &str, router: &str) -> Explanation {
             "Guide: Routing",
             "https://hexdocs.pm/phoenix/routing.html",
         )],
-        fix: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -930,6 +990,17 @@ fn distance(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn topic_keys_are_unique_and_round_trip() {
+        let mut keys: Vec<&str> = Topic::ALL.iter().map(|t| t.key()).collect();
+        for t in Topic::ALL {
+            assert_eq!(Topic::from_key(t.key()), Some(t));
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), Topic::ALL.len());
+    }
+
     use super::*;
 
     #[test]

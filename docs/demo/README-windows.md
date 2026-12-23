@@ -469,7 +469,7 @@ Please check on Windows:
     ![Run All disabled in restricted mode](img/tests-run-disabled-untrusted.png)
   - **Test results.** Click a failed test to open **TEST RESULTS** in the bottom panel: the
     test, its file and line (click to open), duration and seed; the assertion's code; the
-    **Expected (left)** and **Actual (right)** values with the parts that differ highlighted;
+    **left** and **right** values (ExUnit's words) with the parts that differ highlighted;
     the stack frames (your project's frames bold and clickable, dependency frames clickable
     when the file exists, Elixir/OTP dimmed); the log and console output captured while it
     ran. **Rerun test (seed N)** and **Rerun original run** reuse the seed (hover for the exact

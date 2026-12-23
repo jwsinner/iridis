@@ -320,7 +320,7 @@ fn every_captured_error_is_explained() {
                         .all(|d| d.url.starts_with("https://hexdocs.pm/"))
             );
             assert!(g.body.len() < 700, "{name}: {}: one paragraph", x.id);
-            match (x.fix, &g.fix) {
+            match (x.fix, g.fixes.first()) {
                 (Some((line, want)), Some(f)) => {
                     assert_eq!(f.apply(line).as_deref(), Some(want), "{name}: {}", x.id)
                 }
