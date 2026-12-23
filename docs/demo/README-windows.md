@@ -1363,6 +1363,50 @@ kickstart.nvim make a good test. Without Neovim, use step 6.
    after `set NVIM_APPNAME=nvim-hang`, and import. After 10 seconds the report says Neovim
    did not finish, and Iridis reads init.lua instead.
 
+## Git: stage, commit, blame, branches (C-09b)
+
+You need git 2.26 or later (Git for Windows has it). Use a throwaway clone with a remote you
+can push to (a local bare repository works: `git init --bare ~/c09b-origin.git`, then
+`git remote add origin ~/c09b-origin.git` and `git push -u origin main`).
+
+1. Open the clone, trust it (**Trust This Folder** in the palette), and change two places
+   in one file and one line in another. Open CHANGES from the navigator rail. The files are
+   under **Changes**.
+2. Click a file: the diff opens. Click the **+** at the first hunk's gutter: that hunk moves
+   to **Staged Changes** and the diff refreshes; the second hunk stays unstaged. Select one
+   added line of the second hunk and click **Stage Selected Lines**.
+3. Type a message in the box above the lists and press Ctrl+Enter. The outcome under the box
+   says "Committed <id>: <message>". **Staged Changes** is empty; the file's unstaged lines
+   and the other file stay under **Changes** (`git status` in the TERMINAL agrees). Run `git log -1 --stat` in the TERMINAL: only the staged lines are in it.
+4. Tick **Amend**: the box fills with the last message. Change it and click **Amend**.
+   `git log -1` shows the new message; `git log --oneline | wc -l` is unchanged.
+5. Hover a file in **Changes**: Open File, Discard Changes… and Stage buttons appear. Discard
+   asks first; with unsaved edits in that file's tab it refuses and says why.
+6. Open a file and run **Git: Toggle Blame** (Ctrl+Shift+P). A column left of the line numbers
+   shows date and author per run of lines, with a coloured bar (recent warm, old cool).
+   Hover it for the commit's summary; click it: the commit opens in the diff view at that
+   file. Type a line: it shows "Not Committed Yet"; save: the blame is read again.
+7. Click the branch name at the top of CHANGES: the branch picker lists branches with
+   ↑ahead ↓behind and their upstream. **Create Branch…**, type `c09b-test`, Enter: the title
+   bar shows the new branch. Switch back to `main` from the picker.
+8. From the **…** menu in CHANGES: **Push**. A TERMINAL tab named "git push" shows git's own
+   output; a push of a new branch sets its upstream. If your remote needs a password, git's
+   own credential helper (Git Credential Manager) answers or git asks in that tab; Iridis never sees it.
+   **Fetch** and **Pull** work the same way.
+9. **Git Log** and **Git: File History** in the palette list commits; picking one opens it.
+10. Untrusted folder: clone again into a new folder, add a `.git/hooks/pre-commit` that
+    writes a file (`#!/bin/sh` then `touch /tmp/c09b-hook-ran`; Git for Windows runs it with its own sh), and open it without trusting. The commit box says "Untrusted folder: git hooks
+    will not run." Commit: the hook does not run, and the outcome names it as skipped.
+    Trust the folder and commit again: the hook runs.
+11. Signing: with `commit.gpgsign true` and Gpg4win's key and pinentry (or `gpg.format ssh` with your key in the OpenSSH agent), commit. Iridis either commits signed
+    (`git log --show-signature -1`) or shows "Signing the commit failed" with git's words. It
+    never waits for ever: Cancel under the box stops it.
+12. External commands still refresh the view: `git add -A` in the TERMINAL moves the files to
+    **Staged Changes** within a moment.
+
+Screenshots (Linux): `docs/demo/img/c09b-changes-*.png`, `c09b-blame-*.png`,
+`c09b-branches-*.png`, `c09b-commit-*.png`. Decisions: ADRs 0810–0827.
+
 ## Performance numbers to look at
 
 Open **About / Performance** from the palette after startup. It shows the time from process

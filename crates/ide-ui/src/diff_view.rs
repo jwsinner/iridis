@@ -584,9 +584,15 @@ impl DiffView {
             )
     }
 
-    /// A commit's message under the toolbar.
+    /// A commit's message body under the toolbar (the toolbar has the subject); none for a
+    /// one-line message.
     fn commit_message(&self, cx: &App) -> Option<AnyElement> {
         let h = self.computed.as_ref()?.commit.as_ref()?;
+        let body = message_body(&h.message);
+        if body.is_empty() {
+            return None;
+        }
+        let body = SharedString::from(body.to_owned());
         let p = crate::design::colors(cx);
         Some(
             div()
@@ -602,9 +608,17 @@ impl DiffView {
                 .text_ui()
                 .text_color(p.text)
                 .whitespace_normal()
-                .child(h.message.clone())
+                .child(body)
                 .into_any_element(),
         )
+    }
+}
+
+/// A commit message without its subject line and the blank lines after it.
+fn message_body(message: &str) -> &str {
+    match message.split_once('\n') {
+        Some((_, rest)) => rest.trim(),
+        None => "",
     }
 }
 
@@ -751,7 +765,7 @@ impl Render for DiffView {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiffLineRange, DiffMode, DiffSide, FileDiff, selection_of};
+    use super::{DiffLineRange, DiffMode, DiffSide, FileDiff, message_body, selection_of};
 
     fn d(old: &str, new: &str) -> FileDiff {
         FileDiff::compute(
@@ -759,6 +773,16 @@ mod tests {
             new.as_bytes(),
             ide_git::DiffOptions::default(),
         )
+    }
+
+    #[test]
+    fn the_body_leaves_out_the_subject() {
+        assert_eq!(message_body("Readme"), "");
+        assert_eq!(message_body("Readme\n"), "");
+        assert_eq!(
+            message_body("Fix tax\n\nRound per line.\nThen sum.\n"),
+            "Round per line.\nThen sum."
+        );
     }
 
     #[test]

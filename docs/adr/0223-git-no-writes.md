@@ -81,6 +81,15 @@ Option A.
   on ide-mix.
 - New ide-git features must extend `nothing_ide_git_does_writes`.
 
+## Refinement (C-09b, 2026-12-23)
+C-09b adds writes on the user's command: ADR 0810 runs the installed `git` through the
+process supervisor for stage, unstage, discard, commit, blame, branches, log and the
+terminal's fetch/pull/push. What this ADR guarantees still holds for everything that is
+not such a command: status, markers, diffs and the service write nothing and start no
+process, and `tests/no_writes.rs` now also runs the new read commands (blame, branches,
+log, show) and requires the same. Filter drivers stay off for status in untrusted folders;
+git's own commands get ADR 0811's overrides instead.
+
 ## How to overrule
 Set `OpenOptions::filter_drivers = true` and `StatusOptions::submodules = Full`.
 Persisting the index would be a new, explicit API.

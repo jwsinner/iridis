@@ -1816,3 +1816,39 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-ui clippy and tests in Docker: 241 passed, 2 ignored;
   - gated `beam_elixir` (release, OTP 29 cell): 3 of 3 passed.
 - Still open: the `session_elixir` step budget is noisy under load, on main too, and goes to the hardening window. The founder's macOS and Windows look at the Watches panel is pending.
+
+## 2026-12-23 — C-09b done on Linux (ADRs 0810–0827)
+
+- **C-09b done on Linux** (ADRs 0810–0827; screenshots `docs/demo/img/c09b-{changes,blame,branches,commit}-{dark,light}.png`). Iridis stages, commits, blames and switches branches by running the installed `git`; status, markers and diffs stay in-process.
+  - **ide-git** (ADRs 0810–0817): `cli` finds `git` by absolute path (≥ 2.26) and runs it through `ide_proc::Supervisor` with fixed arguments, user text on stdin or after `--`, literal pathspecs, no prompt, editor or pager, a timeout and Cancel. `guard` builds the untrusted-folder overrides: hooks from an empty folder, fsmonitor off, and every program-valued key the repository sets replaced by the user's own value, git's default or empty; three keys with no safe value refuse. `write` stages, unstages and discards whole files and any lines of a diff (the new index text is merged from the diff the user saw, written with `hash-object` + `update-index`, refused when stale). `commit` runs `git commit -F -` (amend; signing as configured, failures named). `blame` parses `--porcelain` (`--contents -` for a dirty buffer). `refs` lists branches with ahead/behind, switches, creates, logs, shows a commit and builds fetch/pull/push arguments.
+  - **GUI** (ADRs 0820–0826): CHANGES has a commit box (Ctrl/Cmd+Enter, Amend, "Commit (n)", untrusted note, spinner with Cancel, outcome with git's output), then Staged Changes and Changes with hover buttons, header Stage All/Unstage All, keys and a "…" menu. The diff view stages hunks from +/− gutter markers and lines from a selection. Blame is a column left of the line numbers, painted from the editor's row layout (age bar, hover card, click for the commit). Switch Branch… and Git Log/File History use the picker; a commit opens in the diff view. Fetch, pull and push run in a TERMINAL tab. One write runs at a time; nothing runs on a timer.
+  - **Actions and V-02** (ADR 0827): 19 git actions with stable ids ("Git: …" in the palette). LazyVim leader coverage is now **82 of 162 (50.6 %)**, up from 71 (43.8 %): 56 the same command, 26 nearest, 6 as keys, 74 not imported. Goldens re-blessed (LazyVim, kickstart, init.vim); only git rows changed.
+  - **Acceptance** (`crates/ide-git/tests/writes.rs`, temporary repositories with `Iridis Test <test@example.invalid>`, `GIT_CONFIG_GLOBAL` isolated, `GIT_CONFIG_NOSYSTEM=1`, pushes only to a local bare repository):
+    - stage a hunk, commit, the status clears; lines, CRLF, BOM and new files by line; whole files; unstage before the first commit;
+    - amend replaces the last commit (message, tree, parent);
+    - blame equals `git blame --line-porcelain` per line (commit, original line, path) for a file renamed in its history and for a buffer with unsaved lines;
+    - an untrusted commit runs no hook (`pre-commit`, `commit-msg`, `post-commit`), no fsmonitor, filter or `gpg.program` from the repository, and lists the hooks skipped; the same commit trusted runs them;
+    - a signing program that fails gives a Signing error; one that hangs is stopped by the timeout and by Cancel, and nothing is committed;
+    - the status service sees the writes (C-09 behaviour holds); `tests/no_writes.rs` now also runs blame, log, show and branches in both trust modes and requires no write.
+  - **Perf:**
+    - **Blame** (release, git 2.43, generated `blame-10k`: 10,075 lines, 120 commits, one rename; 30 runs after a warm-up, load 9–13): trusted file p50 221.1 / p95 233.8 / max 255.8 ms; buffer p95 231.5 ms; untrusted file p95 223.8 ms, buffer p95 224.7 ms; parsing 1.6–1.8 ms. Off the UI thread. Budget `git.blame` p95 ≤ 300 ms and the `blame-10k` fixture entry are proposed in ADR 0815 (lead-only files).
+    - **Status refresh unchanged** (paired, `examples/status_vs_git` built from main and from this branch, 10 alternating pairs of 20 runs, order swapped halfway, a clone of this repository, load 64–68): paired median differences: first status −0.95 ms, full refresh −1.39 ms, one-path refresh −1.46 ms, index rewrite +0.03 ms (main medians 18.0 / 12.8 / 6.2 / 0.48 ms). All within the noise of a loaded host; the status code is unchanged.
+  - **Found by the screenshots and fixed:** the blame column painted under the editor (an absolute box without insets sits where the flow puts it: y = 834 px); both CHANGES sections showed `MM` (each now shows its side's letter); the branch picker's names did not line up and showed `↓0`; a commit's subject appeared twice; recent blame runs were cool-coloured (now warm).
+  - **Checks:**
+    - Passed: fmt, workspace clippy and tests without ide-ui (1,019 passed, 116 ignored; ide-git 65), `check-hot`, `perf check-budgets` (40), xtask tests (72), `cargo deny`, ide-nvim tests (26), `known-limitations --check`, `check-macos`, Windows clippy (`cargo xwin clippy`) for ide-git and ide-ui.
+    - ide-ui clippy and tests in Docker: 246 passed, 2 ignored.
+  - **Not done:**
+    - No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
+    - Blame Line opens the commit view, not a popup.
+    - Lines edited since the blame show "Not Committed Yet" until the next save.
+    - Unstage Hunk at the cursor maps editor rows to the staged text approximately when staged and unstaged changes overlap.
+    - The UI finds `git` once per run on `PATH` and the install locations; it does not skip `PATH` entries inside the project.
+    - No ide-ui test spawns git; the git behaviour is tested in ide-git, the UI by unit tests and screenshots.
+    - A push sets an upstream only when the repository has exactly one remote.
+    - No commit graph or log tool window: Git Log is a picker of the last 500 commits.
+  - **Open:**
+    - The founder's macOS and Windows checks (steps in `docs/demo/README-macos.md` and `README-windows.md`).
+  - **For the lead:**
+    - Protected files to add, as proposed in ADR 0815: the `git.blame` budget in `perf/budgets.toml` and the `blame-10k` entry in `fixtures/manifest.toml`. No protected file was edited.
+    - V-02's progress entry (and so the known-limitations page) still says 85 of LazyVim's 162 leader keys are skipped; it is now 74. That entry is V-02's record, so this branch leaves it.
+    - B-08 also re-blesses `crates/ide-nvim/tests/data/lazyvim/coverage.golden`; this branch changes only git rows in it.

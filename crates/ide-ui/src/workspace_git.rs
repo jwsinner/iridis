@@ -448,6 +448,7 @@ impl Workspace {
         self.git.changes.update(cx, |c, cx| {
             c.set_rows(branch, counts, view.rows, view.items, cx)
         });
+        self.git_driver_start(cx);
         if std::mem::take(&mut self.git.view_again) {
             self.git_rebuild_view(cx);
         }

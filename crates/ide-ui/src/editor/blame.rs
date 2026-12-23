@@ -242,8 +242,12 @@ impl Editors {
             });
         let card = self.blame_card(tab, cx);
         Some(
+            // Insets: without them an absolute box sits where the flow would put it (under
+            // the editor).
             div()
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .child(column)
                 .children(card)
@@ -386,7 +390,8 @@ fn paint_column(
                     if l.uncommitted {
                         p.warning
                     } else {
-                        heat[l.age as usize % heat.len()]
+                        // Recent is warm (the ramp's top), old is cool, as in GitLens's heatmap.
+                        heat[heat.len() - 1 - (l.age as usize).min(heat.len() - 1)]
                     },
                     first.then(|| l.left.clone()),
                 )

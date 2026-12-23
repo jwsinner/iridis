@@ -45,6 +45,15 @@ impl ChangesPanel {
         cx.notify();
     }
 
+    /// Puts `text` in the message box (the demo driver).
+    pub fn set_message_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_message(window, cx);
+        if let Some(m) = &self.message {
+            m.update(cx, |m, cx| m.set_value(text, window, cx));
+        }
+        cx.notify();
+    }
+
     /// The message as typed.
     pub fn message_text(&self, cx: &App) -> String {
         self.message

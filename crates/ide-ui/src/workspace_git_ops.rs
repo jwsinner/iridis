@@ -55,6 +55,8 @@ pub(super) struct GitOps {
         Entity<Option<SharedString>>,
         Subscription,
     )>,
+    /// The demo driver ran ([`driver`]).
+    driver_started: bool,
 }
 
 /// The installed git, found and probed once (`git --version`) on first use, off the UI
@@ -1045,6 +1047,9 @@ impl Workspace {
                             .update(cx, |e, cx| e.set_blame(&p, version, b, labels, cx));
                         if !installed {
                             this.git_blame(p, first, window, cx);
+                        } else if first {
+                            // Replaces "Blaming…".
+                            this.git_notice("Blame shown: click an annotation for its commit", cx);
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::Cancelled => {}
@@ -1198,8 +1203,14 @@ impl Workspace {
         });
         for (i, b) in branches.iter().enumerate() {
             let mut detail = String::new();
+            if b.ahead > 0 {
+                detail.push_str(&format!("↑{} ", b.ahead));
+            }
+            if b.behind > 0 {
+                detail.push_str(&format!("↓{} ", b.behind));
+            }
             if b.ahead > 0 || b.behind > 0 {
-                detail.push_str(&format!("↑{} ↓{} · ", b.ahead, b.behind));
+                detail.push_str("· ");
             }
             if let Some(u) = &b.upstream {
                 detail.push_str(u);
@@ -1214,13 +1225,14 @@ impl Workspace {
                 label: b.name.clone().into(),
                 detail: detail.into(),
                 right: if b.current {
-                    "current".into()
+                    SharedString::default()
                 } else {
                     crate::git_ui::blame::ago(b.time, now).into()
                 },
-                badge: if b.remote { "r" } else { "" },
+                // Every row has a badge so the names line up: a check for the current branch.
+                badge: if b.current { "✓" } else { " " },
                 payload: Payload::Git(GitPick::Branch(i as u32)),
-                disabled: b.current.then(|| "This is the current branch".into()),
+                disabled: b.current.then(|| "current branch".into()),
             });
         }
         self.git.ops.branches = branches.into();
@@ -1510,5 +1522,130 @@ mod tests {
         // Never inside a character.
         let (r, t) = minimal_edit("aé", "aè");
         assert_eq!((r, t.as_str()), (1..3, "è"));
+    }
+}
+
+/// `IRIDIS_PERF_GIT`: the git views' demo driver (C-09b screenshots). After the first status
+/// is shown, by mode:
+///
+/// - `changes`: CHANGES with `IRIDIS_PERF_GIT_MESSAGE` in the commit box, and the diff of
+///   `IRIDIS_PERF_GIT_FILE` (default `lib/shop/cart.ex`) with its hunk markers.
+/// - `blame`: the file with its blame gutter.
+/// - `branches`: the branch picker.
+/// - `commit`: the commit view of `HEAD`, at the file.
+///
+/// Each mode logs `perf: git: shot <mode>` when the window shows it (the screenshot script
+/// waits for that line). The driver never quits; its container does.
+pub(super) mod driver {
+    use std::sync::OnceLock;
+
+    /// The mode from `IRIDIS_PERF_GIT` (read once).
+    pub fn mode() -> Option<&'static str> {
+        static M: OnceLock<Option<&'static str>> = OnceLock::new();
+        *M.get_or_init(|| {
+            let v = std::env::var("IRIDIS_PERF_GIT").ok()?;
+            ["changes", "blame", "branches", "commit"]
+                .into_iter()
+                .find(|m| *m == v)
+        })
+    }
+
+    pub fn var(name: &str, default: &str) -> String {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| default.to_owned())
+    }
+}
+
+impl Workspace {
+    /// The first status was shown: start the demo driver once (see [`driver`]).
+    pub(super) fn git_driver_start(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = driver::mode() else { return };
+        if std::mem::replace(&mut self.git.ops.driver_started, true) {
+            return;
+        }
+        let handle = self.window;
+        log::info!("perf: git: driver {mode}");
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            cx.update_window(handle, |_, window, cx| {
+                this.update(cx, |this, cx| this.git_drive(mode, window, cx))
+                    .ok();
+            })
+            .ok();
+            // Long enough for the diff's highlighting, the blame and the picker's git read.
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2500))
+                .await;
+            let shown = cx
+                .update_window(handle, |_, window, cx| {
+                    window.refresh();
+                    this.update(cx, |this, cx| match mode {
+                        "blame" => this
+                            .editors
+                            .read(cx)
+                            .active()
+                            .is_some_and(|t| this.editors.read(cx).blame_shown(&t.path)),
+                        _ => true,
+                    })
+                    .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            log::info!(
+                "perf: git: shot {mode}{}",
+                if shown { "" } else { " (not shown)" }
+            );
+        })
+        .detach();
+    }
+
+    fn git_drive(&mut self, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let file = root.join(driver::var("IRIDIS_PERF_GIT_FILE", "lib/shop/cart.ex"));
+        match mode {
+            "changes" => {
+                self.show_nav(super::NavTab::Changes, cx);
+                let msg = driver::var(
+                    "IRIDIS_PERF_GIT_MESSAGE",
+                    "Total the cart with discounts\n\nApply the line discounts before tax.",
+                );
+                self.git
+                    .changes
+                    .update(cx, |c, cx| c.set_message_text(msg, window, cx));
+                self.git_open_diff(file, DiffKind::Unstaged, None, window, cx);
+            }
+            "blame" => {
+                self.open_file(file.clone(), None, window, cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    for _ in 0..50 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                        let open = this
+                            .update(cx, |this, cx| {
+                                this.editors
+                                    .read(cx)
+                                    .active()
+                                    .is_some_and(|t| t.path == file)
+                            })
+                            .unwrap_or(false);
+                        if open {
+                            break;
+                        }
+                    }
+                    this.update_in(cx, |this, window, cx| this.git_toggle_blame(window, cx))
+                        .ok();
+                })
+                .detach();
+            }
+            "branches" => self.git_branches(window, cx),
+            "commit" => self.git_show_commit("HEAD".to_owned(), Some(file), window, cx),
+            _ => {}
+        }
     }
 }

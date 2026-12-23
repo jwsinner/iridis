@@ -451,6 +451,14 @@ impl ChangesPanel {
         let mono = theme.mono_font_family.clone();
         let weak = cx.entity().downgrade();
         let (_, color) = super::badge(r.state, cx);
+        // Each section shows its own side's letter (`M` staged, `M` unstaged for `MM`);
+        // untracked and conflicted rows keep both (`??`, `UU`).
+        let letter = match (sec, r.xy.as_bytes()) {
+            _ if r.untracked || r.state == ide_git::FileState::Conflicted => r.xy.clone(),
+            (Section::Staged, [x, _]) => SharedString::from(char::from(*x).to_string()),
+            (Section::Changes, [_, y]) => SharedString::from(char::from(*y).to_string()),
+            _ => r.xy.clone(),
+        };
         let selected = self.selected == Some(ix);
         let abs = r.abs.clone();
         let deleted = r.state == ide_git::FileState::Deleted;
@@ -523,7 +531,7 @@ impl ChangesPanel {
                     .font_family(mono)
                     .text_small()
                     .text_color(color)
-                    .child(r.xy.clone()),
+                    .child(letter),
             )
             .child(
                 div()
