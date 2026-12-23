@@ -531,7 +531,7 @@ fn soak(
         let after_maps: Vec<&[u64; Kind::ALL.len()]> =
             after.iter().filter_map(|x| x.smaps.as_ref()).collect();
         md.push_str(
-            "\n| Anonymous memory by kind (smaps, ADR 1060) | After warm-up | End | Slope (MiB/h) |\n             |---|---:|---:|---:|\n",
+            "\n| Anonymous memory by kind (smaps, ADR 1060) | After warm-up | End | Slope (MiB/h) |\n|---|---:|---:|---:|\n",
         );
         for (i, (k, h)) in kinds_h.iter().enumerate() {
             let (Some(f), Some(l), Some(h)) = (after_maps.first(), after_maps.last(), h) else {
