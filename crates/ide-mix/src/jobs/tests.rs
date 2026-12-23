@@ -273,6 +273,48 @@ exit 0
     }
 
     #[test]
+    fn separate_streams_keep_stdout_and_stderr_apart() {
+        let fx = fixture("jobs-streams");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let req =
+            JobRequest::new(JobKind::Task("lockwait".into()), &fx.project).separate_streams(4096);
+        let h = q.submit(&fx.token, &fx.tc, req).unwrap();
+        assert!(h.wait(T).unwrap().outcome.success());
+        let text = |o: Option<Output>| String::from_utf8(o.unwrap().bytes).unwrap();
+        let out = text(h.stream_output(Stream::Stdout, 0));
+        let err = text(h.stream_output(Stream::Stderr, 0));
+        let all = text(h.output(0));
+        assert!(
+            out.contains("task=lockwait") && !out.contains("Waiting"),
+            "{out}"
+        );
+        assert!(
+            err.contains("Waiting for lock") && !err.contains("task="),
+            "{err}"
+        );
+        assert!(all.contains("Waiting for lock") && all.contains("task=lockwait"));
+        // Offsets are per stream.
+        let next = h.stream_output(Stream::Stdout, 0).unwrap().next;
+        assert!(
+            h.stream_output(Stream::Stdout, next)
+                .unwrap()
+                .bytes
+                .is_empty()
+        );
+        // Without the request, there are no separate streams.
+        let plain = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Compile, &fx.project),
+            )
+            .unwrap();
+        plain.wait(T).unwrap();
+        assert!(plain.stream_output(Stream::Stdout, 0).is_none());
+        assert!(plain.output(0).is_some());
+    }
+
+    #[test]
     fn identical_queued_user_job_is_coalesced() {
         let fx = fixture("jobs-dedup");
         let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
