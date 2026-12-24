@@ -11,6 +11,7 @@ Found in hardening batch I, ADRs 1080–1086.
 - The engine's spawn doesn't scrub `ERL_ROOTDIR`. A toolchain switch can leave the engine on the wrong OTP.
 - A stable release that includes PR 1067.
 - A setting to turn off the engine's network work (`deps.get`, Hex). Iridis gives Expert a hosts-only resolver (`ERL_INETRC`) so it can't change the user's `mix.lock`.
+- Two Experts building their engine in the same `~/.cache/expert` at once race: one build fails ("could not read file stats …/consolidated/Elixir.Enumerable.beam"), the status still says ready, and that project runs without the engine until it is reopened. Found by the whole-IDE soak (batch P, ADR 1171); the soak's second IDE uses its own `XDG_CACHE_HOME`. Iridis itself doesn't yet guard two windows starting Expert together.
 
 ## git
 Found in hardening batch L, ADR 1120.
@@ -42,3 +43,5 @@ Iridis uses GPUI through gpui-kit. Filing is about the issue text only: no Zed c
 - On X11, the refresh loop wakes the UI thread at the display rate (about 60 times a second) even when nothing has changed (batch N, ADR 1158).
 - On X11, the clipboard read is synchronous on the UI thread and can block for up to 4 s. Iridis reads the clipboard only on an explicit paste (batch N).
 - On X11 with several monitors, GPUI reports one display for the whole root window, so a window can only be clamped to that rectangle (batch N, ADR 1157).
+- On Linux, the fallback prompt (used when no portal dialog is available) has no accessible labels or keyboard answers, so neither a screen reader nor a test driver can answer it (batch Q, ADR 1180).
+- On Windows, Alt+Shift+8 arrives as key `8` with Shift and `key_char` `*`, the same shape as an AltGr character, so a client can only tell Meta from a composed character by knowing the platform (batch R, ADR 1197).
