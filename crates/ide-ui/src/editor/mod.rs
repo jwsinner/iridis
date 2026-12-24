@@ -798,6 +798,7 @@ impl Editors {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    crate::journey::slow_open();
                     // A huge file (an `erl_crash.dump`, a log) is read whole and copied once
                     // more for the editor: ask first (VSC-04, ADR 1078).
                     if !large_ok

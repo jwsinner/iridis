@@ -345,6 +345,8 @@ pub struct Workspace {
     /// Journeys only ([`crate::journey::late_focus_check`]): the focus check waiting for the
     /// next active file, with what had focus when the view changed.
     late_focus_check: Option<Option<FocusHandle>>,
+    /// The focused handle not drawn that a next-frame check is waiting on (ADR 1264).
+    undrawn_focus: Option<FocusHandle>,
     /// A palette command opened a dialog with a file open: when the dialog gives focus back
     /// to the workspace root, the editor takes it (ADR 0956).
     dialog_refocus: bool,
@@ -728,6 +730,7 @@ impl Workspace {
             first_render: true,
             drawn_aux: None,
             late_focus_check: None,
+            undrawn_focus: None,
             dialog_refocus: false,
             window: window.window_handle(),
             focus: cx.focus_handle(),
@@ -1507,7 +1510,47 @@ impl Workspace {
         if lost {
             log::debug!("focus: left on a view no longer drawn; back to the editor area");
             self.focus_editor_area(window, cx);
+        } else if now.is_some_and(|f| !f.is_rendered(window)) {
+            // A handle focused since: trusted to be drawn by the next frame, whose render
+            // checks it once that frame is drawn (ADR 1264).
+            cx.notify();
         }
+    }
+
+    /// The keyboard is on `seen`, which is not drawn: checked again once the next frame is
+    /// drawn, and if it is still not drawn (an editor behind a view in the editor area, a
+    /// view torn down between frames), focus goes to what the editor area shows (ADR 1264).
+    /// A handle focused meanwhile is left alone (its own check follows).
+    fn recheck_undrawn_focus(
+        &mut self,
+        seen: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.undrawn_focus.as_ref() == Some(&seen) {
+            return;
+        }
+        self.undrawn_focus = Some(seen.clone());
+        let weak = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            weak.update(cx, |this, cx| {
+                this.undrawn_focus = None;
+                let now = window.focused(cx);
+                let lost =
+                    undrawn_focus_lost(&seen, now.as_ref().map(|f| (f, f.is_rendered(window))));
+                if !lost {
+                    return;
+                }
+                log::debug!("focus: on a view that was not drawn; back to the editor area");
+                this.focus_editor_area(window, cx);
+                // The editor area's own handle is the one not drawn (an editor in a hidden
+                // group): the workspace takes the keyboard, so shortcuts still work.
+                if window.focused(cx).as_ref() == Some(&seen) {
+                    window.focus(&this.focus.clone(), cx);
+                }
+            })
+            .ok();
+        });
     }
 
     /// Escape in a sidebar or dock panel (ADR 1020): the keyboard goes back to what the
@@ -2191,6 +2234,12 @@ impl Render for Workspace {
         // focus, so no shortcut reached the workspace (F-03a, ADR 0623).
         if window.focused(cx).is_none() {
             window.focus(&self.focus.clone(), cx);
+        }
+        // The keyboard on a handle the last frame did not draw: a handle just focused (drawn
+        // by this frame), or one that will never be (an editor opened behind the fetch
+        // panel): checked once this frame is drawn (ADR 1264).
+        if let Some(f) = window.focused(cx).filter(|f| !f.is_rendered(window)) {
+            self.recheck_undrawn_focus(f, window, cx);
         }
         // A palette command's dialog closed and gave focus back to the workspace root: the
         // editor takes it (ADR 0956). Checked here: the frame after a dialog closes renders
@@ -3174,6 +3223,13 @@ fn focus_lost<T: PartialEq>(before: Option<&T>, now: Option<(&T, bool)>) -> bool
     }
 }
 
+/// Whether the keyboard was lost one frame after it was seen on `seen`, a handle not drawn
+/// then (ADR 1264): it is still there and still not drawn. A handle focused meanwhile, or
+/// `seen` now drawn, keeps it; nothing focused is the render's own fallback.
+fn undrawn_focus_lost<T: PartialEq>(seen: &T, now: Option<(&T, bool)>) -> bool {
+    matches!(now, Some((f, false)) if f == seen)
+}
+
 /// Whether the editor takes focus from the workspace root: a palette command opened a dialog
 /// with a file open (`pending`), the dialog has closed, no view covers the editor area and
 /// focus went back to the root, not somewhere the dialog sent it (ADR 0956).
@@ -3198,6 +3254,27 @@ mod focus_lost_tests {
         // Focus on something drawn is never lost.
         assert!(!focus_lost(Some(&3), Some((&4, true))));
         assert!(!focus_lost(Some(&3), Some((&3, true))));
+    }
+
+    /// Hardening Y (finding 4, ADR 1264): a handle focused after the view closed is trusted
+    /// to be drawn next frame, and checked once that frame is drawn. The editor of a file
+    /// opened behind the fetch panel (the `new-project` journey: mix.exs opened as the
+    /// panel opened, its read done after the panel took the keyboard) is never drawn: the
+    /// keyboard sat on it and Ctrl+P went nowhere. On main nothing checked again.
+    #[test]
+    fn a_focused_handle_still_not_drawn_a_frame_later_is_lost() {
+        use super::undrawn_focus_lost;
+        // Still on the editor (5), still not drawn: lost.
+        assert!(undrawn_focus_lost(&5, Some((&5, false))));
+        // Drawn by then (Go to File's editor, ADR 1231): kept.
+        assert!(!undrawn_focus_lost(&2, Some((&2, true))));
+        // Something else focused meanwhile: its own check decides.
+        assert!(!undrawn_focus_lost(&5, Some((&6, false))));
+        assert!(!undrawn_focus_lost(&5, Some((&6, true))));
+        // Nothing focused: the render's fallback, not this one.
+        assert!(!undrawn_focus_lost(&5, None));
+        // ADR 1231 still holds: the editor just focused is not lost at the first check.
+        assert!(!focus_lost(Some(&1), Some((&2, false))));
     }
 }
 

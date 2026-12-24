@@ -48,6 +48,28 @@ pub fn late_focus_check() -> bool {
     false
 }
 
+/// Journeys only (the driver build): with `IRIDIS_JOURNEY_SLOW_OPEN_MS=<ms>` every file
+/// opened in a tab is read that much later, as on a loaded host: the read then lands after
+/// the frames that follow the open (the `new-project` journey: mix.exs opened behind the
+/// fetch panel, ADR 1264). Called on the background thread that reads the file.
+#[cfg(feature = "driver")]
+pub fn slow_open() {
+    static MS: OnceLock<u64> = OnceLock::new();
+    let ms = *MS.get_or_init(|| {
+        std::env::var("IRIDIS_JOURNEY_SLOW_OPEN_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+#[cfg(not(feature = "driver"))]
+#[inline]
+pub fn slow_open() {}
+
 /// The last notices shown in the status bar (they disappear after a few seconds; a
 /// journey that looks a moment later still sees them here).
 static NOTICES: Mutex<VecDeque<(u64, String)>> = Mutex::new(VecDeque::new());

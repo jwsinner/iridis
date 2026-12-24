@@ -545,10 +545,13 @@ impl Settings {
     }
 }
 
+/// One queued change to the settings.
+type Change = Box<dyn FnOnce(&mut Settings) + Send>;
+
 /// A piece of work for the settings writer.
 enum Job {
     /// A change to `settings.txt` in the folder.
-    Update(PathBuf, Box<dyn FnOnce(&mut Settings) + Send>),
+    Update(PathBuf, Change),
     /// Anything else that takes `settings.lock` (Open Settings File, the Neovim import).
     Run(Box<dyn FnOnce() + Send>),
 }
@@ -597,14 +600,31 @@ fn write_loop(rx: &std::sync::mpsc::Receiver<Job>) {
                         }
                     }
                 }
-                let apply = |s: &mut Settings| fs.into_iter().for_each(|f| f(s));
-                if let Err(e) = update_in(&dir, apply) {
+                if let Err(e) = update_in(&dir, |s| apply_each(s, fs)) {
                     log::warn!("settings not saved: {e}");
                 }
             }
         });
         if std::panic::catch_unwind(run).is_err() {
             log::error!("settings: a change panicked; the writer goes on");
+        }
+    }
+}
+
+/// Applies the changes written together, each on its own (ADR 1262): one that panics is
+/// dropped whole (it ran on a copy, so none of its edits stay) and the others are written.
+fn apply_each(s: &mut Settings, fs: Vec<Change>) {
+    for f in fs {
+        let mut copy = s.clone();
+        let run = std::panic::AssertUnwindSafe(move || {
+            f(&mut copy);
+            copy
+        });
+        match std::panic::catch_unwind(run) {
+            Ok(changed) => *s = changed,
+            Err(_) => {
+                log::error!("settings: a change panicked; it is dropped, the others are saved")
+            }
         }
     }
 }
@@ -838,6 +858,33 @@ mod tests {
         assert_eq!(opened.recv_blocking().unwrap(), Ok(7));
         let s = Settings::parse(&std::fs::read_to_string(d.join(super::FILE)).unwrap());
         assert_eq!(s.appearance.code_font_size, Some(30.));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Hardening Y (finding 3, ADR 1262): a change that panics, queued between two good
+    /// ones for the same folder (one read and one write for all three), loses only itself:
+    /// the other two are written, and none of the panicking change's half-done edits. On
+    /// main the three ran inside one `catch_unwind`, and the panic dropped the whole write.
+    #[test]
+    fn a_panicking_change_loses_only_itself() {
+        let d = scratch("panic");
+        let (tx, rx) = std::sync::mpsc::channel::<super::Job>();
+        let job = |f: super::Change| super::Job::Update(d.clone(), f);
+        tx.send(job(Box::new(|s| s.appearance.code_font_size = Some(17.))))
+            .unwrap();
+        tx.send(job(Box::new(|s| {
+            s.vim = true;
+            panic!("a change that panics (expected by the test)");
+        })))
+        .unwrap();
+        tx.send(job(Box::new(|s| s.format_on_save = true))).unwrap();
+        drop(tx);
+        // Runs the queue here and returns once it is empty and closed.
+        super::write_loop(&rx);
+        let s = Settings::parse(&std::fs::read_to_string(d.join(super::FILE)).unwrap());
+        assert_eq!(s.appearance.code_font_size, Some(17.));
+        assert!(s.format_on_save);
+        assert!(!s.vim, "the panicking change's edit was kept");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -186,7 +186,7 @@ impl Launch for ExpertLauncher {
                 .map(|(_, v)| v.clone())
                 .or_else(|| std::env::var_os(name))
         };
-        crate::engine::cache_dir(&lookup)
+        crate::engine::cache_dir(&lookup, &self.root)
     }
 }
 

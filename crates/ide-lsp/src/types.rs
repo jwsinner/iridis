@@ -269,6 +269,10 @@ pub enum Event {
         /// Expert's line, for the status item's dialog.
         reason: String,
     },
+    /// After [`Event::EngineFailed`], the same Expert started its engine again (it restarts
+    /// its engine node by itself when the node goes down) and no failure followed: its
+    /// engine runs, and requests may go again (ADR 1261).
+    EngineRecovered,
     /// The first definition request with a non-empty answer since this server process
     /// started: semantic navigation works (TTW stage 3). Sent once per server process.
     SemanticReady {

@@ -32,6 +32,57 @@ pub(crate) const WAIT_MAX: Duration = Duration::from_secs(600);
 /// How often a waiting start tries the lock again.
 pub(crate) const RETRY: Duration = Duration::from_millis(250);
 
+/// A start that shows no progress for this long lets the lock go (ADR 1260): no
+/// `$/progress` from its Expert and, where the CPU time is known, its processes nearly idle.
+/// A cold build is silent in between but busy.
+pub(crate) const QUIET_MAX: Duration = Duration::from_secs(120);
+
+/// How often a held lock's CPU time is sampled.
+pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(10);
+
+/// The share of one core above which a start counts as working between two samples.
+pub(crate) const BUSY_SHARE: f64 = 0.05;
+
+/// After an engine start with no failure line, how long a failure line may still follow
+/// before a failed engine counts as running again (ADR 1261): Expert logs "Failed to start
+/// project node" just after the start's progress ends.
+pub(crate) const SETTLE: Duration = Duration::from_secs(5);
+
+/// The engine lock's times, shortened by the fake-server tests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EngineTimes {
+    /// [`HOLD_MAX`].
+    pub hold_max: Duration,
+    /// [`WAIT_MAX`].
+    pub wait_max: Duration,
+    /// [`RETRY`].
+    pub retry: Duration,
+    /// [`QUIET_MAX`].
+    pub quiet_max: Duration,
+    /// [`CHECK_EVERY`].
+    pub check_every: Duration,
+    /// [`SETTLE`].
+    pub settle: Duration,
+}
+
+impl Default for EngineTimes {
+    fn default() -> Self {
+        Self {
+            hold_max: HOLD_MAX,
+            wait_max: WAIT_MAX,
+            retry: RETRY,
+            quiet_max: QUIET_MAX,
+            check_every: CHECK_EVERY,
+            settle: SETTLE,
+        }
+    }
+}
+
+/// Whether CPU time `from` → `to` over `over` is work rather than an idle Expert.
+pub(crate) fn busy(from: Duration, to: Duration, over: Duration) -> bool {
+    to.saturating_sub(from).as_secs_f64() >= over.as_secs_f64() * BUSY_SHARE
+}
+
 /// Held while this session's Expert builds and starts its engine.
 #[derive(Debug)]
 pub(crate) struct EngineLock {
@@ -58,18 +109,24 @@ impl EngineLock {
 }
 
 /// Expert's cache folder as Erlang's `filename:basedir(user_cache, "expert")` names it in
-/// Expert's environment (`lookup`: its variables). Linux and the other Unixes:
-/// `$XDG_CACHE_HOME/expert`, else `~/.cache/expert`; macOS: `~/Library/Caches/expert`;
-/// Windows: `%LOCALAPPDATA%\expert\Cache`.
-pub(crate) fn cache_dir(lookup: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+/// Expert's environment (`lookup`: its variables), with `cwd` its working folder (the
+/// project root). Linux and the other Unixes: `$XDG_CACHE_HOME/expert`, else
+/// `$HOME/.cache/expert`; macOS: `$HOME/Library/Caches/expert`; Windows:
+/// `%LOCALAPPDATA%\expert\Cache` (`%APPDATA%` without it; `%HOME%\Local` without either).
+/// Erlang takes a variable as it is, so a relative one is relative to Expert's working
+/// folder, and so is the lock (ADR 1263); an empty one counts as unset.
+pub(crate) fn cache_dir(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Option<PathBuf> {
     let var = |k: &str| {
         lookup(k)
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+            .map(|v| cwd.join(PathBuf::from(v)))
     };
     if cfg!(windows) {
-        Some(var("LOCALAPPDATA")?.join("expert").join("Cache"))
+        let base = match var("APPDATA") {
+            Some(roaming) => var("LOCALAPPDATA").unwrap_or(roaming),
+            None => var("HOME")?.join("Local"),
+        };
+        Some(base.join("expert").join("Cache"))
     } else if cfg!(target_os = "macos") {
         Some(var("HOME")?.join("Library/Caches/expert"))
     } else {
@@ -138,24 +195,45 @@ mod tests {
             }
         };
         if cfg!(windows) {
-            let got = cache_dir(&env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]));
+            let cwd = Path::new(r"C:\p\app");
+            const LOCAL: (&str, &str) = ("LOCALAPPDATA", r"C:\Users\u\AppData\Local");
+            const ROAMING: (&str, &str) = ("APPDATA", r"C:\Users\u\AppData\Roaming");
+            let got = cache_dir(&env(&[LOCAL, ROAMING]), cwd);
             assert_eq!(
                 got,
                 Some(PathBuf::from(r"C:\Users\u\AppData\Local\expert\Cache"))
             );
+            // As Erlang: APPDATA without LOCALAPPDATA, HOME\Local without either.
+            let got = cache_dir(&env(&[ROAMING]), cwd);
+            assert_eq!(
+                got,
+                Some(PathBuf::from(r"C:\Users\u\AppData\Roaming\expert\Cache"))
+            );
+            let got = cache_dir(&env(&[("HOME", r"C:\Users\u")]), cwd);
+            assert_eq!(got, Some(PathBuf::from(r"C:\Users\u\Local\expert\Cache")));
         } else if cfg!(target_os = "macos") {
-            let got = cache_dir(&env(&[("HOME", "/Users/u"), ("XDG_CACHE_HOME", "/x")]));
+            let cwd = Path::new("/p/app");
+            let got = cache_dir(&env(&[("HOME", "/Users/u"), ("XDG_CACHE_HOME", "/x")]), cwd);
             assert_eq!(got, Some(PathBuf::from("/Users/u/Library/Caches/expert")));
         } else {
-            let got = cache_dir(&env(&[("HOME", "/home/u")]));
+            let cwd = Path::new("/p/app");
+            let got = cache_dir(&env(&[("HOME", "/home/u")]), cwd);
             assert_eq!(got, Some(PathBuf::from("/home/u/.cache/expert")));
-            let got = cache_dir(&env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/x/c")]));
+            let got = cache_dir(
+                &env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/x/c")]),
+                cwd,
+            );
             assert_eq!(got, Some(PathBuf::from("/x/c/expert")));
-            // A relative XDG_CACHE_HOME is ignored, as the XDG spec says.
-            let got = cache_dir(&env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "rel")]));
+            // Hardening Y (ADR 1263): a relative XDG_CACHE_HOME is taken as it is, as
+            // Erlang's `basedir` does (main ignored it and locked ~/.cache/expert, a folder
+            // this Expert does not use): relative to Expert's working folder.
+            let got = cache_dir(&env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "rel")]), cwd);
+            assert_eq!(got, Some(PathBuf::from("/p/app/rel/expert")));
+            // An empty one is unset.
+            let got = cache_dir(&env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "")]), cwd);
             assert_eq!(got, Some(PathBuf::from("/home/u/.cache/expert")));
         }
-        assert_eq!(cache_dir(&env(&[])), None);
+        assert_eq!(cache_dir(&env(&[]), Path::new("/p")), None);
     }
 
     #[test]

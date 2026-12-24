@@ -1311,6 +1311,15 @@ impl ProjectServices {
                             .into(),
                     ));
                 }
+                Event::EngineRecovered => {
+                    // Expert started its engine again by itself (ADR 1261): requests go
+                    // again, and the status shows its work or "ready".
+                    log::info!("Expert's engine started again");
+                    self.expert_status = "engine started again".into();
+                    self.no_engine = None;
+                    let s = self.busy_state();
+                    self.set_expert(s, cx);
+                }
                 Event::Diagnostics(d) => cx.emit(ServicesEvent::Diagnostics(d)),
                 Event::Message { level, text } => {
                     log::info!("Expert: {text}");

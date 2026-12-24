@@ -188,6 +188,7 @@ fn opts() -> Options {
         waker: None,
         watchdog: crate::WatchdogPolicy::default(),
         engine_lock: true,
+        engine: crate::engine::EngineTimes::default(),
     }
 }
 
@@ -1444,4 +1445,209 @@ fn an_engine_failure_in_the_log_is_reported_and_frees_the_lock() {
         .count();
     assert_eq!(again, 0);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Engine lock times short enough for a test (ADR 1260).
+fn quick_engine() -> Options {
+    let mut o = opts();
+    o.engine.quiet_max = Duration::from_millis(600);
+    o.engine.check_every = Duration::from_millis(100);
+    o.engine.settle = Duration::from_millis(150);
+    o
+}
+
+fn engine_report(c: &mut Conn, token: &str) {
+    c.send(json!({"jsonrpc": "2.0", "method": "$/progress",
+                  "params": {"token": token, "value": {"kind": "report", "message": "…"}}}));
+}
+
+fn engine_log(c: &mut Conn, message: &str) {
+    c.send(json!({"jsonrpc": "2.0", "method": "window/logMessage",
+                  "params": {"type": 1, "message": message}}));
+}
+
+/// A session that has not launched within `for_` and is waiting for the lock.
+fn assert_waits(h: &Harness, for_: Duration, what: &str) {
+    h.wait_for("the second session waits", |e| {
+        matches!(e, Event::EngineWaiting)
+    });
+    thread::sleep(for_);
+    assert_eq!(h.launches.load(Ordering::SeqCst), 0, "{what}");
+}
+
+/// ADR 1260: a start that hangs (no progress, its processes idle) while Expert stays alive
+/// lets the lock go after its quiet time, so other windows do not wait 10 minutes.
+#[test]
+fn a_hung_engine_start_lets_the_lock_go() {
+    let dir = lock_dir("hung");
+    let idle: Arc<dyn Fn() -> Option<Duration> + Send + Sync> =
+        Arc::new(|| Some(Duration::from_secs(3)));
+    let first = harness_with(quick_engine(), Some(idle), Some(dir.clone()), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        engine_node_progress(&mut c, "e1", false);
+        // Never ends.
+        while c.recv().is_some() {}
+    });
+    first.wait_ready();
+    let t0 = Instant::now();
+    let second = harness_with(quick_engine(), None, Some(dir.clone()), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        while c.recv().is_some() {}
+    });
+    second.wait_ready();
+    assert!(t0.elapsed() < Duration::from_secs(4), "{:?}", t0.elapsed());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR 1260: a start that is working keeps the lock past the quiet time: its processes
+/// are busy (a cold build, silent), or it reports progress.
+#[test]
+fn a_working_engine_start_keeps_the_lock() {
+    for busy_cpu in [true, false] {
+        let dir = lock_dir(if busy_cpu { "busy" } else { "reports" });
+        let ticks = Arc::new(AtomicU32::new(0));
+        let cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>> = busy_cpu.then(|| {
+            let ticks = ticks.clone();
+            Arc::new(move || {
+                // A tenth of a second of CPU per sample (every 100 ms): a busy build.
+                let n = ticks.fetch_add(1, Ordering::SeqCst);
+                Some(Duration::from_millis(100) * n)
+            }) as Arc<dyn Fn() -> Option<Duration> + Send + Sync>
+        });
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Arc::new(Mutex::new(go_rx));
+        let first = harness_with(quick_engine(), cpu, Some(dir.clone()), move |mut c, _| {
+            c.handshake(json!({"textDocumentSync": 1}));
+            engine_node_progress(&mut c, "e1", false);
+            let rx = go_rx.lock().unwrap();
+            loop {
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(()) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) if !busy_cpu => {
+                        engine_report(&mut c, "e1")
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => return,
+                }
+            }
+            engine_node_progress(&mut c, "e1", true);
+            while c.recv().is_some() {}
+        });
+        first.wait_ready();
+        let second = harness_with(quick_engine(), None, Some(dir.clone()), |mut c, _| {
+            c.handshake(json!({"textDocumentSync": 1}));
+            while c.recv().is_some() {}
+        });
+        assert_waits(
+            &second,
+            Duration::from_millis(1500),
+            "a working start lost the lock",
+        );
+        go_tx.send(()).unwrap();
+        second.wait_ready();
+        drop(first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// ADR 1260: Expert 0.2.6 starts its engine node again by itself when the node goes down
+/// (`XPExpert.Project.Node`, `{:nodedown, _}`): that start takes the lock again, so another
+/// window's start waits for it.
+#[test]
+fn an_engine_restart_in_the_same_expert_takes_the_lock_again() {
+    let dir = lock_dir("again");
+    let (go_tx, go_rx) = mpsc::channel::<u32>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    let first = harness_with(quick_engine(), None, Some(dir.clone()), move |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        engine_node_progress(&mut c, "e1", false);
+        engine_node_progress(&mut c, "e1", true);
+        let rx = go_rx.lock().unwrap();
+        // The node went down: a new start.
+        let _ = rx.recv_timeout(T);
+        engine_node_progress(&mut c, "e2", false);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(_) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => engine_report(&mut c, "e2"),
+                Err(_) => return,
+            }
+        }
+        engine_node_progress(&mut c, "e2", true);
+        while c.recv().is_some() {}
+    });
+    first.wait_ready();
+    first.wait_for(
+        "the first start ends",
+        |e| matches!(e, Event::Progress(p) if p.token == "e1" && p.done),
+    );
+    go_tx.send(1).unwrap();
+    first.wait_for(
+        "the restart begins",
+        |e| matches!(e, Event::Progress(p) if p.token == "e2" && !p.done),
+    );
+    let second = harness_with(quick_engine(), None, Some(dir.clone()), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        while c.recv().is_some() {}
+    });
+    assert_waits(
+        &second,
+        Duration::from_millis(800),
+        "spawned while the first Expert restarted its engine",
+    );
+    go_tx.send(2).unwrap();
+    second.wait_ready();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR 1261: after a failed engine, a later engine start in the same Expert with no failure
+/// line says the engine runs again; one followed by a failure line (Expert logs "Failed to
+/// start project node" just after the start's progress ends) does not, and is not reported
+/// twice.
+#[test]
+fn a_failed_engine_that_starts_again_is_reported_running() {
+    let (go_tx, go_rx) = mpsc::channel::<u32>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    let h = harness_with(quick_engine(), None, None, move |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        engine_node_progress(&mut c, "e1", false);
+        engine_log(&mut c, "[error] Engine build script exited with status: 1");
+        engine_node_progress(&mut c, "e1", true);
+        let rx = go_rx.lock().unwrap();
+        while let Ok(n) = rx.recv_timeout(T) {
+            let token = format!("e{n}");
+            engine_node_progress(&mut c, &token, false);
+            engine_node_progress(&mut c, &token, true);
+            if n == 2 {
+                engine_log(
+                    &mut c,
+                    "[error] Failed to start project node for app: {:shutdown, …}",
+                );
+            }
+        }
+    });
+    h.wait_ready();
+    h.wait_for("the engine failure", |e| {
+        matches!(e, Event::EngineFailed { .. })
+    });
+    // A start whose failure line follows its end: still failed, reported once.
+    go_tx.send(2).unwrap();
+    h.wait_for(
+        "the second start ends",
+        |e| matches!(e, Event::Progress(p) if p.token == "e2" && p.done),
+    );
+    thread::sleep(Duration::from_millis(600));
+    let seen: Vec<Event> = h.events.try_iter().collect();
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, Event::EngineRecovered | Event::EngineFailed { .. })),
+        "{seen:?}"
+    );
+    // A clean start: the engine runs again.
+    go_tx.send(3).unwrap();
+    h.wait_for("the engine runs again", |e| {
+        matches!(e, Event::EngineRecovered)
+    });
+    drop(go_tx);
 }

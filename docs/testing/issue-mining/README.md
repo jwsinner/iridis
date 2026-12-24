@@ -39,6 +39,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | W: review of batches P and S (disk rereads, crash dumps, settings writes, hidden git) | No catalogued class: five review findings, W-1 to W-5 | Merged (ADRs 1240–1243); verdicts below |
 | V: findings of batch P's soak and the lead's checks (Refresh Project, focus, Expert cache) | ELS-10 (shared cache) and two unclassed findings | Merged (ADRs 1230–1232); verdicts below; Mac and Windows checks in the demo READMEs |
 | X: the other ways of leaving a folder, and two findings of the review of W and V | No catalogued class (data loss on leaving a folder) | Merged (ADRs 1250–1252); verdicts below; Mac and Windows checks in the demo READMEs |
+| Y: review of batches W and V (the Expert engine lock, engine failed, settings writes, focus on an undrawn view, `/proc` reads) | No catalogued class: five review findings and the lead's `new-project` failure | Merged (ADRs 1260–1264); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -169,6 +170,17 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | JB-31 (cursor down) | Exposed (lines below a redraw lost on `ESC [ B`), fixed (ADR 1161); the readable view now takes a redraw's last frame | `runtime_ui/log.rs` `hardening_o::cursor_down_after_a_redraw_keeps_the_lines_below`; `readable/feed.rs::the_log_feed_takes_the_last_frame_of_a_redraw` |
 | JB-25 (folders of nested repositories) | Exposed (`.worktrees/b` where git lists `.worktrees/`), fixed (ADR 1162) | `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` |
 | ELS-10 (concurrent PLT builds) | Exposed (two first runs built the shared PLTs at once, into the same files), fixed for Iridis's own runs (ADR 1163); a terminal `mix dialyzer` is not covered | `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on`; gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once` |
+
+### Batch Y verdicts (review of batches W and V)
+Every finding was verified first, and each was Exposed. "Main" is main's code (d283bc0) with only this branch's test hooks (the engine times in the session options, `Event::EngineRecovered`, the journey's slow-open switch).
+
+| Finding | Verdict after batch Y | Test (how it failed on main) |
+|---|---|---|
+| Y-1 (a hung engine start holds the per-user engine lock 10 min; Expert's own engine restart is not covered) | Exposed (Expert 0.2.6 restarts its engine node in-process on `{:nodedown, _}`, read from its release), fixed (ADR 1260) | `ide-lsp` `tests::a_hung_engine_start_lets_the_lock_go` (main: "timed out waiting for ready"), `tests::an_engine_restart_in_the_same_expert_takes_the_lock_again` (main: "timed out waiting for the second session waits"), `tests::a_working_engine_start_keeps_the_lock`; gated `expert.rs::two_experts_build_one_engine_cache_in_turn` |
+| Y-2 ("engine failed" never clears while the same Expert runs) | Exposed, fixed (ADR 1261) | `tests::a_failed_engine_that_starts_again_is_reported_running` (main: "timed out waiting for the engine runs again") |
+| Y-3 (a panicking settings change loses every change written with it) | Exposed, fixed (ADR 1262) | `settings::tests::a_panicking_change_loses_only_itself` (main: no `settings.txt` written, `NotFound`) |
+| Y-4 (focus left on a view that is never drawn) | Exposed: the lead's `new-project` failure ("aux=\"fetch\" focus=\"unrendered\" active=…/mix.exs"), reproduced every time with the journey's `IRIDIS_JOURNEY_SLOW_OPEN_MS=300`; the picker never opened (Ctrl+P went nowhere), not a separate bug; fixed (ADR 1264) | journey `new-project` (main 2 of 2 failed with the lead's state, load 7–8); `focus_lost_tests::a_focused_handle_still_not_drawn_a_frame_later_is_lost` |
+| Y-5 (`hidepid` missed on non-UTF-8 `/proc/mounts`; a relative `XDG_CACHE_HOME`) | Exposed, fixed (ADR 1263); Erlang's `basedir` does take a relative `XDG_CACHE_HOME` as it is (checked with OTP 29) | `unseen::tests::mounts_that_are_not_utf8_are_still_read`, `a_read_cut_inside_a_character_keeps_the_lines_before` (main: `Host.text` gave `None`); `engine::tests::the_cache_folder_is_erlangs_user_cache` (main asserted `~/.cache/expert` for `XDG_CACHE_HOME=rel`) |
 
 ### Batch W verdicts (review of batches P and S)
 Every finding was verified first, and each was Exposed. "Main" is main's code with only this branch's test hooks (the probe's disk-read counts, the slow-read file, the journey steps).

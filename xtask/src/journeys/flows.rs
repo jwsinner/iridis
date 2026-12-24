@@ -465,6 +465,10 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
     // the file is active and before it is drawn, the order a loaded host gave it (ADR 1231).
     spec.env
         .push(("IRIDIS_JOURNEY_LATE_FOCUS_CHECK".into(), "1".into()));
+    // Every file opened in a tab is read 300 ms late, as on a loaded host: mix.exs, opened
+    // behind the fetch panel, takes the keyboard after the frames that follow (ADR 1264).
+    spec.env
+        .push(("IRIDIS_JOURNEY_SLOW_OPEN_MS".into(), "300".into()));
     let mut a = App::start(&spec, 0)?;
     let r = (|| -> Res<()> {
         // An untrusted folder: the trust dialog, answered "Open in Restricted Mode".
