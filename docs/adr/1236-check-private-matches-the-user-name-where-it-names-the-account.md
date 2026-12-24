@@ -1,6 +1,6 @@
 # 1236 — The privacy scan matches a Windows user name only where it names the account, and finds the home folder in URIs, Git Bash paths and its 8.3 name
 
-**Status:** accepted. Amends ADRs 1211, 1234 and 1235 (the scan they share).
+**Status:** accepted. Amends ADRs 1211, 1234 and 1235 (the scan they share). Amended 2026-12-24 by the lead after the review of WX-02: a Windows home is also searched with doubled backslashes (JSON, LSP captures, Rust `{:?}`), and every home also in the URI spelling of the `url` crate and Elixir's `URI.encode`, which leave `'()!$&*+,;=@` unencoded.
 **Date:** 2026-12-24 · **Decided by:** implementing agent for ticket WX-02, under spec §13.0 · **Tickets:** WX-02 · **Related:** ADRs 1211, 1234, 1235
 
 ## Context

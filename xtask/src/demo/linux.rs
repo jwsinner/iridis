@@ -238,9 +238,20 @@ fn utf16le(s: &str) -> Vec<u8> {
 /// `s` with every byte outside `A-Z a-z 0-9 - . _ ~ / :` written as `%XX`: how a path
 /// appears in a `file://` URI (`First Last` → `First%20Last`).
 fn percent_encoded(s: &str) -> String {
+    percent_encoded_keeping(s, b"-._~/:")
+}
+
+/// `s` as the `url` crate (and so lsp-types) and Elixir's `URI.encode` write a path: like
+/// [`percent_encoded`], but RFC 3986's sub-delimiters and `@` stay as they are
+/// (`Ann O'Hara` → `Ann%20O'Hara`, not `Ann%20O%27Hara`).
+fn percent_encoded_url(s: &str) -> String {
+    percent_encoded_keeping(s, b"-._~/:!$&'()*+,;=@")
+}
+
+fn percent_encoded_keeping(s: &str, keep: &[u8]) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+        if b.is_ascii_alphanumeric() || keep.contains(&b) {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -328,8 +339,11 @@ impl Identity {
             }
             add(h.to_owned());
             if windows {
+                // `C:\\Users\\…`, as JSON, an LSP capture or Rust's `{:?}` writes it.
+                add(h.replace('\\', "\\\\"));
                 let slash = h.replace('\\', "/");
                 add(percent_encoded(&slash));
+                add(percent_encoded_url(&slash));
                 // `file:///c%3A/Users/…`, as VS Code writes it.
                 add(percent_encoded(&slash).replacen(':', "%3A", 1));
                 let b = slash.as_bytes();
@@ -344,6 +358,7 @@ impl Identity {
                 add(slash);
             } else {
                 add(percent_encoded(h));
+                add(percent_encoded_url(h));
             }
         }
         Identity {
@@ -1717,11 +1732,13 @@ mod tests {
             id.homes,
             [
                 r"C:\Users\First Last",
+                r"C:\\Users\\First Last",
                 "C:/Users/First%20Last",
                 "C%3A/Users/First%20Last",
                 "/c/Users/First Last",
                 "C:/Users/First Last",
                 r"C:\Users\FIRSTL~1",
+                r"C:\\Users\\FIRSTL~1",
                 "C:/Users/FIRSTL~1",
                 "C%3A/Users/FIRSTL~1",
                 "/c/Users/FIRSTL~1",
@@ -1732,8 +1749,27 @@ mod tests {
         assert!(Identity::new(r"C:\", "x").homes.is_empty());
         let unix = Identity::new("/home/first last", "flast");
         assert_eq!(unix.homes, ["/home/first last", "/home/first%20last"]);
+        // (`first last` has nothing the two URI spellings write differently.)
         assert_eq!(
             private_traces(b"file:///home/first%20last/x", &unix).len(),
+            1
+        );
+    }
+
+    /// Review of WX-02 (findings 1 and 2): a home escaped as JSON writes it, and a URI that
+    /// leaves `'` unencoded (the `url` crate, Elixir), were not found for a short or common
+    /// user name, which the user-name rule doesn't search.
+    #[test]
+    fn private_traces_find_an_escaped_home_and_a_url_crate_uri() {
+        let bob = Identity::new(r"C:\Users\Bob", "Bob");
+        let json = br#"{"path":"C:\\Users\\Bob\\src\\a.ex"}"#;
+        assert_eq!(private_traces(json, &bob).len(), 1, "JSON-escaped");
+        let ann = Identity::new(r"C:\Users\Ann O'Hara", "aoh");
+        let text = b"file:///C:/Users/Ann%20O'Hara/x and file:///C:/Users/Ann%20O%27Hara/y";
+        assert_eq!(private_traces(text, &ann).len(), 2, "both URI spellings");
+        let unix = Identity::new("/home/ann o'hara", "aoh");
+        assert_eq!(
+            private_traces(b"file:///home/ann%20o'hara/x", &unix).len(),
             1
         );
     }
