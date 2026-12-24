@@ -496,7 +496,15 @@ struct DiskCheck {
     nth: u64,
 }
 
-/// What [`Editors::keep_for_system_end`] kept.
+/// What a system end's [`Editors::keep_for_system_end`] started with, for
+/// [`Editors::finish_system_end`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeepUnderWay {
+    /// The store's kept texts before this end kept the tabs kept after a Move to Trash.
+    held: ide_doc::Held,
+}
+
+/// What [`Editors::finish_system_end`] kept.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct KeptForSystemEnd {
     /// Files whose unsaved text is on disk for the next start (kept tabs' included).
@@ -1910,7 +1918,10 @@ impl Editors {
         cx.spawn_in(window, async move |this, cx| {
             let (result, written) = cx
                 .background_executor()
-                .spawn(async move { (job.run(), Instant::now()) })
+                .spawn(async move {
+                    crate::journey::slow_save();
+                    (job.run(), Instant::now())
+                })
                 .await;
             match result {
                 Ok(done) => {
@@ -2309,8 +2320,11 @@ impl Editors {
     /// then quit"). Blocking: each in-flight job is run again on this thread, which waits
     /// for the background one in ide-doc and then writes nothing (the same version is
     /// already on disk). Edits typed after the save stay unsaved, so the close still asks.
-    pub fn settle_saves_blocking(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// Returns how many saves were in flight.
+    pub fn settle_saves_blocking(&mut self, cx: &mut Context<Self>) -> usize {
         let pending = std::mem::take(&mut self.saving);
+        let n = pending.len();
         self.save_again.clear();
         for f in pending {
             let r = f.job.run();
@@ -2329,6 +2343,7 @@ impl Editors {
             }
         }
         cx.notify();
+        n
     }
 
     /// The window regained focus (VSC-08): re-stat every open file off the UI thread, for
@@ -2881,18 +2896,47 @@ impl Editors {
         crate::recovery::release_instance_dir();
     }
 
-    /// The system ends Iridis (ADR 1300): nobody can be asked, so nothing is dropped. Every
-    /// dirty document's text is written to its recovery snapshot now (not at the next tick)
-    /// and kept, for the next start to offer; clean documents close, and their snapshots
-    /// go; tabs kept after a Move to Trash keep their text in `held/` (ADR 1180). The writes
-    /// wait until `deadline`, which every window shares (ADR 1333); if they are not all
-    /// done by then the writer is left to go on until the process exits (the older
-    /// snapshot of a file stays whole: the writes go through a temporary name). The
-    /// instance folder is not released here: other windows' stores write to it too (ADR
-    /// 1332); `system_end` releases it once, after every window.
-    pub fn keep_for_system_end(&mut self, deadline: Instant) -> KeptForSystemEnd {
+    /// The system ends Iridis (ADR 1300), first part: nobody can be asked, so nothing is
+    /// dropped. Every dirty document's text is written to its recovery snapshot now (not at
+    /// the next tick), for the next start to offer; tabs kept after a Move to Trash keep their
+    /// text in `held/` (ADR 1180). The writes wait until `deadline`, which every window
+    /// shares (ADR 1333). The store stays open: the saves in flight are settled next, and
+    /// [`finish_system_end`](Self::finish_system_end) writes again the snapshots a finished
+    /// save made stale (ADR 1361), closes the clean documents and the store.
+    pub fn keep_for_system_end(&mut self, deadline: Instant) -> KeepUnderWay {
+        let under_way = KeepUnderWay {
+            held: self.store.held(),
+        };
+        for t in &self.tabs {
+            if let Some(d) = self.store.get_mut(t.doc) {
+                d.refresh_dirty();
+            }
+        }
+        for doc in self.parked.docs() {
+            parked::close_keeping(&mut self.store, doc);
+        }
+        if self.store.recovery_dir().is_some() {
+            self.store.snapshot_all_by(deadline);
+        }
+        under_way
+    }
+
+    /// The system ends Iridis, last part, after the saves in flight were settled: the
+    /// snapshots of documents whose save just finished are written again with the saved
+    /// file's stamp, so the next start does not say Iridis's own save changed the file (ADR
+    /// 1361), by `deadline`; documents clean now close without waiting on the writer (ADR
+    /// 1363), and their snapshots go. Counts only what the writer acknowledged, kept tabs'
+    /// texts included (ADR 1364). If the writes are not all done by then the writer is left
+    /// to go on until the process exits (the older snapshot of a file stays whole: the
+    /// writes go through a temporary name). The instance folder is not released here: other
+    /// windows' stores write to it too (ADR 1332); `system_end` releases it once, after every
+    /// window.
+    pub fn finish_system_end(
+        &mut self,
+        under_way: KeepUnderWay,
+        deadline: Instant,
+    ) -> KeptForSystemEnd {
         let mut store = std::mem::take(&mut self.store);
-        let recovery = store.recovery_dir().is_some();
         let mut dirty: Vec<DocId> = Vec::new();
         for t in &self.tabs {
             if dirty.contains(&t.doc) {
@@ -2901,16 +2945,11 @@ impl Editors {
             if store.get_mut(t.doc).is_some_and(|d| d.refresh_dirty()) {
                 dirty.push(t.doc);
             } else {
-                store.close(t.doc);
+                store.close_without_waiting(t.doc);
             }
         }
         let mut out = KeptForSystemEnd::default();
-        for doc in self.parked.docs() {
-            if parked::close_keeping(&mut store, doc) {
-                out.kept += 1;
-            }
-        }
-        if !recovery {
+        if store.recovery_dir().is_none() {
             if !dirty.is_empty() {
                 log::warn!(
                     "system end: {} unsaved file(s) lost: recovery snapshots are off",
@@ -2921,10 +2960,13 @@ impl Editors {
             return out;
         }
         let w = store.snapshot_all_by(deadline);
-        out.kept += w.written;
-        out.unwritten = w.dirty - w.written;
-        if w.all() {
-            // Joins the writer: the deletes and kept texts queued behind are done too.
+        let (before, held) = (under_way.held, store.held());
+        let held_written = held.written.saturating_sub(before.written);
+        let held_failed = held.failed.saturating_sub(before.failed);
+        out.kept = w.written + held_written;
+        out.unwritten = (w.dirty - w.written) + held_failed + held.pending();
+        if w.all() && held.pending() == 0 {
+            // Joins the writer: the deletes queued behind are done too.
             drop(store);
             out.joined = true;
         } else {

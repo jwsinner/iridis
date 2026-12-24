@@ -61,6 +61,7 @@ pub struct DocStore {
     free: Vec<u32>,
     recovery: Option<RecoveryWriter>,
     policy: RecoveryPolicy,
+    held: Held,
 }
 
 impl Default for DocStore {
@@ -77,6 +78,7 @@ impl DocStore {
             free: Vec::new(),
             recovery: None,
             policy: RecoveryPolicy::default(),
+            held: Held::default(),
         }
     }
 
@@ -251,6 +253,28 @@ impl DocStore {
         Some(doc)
     }
 
+    /// Closes a document as [`close`](Self::close) does, but never waits for room in the
+    /// snapshot writer's queue: when it is full (a writer stuck on a hung disk), the delete of
+    /// the document's snapshot is skipped. For a system end, where a wait could keep the work
+    /// still to do from being done (ADR 1363); a snapshot left behind is dropped by the next
+    /// start's triage when its text is the file's.
+    pub fn close_without_waiting(&mut self, id: DocId) -> Option<Document> {
+        let s = self.slots.get_mut(id.index as usize)?;
+        if s.generation != id.generation {
+            return None;
+        }
+        let doc = s.doc.take()?;
+        self.free.push(id.index);
+        if doc.recovery.on_disk
+            && let Some(w) = &self.recovery
+        {
+            let _ = w.try_send(Job::Delete {
+                key: doc.recovery.key,
+            });
+        }
+        Some(doc)
+    }
+
     /// Closes a document, keeping its unsaved text: a dirty document's text is written as a
     /// snapshot to `to` (a file of its own, e.g. in the recovery folder's `held/`, so a
     /// later document of the same path cannot overwrite it), then its own snapshot is
@@ -269,6 +293,7 @@ impl DocStore {
             return Some(doc);
         };
         let snap = doc.snapshot();
+        self.held.queued += 1;
         w.send(Job::Keep {
             job: SnapshotJob {
                 key: doc.recovery.key,
@@ -323,7 +348,7 @@ impl DocStore {
             return;
         };
         while let Some(ack) = w.try_ack() {
-            Self::on_ack(&mut self.slots, ack);
+            Self::on_ack(&mut self.slots, &mut self.held, ack);
         }
         for s in &mut self.slots {
             let Some(doc) = &mut s.doc else { continue };
@@ -361,22 +386,49 @@ impl DocStore {
         }
     }
 
-    fn on_ack(slots: &mut [Slot], ack: recovery::Ack) {
+    /// Records `ack`. Returns whether it was a failed write of a document's snapshot as it
+    /// still is (not of a kept text, not of a snapshot gone stale meanwhile).
+    fn on_ack(slots: &mut [Slot], held: &mut Held, ack: recovery::Ack) -> bool {
+        if ack.held {
+            // A kept text (`close_keeping`): its document has left the store.
+            if ack.ok {
+                held.written += 1;
+            } else {
+                held.failed += 1;
+            }
+            return false;
+        }
         let Some(s) = slots.get_mut(ack.doc.index as usize) else {
-            return;
+            return false;
         };
         if s.generation != ack.doc.generation {
-            return;
+            return false;
         }
-        if let Some(doc) = &mut s.doc {
-            doc.recovery.in_flight = false;
-            if ack.ok {
-                doc.recovery.written = Some(ack.version);
-            } else if doc.recovery.queued == Some(ack.version) {
-                // Retry at a later tick.
-                doc.recovery.queued = None;
-            }
+        let Some(doc) = &mut s.doc else {
+            return false;
+        };
+        let r = &mut doc.recovery;
+        r.in_flight = false;
+        // `queued` is cleared when the snapshot went stale while this write was in flight
+        // (the document moved, or a save recorded a new stamp: ADRs 1360, 1361): the write
+        // landed with the old path or stamp, and does not count either way.
+        if r.queued != Some(ack.version) {
+            return false;
         }
+        if ack.ok {
+            r.written = Some(ack.version);
+            false
+        } else {
+            // Retry at a later tick.
+            r.queued = None;
+            true
+        }
+    }
+
+    /// The texts of closed documents kept with [`close_keeping`](Self::close_keeping),
+    /// counted since the store was made: queued, and acknowledged as written or failed.
+    pub fn held(&self) -> Held {
+        self.held
     }
 
     /// Waits until every queued snapshot is written (tests, and before a deliberate exit
@@ -399,7 +451,9 @@ impl DocStore {
                 return false;
             }
             match w.ack_timeout(deadline - now) {
-                Some(ack) => Self::on_ack(&mut self.slots, ack),
+                Some(ack) => {
+                    Self::on_ack(&mut self.slots, &mut self.held, ack);
+                }
                 None => return false,
             }
         }
@@ -416,25 +470,28 @@ impl DocStore {
     /// Writes every dirty document's current text to its snapshot, bypassing the idle
     /// schedule, and waits for the writes until `deadline` (one deadline for all of them:
     /// a system end shares one budget, ADR 1333). As many as the writer's queue holds are
-    /// queued at once; the rest follow as it drains (ADR 1331). A write that fails is not
-    /// tried again here, and is not counted. Without recovery nothing is written.
+    /// queued at once; the rest follow as it drains (ADR 1331). A write of the current version
+    /// that fails is not tried again here, and is not counted; one of an older version does
+    /// not stop the current one (ADR 1362). Texts kept with
+    /// [`close_keeping`](Self::close_keeping) and not yet acknowledged are waited for too
+    /// (see [`held`](Self::held)). Without recovery nothing is written.
     pub fn snapshot_all_by(&mut self, deadline: Instant) -> Snapshots {
-        let mut failed: Vec<DocId> = Vec::new();
+        let mut failed: Vec<(DocId, Version)> = Vec::new();
         if let Some(w) = &self.recovery {
             loop {
                 while let Some(ack) = w.try_ack() {
-                    if !ack.ok {
-                        failed.push(ack.doc);
+                    let (doc, version) = (ack.doc, ack.version);
+                    if Self::on_ack(&mut self.slots, &mut self.held, ack) {
+                        failed.push((doc, version));
                     }
-                    Self::on_ack(&mut self.slots, ack);
                 }
-                let mut waiting = false;
+                let mut waiting = self.held.pending() > 0;
                 let mut full = false;
                 for s in &mut self.slots {
                     let Some(doc) = &mut s.doc else { continue };
                     let v = doc.version();
                     let r = &doc.recovery;
-                    if !doc.is_dirty() || r.written == Some(v) || failed.contains(&doc.id()) {
+                    if !doc.is_dirty() || r.written == Some(v) || failed.contains(&(doc.id(), v)) {
                         continue;
                     }
                     waiting = true;
@@ -453,10 +510,10 @@ impl DocStore {
                 }
                 match w.ack_timeout(deadline - now) {
                     Some(ack) => {
-                        if !ack.ok {
-                            failed.push(ack.doc);
+                        let (doc, version) = (ack.doc, ack.version);
+                        if Self::on_ack(&mut self.slots, &mut self.held, ack) {
+                            failed.push((doc, version));
                         }
-                        Self::on_ack(&mut self.slots, ack);
                     }
                     None => break,
                 }
@@ -486,6 +543,25 @@ impl Snapshots {
     /// Every dirty document's text is on disk.
     pub fn all(&self) -> bool {
         self.written == self.dirty
+    }
+}
+
+/// The texts [`DocStore::close_keeping`] kept, since the store was made (ADR 1364).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// Queued for the writer.
+    pub queued: usize,
+    /// Of them, acknowledged as on disk.
+    pub written: usize,
+    /// Of them, acknowledged as not written (neither the target nor the fallback could be
+    /// written).
+    pub failed: usize,
+}
+
+impl Held {
+    /// Queued and not acknowledged yet.
+    pub fn pending(&self) -> usize {
+        self.queued.saturating_sub(self.written + self.failed)
     }
 }
 

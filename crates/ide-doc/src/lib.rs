@@ -35,7 +35,7 @@ pub use io::{
 pub use log::{Changes, Cursor, Edit, EditIter, LogLimits};
 pub use recovery::{Recovered, RecoveryError};
 pub use reformat::Reformat;
-pub use store::{DocStore, Opened, RecoveryPolicy, Snapshots};
+pub use store::{DocStore, Held, Opened, RecoveryPolicy, Snapshots};
 pub use text::{Encoding, LineEnding, LineEndings, Pos};
 
 /// The rope crate, re-exported so the GUI names exactly the type the store adopts.

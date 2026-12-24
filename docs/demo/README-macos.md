@@ -1890,6 +1890,27 @@ xtask crash` (`sighup-twice-mid-edit`, `sigterm-then-sighup-mid-edit`,
    they all have, Preview Replace, Replace, then `kill $(pgrep -x <binary>)` from another
    Terminal at once. The next start offers every one of them.
 
+## Review of the system end (hardening AI)
+
+Batch AI (ADRs 1360–1367) fixes the review findings of batch AF. Linux runs them in `cargo
+xtask crash` (`rename-mid-edit`, `sigterm-mid-save`, `sigint-again-mid-end`,
+`sigterm-hung-keep`, `display-gone-hung-save`); the Mac runs the same code unseen
+(`check-macos`). Report any step that fails, with a screenshot and Iridis's log.
+
+1. **A renamed file with unsaved edits.** Type a line in a file without saving, wait two
+   seconds, rename the file (Rename…, F2) to a new name, wait two seconds more, then
+   `kill -9 $(pgrep -x <binary>)` from Terminal. Start Iridis: the question names the new
+   file (not "deleted since"); Restore puts the line into the renamed file, and ⌘S writes
+   it. No file with the old name comes back.
+2. **A save in flight at a logout.** Press ⌘S in a file on a slow volume (an SMB share, a
+   USB stick), type one more line and, at once, `kill $(pgrep -x <binary>)` from Terminal.
+   Start Iridis: the line typed after the save is offered, and the row does **not** say
+   "the file changed on disk since".
+3. **Ctrl+C again.** Start Iridis from Terminal, press Ctrl+C in that Terminal, wait a
+   second and press Ctrl+C again: Iridis is gone at once if it was still ending; its log ends
+   with "system end: SIGINT again: exiting now" (or a clean end, if it had already
+   finished).
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

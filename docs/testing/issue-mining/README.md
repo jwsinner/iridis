@@ -50,6 +50,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | AE: review of batch AB (Backspace in Replace mode after the caret moved, Replace mode's `<C-w>`/`<C-u>`, `.` after an insert with `<C-o>`, the focusing click on macOS) | VIM-02, VIM-11 reopened by the review (4 findings), and two more its tests found | Merged (ADRs 1320–1324); verdicts below; Mac and Windows checks in the demo READMEs |
 | AF: review of batch AC (a closed terminal's two `SIGHUP`s, more than 16 unsaved files, the recovery folder released per window, the snapshots' budget, the quit guard) | No catalogued class: five review findings | Merged (ADRs 1330–1334); verdicts below; Mac and Windows checks in the demo READMEs |
 | AG: review of batch AD (a stepping test not held, a raise after holding, adopted modules' per-second scans, restorer hand-over races, detach order, a compile failure wiping a pass) | No catalogued class: six review findings | Merged (ADRs 1340–1345); verdicts below |
+| AI: review of batch AF (a moved file's snapshot, a save in flight at a system end, the logger's lock on the ways out, ends with no signal unbounded, an older failed snapshot, kept tabs' count, the quit guard, two crash-case gaps) | No catalogued class: six review findings and two gaps | Merged (ADRs 1360–1367); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -330,6 +331,23 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
 | Open Recent | Immune: Iridis has no recent-folders command | the command list (`actions.rs`) and the macOS menu (`macos.rs`) have no recent-folders command; the only "recent" is Git Log's alias |
 | A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
 | A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
+
+### Batch AI verdicts (review of batch AF)
+Each finding was verified first. "Main" is main's code (3fee10b): its driver build with only
+this branch's new crash cases and test hooks (`IRIDIS_JOURNEY_STALL_END`,
+`IRIDIS_JOURNEY_SLOW_SAVE_MS`), its `ide-doc` with only this branch's new tests, or main's
+code run by the new unit test.
+
+| Finding | Verdict after batch AI | Test (how it failed on main) |
+|---|---|---|
+| 1. A dirty file moved or renamed still counts as kept, but its snapshot names the old path: the next start offers it as deleted, Restore makes the old file again | Confirmed (older than AF), fixed (ADR 1360): `set_path` marks the snapshot stale, the next tick rewrites it | `ide-doc` `a_moved_document_snapshot_names_its_new_path` (main: "snapshot path after move = Some(…/a.ex) (doc now at …/b.ex)"); crash case `rename-mid-edit` (main: "10 s after the rename the snapshot still named the old path; the text was restored for …/money.ex, not the renamed file; Restore and save made the old file again") |
+| 2. A save in flight at a system end leaves a false "changed on disk since" at the next start | Confirmed (new in AF; the store was also closed before the settle, so the save was never recorded), fixed (ADR 1361): the save finishes into its document, its snapshot is written again with the saved stamp | `ide-doc` `a_save_finished_after_the_snapshot_leaves_no_disk_change` (main: `disk_changed` Some(true)); crash case `sigterm-mid-save` (main: "the next start said the file changed on disk since … though only Iridis's own save changed it") |
+| 3. Both ways out (the budget, Ctrl+C again) go through the logger's lock | Confirmed, fixed (ADR 1366): a bounded last word on its own thread, without the lock, then `_exit`; the signal thread never logs | `system_end::unix::tests::the_budget_exits_while_a_log_write_is_stuck` (main's way out: "the budget did not exit in 10 s while a log write was stuck") |
+| 4. Ends with no signal (the display gone, Windows' end of session, the driver's quit) have no time limit; a blocking `send` into a full writer queue | Confirmed with a test hook (by reading for a real hung save), fixed (ADR 1365): every system end arms the 4 s budget; clean documents close without waiting (ADR 1363) | crash case `display-gone-hung-save` (main: "the exit took 20.2 s after the display going away; exit status 0, expected code 1"); `ide-doc` `close_without_waiting_does_not_wait_for_a_stuck_writer` |
+| 5a. An older version's failed snapshot stops the current one | Confirmed, fixed (ADR 1362): failures per (document, version) | `ide-doc` `snapshot_all_retries_at_the_current_version_after_an_older_write_failed` (main: the current text never written, `snapshot_all` false) |
+| 5b. Kept tabs (`held/`) count as kept once queued | Confirmed by reading (no acknowledgement existed), fixed (ADR 1364): the writer acknowledges keeps, only written ones count | `ide-doc` `a_held_text_counts_only_once_written` (new API; main had nothing to count) |
+| 5c. The quit guard misses a URL's `//`, aliases, `<App>::quit`, and flags comments, strings, `terminal.quit()` | Confirmed, fixed (ADR 1367): comments and literals blanked, every quit on a line, `::quit` after any path | `system_end::tests::the_quit_guard_sees_every_spelling` (main's matcher wrong on 6 of 7 new spellings) |
+| 6. Gaps: Ctrl+C again during an end; the budget during a keep that hangs | Covered now (passed on main too: the signal path had both) | crash cases `sigint-again-mid-end` (exit 130 at 1.6 s, the newest text offered) and `sigterm-hung-keep` (exit 143 at 4.1 s, nothing torn, the last snapshot offered whole) |
 
 ### Batch AF verdicts (review of batch AC)
 Each finding was verified first. "Main" is main's code (d0ffff7): its driver build run by

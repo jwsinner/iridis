@@ -70,6 +70,44 @@ pub fn slow_open() {
 #[inline]
 pub fn slow_open() {}
 
+/// Crash cases only (the driver build): with `IRIDIS_JOURNEY_STALL_END=<at>` a system end
+/// stalls for [`STALL`] at `at`: `keep` (before any snapshot is written, as a keep stuck on
+/// a hung disk) or `settle` (after the text is kept, as a save in flight hung on a network
+/// mount). The 4 s budget must end Iridis all the same (ADR 1365).
+#[cfg(feature = "driver")]
+pub fn stall_end(at: &str) {
+    const STALL: std::time::Duration = std::time::Duration::from_secs(20);
+    if std::env::var("IRIDIS_JOURNEY_STALL_END").is_ok_and(|v| v == at) {
+        log::info!("journey: the system end stalls at {at}");
+        std::thread::sleep(STALL);
+    }
+}
+
+#[cfg(not(feature = "driver"))]
+#[inline]
+pub fn stall_end(_at: &str) {}
+
+/// Crash cases only (the driver build): with `IRIDIS_JOURNEY_SLOW_SAVE_MS=<ms>` a save
+/// waits that long on its background thread before it writes, so a system end comes while
+/// it is in flight (ADR 1361).
+#[cfg(feature = "driver")]
+pub fn slow_save() {
+    static MS: OnceLock<u64> = OnceLock::new();
+    let ms = *MS.get_or_init(|| {
+        std::env::var("IRIDIS_JOURNEY_SLOW_SAVE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+#[cfg(not(feature = "driver"))]
+#[inline]
+pub fn slow_save() {}
+
 /// The last notices shown in the status bar (they disappear after a few seconds; a
 /// journey that looks a moment later still sees them here).
 static NOTICES: Mutex<VecDeque<(u64, String)>> = Mutex::new(VecDeque::new());

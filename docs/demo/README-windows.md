@@ -2355,6 +2355,27 @@ fails, with a screenshot and Iridis's log.
    out at once. After signing back in: the file holds the saved text, or the next start
    offers it; never neither.
 
+## Review of the system end (hardening AI)
+
+Batch AI (ADRs 1360–1367) fixes the review findings of batch AF. Linux runs them in `cargo
+xtask crash`; the Windows end of a session runs the same code unseen (xwin clippy). Report
+any step that fails, with a screenshot and Iridis's log.
+
+1. **A renamed file with unsaved edits, then a sign-out.** Type a line in a file without
+   saving, wait two seconds, rename it in Iridis (Rename…, F2), wait two seconds more and
+   sign out. Sign back in and start Iridis: the question names the new file (not "deleted
+   since"); Restore puts the line into the renamed file and Ctrl+S writes it. No file with
+   the old name comes back.
+2. **A save in flight at a sign-out.** In a file on a network drive or a USB stick, press
+   Ctrl+S, type one more line and sign out at once. After signing back in: the file holds
+   the saved text, the line typed after it is offered, and the row does **not** say "the
+   file changed on disk since".
+3. **The end is bounded.** With a file open from a network share that you then disconnect
+   (unplug the cable, or stop the share), press Ctrl+S in it and sign out at once. Windows
+   should not show "Iridis is preventing you from signing out" for more than a few seconds:
+   Iridis ends itself within about 4 seconds. Its log (`iridis.log`) ends with "system end:
+   still running 4.0 s after a quit Iridis did not start …: exiting now", or a clean end.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

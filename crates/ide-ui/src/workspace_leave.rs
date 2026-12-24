@@ -73,6 +73,10 @@ pub(super) enum LeaveStage {
 /// later Quit back if its task was lost).
 const COUNT_STALE: Duration = Duration::from_secs(10);
 
+/// A system end's second round of snapshots, after the saves in flight finished, gets at
+/// least this long (ADR 1361): one fsynced snapshot per file a save just recorded.
+const RESNAPSHOT: Duration = Duration::from_millis(250);
+
 /// The way of leaving under way, if any (ADR 1283). Each has a number, so a late answer of
 /// an earlier question cannot end a later one.
 #[derive(Debug, Default)]
@@ -201,14 +205,14 @@ impl Workspace {
     /// session and the window's place are written, and every dirty file's text goes to its
     /// recovery snapshot and is kept for the next start, by `deadline` (shared by every
     /// window, ADR 1333). A save in flight is settled afterwards
-    /// ([`settle_saves_for_system_end`](Self::settle_saves_for_system_end)), so a hung one
-    /// cannot keep the text from being kept.
+    /// ([`finish_system_end`](Self::finish_system_end)), so a hung one cannot keep the text
+    /// from being kept.
     pub(crate) fn keep_for_system_end(
         &mut self,
         deadline: std::time::Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> crate::editor::KeptForSystemEnd {
+    ) -> crate::editor::KeepUnderWay {
         self.write_session(true, cx);
         crate::window_fit::save(window.window_bounds());
         self.editors
@@ -216,10 +220,26 @@ impl Workspace {
     }
 
     /// The system ends Iridis, last step: a save in flight finishes (its file is not left
-    /// half-written). Its text was kept before; the next start drops a snapshot whose text
-    /// is the file's (ADR 0152).
-    pub(crate) fn settle_saves_for_system_end(&mut self, cx: &mut Context<Self>) {
-        self.editors.update(cx, |e, cx| e.settle_saves_blocking(cx));
+    /// half-written), and the snapshots it made stale are written again with the saved
+    /// file's stamp (ADR 1361), by `deadline`, or [`RESNAPSHOT`] after the saves finished
+    /// when that is later (a save that took long must not leave its file looking changed on
+    /// disk at the next start). Then the store closes.
+    pub(crate) fn finish_system_end(
+        &mut self,
+        under_way: crate::editor::KeepUnderWay,
+        deadline: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) -> crate::editor::KeptForSystemEnd {
+        crate::journey::stall_end("settle");
+        self.editors.update(cx, |e, cx| {
+            let settled = e.settle_saves_blocking(cx);
+            let deadline = if settled > 0 {
+                deadline.max(Instant::now() + RESNAPSHOT)
+            } else {
+                deadline
+            };
+            e.finish_system_end(under_way, deadline)
+        })
     }
 
     /// Starts a way of leaving (`what` names it in the log); `None` when another is under
