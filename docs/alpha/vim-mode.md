@@ -43,11 +43,17 @@ mode the cursor is a block.
   - `:reg` lists the registers.
 - **Macros and marks:** `q{a-z}` … `q`, `@a`, `@@`; `m{a-z}`, `'a`, `` `a ``, `''`, and
   `Ctrl-o`/`Ctrl-i` for jumps. A macro run is one undo step and stops at the first
-  command that fails (a search with no match, `j` on the last line). A replay puts in
-  what the recorded insert put in, auto-pairs and accepted completions included.
+  command that fails (a search with no match, `j` on the last line). One with no failing
+  command, such as `qaqqar-@aq@a`, stops after 200,000 steps and says so; Esc or Ctrl-C
+  stops a running macro. A replay puts in what the recorded insert put in, auto-pairs and
+  accepted completions included.
 - **Keyboards:** characters typed with Option (macOS) or AltGr (Windows) are characters:
-  `f{` and `r@` work on German, French, Swiss and Polish layouts. Dead keys and input
-  methods don't type into the file outside insert mode.
+  `f{` and `r@` work on German, French, Swiss and Polish layouts. Alt with any other key,
+  Shift included, is Meta on Windows and Linux (Alt+Shift+8 is `<M-*>`). Dead keys and
+  input methods don't type into the file outside insert mode.
+- **Characters and line breaks:** a letter with its accents, an emoji with its skin tone,
+  a ZWJ sequence and a flag are one character for motions, `x`, `r`, `~`, `p` and Replace
+  mode, and the cursor never rests inside one. In a CRLF file, `\r\n` is one line break.
 - **Ex commands:**
   - files and tabs: `:w :q :q! :wq :x :wa :qa :e <file> :e! :bn :bp :bd`;
   - `:<line>`, `:noh`, `:set`;

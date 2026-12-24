@@ -31,6 +31,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
 | M: debugger, test runner and run output | IEX-02, IEX-03, IEX-08, IEX-11–16, IEX-19; ELS-04, ELS-08, ELS-09 (test routing); JB-29–31 | Merged (ADRs 1140–1146); verdicts below; Mac and Windows checks in the demo READMEs |
 | O: follow-ups of batches L and M, and U-01 polish | JB-29 (Run Without Saving), JB-31 (cursor down), JB-25 (folders of nested repositories), ELS-10 (concurrent PLT builds) | Merged (ADRs 1160–1169); verdicts below; Mac and Windows checks in the demo READMEs |
+| R: review of the text model, Vim, keyboard decoding and LSP positions | VIM-05, ZED-10, VIM-11, ZED-05, VSC-09, ZED-06, ZED-39 reopened by an independent review (13 findings) | Done on Linux (ADRs 1190–1198); verdicts below; a Windows check in the demo README |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -154,6 +155,19 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | JB-25 (folders of nested repositories) | Exposed (`.worktrees/b` where git lists `.worktrees/`), fixed (ADR 1162) | `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` |
 | ELS-10 (concurrent PLT builds) | Exposed (two first runs built the shared PLTs at once, into the same files), fixed for Iridis's own runs (ADR 1163); a terminal `mix dialyzer` is not covered | `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on`; gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once` |
 
+### Batch R verdicts
+An independent review found 13 bugs in classes earlier batches had closed. Each was
+confirmed by a test that failed on main 68c4638 and passes now.
+
+| Class | Verdict after batch R | Test (how it failed on main) |
+|---|---|---|
+| VIM-05, ZED-10 (CRLF) | Exposed again, fixed (ADRs 1190, 1192): carets between `\r` and `\n`; `=G` left the last break LF; linewise put after an unbroken last line left `\r`; insert `<C-w>`/`<C-u>`/`<C-h>` at a line start left `\r`; `3o` and `o.` made blank lines | `vim::tests::hr::every_case_table_gives_the_same_result_on_crlf_text` (main: 12 of 478 runs); `reindenting_a_crlf_file_keeps_crlf` (main: `…  end\nend`); `a_linewise_put_after_the_last_line_leaves_no_cr` (main: 12 failed, `ddp` gave `b\r\na\r`); `insert_deletes_at_a_line_start_take_the_whole_break` (main: `ab\rcd`); `editor::line_endings::tests::the_converted_span_covers_every_break_the_edit_made`; journey `crlf-line-endings` (non-ASCII step) |
+| VIM-11 (graphemes) | Exposed again, fixed (ADRs 1190, 1191, 1193): Esc after a combining mark or skin tone, Replace-mode Backspace, visual `r`, charwise `p`, counted `r`, `~` and `gv` after an edit split clusters or panicked | `leaving_insert_mode_steps_back_over_a_whole_cluster` (main: panicked); `replace_mode_backspace_puts_back_the_whole_cluster` (main: 3 of 3); `replace_put_and_case_work_on_clusters` (main: 7 of 7, `vr-` on a ZWJ family gave five dashes); `gv_after_an_edit_follows_the_text` (main: panicked); `random_keys_over_hard_texts_never_panic_or_split_a_cluster` (main: 312 of 384 runs failed) |
+| ZED-05, VSC-09 (Option and AltGr) | Exposed on Windows (Alt+Shift+digit and Alt+punctuation lost Meta), fixed (ADR 1197); Windows check | `ide-term` `keys::tests::alt_shift_digits_and_punctuation_stay_meta` (main: `[42]` for Alt+Shift+8, want `[27, 42]`); `vim::keys` tests (`<M-*>`) |
+| ZED-06 (HEEx comments) | Exposed (`gc` nested `<%!-- <%!-- a --%> --%>`; the unit test asserted a wrong output), fixed (ADR 1198) | `ide-index` `editing::tests` HEEx cases (main: `<%!-- <%!-- a --%> --%>\n<%!-- b --%>`) |
+| ZED-39 (LSP positions) | Exposed for edits between `\r` and `\n` (an insert there; a reload from CRLF to LF), fixed (ADR 1196) | `ide-lsp` `pos::tests::the_servers_text_follows_every_edit` (proptest; main: server `…€a\r\na`, editor `…€\ra\na`); `a_change_between_cr_and_lf_is_widened` |
+| A recursive macro that never fails (no class) | Exposed (the replay kept the input; no message), fixed (ADR 1195) | `a_runaway_macro_stops_and_gives_the_keys_back` (main: no error); `esc_or_ctrl_c_interrupts_a_running_macro` (main: the replay ran to the end) |
+
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |
 |---|---|---|
@@ -197,6 +211,7 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 **Windows**
 - **Input:**
   - AltGr `{ [ @` in normal mode and in the terminal.
+  - Alt+Shift+8 in the terminal (`cat -v` shows `^[*`) and Alt+Shift+8 in Vim normal mode with `nmap <M-*> dd` in keymap.txt (batch R, ADR 1197).
   - The Microsoft IME.
 - **Files and git:**
   - A checkout with git `autocrlf=true`, then the Vim-mode journey and Enter.

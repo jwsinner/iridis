@@ -1559,6 +1559,21 @@ that fails, with a screenshot.
    cursor in that test and run it, choosing Run Without Saving. Exactly that test runs,
    and the run says it was picked by its name.
 
+## Text model, Vim and LSP positions (hardening R)
+
+Batch R fixed 13 findings of an independent review (ADRs 1190–1198). Linux runs every step
+below in tests and the `crlf-line-endings` journey; these need a Mac. Report any that fails,
+with a screenshot.
+
+1. **Option still composes.** On the US layout, in a terminal tab running `cat -v`,
+   Option+Shift+8 types `°` (not `^[*`). On the German layout, Option+5 types `[`.
+2. **Non-ASCII text.** With Vim off, type `é 👍🏽 漢字` (Ctrl+Cmd+Space opens the emoji
+   picker; Pinyin types `漢字`). Press Left once and Enter: `字` moves to the next line.
+   With Vim on, `A` then `ñ🇫🇷`, Esc, `x`: the whole flag goes, and the cursor never sits
+   inside a character.
+3. **Decomposed accents.** A file named with decomposed Unicode (as Finder saves names)
+   holding `é` typed as `e` and U+0301: in Vim, `A<Esc>x` deletes the whole `é`.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

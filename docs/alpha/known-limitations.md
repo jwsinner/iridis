@@ -117,6 +117,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
 - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
 - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
+- A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 

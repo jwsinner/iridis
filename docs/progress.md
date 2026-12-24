@@ -3566,3 +3566,64 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Fix:** the window is widened to whole characters (`floor_char_boundary` / `ceil_char_boundary`). A neighbour's last byte is never `\r`, so the line-break logic is unchanged.
 - **Test:** `line_endings::tests::edits_next_to_multi_byte_characters_are_checked_without_panicking`. Without the fix it panics with "byte index is not on a char boundary"; with it, it passes. ide-ui clippy (both) clean; ide-ui tests 365 passed, 2 ignored.
 - The review's other text-model and Vim findings go to a hardening batch. They include more CRLF corruption from Vim commands, two Vim engine panics on grapheme clusters, and an LSP desync when an edit splits `\r\n`.
+
+## 2026-12-24 — Hardening batch R: text model, Vim and LSP positions, from an independent review (ADRs 1190–1198)
+
+- **Hardening batch R done on Linux** (ADRs 1190–1198), on branch `ticket/hardening-r`, from main 68c4638. No new features (ADR 0711). An independent read-only review reported 13 findings. Each was confirmed by a test that failed on main, then fixed. None was wrong. "Failed on main" means the test was run against main's code, with the new test files and the simulator's helpers copied over. The Vim tests cite the `:help` tags they follow. No Vim, Neovim, IdeaVim, Zed or VSCodeVim code was used.
+- **Fixed (the test failed on main):**
+  1. **Esc after a combining mark or a skin tone** stepped back into the cluster, and the next key panicked (`is_char_boundary` assertion). Esc now steps back over a whole cluster (`:help i_<Esc>`; ADR 1191). `vim::tests::hr::leaving_insert_mode_steps_back_over_a_whole_cluster` (main: panicked).
+  2. **The line-ending check left the last break an edit made LF**: `=G` in a CRLF file gave `  end\nend`, and pasting `c\n` over the line `a\r\n` gave `c\nb\r\n`. The converted span now takes every break the edit made (ADR 1192). `editor::line_endings::tests::the_converted_span_covers_every_break_the_edit_made`; `reindenting_a_crlf_file_keeps_crlf` (main: `…  end\nend`).
+  3. **Vim positions between `\r` and `\n`.** Empty CRLF lines looked like a line holding `\r`, so `vd`, `vy$p`, `ylvp`, `vipy` then `x`, `i!` or `dw`, `E` and `<Space>` gave other results than on LF text. `\r\n` is now one unit, boundaries are exact over the rope, and the caret is moved to a cluster's start where it enters the engine and after each run of keys (ADR 1190). `crlf_empty_lines_are_one_line_break` and the CRLF table rerun (main: 12 of 478 runs failed).
+  4. **Insert `<C-w>`, `<C-u>` and `<C-h>` at a line start** left a lone CR (`ab\rcd`). They take the whole break (ADR 1192). `insert_deletes_at_a_line_start_take_the_whole_break` (main: 10 failed).
+  5. **A linewise put after a last line with no break** left `\r`: `ddp` on `a\r\nb` gave `b\r\na\r`; `yjGp`, `Vyjp`, `:y` then `p`, `"2p` and `:d` then `gp` too. The register's own break goes first (ADR 1192). `a_linewise_put_after_the_last_line_leaves_no_cr` (main: 12 failed).
+  6. **The language server's text drifted** when an edit started or ended between `\r` and `\n`: an insert there, or a reload from CRLF to LF (an empty LSP range, so the server kept its `\r`). The range is widened over the pair (ADR 1196). `ide-lsp` `pos::tests::the_servers_text_follows_every_edit` (a proptest against a model server; main: server `…€a\r\na`, editor `…€\ra\na`) and `a_change_between_cr_and_lf_is_widened`.
+  7. **A recursive macro that never fails** kept its replay queued past the step cap, with no message: keys typed next ran behind it, and the undo group stayed open. At the cap the replay is dropped, the group closes and the status bar says "Macro stopped after 200,000 steps: nothing in it failed, so it would not end". Esc, `<C-[>` or Ctrl-C typed during a replay interrupts it (ADR 1195). `a_runaway_macro_stops_and_gives_the_keys_back` (main: no error) and `esc_or_ctrl_c_interrupts_a_running_macro` (main: `a!\nb!\nc!\nd!\ne!`, the replay ran to the end).
+  8. **Replace-mode Backspace** put back one code point: `Rz<BS><Esc>` on a decomposed `é` gave `ex`, on `👍🏽` gave `👍`. It puts back the whole cluster (ADR 1191). `replace_mode_backspace_puts_back_the_whole_cluster` (main: 3 of 3 failed).
+  9. **Visual `r`** replaced code points: `vr-` on a ZWJ family gave five dashes. It maps clusters (ADR 1191). `replace_put_and_case_work_on_clusters` (main: 7 of 7 failed, with item 11).
+  10. **HEEx `gc` nested comments**: `<%!-- a --%>` and `b` became `<%!-- <%!-- a --%> --%>`, and the unit test asserted a wrong output. A line holding `--%>` is left alone, a commented line is not wrapped again, and a notice says how many lines stayed (ADR 1198). The `ide-index` `editing::tests` HEEx cases, corrected.
+  11. **Charwise `p`, counted `r` and `~`** left the cursor inside a cluster (`2r🇩` gave `🇩¦🇩c`). The cursor goes to the start of the last cluster put, segmented with its neighbours (ADR 1191). `replace_put_and_case_work_on_clusters`.
+  12. **Windows Alt+Shift+digit and Alt+punctuation** were taken as composed characters, so the terminal sent `*` instead of `ESC *` and Vim saw `*` instead of `<M-*>`. Only Ctrl+Alt (AltGr) composes on Windows, Option on macOS, nothing on Linux (ADR 1197). `ide-term` `keys::tests::alt_shift_digits_and_punctuation_stay_meta` (main: `[42]`, want `[27, 42]`); the `vim::keys` Meta test also checks `nmap <M-*>` matches.
+  13. **`gv` after an edit** panicked ("byte index is not on a char boundary"): the saved selection did not move with edits. It moves as marks do (ADR 1193). `gv_after_an_edit_follows_the_text` (main: panicked).
+- **Standing defences** (ADR 1194):
+  - `every_case_table_gives_the_same_result_on_crlf_text`: every case of the 16 Vim case tables reruns on CRLF text with the editor's line-ending check. The result must be the CRLF copy of the LF result. No case is exempt.
+  - `random_keys_over_hard_texts_never_panic_or_split_a_cluster`: 24 fixed seeds × native and simulated insert × 8 texts (CRLF, lone CR, combining marks, ZWJ, flags, an 80-mark cluster, CJK with tabs, empty) × 40 commands drawn from 108. No panic, no caret inside a character after any step, and a caret on a grapheme boundary when the keys have run. Failures print a minimised key list. Main: 312 of 384 runs failed. After the 13 fixes it still found slips, now fixed: linewise put and `:t` read the last byte of a multi-byte text as a character, visual `p` of a text ending in `\r\n` left the caret inside the pair, a delete that joined two regional indicators left the caret inside the new flag.
+  - The **`crlf-line-endings` journey** now types `é e\u{301} 👍🏽 漢字` with Vim off, then Left and Enter between `漢` and `字`. With Vim on it types `# vim ñ🇫🇷中`, then Esc (onto `中`), `i` Enter and `k$x` (the whole flag). The saved file must hold both splits, CRLF only. Run against d282c61 (main before the hotfix 68c4638), the step crashes the app at its first non-ASCII character: `line_endings.rs:42:27`, "byte index is not on a char boundary". So the journeys would have caught that bug.
+- **Perf:** `edit.input` (the in-app driver, a 10k-line file, 200 keys), release builds of main 68c4638 and this branch, llvmpipe under Xvfb in `iridis-linux-run:spike`. Four rounds, alternating order, Vim off and on (16 runs). The 1-minute load was 5.7–36.5 (batches P and Q were building), so single runs are noisy.
+
+  | p95, rounds 1 / 2 / 3 / 4 | Vim off | Vim on |
+  |---|---|---|
+  | `input_handled_ms`, main | 2.10 / 2.09 / 1.18 / 1.26 | 2.20 / 2.11 / 1.55 / 2.02 |
+  | `input_handled_ms`, branch | 2.16 / 1.73 / 2.47 / 1.32 | 1.52 / 2.73 / 1.70 / 1.52 |
+  | `input_work_frames_p95`, main | 0.42 / 0.43 / 0.24 / 0.28 | 0.43 / 0.60 / 0.34 / 0.42 |
+  | `input_work_frames_p95`, branch | 0.43 / 0.38 / 0.61 / 0.32 | 0.36 / 0.62 / 0.42 / 0.29 |
+
+  Paired medians (branch − main): Vim off +0.06 ms handled and +0.03 frames of work; Vim on −0.18 ms and −0.03 frames. Both are inside the run-to-run spread (±0.6 ms), and every run is under the 1.0-frame budget. With Vim off, typing ASCII runs no new code (the line-ending check's first test is unchanged). With Vim on, the caret checks are two byte reads per step and one after the run. 0 lost keystrokes, and every run typed the same text (one text hash).
+- **Checks:**
+  - fmt; `perf check-budgets` (48, valid); xtask tests (81); `check-hot`; `cargo deny check`; known-limitations regenerated (one new line, the step cap), then `--check`.
+  - Workspace tests without ide-ui: 1,298 passed, 0 failed, 145 ignored (main 1,295 and 145).
+  - Gated: `ide-term --test g4` (Elixir 1.20.5 / OTP 29.2). ide-index's gated suites need a downloaded corpus and ide-lsp's need Expert and Hex, so they were not run.
+  - ide-ui in Docker: clippy with and without `--features driver`; tests 379 passed, 2 ignored (main 365); journeys 17/17 and redaction; crash cases 11/11 and redaction.
+  - `check-macos`; Windows clippy (`cargo xwin clippy --all-targets`) for ide-lsp, ide-term, ide-index, ide-ui and xtask.
+- **ADRs:** 1190 (grapheme boundaries, `\r\n` as one unit, the caret normalised), 1191 (Esc, put, `r`, `~`, Replace Backspace), 1192 (line-ending span, linewise put, insert deletes, insert start), 1193 (`gv`), 1194 (standing defences), 1195 (runaway macros), 1196 (LSP widening), 1197 (Alt as Meta by platform), 1198 (HEEx comments don't nest). 1199 is unused. No protected files changed.
+- **Outside Vim:** `ide-lsp` (`pos.rs`, `actor.rs`), `ide-term` (`keys.rs`), `ide-index` (`editing.rs`), `editor/line_endings.rs`, and in `editor/mod.rs` only the Toggle Comment action and an export; none of batch Q's reload paths. Shared with batch P: `xtask/src/journeys/text_model.rs`, the `crlf-line-endings` journey only (two steps and a helper; no soak code, no driver commands).
+- **V-01 open items after hardening R** (Vim mode; batch K2's list, plus the step cap):
+  - **Not done:**
+    - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+    - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+    - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+    - No cursor movement inside the command line.
+    - `<C-o>` in insert mode splits that insert into two undo steps.
+    - `d%` backward from an `end` leaves part of the token.
+    - The block cursor does not show on an empty line, and covers only the first character of a ligature such as `|>` (VIM-10).
+    - No relative line numbers (VIM-10): gpui-kit draws absolute numbers only.
+    - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+    - On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
+    - With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
+    - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
+    - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
+    - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
+    - A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
+- **Not done (batch R):**
+  - The Mac and Windows checks are the founder's ("Text model, Vim and LSP positions (hardening R)" in `docs/demo/README-macos.md` and `README-windows.md`).
+  - The gated Expert suite (`IRIDIS_EXPERT_TESTS`) was not run: it downloads Expert. The LSP change is covered by the proptest against a model server.
+  - Upstream report worth filing (not filed; GitHub is read-only here): GPUI on Windows reports Alt+Shift+8 as key `8` with Shift and `key_char` `*`, the same shape as an AltGr character, so a client cannot tell Meta from a composed character without the platform.

@@ -2017,6 +2017,22 @@ Report any check that fails, with a screenshot.
    `test "50% off & ^caret"` without saving, and run it with Run Without Saving. Exactly
    that test runs, picked by its name.
 
+## Text model, Vim and LSP positions (hardening R)
+
+Batch R fixed 13 findings of an independent review (ADRs 1190–1198). Linux runs every step
+below in tests and the `crlf-line-endings` journey; these need Windows. Report any step that
+fails, with the layout's name and a screenshot.
+
+1. **Alt+Shift is Meta** (US layout). In a terminal tab, run `cat -v`, then press
+   Alt+Shift+8, Alt+Shift+1 and Alt+; and Enter. It shows `^[*^[!^[;`. Ctrl+C ends it.
+   AltGr characters on the German layout (AltGr+7 `{`) still arrive as typed.
+2. **Meta in Vim.** Add `nmap <M-*> dd` to keymap.txt (**Open Keymap File**) and save. In
+   normal mode, Alt+Shift+8 deletes the line. Remove the line from keymap.txt afterwards.
+3. **Non-ASCII text in a CRLF file** (`core.autocrlf=true` checkout). With Vim off, type
+   `é 👍🏽 漢字` (Win+. opens the emoji panel; the Microsoft Pinyin IME types `漢字`). Press
+   Left once and Enter: `字` moves to the next line. With Vim on, `A` then `ñ🇫🇷`, Esc, `x`:
+   the whole flag goes. Save; `git diff` shows CRLF line endings only.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in
