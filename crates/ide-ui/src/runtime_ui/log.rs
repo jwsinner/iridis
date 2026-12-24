@@ -190,15 +190,32 @@ impl LogBuf {
                 c if c.is_control() => {}
                 c => self.text.push(c),
             }
-            let open = *self.starts.last().unwrap_or(&0) as usize;
-            if self.text.len() - open >= LINE_CAP {
-                self.newline();
-            }
         }
         drop(s);
+        // Checked once per chunk, not per character: the open line is at most one chunk
+        // past the cap before it is cut.
+        self.cap_open_line();
         self.scratch = clean;
         if self.text.len() > LOG_CAP {
             self.trim();
+        }
+    }
+
+    /// Cuts an open line longer than [`LINE_CAP`] into lines of at most that length (at a
+    /// character boundary); the rest stays open.
+    fn cap_open_line(&mut self) {
+        loop {
+            let open = *self.starts.last().unwrap_or(&0) as usize;
+            if self.text.len() - open < LINE_CAP {
+                return;
+            }
+            let mut at = open + LINE_CAP;
+            while !self.text.is_char_boundary(at) {
+                at -= 1;
+            }
+            self.text.insert(at, '\n');
+            self.starts.push(at as u32 + 1);
+            self.top = self.top.max(self.starts.len().saturating_sub(SCREEN));
         }
     }
 

@@ -851,20 +851,32 @@ impl Workspace {
 }
 
 /// Splits a command line into words: whitespace separates, double or single quotes group
-/// (no escapes inside single quotes; `\` escapes the next character elsewhere).
+/// (no escapes inside single quotes). Inside double quotes `\` escapes `"` and `\`;
+/// outside, it escapes a quote or whitespace. Before anything else it is kept, so a Windows
+/// path typed as it is (`priv\seeds.exs`, `C:\Users\me`, `\\server\share`) keeps its
+/// backslashes (IEX-11, ADR 1146).
 pub fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut any = false;
     let mut quote: Option<char> = None;
-    let mut it = s.chars();
+    let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some('\''), c) => cur.push(c),
             (_, '\\') => {
-                if let Some(n) = it.next() {
-                    cur.push(n);
+                // In double quotes `\` escapes `"` and `\`; outside, quotes and whitespace.
+                let escapes = |n: char| match quote {
+                    Some(_) => n == '"' || n == '\\',
+                    None => n == '"' || n == '\'' || n.is_whitespace(),
+                };
+                match it.peek() {
+                    Some(&n) if escapes(n) => {
+                        cur.push(n);
+                        it.next();
+                    }
+                    _ => cur.push('\\'),
                 }
                 any = true;
             }
@@ -904,5 +916,29 @@ mod tests {
         );
         assert_eq!(split_args("  "), Vec::<String>::new());
         assert_eq!(split_args(r#"x """#), ["x", ""]);
+    }
+
+    /// IEX-11: a Windows path typed as it is keeps its backslashes (on main
+    /// `priv\seeds.exs` became `privseeds.exs`); a backslash still escapes a quote or a
+    /// space, and `\\` in double quotes (as the run form writes it) is one backslash.
+    #[test]
+    fn backslashes_are_kept_unless_they_escape() {
+        assert_eq!(
+            split_args(r"run priv\seeds.exs C:\Users\me\.iex.exs"),
+            ["run", r"priv\seeds.exs", r"C:\Users\me\.iex.exs"]
+        );
+        assert_eq!(
+            split_args(r#""C:\Program Files\x" a\ b \"q\" \\server\share 'c:\d' "\\""#),
+            [
+                r"C:\Program Files\x",
+                "a b",
+                "\"q\"",
+                r"\\server\share",
+                r"c:\d",
+                "\\"
+            ]
+        );
+        assert_eq!(split_args(r#""say \"hi\"""#), ["say \"hi\""]);
+        assert_eq!(split_args(r"trailing\"), [r"trailing\"]);
     }
 }

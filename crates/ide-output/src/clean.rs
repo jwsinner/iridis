@@ -88,10 +88,16 @@ impl Splitter {
                 c if c.is_control() => {}
                 c => self.line.push(c),
             }
-            if self.line.len() >= LINE_CAP {
-                out(&self.line);
-                self.line.clear();
+        }
+        // Checked once per chunk, not per character: the open line is at most one chunk
+        // past the cap before it is cut, at a character boundary.
+        while self.line.len() >= LINE_CAP {
+            let mut at = LINE_CAP;
+            while !self.line.is_char_boundary(at) {
+                at -= 1;
             }
+            out(&self.line[..at]);
+            self.line.drain(..at);
         }
     }
 
