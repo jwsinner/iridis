@@ -26,6 +26,23 @@
 //!   pseudo-terminal, and the terminal closes: the same.
 //! - `sigterm-many-dirty`: a project-wide replace leaves 40 open files unsaved, then
 //!   `SIGTERM`: all 40 are kept, more than the snapshot writer's queue holds.
+//!
+//! Hardening batch AI (ADRs 1360–1367):
+//!
+//! - `rename-mid-edit`: a file with unsaved edits is renamed in Iridis (Rename…), then
+//!   `kill -9`: the next start offers the text for the new name, and Restore writes the new
+//!   file and leaves no old one.
+//! - `sigterm-mid-save`: Ctrl+S, more typing, then `SIGTERM` while the save is still in
+//!   flight (held by `IRIDIS_JOURNEY_SLOW_SAVE_MS`): the save finishes, and the next start
+//!   offers the newer text without saying the file changed on disk since.
+//! - `sigint-again-mid-end`: Ctrl+C, then Ctrl+C again 1.5 s later while the end is stuck
+//!   after the text was kept (`IRIDIS_JOURNEY_STALL_END=settle`): Iridis exits at once
+//!   (130), and the next start offers the newest text.
+//! - `sigterm-hung-keep`: `SIGTERM` while the keep itself hangs
+//!   (`IRIDIS_JOURNEY_STALL_END=keep`): the budget ends Iridis by about 4 s (143), nothing
+//!   is torn, and the next start offers the last snapshot written before.
+//! - `display-gone-hung-save`: the display goes away (no signal) and the end hangs after the
+//!   text was kept, as a save on a stuck network mount: the budget ends Iridis all the same.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -624,6 +641,392 @@ pub(super) fn display_gone_mid_edit(
     r?;
     let mut b = App::start(&spec, 1)?;
     let r = offered_back(&mut b, &data, "money.ex", &[newest], &mut found, notes);
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(env, &mut b, steps, "restart");
+    r?;
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found.join("; "))
+    }
+}
+
+/// A snapshot under `data`'s instance folders whose `path` header is `path` and whose text
+/// holds `text`.
+fn snapshot_for(data: &Path, path: &Path, text: &str) -> bool {
+    let Ok(rd) = std::fs::read_dir(data.join("recovery")) else {
+        return false;
+    };
+    let header = format!("\npath {}\n", path.display());
+    rd.flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("run-"))
+        .filter_map(|e| std::fs::read_dir(e.path()).ok())
+        .flat_map(|d| d.flatten())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".snap"))
+        .any(|e| {
+            std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(&header) && t.contains(text))
+        })
+}
+
+/// A file with unsaved edits renamed in Iridis, then `kill -9`: the text is offered for the
+/// new name (ADR 1360).
+pub(super) fn rename_mid_edit(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    let project = copy_fixture(env, "rename-mid-edit", "library")?;
+    let from = project.join("lib/sample_bank/money.ex");
+    let to = project.join("lib/sample_bank/money_renamed.ex");
+    let mut spec = env.spec("rename-mid-edit", vec![s(&project), s(&from)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let data = spec.data_dir();
+    let marker = "# hai unsaved line, then the file renamed";
+    let mut found: Vec<String> = Vec::new();
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut a, &project)?;
+        type_unsaved(&mut a, "defmodule SampleBank.Money do", marker)?;
+        // A snapshot of the edit lands at the next ticks (ADR 0123), naming money.ex.
+        std::thread::sleep(Duration::from_millis(2500));
+        a.palette("Rename…")?;
+        super::flows::fill_input(
+            &mut a,
+            "the new name",
+            |_, v| v == "money.ex",
+            "money_renamed.ex",
+        )?;
+        a.key("enter")?;
+        a.wait_state("the tab follows the rename", MIN, |st| {
+            st["active"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("money_renamed.ex"))
+                && st["active"]["dirty"] == Value::Bool(true)
+        })?;
+        if from.exists() || !to.exists() {
+            return Err("the file was not renamed on disk".into());
+        }
+        // The snapshot follows the rename at the next ticks.
+        let t0 = Instant::now();
+        while !snapshot_for(&data, &to, marker) && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if snapshot_for(&data, &to, marker) {
+            notes.push(format!(
+                "the snapshot names the new path {} ms after the rename",
+                t0.elapsed().as_millis()
+            ));
+        } else {
+            found.push(format!(
+                "10 s after the rename the snapshot still named {}",
+                if snapshot_for(&data, &from, marker) {
+                    "the old path"
+                } else {
+                    "no path holding the text"
+                }
+            ));
+        }
+        a.kill()?;
+        super::check_reaped(&a.seen, Duration::from_secs(15))
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        if b.wait_find("id:recovery-restore", MIN).is_err() {
+            found.push("the next start offered no unsaved text".into());
+            return Ok(());
+        }
+        b.click_id("recovery-restore")?;
+        let m = marker.to_owned();
+        let st = b.wait_state("restored, unsaved", MIN, move |st| {
+            st["active"]["dirty"] == Value::Bool(true) && active_text(st).contains(&m)
+        })?;
+        let path = st["active"]["path"].as_str().unwrap_or("").to_owned();
+        notes.push(format!("restored into {path}"));
+        if !path.ends_with("money_renamed.ex") {
+            found.push(format!(
+                "the text was restored for {path}, not the renamed file"
+            ));
+        }
+        b.key("secondary-s")?;
+        b.wait_state("saved", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(false)
+        })?;
+        std::thread::sleep(Duration::from_millis(500));
+        if from.exists() {
+            found.push("Restore and save made the old file again".into());
+        }
+        let new = std::fs::read_to_string(&to).unwrap_or_default();
+        if !new.contains(marker) {
+            found.push("the renamed file lacks the restored text".into());
+        }
+        quit_clean(&mut b, notes)
+    })();
+    keep(env, &mut b, steps, "restart");
+    r?;
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found.join("; "))
+    }
+}
+
+/// Ctrl+S, more typing, then `SIGTERM` while the save is in flight: the next start offers
+/// the newer text without a false "changed on disk" (ADR 1361).
+pub(super) fn sigterm_mid_save(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    let project = copy_fixture(env, "sigterm-mid-save", "library")?;
+    let file = project.join("lib/sample_bank/money.ex");
+    let mut spec = env.spec("sigterm-mid-save", vec![s(&project), s(&file)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    spec.env
+        .push(("IRIDIS_JOURNEY_SLOW_SAVE_MS".into(), "4000".into()));
+    let saved = "# hai line saved by Ctrl+S";
+    let newest = "# hai typed while the save was in flight";
+    let mut found: Vec<String> = Vec::new();
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut a, &project)?;
+        type_unsaved(&mut a, "defmodule SampleBank.Money do", saved)?;
+        a.step("Ctrl+S: the save waits 4 s before it writes");
+        a.key("secondary-s")?;
+        type_newest(&mut a, newest)?;
+        let t0 = Instant::now();
+        a.signal("TERM")?;
+        let st = a.wait_exit(MIN)?;
+        notes.push(format!(
+            "SIGTERM to exit: {:.2} s ({st})",
+            t0.elapsed().as_secs_f64()
+        ));
+        if !st.success() {
+            found.push(format!("the app ended by the signal itself ({st})"));
+        }
+        let log = a.log_text();
+        if let Some(l) = log.lines().find(|l| l.contains("kept for the next start")) {
+            notes.push(l.trim().to_owned());
+        }
+        let disk = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        if !disk.contains(saved) || disk.contains(newest) {
+            found.push("the save in flight did not finish with the saved text".into());
+        }
+        let temps = stray_temps(&project);
+        if !temps.is_empty() {
+            found.push(format!("temporary files left: {temps:?}"));
+        }
+        super::check_reaped(&a.seen, Duration::from_secs(15))
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        if b.wait_find("id:recovery-restore", MIN).is_err() {
+            found.push("the next start offered no unsaved text".into());
+            return Ok(());
+        }
+        b.click_id("recovery-restore")?;
+        let m = newest.to_owned();
+        b.wait_state("restored, unsaved", MIN, move |st| {
+            st["active"]["dirty"] == Value::Bool(true) && active_text(st).contains(&m)
+        })?;
+        // A restore over a file that changed since shows the conflict banner (ADR 0152).
+        std::thread::sleep(Duration::from_millis(1500));
+        let st = b.state().ok_or("no probe state")?;
+        if st["active"]["conflict"] == Value::Bool(true)
+            || st["status"]["notice"]
+                .as_str()
+                .is_some_and(|n| n.contains("changed on disk since"))
+        {
+            found.push(format!(
+                "the next start said the file changed on disk since (notice {:?}), though \
+                 only Iridis's own save changed it",
+                st["status"]["notice"]
+            ));
+        } else {
+            notes.push("restored with no changed-on-disk warning".into());
+        }
+        if st["active"]["conflict"] == Value::Bool(true) {
+            b.click_id("conflict-keep")?;
+        }
+        b.key("secondary-s")?;
+        b.wait_state("saved", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(false)
+        })?;
+        quit_clean(&mut b, notes)
+    })();
+    keep(env, &mut b, steps, "restart");
+    r?;
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found.join("; "))
+    }
+}
+
+/// How the end is stuck, and how it comes, in the budget cases.
+#[derive(Clone, Copy)]
+enum Stuck {
+    /// Ctrl+C, then Ctrl+C again this long after, the end stuck after the keep.
+    CtrlCAgain(Duration),
+    /// `SIGTERM`, the keep itself stuck.
+    Keep,
+    /// The display goes away, the end stuck after the keep.
+    DisplaySettle,
+}
+
+/// `sigint-again-mid-end`.
+pub(super) fn sigint_again_mid_end(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    stuck_end(
+        env,
+        "sigint-again-mid-end",
+        Stuck::CtrlCAgain(Duration::from_millis(1500)),
+        steps,
+        notes,
+    )
+}
+
+/// `sigterm-hung-keep`.
+pub(super) fn sigterm_hung_keep(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    stuck_end(env, "sigterm-hung-keep", Stuck::Keep, steps, notes)
+}
+
+/// `display-gone-hung-save`.
+pub(super) fn display_gone_hung_save(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    if !cfg!(target_os = "linux") {
+        return Err("display-gone-hung-save needs an X server of its own (Linux)".into());
+    }
+    stuck_end(
+        env,
+        "display-gone-hung-save",
+        Stuck::DisplaySettle,
+        steps,
+        notes,
+    )
+}
+
+/// A system end that gets stuck (`IRIDIS_JOURNEY_STALL_END`, 20 s): Iridis exits by its
+/// budget or at Ctrl+C pressed again, with the expected code, nothing torn, and the next
+/// start offers what was kept.
+fn stuck_end(
+    env: &mut Env,
+    name: &str,
+    how: Stuck,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    let project = copy_fixture(env, name, "library")?;
+    let file = project.join("lib/sample_bank/money.ex");
+    let mut spec = env.spec(name, vec![s(&project), s(&file)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let at = match how {
+        Stuck::Keep => "keep",
+        Stuck::CtrlCAgain(_) | Stuck::DisplaySettle => "settle",
+    };
+    spec.env
+        .push(("IRIDIS_JOURNEY_STALL_END".into(), at.into()));
+    let data = spec.data_dir();
+    let before = snapshot(&project);
+    let older = "# hai line in a snapshot before the end";
+    let newest = "# hai typed just before the end";
+    let mut found: Vec<String> = Vec::new();
+    let x = match how {
+        Stuck::DisplaySettle => Some(crate::perf::e2e::Xvfb::start()?),
+        _ => None,
+    };
+    let mut own = spec.clone();
+    if let Some(x) = &x {
+        own.display = Some(x.display.clone());
+    }
+    let mut a = App::start(&own, 0)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut a, &project)?;
+        type_unsaved(&mut a, "defmodule SampleBank.Money do", older)?;
+        std::thread::sleep(Duration::from_millis(2500));
+        type_newest(&mut a, newest)?;
+        super::track_descendants(a.pid, &mut a.seen);
+        let t0 = Instant::now();
+        let (what, want, within) = match how {
+            Stuck::CtrlCAgain(gap) => {
+                a.signal("INT")?;
+                std::thread::sleep(gap);
+                a.step("Ctrl+C pressed again");
+                a.signal("INT")?;
+                (
+                    "Ctrl+C, then again",
+                    Some(130),
+                    gap + Duration::from_millis(1500),
+                )
+            }
+            Stuck::Keep => {
+                a.signal("TERM")?;
+                ("SIGTERM", Some(143), EXIT_WITHIN)
+            }
+            Stuck::DisplaySettle => {
+                a.step("the X server goes away");
+                drop(x);
+                ("the display going away", Some(1), EXIT_WITHIN)
+            }
+        };
+        let st = a.wait_exit(MIN)?;
+        let took = t0.elapsed();
+        notes.push(format!(
+            "{what} to exit: {:.2} s ({st})",
+            took.as_secs_f64()
+        ));
+        if took > within {
+            found.push(format!(
+                "the exit took {:.1} s after {what} (the end stalls 20 s)",
+                took.as_secs_f64()
+            ));
+        }
+        if st.code() != want {
+            found.push(format!("exit {st}, expected code {want:?}"));
+        }
+        let log = a.log_text();
+        for l in log.lines().filter(|l| {
+            l.contains("kept for the next start")
+                || l.contains("exiting now")
+                || l.contains("stalls at")
+        }) {
+            notes.push(l.trim().to_owned());
+        }
+        if !log.contains("exiting now") {
+            found.push("the log has no word of the exit".into());
+        }
+        let d = diff(&before, &snapshot(&project));
+        if !d.is_empty() {
+            found.push(format!("the project changed: {d:?}"));
+        }
+        let temps = stray_temps(&data);
+        if !temps.is_empty() {
+            found.push(format!("temporary files left: {temps:?}"));
+        }
+        super::check_reaped(&a.seen, Duration::from_secs(15))
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let marks: &[&str] = match how {
+        // Stuck before any snapshot of the end: the last tick's is offered, whole.
+        Stuck::Keep => &[older],
+        _ => &[older, newest],
+    };
+    let r = offered_back(&mut b, &data, "money.ex", marks, &mut found, notes);
     let r = r.and_then(|()| quit_clean(&mut b, notes));
     keep(env, &mut b, steps, "restart");
     r?;
