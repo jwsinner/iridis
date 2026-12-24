@@ -271,7 +271,7 @@ fn large_heex_templates_highlight_in_linear_time() {
     // ≈ 40 bytes a line: 1,000 lines are under `HEEX_MAX_BYTES` and highlighted; the
     // larger ones keep the sigil's colouring and cost no template parse.
     let (_, f1, k1) = times[0];
-    assert!(40_000 < ide_index::HEEX_MAX_BYTES);
+    const { assert!(40_000 < ide_index::HEEX_MAX_BYTES) };
     assert!(
         k1 < budget(8),
         "a 1,000-line template costs {k1:?} per keystroke (first highlight {f1:?})"
