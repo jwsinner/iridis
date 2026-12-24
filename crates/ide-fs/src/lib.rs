@@ -29,6 +29,7 @@ pub mod snapshot;
 mod stamp;
 mod sys;
 mod tree;
+pub mod unseen;
 mod walk;
 pub mod watch;
 

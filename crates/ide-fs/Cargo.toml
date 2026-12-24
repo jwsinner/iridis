@@ -37,8 +37,9 @@ libc = "0.2.191"
 # type-check.
 [target.'cfg(target_os = "macos")'.dependencies]
 # Whether a stale temporary file's writer is still running (`process`: kill(pid, 0);
-# ADR 1151). Already in the graph through gpui on macOS.
-rustix = { version = "1.1.6", features = ["process"] }
+# ADR 1151); the file system type of a repository (`fs`: statfs; ADR 1185). Both already
+# in the graph on macOS (gpui, ide-write).
+rustix = { version = "1.1.6", features = ["fs", "process"] }
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 

@@ -26,7 +26,7 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
+use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE};
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
     FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
@@ -201,6 +201,18 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 
 fn unavailable(why: impl Into<String>) -> TrashError {
     TrashError::Unavailable(why.into())
+}
+
+/// Whether `abs` is on a network drive (a mapped drive letter included): a program on
+/// another machine can use its files (ADR 1185).
+pub(crate) fn is_remote_drive(abs: &Path) -> bool {
+    let mut root = [0u16; 1024];
+    // SAFETY: the buffer is ours and its length is passed with it.
+    if unsafe { GetVolumePathNameW(&HSTRING::from(abs), &mut root) }.is_err() {
+        return false;
+    }
+    // SAFETY: `root` is NUL-terminated by `GetVolumePathNameW`.
+    (unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }) == DRIVE_REMOTE
 }
 
 /// Fixed drives only: elsewhere Windows would delete permanently without a Recycle Bin.
