@@ -199,6 +199,7 @@ pub fn in_tree(tree: &crate::ProjectTree) -> Vec<PathBuf> {
 #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use crate::testutil::TempDir;
 
     #[test]
