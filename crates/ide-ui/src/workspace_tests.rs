@@ -120,9 +120,11 @@ impl TestsUi {
                     ResultsEvent::Rerun(cmd, title) => {
                         let (cmd, title) = (cmd.clone(), title.clone());
                         this.with_saved(window, cx, move |this, _, cx| {
-                            // After the save: the test's line as it is now (JB-29).
+                            // After the save: the test's line as it is now (JB-29); by
+                            // name in a file left unsaved (ADR 1160).
+                            let unsaved = this.tests_unsaved(cx);
                             let r = this.tests_ui.service.update(cx, |t, cx| {
-                                let cmd = t.relocate(&cmd)?;
+                                let cmd = t.relocate(&cmd, &unsaved)?;
                                 t.run_request(cmd.request, title, cx)
                             });
                             if let Err(why) = r {
@@ -501,15 +503,16 @@ impl Workspace {
             self.status.update(cx, |s, cx| s.notice(why, cx));
             return;
         }
-        if let Err(why) = self.tests_ui.service.read(cx).command(target) {
+        if let Err(why) = self.tests_ui.service.read(cx).command(target, &[]) {
             self.status.update(cx, |s, cx| s.notice(why, cx));
             return;
         }
         self.with_saved(window, cx, move |this, _, cx| {
+            let unsaved = this.tests_unsaved(cx);
             let r = this
                 .tests_ui
                 .service
-                .update(cx, |t, cx| t.run(target, title, cx));
+                .update(cx, |t, cx| t.run(target, title, &unsaved, cx));
             if let Err(why) = r {
                 this.status.update(cx, |s, cx| s.notice(why, cx));
             }
@@ -538,11 +541,13 @@ impl Workspace {
         };
         let r = match why {
             Some(why) => Err(why),
-            None => self
-                .tests_ui
-                .service
-                .update(cx, |t, cx| t.run(target, title.clone(), cx))
-                .map(drop),
+            None => {
+                let unsaved = self.tests_unsaved(cx);
+                self.tests_ui
+                    .service
+                    .update(cx, |t, cx| t.run(target, title.clone(), &unsaved, cx))
+                    .map(drop)
+            }
         };
         match r {
             Ok(()) => log::info!("tests: the queued run started: {title}"),
@@ -551,6 +556,29 @@ impl Workspace {
                 self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
             }
         }
+    }
+
+    /// Test files whose unsaved text a run now leaves behind (Run Without Saving, or a
+    /// queued run after more typing). Their editor text goes to the catalog first, so its
+    /// tests and lines are the ones the user sees; the run selects them by name, because
+    /// Mix runs the files as they are on disk (ADR 1160).
+    pub(super) fn tests_unsaved(&mut self, cx: &mut Context<Self>) -> Vec<PathBuf> {
+        let paths: Vec<PathBuf> = self.editors.update(cx, |e, _| {
+            e.dirty_count();
+            e.dirty_paths()
+                .into_iter()
+                .filter(|p| is_test_file(p))
+                .collect()
+        });
+        for p in &paths {
+            if let Some(text) = self.editors.read(cx).text_of(p) {
+                let p = p.clone();
+                self.tests_ui
+                    .service
+                    .update(cx, |t, cx| t.rediscover(p, text, cx));
+            }
+        }
+        paths
     }
 
     /// The queued run's title, for the journey probe.

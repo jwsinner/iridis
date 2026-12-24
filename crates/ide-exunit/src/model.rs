@@ -164,9 +164,9 @@ pub enum Outcome {
     /// `mix test` exited 0 without the formatter ever reporting (it was not loaded);
     /// results unknown, not a pass.
     NoEvents,
-    /// Every suite finished with status 0, but no test passed or failed: every test was
-    /// excluded, skipped or not run (a `file:line` that no longer matches a test after an
-    /// edit, a filter that selects nothing). Not a pass.
+    /// Every suite finished, but no test passed or failed: every test was excluded, skipped
+    /// or not run (a `file:line` that no longer matches a test after an edit, a filter that
+    /// selects nothing; `--only` then exits 1). Not a pass.
     NothingRan,
     /// Every suite finished with status 0, but the IDE's results are incomplete: a test's
     /// finish was lost ([`TestRun::lost_events`], [`TestRun::formatter_errors`]), so it ended
@@ -493,9 +493,20 @@ impl TestRun {
             }
         } else if c.failed > 0
             || c.invalid > 0
-            || !exit_ok(exit)
             || self.module_failures.iter().any(|m| m.state == "failed")
         {
+            Outcome::Failed
+        } else if !exit_ok(exit)
+            && c.passed == 0
+            && c.interrupted == 0
+            && c.unknown == 0
+            && self.lost_events == 0
+            && self.formatter_errors.is_empty()
+        {
+            // `--only` that matched nothing exits 1 ("no test was executed"): nothing ran,
+            // and saying "failed" with no failure would point nowhere (ADR 1160).
+            Outcome::NothingRan
+        } else if !exit_ok(exit) {
             Outcome::Failed
         } else if c.interrupted > 0
             || c.unknown > 0

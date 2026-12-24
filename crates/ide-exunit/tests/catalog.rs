@@ -653,3 +653,82 @@ fn several_modules_in_one_file_select_exactly_or_say_so() {
     assert!(only_second.note.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The test Mix's location filter selects at `file:line` in `src` (one test module): the
+/// closest test at or before the line (ExUnit's rule; ADR 0253).
+fn mix_selects_at(src: &str, line: u32) -> Option<String> {
+    let mut best = None;
+    for (i, l) in src.lines().enumerate() {
+        let n = i as u32 + 1;
+        if n > line {
+            break;
+        }
+        if let Some(rest) = l.trim_start().strip_prefix("test \"") {
+            best = rest.split('"').next().map(|s| format!("test {s}"));
+        }
+    }
+    best
+}
+
+/// Hardening O (ADR 1160): Run Without Saving runs the file on disk while the catalog's
+/// lines are the editor's. After an unsaved edit above a test, `file:line` from the
+/// editor's cursor selected the neighbouring test on disk. Tests in an unsaved file are
+/// selected by name, with a note; a cursor in no test is refused.
+#[test]
+fn run_without_saving_selects_the_test_the_cursor_is_in() {
+    let (dir, mut c) = demo("unsaved");
+    let mut d = Discoverer::new();
+    let file = dir.join("test/demo_test.exs");
+    let disk = "defmodule DemoTest do\n  use ExUnit.Case\n  test \"a\", do: :ok\n  test \"b\", do: :ok\n  test \"c\", do: :ok\nend\n";
+    // The editor: a comment typed above the tests, not saved; the cursor is in "b" (line 5).
+    let editor = disk.replace("  use ExUnit.Case\n", "  use ExUnit.Case\n  # unsaved\n");
+    c.discover_file(&mut d, &file, editor.as_bytes());
+    let f = c.file_id(&file).unwrap();
+    let target = ide_exunit::Target::Line(f, 5);
+
+    // Saved files keep the location (the disk is the editor's text then).
+    let saved = c.command(target).unwrap();
+    assert_eq!(saved.request.args, ["test/demo_test.exs:5"]);
+    // That location is what main used for Run Without Saving too: on disk it is "c".
+    assert_eq!(mix_selects_at(disk, 5).as_deref(), Some("test c"));
+
+    let cmd = c.command_for(target, &[f]).unwrap();
+    assert_eq!(
+        cmd.request.args,
+        ["test/demo_test.exs", "--only", "test:test b"],
+        "the test the cursor is in, by name"
+    );
+    assert_eq!(cmd.target, target);
+    assert!(
+        cmd.note.as_deref().unwrap().contains("unsaved"),
+        "{:?}",
+        cmd.note
+    );
+
+    // A tree node or gutter click in the unsaved file: by name too.
+    let b = c
+        .find_test(c.app_named("demo").unwrap(), "DemoTest", "test b")
+        .unwrap();
+    assert_eq!(
+        c.command_for(ide_exunit::Target::Node(b), &[f])
+            .unwrap()
+            .request
+            .args,
+        ["test/demo_test.exs", "--only", "test:test b"]
+    );
+    // Between tests: the closest test before the line in its module, as Mix picks.
+    assert_eq!(
+        c.command_for(ide_exunit::Target::Line(f, 2), &[f]),
+        Err(ide_exunit::TargetError::NotInATest),
+        "above the first test there is nothing to pick"
+    );
+    let below = c.command_for(ide_exunit::Target::Line(f, 7), &[f]).unwrap();
+    assert_eq!(
+        below.request.args,
+        ["test/demo_test.exs", "--only", "test:test c"]
+    );
+    // Another file's changes do not change this one's selection.
+    let other = c.command_for(target, &[]).unwrap();
+    assert_eq!(other.request.args, ["test/demo_test.exs:5"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

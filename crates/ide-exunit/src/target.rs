@@ -12,6 +12,11 @@
 //! `--only describe:<name>` and a module by `--only module:<Name>`. Locations replace every
 //! `--only`/`--include`/`--exclude` filter (ADR 0094), so a command never mixes the two
 //! forms: failed-only falls back to locations with a note when it has to.
+//!
+//! **Files with unsaved changes** ([`Catalog::command_for`], ADR 1160): the catalog's lines
+//! come from the editor's text, but Mix runs the file on disk (Run Without Saving), so a
+//! line would select whatever test sits there on disk. Tests in such files are selected by
+//! name, and the command says so; a cursor that is in no test there is refused.
 
 use std::path::PathBuf;
 
@@ -67,6 +72,9 @@ pub enum TargetError {
     NoLocation,
     /// Failed only, but nothing failed.
     NothingFailed,
+    /// A line in a file with unsaved changes that is in no test of the editor's text: the
+    /// run uses the file on disk, where that line may be in another test (ADR 1160).
+    NotInATest,
 }
 
 impl std::fmt::Display for TargetError {
@@ -77,6 +85,10 @@ impl std::fmt::Display for TargetError {
                 "the run did not report this test's file: run its module or the suite"
             }
             TargetError::NothingFailed => "no test is failing",
+            TargetError::NotInATest => {
+                "the cursor is not in a test, and the file has unsaved changes: put the \
+                 cursor in a test, or save first"
+            }
         })
     }
 }
@@ -89,9 +101,33 @@ enum Pick {
     Filter { file: String, filter: String },
 }
 
+/// The note a command carries when it picks tests by name because their file has unsaved
+/// changes (ADR 1160).
+pub const UNSAVED_NOTE: &str = "the file has unsaved changes and the run uses the saved file, \
+                                so the test is picked by its name";
+
 impl Catalog {
     /// The command for `target`. See the module docs for the selection rules.
     pub fn command(&self, target: Target) -> Result<TargetCommand, TargetError> {
+        self.command_for(target, &[])
+    }
+
+    /// The command for `target` when the files in `unsaved` have unsaved changes and the run
+    /// uses them as they are on disk (Run Without Saving). The catalog's lines are the
+    /// editor's, so tests in those files are selected by name, never by line; a line target
+    /// becomes the test (or describe) the line is in (ADR 1160).
+    pub fn command_for(
+        &self,
+        target: Target,
+        unsaved: &[FileId],
+    ) -> Result<TargetCommand, TargetError> {
+        if let Target::Line(f, l) = target
+            && unsaved.contains(&f)
+        {
+            let n = self.test_at_line(f, l).ok_or(TargetError::NotInATest)?;
+            let cmd = self.command_for(Target::Node(n), unsaved)?;
+            return Ok(TargetCommand { target, ..cmd });
+        }
         let (cwd, app, args, note) = match target {
             Target::Suite => (self.root().to_owned(), None, Vec::new(), None),
             Target::App(a) => (self.app(a).dir.clone(), Some(a), Vec::new(), None),
@@ -126,14 +162,14 @@ impl Catalog {
                 let f = node.file().ok_or(TargetError::NoLocation)?;
                 let app = self.file(f).app;
                 let dir = self.app(app).dir.clone();
-                let (pick, note) = self.pick(n, &dir)?;
+                let (pick, note) = self.pick(n, &dir, unsaved.contains(&f))?;
                 let args = match pick {
                     Pick::Location(l) => vec![l],
                     Pick::Filter { file, filter } => vec![file, "--only".to_owned(), filter],
                 };
                 (dir, Some(app), args, note)
             }
-            Target::FailedOnly => return self.failed_only(),
+            Target::FailedOnly => return self.failed_only(unsaved),
         };
         Ok(TargetCommand {
             target,
@@ -151,17 +187,77 @@ impl Catalog {
             .count()
     }
 
-    /// How to select node `n`, paths relative to `base`.
+    /// The node `file:line` means in the catalog's text: the innermost test or describe
+    /// whose block holds the line, else, as Mix picks, the closest test before the line in
+    /// the module that holds it.
+    fn test_at_line(&self, f: FileId, line: u32) -> Option<NodeId> {
+        if let Some(&n) = self.at_line(f, line).first() {
+            return Some(n);
+        }
+        let module = self
+            .nodes()
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                n.alive
+                    && n.kind == NodeKind::Module
+                    && n.file() == Some(f)
+                    && n.line().is_some_and(|l| l <= line)
+                    && n.end_line.is_none_or(|e| e >= line)
+            })
+            .max_by_key(|(_, n)| n.line())
+            .map(|(i, _)| NodeId(i as u32))?;
+        let module_name = self.node(module).module;
+        self.nodes()
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                n.alive
+                    && n.is_test()
+                    && n.file() == Some(f)
+                    && n.module == module_name
+                    && n.line().is_some_and(|l| l <= line)
+            })
+            .max_by_key(|(_, n)| n.line())
+            .map(|(i, _)| NodeId(i as u32))
+    }
+
+    /// How to select node `n`, paths relative to `base`. `by_name`: its file has unsaved
+    /// changes, so no line of the catalog's text is used (ADR 1160).
     fn pick(
         &self,
         n: NodeId,
         base: &std::path::Path,
+        by_name: bool,
     ) -> Result<(Pick, Option<String>), TargetError> {
         let node = self.node(n);
         let f = node.file().ok_or(TargetError::NoLocation)?;
         let file = relative_slash(&self.file(f).path, Some(base));
         let single = self.test_modules_in(f) <= 1;
         let module = self.str(node.module);
+        let (pick, note) = self.pick_in(n, file, single, module, by_name)?;
+        let note = match (by_name, node.kind) {
+            (true, NodeKind::Test | NodeKind::Describe | NodeKind::Generated) => {
+                Some(note.map_or_else(
+                    || UNSAVED_NOTE.to_owned(),
+                    |n| format!("{UNSAVED_NOTE}; {n}"),
+                ))
+            }
+            _ => note,
+        };
+        Ok((pick, note))
+    }
+
+    fn pick_in(
+        &self,
+        n: NodeId,
+        file: String,
+        single: bool,
+        module: &str,
+        unsaved: bool,
+    ) -> Result<(Pick, Option<String>), TargetError> {
+        let node = self.node(n);
+        let f = node.file().ok_or(TargetError::NoLocation)?;
         Ok(match node.kind {
             // Always a filter: a module is an explicit selection, so like a test or describe
             // location it overrides `test_helper.exs` excludes (a plain path would not).
@@ -173,7 +269,7 @@ impl Catalog {
                 None,
             ),
             NodeKind::Describe => match node.line() {
-                Some(l) if single => (Pick::Location(format!("{file}:{l}")), None),
+                Some(l) if single && !unsaved => (Pick::Location(format!("{file}:{l}")), None),
                 _ => (
                     Pick::Filter {
                         file,
@@ -188,6 +284,14 @@ impl Catalog {
                     filter: format!("doctest:{}", doctest_module(self.str(node.label))),
                 },
                 None,
+            ),
+            // Its tests' names are made at run time: with unsaved changes, its module runs.
+            NodeKind::Generated if unsaved => (
+                Pick::Filter {
+                    file,
+                    filter: format!("module:{module}"),
+                },
+                Some("the test's name is made when it runs, so its whole module runs".to_owned()),
             ),
             NodeKind::Generated => match node.line() {
                 Some(l) => (
@@ -219,14 +323,18 @@ impl Catalog {
                     filter: format!("test:{}", self.str(node.name)),
                 };
                 match line {
-                    Some(l) if single && !shared => (Pick::Location(format!("{file}:{l}")), None),
+                    Some(l) if single && !shared && !unsaved => {
+                        (Pick::Location(format!("{file}:{l}")), None)
+                    }
                     _ if single => (by_name, None),
                     // Several modules: a name filter is exact unless another module of the
                     // file has a test of the same name (ELS-08, ADR 1141). Then the location
                     // is exact if no other module has a test at or before it (Mix picks the
                     // closest test before the line in each module).
                     _ if !self.same_name_elsewhere(n, f) => (by_name, None),
-                    Some(l) if !shared && !self.other_module_test_at_or_before(n, f, l) => {
+                    Some(l)
+                        if !shared && !unsaved && !self.other_module_test_at_or_before(n, f, l) =>
+                    {
                         (Pick::Location(format!("{file}:{l}")), None)
                     }
                     _ => (
@@ -273,6 +381,16 @@ impl Catalog {
     /// run some other test. Other commands, and tests the catalog cannot place (no file,
     /// not discovered), are returned unchanged.
     pub fn relocate(&self, cmd: &RerunCommand) -> Result<RerunCommand, TargetError> {
+        self.relocate_for(cmd, &[])
+    }
+
+    /// [`relocate`](Self::relocate) when the files in `unsaved` have unsaved changes and the
+    /// run uses them as they are on disk: their tests are selected by name (ADR 1160).
+    pub fn relocate_for(
+        &self,
+        cmd: &RerunCommand,
+        unsaved: &[FileId],
+    ) -> Result<RerunCommand, TargetError> {
         let (Some(key), RerunKind::Test) = (cmd.test.as_ref(), cmd.kind) else {
             return Ok(cmd.clone());
         };
@@ -291,10 +409,10 @@ impl Catalog {
                 Ok(cmd.clone())
             };
         };
-        if self.node(n).file().is_none() {
+        let Some(f) = self.node(n).file() else {
             return Ok(cmd.clone());
-        }
-        let (pick, note) = self.pick(n, &cmd.request.cwd)?;
+        };
+        let (pick, note) = self.pick(n, &cmd.request.cwd, unsaved.contains(&f))?;
         let mut args = match pick {
             Pick::Location(l) => vec![l],
             Pick::Filter { file, filter } => vec![file, "--only".to_owned(), filter],
@@ -321,7 +439,7 @@ impl Catalog {
     /// Failed only: one command for every current failure. From the app directory when all
     /// are in one app, else from the root with root-relative paths (Mix routes
     /// `apps/<app>/…` to each app).
-    fn failed_only(&self) -> Result<TargetCommand, TargetError> {
+    fn failed_only(&self, unsaved: &[FileId]) -> Result<TargetCommand, TargetError> {
         let failed: Vec<NodeId> = self
             .failures()
             .filter(|&n| self.node(n).file().is_some())
@@ -339,7 +457,8 @@ impl Catalog {
         let mut picks = Vec::with_capacity(failed.len());
         let mut pick_note = None;
         for &n in &failed {
-            let (p, note) = self.pick(n, &cwd)?;
+            let by_name = self.node(n).file().is_some_and(|f| unsaved.contains(&f));
+            let (p, note) = self.pick(n, &cwd, by_name)?;
             pick_note = pick_note.or(note);
             picks.push(p);
         }
@@ -362,9 +481,12 @@ impl Catalog {
                     Pick::Location(l) => l,
                     Pick::Filter { file, .. } => {
                         extra += 1;
+                        let unsaved_file =
+                            self.node(n).file().is_some_and(|f| unsaved.contains(&f));
                         match self.node(n).line() {
-                            Some(l) => format!("{file}:{l}"),
-                            None => file,
+                            // A line of unsaved text means nothing on disk: the whole file.
+                            Some(l) if !unsaved_file => format!("{file}:{l}"),
+                            _ => file,
                         }
                     }
                 };

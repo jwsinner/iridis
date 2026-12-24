@@ -135,7 +135,7 @@ impl Workspace {
             });
             return;
         }
-        if let Err(why) = self.tests_ui.service.read(cx).command(target) {
+        if let Err(why) = self.tests_ui.service.read(cx).command(target, &[]) {
             self.status.update(cx, |s, cx| s.notice(why, cx));
             return;
         }
@@ -209,10 +209,10 @@ impl Workspace {
             helper: (*dist).clone(),
             channel_env: listener.env_vars().to_vec(),
         };
-        let started = self
-            .tests_ui
-            .service
-            .update(cx, |t, cx| t.debug(target, title.clone(), debug, cx));
+        let unsaved = self.tests_unsaved(cx);
+        let started = self.tests_ui.service.update(cx, |t, cx| {
+            t.debug(target, title.clone(), debug, &unsaved, cx)
+        });
         let job = match started {
             Ok(id) => id,
             Err(why) => {
