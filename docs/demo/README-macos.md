@@ -1347,6 +1347,34 @@ Please check on your Mac:
     at the breakpoint in the new code;
   - `img/dbg09-restart-*.png`: the setting was off, **Restart with Debugging**.
 
+## Delete to the Trash and Undo (hardening J)
+
+Deleting in Iridis now moves things to the Finder Trash, and you can take it back.
+Please check:
+
+1. Open a project and a file in it, for example `lib/…/money.ex`. Type a few characters
+   but don't save.
+2. Click the file in **Files** and press **⌘⌫**. There is no dialog: the file's tab
+   closes, the file leaves the tree, and the status bar says "Moved money.ex to the Trash"
+   with an **Undo** after it.
+3. Open the Trash in the Dock: `money.ex` is there.
+4. Back in Iridis, with **Files** still selected, press **⌘Z** (or **Edit → Undo**). The
+   file goes back where it was and leaves the Trash. Its tab reopens with your unsaved
+   characters (the tab shows the unsaved dot), and there is no "changed on disk" banner.
+5. Click into the editor and press **⌘Z**: this undoes your typing, not a delete.
+6. Delete a folder with a file of it open: all its tabs close, and one ⌘Z brings the folder
+   and the tabs back.
+7. Delete a file, create a new file with the same name, then press ⌘Z in Files. Iridis
+   asks: **Keep Both** restores it as "name (restored).ex"; **Replace** moves the new one
+   to the Trash first.
+8. **⌥⌘⌫** (Delete Permanently…) still asks and says it cannot be undone.
+9. Optional: a file on a network share or a USB stick without a Trash should ask
+   "Delete Permanently" and say why, instead of deleting at once.
+
+Known: Finder's **Put Back** isn't offered for items Iridis trashed (Finder keeps that
+record only for its own deletes; VS Code has the same limit). Drag the item out of the
+Trash instead, or use Iridis's Undo, which works for the last 20 deletes or 10 minutes.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

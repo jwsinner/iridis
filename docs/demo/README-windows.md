@@ -183,9 +183,11 @@ Please check on Windows:
   (`docs/demo/img/compare-changed-on-disk.png`). A file renamed on disk stays open under
   its new name, and a deleted one is shown struck through.
 - **File operations** in the palette: **New File…** (type `accounts/ledger.ex` to create the
-  folder too), **New Folder…**, **Rename…** and **Delete…**. They act on the selected entry
-  in Files, or on the open file. Delete says how many files and folders it removes and asks
-  first (`docs/demo/img/delete-confirm.png`). Right-click an entry for the same commands
+  folder too), **New Folder…**, **Rename…**, **Move to Trash** and **Delete Permanently…**. They
+  act on the selected entry in Files, or on the open file. Move to Trash sends it to the
+  Recycle Bin with an Undo (see "Delete to the Recycle Bin and Undo" below); Delete
+  Permanently says how many files and folders it removes and asks first
+  (`docs/demo/img/delete-confirm.png`). Right-click an entry for the same commands
   plus **Reveal in File Manager**, **Copy Path**, **Copy Relative Path** and, for a changed
   file, **Open Changes** (`docs/demo/img/files-context-menu.png`).
 - **The navigator's tabs are icons** (Files, Application, Search, Tests, Changes,
@@ -1374,6 +1376,34 @@ and tokens stay `*****` in results, pages, watches and log lines, and conditions
 counts and log points. Near the top it prints `per hit: false condition … us, hit count
 only … us, log point … us` (about 23, 2 and 79 µs here). Please send the whole output,
 pass or fail.
+
+## Delete to the Recycle Bin and Undo (hardening J)
+
+Deleting in Iridis now moves things to the Recycle Bin, and you can take it back.
+Please check:
+
+1. Open a project on a local drive (C: or another fixed disk) and a file in it, for
+   example `lib\…\money.ex`. Type a few characters but don't save.
+2. Click the file in **Files** and press **Del**. There is no dialog: the file's tab
+   closes, the file leaves the tree, and the status bar says "Moved money.ex to the
+   Recycle Bin" with an **Undo** after it.
+3. Open the Recycle Bin on the desktop: `money.ex` is there, with its original location.
+4. Back in Iridis, with **Files** still selected, press **Ctrl+Z**. The file goes back
+   where it was and leaves the Recycle Bin. Its tab reopens with your unsaved characters
+   (the tab shows the unsaved dot), and there is no "changed on disk" banner.
+5. Click into the editor and press **Ctrl+Z**: this undoes your typing, not a delete.
+6. Delete a folder with a file of it open: all its tabs close, and one Ctrl+Z brings the
+   folder and the tabs back.
+7. Delete a file, create a new file with the same name, then press Ctrl+Z in Files.
+   Iridis asks: **Keep Both** restores it as "name (restored).ex"; **Replace** moves the
+   new one to the Recycle Bin first.
+8. **Shift+Del** (Delete Permanently…) still asks and says it cannot be undone.
+9. Optional: a file on a network drive or a USB stick should ask "Delete Permanently" and
+   say it is on a drive without a Recycle Bin, instead of deleting at once. A huge folder
+   that doesn't fit in the Recycle Bin gets Windows' own "delete permanently?" warning.
+
+Please report anything that differs. These steps are the first run of this code on
+Windows: it is type-checked on Linux, not run there.
 
 ## Known limitations
 

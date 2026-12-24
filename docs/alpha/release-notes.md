@@ -39,6 +39,13 @@ Everything is reachable from the keyboard: the Show commands (Show Tests, Show P
 and the rest) put the keyboard in their panel, Escape from any panel returns to the
 editor, and every icon-only button has a tooltip with its key.
 
+Delete moves files to the trash; Undo brings them back. Del in Files (⌘⌫ on macOS) sends
+the file or folder to the Trash or Recycle Bin without a dialog, and the status bar
+offers Undo. Ctrl/Cmd+Z in Files works too, for the last 20 deletes or 10 minutes. Its
+tabs come back with any unsaved changes. Git Discard sends untracked files to the trash
+the same way. Where there is no trash, such as a network drive, Iridis asks before
+deleting permanently.
+
 ### Headline features
 
 - **A debugger built for the BEAM.** Breakpoints, stepping (over, into, out, run to cursor)

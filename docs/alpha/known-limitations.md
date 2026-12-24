@@ -41,6 +41,14 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ## Open items by feature
 
+### Workspace walk and file tree [B-03]
+
+- Redo of an Undo in Files (Ctrl+Shift+Z there does nothing).
+- The restored item isn't selected in the tree; it appears unselected at the next refresh.
+- Finder's Put Back isn't offered for items Iridis moved to the Trash on macOS (as with VS Code). Undo in Iridis works, or drag the item out of the Trash.
+- Undo lasts for the last 20 deletes, 10 minutes each, and ends at quit. After that the item is still in the system trash, but the kept tabs' unsaved changes are gone.
+- The macOS and Windows trash code has only been type-checked and linted from Linux. The demo READMEs' check steps cover running it.
+
 ### Debugger polish from DBG-05/07/10 [DBG-13]
 
 - In a short Watches panel, the empty state and the rows overlap the input. This was there before DBG-13.

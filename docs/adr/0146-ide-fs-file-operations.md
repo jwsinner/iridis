@@ -1,6 +1,6 @@
 # 0146 — File operations: no-clobber create and rename, delete only through a confirmed request, no trash yet
 
-**Status:** accepted  
+**Status:** accepted; its "no trash yet" superseded by ADR 1090 (delete to the system trash)  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for B-03/B-06, under spec §13.0 (lead agent reviews) · **Tickets:** B-03 (ED-04)
 
 ## Context

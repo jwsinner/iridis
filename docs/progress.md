@@ -2861,3 +2861,66 @@ Running log of ticket work, decisions and deviations, newest first.
   - journeys on Windows (builds there, but the reaping checks are skipped; crash and soak need Unix);
   - the per-feature macOS and Windows checks in the demo READMEs.
 - **Still waiting on founder decisions:** F-01 (signing), F-02 (name and licence) and the tester list.
+
+## 2026-12-24 — Hardening batch J: delete to the system trash, with Undo (ADRs 1090–1093)
+
+- **Founder request:** "move deletes to the system trash and allow undo if possible".
+- **Trash** (ADRs 1090, 1091). `ide-fs::delete` is now the only module that deletes, trashes or restores. It has `DeleteRequest::trash`, `DeleteRequest::delete_permanently` and `Trash::restore`, the last with `RestoreTo::{Original, Beside}`.
+  - **Linux:** the freedesktop.org Trash spec 1.0, written in-crate.
+    - The home trash is used on the home's device. Elsewhere it is `$topdir/.Trash/$uid`, used only when `.Trash` is sticky and not a symlink, then `$topdir/.Trash-$uid`, made 0700 and owner-checked.
+    - The `.trashinfo` is created first (O_EXCL), then the item is renamed with `RENAME_NOREPLACE`. `Path` is percent-encoded (relative to the topdir in a topdir trash) and `DeletionDate` is local time. Name clashes become `.2`, `.3`.
+    - Nothing is copied across devices: `EXDEV` means "no trash here".
+  - **macOS:** `NSFileManager trashItemAtURL:resultingItemURL:error:`; restore renames the resulting item back.
+  - **Windows:** `IFileOperation` with `FOFX_RECYCLEONDELETE`, on fixed drives only. A progress sink gives the `$R…` path; restore renames it back and removes `$I…`.
+  - **No new crates.** `Cargo.lock` gains edges only: `libc` and `rustix`'s `process` feature (Linux), `objc2` and `objc2-foundation` (macOS, features gpui already enables), and `windows` and `windows-core` 0.62 (Windows). The `trash` crate was rejected: it has no restore on macOS, `delete` returns no item, restore needs a list of the whole trash, and on Linux it adds a time-zone stack.
+  - Symlinks go to the trash as links; their targets are never touched.
+- **Files view** (ADR 1092).
+  - **Move to Trash** (Del, ⌘⌫ on macOS) asks nothing. The status bar says "Moved money.ex to the Trash" with an accent **Undo** for 10 s (`docs/demo/img/hj-trash-moved.png`).
+  - **Undo** works from Ctrl/Cmd+Z in the `FileTree` key context only, from Edit → Undo on macOS while Files has focus, from the notice, and from the palette's **Undo Move to Trash**. The editor's Ctrl/Cmd+Z stays in its own context, and a test checks that neither key reaches the other.
+  - **Delete Permanently…** (Shift+Del, ⌥⌘⌫) keeps the counted dialog and says "This cannot be undone." The same dialog opens when an item can't go to the trash (no trash on that drive, another device, permissions), saying why first.
+  - **Tabs** of a deleted file, or of the files under a deleted folder, close and are kept with their text, unsaved changes and undo history, for the last 20 deletes, 10 minutes each. Undo reopens them in place (`hj-trash-restored.png`). The restored file's disk stamp matches, so it doesn't read as an external change.
+  - **Restore conflicts:**
+    - When the original path is taken again, the user is asked: **Keep Both** ("money (restored).ex"), **Replace** (what is there goes to the trash, undoably), or **Cancel**.
+    - When the trash was emptied, the kept tabs come back marked deleted on disk, so no unsaved text is lost.
+- **Git Discard** (ADR 1093, VSC-19). Untracked files go to the trash with the same Undo. The set is exactly what `git clean -f -d` would remove (a `git clean -n -d` dry run), so ignored files and nested repositories stay. Tracked changes are discarded as before. Anything that can't go to the trash is asked about as Delete Permanently.
+- **Tests:**
+  - `ide-fs/tests/trash.rs` (12, Linux, scratch trash only):
+    - a file, a folder, and file and folder symlinks;
+    - names with spaces, Unicode, `%`, `#?&=` and a leading dot;
+    - name clashes;
+    - a taken path, restore beside and "(restored 2)";
+    - an emptied trash; a missing parent made again;
+    - fake topdirs (`.Trash-uid`, a non-sticky `.Trash` ignored, a sticky `.Trash/uid`, a symlinked `.Trash` refused);
+    - a read-only topdir that leaves no info file and then deletes permanently;
+    - a real tmpfs trash on `/dev/shm`.
+  - Unit tests for percent-encoding, the info format, numbering and the Windows record name.
+  - `ide-git` `discard_moves_untracked_work_to_the_trash`, plus the C-quote parser.
+  - ide-ui:
+    - the undo stack's bound and window;
+    - the messages;
+    - kept tabs following a restore beside;
+    - `undo_in_files_and_undo_in_the_editor_never_cross`;
+    - the macOS labels.
+  - GUI journey **`trash-undo`** (`xtask/src/journeys/trash.rs`):
+    1. With an unsaved edit, Del in Files closes the tab, and the file is in the scratch trash with its `.trashinfo`.
+    2. Ctrl+Z in Files brings back the file and the tab with its text, Files keeps focus, and after 1.5 s there is no conflict or deleted-on-disk mark.
+    3. Ctrl+Z in the editor then undoes text only.
+    4. Ctrl+Z in another tab never undoes a delete, and the palette's Undo does.
+  - Every journey app now gets its own `IRIDIS_TRASH_DIR`, so the user's trash is never reached.
+- **Checks** (Linux):
+  - fmt;
+  - `perf check-budgets` (46), xtask tests (81), `check-hot`, `cargo deny check`;
+  - ide-fs and ide-git tests (117) and clippy;
+  - ide-ui clippy (with and without the driver feature), xtask clippy, ide-ui tests in Docker: 304 passed, 2 ignored (main 299);
+  - journeys 14/14 (the 13 and `trash-undo`) and crash cases 8/8, redaction pass both;
+  - `known-limitations` (regenerated, `--check`);
+  - `check-macos` (workspace and runtime-shaders passes);
+  - Windows xwin clippy for ide-fs, ide-git and ide-ui.
+- **No protected files changed.** Nothing proposed.
+- **B-03 open items after hardening J** (file operations: delete to the trash, Undo):
+  - **Not done:**
+    - Redo of an Undo in Files (Ctrl+Shift+Z there does nothing).
+    - The restored item isn't selected in the tree; it appears unselected at the next refresh.
+    - Finder's Put Back isn't offered for items Iridis moved to the Trash on macOS (as with VS Code). Undo in Iridis works, or drag the item out of the Trash.
+    - Undo lasts for the last 20 deletes, 10 minutes each, and ends at quit. After that the item is still in the system trash, but the kept tabs' unsaved changes are gone.
+    - The macOS and Windows trash code has only been type-checked and linted from Linux. The demo READMEs' check steps cover running it.
