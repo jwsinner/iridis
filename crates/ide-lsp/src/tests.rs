@@ -1128,3 +1128,58 @@ fn watchdog_is_quiet_on_a_healthy_server() {
         assert!(!matches!(e, Event::Stuck { .. }), "{e:?}");
     }
 }
+
+/// EXP-04: formatting edits that a server computed for its own, drifted copy of the
+/// document (same version number) would garble the text. They are discarded with
+/// `OutOfSync`, nothing is applied, and the document is sent to the server again. Main
+/// returned the garbled text.
+#[test]
+fn formatting_from_a_drifted_copy_is_discarded_and_the_document_resent() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "documentFormattingProvider": true}));
+        let mut n = 0;
+        while let Some(m) = c.recv() {
+            if m["method"] != "textDocument/formatting" {
+                continue;
+            }
+            n += 1;
+            let line = |l: u32| json!({"start": {"line": l, "character": 0}, "end": {"line": l + 1, "character": 0}});
+            if n == 1 {
+                // Its copy had a line more at the top: it "reindents" what it thinks is
+                // line 2 (`x + 1`), which is `def f(x) do` here.
+                c.reply(&m, json!([{"range": line(1), "newText": "    x + 1\n"}]));
+            } else {
+                // A real formatting change: indentation only.
+                c.reply(&m, json!([{"range": line(2), "newText": "    x + 1\n"}]));
+            }
+        }
+    });
+    let p = h.path("drift.ex");
+    let text = "defmodule A do\n  def f(x) do\n      x + 1\n  end\nend\n";
+    h.session.open(&p, 1, text);
+    h.wait_ready();
+    let r = h.session.format(&p, 1, FormatOptions::default()).wait(T);
+    match r {
+        Err(LspError::OutOfSync(why)) => assert!(why.contains("dropping `def`"), "{why}"),
+        other => panic!("garbled text accepted: {other:?}"),
+    }
+    let deadline = Instant::now() + T;
+    while h.sent("textDocument/didOpen").len() < 2 {
+        assert!(Instant::now() < deadline, "document not sent again");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let resent = &h.sent("textDocument/didOpen")[1]["params"]["textDocument"];
+    assert_eq!(resent["version"], 1);
+    assert_eq!(resent["text"], text);
+    assert_eq!(h.sent("textDocument/didClose").len(), 1);
+    // A plausible answer still applies.
+    let out = h
+        .session
+        .format(&p, 1, FormatOptions::default())
+        .wait(T)
+        .unwrap();
+    assert_eq!(
+        out.as_deref(),
+        Some("defmodule A do\n  def f(x) do\n    x + 1\n  end\nend\n")
+    );
+}

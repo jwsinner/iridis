@@ -357,6 +357,26 @@ impl Actor {
         });
     }
 
+    /// Sends `path` to the server again (`didClose`, then `didOpen` at the same version with
+    /// the client's text): its copy looked out of sync (ADR 1083).
+    fn resync(&self, path: &std::path::Path, why: &str) {
+        let Some(d) = self.docs.get(path) else { return };
+        self.log(
+            MessageLevel::Warning,
+            format!(
+                "formatting {} discarded: the server's copy looks out of sync ({why}); sending the document again",
+                path.display()
+            ),
+        );
+        if self.ready() {
+            self.notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": uri::path_to_uri(path)}}),
+            );
+            self.notify("textDocument/didOpen", did_open(path, d));
+        }
+    }
+
     /// Logs the items of one message that were dropped as malformed (EXP-05).
     fn log_dropped(&self, what: &str, dropped: Vec<String>) {
         if dropped.is_empty() {
@@ -1282,6 +1302,7 @@ impl Actor {
         let what = p.kind.map_or("answer", Kind::name);
         let mut ctx = Ctx::new(self.encoding, &self.docs);
         let mut semantic = false;
+        let mut resync: Option<String> = None;
         match p.reply {
             Reply::Definition(tx) => {
                 let r = convert::definition(raw, &mut ctx);
@@ -1303,6 +1324,9 @@ impl Actor {
                     Some(d) => convert::formatting(raw, d, self.encoding),
                     None => Err(LspError::NotOpen(doc_path.clone())),
                 };
+                if let Err(LspError::OutOfSync(why)) = &r {
+                    resync = Some(why.clone());
+                }
                 let _ = tx.send(r);
             }
             Reply::CodeActions(tx) => {
@@ -1316,6 +1340,9 @@ impl Actor {
         }
         let dropped = std::mem::take(&mut ctx.dropped);
         self.log_dropped(what, dropped);
+        if let Some(why) = resync {
+            self.resync(&doc_path, &why);
+        }
         self.wake();
         if semantic
             && let Some(s) = &mut self.server

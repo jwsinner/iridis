@@ -274,8 +274,8 @@ pub(crate) fn completion(
 /// `None` for `null` (Expert answers `null` when it cannot format: engine not up, or the
 /// formatter raised). Edits refer to the text the request was made at (`doc`); they are
 /// applied in position order, inserts at one position in the order given and before a
-/// replacement starting there; overlapping
-/// edits are a protocol error.
+/// replacement starting there; overlapping edits are a protocol error, implausible ones
+/// `OutOfSync` (see `apply_formatting`).
 pub(crate) fn formatting(
     raw: &RawValue,
     doc: &Doc,
@@ -285,7 +285,9 @@ pub(crate) fn formatting(
 }
 
 /// A `textDocument/formatting` answer (`raw`, JSON: `TextEdit[]` or `null`) applied to
-/// `text`: the formatted text, or `None` for `null`. Overlapping edits are an error. Public
+/// `text`: the formatted text, or `None` for `null`. Overlapping edits are an error, and
+/// edits that are not plausibly a formatter's (they change words or unbalance brackets:
+/// computed for a drifted copy, ADR 1083) are `OutOfSync`. Public
 /// for the `format.time` measurement (`examples/format_overhead.rs`, ADR 0364); the session
 /// calls it on its own document copy.
 pub fn apply_formatting(
@@ -310,13 +312,21 @@ pub fn apply_formatting(
         .collect();
     // Position order; at one position, inserts (in the order given) before a replacement.
     spans.sort_unstable_by_key(|&(a, i, b, _)| (a, b > a, i));
-    let grow: usize = spans.iter().map(|s| s.3.len()).sum();
-    let mut out = String::with_capacity(text.len() + grow);
     let mut at = 0;
-    for (a, _, b, new) in spans {
+    for &(a, _, b, _) in &spans {
         if a < at {
             return Err(LspError::Decode("overlapping formatting edits".into()));
         }
+        at = b;
+    }
+    // EXP-04 (ADR 1083): edits computed for a drifted copy of the text would garble it.
+    let removed: Vec<&str> = spans.iter().map(|&(a, _, b, _)| &text[a..b]).collect();
+    let inserted: Vec<&str> = spans.iter().map(|s| s.3).collect();
+    crate::sanity::edits_plausible(&removed, &inserted).map_err(LspError::OutOfSync)?;
+    let grow: usize = inserted.iter().map(|s| s.len()).sum();
+    let mut out = String::with_capacity(text.len() + grow);
+    let mut at = 0;
+    for (a, _, b, new) in spans {
         out.push_str(&text[at..a]);
         out.push_str(new);
         at = b;

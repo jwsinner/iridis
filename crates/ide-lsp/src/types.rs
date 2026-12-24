@@ -316,6 +316,10 @@ pub enum LspError {
     },
     /// The server's answer could not be parsed.
     Decode(String),
+    /// A formatting answer would garble the document: the server's copy of it looks out of
+    /// sync with the client's (ADR 1083). Nothing was applied; the document was sent to the
+    /// server again. The reason is a clause ("its result changes words, adds `x`").
+    OutOfSync(String),
 }
 
 impl fmt::Display for LspError {
@@ -330,6 +334,10 @@ impl fmt::Display for LspError {
             Self::Stopped => f.write_str("the language server session was stopped"),
             Self::Server { code, message } => write!(f, "Expert error {code}: {message}"),
             Self::Decode(e) => write!(f, "unexpected answer from Expert: {e}"),
+            Self::OutOfSync(why) => write!(
+                f,
+                "Expert's copy of the file looks out of sync ({why}); its edits were not applied"
+            ),
         }
     }
 }

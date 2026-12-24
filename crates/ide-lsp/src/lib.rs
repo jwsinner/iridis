@@ -26,6 +26,7 @@ mod convert;
 mod launch;
 pub mod pos;
 pub mod provision;
+mod sanity;
 mod session;
 pub mod transport;
 pub mod types;
