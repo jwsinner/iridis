@@ -430,6 +430,17 @@ fn run(
             Cmd::Batch(b) => {
                 let dirty = dirty_dirs(&st.tree, &b);
                 st.apply(&dirty, wake);
+                // A kept file outside the tree is watched by itself (its inode, on Linux): an
+                // atomic replace ends that watch, so arm it again on the new file (VSC-08).
+                if WATCH_MODE != WatchMode::Recursive
+                    && let Some(w) = &mut st.watcher
+                {
+                    for p in &st.keep {
+                        if b.touches(p) && st.tree.find(p).is_none() {
+                            let _ = w.watch_file(p);
+                        }
+                    }
+                }
                 st.publish(WorkspaceEvent::Changes(b), wake);
             }
             Cmd::Load(id) => {
