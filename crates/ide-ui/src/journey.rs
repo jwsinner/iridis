@@ -82,6 +82,29 @@ pub fn shown_json() -> serde_json::Value {
     )
 }
 
+/// Driver commands for what gpui-kit's driver cannot reach (ADR 1170; `--features driver`
+/// only): the harness writes lines to `<state file>.cmd` (by rename), the probe loop takes
+/// the file and runs each line on the UI thread, and the next snapshot's `driver_cmds`
+/// counts what ran and names the last failure.
+#[cfg(feature = "driver")]
+pub fn take_commands() -> Vec<String> {
+    let Some(p) = path() else {
+        return Vec::new();
+    };
+    let cmd = p.with_extension("cmd");
+    let taken = p.with_extension("cmd.taken");
+    if std::fs::rename(&cmd, &taken).is_err() {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(&taken).unwrap_or_default();
+    let _ = std::fs::remove_file(&taken);
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Writes `json` to the probe file by rename (blocking: call from a background thread).
 pub fn write(json: &str) {
     let Some(p) = path() else { return };

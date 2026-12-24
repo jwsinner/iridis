@@ -154,6 +154,13 @@ impl ConsoleView {
         window.focus(&f, cx);
     }
 
+    /// Whether the IEx terminal has the keyboard (the journey probe; ADR 1170).
+    pub fn term_focused(&self, window: &Window, cx: &App) -> bool {
+        self.term
+            .as_ref()
+            .is_some_and(|(_, view, _)| view.read(cx).focus_handle().contains_focused(window, cx))
+    }
+
     /// Focuses the IEx terminal, now or as soon as the run starts.
     pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.term {

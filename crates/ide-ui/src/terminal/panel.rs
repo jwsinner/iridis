@@ -282,6 +282,45 @@ impl TerminalPanel {
         self.tabs.get(self.active).map(|t| t.view.clone())
     }
 
+    /// The tabs for the journey probe (ADR 1170): id, kind, whether its process ended,
+    /// and which is active.
+    pub fn journey_json(&self, focused: bool) -> serde_json::Value {
+        let tabs: Vec<serde_json::Value> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id,
+                    "kind": match &t.kind {
+                        TabKind::Shell => "shell",
+                        TabKind::Config(_) => "config",
+                        TabKind::Git => "git",
+                    },
+                    "exited": t.exited.is_some(),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "tabs": tabs,
+            "active": self.tabs.get(self.active).map(|t| t.id),
+            "pending": self.pending.len(),
+            "focused": focused,
+        })
+    }
+
+    /// Closes tab `id` as its × does (the soak's driver command; ADR 1170). False when there
+    /// is no such tab.
+    #[cfg(feature = "driver")]
+    pub fn close_id(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        match self.tabs.iter().position(|t| t.id == id) {
+            Some(i) => {
+                self.close(i, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Starts a shell in the project root (see the module docs).
     pub fn new_shell(&mut self, cx: &mut Context<Self>) {
         let Some(ctx) = self.ctx.clone() else {

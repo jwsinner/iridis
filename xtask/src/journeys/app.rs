@@ -271,6 +271,32 @@ impl App {
         self.frames(2)
     }
 
+    /// Runs one of Iridis's own driver commands (ADR 1170: `debug-test-at-cursor`,
+    /// `close-terminal <id>`, `close-view`), for what gpui-kit's driver cannot click: the
+    /// line goes to `<state>.cmd` by rename, and the probe's `driver_cmds` counts it done.
+    pub fn driver(&mut self, line: &str) -> Res<()> {
+        self.step(&format!("driver command: {line}"));
+        let done = |s: &Value| s["driver_cmds"]["done"].as_u64().unwrap_or(0);
+        let error = |s: &Value| s["driver_cmds"]["error"].clone();
+        let before = self.state().ok_or("no probe state")?;
+        if before["driver_cmds"].is_null() {
+            return Err("the app has no driver commands (build it with --features driver)".into());
+        }
+        let (n, err) = (done(&before), error(&before));
+        let cmd = self.state_path.with_extension("cmd");
+        let tmp = self.state_path.with_extension("cmd.tmp");
+        std::fs::write(&tmp, format!("{line}\n"))
+            .and_then(|()| std::fs::rename(&tmp, &cmd))
+            .map_err(|e| format!("{}: {e}", cmd.display()))?;
+        let st = self.wait_state(&format!("{line} ran"), Duration::from_secs(30), move |s| {
+            done(s) > n
+        })?;
+        if error(&st) != err {
+            return Err(format!("driver command failed: {}", error(&st)));
+        }
+        Ok(())
+    }
+
     /// The probe's last snapshot.
     pub fn state(&self) -> Option<Value> {
         let text = std::fs::read_to_string(&self.state_path).ok()?;
