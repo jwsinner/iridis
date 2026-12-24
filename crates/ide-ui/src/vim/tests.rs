@@ -47,6 +47,12 @@ struct Event {
 enum Queued {
     Edit(Event),
     Key(Key),
+    /// `vim_keys::vim_forget_unsent_events`: a deferred call, after the events of the edits
+    /// made before it, that drops what is still expected from them (hardening AB, ADR 1292).
+    Sweep(u64),
+    /// An IDE action the adapter dispatched (`window.dispatch_action`, deferred to the end of
+    /// the update) that moves the caret, as Next Problem does: to the next line's start.
+    Jump,
 }
 
 /// An edit's `start`, `old_end` and `new_end`.
@@ -96,6 +102,13 @@ struct Sim {
     /// The adapter's queue (`vim_keys::VimKeys`): the events still to come from the engine's
     /// own edits and from a collapse's or the line-ending check's, in order (ADR 1271).
     expect: super::events::Expect,
+    /// Keys run in slices of this many steps, as the app slices a long run by time (ADR
+    /// 1228): at each pause the editor settles and the update's events and deferred actions
+    /// arrive, then the run goes on (hardening AB, ADR 1290).
+    slice: Option<usize>,
+    /// The action [`Queued::Jump`] stands for (`NextDiagnostic`): its caret move is deferred
+    /// as in the app, instead of being only recorded.
+    jump_action: Option<&'static str>,
 }
 
 /// Whether `c` is a grapheme cluster boundary of `s` (UAX #29, extended clusters: `\r\n`
@@ -135,6 +148,8 @@ impl Sim {
             bad_cursors: Vec::new(),
             queued: VecDeque::new(),
             expect: Default::default(),
+            slice: None,
+            jump_action: None,
         }
     }
 
@@ -147,8 +162,14 @@ impl Sim {
             return;
         }
         let s = self.text.to_string();
+        // Replace mode's own caret after a character that paired with the text after it (a
+        // lone regional indicator) stays where the engine typed (hardening AB, ADR 1293).
+        let replace_own = self.vim.mode() == Mode::Replace
+            && self.vim.expects(self.cursor)
+            && s.is_char_boundary(self.cursor)
+            && !(s[..self.cursor].ends_with('\r') && s[self.cursor..].starts_with('\n'));
         let ok = if whole {
-            on_boundary(&s, self.cursor)
+            on_boundary(&s, self.cursor) || replace_own
         } else {
             self.cursor <= s.len() && s.is_char_boundary(self.cursor)
         };
@@ -214,6 +235,10 @@ impl Sim {
             assert!(n < 100_000, "the editor's events never settle");
             match q {
                 Queued::Key(k) => self.type_native(k),
+                Queued::Sweep(mark) => {
+                    self.expect.forget_before(mark);
+                }
+                Queued::Jump => self.deferred_jump(),
                 Queued::Edit(ev) => {
                     let next = self.expect.next();
                     if next != Some(super::events::Expected::Skip) {
@@ -258,6 +283,7 @@ impl Sim {
                 self.redo_one();
                 if self.text == ev.after {
                     self.expect.skip(2);
+                    self.queued.push_back(Queued::Sweep(self.expect.mark()));
                 }
             }
             self.cursor = caret;
@@ -270,6 +296,7 @@ impl Sim {
         self.edit_text(range, &text);
         self.cursor = crate::editor::map_offset(caret, c.s, c.eb, &fin, nl);
         self.expect.skip(2);
+        self.queued.push_back(Queued::Sweep(self.expect.mark()));
         for at in crate::editor::conversion_fixes(&fin[c.s..c.eb], c.s, nl) {
             self.vim.observed_line_ending(1, at, true);
         }
@@ -429,10 +456,27 @@ impl Sim {
             if self.steps > MAX_STEPS + 64 {
                 break;
             }
+            if let Some(n) = self.slice
+                && self.steps > 1
+                && (self.steps - 1).is_multiple_of(n)
+            {
+                // A pause between slices: the editor settles, the update ends, and the next
+                // slice starts as a run does, forgetting what never came (ADR 1271).
+                self.settle_and_deliver();
+                self.expect.clear();
+            }
             if !self.step_once() {
                 break;
             }
         }
+        self.settle_and_deliver();
+        self.check_cursor("the keys ran", true);
+    }
+
+    /// The end of a run's update (`vim_keys::vim_run`): the caret settles, and the editor's
+    /// events and the deferred keystrokes and actions arrive, then what is still expected of
+    /// the run's edits goes (ADR 1292).
+    fn settle_and_deliver(&mut self) {
         // As the editor reports a caret it moved itself (an undo).
         let clip = &self.clip;
         let read_clip = || clip.borrow().clone();
@@ -455,8 +499,46 @@ impl Sim {
             self.apply(e);
         }
         // The keystroke's update is over: the editor's events arrive.
+        self.queued.push_back(Queued::Sweep(self.expect.mark()));
         self.deliver();
-        self.check_cursor("the keys ran", true);
+    }
+
+    /// [`Queued::Jump`] lands: the caret goes to the next line's start, and the adapter's
+    /// caret observer (`vim_keys::vim_caret_moved`) has the engine adopt it outside insert,
+    /// Replace and command-line modes.
+    fn deferred_jump(&mut self) {
+        let t = super::text::Text::new(&self.text);
+        let l = t.line_of(self.cursor.min(self.text.len()));
+        if l + 1 < t.line_count() {
+            self.cursor = t.line_start(l + 1);
+        }
+        if matches!(
+            self.vim.mode(),
+            Mode::Insert | Mode::Replace | Mode::Cmdline(_)
+        ) {
+            return;
+        }
+        let read_clip = || None;
+        let paths = |_: &str| Vec::new();
+        let ctx = Ctx {
+            text: &self.text,
+            cursor: self.cursor,
+            view: View { top: 0, bottom: 20 },
+            syntax: None,
+            native_insert: self.native,
+            clipboard: &read_clip,
+            buffer: 1,
+            dirty: self.dirty,
+            elixir: self.elixir,
+            heex: self.heex,
+            paths: &paths,
+        };
+        let effects = self.vim.sync(&ctx);
+        for e in effects {
+            if let Effect::Cursor(c) = e {
+                self.cursor = c;
+            }
+        }
     }
 
     fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
@@ -479,7 +561,11 @@ impl Sim {
                 if range.is_empty() && text.is_empty() {
                     return;
                 }
-                self.push_undo();
+                // gpui-base keeps no undo step for a change that changes nothing (`r` of the
+                // same character).
+                if self.text.slice(range.clone()) != text.as_str() {
+                    self.push_undo();
+                }
                 self.typing = false;
                 self.expect.own();
                 self.edit_text(range, &text);
@@ -511,10 +597,22 @@ impl Sim {
                     return;
                 }
                 let fin_cursor = self.cursor;
+                // As the adapter's loop: up to `cap` undos, counting those that changed the
+                // text; one that changed nothing found no step left (ADR 1292).
                 let mut n = 0;
-                while self.text != before && n < cap && !self.undo.is_empty() {
+                while n < cap {
+                    let prev = self.text.clone();
                     self.undo_one();
+                    if self.text == prev {
+                        break;
+                    }
                     n += 1;
+                    if self.text == before {
+                        break;
+                    }
+                    if self.text.len() == prev.len() && n > 1 && self.text == fin {
+                        break;
+                    }
                 }
                 if self.text == before {
                     let (s, ea, eb) = diff(&before, &fin);
@@ -525,24 +623,42 @@ impl Sim {
                     self.cursor = fin_cursor;
                 } else {
                     self.failed_collapses += 1;
+                    let mut redone = 0;
                     for _ in 0..n {
+                        let prev = self.text.clone();
+                        self.redo_one();
+                        if self.text == prev {
+                            break;
+                        }
+                        redone += 1;
+                    }
+                    self.expect.skip(n + redone);
+                }
+            }
+            Effect::Undo(n) | Effect::Redo(n) => {
+                // As `vim_keys::vim_apply`: each that changed the text is expected, in order
+                // (ADR 1291); one that changed nothing had no step left.
+                let undo = matches!(e, Effect::Undo(_));
+                for _ in 0..n {
+                    let prev = self.text.clone();
+                    if undo {
+                        self.undo_one();
+                    } else {
                         self.redo_one();
                     }
-                    self.expect.skip(2 * n);
-                }
-            }
-            Effect::Undo(n) => {
-                for _ in 0..n {
-                    self.undo_one();
-                }
-            }
-            Effect::Redo(n) => {
-                for _ in 0..n {
-                    self.redo_one();
+                    if self.text == prev {
+                        break;
+                    }
+                    self.expect.history();
                 }
             }
             Effect::Clipboard(s) => *self.clip.borrow_mut() = Some(s),
-            Effect::Action(a) => self.actions.push(a),
+            Effect::Action(a) => {
+                if self.jump_action == Some(a.as_str()) {
+                    self.queued.push_back(Queued::Jump);
+                }
+                self.actions.push(a);
+            }
             Effect::Ex(x) => self.ex.push(x),
             Effect::Message(m) => self.messages.push(m),
             Effect::Error(m) => self.errors.push(m),
@@ -1878,3 +1994,6 @@ mod hu;
 
 /// Hardening batch Z (ADRs 1270-1279).
 mod hz;
+
+/// Hardening batch AB (ADRs 1290-1299).
+mod hab;

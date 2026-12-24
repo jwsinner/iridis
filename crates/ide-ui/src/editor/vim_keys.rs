@@ -83,7 +83,7 @@ const SLICE_MAX: Duration = Duration::from_millis(100);
 const SLICE_PAUSE: Duration = Duration::from_millis(1);
 /// What the user is told when a macro reaches [`MAX_STEPS`] (ADR 1195).
 const RUNAWAY: &str = vim::RUNAWAY_MACRO;
-/// What the user is told when a click or a jump stops a sliced run (ADR 1273), as for Esc.
+/// What the user is told when a click stops a sliced run (ADRs 1273, 1290), as for Esc.
 const INTERRUPTED: &str = "Macro interrupted";
 
 /// Vim mode's state in the editor area.
@@ -94,7 +94,8 @@ pub(super) struct VimKeys {
     /// The editor the engine's state belongs to.
     buffer: Option<EntityId>,
     /// The editor events still to come from edits the adapter made, in order: the engine's
-    /// own, and a collapse's or the line-ending check's to pass over (ADR 1271).
+    /// own, its undos and redos, and a collapse's or the line-ending check's to pass over
+    /// (ADRs 1271, 1291).
     expect: vim::events::Expect,
     /// Engine steps since the queue was last empty: a run sliced over frames keeps its cap
     /// (ADR 1228).
@@ -103,10 +104,6 @@ pub(super) struct VimKeys {
     resume: bool,
     /// When the last slice paused, and the length of the next (zero: [`SLICE`]).
     paused: Option<Instant>,
-    /// Where the run left the caret at the pause, moved with edits made meanwhile (a format,
-    /// a reload): a caret anywhere else was moved by a click or a jump, which stops the run
-    /// (hardening Z, ADR 1273).
-    paused_caret: Option<usize>,
     slice: Duration,
     /// Keystrokes recently fed, to hand back unchanged.
     recent: VecDeque<(Key, Keystroke)>,
@@ -382,6 +379,25 @@ impl Editors {
         }
     }
 
+    /// The events of the edits made so far are queued ahead of a deferred call: when it runs
+    /// they have all come, so what is still expected from them never will, and goes then,
+    /// before an IDE edit landing after the keys (a format on save, a reload) could take its
+    /// place (hardening AB, ADR 1292). Edits made later (the line-ending check's, while those
+    /// events are handled) keep what they expect.
+    fn vim_forget_unsent_events(&mut self, cx: &mut Context<Self>) {
+        let mark = self.vim.expect.mark();
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            this.update(cx, |this, _| {
+                let n = this.vim.expect.forget_before(mark);
+                if n > 0 {
+                    log::debug!("vim: {n} expected editor event(s) never came");
+                }
+            })
+            .ok();
+        });
+    }
+
     /// The active editor changed: the engine starts over in normal mode there.
     fn vim_switch(&mut self, id: EntityId) {
         self.vim.buffer = Some(id);
@@ -424,7 +440,7 @@ impl Editors {
                 self.vim_resume_later(window, cx);
                 self.vim_settle(&state, cx);
                 self.vim_after(&state, window, cx);
-                self.vim.paused_caret = Some(state.read(cx).cursor());
+                self.vim_forget_unsent_events(cx);
                 return;
             }
             let effects = {
@@ -478,23 +494,25 @@ impl Editors {
                     self.vim.run_steps = 0;
                     self.vim.slice = Duration::ZERO;
                     self.vim_refresh(cx);
+                    self.vim_forget_unsent_events(cx);
                     return;
                 }
             }
         }
         self.vim.run_steps = 0;
         self.vim.slice = Duration::ZERO;
-        self.vim.paused_caret = None;
         self.vim_settle(&state, cx);
         self.vim_after(&state, window, cx);
+        self.vim_forget_unsent_events(cx);
     }
 
     /// A mouse button went down in an editor (from the editor area's capture listener, so
-    /// before the editor moves the caret): a sliced run still going stops, as Esc stops it,
-    /// where it was; then the click lands. Vim reads a click as a key typed after the macro;
-    /// here the window is live while the run goes on, and the rest of a run going on at the
-    /// clicked place edits text the macro never pointed at (hardening Z, ADR 1273). Scrolling
-    /// is not a click and leaves the run alone.
+    /// before the editor moves the caret) or anywhere else in the window ([`Self::vim_click_guard`]:
+    /// a panel's jump comes of a click there): a sliced run still going stops, as Esc stops
+    /// it, where it was; then the click lands. Vim reads a click as a key typed after the
+    /// macro; here the window is live while the run goes on, and the rest of a run going on at
+    /// the clicked place edits text the macro never pointed at (hardening Z, ADR 1273; AB, ADR
+    /// 1290). Scrolling is not a click and leaves the run alone.
     pub(super) fn vim_pointer_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.vim.resume {
             return;
@@ -510,6 +528,34 @@ impl Editors {
         // The run's Undo and Redo are actions, and an action stops the event it runs in: the
         // click must still reach the editor.
         cx.propagate();
+    }
+
+    /// While Vim is on, a mouse button going down anywhere in the window (a panel, a tab, the
+    /// status bar) stops a sliced run before the click lands, as one in the editor does: a
+    /// panel's jump comes of such a click (hardening AB, ADR 1290). One listener per editor
+    /// area; a flag test per mouse-down while no run is sliced.
+    pub(super) fn vim_click_guard(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        self.vim.vim.as_ref()?;
+        let editors = cx.entity().downgrade();
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let editors = editors.clone();
+                    window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        if let Some(e) = editors.upgrade() {
+                            e.update(cx, |e, cx| e.vim_pointer_down(window, cx));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+        )
     }
 
     /// Runs the rest of a long run after a pause, once.
@@ -620,11 +666,19 @@ impl Editors {
                 let undo = matches!(e, Effect::Undo(_));
                 let fh = state.read(cx).focus_handle(cx);
                 for _ in 0..n.min(10_000) {
+                    let before = state.read(cx).text().clone();
                     if undo {
                         fh.dispatch_action(&Undo, window, cx);
                     } else {
                         fh.dispatch_action(&Redo, window, cx);
                     }
+                    // Its event comes in order with the engine's own edits (ADR 1291). One
+                    // that changed nothing had no step left (the editor keeps no step that
+                    // changes nothing), and nor will the rest: one compare, not one per count.
+                    if *state.read(cx).text() == before {
+                        break;
+                    }
+                    self.vim.expect.history();
                 }
                 // The editor's undo selects the text it brings back; in normal mode the
                 // caret goes to the change's start instead, or the caret observer would take
@@ -709,16 +763,22 @@ impl Editors {
             return;
         }
         let fh = state.read(cx).focus_handle(cx);
+        // `n` counts the undos that changed the text: each made an event. One that changed
+        // nothing found no step left (the editor's history keeps 1,000), and made none
+        // (hardening AB, ADR 1292).
         let mut n = 0;
         while n < cap {
-            let len = state.read(cx).text().len();
+            let prev = state.read(cx).text().clone();
             fh.dispatch_action(&Undo, window, cx);
-            n += 1;
             let s = state.read(cx);
+            if *s.text() == prev {
+                break;
+            }
+            n += 1;
             if *s.text() == before {
                 break;
             }
-            if s.text().len() == len && n > 1 && *s.text() == fin {
+            if s.text().len() == prev.len() && n > 1 && *s.text() == fin {
                 break;
             }
         }
@@ -733,10 +793,16 @@ impl Editors {
             });
         } else {
             log::debug!("vim: collapse did not reach the text before the change ({n} undos)");
+            let mut redone = 0;
             for _ in 0..n {
+                let prev = state.read(cx).text().clone();
                 fh.dispatch_action(&Redo, window, cx);
+                if *state.read(cx).text() == prev {
+                    break;
+                }
+                redone += 1;
             }
-            self.vim.expect.skip(2 * n);
+            self.vim.expect.skip(n + redone);
         }
     }
 
@@ -824,7 +890,8 @@ impl Editors {
         let ours = match self.vim.expect.next() {
             Some(vim::events::Expected::Skip) => return,
             Some(vim::events::Expected::Own) => true,
-            None => false,
+            // The engine's undo or redo, and the IDE's edits (ADR 1291).
+            Some(vim::events::Expected::History) | None => false,
         };
         let buffer = state.entity_id().as_u64();
         // Where the editor's caret is after the edit: an input method typed there (ADR 1272).
@@ -842,11 +909,6 @@ impl Editors {
                     caret,
                 );
                 v.observed_edit(buffer, s, oe, ne, ours, after);
-                if !ours && let Some(p) = &mut self.vim.paused_caret {
-                    // An edit between slices (a format, a reload) moves the caret with the
-                    // text; that is not a click (ADR 1273).
-                    *p = vim::events::follow(*p, s, oe, ne);
-                }
                 prev = after;
             }
         }
@@ -864,11 +926,13 @@ impl Editors {
         fixes: &[usize],
         added: bool,
         events: usize,
+        cx: &mut Context<Self>,
     ) {
         if self.vim.vim.is_none() || self.vim.buffer != Some(state.entity_id()) {
             return;
         }
         self.vim.expect.skip(events);
+        self.vim_forget_unsent_events(cx);
         let buffer = state.entity_id().as_u64();
         if let Some(v) = self.vim.vim.as_mut() {
             for &at in fixes {
@@ -878,23 +942,16 @@ impl Editors {
     }
 
     /// The active editor's caret moved (a click, a jump, an IDE action): the engine adopts
-    /// it, or a mouse selection becomes visual mode.
+    /// it, or a mouse selection becomes visual mode. Between two slices of a run that is
+    /// also the run's own IDE actions landing (deferred to the end of the update) and an IDE
+    /// edit placing the caret: the next slice goes on from there. A click stopped the run
+    /// already (hardening AB, ADR 1290).
     pub(super) fn vim_caret_moved(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
         let Some(vim) = self.vim.vim.as_mut() else {
             return;
         };
         if self.vim.buffer != Some(state.entity_id()) {
             return;
-        }
-        if self.vim.resume
-            && let Some(p) = self.vim.paused_caret
-            && state.read(cx).cursor() != p
-            && vim.replay_queued()
-        {
-            // Something moved the caret while a run was sliced (a jump from a panel; a click
-            // stopped it already): the run stops there, at its next slice (ADR 1273).
-            self.vim.paused_caret = None;
-            vim.interrupt(INTERRUPTED);
         }
         if matches!(vim.mode(), Mode::Insert | Mode::Replace | Mode::Cmdline(_)) {
             return;

@@ -240,7 +240,7 @@ impl Editors {
             if undone != fin {
                 fh.dispatch_action(&Redo, window, cx);
                 if *state.read(cx).text() == fin {
-                    self.vim_line_endings_fixed(&state, &[], true, 2);
+                    self.vim_line_endings_fixed(&state, &[], true, 2, cx);
                 } else {
                     log::warn!("line endings: redo did not restore the edit");
                 }
@@ -270,7 +270,7 @@ impl Editors {
             st.replace(new, window, cx);
             st.set_selections(sels, cx);
         });
-        self.vim_line_endings_fixed(&state, &fixes, nl == LineEnding::CrLf, 2);
+        self.vim_line_endings_fixed(&state, &fixes, nl == LineEnding::CrLf, 2, cx);
         true
     }
 }

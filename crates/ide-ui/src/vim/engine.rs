@@ -542,6 +542,11 @@ pub(super) struct InsertSession {
     /// `R`: the characters (whole clusters) replaced, to put back on Backspace (`None`:
     /// appended).
     pub replaced: Vec<Option<String>>,
+    /// `R`: the clusters from before where it began that a character typed joined (a mark
+    /// after the `e` before it, 🇩 after a lone 🇩), with the length of `replaced` then:
+    /// Backspace there gives the cluster back as it was, the caret after it (hardening AB,
+    /// ADR 1293).
+    pub joined: Vec<(usize, String)>,
     /// A block insert (`I`/`A`/`c` in visual block mode).
     pub block: Option<BlockInsert>,
     /// `<C-o>`: one normal mode command, then back.
@@ -1227,7 +1232,12 @@ impl Vim {
     /// `mid_run`: between two keys of one run. There an insert's or Replace mode's own caret
     /// may lie inside a cluster for a moment: the first half of a flag an input method commits
     /// pairs with the regional indicator after it until the second half comes (hardening Z,
-    /// ADR 1270). When the keys have run, [`Vim::sync`] snaps it.
+    /// ADR 1270). When the keys have run, [`Vim::sync`] snaps it in insert mode, where the
+    /// editor types next. Replace mode's own caret stays: the engine types there, and the
+    /// character it just put in (a lone regional indicator, 🇩 before 🇺🇸) can pair with the
+    /// text after it; at the cluster's start Backspace would put the replaced character back
+    /// over the one before, and the next character would replace the one just typed
+    /// (hardening AB, ADR 1293).
     fn adopt(&mut self, ctx: &Ctx, mid_run: bool) {
         let len = ctx.text.len();
         self.cursor = self.cursor.min(len);
@@ -1236,10 +1246,12 @@ impl Vim {
         // there (an edit, a mouse click, an engine slip): it goes to the cluster's start
         // (hardening R, ADR 1190). Two byte reads for ASCII text.
         let at = ctx.cursor.min(len);
-        let own_typing = mid_run
-            && matches!(self.mode, Mode::Insert | Mode::Replace)
-            && self.expected == Some(ctx.cursor)
-            && ctx.text.is_char_boundary(at);
+        let own = self.expected == Some(ctx.cursor) && ctx.text.is_char_boundary(at);
+        let in_crlf =
+            at > 0 && at < len && ctx.text.byte(at - 1) == b'\r' && ctx.text.byte(at) == b'\n';
+        let own_typing = own
+            && (mid_run && matches!(self.mode, Mode::Insert | Mode::Replace)
+                || self.mode == Mode::Replace && !in_crlf);
         let snapped = if matches!(self.mode, Mode::Cmdline(_)) || own_typing {
             at
         } else {

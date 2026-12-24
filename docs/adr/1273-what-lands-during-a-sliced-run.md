@@ -1,6 +1,6 @@
 # 1273 — During a sliced run a click stops it, typed text waits for it, and IDE edits land
 
-**Status:** accepted
+**Status:** accepted. Amended 2026-12-24 by hardening AB (ADR 1290): a click anywhere in the window stops the run; a caret move that is not a click no longer stops it (the run goes on from where the caret is, as after an IDE edit).
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch Z, under spec §13.0 · **Tickets:** hardening Z (review of batch U, finding 4) · **Related:** ADRs 1195, 1221, 1228
 
 ## Context
