@@ -371,6 +371,13 @@ impl Toolchain {
         Some(self.apply_env(CommandSpec::new(&t.path)))
     }
 
+    /// [`command`](Self::command) for a VM that does Iridis's own work, not the user's
+    /// program: it writes no `erl_crash.dump` into the project
+    /// ([`crate::child_env::no_crash_dump`], ADR 1200).
+    pub fn tool_command(&self, kind: ToolKind) -> Option<CommandSpec> {
+        self.command(kind).map(crate::child_env::no_crash_dump)
+    }
+
     /// The project token if this toolchain was resolved trusted, the trust is still valid
     /// and `path` is inside the trusted root. Project-scoped operations (Expert, Mix tasks,
     /// tests, runtime sessions, the project probe) check this before starting anything.
@@ -758,6 +765,7 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
         for (k, v) in &env {
             spec = spec.env(k, v);
         }
+        let spec = crate::child_env::no_crash_dump(spec);
         cx.spawned += 1;
         match run::capture(sup, cx.trust.project(), spec, req.timeout) {
             Ok(out) => match probe::parse(&out.stdout) {

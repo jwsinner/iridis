@@ -148,6 +148,9 @@ impl Launch for ExpertLauncher {
                 )));
             }
         }
+        // Expert's VMs (its own and the engine it starts in `.expert/`) write no crash dump
+        // into the project (ADR 1200).
+        let spec = ide_mix::child_env::no_crash_dump(spec);
         let mut p = self.trust.spawn(&self.sup, &spec)?;
         let stdin = p
             .take_stdin()

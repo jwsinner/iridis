@@ -291,7 +291,7 @@ pub fn preview(
     if !token.covers(&req.project) || tc.trusted_for(&req.project).is_none() {
         return Err(PreviewError::Untrusted);
     }
-    let Some(mix) = tc.command(ToolKind::Mix) else {
+    let Some(mix) = tc.tool_command(ToolKind::Mix) else {
         return Err(PreviewError::NoMix);
     };
     let Some((task, rest)) = req.command.args.split_first() else {

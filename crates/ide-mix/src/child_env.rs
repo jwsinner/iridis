@@ -16,6 +16,8 @@
 
 use std::ffi::{OsStr, OsString};
 
+use ide_proc::CommandSpec;
+
 /// Removed from every toolchain child (Mix jobs, the probe, tests, the formatter runner,
 /// terminals, Expert). OTP's own `erl` script boots `$ERL_ROOTDIR` instead of the root it
 /// lives in when the variable is set, so an inherited one runs another OTP than the doctor
@@ -88,6 +90,37 @@ pub fn expert_removals<'a>(inherited: impl IntoIterator<Item = &'a OsStr>) -> Ve
     out
 }
 
+/// The variables that say whether and where a BEAM writes `erl_crash.dump`.
+const CRASH_DUMP_VARS: [&str; 2] = ["ERL_CRASH_DUMP", "ERL_CRASH_DUMP_SECONDS"];
+
+/// For a VM that does Iridis's own work (Credo, Dialyzer, Mix jobs, the probe, the
+/// formatter runner, docs, generators, macro expansion, Expert; ADR 1200):
+/// `ERL_CRASH_DUMP_SECONDS=0`, so it writes no `erl_crash.dump`. Such a VM's working
+/// directory is the project, and when Iridis dies its output pipes close under it: the next
+/// line it prints fails, the error it then prints fails too, and the VM halts with a dump in
+/// the project. A dump of a tool's VM is no use to the user either way. Left alone when the
+/// user chose (`ERL_CRASH_DUMP` or `ERL_CRASH_DUMP_SECONDS` set on `spec`, or inherited
+/// from Iridis's environment). The user's own programs (Run, IEx, tests, the debugger,
+/// terminals) keep OTP's default.
+pub fn no_crash_dump(spec: CommandSpec) -> CommandSpec {
+    no_crash_dump_with(spec, |n| std::env::var_os(n))
+}
+
+fn no_crash_dump_with(
+    spec: CommandSpec,
+    inherited: impl Fn(&str) -> Option<OsString>,
+) -> CommandSpec {
+    let chosen = CRASH_DUMP_VARS.iter().any(|n| match spec.get_env(n) {
+        Some(v) => v.is_some_and(|v| !v.is_empty()),
+        None => inherited(n).is_some_and(|v| !v.is_empty()),
+    });
+    if chosen {
+        spec
+    } else {
+        spec.env("ERL_CRASH_DUMP_SECONDS", "0")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +174,37 @@ mod tests {
             expert_removals(env.iter().map(OsString::as_os_str)),
             [OsString::from("ERL_LIBS"), OsString::from("MIX_ENV")]
         );
+    }
+
+    #[test]
+    fn tool_vms_write_no_crash_dump_unless_the_user_chose() {
+        let seconds = |spec: &CommandSpec| {
+            spec.get_env("ERL_CRASH_DUMP_SECONDS")
+                .map(|v| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let none = |_: &str| None;
+        let zero = Some(Some("0".to_owned()));
+        let s = no_crash_dump_with(CommandSpec::new("mix"), none);
+        assert_eq!(seconds(&s), zero);
+        // Set on the command, or inherited from Iridis's environment: the user's.
+        let s = no_crash_dump_with(CommandSpec::new("mix").env("ERL_CRASH_DUMP", "/d"), none);
+        assert_eq!(seconds(&s), None);
+        let s = no_crash_dump_with(
+            CommandSpec::new("mix").env("ERL_CRASH_DUMP_SECONDS", "9"),
+            none,
+        );
+        assert_eq!(seconds(&s), Some(Some("9".to_owned())));
+        let s = no_crash_dump_with(CommandSpec::new("mix"), |n| {
+            (n == "ERL_CRASH_DUMP").then(|| OsString::from("/d"))
+        });
+        assert_eq!(seconds(&s), None);
+        // An empty value is no choice; a cleared environment inherits nothing.
+        let s = no_crash_dump_with(CommandSpec::new("mix").env("ERL_CRASH_DUMP", ""), none);
+        assert_eq!(seconds(&s), zero);
+        let s = no_crash_dump_with(CommandSpec::new("mix").env_clear(), |_| {
+            Some(OsString::from("/d"))
+        });
+        assert_eq!(seconds(&s), zero);
     }
 
     #[test]

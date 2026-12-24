@@ -262,7 +262,7 @@ pub fn mix_format(
     }
     let dir = project_dir(project.root(), file).ok_or(FormatError::NoProject)?;
     let elixir = toolchain
-        .command(ToolKind::Elixir)
+        .tool_command(ToolKind::Elixir)
         .ok_or(FormatError::NoElixir)?;
     let cache = default_cache_dir()
         .ok_or_else(|| FormatError::Install("no cache directory (HOME unset)".into()))?;

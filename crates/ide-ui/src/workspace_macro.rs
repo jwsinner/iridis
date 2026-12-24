@@ -344,7 +344,7 @@ impl Workspace {
             let dist = HelperDist::install(&dir)
                 .map_err(|e| format!("installing the runtime helper: {e}"))?;
             let mix = toolchain
-                .command(ToolKind::Mix)
+                .tool_command(ToolKind::Mix)
                 .ok_or("`mix` was not found in the toolchain")?;
             let scratch_dir = std::env::temp_dir()
                 .join(format!("iridis-macro-{}-{generation}", std::process::id()));

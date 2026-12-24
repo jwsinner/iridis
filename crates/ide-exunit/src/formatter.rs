@@ -236,15 +236,16 @@ impl FormatterCache {
             std::fs::write(&p, text)?;
             files.push(p);
         }
-        let spec = toolchain
-            .apply_env(CommandSpec::new(&elixirc))
-            .arg("--ignore-module-conflict")
-            .arg("-o")
-            .arg(&tmp_ebin)
-            .args(&files)
-            .cwd(&tmp)
-            .stdout(StdioMode::Piped)
-            .stderr(StdioMode::Piped);
+        // Compiling Iridis's formatter is Iridis's own work: no crash dump (ADR 1200).
+        let spec =
+            ide_mix::child_env::no_crash_dump(toolchain.apply_env(CommandSpec::new(&elixirc)))
+                .arg("--ignore-module-conflict")
+                .arg("-o")
+                .arg(&tmp_ebin)
+                .args(&files)
+                .cwd(&tmp)
+                .stdout(StdioMode::Piped)
+                .stderr(StdioMode::Piped);
         let result = run_bounded(sup, toolchain, &spec, Duration::from_secs(120));
         let result = result.and_then(|()| {
             if BEAMS.iter().all(|b| tmp_ebin.join(b).is_file()) {
