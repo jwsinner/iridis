@@ -63,7 +63,9 @@ deleting permanently.
   Debugger on Launch turns this off). Breakpoints move with their code as you add or
   remove lines, and are armed at the new line when you save. In a debug test run,
   `assert_receive` waits up to 5 minutes, so a process paused at a breakpoint doesn't fail
-  the test waiting for its message. The debugger needs OTP 29.
+  the test waiting for its message. Breakpoints in Elixir's own modules, and in modules
+  that run code when they load (`@on_load`, NIFs), are refused with the reason, so
+  nothing reloads them behind your back. The debugger needs OTP 29.
 - **Safe refactoring.** Rename a module (and its file), a function at every arity, or a
   variable. Restructure with pipe ↔ call, extract function, inline variable, extract
   attribute and introduce alias. Every change is previewed across files, and one undo
@@ -75,7 +77,10 @@ deleting permanently.
 - **Live reload, no restart.** Save a file and the running Phoenix app or IEx session
   picks up the change. The VM keeps its state. Ctrl+Alt+R (⌃⌥R) recompiles in IEx.
 - **Test cockpit.** Run or debug a test from the gutter. Read the assertion's diff. Rerun
-  what failed, or let the stale tests run on save.
+  what failed, or let the stale tests run on save. A run is green only when tests passed
+  and every result arrived: "No tests ran" when the selection matched none, "Results
+  incomplete" when a result was lost. Rerun Test finds the test again after you edit the
+  file, and refuses one you renamed.
 - **Runtime view.** Browse the running app's supervision tree and process table, which
   update incrementally, and inspect a process's state. Jump from a process to its
   source.

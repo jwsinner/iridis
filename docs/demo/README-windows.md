@@ -1882,6 +1882,27 @@ Report any check that fails, with what the status bar or CHANGES said.
    stage a file in CHANGES. The message names `index.lock`. Run **Git: Remove Stale Index
    Lock** from the palette, then stage again: it works.
 
+## Debugger, test runner and run output (hardening M)
+
+Batch M checked that test results tell the truth, that run output stays bounded, and what
+the debugger instruments (ADRs 1140–1146). Report any check that fails, with what TEST
+RESULTS or the debugger panel said.
+
+1. **Odd test names through `mix.bat`.** Add a test named
+   `test "50% off & \"quoted\" ^caret ünï"` and run it from the gutter. TEST RESULTS
+   shows exactly 1 test run. Then Rerun Test on it: again exactly that test.
+2. **Paths in a run configuration.** Create a Mix configuration with the task `run` and
+   the arguments `priv\seeds.exs C:\Users\<you>\it's here.txt`. Save it, open it again
+   and save it unchanged. The arguments are unchanged.
+3. **Five debug runs in a row.** Debug the Phoenix app, open a page that hits a
+   breakpoint, Continue, then stop the run. Do it five times. Each run stops at the
+   breakpoint. Afterwards Task Manager shows no `erl.exe` from the project, and
+   `netstat -ano | findstr :4000` is empty.
+4. **Elixir's own modules.** With the Elixir installer's layout
+   (`C:\Program Files\Elixir`), open `lib\elixir\lib\enum.ex` from the install and
+   click the gutter inside `def count` while debugging. The breakpoint is refused as
+   Elixir's own module.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in
