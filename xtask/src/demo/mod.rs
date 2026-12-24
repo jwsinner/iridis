@@ -1,6 +1,7 @@
 //! `cargo xtask demo …`: build the Windows demo package on Linux, without a Windows machine
 //! or hosted CI (ADR 0280, docs/demo/build-windows-locally.md), and the macOS app on a Mac
-//! (`demo macos`, ADR 0374, docs/demo/build-macos-locally.md).
+//! (`demo macos`, ADR 0374, docs/demo/build-macos-locally.md), and the Linux `.tar.gz` with
+//! an install script (`demo linux`, ADRs 1210-1213, docs/demo/build-linux-locally.md).
 //!
 //! GPUI's D3D11 renderer embeds HLSL compiled by `fxc.exe`, which only runs on Windows. Its
 //! build script accepts precompiled `.cso` files in `GPUI_SHADERS_DIR`, so we take them out of
@@ -18,8 +19,11 @@ use sha2::{Digest, Sha256};
 use crate::util::{self, Res};
 
 pub mod dxbc;
+pub mod elf;
+pub mod linux;
 pub mod macos;
 pub mod pe;
+pub mod tar;
 pub mod zip;
 
 /// Usage of `cargo xtask demo`.
@@ -49,8 +53,27 @@ pub const USAGE: &str = "usage: cargo xtask demo <command>
       --smoke                start the built app once and wait for the sample file
       --out <dir>            where the package goes (default target/demo)
       --allow-dirty          package uncommitted changes
+  linux [opts]          (on Linux, with Docker)
+        release-build iridis in an Ubuntu 22.04 container (glibc 2.35), check it and package
+        Iridis-demo-linux-x86_64.tar.gz with install.sh, uninstall.sh, the README, notices
+        and sample project
+      --smoke                then install and start it in fresh containers (see linux-smoke)
+      --target-dir <dir>     cargo target dir for the container build
+                             (default target/linux-package)
+      --image <name>         build image (default: built from xtask/docker/linux-package.Dockerfile)
+      --out <dir>            where the package goes (default target/demo)
+      --allow-dirty          package uncommitted changes
+  linux-check <binary>
+        the checks `linux` runs on its binary (glibc, libraries, debug info, privacy)
+  linux-smoke [<tar.gz>] [opts]
+        install the package as a normal user in fresh containers: no libraries (the exact
+        install command, nothing written), exactly those packages, install, reinstall,
+        upgrade, start on the sample project under Xvfb + lavapipe, uninstall
+      --distros a,b          ubuntu-22.04,ubuntu-24.04,debian-12,fedora (default), arch
+      --screenshots <dir>    where the Ubuntu screenshots lx-<distro>.png go (default <out>)
+      --out <dir>            where to find the package (default target/demo)
 
-See docs/demo/build-windows-locally.md and docs/demo/build-macos-locally.md.";
+See docs/demo/build-windows-locally.md, build-macos-locally.md and build-linux-locally.md.";
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const ZIP_NAME: &str = "Iridis-demo-windows-x86_64.zip";
@@ -78,8 +101,12 @@ pub struct Opts {
     pub arch: Option<String>,
     /// `--runtime-shaders` (macos).
     pub runtime_shaders: bool,
-    /// `--smoke` (macos).
+    /// `--smoke` (macos, linux).
     pub smoke: bool,
+    /// `--distros` (linux).
+    pub distros: Option<String>,
+    /// `--screenshots` (linux).
+    pub screenshot: Option<PathBuf>,
     /// Positional arguments.
     pub rest: Vec<String>,
 }
@@ -108,6 +135,25 @@ pub fn cmd(sub: &str, o: Opts) -> Res<()> {
                 out: o.out,
                 allow_dirty: o.allow_dirty,
             })
+        }
+        "linux-check" => linux::check_cmd(&o.rest),
+        "linux" | "linux-smoke" => {
+            let lo = linux::LinuxOpts {
+                smoke: o.smoke,
+                distros: o.distros.clone(),
+                target_dir: o.target_dir.clone(),
+                out: o.out.clone(),
+                image: o.image.clone(),
+                allow_dirty: o.allow_dirty,
+                screenshot: o.screenshot.clone(),
+            };
+            if sub == "linux-smoke" {
+                linux::smoke_cmd(&lo, &o.rest)
+            } else if !o.rest.is_empty() {
+                Err(format!("unexpected arguments: {:?}\n\n{USAGE}", o.rest))
+            } else {
+                linux::run(&lo)
+            }
         }
         "check" => {
             let [exe] = o.rest.as_slice() else {
@@ -319,6 +365,16 @@ fn check(exe: &Path, shaders: &BTreeMap<String, Vec<u8>>, reference: Option<&Pat
         dlls.len(),
         dlls.iter().copied().collect::<Vec<_>>().join(" ")
     ));
+    let (home, user) = linux::build_identity();
+    let traces = linux::private_traces(&bytes, &home, &user);
+    if !traces.is_empty() {
+        // A warning only: the cross-build does not remap paths yet (ADR 1211).
+        report.push(format!(
+            "WARNING privacy: holds this machine's home folder or user name ({} places, e.g. {})",
+            traces.len(),
+            traces[0].1
+        ));
+    }
     let debug: Vec<_> = dlls.iter().filter(|d| pe::DEBUG_CRT.contains(d)).collect();
     if !debug.is_empty() {
         errors.push(format!("imports the debug CRT: {debug:?}"));

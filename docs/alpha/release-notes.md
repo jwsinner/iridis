@@ -26,6 +26,10 @@ toolchain you use in the terminal.
 Supported in this alpha: Elixir 1.19 and 1.20, on OTP 27, 28 and 29, with
 [Expert](https://github.com/expert-lsp/expert) 0.2.6 as the language server. It runs on
 macOS (Apple silicon and Intel), Windows 10 and 11 (x86-64), and Linux (x86-64 and arm64).
+On x86-64 Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and
+later), the package installs with one command and no password:
+`tar xzf Iridis-demo-linux-x86_64.tar.gz && ./Iridis-demo-linux-x86_64/install.sh` (see the
+README inside it). On arm64 Linux, build from source.
 
 ## What works
 

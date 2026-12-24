@@ -415,6 +415,19 @@ fn check_binary(exe: &Path, arch: Arch) -> Res<Vec<String>> {
         ));
     }
     report.push(format!("minimum macOS: {}", minos.join(", ")));
+    if let Ok(bytes) = fs::read(exe) {
+        let (home, user) = super::linux::build_identity();
+        let traces = super::linux::private_traces(&bytes, &home, &user);
+        if !traces.is_empty() {
+            // A warning only: this build does not remap paths yet (ADR 1211).
+            report.push(format!(
+                "WARNING privacy: the binary holds this Mac's home folder or user name \
+                 ({} places, e.g. {})",
+                traces.len(),
+                traces[0].1
+            ));
+        }
+    }
     let libs = tool_ok("otool", &["-L", &p]).map_err(|e| format!("otool -L: {e}"))?;
     let foreign: Vec<&str> = libs
         .lines()
