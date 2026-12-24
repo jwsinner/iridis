@@ -1,6 +1,6 @@
 # 1211 — The Linux binary is checked from its own bytes: glibc ≤ 2.35, an allowed list of libraries tied to `install.sh`, no debug info, no trace of the build machine
 
-**Status:** accepted
+**Status:** accepted. Amended 2026-12-24 by the lead (fef9328): `demo windows` now passes the same `--remap-path-prefix` pairs (and `/clang:-ffile-prefix-map` for clang-cl), and its build from 9894c4f has no trace of the home folder or user name; the scan stays a warning there.
 **Date:** 2026-12-24 · **Decided by:** implementing agent for ticket LX-01, under spec §13.0 · **Tickets:** LX-01 · **Related:** ADRs 0280 (`demo check` for the Windows exe), 1210, 1212
 
 ## Context
