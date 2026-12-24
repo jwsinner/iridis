@@ -3080,3 +3080,59 @@ Running log of ticket work, decisions and deviations, newest first.
   - Journeys 15/15 (with `trash-undo` and `save-then-quit`). Crash cases 9/9 (with `mid-save`). Redaction passes in both.
   - check-macos, and Windows clippy for the 11 crates touched.
 - **Perf, the agents' paired runs:** `edit.input` −0.03 frames (H). Save p95 is up 2–3 ms from the folder fsync, off the UI thread. Save All's UI stall went from 44–78 ms to 0.006 ms. `format.time` 7.3 ms p95 (I, budget 16).
+
+## 2026-12-24 — Hardening batch L: Mix, toolchain, processes, terminal environment and git (ADRs 1120–1129)
+
+- **Hardening batch L done on Linux** (ADRs 1120–1129), on branch `ticket/hardening-l`. No new features (ADR 0711); one palette command was added to recover from a crash (Git: Remove Stale Index Lock). Each class below has its verdict and test; "failed on main" means the test was run against main's code, or with the fix disabled.
+- **Fixed (the test failed on main):**
+  - IEX-01: asdf-elixir's `exec-env` gave each Elixir version its own `MIX_HOME`; Iridis ran `mix` without it and found no Hex. A trusted resolution now sources the plugin's script and keeps what it sets (ADR 1121). `toolchain::tests::asdf_exec_env_gives_children_the_versions_mix_home`: on main `MIX_HOME` was `None`.
+  - JB-28, ELS-06: a start file that printed the fixed marker made the login-shell capture take its text as `PATH`; the marker is now unique to each run (ADR 1122). `noisy_login_shell_gives_the_exact_path` (OSC 1337, motd, a `read` prompt, a decoy): on main `PATH=/decoy/bin`. The catalogue's "Covered" was wrong: no test ran a login shell.
+  - IEX-10: a patched OTP's `OTP_VERSION` (`26.2.5.6 **`) did not match a declared `26.2.5.6`. `version::tests::otp_versions_as_installs_write_them` (on main `"26.2.5.6 **"`); `install_layouts_resolve_statically` (Homebrew HEAD keg, `Program Files`, kerl with a space).
+  - ZED-36: `SHLVL` and `IRIDIS_*` reached terminal tabs (ADR 1123). `ide-term/tests/env.rs::terminal_children_start_without_shlvl_or_ide_settings`: on main "SHLVL reached the terminal".
+  - JB-18: a stale `index.lock` gave a generic failure. Now `IndexLocked` with the path and whether git runs; Git: Remove Stale Index Lock removes it only when no git process runs and it is 5 s old (ADR 1124). `writes.rs::a_stale_index_lock_is_reported_and_removable`: on main `Other`. The crash case `mid-commit` now plants a stale lock and recovers through the command.
+  - JB-24: under eol conversion one hunk staged the whole file, or the diff was one hunk (ADR 1120). `writes.rs::one_hunk_stages_one_line_under_every_eol_setting`, 20 cells: on main 8 cells "1 hunk in the diff" and 2 cells "30 30".
+  - ZED-33: no stale message is ever restored (Iridis does not read `COMMIT_EDITMSG`), but a draft typed during a slow commit was wiped. Fixed (ADR 1125); the crash case `mid-commit` checks both the kept and the cleared box.
+  - EXP-08: old Expert versions were never removed from the cache. Up to 8 folders holding only Expert's files go, once per process (ADR 1126). `provision::tests::old_versions_are_cleaned_and_the_pin_kept`.
+  - ELS-10: with an unwritable PLT folder Problems showed Dialyxir's misleading last line ("Could not open …: no such file or directory"). Now Dialyzer's own reason, with the way out (ADR 1128). `lint::tests::an_unwritable_plt_folder_is_the_reason_given`; gated `lint.rs::an_unwritable_plt_folder_fails_fast_with_the_reason` (3.5 s). A stale PLT after an OTP change is Immune: Dialyxir names PLTs by version.
+  - ZED-30: the diff of an untracked file was read whole before the binary check: a 512 MB file raised peak memory by 1.5 GB. Files over 32 MB are now "binary" without a read (ADR 1129). `writes.rs::a_huge_untracked_file_is_not_read_for_its_diff`: on main "peak rose by 1573876 kB".
+- **Hardened (no failure on Linux):** VSC-23: case-only renames are recognised by device and inode on Unix, so `école.ex` → `École.ex` works on APFS too (ADR 1129). `ops::tests::case_only_renames_go_there_and_back`; the Mac check is the founder's.
+- **Immune or Covered, now with a test:**
+  - IEX-06, ELS-03: gated `ide-mix/tests/odd_paths.rs`: deps.get, compile, test, the formatter runner and Credo at `my proj é '$x' "q"`.
+  - VSC-18, ZED-30 (project below the root): `writes.rs::odd_names_and_a_project_below_the_root_work_end_to_end` (a folder ending in a space, `naïve café.ex`, `core.quotepath=true`, opened at `apps/web`; status, diff, stage a line, blame, amend). Runs of blank lines in a message become one: git's `whitespace` cleanup for `-F` (ADR 0814).
+  - IEX-09: gated `probe.rs::umbrella_root_and_app_with_the_same_name` (`emqx/apps/emqx`, `in_umbrella`, `override:` before `path:`).
+  - IEX-18: `jobs::tests::a_prompting_task_ends_at_once_with_the_question_shown` (stdin is null; Mix's own advice is shown).
+  - JB-22: `run_config::tests::environment_values_survive_save_load_and_spawn`; values are literal, no expansion (ADR 1127).
+  - JB-23: `writes.rs::hooks_that_stage_files_and_case_only_renames_commit`.
+  - JB-25: `discovery.rs::hidden_worktrees_and_edited_submodules`. Files edited inside a submodule are not shown, by design (ADR 0223); a moved submodule commit is.
+  - ZED-09: `ide-lsp` `tests::stop_is_bounded_when_the_server_ignores_shutdown_and_sigterm`: 2.3 s, inside the 5 s the quit waits.
+  - ZED-19: `ide-proc/tests/unix.rs::pty_program_crashing_ends_promptly_with_clean_signal_state` (SEGV, ABRT, BUS; no blocked or ignored signals in the child). On Ubuntu, apport holds a crashing process about 1.1 s.
+  - ZED-43, ELS-07, JB-27: the new crash case `phoenix-orphans`. It runs the Phoenix server with esbuild and tailwind watchers that ignore SIGTERM, SIGHUP and SIGINT. After kill -9 of the IDE, every process is reaped and the port is free within 15 s. A quit with the same tree ends within 20 s, with nothing left.
+  - JB-26: Immune. Fetch, pull and push run in a terminal tab; pipe-mode git has `GIT_TERMINAL_PROMPT=0`, a null stdin and timeouts (`signing_failures_and_hangs_are_reported`).
+  - ELS-05, ELS-08, ELS-09, ELS-11, ZED-38: Covered or Immune by the tests listed in `docs/testing/issue-mining/README.md`.
+- **Perf, with load:** asdf's `exec-env` costs one `bash` per toolchain resolution: 1.6 ms (50 runs, twice; `/bin/true` 0.44 ms; load average 2.35). The process-table scan runs only after a write fails with a lock present. The checkout-form conversion is in memory, and only when git converts the file's endings. The `check-attr` call runs only for files whose index blob has a CR. A diff of a file over 32 MB now costs a `stat`. No perf step changed; no budget changes are proposed.
+- **C-09b open items after hardening L** (git):
+  - **Not done:**
+    - The editor's gutter markers compare the buffer with the base without git's checkout form, so under an end-of-line mismatch (an LF file under `eol=crlf`) every line is marked until the file is saved in checkout form (left for the editor's line-ending work, batch K).
+    - On a case-insensitive file system (macOS by default) git does not see a case-only rename made in Files (`core.ignorecase`); use `git mv` in the terminal.
+    - Files edited inside a submodule don't mark the submodule as modified (ADR 0223); a new commit in it does.
+    - An untracked folder that holds only a nested repository or worktree is listed as that repository's folder (`.worktrees/b`), where `git status` lists the parent (`.worktrees/`).
+    - No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
+    - Blame Line opens the commit view, not a popup.
+    - Lines edited since the blame show "Not Committed Yet" until the next save.
+    - Unstage Hunk at the cursor maps editor rows to the staged text approximately when staged and unstaged changes overlap.
+    - The UI finds `git` once per run on `PATH` and the install locations; it does not skip `PATH` entries inside the project.
+    - A push sets an upstream only when the repository has exactly one remote.
+    - No commit graph or log tool window: Git Log is a picker of the last 500 commits.
+- **C-22 open items after hardening L** (Dialyzer):
+  - **Not done:**
+    - Two projects building the same core PLT in one `MIX_HOME` at the same moment can race, because Dialyzer writes the PLT in place.
+    - Dialyzer on save (on demand only, as specified).
+    - A UI override of Credo's `strict:` (`.credo.exs` decides).
+    - Disable for several lines or for the file.
+    - Persisted Problems filters.
+    - An IDE perf scenario for Credo on save (`perf/*.toml` is lead-only).
+    - A save during a run can leave the next result's positions one save behind until the coalesced follow-up run lands.
+    - A diagnostic popover stays open when the pointer leaves the editor straight from a squiggle (gpui-kit closes it on the next move over the text). This is not new: N-01's explained popovers do the same.
+- **Not done (batch L):**
+  - Expert and the ide-exunit runner were not started at an odd path in a test; Mix, the formatter, Credo and git were.
+  - The Mac and Windows checks are the founder's ("Mix, toolchain, processes and git (hardening L)" in `docs/demo/README-macos.md` and `README-windows.md`).

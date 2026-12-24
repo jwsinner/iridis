@@ -108,6 +108,9 @@ deleting permanently.
   file; click a line for its commit. Switch
   and create branches with ahead/behind counts; Fetch, Pull and Push run in a TERMINAL tab.
   In a folder you haven't trusted, git hooks don't run, and the commit box says so.
+  Staging a hunk stages just that hunk under any `core.autocrlf` or `.gitattributes`
+  line-ending setting. If a crashed git left `.git/index.lock` behind, the error says so,
+  and Git: Remove Stale Index Lock clears it once no git is running.
 - **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or
   `editor.vim on` in settings. Normal, insert, visual and replace modes; motions,
   operators, counts, dot-repeat, registers, macros, marks, `/` search and `:s`; Elixir

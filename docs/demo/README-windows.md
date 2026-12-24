@@ -1864,6 +1864,24 @@ copy. Each check takes a minute; report any that fails, with the file's path.
 Not carried on Windows (known limitations): the file's own ACL, alternate data streams,
 and the hidden and system attributes are those of a new file after a save by rename.
 
+## Mix, toolchain, processes and git (hardening L)
+
+Batch L checked how Mix, the toolchain, child processes and git behave (ADRs 1120–1129).
+Report any check that fails, with what the status bar or CHANGES said.
+
+1. **One hunk with `autocrlf=true`.** In a repository with `git config core.autocrlf
+   true` (Git for Windows' default), change two lines far apart in a committed `.ex` file.
+   Stage one hunk from CHANGES. Then `git diff --cached --numstat` shows `1 1`, not the
+   whole file.
+2. **Quit with Phoenix running.** Start the Phoenix server from Run, then quit Iridis.
+   Task Manager shows no `erl.exe`, `esbuild.exe`, `tailwindcss.exe` or `node.exe` left
+   from the project, and `netstat -ano | findstr :4000` is empty.
+3. **Paths with spaces and non-ASCII.** Copy a project to `C:\Users\<you>\My Projects\café app`,
+   open it, trust it, then Compile, run a test, Format Document and Run Credo. All work.
+4. **Stale lock.** With a project open, create an empty `.git\index.lock`, wait 5 s, then
+   stage a file in CHANGES. The message names `index.lock`. Run **Git: Remove Stale Index
+   Lock** from the palette, then stage again: it works.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

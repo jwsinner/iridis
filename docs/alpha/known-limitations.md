@@ -132,6 +132,9 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Git: stage, commit, blame, branches [C-09b]
 
+- The editor's gutter markers compare the buffer with the base without git's checkout form, so under an end-of-line mismatch (an LF file under `eol=crlf`) every line is marked until the file is saved in checkout form (left for the editor's line-ending work, batch K).
+- On a case-insensitive file system (macOS by default) git does not see a case-only rename made in Files (`core.ignorecase`); use `git mv` in the terminal.
+- An untracked folder that holds only a nested repository or worktree is listed as that repository's folder (`.worktrees/b`), where `git status` lists the parent (`.worktrees/`).
 - No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
 - Blame Line opens the commit view, not a popup.
 - Lines edited since the blame show "Not Committed Yet" until the next save.
@@ -142,6 +145,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Credo and Dialyzer in Problems [C-22]
 
+- Two projects building the same core PLT in one `MIX_HOME` at the same moment can race, because Dialyzer writes the PLT in place.
 - Dialyzer on save (on demand only, as specified).
 - A UI override of Credo's `strict:` (`.credo.exs` decides).
 - Disable for several lines or for the file.
