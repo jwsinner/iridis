@@ -75,7 +75,10 @@ pub fn disk_state(path: &Path, stamp: &DiskStamp) -> io::Result<DiskState> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DiskState::Deleted),
         Err(e) => return Err(e),
     };
-    if meta.len() == stamp.len && meta.modified().ok() == stamp.modified {
+    if meta.len() == stamp.len
+        && meta.modified().ok() == stamp.modified
+        && time_is_fine(stamp.modified)
+    {
         return Ok(DiskState::Unchanged);
     }
     let (bytes, now) = match read_stamped(path) {
@@ -89,6 +92,16 @@ pub fn disk_state(path: &Path, stamp: &DiskStamp) -> io::Result<DiskState> {
     } else {
         Ok(DiskState::Modified(now))
     }
+}
+
+/// Whether a modification time is fine enough to trust (length, time) alone (JB-04,
+/// ADR 1072). File systems with whole-second or two-second times (FAT, exFAT, HFS+, many
+/// SMB and VM shares) give a same-length rewrite within that second the same stamp, so a
+/// time with no fraction of a second means: compare the bytes. On nanosecond file systems
+/// a whole-second time is a one-in-a-billion chance, and then it costs one read.
+pub fn time_is_fine(t: Option<SystemTime>) -> bool {
+    t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .is_some_and(|d| d.subsec_nanos() != 0)
 }
 
 /// Reads `path` through one handle and stamps exactly the bytes read (VSC-06, ADR 1072):

@@ -501,3 +501,37 @@ fn running_a_finished_save_again_writes_nothing() {
     fs::write(&p, "someone else\n").unwrap();
     assert!(matches!(job.run(), Err(SaveError::Conflict { .. })));
 }
+
+/// JB-04 (ADR 1072): on a file system with whole-second times (FAT, exFAT, HFS+, many SMB
+/// shares) a same-length change within the same second keeps the length and the time. The
+/// stamp must not be trusted on (length, time) alone there: the bytes are compared.
+#[test]
+fn a_same_length_change_with_a_coarse_time_is_seen() {
+    let dir = common::TempDir::new();
+    let p = dir.path().join("coarse.ex");
+    fs::write(&p, "defmodule A do end\n").unwrap();
+    let second = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(second)
+        .unwrap();
+    let stamp = LoadedFile::read(&p).unwrap().stamp().unwrap();
+    assert_eq!(stamp.modified, Some(second));
+    // Another program rewrites it to the same length within that second.
+    fs::write(&p, "defmodule B do end\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(second)
+        .unwrap();
+    assert!(
+        matches!(
+            ide_doc::disk_state(&p, &stamp).unwrap(),
+            DiskState::Modified(_)
+        ),
+        "a same-length change hidden by a whole-second time"
+    );
+}

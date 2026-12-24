@@ -119,7 +119,11 @@ pub fn write_text_checked(
         (Some(_), Err(e)) if e.kind() == io::ErrorKind::NotFound => false,
         (Some(_), Err(e)) => return Err(WriteError::Io(e)),
         (Some(exp), Ok(meta)) => {
-            if meta.len() == exp.len && meta.modified().ok() == exp.modified {
+            // A whole-second time (FAT, HFS+, SMB) proves nothing: compare (JB-04).
+            if meta.len() == exp.len
+                && meta.modified().ok() == exp.modified
+                && ide_doc::time_is_fine(exp.modified)
+            {
                 true
             } else {
                 let cur = current_stamp(path).map_err(WriteError::Io)?;
@@ -214,6 +218,33 @@ mod tests {
 
     use super::*;
     use crate::testutil::TempDir;
+
+    /// JB-04 (ADR 1072): a same-length external change that keeps a whole-second time
+    /// (FAT, HFS+, SMB) is a conflict, not a silent overwrite.
+    #[test]
+    fn a_same_length_change_with_a_coarse_time_conflicts() {
+        let d = TempDir::new();
+        let p = d.path().join("coarse.ex");
+        let second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+        let set = |p: &Path| {
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(second)
+                .unwrap()
+        };
+        fs::write(&p, "one\n").unwrap();
+        set(&p);
+        let st = read_text(&p).unwrap().stamp;
+        fs::write(&p, "two\n").unwrap();
+        set(&p);
+        assert!(matches!(
+            write_text_checked(&p, "mine\n", Some(st)),
+            Err(WriteError::Conflict { .. })
+        ));
+        assert_eq!(fs::read_to_string(&p).unwrap(), "two\n");
+    }
 
     #[test]
     fn save_round_trip_and_conflict() {
