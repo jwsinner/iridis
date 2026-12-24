@@ -83,7 +83,13 @@ fn quit_asking(from_os: bool, cx: &mut App) {
     if from_os {
         // The question must be seen (ADR 1301): Iridis may be hidden (Cmd+H), its window
         // minimized or behind another app, and a Dock quit or a logout would then wait on
-        // a question nobody sees. Activating unhides the app.
+        // a question nobody sees.
+        // SAFETY: a plain AppKit message on the main thread; `unhide:` does nothing for an
+        // app that is not hidden.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app, unhide: std::ptr::null_mut::<AnyObject>()];
+        }
         cx.activate(true);
     }
     let done = handle.update(cx, |_, window, cx| {

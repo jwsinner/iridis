@@ -23,7 +23,7 @@ Dock's Quit, a logout or restart, `osascript`; ADR 1280) could be left waiting:
   closes the quit question that way today.
 
 ## Decision
-- **A.** For a quit from outside Iridis, `quit_asking` activates the app (which unhides it),
+- **A.** For a quit from outside Iridis, `quit_asking` unhides and activates the app,
   then un-minimizes the window it asks in (`deminiaturize:` on the window behind its NSView,
   through `raw-window-handle` 0.6.2, already in the tree through gpui) and makes it key and
   front (`activate_window`), before the count and the question. Cmd+Q and the menu are
