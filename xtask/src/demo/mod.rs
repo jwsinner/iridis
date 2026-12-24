@@ -487,8 +487,7 @@ fn check(
         dlls.len(),
         dlls.iter().copied().collect::<Vec<_>>().join(" ")
     ));
-    let (home, user) = linux::build_identity();
-    let traces = linux::private_traces(&bytes, &home, &user);
+    let traces = linux::private_traces(&bytes, &linux::build_identity());
     if !traces.is_empty() {
         // A warning only: the cross-build remaps the paths it knows (ADR 1211); a trace here
         // is one it missed.
@@ -698,12 +697,114 @@ pub const CROSS_DOCKERFILE: &str = "xtask/docker/windows-cross.Dockerfile";
 /// The cross-build image's name; the tag is a hash of the Dockerfile.
 pub const CROSS_IMAGE_NAME: &str = "iridis-windows-cross";
 
+/// The MSVC CRT and Windows SDK cargo-xwin downloads (ADR 1237): the ones the published
+/// zip was built with (its cache's `xwin/DONE`). Without them it takes the newest in
+/// Visual Studio 17's manifest, and a fresh machine builds a different exe.
+const XWIN_PINS: [(&str, &str); 3] = [
+    ("XWIN_VERSION", "17"),
+    ("XWIN_CRT_VERSION", "14.44.17.14"),
+    ("XWIN_SDK_VERSION", "10.0.26100"),
+];
+
+/// Versions named in a cargo-xwin cache's `xwin/DONE` (the packages it unpacked):
+/// `(CRT versions, SDK versions)`.
+fn xwin_cache_versions(done: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut crt, mut sdk) = (BTreeSet::new(), BTreeSet::new());
+    for w in done.split_whitespace() {
+        if let Some(v) = w.strip_prefix("Microsoft.VC.")
+            && let Some((v, _)) = v.split_once(".CRT.")
+        {
+            crt.insert(v.to_owned());
+        }
+        for p in ["Win11SDK_", "Win10SDK_"] {
+            if let Some((v, _)) = w.strip_prefix(p).and_then(|v| v.split_once('_')) {
+                sdk.insert(v.to_owned());
+            }
+        }
+    }
+    (crt, sdk)
+}
+
+/// cargo-xwin downloads nothing once its cache has `xwin/DONE`, whatever versions are
+/// asked for, so a cache of other versions would build a different exe without a word.
+/// `done` is that file's text, `None` if there is none (the pinned versions are then
+/// downloaded).
+fn check_xwin_cache(done: Option<&str>, cache: &Path) -> Res<()> {
+    let Some(done) = done else {
+        return Ok(());
+    };
+    let (crt, sdk) = xwin_cache_versions(done);
+    let (want_crt, want_sdk) = (XWIN_PINS[1].1, XWIN_PINS[2].1);
+    if crt.contains(want_crt) && sdk.contains(want_sdk) {
+        return Ok(());
+    }
+    let list = |s: &BTreeSet<String>| {
+        if s.is_empty() {
+            "none named".to_owned()
+        } else {
+            s.iter().cloned().collect::<Vec<_>>().join(", ")
+        }
+    };
+    Err(format!(
+        "the cargo-xwin cache {} holds MSVC CRT {} and Windows SDK {}, not the pinned CRT \
+         {want_crt} and SDK {want_sdk} (ADR 1237); cargo-xwin would use it as it is and \
+         build a different exe. Set XWIN_CACHE_DIR to an empty folder (about 1.2 GB is \
+         downloaded into it), or move {} aside.",
+        cache.display(),
+        list(&crt),
+        list(&sdk),
+        cache.join("xwin").display()
+    ))
+}
+
+/// The Docker cross-build runs this machine's rustup toolchain in a Linux container, and
+/// the image's cargo-xwin is its x86_64 release binary: anything else would fail with an
+/// obscure `exec format error` well into the run.
+fn check_cross_host(os: &str, arch: &str, own_image: bool) -> Res<()> {
+    if os != "linux" {
+        return Err(format!(
+            "the Docker cross-build runs this machine's rustup toolchain inside a Linux \
+             container, so it needs a Linux machine, not {os}. Build the zip on Windows \
+             (`cargo xtask demo windows` there, docs/demo/README-windows.md) or on an x86_64 \
+             Linux machine, or pass --host to run cargo-xwin and LLVM installed here."
+        ));
+    }
+    if arch != "x86_64" && !own_image {
+        return Err(format!(
+            "the build image runs cargo-xwin 0.25.0's x86_64 release binary, and this machine \
+             is {arch}; only the x86_64 download is pinned (ADR 1237). Build on an x86_64 \
+             Linux machine or on Windows, or pass --host with cargo-xwin installed here \
+             (`cargo install --locked cargo-xwin@0.25.0`)."
+        ));
+    }
+    Ok(())
+}
+
 fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path, commit: &str) -> Res<PathBuf> {
+    if !o.host {
+        check_cross_host(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            o.image.is_some(),
+        )?;
+    }
     let root = util::root();
     let home = home()?;
     let cargo_home = env_dir("CARGO_HOME", || Ok(home.join(".cargo")))?;
     let rustup_home = env_dir("RUSTUP_HOME", || Ok(home.join(".rustup")))?;
     let xwin_cache = env_dir("XWIN_CACHE_DIR", || Ok(home.join(".cache/cargo-xwin")))?;
+    let done = fs::read_to_string(xwin_cache.join("xwin/DONE")).ok();
+    check_xwin_cache(done.as_deref(), &xwin_cache)?;
+    println!(
+        "MSVC CRT {} and Windows SDK {} (pinned){}",
+        XWIN_PINS[1].1,
+        XWIN_PINS[2].1,
+        if done.is_some() {
+            ", already in the cargo-xwin cache"
+        } else {
+            ": cargo-xwin downloads them (about 1.2 GB, once)"
+        }
+    );
     fs::create_dir_all(target_dir).map_err(|e| format!("{}: {e}", target_dir.display()))?;
     fs::create_dir_all(&xwin_cache).map_err(|e| format!("{}: {e}", xwin_cache.display()))?;
     // Build-machine paths → neutral ones, as the Linux build does (ADR 1211), so the exe
@@ -724,6 +825,10 @@ fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path, commit: &str) -> Res
         // A worktree's .git may point outside the mounts; ide-ui's build script takes this.
         ("IRIDIS_COMMIT", commit[..commit.len().min(12)].into()),
     ];
+    let env: Vec<(&str, PathBuf)> = env
+        .into_iter()
+        .chain(XWIN_PINS.iter().map(|&(k, v)| (k, PathBuf::from(v))))
+        .collect();
     let mut cmd;
     if o.host {
         if util::probe("cargo-xwin", &["--version"]).is_none() {
@@ -741,7 +846,7 @@ fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path, commit: &str) -> Res
             CROSS_DOCKERFILE,
             CROSS_IMAGE_NAME,
             o.image.as_deref(),
-            "ubuntu:24.04, LLVM 18 and cargo-xwin 0.25.0",
+            "ubuntu:24.04, LLVM 18.1.3 and cargo-xwin 0.25.0",
         )?;
         let uid = util::output(Command::new("id").arg("-u"))?;
         let gid = util::output(Command::new("id").arg("-g"))?;
@@ -1081,7 +1186,7 @@ mod tests {
         // The recipe of iridis-xwin:spike, plus the pinned, checksummed cargo-xwin.
         for want in [
             "FROM ubuntu:24.04",
-            "clang-18 lld-18 llvm-18",
+            "clang-18=$LLVM lld-18=$LLVM llvm-18=$LLVM",
             "/usr/local/bin/clang-cl",
             "/usr/local/bin/lld-link",
             "llvm-lib llvm-rc",
@@ -1090,6 +1195,77 @@ mod tests {
         ] {
             assert!(df.contains(want), "{want}");
         }
+    }
+
+    #[test]
+    fn the_cross_build_image_pins_its_base_and_compiler() {
+        let df = fs::read_to_string(util::root().join(CROSS_DOCKERFILE)).unwrap();
+        // The base by digest (an index: amd64 and arm64), LLVM by version.
+        assert!(
+            df.contains("FROM ubuntu:24.04@sha256:"),
+            "base not pinned by digest"
+        );
+        assert!(df.contains("ARG LLVM=1:18.1.3-1ubuntu1"), "LLVM not pinned");
+        for pkg in [
+            "clang-18",
+            "lld-18",
+            "llvm-18",
+            "libllvm18",
+            "libclang-cpp18",
+        ] {
+            assert!(df.contains(&format!("{pkg}=$LLVM")), "{pkg} not pinned");
+        }
+        // An arm64 machine gets a clear message, not an x86_64 binary that won't start.
+        assert!(df.contains(r#"[ "$(uname -m)" = x86_64 ] ||"#));
+    }
+
+    /// A cargo-xwin 0.25.0 `xwin/DONE`: the architectures, then the packages it unpacked.
+    const DONE: &str = "x86_64 aarch64\nMicrosoft.VC.14.44.17.14.CRT.Headers.base.vsix\n\
+        Microsoft.VC.14.44.17.14.CRT.x64.Desktop.base.vsix\n\
+        Win11SDK_10.0.26100_headers.msi\nWin11SDK_10.0.26100_libs_x86_64.msi\nucrt.msi\n";
+
+    #[test]
+    fn a_cargo_xwin_cache_of_other_versions_is_refused() {
+        let (crt, sdk) = xwin_cache_versions(DONE);
+        assert_eq!(crt.into_iter().collect::<Vec<_>>(), ["14.44.17.14"]);
+        assert_eq!(sdk.into_iter().collect::<Vec<_>>(), ["10.0.26100"]);
+        let cache = Path::new("/home/user/.cache/cargo-xwin");
+        // The published zip's cache, or none (cargo-xwin then downloads the pins).
+        assert_eq!(check_xwin_cache(Some(DONE), cache), Ok(()));
+        assert_eq!(check_xwin_cache(None, cache), Ok(()));
+        // A newer CRT, an older SDK, or a DONE that names no packages.
+        let newer = DONE.replace("14.44.17.14", "14.50.18.0");
+        let e = check_xwin_cache(Some(&newer), cache).unwrap_err();
+        assert!(
+            e.contains("MSVC CRT 14.50.18.0") && e.contains("XWIN_CACHE_DIR"),
+            "{e}"
+        );
+        let older = DONE.replace("Win11SDK_10.0.26100", "Win10SDK_10.0.22621");
+        let e = check_xwin_cache(Some(&older), cache).unwrap_err();
+        assert!(e.contains("Windows SDK 10.0.22621"), "{e}");
+        let e = check_xwin_cache(Some("x86_64 aarch64"), cache).unwrap_err();
+        assert!(e.contains("CRT none named"), "{e}");
+        // The pins reach the build: the three cargo-xwin variables.
+        let keys: Vec<_> = XWIN_PINS.iter().map(|p| p.0).collect();
+        assert_eq!(
+            keys,
+            ["XWIN_VERSION", "XWIN_CRT_VERSION", "XWIN_SDK_VERSION"]
+        );
+    }
+
+    #[test]
+    fn the_docker_cross_build_refuses_hosts_it_cannot_run_on() {
+        assert_eq!(check_cross_host("linux", "x86_64", false), Ok(()));
+        let e = check_cross_host("linux", "aarch64", false).unwrap_err();
+        assert!(e.contains("aarch64") && e.contains("--host"), "{e}");
+        // Someone's own image may carry an arm64 cargo-xwin.
+        assert_eq!(check_cross_host("linux", "aarch64", true), Ok(()));
+        // A Mac's toolchain can't run in a Linux container, whatever the image.
+        let e = check_cross_host("macos", "aarch64", true).unwrap_err();
+        assert!(
+            e.contains("not macos") && e.contains("README-windows.md"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -235,39 +235,146 @@ fn utf16le(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
-/// Offsets of `needle` in `hay`, ASCII case ignored if `fold`.
-fn find_all(hay: &[u8], needle: &[u8], fold: bool) -> Vec<usize> {
-    let mut out = Vec::new();
-    if needle.is_empty() || needle.len() > hay.len() {
-        return out;
-    }
-    let first = needle[0];
-    let mut i = 0;
-    while i + needle.len() <= hay.len() {
-        let c = hay[i];
-        let w = &hay[i..i + needle.len()];
-        let hit = if fold {
-            c.eq_ignore_ascii_case(&first) && w.eq_ignore_ascii_case(needle)
+/// `s` with every byte outside `A-Z a-z 0-9 - . _ ~ / :` written as `%XX`: how a path
+/// appears in a `file://` URI (`First Last` → `First%20Last`).
+fn percent_encoded(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            out.push(b as char);
         } else {
-            c == first && w == needle
-        };
-        if hit {
-            out.push(i);
-            i += needle.len();
-        } else {
-            i += 1;
+            out.push_str(&format!("%{b:02X}"));
         }
     }
     out
 }
 
-/// Where `bytes` holds the build machine's home folder (`home`) or the user name `user` as
-/// a whole word: `(offset, the text around it)`, in offset order. Empty means clean. Both
-/// are searched as UTF-8 and as UTF-16LE; a Windows home (`C:\Users\…`) also with `/`
-/// separators, and Windows names without case.
-pub fn private_traces(bytes: &[u8], home: &str, user: &str) -> Vec<(usize, String)> {
+/// Every `(offset, index)` where `needles[index]` occurs in `hay`, ASCII case ignored if
+/// `fold`, in offset order. One pass over `hay` for all the needles: a table of their first
+/// bytes skips most offsets (the scan reads every tracked file, about 74 MB).
+fn find_any(hay: &[u8], needles: &[Vec<u8>], fold: bool) -> Vec<(usize, usize)> {
+    let mut first = [false; 256];
+    for n in needles.iter().filter(|n| !n.is_empty()) {
+        first[usize::from(n[0])] = true;
+        if fold {
+            first[usize::from(n[0].to_ascii_lowercase())] = true;
+            first[usize::from(n[0].to_ascii_uppercase())] = true;
+        }
+    }
+    let mut out = Vec::new();
+    for (i, c) in hay.iter().enumerate() {
+        if !first[usize::from(*c)] {
+            continue;
+        }
+        for (k, n) in needles.iter().enumerate() {
+            let Some(w) = hay.get(i..i + n.len()) else {
+                continue;
+            };
+            let hit = if fold {
+                w.eq_ignore_ascii_case(n)
+            } else {
+                w == n.as_slice()
+            };
+            if hit && !n.is_empty() {
+                out.push((i, k));
+            }
+        }
+    }
+    out
+}
+
+/// What [`private_traces`] looks for: the build machine's home folder in every form it is
+/// written in, and the user name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// The home folder as written: as given; on Windows also with `/`, as in a `file://`
+    /// URI (`c%3A/Users/First%20Last`), as Git Bash writes it (`/c/Users/…`), and its 8.3
+    /// short name (`C:\Users\FIRSTL~1`) if it has one.
+    homes: Vec<String>,
+    user: String,
+    /// A Windows home: paths and the user name are compared without case, and the user
+    /// name only counts next to `\` or before `@` (see [`private_traces`]).
+    windows: bool,
+}
+
+impl Identity {
+    /// The identity of `home` and `user`, with no 8.3 short name.
+    #[cfg(test)]
+    pub fn new(home: &str, user: &str) -> Self {
+        Self::with_short_home(home, user, None)
+    }
+
+    /// The identity of `home` and `user`, plus the home folder's 8.3 short name (Windows).
+    pub fn with_short_home(home: &str, user: &str, short: Option<&str>) -> Self {
+        let windows = is_windows_path(home);
+        let mut homes: Vec<String> = Vec::new();
+        let mut add = |s: String| {
+            let s = s.trim_end_matches(['/', '\\']).to_owned();
+            let seen = homes.iter().any(|h| {
+                if windows {
+                    h.eq_ignore_ascii_case(&s)
+                } else {
+                    *h == s
+                }
+            });
+            if s.len() > 1 && !seen {
+                homes.push(s);
+            }
+        };
+        for h in [Some(home), short].into_iter().flatten() {
+            add(h.to_owned());
+            if windows {
+                let slash = h.replace('\\', "/");
+                add(percent_encoded(&slash));
+                // `file:///c%3A/Users/…`, as VS Code writes it.
+                add(percent_encoded(&slash).replacen(':', "%3A", 1));
+                let b = slash.as_bytes();
+                if b.len() >= 3 && b[1] == b':' {
+                    // Git Bash (MSYS): `/c/Users/…`.
+                    add(format!(
+                        "/{}{}",
+                        (b[0] as char).to_ascii_lowercase(),
+                        &slash[2..]
+                    ));
+                }
+                add(slash);
+            } else {
+                add(percent_encoded(h));
+            }
+        }
+        Identity {
+            homes,
+            user: user.to_owned(),
+            windows,
+        }
+    }
+}
+
+/// Whether a machine name (`DESKTOP-1`, as in `Alice@DESKTOP-1 MINGW64`) starts at `at`
+/// rather than an e-mail domain (`alice@example.com`): letters, digits, `-` and `_`, not
+/// followed by `.`. `ch` reads the character at a byte offset; `step` is its width.
+fn before_a_host<'a>(ch: &impl Fn(usize) -> Option<&'a u8>, at: usize, step: usize) -> bool {
+    let mut j = at;
+    while ch(j).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_') {
+        j += step;
+    }
+    j > at && ch(j) != Some(&b'.')
+}
+
+/// Where `bytes` holds the build machine's home folder or its user name: `(offset, the
+/// text around it)`, in offset order. Empty means clean.
+///
+/// - The home folder, in each of [`Identity`]'s forms, as UTF-8 and as UTF-16LE. A Windows
+///   home is compared without case (Windows paths are case-insensitive).
+/// - The user name, as UTF-8 and as UTF-16LE, if it has at least 4 letters and is not a
+///   common account name. On Unix it is a login (`alice`) and counts as a whole word, with
+///   its case. On Windows it is a display name (`Mark`, `First Last`) that is often an
+///   ordinary word, so it counts, without case, only where it names the account:
+///   after `\` (`DESKTOP-1\alice`, `D:\alice\…`) or before `@` and a machine name (Git
+///   Bash's `Alice@DESKTOP-1`, not `alice@example.com`).
+pub fn private_traces(bytes: &[u8], id: &Identity) -> Vec<(usize, String)> {
     const MAX: usize = 20;
-    let fold = is_windows_path(home);
+    let fold = id.windows;
     let context = |i: usize, len: usize| {
         let s = i.saturating_sub(24);
         let e = (i + len + 40).min(bytes.len());
@@ -279,64 +386,99 @@ pub fn private_traces(bytes: &[u8], home: &str, user: &str) -> Vec<(usize, Strin
     };
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut hits = Vec::new();
-    let home = home.trim_end_matches(['/', '\\']);
-    if home.len() > 1 {
-        let mut forms = vec![home.to_owned()];
-        if fold {
-            forms.push(home.replace('\\', "/"));
+    let user = id.user.as_str();
+    let common = COMMON_USERS.iter().any(|c| c.eq_ignore_ascii_case(user));
+    // The home forms, then the user name: [UTF-8, UTF-16LE] each.
+    let mut needles: Vec<Vec<u8>> = id
+        .homes
+        .iter()
+        .flat_map(|h| [h.as_bytes().to_vec(), utf16le(h)])
+        .collect();
+    let homes = needles.len();
+    if user.len() >= 4 && !common {
+        needles.extend([user.as_bytes().to_vec(), utf16le(user)]);
+    }
+    let found = find_any(bytes, &needles, fold);
+    // Home folders first, so a user name inside one is not counted again.
+    for &(at, k) in found.iter().filter(|f| f.1 < homes) {
+        if hits.len() >= MAX {
+            break;
         }
-        for form in &forms {
-            for needle in [form.as_bytes().to_vec(), utf16le(form)] {
-                for at in find_all(bytes, &needle, fold) {
-                    if hits.len() >= MAX {
-                        break;
-                    }
-                    if !spans.iter().any(|&(s, l)| s <= at && at < s + l) {
-                        spans.push((at, needle.len()));
-                        hits.push((at, context(at, needle.len())));
-                    }
-                }
-            }
+        if !spans.iter().any(|&(s, l)| s <= at && at < s + l) {
+            spans.push((at, needles[k].len()));
+            hits.push((at, context(at, needles[k].len())));
         }
     }
     let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
-    let common = COMMON_USERS.iter().any(|c| c.eq_ignore_ascii_case(user));
-    if user.len() >= 4 && !common {
-        for (needle, wide) in [(user.as_bytes().to_vec(), false), (utf16le(user), true)] {
-            for at in find_all(bytes, &needle, fold) {
-                if hits.len() >= MAX {
-                    break;
-                }
-                let end = at + needle.len();
-                // A wide character is the low byte then 0.
-                let (before, after) = if wide {
-                    (
-                        at.checked_sub(2)
-                            .filter(|&j| bytes[j + 1] == 0)
-                            .and_then(|j| bytes.get(j)),
-                        bytes.get(end).filter(|_| bytes.get(end + 1) == Some(&0)),
-                    )
-                } else {
-                    (at.checked_sub(1).and_then(|j| bytes.get(j)), bytes.get(end))
-                };
-                if !word(before)
-                    && !word(after)
-                    && !spans.iter().any(|&(s, l)| s <= at && at < s + l)
-                {
-                    spans.push((at, needle.len()));
-                    hits.push((at, context(at, needle.len())));
-                }
-            }
+    for &(at, k) in found.iter().filter(|f| f.1 >= homes) {
+        if hits.len() >= MAX {
+            break;
+        }
+        // The UTF-16 needle is the second; a wide character is the low byte then 0.
+        let (len, step) = (needles[k].len(), if k > homes { 2 } else { 1 });
+        let ch = |j: usize| {
+            bytes
+                .get(j)
+                .filter(|_| step == 1 || bytes.get(j + 1) == Some(&0))
+        };
+        let end = at + len;
+        let before = at.checked_sub(step).and_then(ch);
+        let after = ch(end);
+        let names_account = !id.windows
+            || before == Some(&b'\\')
+            || (after == Some(&b'@') && before_a_host(&ch, end + step, step));
+        if names_account
+            && !word(before)
+            && !word(after)
+            && !spans.iter().any(|&(s, l)| s <= at && at < s + l)
+        {
+            spans.push((at, len));
+            hits.push((at, context(at, len)));
         }
     }
     hits.sort_by_key(|h| h.0);
     hits
 }
 
-/// The build machine's home folder and user name, for [`private_traces`]: `HOME` and `USER`
-/// on Unix, `USERPROFILE` and `USERNAME` on Windows.
-pub fn build_identity() -> (String, String) {
-    identity_from(|k| std::env::var(k).ok(), cfg!(windows))
+/// The build machine's identity, for [`private_traces`]: `HOME` and `USER` on Unix;
+/// `USERPROFILE`, `USERNAME` and the profile's 8.3 short name on Windows.
+pub fn build_identity() -> Identity {
+    let (home, user) = identity_from(|k| std::env::var(k).ok(), cfg!(windows));
+    let short = short_path(&home);
+    Identity::with_short_home(&home, &user, short.as_deref())
+}
+
+/// The 8.3 short form of `path` (`C:\Users\FIRSTL~1`), if Windows has one and it differs.
+#[cfg(windows)]
+fn short_path(path: &str) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, len: u32) -> u32;
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: `wide` is NUL-terminated, and `buf` has room for the `buf.len()` code units
+    // the call is told it may write.
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    let n = n as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let short = String::from_utf16(&buf[..n]).ok()?;
+    (!short.eq_ignore_ascii_case(path)).then_some(short)
+}
+
+/// No 8.3 names outside Windows.
+#[cfg(not(windows))]
+fn short_path(_path: &str) -> Option<String> {
+    None
 }
 
 /// [`build_identity`] from the environment lookup `get`.
@@ -1309,8 +1451,7 @@ pub fn check_binary(path: &Path, binary: &[u8], table: &[LibRow]) -> Res<Vec<Str
             errors.join("\n  ")
         )
     })?;
-    let (home, user) = build_identity();
-    let traces = private_traces(binary, &home, &user);
+    let traces = private_traces(binary, &build_identity());
     if !traces.is_empty() {
         return Err(format!(
             "{} holds the build machine's home folder or user name ({} places), e.g.:\n  {}\n\
@@ -1463,14 +1604,19 @@ mod tests {
         }
     }
 
+    /// [`private_traces`] for `home` and `user`, with no 8.3 name.
+    fn traces(bytes: &[u8], home: &str, user: &str) -> Vec<(usize, String)> {
+        private_traces(bytes, &Identity::new(home, user))
+    }
+
     #[test]
     fn private_traces_find_a_windows_profile_in_any_case_separator_and_utf16() {
         let home = r"C:\Users\First Last";
         let mut b = b"src at C:\\Users\\First Last\\.cargo\\x.rs\0".to_vec();
         b.extend_from_slice(b"also c:/users/first last/src\0");
         b.extend_from_slice(&utf16le(r"C:\Users\First Last\src\tree.c"));
-        b.extend_from_slice(b"\0by First Last\0FirstLastly\0");
-        let hits = private_traces(&b, home, "First Last");
+        b.extend_from_slice(b"\0whoami: DESKTOP-1\\first last\0FirstLastly\0");
+        let hits = traces(&b, home, "First Last");
         assert_eq!(hits.len(), 4, "{hits:?}");
         assert!(hits.windows(2).all(|w| w[0].0 < w[1].0), "in offset order");
         assert!(
@@ -1478,23 +1624,118 @@ mod tests {
             "UTF-16 context: {:?}",
             hits[2].1
         );
-        assert!(hits[3].1.contains("by First Last"));
+        assert!(hits[3].1.contains("DESKTOP-1\\first last"));
         // The remapped form is clean.
         assert!(
-            private_traces(
+            traces(
                 b"/home/builder\\.cargo /cargo\\registry",
                 home,
                 "First Last"
             )
             .is_empty()
         );
-        // A wide user name as a word.
-        let mut w = utf16le("user ");
+        // A wide user name after the machine's name.
+        let mut w = utf16le("user DESKTOP-1\\");
         w.extend_from_slice(&utf16le("jdoe7"));
         w.extend_from_slice(&utf16le(" x"));
-        assert_eq!(private_traces(&w, r"C:\Users\jdoe7", "jdoe7").len(), 1);
+        assert_eq!(traces(&w, r"C:\Users\jdoe7", "jdoe7").len(), 1);
         // Common Windows account names are not searched as words.
-        assert!(private_traces(b"Owner of the file", r"C:\Users\Owner", "Owner").is_empty());
+        assert!(traces(b"Owner of the file", r"C:\Users\Owner", "Owner").is_empty());
+    }
+
+    #[test]
+    fn a_windows_user_name_that_is_a_word_counts_only_where_it_names_the_account() {
+        // On main these were hits: the Windows name was searched as a word, without case.
+        for (user, text) in [
+            ("Mark", "E20: Mark not set"),
+            ("alex", "authors = [\"Alex Crichton\"]"),
+            ("Will", "Will it fit?"),
+            ("Grace", "grace period"),
+            ("Rust", "rust-lang/rust"),
+        ] {
+            let home = format!(r"C:\Users\{user}");
+            assert!(traces(text.as_bytes(), &home, user).is_empty(), "{user}");
+            assert!(
+                traces(&utf16le(text), &home, user).is_empty(),
+                "{user} wide"
+            );
+        }
+        // Where it names the account: `whoami`, another drive, Git Bash's prompt.
+        let home = r"C:\Users\Alice";
+        for text in [
+            "desktop-1\\alice",
+            "D:\\Alice\\notes",
+            "Alice@DESKTOP-1 MINGW64 ~",
+        ] {
+            assert_eq!(traces(text.as_bytes(), home, "Alice").len(), 1, "{text}");
+            assert_eq!(
+                traces(&utf16le(text), home, "Alice").len(),
+                1,
+                "{text} wide"
+            );
+        }
+        // Inside a longer word, or in an e-mail address, it doesn't count.
+        assert!(traces(b"x\\Alicedown", home, "Alice").is_empty());
+        for text in ["<alice@example.com>", "alice@", "Alice@ host"] {
+            assert!(traces(text.as_bytes(), home, "Alice").is_empty(), "{text}");
+            assert!(
+                traces(&utf16le(text), home, "Alice").is_empty(),
+                "{text} wide"
+            );
+        }
+        // A Unix login keeps its case and counts as a bare word (an htop row).
+        assert_eq!(traces(b" mark   20   0 ", "/home/mark", "mark").len(), 1);
+        assert!(traces(b"E20: Mark not set", "/home/mark", "mark").is_empty());
+    }
+
+    #[test]
+    fn private_traces_find_a_windows_profile_in_a_uri_git_bash_and_its_short_name() {
+        let id = Identity::with_short_home(
+            r"C:\Users\First Last",
+            "First Last",
+            Some(r"C:\Users\FIRSTL~1"),
+        );
+        // On main the URI form was not found (0 hits).
+        for text in [
+            "file:///c%3A/Users/First%20Last/lib/x.ex",
+            "file:///C:/Users/First%20Last/lib/x.ex",
+            "cd /c/Users/First Last/src",
+            r"TEMP=C:\Users\FIRSTL~1\AppData\Local\Temp",
+            "c:/users/firstl~1/appdata",
+        ] {
+            let hits = private_traces(text.as_bytes(), &id);
+            assert_eq!(hits.len(), 1, "{text}: {hits:?}");
+            assert_eq!(private_traces(&utf16le(text), &id).len(), 1, "{text} wide");
+        }
+        assert!(private_traces(b"/home/builder/lib/x.ex", &id).is_empty());
+        // Every form once, none repeated.
+        assert_eq!(
+            id.homes,
+            [
+                r"C:\Users\First Last",
+                "C:/Users/First%20Last",
+                "C%3A/Users/First%20Last",
+                "/c/Users/First Last",
+                "C:/Users/First Last",
+                r"C:\Users\FIRSTL~1",
+                "C:/Users/FIRSTL~1",
+                "C%3A/Users/FIRSTL~1",
+                "/c/Users/FIRSTL~1",
+            ]
+        );
+        // A Unix home with a space, in a URI.
+        let unix = Identity::new("/home/first last", "flast");
+        assert_eq!(unix.homes, ["/home/first last", "/home/first%20last"]);
+        assert_eq!(
+            private_traces(b"file:///home/first%20last/x", &unix).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn short_path_is_none_for_a_missing_folder_and_off_windows() {
+        assert_eq!(short_path(r"C:\No Such Folder\wx2 deep path"), None);
+        assert_eq!(short_path(""), None);
     }
 
     #[test]
@@ -1522,17 +1763,15 @@ mod tests {
     #[test]
     fn private_traces_find_the_home_folder_and_the_user_name_as_a_word() {
         let b = b"panic at /home/alice/.cargo/registry/src/x.rs\0by alice\0malice alicex\0";
-        let hits = private_traces(b, "/home/alice", "alice");
+        let hits = traces(b, "/home/alice", "alice");
         assert_eq!(hits.len(), 2, "{hits:?}");
         assert!(hits[0].1.contains("/home/alice/.cargo"));
         assert!(hits[1].1.contains("by alice"));
-        assert!(
-            private_traces(b"/cargo/registry/src/x.rs malice", "/home/alice", "alice").is_empty()
-        );
+        assert!(traces(b"/cargo/registry/src/x.rs malice", "/home/alice", "alice").is_empty());
         // Common or short names are not searched as words.
-        assert!(private_traces(b"user root dev", "/home/dev", "dev").is_empty());
-        assert!(private_traces(b"user root", "/root", "root").is_empty());
-        assert_eq!(private_traces(b"x /root/y", "/root", "root").len(), 1);
+        assert!(traces(b"user root dev", "/home/dev", "dev").is_empty());
+        assert!(traces(b"user root", "/root", "root").is_empty());
+        assert_eq!(traces(b"x /root/y", "/root", "root").len(), 1);
     }
 
     #[test]

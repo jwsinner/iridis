@@ -261,7 +261,7 @@ const USAGE: &str = "usage: cargo xtask <command>
 
   matrix [--check]           render (or check) capabilities/matrix.md
   check-hot                  hot crates carry perf/hot-clippy.toml
-  check-private              no tracked file holds this machine's home folder or user name
+  check-private [--file <p>] no tracked file (or <p>) holds this machine's home folder or user name
   helper [--check]           rebuild (or check) helper/ebin with OTP 27 erlc ($ERLC or PATH)
   bench instr [opts]         instruction counts, head vs base (fails > 1%)
   bench wall [opts]          wall-clock micro-benchmarks, head vs base (fails > 5%, significant)

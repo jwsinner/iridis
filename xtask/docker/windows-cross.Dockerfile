@@ -9,9 +9,20 @@
 #
 # `demo windows` tags the image with a hash of this file and builds it when that tag is
 # missing, so editing this file rebuilds it on the next run.
-FROM ubuntu:24.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    clang-18 lld-18 llvm-18 ca-certificates build-essential cmake pkg-config vkd3d-compiler curl \
+#
+# Pinned (ADR 1237), so a fresh machine compiles the exe's C code with the same clang as
+# the published zip: the base by its index digest (the 24.04 image of 2026-09-18), and
+# LLVM 18 by version. If the archive ever drops that version, apt stops with "Version ...
+# was not found": update the pin and the ADR. The other packages serve build scripts that
+# run on Linux and put nothing of their own into the exe; they take the archive's current
+# versions. cargo-xwin is x86_64 only here (`demo windows` refuses other hosts first).
+FROM ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+ARG LLVM=1:18.1.3-1ubuntu1
+RUN [ "$(uname -m)" = x86_64 ] || { echo "this image needs an x86_64 machine (cargo-xwin's release binary is x86_64), not $(uname -m)" >&2; exit 1; } \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    clang-18=$LLVM lld-18=$LLVM llvm-18=$LLVM libllvm18=$LLVM libclang-cpp18=$LLVM libclang1-18=$LLVM \
+    libclang-common-18-dev=$LLVM llvm-18-linker-tools=$LLVM llvm-18-runtime=$LLVM \
+    ca-certificates build-essential cmake pkg-config vkd3d-compiler curl \
     && rm -rf /var/lib/apt/lists/* \
     && for t in clang clang++ clang-cl lld lld-link ld.lld; do ln -sf /usr/bin/$t-18 /usr/local/bin/$t 2>/dev/null || true; done \
     && ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl \
