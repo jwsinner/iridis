@@ -272,6 +272,7 @@ impl Vim {
             count: count.clamp(1, 10_000),
             repeat_prefix: String::new(),
             replaced: Vec::new(),
+            joined: Vec::new(),
             block: None,
             one_command: false,
             ctrl_r: false,
@@ -593,8 +594,16 @@ impl Vim {
         }
         let at = self.cursor.min(ctx.text.len());
         if self.mode == Mode::Replace {
-            let n = new_clusters(&Text::new(ctx.text), at, text);
+            let t = Text::new(ctx.text);
+            let n = new_clusters(&t, at, text);
             if let Some(s) = &mut self.insert {
+                // The first character joins the cluster before the caret. When that cluster
+                // was there before `R` began, no entry covers it: Backspace gives it back as
+                // it was (ADR 1293).
+                let p = t.prev(at);
+                if n < super::text::str_clusters(text) && p < s.start {
+                    s.joined.push((s.replaced.len(), t.slice(p..at)));
+                }
                 s.replaced.extend(std::iter::repeat_n(None, n));
             }
         }
@@ -610,6 +619,25 @@ impl Vim {
         }
         let p = t.prev(self.cursor);
         if self.mode == Mode::Replace {
+            // A character typed that joined a cluster from before `R` began goes; the cluster
+            // stays as it was (ADR 1293).
+            let joined = self.insert.as_mut().and_then(|s| {
+                if s.joined
+                    .last()
+                    .is_some_and(|(at, _)| *at == s.replaced.len())
+                {
+                    s.joined.pop().map(|(_, old)| old)
+                } else {
+                    None
+                }
+            });
+            if let Some(old) = joined {
+                let len = t.len() - (self.cursor - p) + old.len();
+                let c = p + old.len();
+                self.edit(ctx, p..self.cursor, old);
+                self.set_cursor(c, len);
+                return;
+            }
             // Put back what was replaced; before where `R` began, only move.
             let restored = self.insert.as_mut().and_then(|s| s.replaced.pop());
             match restored {

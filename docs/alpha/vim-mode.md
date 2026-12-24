@@ -45,11 +45,13 @@ mode the cursor is a block.
   `Ctrl-o`/`Ctrl-i` for jumps. A macro run is one undo step and stops at the first
   command that fails (a search with no match, `j` on the last line). One with no failing
   command, such as `qaqqar-@aq@a`, stops after 200,000 steps and says so; Esc or Ctrl-C
-  stops a running macro, and so does a click in the editor. A long run goes on between
-  frames, so the window paints; keys you type and text an input method commits meanwhile
-  wait until it ends. A replay puts in what the recorded insert put in, auto-pairs and
-  accepted completions included. `.` repeats what you typed, Backspace past where the
-  insert began included; a format or reload that lands while you type is not part of it.
+  stops a running macro, and so does a click anywhere in the window. A long run goes on
+  between frames, so the window paints; keys you type and text an input method commits
+  meanwhile wait until it ends, and a key mapped to an IDE action that moves the cursor
+  (`]d`, a keymap.txt `nmap`) does not stop it. A replay puts in what the recorded insert
+  put in, auto-pairs and accepted completions included. `.` repeats what you typed,
+  Backspace past where the insert began included; a format or reload that lands while you
+  type is not part of it.
 - **Keyboards:** characters typed with Option (macOS) or AltGr (Windows) are characters:
   `f{` and `r@` work on German, French, Swiss and Polish layouts. Alt with any other key,
   Shift included, is Meta on Windows and Linux (Alt+Shift+8 is `<M-*>`). Dead keys and

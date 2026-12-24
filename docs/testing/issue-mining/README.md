@@ -44,6 +44,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | Y: review of batches W and V (the Expert engine lock, engine failed, settings writes, focus on an undrawn view, `/proc` reads) | No catalogued class: five review findings and the lead's `new-project` failure | Merged (ADRs 1260–1264); verdicts below; Mac and Windows checks in the demo READMEs |
 | Z: review of batch U (Replace mode and clusters, own/skipped edit order, IME commit placement, input during sliced runs, Replace composition) | VIM-11, VIM-04, VIM-02 reopened by the review (5 findings), and one more its tests found | Merged (ADRs 1270–1274); verdicts below; Mac and Windows checks in the demo READMEs |
 | AA: review of batches X and Y (a quit from outside Iridis on macOS, a rename renamed again during a read, a retaken engine lock after a second failure, the CPU signal with short-lived workers, stacked leave questions, wrapped shells) | No catalogued class: six review findings | Merged (ADRs 1280–1284); verdicts below; Mac and Windows checks in the demo READMEs |
+| AB: review of batch Z (a sliced run stopped by its own IDE actions, the engine's undo in the event queue, expected events that never come, Replace mode after a lone regional indicator) | VIM-02, VIM-11 reopened by the review (4 findings) | Merged (ADRs 1290–1293); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -247,6 +248,19 @@ branch's hooks) and passes now.
 | A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
 | Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
 
+### Batch AB verdicts
+A read-only review of batch Z found 4 defects. Each was confirmed by a test that failed on
+main 7104cd3 and passes now. Tests are in `crates/ide-ui/src/vim/tests/hab.rs` unless named
+otherwise.
+
+| Class | Verdict after batch AB | Test (how it failed on main) |
+|---|---|---|
+| VIM-02 (macros), sliced runs | Exposed (a run's own deferred IDE action moved the caret at a slice's pause, taken for a click: "Macro interrupted"; a click outside the editor did not stop a run), fixed (ADR 1290) | journey `vim-mode` steps `macro_action` (main: 12 of 300 runs) and `macro_click_outside` (main: 1,215 of 20,000 runs, still going) |
+| Marks (`:help mark-motions`), adapter event order | Exposed (the engine's `u` and `<C-r>` made events nobody expected, so the rest of the run matched one place off), fixed (ADR 1291) | `undo_and_redo_in_one_run_leave_what_the_keys_typed_one_at_a_time_leave` (main: 30 of 44); `a_macro_with_undo_in_it_keeps_marks_and_one_undo_step` (main: 4 of 28) |
+| Marks, IDE edits after the keys | Exposed (a collapse of more than 1,000 steps expected events for undos that found nothing; an IDE edit after it was passed over), fixed (ADR 1292) | `an_ide_edit_after_a_collapse_that_could_not_reach_the_start_moves_marks` (main: 4 of 4) |
+| VIM-11 (Replace mode, clusters) | Exposed (a lone regional indicator before `X🇺` snapped the caret, so the next character and Backspace acted on the wrong one; a character joining a cluster from before `R` could not be taken back), fixed (ADR 1293) | `replace_mode_after_a_lone_regional_indicator` (main: 14 of 14); `replace_mode_lone_regional_indicators_then_backspaces_give_the_text_back` (main: 62 of 168) |
+| Standing defence | The random-keys test slices native runs and delivers `]d`'s caret move at the end of the update; it types undo inside macros and lone regional indicators, in Replace mode too | `hr::random_keys_over_hard_texts_never_panic_or_split_a_cluster` |
+
 ### Batch Z verdicts
 A read-only review of batch U found 5 defects; writing their tests found one more. Each of the
 first four, and the sixth, was confirmed by a test that failed on main 148ed63 and passes now;
@@ -335,6 +349,8 @@ test additions (the journeys' new steps, the tests' shortened engine times).
   - Option characters typed in IEx.
   - The Pinyin input method in normal mode.
   - Vim Replace mode with Pinyin and with the Character Viewer: the composition shows while typing, a commit replaces one character per character it gives, Backspace gives the text back, and Enter during a composition only confirms it (batch Z, ADR 1274).
+  - Vim Replace mode with a lone regional indicator from the Character Viewer: the next character replaces the next one, and Backspace gives the text back (batch AB, ADR 1293).
+  - A click in the file tree during `20000@a` stops the run, and a macro with a keymap.txt `nmap` to an editor action runs to its end (batch AB, ADR 1290).
 - **System behaviour:**
   - Clipboard privacy set to "Ask", then `p`.
   - Sleep and wake with the app open.
@@ -355,6 +371,7 @@ test additions (the journeys' new steps, the tests' shortened engine times).
   - Alt+Shift+8 in the terminal (`cat -v` shows `^[*`) and Alt+Shift+8 in Vim normal mode with `nmap <M-*> dd` in keymap.txt (batch R, ADR 1197).
   - The Microsoft IME.
   - Vim Replace mode with the Microsoft Pinyin IME and the emoji panel (Win+.): the composition shows while typing, a commit replaces one character per character it gives, and Backspace gives the text back (batch Z, ADR 1274).
+  - A click in the file tree during `20000@a` stops the run, and a macro with a keymap.txt `nmap` to an editor action runs to its end (batch AB, ADR 1290).
 - **Files and git:**
   - A checkout with git `autocrlf=true`, then the Vim-mode journey and Enter.
   - With `autocrlf=true`, change two lines far apart and stage one hunk from CHANGES: one line staged (batch L, ADR 1120).

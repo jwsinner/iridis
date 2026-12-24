@@ -412,6 +412,14 @@ fn vim_mode(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
     spec.env.push(("XDG_CONFIG_HOME".into(), s(&xdg)));
     let data = spec.data_dir();
+    // `Q` is an IDE action that moves the caret, as `]d` (Next Problem) is, without needing a
+    // problem in the file: the editor's own Move Down (hardening AB, ADR 1290).
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    std::fs::write(
+        data.join("keymap.txt"),
+        "iridis-keymap 1\nnmap Q input::MoveDown\n",
+    )
+    .map_err(|e| e.to_string())?;
     drive(env, &spec, 0, steps, notes, |a, notes| {
         wait_open(a, &project)?;
         a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
@@ -664,7 +672,165 @@ fn macro_click(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> 
         a.frames(2)?;
     }
     wait_text(a, "u took the clicked-off run back", original)?;
+    macro_action(a, notes, original)?;
+    macro_click_outside(a, notes, original)
+}
+
+/// Hardening AB (ADR 1290): a long macro whose IDE action moves the caret runs to its end.
+/// The action is dispatched at the end of the update, after the slice paused; on main the
+/// caret it moved was taken for a click, and the run stopped ("Macro interrupted") after its
+/// first slice. `Q` (keymap.txt) moves the caret down; `6G` brings it back, so every run
+/// appends to line 6 however the slices fall.
+fn macro_action(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("a long macro with an IDE action that moves the caret runs to its end");
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6 for the action macro", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    vim_keys(a, "qcQ6GA!")?;
+    a.key("escape")?;
+    vim_keys(a, "q")?;
+    wait_vim(a, "NORMAL")?;
+    vim_keys(a, "u")?;
+    wait_text(
+        a,
+        "u took the recorded action macro's change back",
+        original,
+    )?;
+    let reps = 300usize;
+    // The action lands at the end of an update, so where a slice pauses (between `6G` and
+    // `A`, say) decides the line a run appends to: count every `!` in the file.
+    let base = original.matches('!').count();
+    vim_keys(a, &format!("{reps}@"))?;
+    let t0 = Instant::now();
+    a.ok("type c")?;
+    let mut last = (0usize, Instant::now());
+    let got = loop {
+        std::thread::sleep(Duration::from_millis(300));
+        a.frames(1)?;
+        let n = text_now(a).matches('!').count().saturating_sub(base);
+        if n >= reps || t0.elapsed() > Duration::from_secs(300) {
+            break n;
+        }
+        if n != last.0 {
+            last = (n, Instant::now());
+        } else if last.1.elapsed() > Duration::from_secs(5) {
+            // Nothing appended for 5 s: the run stopped.
+            break n;
+        }
+    };
+    let done = t0.elapsed();
+    let notice = a
+        .state()
+        .and_then(|st| st["status"]["notice"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    notes.push(format!(
+        "{reps}@c of Q (Move Down) 6G A!: {got} of {reps} appended after {done:.2?}; notice {notice:?}"
+    ));
+    if got != reps {
+        return Err(format!(
+            "the macro's own IDE action stopped it: {got} of {reps} runs, notice {notice:?}"
+        ));
+    }
+    for _ in 0..12 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took the action macro's runs back", original)?;
     Ok(())
+}
+
+/// Hardening AB (ADR 1290): a click outside the editor (here the empty part of the file
+/// tree, below its entries) stops a long macro too, as a click in a panel that jumps would.
+/// On main only a click in the editor or a caret it moved stopped it, and the run went on.
+fn macro_click_outside(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("a click outside the editor while a long macro runs stops it");
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6 for the outside click", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    let (x, y) = tree_point(a)?;
+    let reps = 20_000usize;
+    vim_keys(a, &format!("{reps}@"))?;
+    a.ok("type b")?;
+    a.frames(2)?;
+    a.ok(&format!("click {x:.0} {y:.0}"))?;
+    let t0 = Instant::now();
+    let bangs = |t: &str| {
+        let l = t.lines().nth(5).unwrap_or("");
+        l.len() - l.trim_end_matches('!').len()
+    };
+    // A run going on appends within a few slices; one stopped stays as it is.
+    std::thread::sleep(Duration::from_millis(1500));
+    a.frames(2)?;
+    let first = text_now(a);
+    std::thread::sleep(Duration::from_millis(1000));
+    a.frames(2)?;
+    let later = text_now(a);
+    let got = bangs(&later);
+    notes.push(format!(
+        "{reps}@b of A! then a click in the file tree at {x:.0},{y:.0}: {got} of {reps} appended; \
+         the text {} in the second after ({:.2?} after the click)",
+        if first == later {
+            "stayed"
+        } else {
+            "still changed"
+        },
+        t0.elapsed()
+    ));
+    if got >= reps || first != later {
+        return Err(format!(
+            "a click outside the editor did not stop a running macro: {got} of {reps} runs, \
+             still running: {}",
+            first != later
+        ));
+    }
+    // The click may have taken the focus: back to the editor, then undo the runs.
+    let (ex, ey) = editor_point(a)?;
+    a.ok(&format!("click {ex:.0} {ey:.0}"))?;
+    a.wait_state("the editor has focus after the outside click", MIN, |st| {
+        st["focus"] == "editor"
+    })?;
+    wait_vim(a, "NORMAL")?;
+    for _ in 0..8 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took the run stopped from outside back", original)?;
+    Ok(())
+}
+
+/// A point in the panel left of the largest editor showing (the file tree), low enough to be
+/// below the tree's entries for the journey's small project.
+fn tree_point(a: &mut App) -> Res<(f64, f64)> {
+    let (ex, ey) = editor_point(a)?;
+    let e = a
+        .find("role:multilinetextinput")?
+        .into_iter()
+        .filter(|e| e["visible"] == Value::Bool(true))
+        .max_by(|p, q| {
+            let w = |e: &Value| e["bounds"]["width"].as_f64().unwrap_or(0.0);
+            w(p).total_cmp(&w(q))
+        })
+        .ok_or("no visible editor element")?;
+    let b = &e["bounds"];
+    let left = b["x"].as_f64().unwrap_or(0.0);
+    let (y0, h) = (
+        b["y"].as_f64().unwrap_or(0.0),
+        b["height"].as_f64().unwrap_or(0.0),
+    );
+    if left < 120.0 {
+        return Err(format!(
+            "no panel left of the editor to click (editor at x {left:.0}, point {ex:.0},{ey:.0})"
+        ));
+    }
+    Ok((left / 2.0, y0 + h * 0.85))
 }
 
 /// A point in the text of the largest editor showing, right of the gutter, about two fifths

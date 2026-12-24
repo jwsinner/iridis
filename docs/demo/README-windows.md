@@ -2282,6 +2282,21 @@ a screenshot.
    start Iridis, the unsaved text is offered back from the recovery snapshots. Report if it
    is not.
 
+## Vim macros (hardening AB)
+
+Batch AB fixed 4 findings of a review of batch Z (ADRs 1290–1293). Linux runs them in
+tests and the `vim-mode` journey; the click step goes through Windows' own mouse code.
+Report any step that fails, with a screenshot.
+
+1. **A click outside the editor stops a long macro.** On a line, `qaA!` Esc `q`, then
+   `20000@a`, and while it runs click the empty part of the file tree (below the last
+   file): the text stops changing within a second. Click in the editor, `u` takes the `!`
+   back.
+2. **A macro with an IDE action runs to the end.** Add the line `nmap Q input::MoveDown` to
+   keymap.txt (Settings → Open Keymap File) and open a file of at least 20 lines. `:6`, then
+   `qcQ6GA!` Esc `q`, `u`, `300@c`: the run ends after about half a second with no "Macro
+   interrupted", and the file has 300 more `!`. `u` takes them all back in one step.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

@@ -610,6 +610,23 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
         "⌨a",
         "Rx\u{301}<BS><Esc>",
         "R🇫🇷<BS>",
+        // Hardening AB (ADRs 1290-1293): IDE actions that move the caret (`]d`, landing at
+        // the end of the update as in the app) in a long run cut into slices, the engine's
+        // undo and redo inside a macro, and lone regional indicators in Replace mode.
+        "]d",
+        "qa]dxq",
+        "qaj]dA!<Esc>q",
+        "20@a",
+        "qaxuq",
+        "qauAab<Esc>q",
+        "qaiz<C-o>uy<Esc>q",
+        "qax<C-r>q",
+        "2@a",
+        "3u",
+        "⌨🇩",
+        "⌨🇺",
+        "⌨\u{301}",
+        "R⌨",
     ];
     // An IDE edit (a format, a reload, a code action), in the file's own line ending as
     // those edits arrive.
@@ -642,6 +659,12 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
             if crlf {
                 s = s.crlf();
             }
+            // `]d`'s caret move is deferred to the end of the update, and native runs are cut
+            // into slices of 5 steps, as a long run is in the app (ADR 1290).
+            s.jump_action = Some("NextDiagnostic");
+            if native {
+                s.slice = Some(5);
+            }
             for (i, k) in seq.iter().enumerate() {
                 if k.starts_with('!') {
                     let nl = if crlf { "\r\n" } else { "\n" };
@@ -649,6 +672,10 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                     s.outside_edit(r, &t);
                 } else if let Some(text) = k.strip_prefix('⌨') {
                     s.commit_text(text);
+                } else if let Some(rest) = k.strip_prefix("R⌨") {
+                    // `R`, then a lone regional indicator committed on its own (ADR 1293).
+                    s.keys("R");
+                    s.commit_text(if rest.is_empty() { "🇩" } else { rest });
                 } else {
                     s.keys(k);
                 }

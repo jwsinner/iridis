@@ -1804,6 +1804,26 @@ Folder).
    a clean file open, in Terminal `mv a.ex b.ex; sleep 2; mv b.ex c.ex` in its folder. The
    tab ends on `c.ex`; ⌘S saves `c.ex` and creates no `b.ex`.
 
+## Vim macros and Replace mode (hardening AB)
+
+Batch AB fixed 4 findings of a review of batch Z (ADRs 1290–1293). Linux runs them in
+tests and the `vim-mode` journey; the window-wide click and the Character Viewer step go
+through each platform's own mouse and input code. Report any step that fails, with a
+screenshot.
+
+1. **A click outside the editor stops a long macro.** On a line, `qaA!` Esc `q`, then
+   `20000@a`, and while it runs click the empty part of the file tree (below the last
+   file): the text stops changing within a second. Click in the editor, `u` takes the `!`
+   back.
+2. **A macro with an IDE action runs to the end.** Add the line `nmap Q input::MoveDown` to
+   keymap.txt (Settings → Open Keymap File) and open a file of at least 20 lines. `:6`, then
+   `qcQ6GA!` Esc `q`, `u`, `300@c`: the run ends after about half a second with no "Macro
+   interrupted", and the file has 300 more `!`. `u` takes them all back in one step.
+3. **Replace mode after half a flag.** On a line `abc`, `0R`, then insert REGIONAL
+   INDICATOR SYMBOL LETTER D from the Character Viewer (Ctrl+Cmd+Space, search
+   "regional"): it replaces `a`. Type `x`: it replaces `b`, not `c`. Backspace twice:
+   `abc` comes back. Esc.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:
