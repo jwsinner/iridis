@@ -9,7 +9,11 @@ defmodule LintDemo.MixProject do
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       # PLTs next to the project (a common CI setup); the gated tests keep this copy.
-      dialyzer: [plt_core_path: "priv/plts", plt_local_path: "priv/plts"]
+      # LINT_DEMO_PLT_CORE: one shared core folder for two projects (ADR 1163).
+      dialyzer: [
+        plt_core_path: System.get_env("LINT_DEMO_PLT_CORE", "priv/plts"),
+        plt_local_path: "priv/plts"
+      ]
     ]
   end
 

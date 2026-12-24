@@ -22,6 +22,11 @@
 //!   when the files show one) and offers **Rebuild x**: a Mix job that removes the
 //!   dependency's generated parser and lexer sources and runs `mix deps.compile x --force`
 //!   (listed in the RUN dock), then the tool runs again.
+//! - **Shared PLTs** (ADR 1163): the Erlang and Elixir PLTs are one set of files for every
+//!   project, written in place. A Dialyzer run starts only while it holds
+//!   [`PltLock`] (in the cache folder, so across windows and Iridis processes) and lets go
+//!   once its progress reaches the project's own PLT. A second run waits, says so in the
+//!   toolbar, and Cancel stops the wait.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,6 +38,7 @@ use gpui_kit::*;
 use ide_hex::docs::{Anchor, Block, DocText, InstalledDocsRequest, SanitizedDoc};
 use ide_mix::deps_build;
 use ide_mix::jobs::{JobHandle, JobState, Origin, Outcome, Stream};
+use ide_mix::lint::dialyzer::PltLock;
 use ide_mix::lint::disable::CommentStyle;
 use ide_mix::lint::schedule::{Decision, SaveScheduler};
 use ide_mix::lint::{
@@ -75,6 +81,17 @@ struct Run {
     rebuild: Option<(String, String)>,
     /// The handle is a rebuild of this dependency, not the tool's run.
     rebuilding: Option<String>,
+    /// Dialyzer waits for the shared-PLT lock before it is submitted (ADR 1163).
+    waiting: Option<Task<()>>,
+    /// The wait has lasted past a first try (the toolbar says so).
+    waiting_shown: bool,
+}
+
+impl Run {
+    /// Running, or waiting to start.
+    fn busy(&self) -> bool {
+        self.handle.is_some() || self.waiting.is_some()
+    }
 }
 
 /// The window's Credo and Dialyzer state.
@@ -283,7 +300,7 @@ impl Workspace {
             self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
             return;
         }
-        if self.lint.run(tool).handle.is_some() {
+        if self.lint.run(tool).busy() {
             if tool == Tool::Credo && self.lint.credo.from_save {
                 // The project run covers the saved files.
                 if let Some(h) = self.lint.credo.handle.take() {
@@ -314,7 +331,7 @@ impl Workspace {
         let Some((name, _)) = self.lint.run(tool).rebuild.clone() else {
             return;
         };
-        if self.lint.run(tool).handle.is_some() {
+        if self.lint.run(tool).busy() {
             return;
         }
         let Some(dep) = self.lint.linters.get(tool).cloned() else {
@@ -435,6 +452,16 @@ impl Workspace {
                 h.cancel();
                 any = true;
             }
+            let run = self.lint.run_mut(t);
+            if run.waiting.take().is_some() {
+                run.waiting_shown = false;
+                run.last = Some("cancelled".into());
+                run.failed = false;
+                any = true;
+            }
+        }
+        if any {
+            self.lint_push(cx);
         }
         if !any {
             self.status.update(cx, |s, cx| {
@@ -466,6 +493,72 @@ impl Workspace {
     }
 
     fn lint_start(&mut self, tool: Tool, scope: Scope, from_save: bool, cx: &mut Context<Self>) {
+        match tool {
+            Tool::Dialyzer => self.lint_wait_plt(scope, from_save, cx),
+            Tool::Credo => self.lint_submit(tool, scope, from_save, None, cx),
+        }
+    }
+
+    /// Dialyzer: takes the shared-PLT lock (off the UI thread, every tick while another
+    /// run holds it), then submits (ADR 1163). A lock that cannot be made (no cache
+    /// folder, an I/O error) is logged and the run goes ahead without it, as before.
+    fn lint_wait_plt(&mut self, scope: Scope, from_save: bool, cx: &mut Context<Self>) {
+        let Some(dir) = crate::paths::cache_dir().map(|d| d.join("locks")) else {
+            self.lint_submit(Tool::Dialyzer, scope, from_save, None, cx);
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let mut shown = false;
+            let lock = loop {
+                let d = dir.clone();
+                let got = cx
+                    .background_executor()
+                    .spawn(async move { PltLock::try_take(&d) })
+                    .await;
+                match got {
+                    Ok(Some(lock)) => break Some(lock),
+                    Ok(None) => {
+                        if !shown {
+                            shown = true;
+                            log::info!("lint: Dialyzer waits for another run's shared PLTs");
+                            let ok = this.update(cx, |this, cx| {
+                                this.lint.dialyzer.waiting_shown = true;
+                                this.lint_push(cx);
+                            });
+                            if ok.is_err() {
+                                return;
+                            }
+                        }
+                        cx.background_executor().timer(TICK).await;
+                    }
+                    Err(e) => {
+                        log::warn!("lint: no shared-PLT lock ({e}); Dialyzer runs without it");
+                        break None;
+                    }
+                }
+            };
+            this.update(cx, |this, cx| {
+                let run = &mut this.lint.dialyzer;
+                run.waiting = None;
+                run.waiting_shown = false;
+                this.lint_submit(Tool::Dialyzer, scope, from_save, lock, cx);
+            })
+            .ok();
+        });
+        let run = &mut self.lint.dialyzer;
+        run.waiting = Some(task);
+        run.waiting_shown = false;
+        self.lint_push(cx);
+    }
+
+    fn lint_submit(
+        &mut self,
+        tool: Tool,
+        scope: Scope,
+        from_save: bool,
+        lock: Option<PltLock>,
+        cx: &mut Context<Self>,
+    ) {
         let finished_save = |this: &mut Self| {
             if from_save && let Some(s) = &mut this.lint.sched {
                 s.finished(Instant::now());
@@ -525,7 +618,7 @@ impl Workspace {
                         .dock
                         .update(cx, |d, cx| d.add_mix(h, title, command, cwd, cx));
                 }
-                let task = self.lint_watch(tool, handle.clone(), dep.cwd.clone(), cx);
+                let task = self.lint_watch(tool, handle.clone(), dep.cwd.clone(), lock, cx);
                 let run = self.lint.run_mut(tool);
                 *run = Run {
                     handle: Some(handle),
@@ -538,6 +631,8 @@ impl Workspace {
                     failed: false,
                     rebuild: None,
                     rebuilding: None,
+                    waiting: None,
+                    waiting_shown: false,
                 };
             }
             Err(e) => {
@@ -551,17 +646,20 @@ impl Workspace {
     }
 
     /// Follows a run: Dialyzer's progress while it lasts, then the result, parsed and
-    /// placed off the UI thread.
+    /// placed off the UI thread. The shared-PLT `lock` is let go once the progress is past
+    /// the shared PLTs, or when the run ends (ADR 1163).
     fn lint_watch(
         &mut self,
         tool: Tool,
         handle: JobHandle,
         cwd: PathBuf,
+        lock: Option<PltLock>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         let style = self.lint.style;
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
+            let mut lock = lock;
             let mut since = 0;
             let mut partial = String::new();
             let mut progress = dialyzer::Progress::default();
@@ -586,6 +684,9 @@ impl Workspace {
                     for l in &lines {
                         progress.feed(l);
                     }
+                    if progress.shared_plts_done && lock.take().is_some() {
+                        log::info!("lint: Dialyzer is past the shared PLTs; lock let go");
+                    }
                     let p = progress.clone();
                     let ok = this.update(cx, |this, cx| {
                         this.lint.dialyzer.progress = Some(p);
@@ -605,6 +706,7 @@ impl Workspace {
                     break;
                 }
             }
+            drop(lock);
             if !partial.is_empty() {
                 progress.feed(&partial);
             }
@@ -831,6 +933,15 @@ impl Workspace {
                     .unwrap_or_else(|| "starting…".to_owned())
                     .into(),
             }
+        });
+        let running = running.or_else(|| {
+            run.waiting.as_ref().map(|_| -> SharedString {
+                if run.waiting_shown {
+                    "waiting for another run to finish the shared PLTs…".into()
+                } else {
+                    "starting…".into()
+                }
+            })
         });
         ToolState {
             available: self.lint.linters.get(tool).is_some(),

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::credo::{Category, Priority};
-use super::dialyzer::{Phase, PltPart, Progress};
+use super::dialyzer::{Phase, PltLock, PltPart, Progress};
 use super::disable::{CommentStyle, Placement, disable_fix};
 use super::schedule::{Decision, SaveScheduler};
 use super::*;
@@ -285,6 +285,68 @@ fn dialyzer_progress_follows_plt_steps() {
     }
     assert!(cached.plt_up_to_date && !cached.building_plt());
     assert_eq!(cached.text(), "PLT up to date (cached)");
+}
+
+/// ADR 1163: a run lets go of the shared-PLT lock only once Dialyxir has copied the
+/// last shared PLT and works on the project's own: in a first run that is the first
+/// `Checking … modules in …_deps-dev.plt`, after the Erlang and Elixir PLTs were built and
+/// the copy made. With a project PLT already there, Dialyxir touches only it.
+#[test]
+fn the_shared_plts_are_done_once_the_project_plt_is_worked_on() {
+    let mut p = Progress::default();
+    let mut released_at = None;
+    for line in DIALYZER_STDOUT.lines() {
+        p.feed(line);
+        if p.shared_plts_done && released_at.is_none() {
+            released_at = Some(line);
+        }
+    }
+    assert_eq!(
+        released_at,
+        Some("Checking 494 modules in dialyxir_erlang-29.2_elixir-1.20.5_deps-dev.plt")
+    );
+    // The shared PLTs exist but the project's does not: Dialyxir checks (and can rewrite)
+    // the Elixir PLT first, so the lock is kept through that.
+    let mut p = Progress::default();
+    for l in [
+        "Finding suitable PLTs",
+        "Checking PLT...",
+        "Looking up modules in dialyxir_erlang-29.2_elixir-1.20.5_deps-dev.plt",
+        "Looking up modules in dialyxir_erlang-29.2_elixir-1.20.5.plt",
+        "Finding applications for dialyxir_erlang-29.2_elixir-1.20.5.plt",
+        "Checking 494 modules in dialyxir_erlang-29.2_elixir-1.20.5.plt",
+        "Copying dialyxir_erlang-29.2_elixir-1.20.5.plt to dialyxir_erlang-29.2_elixir-1.20.5_deps-dev.plt",
+    ] {
+        p.feed(l);
+        assert!(!p.shared_plts_done, "{l}");
+    }
+    p.feed("Adding 72 modules to dialyxir_erlang-29.2_elixir-1.20.5_deps-dev.plt");
+    assert!(p.shared_plts_done);
+    // A project PLT under its own name (`plt_file`) counts as the project's.
+    let mut p = Progress::default();
+    p.feed("Removing 2 modules from priv/plts/project.plt");
+    assert!(p.shared_plts_done);
+    // Up to date, or analysing: nothing shared is written.
+    for last in ["PLT is up to date!", "Starting Dialyzer"] {
+        let mut p = Progress::default();
+        p.feed("Checking PLT...");
+        assert!(!p.shared_plts_done);
+        p.feed(last);
+        assert!(p.shared_plts_done, "{last}");
+    }
+}
+
+/// ADR 1163: one holder at a time, in this process too (two windows), and dropping it
+/// lets the next one in.
+#[test]
+fn the_plt_lock_has_one_holder_at_a_time() {
+    let t = TempDir::new("plt-lock");
+    let dir = t.path().join("locks");
+    let first = PltLock::try_take(&dir).unwrap().expect("free");
+    assert!(PltLock::try_take(&dir).unwrap().is_none(), "held");
+    drop(first);
+    let again = PltLock::try_take(&dir).unwrap();
+    assert!(again.is_some(), "free again");
 }
 
 #[test]
