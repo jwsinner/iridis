@@ -2917,6 +2917,13 @@ Running log of ticket work, decisions and deviations, newest first.
     - 10 KB: main 1.75/4.17 and 2.28/7.35 ms, branch 3.14/6.18 and 4.28/9.24 ms;
     - 1 MB: main 4.67/5.91 and 7.74/12.48 ms, branch 6.10/8.49 and 9.75/15.52 ms.
   - **Save All of 20 × 50 KB:** main blocked the UI thread for 44.2/50.8 and 65.9/77.9 ms. The branch's UI thread spends 0.006 ms making the jobs, and the worker takes 75–107 ms p50.
+- **Checks** (Linux):
+  - ide-ui clippy (`-D warnings`, with and without the driver feature) and tests in Docker: 305 passed, 2 ignored.
+  - Journeys 14/14 (with `save-then-quit`) and crash cases 9/9 (with `mid-save`), redaction pass both, on the final binary.
+  - Workspace tests without ide-ui: 0 failed. The race and fault suites ran 5 times in a row: 1,500 stress rounds, 0 failures.
+  - fmt; `perf check-budgets` (46); xtask tests (81) and clippy; `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`; `check-macos`.
+  - Windows xwin clippy with `--all-targets` for ide-write, ide-doc, ide-fs, ide-search, ide-mix, ide-hex, ide-git, ide-toolchain, ide-ui and xtask.
+  - Every commit builds.
 - **ADRs:** 1070 (the safe writer), 1071 (links, hard links, owners, attributes, Windows), 1072 (stamps), 1073 (one save in flight), 1074 (Save All off the UI thread), 1075 (recovery per instance), 1076 (settings), 1077 (one tab per real file), 1078 (large files), 1079 (focus recheck and watch re-arm). There are no protected-file changes, and none are proposed.
 - **B-06 open items after hardening H** (saving and external changes):
   - **Not done:**
