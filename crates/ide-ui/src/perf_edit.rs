@@ -60,6 +60,11 @@
 //! `blame_paints` and `blame_views` count the columns painted while typing and the views
 //! they were in (3 with `3same`).
 //!
+//! `IRIDIS_PERF_EDIT_LONG=<bytes>` (hardening batch K1, ADR 1114) puts a line of about that
+//! many bytes (a list literal, as generated data or a minified asset has) where the typing
+//! happens: the open, the first paint and every keystroke then lay out, highlight and
+//! re-index that line. The JSON says `"long_line": <bytes>`.
+//!
 //! Results are written as JSON; then the app deletes the generated files, discards the
 //! edits (no recovery snapshots) and quits. Software-rendered on CI (llvmpipe under Xvfb).
 
@@ -78,6 +83,7 @@ const ENV_DIR: &str = "IRIDIS_PERF_EDIT_DIR";
 const ENV_VIM: &str = "IRIDIS_PERF_EDIT_VIM";
 const ENV_GROUPS: &str = "IRIDIS_PERF_EDIT_GROUPS";
 const ENV_BLAME: &str = "IRIDIS_PERF_EDIT_BLAME";
+const ENV_LONG: &str = "IRIDIS_PERF_EDIT_LONG";
 const OPENS: usize = 15;
 const KEYS: usize = 200;
 const KEY_GAP: Duration = Duration::from_millis(30);
@@ -311,6 +317,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
     let _ = write!(json, "\n  \"groups\": {groups}, \"same_file\": {same},");
     let blame = std::env::var_os(ENV_BLAME).is_some_and(|v| v == "1");
     let _ = write!(json, "\n  \"blame\": {blame},");
+    let _ = write!(json, "\n  \"long_line\": {},", long_line_bytes());
     let _ = write!(json, "\n  \"pacer_ms\": {},", stats(&pacer));
     // The floor of `edit.open` as measured: a two-line file through the same path (read,
     // tab, pacer wait, first draw), 15 opens.
@@ -352,7 +359,11 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
         let bytes = cx
             .background_executor()
             .spawn(async move {
-                let text = ide_index::testgen::large_file(lines);
+                let text = with_long_line(
+                    ide_index::testgen::large_file(lines),
+                    lines / 2,
+                    long_line_bytes(),
+                );
                 let _ = std::fs::create_dir_all(gen_path.parent().unwrap_or(Path::new(".")));
                 std::fs::write(&gen_path, &text).map(|()| text.len())
             })
@@ -443,6 +454,39 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
     json.push_str("\n  ]\n}\n");
     let _ = std::fs::remove_dir_all(&dir);
     json
+}
+
+/// `IRIDIS_PERF_EDIT_LONG`: the long line's length (0: none).
+fn long_line_bytes() -> usize {
+    std::env::var(ENV_LONG)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// `text` with a line of at least `bytes` bytes (`    _ = [0, 1, 2, …]`) inserted as line
+/// `at` (0-based), where the typing goes; `text` itself for 0.
+fn with_long_line(text: String, at: usize, bytes: usize) -> String {
+    if bytes == 0 {
+        return text;
+    }
+    let start = text
+        .match_indices('\n')
+        .nth(at.saturating_sub(1))
+        .map_or(0, |(i, _)| if at == 0 { 0 } else { i + 1 });
+    let mut line = String::with_capacity(bytes + 16);
+    line.push_str("    _ = [");
+    let mut i = 0usize;
+    while line.len() < bytes {
+        let _ = write!(line, "{i}, ");
+        i += 1;
+    }
+    line.push_str("0]\n");
+    let mut out = String::with_capacity(text.len() + line.len());
+    out.push_str(&text[..start]);
+    out.push_str(&line);
+    out.push_str(&text[start..]);
+    out
 }
 
 thread_local!(static TICKS: RefCell<Vec<Instant>> = const { RefCell::new(Vec::new()) });
@@ -1170,4 +1214,20 @@ async fn bulk_edits(
         replace.json(),
         replace_undo.json(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_long_line;
+
+    #[test]
+    fn the_long_line_goes_where_the_typing_goes() {
+        let text = "a\nb\nc\nd\n".to_owned();
+        let out = with_long_line(text.clone(), 2, 100);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!((lines[1], lines[3]), ("b", "c"));
+        assert!(lines[2].starts_with("    _ = [0, 1, 2") && lines[2].len() >= 100);
+        assert!(with_long_line(text.clone(), 0, 10).ends_with("\na\nb\nc\nd\n"));
+        assert_eq!(with_long_line(text.clone(), 1, 0), text);
+    }
 }
