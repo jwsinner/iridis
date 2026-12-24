@@ -227,6 +227,20 @@ branch's hooks) and passes now.
 | A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
 | Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
 
+### Batch X verdicts
+The other ways of leaving a folder (ADR 1230's "Not done") and two findings of the review
+of batches V and W. Each was Exposed; each test failed on main's code (swapped back where
+the test needs this branch's hooks: the `open-folder` driver command) and passes now.
+
+| Finding | Verdict after batch X | Test (how it failed on main) |
+|---|---|---|
+| The window's × ends a running terminal command, the app, tests, the debugger or a fetch without asking (data loss) | Exposed, fixed (ADR 1250) | journey `leave-asks-first` run 1 (main: "the quit question: the app exited (exit status: 0) while waiting"; the `sleep 600` ended) |
+| Open Folder (and the outline's project links, New Project's folder) ends the same work without asking | Exposed, fixed (ADR 1250) | journey `leave-asks-first` run 1, Open Folder alone (main: "Open Folder asks first: not reached within 60 s", the other folder open at once) |
+| Quit with work running asks only about unsaved files; two questions would be needed | Exposed, fixed: one question names both (ADR 1250) | journey `leave-asks-first` runs 2 and 3 (main: "the quit question: not reached within 60 s", only GPUI's unsaved-files prompt); `workspace_leave::tests`, `workspace_refresh::tests::every_way_of_leaving_names_itself` |
+| Open Recent | Immune: Iridis has no recent-folders command | the command list (`actions.rs`) and the macOS menu (`macos.rs`) have no recent-folders command; the only "recent" is Git Log's alias |
+| A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
+| A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
+
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |
 |---|---|---|

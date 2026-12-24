@@ -3906,3 +3906,49 @@ Running log of ticket work, decisions and deviations, newest first.
   - Expert 0.2.6: take a lock around `build_engine.exs` and the engine node's boot (or build into a temporary folder and rename it into place), and keep a failed engine build visible to the client: its "Starting engine node" progress ends with "Engine node started" after a failure.
   - GPUI on Linux: `window.prompt` uses an unstyled fallback window whose buttons have no accessibility nodes, so automation cannot answer it (already listed, batch Q; Iridis uses gpui-component's `Dialog` for this question).
 - **Mac and Windows checks for the founder:** `README-macos.md` and `README-windows.md`, "Refresh, focus and two Expert windows (hardening V)": Refresh with a running command and with IEx, Go to File after a fetch, and two windows on a fresh engine cache.
+
+## 2026-12-24 — Hardening batch X: every way of leaving a folder asks before ending running work; two findings of the review of batches V and W (ADRs 1250–1252)
+
+- **Scope:** ADR 1230's "Not done" (Open Folder, Open Recent, the close button and Quit ended running work without asking) and two findings the lead passed on from an independent review of batches V and W. Each was verified first with a test that failed on main d283bc0.
+- **Fixes:**
+  - **Opening another folder asks first** while work runs (Open Folder's picker, the outline's "No mix.exs in this folder." project links, New Project's new folder): "Open Another Folder?", "Opening another folder ends 1 terminal and stops the running app.", Cancel and Open. With nothing working, or no folder open, it opens at once. New Project's Cancel leaves the project on disk, unopened, with a notice. Open Recent: Immune, Iridis has no such command (ADR 1250).
+  - **Quit and the close button fold running work into the unsaved-files question**: one question, never two in a row. "Quit Iridis?" / "Close Iridis?" names the unsaved files first, then what ends ("Quitting ends 1 terminal."), with Cancel and Quit/Close, or Cancel, Don't Save and Save All. With only unsaved files it is GPUI's prompt as before (the system sheet on macOS); with nothing unsaved and nothing running nothing is asked. No setting to turn it off: it is asked only while something works (ADR 1250).
+  - **One count for every way of leaving:** Refresh Project's (ADR 1230) moved to `Workspace::live_work` and `count_terminals_then`, with a `Leaving` kind for the question's subject. Terminals are still looked at off the UI thread.
+  - **A terminal running a background job, an `exec`ed command or a command of a shell without job control counts as running a command** (review finding 1): on Unix, besides the foreground process group, the session's tree holding another live process or its root no longer running the started program counts (ADR 1251).
+  - **A rename reported while a tab's disk read is in flight is followed** (review finding 2): the tab keeps the pending rename (`DiskRead::moved`) when the check carrying it is held back by a read in flight, dropped for a newer read or put off by a save, and the next check follows it (ADR 1252).
+- **Failing on main, passing now:**
+  - The close button: journey `leave-asks-first` run 1 (the harness sends `WM_DELETE_WINDOW` as a window manager does, `x11.rs`). Main: "the quit question: the app exited (exit status: 0) while waiting"; the `sleep 600` ended with Iridis.
+  - Open Folder: the same journey with the close step left out, the folder picker's answer through the new `open-folder` driver command (on main it called main's `open_folder`). Main: "Open Folder asks first: not reached within 60 s"; the other folder opened at once.
+  - Quit: runs 2 and 3. Main: "the quit question: not reached within 60 s" (only GPUI's unsaved-files prompt, naming no running work). Branch: Cancel keeps the app, the tab, the `sleep` and the unsaved text; Save All saves and exits with nothing left; Quit exits with nothing left; with nothing running the close button closes at once.
+  - Review finding 1: `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands`. Main's check: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]".
+  - Review finding 2: journey `rename-during-read` (the reload gate holds a reread of `account.ex` while it is renamed to `account_moved.ex`). Main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, "deleted on disk; saving recreates it". Branch: the tab follows, and Save writes `account_moved.ex` without recreating `account.ex`.
+  - Unit tests: `workspace_refresh::tests::every_way_of_leaving_names_itself`, `workspace_leave::tests` (2), `sys::unix::program_name_tests`, xtask `x11::tests` (2).
+- **Changed harness expectations:** crash case `phoenix-orphans` quits while the app runs; it now gets the question ("Quitting stops the running app.") and answers Quit, and its bound (20 s) is measured from the answer. The soak's final quit answers Quit if work still runs.
+- **Also, not taken:** showing the changed-on-disk banner after one lost reread retry (batch W's "Not done"). When the retry loses, the user's own save is what is on disk, so the banner would say the file changed when it holds the user's text; and each retry follows a save of the user's, so the reads are bounded by the saves. Left as is.
+- **Performance:** nothing on the keystroke or frame path. Leaving asks a busy terminal's state off the UI thread: one `tcgetpgrp`, then, for a shell that looks idle, one process-table scan (2.9–3.7 ms each in `pty_counts_background_exec_and_no_job_control_commands`, load about 6). A quit with terminals open takes that one hop before closing.
+- **F-03a open items after hardening X** (journeys, crash cases and the soak; earlier batches' items carried over):
+  - **Not done:**
+    - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
+    - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+    - Refresh Project and opening another folder still end the terminals (they ask first when one is running a command): their shells are not kept.
+    - A shell whose prompt keeps a helper running (a zsh theme's `gitstatusd`) or that a wrapper `exec`s under another name counts as running a command, so leaving asks once more than needed.
+    - A system shutdown or logout quits without asking about unsaved files or running work.
+    - An Expert started by another editor on the same cache folder does not take Iridis's engine lock, so the two can still race; Iridis then shows "Expert: engine failed. Restart?" instead of "ready".
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (51); xtask tests (107, main 105); `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`.
+  - Workspace tests without ide-ui: 1,351 passed, 0 failed, 146 ignored (main about 1,347).
+  - ide-ui clippy, with and without the driver feature, and ide-ui tests: 397 passed, 2 ignored (main 394).
+  - Gated `ide-proc --test elixir` (release, `HEX_OFFLINE=1`): 7 passed.
+  - Journeys 19/19 (main 17, plus `leave-asks-first` and `rename-during-read`) and crash cases 11/11, redaction passing in both, on the branch binary at load 20–34 (other agents on the host).
+  - `check-macos`, and Windows xwin clippy with `--all-targets` for ide-proc, ide-ui and xtask: both clean.
+- **ADRs:** 1250 (leaving a folder asks first; one quit question), 1251 (what counts as a terminal running a command), 1252 (a rename during a read is followed).
+- **Not done in this batch:**
+  - A setting to turn the leaving question off (VS Code has one, off by default there); none until testers find the question in the way.
+  - Keeping terminals across opening another folder or a refresh.
+  - The quit question with work running is Iridis's dialog, not the system sheet, on macOS and Windows.
+  - The close-button journey step runs on Linux under Xvfb only (it speaks X11); macOS and Windows are founder checks.
+  - The banner after one lost reread retry (see "Also, not taken").
+- **Upstream, worth filing (not filed):**
+  - gpui-kit's driver: a "close window" command (the platform's should-close path) and a way to answer `prompt_for_paths`, so harnesses need neither X11 nor an app-side command.
+  - GPUI on Linux: `window.prompt`'s fallback window has no accessibility nodes (already listed, batches Q and V).
+- **Mac and Windows checks for the founder:** `README-macos.md` and `README-windows.md`, "Leaving a folder while work runs (hardening X)": the close button, Quit with unsaved text, Open Folder, and a background job.
