@@ -566,6 +566,15 @@ fn line_in(text: &str, needle: &str) -> u32 {
         + 1
 }
 
+/// How many times the step tests run their scenario (`IRIDIS_REPEAT`, default 1): their
+/// races are timing-dependent, so hardening runs them 20 times in one VM's fixture.
+fn repeats() -> usize {
+    std::env::var("IRIDIS_REPEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+}
+
 /// `Shop.Stepping.Counter.handle_call/3`'s first line (`total = total + n`).
 fn counter_line() -> u32 {
     let at = line_in(STEPPING_SRC, "def handle_call({:add, n}, _from, total)");
@@ -628,15 +637,17 @@ fn a_test_stepping_into_a_genserver_call_waits_while_the_server_is_paused() {
     if !enabled() || env().otp_major < 29 {
         return;
     }
-    let (o, tests, next, output) = step_call("# step-into", true);
-    assert!(next, "the test stopped after the call: {output}");
-    assert_eq!(o, Outcome::Passed, "debug run: {output}");
-    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
-        if r.id.name.contains("stepped into waits") && r.state == TestState::Passed)));
-    eprintln!(
-        "hag: step into a GenServer.call (1 s timeout), server paused 2.5 s: passed; load {}",
-        load()
-    );
+    for _ in 0..repeats() {
+        let (o, tests, next, output) = step_call("# step-into", true);
+        assert!(next, "the test stopped after the call: {output}");
+        assert_eq!(o, Outcome::Passed, "debug run: {output}");
+        assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+            if r.id.name.contains("stepped into waits") && r.state == TestState::Passed)));
+        eprintln!(
+            "hag: step into a GenServer.call (1 s timeout), server paused 2.5 s: passed; load {}",
+            load()
+        );
+    }
 }
 
 /// The same with step over: the server stops at its own breakpoint while the test's step
@@ -647,15 +658,17 @@ fn a_test_stepping_over_a_genserver_call_waits_while_the_server_is_paused() {
     if !enabled() || env().otp_major < 29 {
         return;
     }
-    let (o, tests, next, output) = step_call("# step-over", false);
-    assert!(next, "the test stopped after the call: {output}");
-    assert_eq!(o, Outcome::Passed, "debug run: {output}");
-    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
-        if r.id.name.contains("stepped over waits") && r.state == TestState::Passed)));
-    eprintln!(
-        "hag: step over a GenServer.call (1 s timeout), server paused 2.5 s: passed; load {}",
-        load()
-    );
+    for _ in 0..repeats() {
+        let (o, tests, next, output) = step_call("# step-over", false);
+        assert!(next, "the test stopped after the call: {output}");
+        assert_eq!(o, Outcome::Passed, "debug run: {output}");
+        assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+            if r.id.name.contains("stepped over waits") && r.state == TestState::Passed)));
+        eprintln!(
+            "hag: step over a GenServer.call (1 s timeout), server paused 2.5 s: passed; load {}",
+            load()
+        );
+    }
 }
 
 /// Hardening AG, finding 1's second case (ADR 1340): the sender is paused while the test
@@ -668,25 +681,129 @@ fn a_step_in_the_sender_keeps_the_test_held() {
     if !enabled() || env().otp_major < 29 {
         return;
     }
-    std::fs::write(source(STEP_CALL_FILE), STEP_CALL_SRC).unwrap();
-    let slow = line_in(STEP_CALL_SRC, "# slow line");
-    let test_at = line_in(STEP_CALL_SRC, "a step in the sender holds the test");
-    let mut d = debug_run_of(
-        request_for(STEP_CALL_FILE, test_at),
-        &[(STEP_CALL_FILE, slow)],
-    );
-    let p = paused_at(&mut d, slow, T);
-    d.session.step_over(p.handle).unwrap();
-    let q = paused_at(&mut d, slow + 1, W);
-    d.session.resume(q.handle).unwrap();
-    let (o, tests) = d.finish(T);
-    drop(lock(&d.rt).take());
-    let _ = std::fs::remove_file(source(STEP_CALL_FILE));
-    assert_eq!(o, Outcome::Passed, "debug run: {}", d.output);
-    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
-        if r.id.name.contains("a step in the sender") && r.state == TestState::Passed)));
-    eprintln!(
-        "hag: the sender stepped over a 300 ms line while the test waited (100 ms): passed; load {}",
-        load()
-    );
+    for _ in 0..repeats() {
+        std::fs::write(source(STEP_CALL_FILE), STEP_CALL_SRC).unwrap();
+        let slow = line_in(STEP_CALL_SRC, "# slow line");
+        let test_at = line_in(STEP_CALL_SRC, "a step in the sender holds the test");
+        let mut d = debug_run_of(
+            request_for(STEP_CALL_FILE, test_at),
+            &[(STEP_CALL_FILE, slow)],
+        );
+        let p = paused_at(&mut d, slow, T);
+        d.session.step_over(p.handle).unwrap();
+        let q = paused_at(&mut d, slow + 1, W);
+        d.session.resume(q.handle).unwrap();
+        let (o, tests) = d.finish(T);
+        drop(lock(&d.rt).take());
+        let _ = std::fs::remove_file(source(STEP_CALL_FILE));
+        assert_eq!(o, Outcome::Passed, "debug run: {}", d.output);
+        assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+            if r.id.name.contains("a step in the sender") && r.state == TestState::Passed)));
+        eprintln!(
+            "hag: the sender stepped over a 300 ms line while the test waited (100 ms): passed; load {}",
+            load()
+        );
+    }
+}
+
+/// The stops at every one of `lines` (one process each), waited for at most `within`, in
+/// the order of `lines`; another fresh stop fails the test.
+fn paused_all(d: &mut Debugged, lines: &[u32], within: Duration) -> Vec<ide_debug::model::Paused> {
+    let end = Instant::now() + within;
+    loop {
+        let snap = d.session.snapshot();
+        let fresh: Vec<_> = snap
+            .paused
+            .iter()
+            .filter(|p| !p.resuming && !d.seen.contains(&(p.handle, p.stop.paused.line)))
+            .cloned()
+            .collect();
+        if let Some(p) = fresh
+            .iter()
+            .find(|p| !p.stop.paused.line.is_some_and(|l| lines.contains(&l)))
+        {
+            d.fail(format!(
+                "stopped at line {:?} while waiting for lines {lines:?}",
+                p.stop.paused.line
+            ));
+        }
+        let found: Vec<_> = lines
+            .iter()
+            .filter_map(|l| fresh.iter().find(|p| p.stop.paused.line == Some(*l)))
+            .cloned()
+            .collect();
+        if found.len() == lines.len() {
+            for p in &found {
+                d.seen.push((p.handle, p.stop.paused.line));
+            }
+            return found;
+        }
+        if let Some(o) = d.finished {
+            d.fail(format!(
+                "no stops at lines {lines:?}: the run ended first ({o:?})"
+            ));
+        }
+        if Instant::now() >= end {
+            d.fail(format!("no stops at lines {lines:?} within {within:?}"));
+        }
+        d.pump(Duration::from_millis(20));
+    }
+}
+
+/// Hardening AJ, finding 2 (ADR 1371): a task the test started is paused at its own
+/// breakpoint, and the test, stopped at its own, steps over `Process.sleep(50)` and a line
+/// that computes; each step reaches its next line. Then it steps over `Task.await(task)`
+/// while the task is still paused: the test waits there, held, for 5.5 s (longer than
+/// `Task.await`'s 5 s), the task is resumed, and the test stops at its next line and
+/// passes. Before, with the task paused the stepping test was held whatever its line, so
+/// the first step never reached its line.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_test_stepping_while_a_task_is_paused_runs_its_lines() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    for _ in 0..repeats() {
+        std::fs::write(source(STEP_CALL_FILE), STEP_CALL_SRC).unwrap();
+        let task_line = line_in(STEP_CALL_SRC, "# task line");
+        let sleep_line = line_in(STEP_CALL_SRC, "# test sleep line");
+        let busy_line = line_in(STEP_CALL_SRC, "# busy line");
+        let await_line = line_in(STEP_CALL_SRC, "# await line");
+        let assert_line = line_in(STEP_CALL_SRC, "# assert line");
+        let test_at = line_in(
+            STEP_CALL_SRC,
+            "a step in the test runs while a task is paused",
+        );
+        let mut d = debug_run_of(
+            request_for(STEP_CALL_FILE, test_at),
+            &[(STEP_CALL_FILE, task_line), (STEP_CALL_FILE, sleep_line)],
+        );
+        let both = paused_all(&mut d, &[task_line, sleep_line], T);
+        let (task, test) = (both[0].clone(), both[1].clone());
+        let step = Duration::from_secs(3);
+        let t = Instant::now();
+        d.session.step_over(test.handle).unwrap();
+        let p = paused_at(&mut d, busy_line, step);
+        let over_sleep = t.elapsed();
+        let t = Instant::now();
+        d.session.step_over(p.handle).unwrap();
+        let p = paused_at(&mut d, await_line, step);
+        let over_busy = t.elapsed();
+        d.session.step_over(p.handle).unwrap();
+        std::thread::sleep(Duration::from_millis(5500));
+        d.session.resume(task.handle).unwrap();
+        let p = paused_at(&mut d, assert_line, W);
+        d.session.resume(p.handle).unwrap();
+        let (o, tests) = d.finish(T);
+        drop(lock(&d.rt).take());
+        let _ = std::fs::remove_file(source(STEP_CALL_FILE));
+        assert_eq!(o, Outcome::Passed, "debug run: {}", d.output);
+        assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+            if r.id.name.contains("a step in the test runs") && r.state == TestState::Passed)));
+        eprintln!(
+            "haj: with a task paused, step over Process.sleep(50) {over_sleep:?}, over a busy line \
+             {over_busy:?}; over Task.await with the task paused 5.5 s: passed; load {}",
+            load()
+        );
+    }
 }

@@ -35,6 +35,23 @@
 #   loopy_all / loopy_all_stop / loopy_all_disk  the same for Rules.Loopy, LoopyB, LoopyC
 #   idle N      starts N idle processes (they wait forever)
 #   runtime N   the VM's CPU time (ms) in the next N ms
+#
+# Hardening AJ (ADRs 1370, 1371):
+#   lazy_loaded  whether Rules.Lazy is loaded
+#   fake_loader  a fake test process (in ExUnit's table) starts the first load of Rules.Lazy
+#               while the code server is held back; the code server goes on once the agent
+#               has suspended the fake test, so the module's loading slot is the held
+#               process's (as for a test held between the code server's answer and its
+#               `load_ok`)
+#   loader_held whether the fake test was suspended before the code server went on
+#   fake_step_test  a new process runs Rules.Steppy.run() (not yet a test process)
+#   fake_register  puts that process into ExUnit's table (it is a test process from now)
+#   steppy      what Rules.Steppy.run() stored (nil until it finished)
+#   agent_stack the debug agent's current stack, as text
+#   stuck_loader  a process that is not a test starts the first load of Rules.Lazy and is
+#               suspended by the lab between the code server's answer and its `load_ok`
+#   release_loader  resumes it, so the load finishes
+#   lazy / lazy_result  a new process calls Rules.Lazy.lazy(1); its recorded result
 
 Code.put_compiler_option(:ignore_module_conflict, true)
 Code.compile_string("defmodule Rules.Mocked do\n  def who, do: :mock\nend\n")
@@ -239,6 +256,177 @@ run = fn line ->
       Process.sleep(String.to_integer(ms))
       {t1, _} = :erlang.statistics(:runtime)
       %{runtime: t1 - t0}
+
+    ["lazy_loaded"] ->
+      %{lazy_loaded: :erlang.module_loaded(Rules.Lazy)}
+
+    ["fake_loader"] ->
+      tab = :"Elixir.ExUnit.Server"
+
+      if :ets.whereis(tab) == :undefined do
+        :ets.new(tab, [:public, :named_table, read_concurrency: true])
+      end
+
+      :persistent_term.put(:loader_held, :none)
+      me = self()
+
+      wait = fn wait, t, n ->
+        case :erlang.process_info(t, :status) do
+          {:status, :suspended} ->
+            true
+
+          _ when n > 0 ->
+            receive do
+            after
+              10 -> wait.(wait, t, n - 1)
+            end
+
+          _ ->
+            false
+        end
+      end
+
+      # Only the process that suspended the code server can resume it. While it is
+      # suspended only BIFs and loaded code run here.
+      spawn(fn ->
+        cs = :erlang.whereis(:code_server)
+        true = :erlang.suspend_process(cs)
+        send(me, {:code_server_held, self()})
+
+        receive do
+          {:fake_test, t} ->
+            held = wait.(wait, t, 500)
+            :persistent_term.put(:loader_held, held)
+            :erlang.resume_process(cs)
+        end
+      end)
+
+      holder =
+        receive do
+          {:code_server_held, h} -> h
+        end
+
+      t =
+        spawn(fn ->
+          {:module, Rules.Lazy} = :code.ensure_loaded(Rules.Lazy)
+
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      :ets.insert(tab, {t, self(), []})
+      :persistent_term.put(:fake_test, t)
+      send(holder, {:fake_test, t})
+      %{fake_loader: true}
+
+    ["stuck_loader"] ->
+      # A process that is not a test starts the first load of Rules.Lazy and is suspended
+      # (by the process below, not the agent) between the code server's answer and its
+      # `load_ok`: the load of Rules.Lazy cannot finish until `release_loader`.
+      :persistent_term.put(:loader_stuck, :none)
+      me = self()
+
+      wait = fn wait, t, n ->
+        case :erlang.process_info(t, :status) do
+          {:status, :waiting} ->
+            true
+
+          _ when n > 0 ->
+            receive do
+            after
+              10 -> wait.(wait, t, n - 1)
+            end
+
+          _ ->
+            false
+        end
+      end
+
+      w =
+        spawn(fn ->
+          cs = :erlang.whereis(:code_server)
+          true = :erlang.suspend_process(cs)
+
+          t =
+            spawn(fn ->
+              {:module, Rules.Lazy} = :code.ensure_loaded(Rules.Lazy)
+
+              receive do
+                :never -> :ok
+              end
+            end)
+
+          waited = wait.(wait, t, 500)
+          true = :erlang.suspend_process(t)
+          :erlang.resume_process(cs)
+          :persistent_term.put(:loader_stuck, waited)
+          send(me, :loader_stuck)
+
+          receive do
+            :release -> :erlang.resume_process(t)
+          end
+
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      receive do
+        :loader_stuck -> :ok
+      end
+
+      :persistent_term.put(:stuck_loader, w)
+      %{loader_stuck: :persistent_term.get(:loader_stuck)}
+
+    ["release_loader"] ->
+      send(:persistent_term.get(:stuck_loader), :release)
+      %{released: true}
+
+    ["lazy"] ->
+      # Called by a name made at run time: a direct call would make the compiler load
+      # Rules.Lazy (for its types) when this script is compiled, before any test runs.
+      lazy = String.to_existing_atom("Elixir.Rules.Lazy")
+      spawn(fn -> :persistent_term.put(:lazy_result, apply(lazy, :lazy, [1])) end)
+      %{lazy: true}
+
+    ["lazy_result"] ->
+      %{lazy_result: :persistent_term.get(:lazy_result, nil)}
+
+    ["loader_held"] ->
+      %{loader_held: :persistent_term.get(:loader_held, :none)}
+
+    ["fake_step_test"] ->
+      :persistent_term.erase(:steppy)
+      t = spawn(fn -> Rules.Steppy.run() end)
+      :persistent_term.put(:fake_test, t)
+      %{fake_step_test: true}
+
+    ["fake_register"] ->
+      tab = :"Elixir.ExUnit.Server"
+
+      if :ets.whereis(tab) == :undefined do
+        :ets.new(tab, [:public, :named_table, read_concurrency: true])
+      end
+
+      :ets.insert(tab, {:persistent_term.get(:fake_test), self(), []})
+      %{registered: true}
+
+    ["agent_stack"] ->
+      stack =
+        case :erlang.whereis(:iridis_dbg) do
+          :undefined ->
+            "none"
+
+          a ->
+            {:current_stacktrace, st} = Process.info(a, :current_stacktrace)
+            Enum.map_join(st, " <- ", fn {m, f, ar, _} -> "#{inspect(m)}.#{f}/#{ar}" end)
+        end
+
+      %{agent_stack: stack}
+
+    ["steppy"] ->
+      %{steppy: :persistent_term.get(:steppy, nil)}
 
     ["sources"] ->
       # The line of the first expression of a function's first clause, from the module's

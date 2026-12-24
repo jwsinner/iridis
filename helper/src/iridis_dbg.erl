@@ -166,6 +166,17 @@
 %% (ADR 1340): stepping the process a test waits for costs the test none of its wait, and
 %% a step that never reaches a line holds nothing for long.
 -define(STEP_HOLD_MS, 2000).
+%% A stepping test process is held only while it waits (ADR 1371): it is looked at this
+%% often while it runs its step next to another paused process, and while it is held, to
+%% let it go when a message reached it.
+-define(STEP_POLL_MS, 10).
+-define(STEP_HELD_POLL_MS, 100).
+%% The first load of a module runs in a process of the agent's (ADR 1370): the agent waits
+%% for it this long (?LOAD_RETRY_MS when that loader still runs from an earlier try), and
+%% looks every ?LOAD_POLL_MS for held tests in the middle of a load, which it lets go.
+-define(LOAD_WAIT_MS, 1000).
+-define(LOAD_RETRY_MS, 100).
+-define(LOAD_POLL_MS, 10).
 %% A module instrumented for steps (no breakpoint of its own) is restored once no step has
 %% used it for this long: consecutive steps do not recompile it each time (ADR 0562).
 -define(STEP_LINGER_MS, 30000).
@@ -236,8 +247,14 @@
     %% (hold_tests/1, ADR 1313), and the {paused, stepping} sizes they were chosen for
     held = [] :: [pid()],
     held_for = {0, 0} :: {non_neg_integer(), non_neg_integer()} | resync,
-    %% Fires when the hold of the steps in flight runs out (?STEP_HOLD_MS, ADR 1340)
-    hold_timer = undefined :: reference() | undefined
+    %% Held stepping test => {message queue length, current function} when it was held
+    %% (ADR 1371)
+    step_q = #{} :: #{pid() => {non_neg_integer(), mfa()}},
+    %% {Timer, At}: fires when the hold of the steps in flight runs out (?STEP_HOLD_MS, ADR
+    %% 1340), or to look at the stepping tests again (ADR 1371)
+    hold_timer = undefined :: {reference(), integer()} | undefined,
+    %% Module => {Pid, Monitor}: a first load the agent stopped waiting for (ADR 1370)
+    loads = #{} :: #{module() => {pid(), reference()}}
 }).
 
 %% ---------------------------------------------------------------------------------------
@@ -437,8 +454,9 @@ handle_1({timeout, Ref, tick}, #st{tick = Ref} = St) ->
     ok = fault(tick_after_hold),
     ok = iridis_dbg_capture:reload_check(),
     {continue, sync_reload(St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)})};
-handle_1({timeout, Ref, hold}, #st{hold_timer = Ref} = St) ->
-    %% A step's hold ran out (ADR 1340): choose the held tests again.
+handle_1({timeout, Ref, hold}, #st{hold_timer = {Ref, _}} = St) ->
+    %% A step's hold ran out (ADR 1340), or the stepping tests are looked at again (ADR
+    %% 1371): choose the held tests again.
     {continue, resync_hold(St#st{hold_timer = undefined})};
 handle_1({iridis_dbg_reloaded, M, Bin, Alias}, St) ->
     %% A breakpoint module was just recompiled in this VM (the compiler tracer waits in the
@@ -733,8 +751,9 @@ cancel_restore(M, Pending) ->
         _ -> Pending
     end.
 
-instrument(M, St) ->
-    case iridis_dbg_compile:instrument(M, [beam_debug_stack]) of
+instrument(M, St0) ->
+    {Result, St} = compile_loaded(M, St0),
+    case Result of
         {ok, Info} ->
             Table = iridis_dbg_table:build(M, maps:get(bin, Info)),
             St#st{mods = (St#st.mods)#{M => Info}, tables = (St#st.tables)#{M => Table},
@@ -750,6 +769,90 @@ instrument(M, St) ->
             St#st{pending = (St#st.pending)#{M => #{op => instrument, pids => Pids, since => Since}}};
         {error, Reason} ->
             St#st{waiting = (St#st.waiting)#{M => Reason}}
+    end.
+
+%% iridis_dbg_compile:instrument/2, once M is loaded (first_load/2).
+compile_loaded(M, St0) ->
+    case first_load(M, St0) of
+        {ok, St} -> {iridis_dbg_compile:instrument(M, [beam_debug_stack]), St};
+        {Error, St} -> {Error, St}
+    end.
+
+%% The first load of a module that is not loaded yet (ADR 1370). The code server lets one
+%% process load a module at a time and makes every other load of it wait; the loading
+%% process may be a test the agent holds, suspended between the code server's answer and
+%% its `load_ok`, so a load in the agent would wait for good (and with it every request,
+%% the continue that would end the hold included). So the load runs in a process of its
+%% own. While it waits, held tests in the middle of a load are let go (they are held again
+%% after this message, once their load is done); after ?LOAD_WAIT_MS the agent stops
+%% waiting (`not_loaded`: the tick tries again, waiting ?LOAD_RETRY_MS for the same loader).
+first_load(M, St) ->
+    case erlang:module_loaded(M) of
+        true ->
+            {ok, St#st{loads = maps:remove(M, St#st.loads)}};
+        false ->
+            Now = erlang:monotonic_time(millisecond),
+            {Loader, Wait} =
+                case maps:find(M, St#st.loads) of
+                    {ok, {Pid, _} = L} ->
+                        case is_process_alive(Pid) of
+                            true -> {L, ?LOAD_RETRY_MS};
+                            false -> {loader(M), ?LOAD_WAIT_MS}
+                        end;
+                    error ->
+                        {loader(M), ?LOAD_WAIT_MS}
+                end,
+            await_load(M, Loader, Now + Wait, Wait =:= ?LOAD_WAIT_MS,
+                       St#st{loads = maps:remove(M, St#st.loads)})
+    end.
+
+loader(M) ->
+    spawn_monitor(fun() -> exit({iridis_dbg_loaded, ?TRY(code:ensure_loaded(M))}) end).
+
+await_load(M, {Pid, Mon} = Loader, Until, First, St) ->
+    receive
+        {'DOWN', Mon, process, Pid, {iridis_dbg_loaded, {module, M}}} ->
+            {ok, St};
+        {'DOWN', Mon, process, Pid, _} ->
+            {{error, not_loaded}, St}
+    after ?LOAD_POLL_MS ->
+            St1 = let_loading_tests_go(St),
+            case erlang:monotonic_time(millisecond) >= Until of
+                true ->
+                    _ = First andalso
+                        log(notice, "Iridis debugger: ~ts is still loading after ~b ms; its "
+                            "breakpoints arm once it is loaded.", [name(M), ?LOAD_WAIT_MS]),
+                    {{error, not_loaded}, St1#st{loads = (St1#st.loads)#{M => Loader}}};
+                false ->
+                    await_load(M, Loader, Until, First, St1)
+            end
+    end.
+
+%% Held tests in the middle of a code load (the code server's client functions, or the
+%% error handler's load of an undefined function's module) run again; the next hold_tests/1
+%% chooses them again.
+let_loading_tests_go(#st{held = []} = St) ->
+    St;
+let_loading_tests_go(St) ->
+    case [T || T <- St#st.held, loading(T)] of
+        [] ->
+            St;
+        Go ->
+            _ = [?TRY(erlang:resume_process(T)) || T <- Go],
+            St#st{held = St#st.held -- Go, step_q = maps:without(Go, St#st.step_q),
+                  held_for = resync}
+    end.
+
+loading(Pid) ->
+    case ?TRY(erlang:process_info(Pid, current_stacktrace)) of
+        {current_stacktrace, Stack} ->
+            lists:any(fun({Mod, _, _, _}) ->
+                              Mod =:= code orelse Mod =:= code_server orelse Mod =:= error_handler;
+                         (_) ->
+                              false
+                      end, Stack);
+        _ ->
+            false
     end.
 
 %% M was just recompiled by Elixir in this VM (the Phoenix code reloader, IEx's
@@ -989,7 +1092,7 @@ fault(Point) ->
     end.
 
 %% ---------------------------------------------------------------------------------------
-%% Test processes wait while something is paused (debug test runs, ADRs 1313, 1340)
+%% Test processes wait while something is paused (debug test runs, ADRs 1313, 1340, 1371)
 %%
 %% A test that waits for a message (`assert_receive`, `refute_receive`, a written timeout,
 %% `GenServer.call`'s 5 s) from a process paused at a breakpoint would time out while the
@@ -997,7 +1100,9 @@ fault(Point) ->
 %% than ?STEP_HOLD_MS ago, the agent suspends the run's test processes (ExUnit's table of
 %% them; the test's and setup_all's) other than that process and the paused ones; their
 %% `receive ... after` timers do not run while they are suspended. A stepping test is held
-%% too while another process is paused (it steps over or into a call to it). They are
+%% too while another process is paused and it waits (it steps over or into a call to it,
+%% ADR 1371), not while it runs its own lines. A held test in the middle of a code load is
+%% let go while the agent waits for a load (first_load/2, ADR 1370). They are
 %% resumed when nothing holds them, and at detach once the paused processes are; if the
 %% agent dies, the VM undoes its suspends. Outside a debug test run the table does not
 %% exist.
@@ -1027,36 +1132,105 @@ resync_hold(St) ->
 
 %% Who holds the tests: every paused process, and every process whose step started from a
 %% pause less than ?STEP_HOLD_MS ago (ADR 1340). A test process is held when some *other*
-%% process holds the tests, so a test stepping over or into a call waits as long as the
-%% server it calls is paused, and a step alone never holds the stepping test itself.
+%% process holds the tests, so a step alone never holds the stepping test itself. A
+%% stepping test is held only while it waits (step_wanted/2, ADR 1371): so a test stepping
+%% over or into a call waits as long as the server it calls is paused, and one stepping
+%% over its own lines runs them while another process is paused.
 sync_hold(St) ->
     Now = erlang:monotonic_time(millisecond),
     Fresh = [P || P := #{hold_until := U} <- St#st.steps, U > Now],
-    Want = case maps:keys(St#st.paused) ++ Fresh of
-               [] -> [];
-               [Only] -> [T || T <- test_pids(), T =/= Only, not is_map_key(T, St#st.paused)];
-               _ -> [T || T <- test_pids(), not is_map_key(T, St#st.paused)]
-           end,
+    Holders = maps:keys(St#st.paused) ++ Fresh,
+    {Want, StepQ, Poll} =
+        case Holders of
+            [] -> {[], #{}, none};
+            _ -> wanted(test_pids(), Holders, St)
+        end,
     Held = St#st.held,
     _ = [?TRY(erlang:resume_process(T)) || T <- Held, not lists:member(T, Want)],
     New = [T || T <- Want, not lists:member(T, Held),
                 ?TRY(erlang:suspend_process(T, [asynchronous])) =:= true],
-    St1 = St#st{held = [T || T <- Held, lists:member(T, Want)] ++ New,
+    Kept = [T || T <- Held, lists:member(T, Want)] ++ New,
+    St1 = St#st{held = Kept, step_q = maps:with(Kept, StepQ),
                 held_for = {map_size(St#st.paused), map_size(St#st.steps)}},
-    arm_tick(hold_timer(Fresh, Now, St1)).
+    arm_tick(hold_timer(Fresh, Poll, Now, St1)).
+
+%% The test processes to hold, the held stepping ones' queue lengths, and how soon to look
+%% at the stepping ones again (`none`, `held` or `running`).
+wanted(Tests, Holders, St) ->
+    lists:foldl(
+      fun(T, {Want, Q, Poll} = Acc) ->
+              case is_map_key(T, St#st.paused) orelse Holders =:= [T] of
+                  true ->
+                      Acc;
+                  false when not is_map_key(T, St#st.steps) ->
+                      {[T | Want], Q, Poll};
+                  false ->
+                      case step_wanted(T, St) of
+                          {hold, N} -> {[T | Want], Q#{T => N}, poll(held, Poll)};
+                          run -> {Want, Q, poll(running, Poll)}
+                      end
+              end
+      end, {[], #{}, none}, Tests).
+
+poll(_, running) -> running;
+poll(P, _) -> P.
+
+%% A stepping test is held while it waits in a `receive` (a call to a paused server, an
+%% `assert_receive` on a paused sender), but not while it runs its step, sleeps
+%% (`Process.sleep/1`) or has not left the breakpoint yet. Held, it runs again as soon as
+%% a message reached it (a reply from a process that is not paused), and is chosen again.
+step_wanted(T, St) ->
+    case lists:member(T, St#st.held) andalso maps:find(T, St#st.step_q) of
+        {ok, Was} ->
+            %% The same queue and function as when it was held: it still waits.
+            case ?TRY(erlang:process_info(T, [message_queue_len, current_function])) of
+                [{message_queue_len, N}, {current_function, F}] when {N, F} =:= Was -> {hold, Was};
+                _ -> run
+            end;
+        _ ->
+            case ?TRY(erlang:process_info(T, [status, message_queue_len, current_function])) of
+                [{status, waiting}, {message_queue_len, N}, {current_function, F}]
+                  when F =/= {erts_internal, breakpoint, 4}, F =/= {timer, sleep, 1},
+                       F =/= {'Elixir.Process', sleep, 1} ->
+                    {hold, {N, F}};
+                _ ->
+                    run
+            end
+    end.
 
 %% With nothing paused, the tests are held for the steps in flight only: choose again when
-%% the first of those holds runs out.
-hold_timer(Fresh, Now, #st{hold_timer = undefined, held = [_ | _]} = St)
-  when map_size(St#st.paused) =:= 0, Fresh =/= [] ->
-    Until = lists:min([maps:get(hold_until, maps:get(P, St#st.steps)) || P <- Fresh]),
-    St#st{hold_timer = erlang:start_timer(max(0, Until - Now), self(), hold)};
-hold_timer(_Fresh, _Now, St) ->
-    St.
+%% the first of those holds runs out. A stepping test next to another stop is looked at
+%% again every ?STEP_POLL_MS while it runs, every ?STEP_HELD_POLL_MS while it is held.
+hold_timer(Fresh, Poll, Now, St) ->
+    Expiry = case map_size(St#st.paused) =:= 0 andalso St#st.held =/= [] andalso Fresh =/= [] of
+                 true -> [lists:min([maps:get(hold_until, maps:get(P, St#st.steps)) || P <- Fresh])];
+                 false -> []
+             end,
+    Look = case Poll of
+               running -> [Now + ?STEP_POLL_MS];
+               held -> [Now + ?STEP_HELD_POLL_MS];
+               none -> []
+           end,
+    case Expiry ++ Look of
+        [] ->
+            St;
+        Ats ->
+            Next = lists:min(Ats),
+            case St#st.hold_timer of
+                {_, At} when At =< Next ->
+                    St;
+                Old ->
+                    _ = case Old of
+                            {Ref, _} -> erlang:cancel_timer(Ref);
+                            undefined -> ok
+                        end,
+                    St#st{hold_timer = {erlang:start_timer(max(0, Next - Now), self(), hold), Next}}
+            end
+    end.
 
 release_tests(St) ->
     _ = [?TRY(erlang:resume_process(T)) || T <- St#st.held],
-    St#st{held = []}.
+    St#st{held = [], step_q = #{}}.
 
 test_pids() ->
     case ets:whereis(?EXUNIT_TAB) of
@@ -1562,12 +1736,16 @@ into_targets(Pid, Frames, M, Line, St0) ->
                                    true ->
                                        {true, St, []};
                                    false ->
-                                       case iridis_dbg_step:allowed(Mod, St#st.policy, St#st.mods) of
+                                       %% allowed/3 reads M's .beam path: loaded first
+                                       %% (first_load/2, ADR 1370).
+                                       {Loaded, S0} = first_load(Mod, St),
+                                       case Loaded =:= ok andalso
+                                           iridis_dbg_step:allowed(Mod, S0#st.policy, S0#st.mods) of
                                            true ->
-                                               {S1, _} = step_instrument(Mod, St),
+                                               {S1, _} = step_instrument(Mod, S0),
                                                {maps:is_key(Mod, S1#st.mods), S1, [Mod]};
                                            false ->
-                                               {false, St, []}
+                                               {false, S0, []}
                                        end
                                end,
               case Ok of
@@ -1598,8 +1776,9 @@ target_lines(M, F, A) ->
 
 %% Instrument M for a step (no breakpoint of its own): a failure or a pending load means
 %% the step does not enter it, and nothing waits or retries. Returns {St, Reason}.
-step_instrument(M, St) ->
-    case iridis_dbg_compile:instrument(M, [beam_debug_stack]) of
+step_instrument(M, St0) ->
+    {Result, St} = compile_loaded(M, St0),
+    case Result of
         {ok, Info} ->
             Table = iridis_dbg_table:build(M, maps:get(bin, Info)),
             Now = erlang:monotonic_time(millisecond),

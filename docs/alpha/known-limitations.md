@@ -235,7 +235,8 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Debug one test [DBG-08]
 
-- While a debug test run is paused, or a step from a pause runs (for up to 2 s), the test's own process (and `setup_all`'s) waits, written timeouts and `refute_receive` included, also while the test itself steps over or into a call to the paused process. Processes the test started do not: a task's `Task.await`, or a `GenServer.call` made from another process, still times out. A step that runs longer than 2 s releases the test until the next stop. Where ExUnit's process table is missing (a future Elixir), the default `assert_receive` wait is 5 minutes instead.
+- While a debug test run is paused, or a step from a pause runs (for up to 2 s), the test's own process (and `setup_all`'s) waits, written timeouts and `refute_receive` included, also while the test itself steps over or into a call to the paused process; a stepping test runs its own lines and sleeps, and while it waits on a process that is not paused it runs again when the answer reaches it (up to 100 ms later). Processes the test started do not wait: a task's `Task.await`, or a `GenServer.call` made from another process, still times out. A step that runs longer than 2 s releases the test until the next stop. Where ExUnit's process table is missing (a future Elixir), the default `assert_receive` wait is 5 minutes instead.
+- A breakpoint in a module whose first load cannot finish within 1 s (its `@on_load` is paused, or a process suspended by someone else holds the load) shows "not loaded yet" until the tick arms it.
 - There is no Debug for the whole suite or an umbrella.
 
 ### Debug the running app: warm VM and Phoenix without a restart [DBG-09]
