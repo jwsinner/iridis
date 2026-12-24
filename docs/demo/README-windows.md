@@ -2061,8 +2061,8 @@ method steps need Windows. Report any step that fails, with the layout's name an
 screenshot.
 
 1. **Replace mode with an input method.** Turn on Vim mode and add the Microsoft Pinyin
-   IME. On a line `abcd`, press `0R`, type `hanzi` and pick `汉字`: it replaces `ab` (the
-   text being composed shows only once it is picked). Press Backspace twice: `ab` comes
+   IME. On a line `abcd`, press `0R`, type `hanzi` and pick `汉字`: it replaces `ab` (since
+   hardening Z the text being composed shows as you type). Press Backspace twice: `ab` comes
    back. Esc.
 2. **Marks after a commit.** On a line below, `ma`, then go up and `A`, type `汉字` with
    the IME, Esc. `` `a `` goes back to the marked line, not to the file's start.
@@ -2150,6 +2150,27 @@ Report any step that fails, with a screenshot.
    two windows within a few seconds of each other. The second window's status bar says
    "Expert: waiting for another window" until the first's engine has started, then
    "Expert: ready"; Go to Definition works in both.
+
+## Vim Replace mode with an input method (hardening Z)
+
+Batch Z fixed 5 findings of a review of batch U and one its tests found (ADRs 1270–1274).
+Linux runs the Vim ones in tests and the `vim-mode` journey (a click during a long macro);
+the input method steps need Windows. Report any step that fails, with the IME's name and a
+screenshot.
+
+1. **The composition shows in Replace mode.** Turn on Vim mode and add the Microsoft Pinyin
+   IME. On a line `abcd`, press `0R` and type `hanzi`: the letters being composed show at
+   the cursor. Pick `汉字`: it replaces `ab`. Press Backspace twice: `ab` comes back. Esc.
+2. **Backspace and Enter while composing** belong to the IME: `0R`, type `han`, Backspace
+   shrinks the composition and leaves the line alone; Enter commits it, which replaces
+   characters; the line is not split.
+3. **Microsoft Japanese IME.** On `abcd`, `0R`, type `kanji`, Space to convert, Enter to
+   accept: the two characters replace `ab`. Esc, `u` takes it back in one step.
+4. **An emoji with a skin tone.** Win+. (the emoji panel), pick 👍🏽 while `R` is on a line
+   `abc`: it replaces `a` only. Backspace: `a` comes back.
+5. **A click stops a long macro.** On a line, `qaA!` Esc `q`, then `20000@a`, and click
+   another line while it runs: the run stops, the caret goes where you clicked, and that
+   line gets no `!`. The mouse wheel during a run scrolls and does not stop it.
 
 ## Third-party software
 

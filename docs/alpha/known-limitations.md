@@ -114,12 +114,13 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
 - On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
 - With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
-- In Replace mode an input method's composition is not drawn until it is committed.
+- On the command line an input method's composition is not drawn, and on macOS Enter during it runs the command.
 - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
 - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
 - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
 - A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
 - An IDE edit that lands exactly at the cursor while typing (not before or after it) counts as typed, so `.` repeats it.
+- An IDE edit between slices of a long run is not held; the run goes on against the edited text.
 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 

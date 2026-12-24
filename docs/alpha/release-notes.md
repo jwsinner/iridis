@@ -165,10 +165,12 @@ restarts it.
   text objects (`ie`/`ae` for `do … end` blocks); `gd`, `gr`, `K`, `]d`/`[d` and a
   Space leader in the LazyVim style. Your own `nmap`/`imap` lines go in keymap.txt.
   A macro run is one undo step and stops at the first failing command; one that never
-  fails stops after 200,000 steps and says so, and Esc or Ctrl-C stops a running one; the
-  window keeps painting while a long one runs. `.` repeats what you typed, Backspace past
-  where the insert began included, and not a format or reload that landed meanwhile.
-  Replace mode takes an input method's text as typed. Accents, emoji, flags and CJK characters are one character each for every command, and
+  fails stops after 200,000 steps and says so, and Esc, Ctrl-C or a click stops a running
+  one; the window keeps painting while a long one runs, and what you type meanwhile waits
+  for it. `.` repeats what you typed, Backspace past where the insert began included, and
+  not a format or reload that landed meanwhile. Replace mode takes an input method's text
+  as typed and shows it while it is composed. Accents, emoji, flags and CJK characters are
+  one character each for every command, Replace mode included, and
   a CRLF line break is one line break. Replays put in
   what auto-pairs and completion put in while recording. Characters typed with Option or
   AltGr (`{`, `@`, `\` on German, French, Swiss or Polish layouts) work in normal mode and

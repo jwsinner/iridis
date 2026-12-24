@@ -3981,3 +3981,59 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Merge:** batch U branched from 49924b6, before batches LX-01, S, W and V. Its only shared code is `editor/mod.rs` `on_edits` (it now reads the text before the edit for Vim), which merged cleanly beside W's per-tab disk reads. `xtask/src/journeys/text_model.rs` had both W's and V's journey helpers and U's CRLF helpers at one spot; both were kept. The docs kept both sides, and known-limitations was regenerated.
 - **Combined-tree checks:** fmt, check-budgets (51), xtask tests (105), check-hot, known-limitations `--check`, deny and helper `--check` pass. Workspace 1,348 passed, 0 failed, 146 ignored. ide-ui clippy, both, clean; ide-ui 404 passed, 2 ignored. Journeys 17/17 (`new-project` passed this time) and crash cases 11/11, each with redaction. Windows xwin clippy for ide-ui, ide-index, ide-doc and xtask: clean.
 - **Next:** an independent read-only review of batch U's Vim changes, while batches X and Y run.
+
+## 2026-12-24 — Hardening batch Z: Replace mode and clusters, the adapter's event order, ambiguous changes, clicks during a long macro, and Replace mode's composition (ADRs 1270–1274)
+
+- **Hardening batch Z done on Linux** (ADRs 1270–1274), on branch `ticket/hardening-z`, from main 148ed63. No new features (ADR 0711). It takes the five findings of the independent review of batch U, and one more its tests found. "Failed on main" means the new test was run against main's engine and editor code. The Vim tests cite the `:help` tags they follow. No Vim, Neovim, IdeaVim, Zed or VSCodeVim code was used. Per-class verdicts: `docs/testing/issue-mining/README.md` ("Batch Z verdicts").
+- **Fixed (the test failed on main):**
+  1. **Replace mode replaced one character per character of a cluster** (a committed ZWJ family, a flag, a skin tone, an accent typed after its letter), so text after it was lost, and Backspace could not give it back. A commit replaces one character per cluster it adds; a mark joining the cluster before it replaces nothing (ADR 1270). `vim::tests::hz::replace_mode_takes_a_cluster_of_several_characters_as_one` (main: 48 failed, `ef` for `abcdef` with the family then Backspace); `replace_mode_then_as_many_backspaces_gives_the_text_back` (main: every multi-character input failed).
+  2. **Own and passed-over edit events were matched by two counters**, the passed-over ones first, so after `.` of `cw` in a file with a collapse the marks followed the collapse's undo; a mark inside 漢 made `` d`a `` panic. The adapter keeps one queue of what it expects, in the order it made the edits; a key or a run clears what never came (ADR 1271). `marks_after_dot_of_cw_in_a_file_with_a_collapse` (main: 4 panicked, "byte index is not on a char boundary").
+  3. **An input method's commit next to matching text** was narrowed to the right of the caret (`ab` committed before `ab`), so `.` and counts dropped it. A whole-text edit is placed where the caret was (ADR 1272). `dot_and_counts_after_a_commit_next_to_matching_text` (main: 36 of 44 failed, `xa¦bay` for `3i` of `ab`).
+  4. **Found by the tests above:** `a` typed before `a` was recorded as "replace one character with `aa`", so `.` overwrote the next character. Typing is recorded at the caret (ADR 1272). Same test, "typed" cases (main: `.` on `xy` gave `aay`, not `axy`).
+  5. **A click during a sliced run** moved where the rest of the run edited (the clicked line got `!`), and a commit in insert mode went ahead of the macro. A click stops a run that replays a macro or mapping ("Macro interrupted") and still lands; typed and committed text waits for the run as keys; scrolling is untouched; an IDE edit between slices is followed by the caret (ADR 1273). Journey `vim-mode`, new click step (main: "the macro went on at the clicked line 16").
+  6. **Replace mode hid an input method's composition** (plausible, platform-only): on macOS Enter during a composition that is not shown reaches Vim. Replace mode now shows the marked text and feeds it to Vim as keys on commit (ADR 1274). Confirmed by reading `gpui-fast-macos`' key handling; Windows (IMM32 keys arrive as `VK_PROCESSKEY`) and Linux (its own composition state) route by the composition. Founder checks: "Vim Replace mode with an input method (hardening Z)" in `docs/demo/README-macos.md` and `README-windows.md`.
+- **Fuzz extension:** the random-keys test also commits clusters (ZWJ family, skin tone, flag, accent, CJK, `a`, `é`), in Replace mode too, with Backspace after.
+- **Perf (ADR 1273):** the `vim-mode` journey, debug driver builds of main 148ed63 and this branch, llvmpipe under Xvfb in `iridis-linux-run:spike`, alternating, three pairs at 1-minute load 7.3–12.8 (other agents building). The driver polls at about 96 ms.
+
+  | | main 148ed63 | branch |
+  |---|---|---|
+  | `500@a` of `jk` (1,000 steps): a key typed during it answered | 95.8–96.1 ms | 96.2 ms |
+  | `500@a`: the `x` typed after it landed | 289–492 ms | 289–489 ms |
+  | `50000@a` of `jk` (100,000 steps): a key typed during it answered | 88–93 ms | 74–93 ms |
+  | `50000@a`: time to finish | 0.85–1.29 s | 0.85–1.06 s |
+  | `20000@b` of `A!`, then Esc: Esc answered | 168–218 ms | 174–199 ms |
+  | `20000@b` of `A!`, then a click on line 16 | the clicked line got `!` (3 of 3) | unchanged (3 of 3) |
+
+  ADR 1228's latency is kept. The new code per edit event is a queue pop; per key, one queue clear; per click, one flag check.
+- **Checks:**
+  - fmt; `perf check-budgets` (51, valid); xtask tests (105); `check-hot`; `cargo deny check`; known-limitations regenerated (Replace mode's composition out; the command line's composition and IDE edits between slices in), then `--check`.
+  - Workspace tests without ide-ui: 1,348 passed, 0 failed, 146 ignored (as main). No gated Elixir suite covers ide-ui or xtask.
+  - ide-ui in Docker: clippy with and without `--features driver`; tests 410 passed, 2 ignored (main 404); journeys 17/17 and redaction, crash cases 11/11 and redaction (load 7.5–15.5).
+  - `check-macos`; Windows clippy (`cargo xwin clippy --all-targets`) for ide-ui and xtask.
+- **ADRs:** 1270 (Replace mode clusters), 1271 (event queue), 1272 (ambiguous changes at the caret), 1273 (what lands during a sliced run), 1274 (Replace mode's composition). No protected files changed.
+- **Outside Vim:** `editor/mod.rs` (one line: the Vim hook gets `cx` to read the caret), `editor/split.rs` (the editor's mouse-down calls the Vim hook, ADR 1273), `editor/vim_input.rs` (the Replace route), and the `vim-mode` journey. None of batch X's or Y's files.
+- **V-01 open items after hardening Z** (Vim mode; batch U's list, less Replace mode's composition, plus the command line's composition and IDE edits between slices):
+  - **Not done:**
+    - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+    - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+    - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+    - No cursor movement inside the command line.
+    - `<C-o>` in insert mode splits that insert into two undo steps.
+    - `d%` backward from an `end` leaves part of the token.
+    - The block cursor does not show on an empty line, and covers only the first character of a ligature such as `|>` (VIM-10).
+    - No relative line numbers (VIM-10): gpui-kit draws absolute numbers only.
+    - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+    - On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
+    - With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
+    - On the command line an input method's composition is not drawn, and on macOS Enter during it runs the command.
+    - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
+    - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
+    - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
+    - A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
+    - An IDE edit that lands exactly at the cursor while typing (not before or after it) counts as typed, so `.` repeats it.
+    - An IDE edit between slices of a long run is not held; the run goes on against the edited text.
+- **Not done (batch Z):**
+  - The Mac and Windows checks are the founder's ("Vim Replace mode with an input method (hardening Z)" in `docs/demo/README-macos.md` and `README-windows.md`).
+  - A macro of edits still costs about 4–5 ms per `A!` in the debug driver build; not looked into.
+  - An edit event the adapter did not make, arriving between two of its own within one update, would still be taken as one of them; GPUI gives an event no origin. No case was found.
+  - Upstream issues worth filing (not filed; GitHub is read-only here): gpui-base reports an input method's commit as one edit over the whole text; gpui-base's Undo with nothing to undo propagates without saying so.

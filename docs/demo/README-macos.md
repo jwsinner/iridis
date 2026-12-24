@@ -1607,8 +1607,8 @@ method steps need a Mac. Report any that fails, with a screenshot.
 
 1. **Replace mode with an input method.** Turn on Vim mode and add Pinyin (System
    Settings, Keyboard, Input Sources). On a line `abcd`, press `0R`, type `hanzi` with
-   Pinyin and pick `汉字`: it replaces `ab` (the text being composed shows only once it is
-   picked). Press Backspace twice: `ab` comes back. Esc.
+   Pinyin and pick `汉字`: it replaces `ab` (since hardening Z the text being composed shows
+   as you type). Press Backspace twice: `ab` comes back. Esc.
 2. **Marks after a commit.** On a line below, `ma`, then go up and `A`, type `汉字` with
    Pinyin, Esc. `` `a `` goes back to the marked line, not to the file's start.
 3. **A long macro stays live.** On a line, `qaA!` Esc `q`, then `20000@a`. The window keeps
@@ -1710,6 +1710,32 @@ Report any step that fails, with a screenshot.
    "Expert: waiting for another window" until the first's engine has started, then
    "Expert: ready"; Go to Definition works in both. `~/Library/Caches/expert` holds an
    `iridis-engine.lock` file.
+
+## Vim Replace mode with an input method (hardening Z)
+
+Batch Z fixed 5 findings of a review of batch U and one its tests found (ADRs 1270–1274).
+Linux runs the Vim ones in tests and the `vim-mode` journey (a click during a long macro);
+the input method steps need a Mac, as only macOS sends Enter to the input method by whether
+the editor shows a composition. Report any step that fails, with the input source's name
+and a screenshot.
+
+1. **The composition shows in Replace mode.** Turn on Vim mode and add Pinyin (System
+   Settings, Keyboard, Input Sources). On a line `abcd`, press `0R` and type `hanzi`: the
+   letters being composed show, underlined, at the cursor. Pick `汉字`: it replaces `ab`.
+   Press Backspace twice: `ab` comes back. Esc.
+2. **Enter and Backspace go to the input method while composing.** On `abcd`, `0R`, type
+   `han` with Pinyin, then Backspace: the composition shrinks to `ha`, and `abcd` is
+   unchanged. Press Enter: Pinyin commits the letters `ha` (or what it shows), which
+   replace `ab`; the line is not split. Esc.
+3. **Kotoeri (Japanese - Romaji).** On `abcd`, `0R`, type `kanji`, press Space to convert,
+   then Enter to accept: the two characters replace `ab`; one more Enter (no composition
+   now) splits the line as Replace mode's Enter does. Esc, `u` takes it all back in one step.
+4. **An emoji with a skin tone.** Ctrl+Cmd+Space, pick 👍🏽 while `R` is on a line `abc`:
+   it replaces `a` only. Backspace: `a` comes back.
+5. **A click stops a long macro.** On a line, `qaA!` Esc `q`, then `20000@a`, and click
+   another line while it runs: the run stops (status "Macro interrupted"), the caret goes
+   where you clicked, and that line gets no `!`. Scrolling with the trackpad during a run
+   does not stop it.
 
 ## Known limitations on macOS
 

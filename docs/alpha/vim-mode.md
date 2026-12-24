@@ -45,8 +45,9 @@ mode the cursor is a block.
   `Ctrl-o`/`Ctrl-i` for jumps. A macro run is one undo step and stops at the first
   command that fails (a search with no match, `j` on the last line). One with no failing
   command, such as `qaqqar-@aq@a`, stops after 200,000 steps and says so; Esc or Ctrl-C
-  stops a running macro. A long run goes on between frames, so the window paints and the
-  keys you type arrive. A replay puts in what the recorded insert put in, auto-pairs and
+  stops a running macro, and so does a click in the editor. A long run goes on between
+  frames, so the window paints; keys you type and text an input method commits meanwhile
+  wait until it ends. A replay puts in what the recorded insert put in, auto-pairs and
   accepted completions included. `.` repeats what you typed, Backspace past where the
   insert began included; a format or reload that lands while you type is not part of it.
 - **Keyboards:** characters typed with Option (macOS) or AltGr (Windows) are characters:
@@ -55,7 +56,8 @@ mode the cursor is a block.
   input methods don't type into the file outside insert mode.
 - **Characters and line breaks:** a letter with its accents, an emoji with its skin tone,
   a ZWJ sequence and a flag are one character for motions, `x`, `r`, `~`, `p` and Replace
-  mode, and the cursor never rests inside one. In a CRLF file, `\r\n` is one line break.
+  mode (also when an input method or the emoji picker puts one in, and for an accent typed
+  after a letter), and the cursor never rests inside one. In a CRLF file, `\r\n` is one line break.
 - **Ex commands:**
   - files and tabs: `:w :q :q! :wq :x :wa :qa :e <file> :e! :bn :bp :bd`;
   - `:<line>`, `:noh`, `:set`;
@@ -120,8 +122,8 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
   `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta yet.
 - **Input methods on Windows and Linux:** in normal mode the composition window can still
   open. What it commits is taken as keys, not typed into the file.
-- **Replace mode with an input method:** what it commits replaces characters as typed
-  keys do, but the text being composed is not drawn until it is committed.
+- **Input methods on the command line:** the text being composed for `/` or `:` is not
+  drawn until it is committed, and on macOS Enter during the composition runs the command.
 - **Line numbers:** no relative numbers. An imported `relativenumber` is shown but not
   applied.
 - **Configs:** no vimrc, no Lua, no plugins, no `:terminal`. To bring your Neovim
