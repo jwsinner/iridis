@@ -1,6 +1,6 @@
 # 0280 — Build the Windows demo on Linux: cross-build with shader bytecode taken from a known-good exe
 
-**Status:** accepted  
+**Status:** accepted. Amended 2026-12-24 by ADR 1233 (WX-01): the 16 `.cso` files are now committed (option G) under `xtask/assets/d3d11-shaders/`, and the image is built from `xtask/docker/windows-cross.Dockerfile`. ADR 1234 adds the native build on Windows.  
 **Date:** 2026-12-18 · **Decided by:** lead agent (Claude) under spec §13.0; implemented by the demo cross-build lane · **Tickets:** demo (ADR 0007 follow-up)
 
 ## Context

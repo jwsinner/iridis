@@ -1,55 +1,150 @@
-# Build the Windows demo locally
+# Build the Windows demo zip
 
-The Windows demo zip (`Iridis-demo-windows-x86_64.zip`) is built on Linux, with no Windows machine
-and no GitHub Actions ([ADR 0280](../adr/0280-local-windows-demo-cross-build.md)). It has the
-layout `.github/workflows/demo.yml` used: `iridis.exe`, `README.md` (this folder's
-`README-windows.md`, CRLF) and `sample_project/` (`fixtures/library`), plus
-`THIRD-PARTY-NOTICES.txt` from `cargo xtask notices` ([ADR 0281](../adr/0281-third-party-notices-xtask.md)).
+`cargo xtask demo windows` makes `Iridis-demo-windows-x86_64.zip`: `iridis.exe`, `README.md`
+(this folder's `README-windows.md`, CRLF), `THIRD-PARTY-NOTICES.txt` from `cargo xtask notices`
+([ADR 0281](../adr/0281-third-party-notices-xtask.md)) and `sample_project/`
+(`fixtures/library`). It is the same command on Windows and on Linux. On Windows it builds
+natively ([ADR 1234](../adr/1234-demo-windows-builds-natively-on-windows.md)). On Linux it
+cross-builds in Docker ([ADR 0280](../adr/0280-local-windows-demo-cross-build.md),
+[ADR 1233](../adr/1233-windows-cross-build-needs-no-setup.md)). No GitHub Actions are involved.
 
-## You need
+## Build on Windows
 
-- Docker and the `iridis-xwin:spike` image (Ubuntu 24.04 with `clang-18 lld-18 llvm-18`, plus
-  `clang-cl`, `lld-link`, `llvm-lib` and `llvm-rc` links). Its recipe is in
-  `docs/research/frontend-gpui-windows.md` §1.4.
-- On the host: `cargo-xwin` in `~/.cargo/bin`, the `x86_64-pc-windows-msvc` target for the
-  pinned toolchain, and the xwin CRT/SDK cache in `~/.cache/cargo-xwin` (1.2 GB, downloaded
-  on first use under Microsoft's licence).
-- Any Windows-built `iridis.exe` with the current gpui pin, such as the last published demo or
-  a zip this command made. It provides GPUI's D3D11 shader bytecode, because `fxc.exe` only
-  runs on Windows.
-- About 3 GB free: the release target directory is 2.7 GB. A clean build took 2 min 11 s on
-  the 16-core dev machine with the registry already downloaded.
+### You need
 
-## Build
+- Windows 10 or 11 on an x64 PC, with [Git for Windows](https://git-scm.com/download/win).
+- [rustup](https://rustup.rs) (`rustup-init.exe`, default options). The pinned Rust version
+  comes from `rust-toolchain.toml` and installs itself on the first `cargo` command.
+- Visual Studio Build Tools 2022 (free) with the **Desktop development with C++**
+  workload. It brings the MSVC compiler and linker and the Windows SDK, whose `fxc.exe`
+  compiles GPUI's shaders. From PowerShell:
+
+  ```powershell
+  winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+  ```
+
+  Or download it from <https://visualstudio.microsoft.com/downloads/> (under "Tools for
+  Visual Studio"), tick "Desktop development with C++" and install. If you already have
+  Visual Studio with C++, you need nothing more. rustup's installer offers to install the
+  same workload.
+- About 6 GB free for the build (the release target folder), plus about 7 GB for the
+  Build Tools. A first build compiles about 500 crates; later builds of a new commit
+  rebuild only what changed.
+
+You don't need a Developer Command Prompt, Docker, cargo-xwin or any shader files.
+
+### Build
+
+In PowerShell or Command Prompt (a clean checkout of the commit you want):
+
+```powershell
+git clone https://github.com/jwsinner/iridis.git
+cd iridis
+cargo xtask demo windows
+```
+
+It first prints what it found:
+
+```
+rust: x86_64-pc-windows-msvc standard library installed
+MSVC: C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\…\link.exe
+Windows SDK: C:\Program Files (x86)\Windows Kits\10\bin\10.0.…\x64\fxc.exe
+```
+
+Then it runs `cargo build --release --locked --target x86_64-pc-windows-msvc -p ide-ui`,
+checks the exe, and writes:
+
+- `target\demo\Iridis-demo-windows-x86_64.zip`
+- `target\demo\Iridis-demo-windows-x86_64.build.txt` (the commit, the zip's SHA-256 and
+  the check results)
+
+If something is missing, it stops before building and says what, with the install
+command above. Without the Build Tools at all, `cargo xtask` itself can't link, and Rust
+says `linker 'link.exe' not found`. The fix is the same.
+
+Options: `--target-dir <dir>` (default `target`), `--out <dir>` (default `target\demo`),
+`--reference <exe>` (also compare with another exe, such as the last published one), and
+`--allow-dirty` (package uncommitted changes; the zip then matches no commit).
+
+### Notes for Windows checkouts
+
+- `core.autocrlf=true` (Git for Windows' default) is fine. The README gets CRLF either way,
+  the sample project is `-text` in git (byte-exact), and the shader files are `-text`.
+- Paths with spaces (`C:\Users\First Last\…`) are fine.
+- If the build fails with a path that is too long, clone to a short path such as
+  `C:\src\iridis`, or enable long paths (`git config --global core.longpaths true`, and
+  "Enable Win32 long paths" in Group Policy).
+- Privacy: the build maps your user folder, `.cargo`, `.rustup`, the checkout and the target
+  folder to neutral names in Rust's paths ([ADR 1211](../adr/1211-linux-binary-checks.md)).
+  The check then scans the exe for your user folder and user name (`USERPROFILE`,
+  `USERNAME`). If it prints `WARNING privacy`, the exe still holds one (probably a C file's
+  path, which MSVC can't remap). Send that line before publishing the zip.
+
+## Cross-build on Linux
+
+### You need
+
+- Docker, and [rustup](https://rustup.rs). Nothing else.
+- On the first run, the command builds the image `iridis-windows-cross:<hash>` from
+  `xtask/docker/windows-cross.Dockerfile`: Ubuntu 24.04, LLVM 18 (`clang-cl`, `lld-link`,
+  `llvm-lib`, `llvm-rc`) and cargo-xwin 0.25.0, checked against its published SHA-256.
+  This takes 1–2 minutes and about 1.2 GB. It adds the `x86_64-pc-windows-msvc` target to
+  the pinned toolchain if it is missing (`rustup target add`, printed). cargo-xwin then
+  downloads the MSVC CRT and Windows SDK libraries into `~/.cache/cargo-xwin` (about
+  1.2 GB, under Microsoft's licence, [ADR 0280](../adr/0280-local-windows-demo-cross-build.md)).
+- About 6 GB free for the release target folder.
+
+### Build
 
 ```sh
-# 1. Once per gpui pin: take the 16 .cso files out of a Windows-built exe.
-mkdir -p /tmp/demo-ref && gh release download demo-latest -R jwsinner/iridis -p '*.zip' -D /tmp/demo-ref
-unzip -o /tmp/demo-ref/Iridis-demo-windows-x86_64.zip iridis.exe -d /tmp/demo-ref
-cargo xtask demo shaders --from /tmp/demo-ref/iridis.exe
-
-# 2. For any commit (clean working tree): cross-build, check, package.
-cargo xtask demo windows --reference /tmp/demo-ref/iridis.exe
+cargo xtask demo windows
 # → target/demo/Iridis-demo-windows-x86_64.zip (+ .build.txt with commit, sha256, checks)
 ```
 
-Options: `--shaders <dir>`, `--target-dir <dir>` (default `target/xwin`), `--out <dir>`,
-`--image <name>`, `--host` (run `cargo xwin` without Docker), `--allow-dirty`. Run
-`cargo xtask demo check <exe> --reference <exe>` to check an exe on its own.
+A clean build on the 16-core dev machine took 6 min 52 s, including building the image,
+with a load average of 20–25 from other work, and with the CRT/SDK cache and the registry
+already there. The compile itself took 5 min 17 s. A rebuild of the same commit takes
+seconds. GPUI's D3D11 shaders can't be compiled on Linux (`fxc.exe`
+runs only on Windows), so the build uses the 16 `.cso` files committed in
+`xtask/assets/d3d11-shaders/gpui_renderer_d3d11-0.3.0/`. They were taken from an exe built
+on Windows (see the README there), and the command checks them against `SHA256SUMS` and
+the shader table before each build.
 
-`demo windows` refuses to run if ide-ui's Windows build no longer uses
-`gpui_renderer_d3d11` 0.3.0 with the `shaders.hlsl` the mapping was written for. In that case,
-compile the 16 files once with fxc on Windows (research doc §1.4), and update the table in
-`xtask/src/demo/dxbc.rs`.
+Options: `--target-dir <dir>` (default `target/xwin`), `--out <dir>`, `--reference <exe>`,
+`--allow-dirty`, `--shaders <dir>` (other `.cso` files), `--shaders-from <exe>` (extract
+them from this exe first), `--image <name>` (another image with `clang-cl`, `lld-link` and
+`llvm-lib`; cargo-xwin then comes from the image or `~/.cargo/bin`), and `--host` (run
+`cargo xwin` on this machine without Docker; needs cargo-xwin and LLVM installed). Run
+`cargo xtask demo check <exe> [--reference <exe>]` to check an exe on its own.
+
+## When the gpui pin moves
+
+Both builds refuse to run if ide-ui's Windows build no longer uses `gpui_renderer_d3d11`
+0.3.0 with the `shaders.hlsl` the shader table was written for. The message lists these
+steps:
+
+1. In `xtask/src/demo/dxbc.rs`, set `RENDERER_VERSION` and `SHADERS_HLSL_SHA256` (the SHA-256
+   of the new crate's `src/shaders.hlsl`). Update `SPECS` if its modules or resources
+   changed.
+2. On Windows, run `cargo xtask demo windows --allow-dirty`. fxc compiles the new shaders,
+   and the check maps them onto the new table.
+3. Run `cargo xtask demo shaders --from target\x86_64-pc-windows-msvc\release\iridis.exe`
+   (on Windows, or on Linux with that exe). It writes
+   `xtask/assets/d3d11-shaders/gpui_renderer_d3d11-<new version>/`. Move the README.md
+   across, delete the old folder and commit.
 
 ## What it checks
 
 - **Shaders:** every file is a DXBC model 4.1 release shader from Microsoft's compiler, and is
   the module and stage its name says. The command checks this by its bound resources, its
-  signatures and the vertex-to-pixel link. The exe it built embeds exactly these bytes.
+  signatures and the vertex-to-pixel link. On Linux, the exe must embed exactly the
+  committed bytes. On Windows, the shaders the build compiled must map onto the same 16
+  names, and any difference from the committed files is a warning.
 - **Exe:** PE32+ x86-64, Windows GUI subsystem, no debug CRT DLLs, and the gpui application
   manifest (PerMonitorV2, Common Controls 6). With `--reference`, it also checks for the same
   DLL set, the same manifest and the same shaders, and reports the size ratio.
+- **Privacy:** no trace of the home folder or user name (UTF-8 or UTF-16; on Windows also
+  with `/` and in any case). This is a warning.
 - **Zip:** reads back to its inputs (CRC-checked). Entries get the commit time, so a given exe
   always zips to the same bytes.
 
