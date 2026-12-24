@@ -386,6 +386,40 @@ fn whole_files_stage_unstage_and_discard() {
     assert!(!p.join("dir").exists());
 }
 
+/// ADR 1173: Stage All passes the paths of the last status, and a file in it can be gone
+/// by then (an untracked file made and removed again, as a refactoring undone does). The
+/// other paths still stage, and a tracked file that is gone has its deletion staged. On
+/// main, `git add` refused the whole command: "pathspec 'made.ex' did not match any files".
+#[test]
+fn paths_gone_since_the_status_still_stage_the_rest() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hp-vanished");
+    let p = sb.repo("r", &[("gone.txt", "g\n"), ("mod.txt", "m\n")]);
+    write_file(&p, "lib/made.ex", "x\n");
+    std::fs::remove_file(p.join("lib/made.ex")).unwrap();
+    std::fs::remove_file(p.join("gone.txt")).unwrap();
+    write_file(&p, "mod.txt", "M\n");
+    write_file(&p, "new.txt", "n\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    let paths: Vec<_> = ["lib/made.ex", "gone.txt", "mod.txt", "new.txt"]
+        .iter()
+        .map(|s| (*s).into())
+        .collect();
+    write::stage_paths(&cli, &paths, &cancel).unwrap();
+    let st = status(&repo);
+    assert!(st.contains(&("gone.txt".into(), "D.".into())), "{st:?}");
+    assert!(st.contains(&("mod.txt".into(), "M.".into())), "{st:?}");
+    assert!(st.contains(&("new.txt".into(), "A.".into())), "{st:?}");
+    assert_eq!(st.len(), 3, "{st:?}");
+    // Only vanished paths: nothing to do, and no error.
+    write::stage_paths(&cli, &["lib/made.ex".into()], &cancel).unwrap();
+    assert_eq!(status(&repo).len(), 3);
+}
+
 /// VSC-19 (ADR 1093): discarding untracked work moves it to the trash, exactly what `git
 /// clean -f -d` would have removed, and it can be restored. A scratch trash, never the
 /// user's.
