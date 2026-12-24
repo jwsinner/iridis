@@ -368,7 +368,8 @@ fn check(exe: &Path, shaders: &BTreeMap<String, Vec<u8>>, reference: Option<&Pat
     let (home, user) = linux::build_identity();
     let traces = linux::private_traces(&bytes, &home, &user);
     if !traces.is_empty() {
-        // A warning only: the cross-build does not remap paths yet (ADR 1211).
+        // A warning only: the cross-build remaps the paths it knows (ADR 1211); a trace here
+        // is one it missed.
         report.push(format!(
             "WARNING privacy: holds this machine's home folder or user name ({} places, e.g. {})",
             traces.len(),
@@ -510,10 +511,25 @@ fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path) -> Res<PathBuf> {
     let xwin_cache = env_dir("XWIN_CACHE_DIR", || Ok(home.join(".cache/cargo-xwin")))?;
     fs::create_dir_all(target_dir).map_err(|e| format!("{}: {e}", target_dir.display()))?;
     fs::create_dir_all(&xwin_cache).map_err(|e| format!("{}: {e}", xwin_cache.display()))?;
+    // Build-machine paths → neutral ones, as the Linux build does (ADR 1211), so the exe
+    // holds no home folder or user name. cargo-xwin adds its own flags to these.
+    let maps = linux::remaps(&home, &cargo_home, &rustup_home, &root, target_dir);
+    let rustflags: Vec<String> = maps
+        .iter()
+        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+        .collect();
+    // clang-cl takes clang's own flags behind `/clang:` (C code records __FILE__).
+    let cflags: Vec<String> = maps
+        .iter()
+        .map(|(from, to)| format!("/clang:-ffile-prefix-map={}={to}", from.display()))
+        .collect();
     let env: Vec<(&str, PathBuf)> = vec![
         ("CARGO_TARGET_DIR", target_dir.to_path_buf()),
         ("GPUI_SHADERS_DIR", shaders.to_path_buf()),
         ("XWIN_CACHE_DIR", xwin_cache.clone()),
+        ("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f").into()),
+        ("CFLAGS", cflags.join(" ").into()),
+        ("CXXFLAGS", cflags.join(" ").into()),
     ];
     let mut cmd;
     if o.host {

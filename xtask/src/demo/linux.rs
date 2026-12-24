@@ -408,8 +408,9 @@ fn ensure_image(o: &LinuxOpts) -> Res<String> {
 }
 
 /// `--remap-path-prefix` pairs: build-machine paths → neutral ones. The home folder comes
-/// first, so the more specific pairs after it win (rustc and GCC use the last match).
-fn remaps(
+/// first, so the more specific pairs after it win (rustc and GCC use the last match). The
+/// Windows cross-build uses them too (`super::cross_build`).
+pub(super) fn remaps(
     home: &Path,
     cargo_home: &Path,
     rustup_home: &Path,
