@@ -161,10 +161,14 @@ fn on_quit(cx: &mut App) {
         let r = handle.update(cx, |_, window, cx| {
             ws.update(cx, |ws, cx| ws.keep_for_system_end(deadline, window, cx))
         });
-        if let Ok(k) = r {
-            kept += k.kept;
-            unwritten += k.unwritten;
-            joined &= k.joined;
+        match r {
+            Ok(k) => {
+                kept += k.kept;
+                unwritten += k.unwritten;
+                joined &= k.joined;
+            }
+            // That window's store still writes to the folder.
+            Err(_) => joined = false,
         }
     }
     // Once, after every window: their stores share the folder (ADR 1332).
