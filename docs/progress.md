@@ -3080,3 +3080,55 @@ Running log of ticket work, decisions and deviations, newest first.
   - Journeys 15/15 (with `trash-undo` and `save-then-quit`). Crash cases 9/9 (with `mid-save`). Redaction passes in both.
   - check-macos, and Windows clippy for the 11 crates touched.
 - **Perf, the agents' paired runs:** `edit.input` −0.03 frames (H). Save p95 is up 2–3 ms from the folder fsync, off the UI thread. Save All's UI stall went from 44–78 ms to 0.006 ms. `format.time` 7.3 ms p95 (I, budget 16).
+
+## 2026-12-24 — Hardening batch K1: the text model, reloads, line endings, encodings and long lines (ADRs 1110–1115)
+
+- **Reload as an edit** (ZED-01, JB-21; ADR 1110). A clean file another program rewrites is read and diffed off the UI thread (`ide_doc::Reformat`, the formatter's line diff) and applied as one edit.
+  - Every view's cursors, selections and first visible line stay with their code.
+  - Undo returns to the old text, and the tab is then dirty. Redo is clean again (by content, ZED-44).
+  - Over 32 MiB (old and new together) the text is replaced whole, cursors and scroll kept.
+  - Planning a 10k-line reload took 13.2 ms (one line changed) and 3.9 ms (every line), debug build, off the UI thread.
+- **Spurious "changed on disk"** (ZED-26): Covered. A `touch` and an identical rewrite through a rename show no banner and keep unsaved text (the journey's steps 5–6). The formatter never writes the user's file.
+- **CRLF** (VSC-13, JB-14, ZED-10, VIM-05; ADR 1112). `\r\n` stays in the text.
+  - In the editor, an edit whose inserted bytes hold the other kind of line break is undone and redone converted, as one undo step. This covers Enter, paste, snippets, completions and code actions. Typing pays one substring test.
+  - Vim's motions treat the pair as one break, so `$x`, `A`, `J`, `o`, `O`, `p`, `cc` and `:s` are right.
+  - Refactorings (`ide-refactor` `Edits::apply`, and the cursor target), Replace in Files (`ide-search`) and generators (`ide-mix` capture, for all-CRLF files) convert their own text. `ide-hex` and the formatter already did.
+- **Encodings** (VSC-25, JB-35, ZED-42; ADR 1113): still UTF-8 only.
+  - `ide_doc::NotText` names what a file is for the notice: UTF-16 or UTF-32 by BOM, or invalid UTF-8 (read-only, as before); NUL bytes ("may be binary", editable).
+  - New tests: a BOM through edit, save, reload and recovery; é and 😀 across the 256 KiB write buffer; undo of multi-byte text. All of them passed on main (Immune or Covered).
+- **Long lines** (VSC-07, JB-07, ZED-07, VIM-14; ADR 1114). `IRIDIS_PERF_EDIT_LONG=<bytes>` puts a long line where the benchmark types, and times Compare with Disk on it.
+  - **Typing** is linear in the line, the same on main: work p95 8.9 / 14.5 / 18.0 ms at 250 KB / 1 MB / 2 MB. The growth is all in gpui-base's draw.
+  - **Vim** costs the same on as off.
+  - **Highlighting** (gpui-base, over 10,000 bytes) and **search previews** (256 bytes) were already capped.
+  - **The diff view was Exposed.** gpui-component shapes the widest lines whole, which stalled the UI thread for 234 ms / 903 ms / 1,685 ms. Lines over 10,000 bytes are now shown shortened, with a header note; Copy as Patch and staging keep the whole lines. The stall is now 17.6 ms at 1 MB and 19.3 ms at 2 MB.
+  - A budget and fixture are proposed in the ADR, for the lead.
+- **Recovery over a changed file** (VSC-17; ADR 1115). Restore applies the snapshot as one undoable edit, cursor kept. When the file changed since the snapshot, the tab gets the changed-on-disk banner (Compare, Reload, Keep mine) and a save asks first.
+  - ZED-14: a hand-written `iridis-recovery 1` snapshot is pinned by a test.
+  - VSC-26: Immune (there are no untitled tabs).
+  - ZED-41: Immune (the `mix format` fallback writes a file).
+- **Tests that failed on main and pass now:**
+  - Journey `reload-keeps-undo`. Main: "the reload moved the cursor: line Some(1), want 33".
+  - Journey `crlf-line-endings`. Main: the pasted lines stayed LF.
+  - Crash case `mid-edit-changed-on-disk`. Main: no conflict banner, so a save would have overwritten the change.
+  - `vim::tests::crlf_files_keep_their_line_endings`. Main: at least 47 of 84 runs wrong.
+  - `ide-search` `a_multi_line_replacement_takes_each_files_line_ending`, `ide-refactor` `extract_function_in_a_crlf_file_keeps_crlf` and `ide-mix` `a_generator_edit_of_a_crlf_file_adds_crlf_lines`. Each left bare LFs on main.
+  - Perf: Compare on a 1 MB line stalled the UI thread for 903 ms on main.
+  - Per-class verdicts: `docs/testing/issue-mining/README.md`.
+- **Perf:**
+  - **`edit.input`, plain.** Paired and alternating release runs of main a16dc59 and the branch: 10k lines, llvmpipe under Xvfb in `iridis-linux-run:spike`. `input_work_frames_p95` was 0.40 / 0.39 / 0.39 on main and 0.40 / 0.39 / 0.38 on the branch, at load 3.6–12.0. 0 lost frames.
+  - **A 1 MB line.** 16.60 / 16.79 ms on main and 16.64 / 16.22 ms on the branch, at load 1.3–3.0; with Vim on, 16.86 / 15.37 against 16.40 / 16.15.
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (46); xtask tests (81); `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`.
+  - Workspace tests without ide-ui: 1,229 passed, 0 failed, 132 ignored (main 1,218).
+  - Gated Elixir suites: `ide-refactor --test mix` (4) and `ide-mix --test generators` (3).
+  - ide-ui clippy, with and without the driver feature, and tests in Docker: 319 passed, 2 ignored (main 310).
+  - Journeys and crash cases, `check-macos`, and Windows xwin clippy: see the batch report.
+- **ADRs:** 1110 (reload as an edit), 1112 (line endings), 1113 (encodings), 1114 (long lines; budget and fixture proposed), 1115 (restore over a changed file). 1111 is unused. No protected files changed.
+- **B-02 open items after hardening K1** (the text model):
+  - **Not done:**
+    - Typing at the end of a line of 2 MB or more takes a little over a frame. gpui-base re-indexes the whole line on each edit to it.
+    - In the diff view, a change past the 10,000th character of a line isn't visible; Copy as Patch has it.
+    - There is no command to change a file's line endings, and no line-ending indicator in the status bar.
+    - Files that aren't UTF-8 open read-only; there is no Reopen with Encoding. A UTF-16 file without a BOM opens editable, as text with NUL bytes, with a "may be binary" notice.
+    - A reload of a file over 32 MiB (old and new text together) replaces the text whole: Undo can't go back past it.
+- **Mac and Windows checks for the founder:** "Line endings, reloads and recovery" in `docs/demo/README-windows.md` (`core.autocrlf=true` with Enter, paste and Vim keys; reload; restore over a changed file; a UTF-16 file) and `README-macos.md` (reload with Cmd+Z and Cmd+Shift+Z; a CRLF file; restore over a changed file).

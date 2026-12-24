@@ -41,6 +41,14 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ## Open items by feature
 
+### Editor integration [B-02]
+
+- Typing at the end of a line of 2 MB or more takes a little over a frame. gpui-base re-indexes the whole line on each edit to it.
+- In the diff view, a change past the 10,000th character of a line isn't visible; Copy as Patch has it.
+- There is no command to change a file's line endings, and no line-ending indicator in the status bar.
+- Files that aren't UTF-8 open read-only; there is no Reopen with Encoding. A UTF-16 file without a BOM opens editable, as text with NUL bytes, with a "may be binary" notice.
+- A reload of a file over 32 MiB (old and new text together) replaces the text whole: Undo can't go back past it.
+
 ### Workspace walk and file tree [B-03]
 
 - Redo of an Undo in Files (Ctrl+Shift+Z there does nothing).
