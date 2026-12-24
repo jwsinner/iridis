@@ -410,9 +410,11 @@ mod tests {
         assert!(got.contains("Parallels"), "{got}");
     }
 
+    #[cfg(target_os = "linux")]
     const MOUNTS: &str = "sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\n\
         /dev/sda1 / ext4 rw,relatime 0 0\n";
 
+    #[cfg(target_os = "linux")]
     fn mounts(proc_opts: &str) -> String {
         [MOUNTS, "proc /proc proc ", proc_opts, " 0 0\n"].concat()
     }

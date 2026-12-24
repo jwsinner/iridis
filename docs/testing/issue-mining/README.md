@@ -166,6 +166,17 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | JB-25 (folders of nested repositories) | Exposed (`.worktrees/b` where git lists `.worktrees/`), fixed (ADR 1162) | `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` |
 | ELS-10 (concurrent PLT builds) | Exposed (two first runs built the shared PLTs at once, into the same files), fixed for Iridis's own runs (ADR 1163); a terminal `mix dialyzer` is not covered | `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on`; gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once` |
 
+### Batch W verdicts (review of batches P and S)
+Every finding was verified first, and each was Exposed. "Main" is main's code with only this branch's test hooks (the probe's disk-read counts, the slow-read file, the journey steps).
+
+| Finding | Verdict after batch W | Test |
+|---|---|---|
+| W-1 (a reload that lost a race reads again without limit; reads pile up under a file that keeps changing) | Exposed, fixed (ADR 1240) | journey `reload-keeps-undo` step 10 (main: "6 in flight at once", 53 started in 5 s; branch: at most 1, 13 started) |
+| W-2 (`ERL_CRASH_DUMP_SECONDS=0` on Mix tasks the user picks) | Exposed, fixed (ADR 1241) | `jobs::tests::unix::user_chosen_mix_tasks_keep_the_crash_dump_and_tooling_writes_none` (main: `Task("test")`, left `Some(Some("0"))`, right `None`) |
+| W-3 (each Open Settings click and settings change parks an executor thread on a lock that never frees) | Exposed, fixed (ADR 1242) | journey `reload-keeps-undo` step 8 (main: "background work stopped while Open Settings File and zoom waited for the settings lock", with 18 extra clicks, and with the 20 zoom steps alone); `settings::tests::changes_wait_for_the_lock_on_one_thread_and_land_in_order` |
+| W-4 (quick zoom steps written in any order) | Exposed by reading and in a model of main's pipeline (200 of 200 rounds wrong with the lock held); the journey's one run on main kept the last; fixed by construction (ADR 1242) | journey `reload-keeps-undo` step 8 (the file holds the last of 20 steps); the settings test above |
+| W-5 (Parallels `prl_fs`, `/proc` with `hidepid`) | Exposed, fixed (ADR 1243) | `unseen::tests::parallels_shared_folders_are_shared` (main: `prl_fs` unknown), `unseen::tests::proc_hiding_other_users_processes_is_a_place_with_unseen_programs` (main: "hidepid=2: not detected") |
+
 ### Batch S verdicts (review of batch Q)
 Every finding was verified first and each was Exposed; each test below failed on main (main's code with only this branch's test hooks where the test needs them).
 

@@ -1647,6 +1647,27 @@ tests and journeys; these checks need a Mac.
    Kill Iridis (`kill -9`), start it again with the same variable: the recovery dialog offers
    the text, and Restore puts it back.
 
+## Review of batches P and S (hardening W)
+
+Batch W fixed the review of batches P and S (ADRs 1240–1243). Linux runs everything in
+tests and journeys; these checks need a Mac.
+
+1. **A file another program keeps rewriting.** Open a project and a file in it, say
+   `notes.txt`, unedited. In Terminal rewrite it for 20 s:
+   `for i in $(seq 2000); do { seq 3000; echo "rewrite $i"; } > notes.txt; sleep 0.01; done`.
+   Iridis keeps drawing and typing in another tab stays smooth; Activity Monitor shows its
+   memory steady; when the loop ends the tab ends in `rewrite 2000`, not dirty.
+2. **Settings locked by another Iridis.** Hold the lock for 60 s as in "Review of batch Q"
+   step 2 (`time.sleep(60)`). Press ⌘, about 20 times, then ⌘= eight times and ⌘- four times.
+   The window keeps drawing; after a second the status bar says it is waiting for another
+   Iridis to finish with the settings; a file changed by another program meanwhile still
+   reloads. When the lock is free the settings file opens once, with `editor.font_size 17`
+   (13 + 8 − 4). ⌘0 resets it.
+3. **Parallels shared folders (if you use Parallels).** In a Linux VM under Parallels, run the
+   Linux build of Iridis on a repository in a shared folder (`/media/psf/...`) and
+   `touch .git/index.lock`. **Git: Remove Stale Index Lock** keeps the lock, and the message
+   says the repository is on a shared drive.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:
