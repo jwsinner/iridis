@@ -358,31 +358,71 @@ impl Repo {
         if is_binary(data) {
             return Ok(BaseRead::Binary);
         }
-        let (mut pipeline, _index) = repo.filter_pipeline(None)?;
-        let converted = pipeline.convert_to_worktree(data, rel.as_bstr(), Default::default())?;
-        let bytes: Vec<u8> = match converted {
-            gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Unchanged(b) => b.to_vec(),
-            gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Buffer(b) => b.to_vec(),
-            gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Process(mut p) => {
-                // Only reachable when filter drivers are allowed.
-                let mut out = Vec::new();
-                if let gix::filter::plumbing::driver::apply::MaybeDelayed::Immediate(r) = &mut p {
-                    std::io::Read::read_to_end(r, &mut out)
-                        .map_err(|e| GitError::new(e.to_string()))?;
-                } else {
-                    return Ok(BaseRead::Binary);
+        let (mut pipeline, index) = repo.filter_pipeline(None)?;
+        let bytes: Vec<u8> =
+            match pipeline.convert_to_worktree(data, rel.as_bstr(), Default::default())? {
+                gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Unchanged(b) => {
+                    b.to_vec()
                 }
-                out
-            }
-        };
+                gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Buffer(b) => {
+                    b.to_vec()
+                }
+                gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Process(mut p) => {
+                    // Only reachable when filter drivers are allowed.
+                    let mut out = Vec::new();
+                    if let gix::filter::plumbing::driver::apply::MaybeDelayed::Immediate(r) = &mut p
+                    {
+                        std::io::Read::read_to_end(r, &mut out)
+                            .map_err(|e| GitError::new(e.to_string()))?;
+                    } else {
+                        return Ok(BaseRead::Binary);
+                    }
+                    out
+                }
+            };
         let (bytes, bom) = match bytes.strip_prefix(b"\xEF\xBB\xBF") {
             Some(rest) => (rest.to_vec(), true),
             None => (bytes, false),
         };
+        // Whether git puts a LF and a CRLF text in the same form for this path: then the
+        // markers compare lines whatever their endings, as `git diff` does (ADR 1138).
+        let to_git = |p: &mut gix::filter::Pipeline<'_>, text: &[u8]| -> Option<Vec<u8>> {
+            use gix::filter::plumbing::pipeline::convert::ToGitOutcome;
+            let path = gix::path::from_bstr(rel.as_bstr()).ok()?.into_owned();
+            match p.convert_to_git(text, &path, &index).ok()? {
+                ToGitOutcome::Unchanged(_) => Some(text.to_vec()),
+                ToGitOutcome::Buffer(b) => Some(b.to_vec()),
+                ToGitOutcome::Process(_) => None,
+            }
+        };
+        let probe = |p: &mut gix::filter::Pipeline<'_>, text: &[u8]| -> Option<Vec<u8>> {
+            use gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome;
+            let clean = to_git(p, text)?;
+            match p
+                .convert_to_worktree(&clean, rel.as_bstr(), Default::default())
+                .ok()?
+            {
+                ToWorktreeOutcome::Unchanged(b) | ToWorktreeOutcome::Buffer(b) => Some(b.to_vec()),
+                ToWorktreeOutcome::Process(_) => None,
+            }
+        };
+        let lf = probe(&mut pipeline, b"a\nb\n");
+        let mut eol_blind = lf.is_some() && lf == probe(&mut pipeline, b"a\r\nb\r\n");
+        if eol_blind {
+            // git's "safer autocrlf": with automatic conversion (`text=auto`, or
+            // `core.autocrlf` and no `text` attribute) a file whose index blob has a CR is
+            // not converted (ADR 1120). Automatic conversion also leaves a text with a
+            // lone CR alone, which tells it from an explicit `text` or `eol`.
+            let lone = b"a\rb\r\n";
+            let auto = to_git(&mut pipeline, lone).is_some_and(|f| f == lone);
+            if auto && self.index_blob_has_cr(rel.as_bstr()) {
+                eol_blind = false;
+            }
+        }
         Ok(BaseRead::Text(Base {
             id,
             side,
-            lines: Arc::new(BaseLines::new(Arc::from(bytes))),
+            lines: Arc::new(BaseLines::with_eol(Arc::from(bytes), eol_blind)),
             bom,
         }))
     }

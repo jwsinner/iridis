@@ -171,19 +171,33 @@ pub struct BaseLines {
     bytes: Arc<[u8]>,
     starts: Vec<u32>,
     hashes: Vec<u64>,
+    /// git converts this path's line endings, so `\r\n` and `\n` end a line alike (ADR 1138).
+    eol_blind: bool,
 }
 
 impl BaseLines {
     /// Splits `bytes` (worktree form: what the file would contain if checked out, without a
     /// UTF-8 byte order mark, as ide-doc holds text).
     pub fn new(bytes: Arc<[u8]>) -> BaseLines {
+        BaseLines::with_eol(bytes, false)
+    }
+
+    /// [`BaseLines::new`] for a path git converts line endings for (`eol_blind`): a buffer
+    /// with the other endings differs from it only where `git diff` says (ADR 1138).
+    pub fn with_eol(bytes: Arc<[u8]>, eol_blind: bool) -> BaseLines {
         let (mut hashes, mut starts) = (Vec::new(), Vec::new());
-        split_bytes(&bytes, &mut hashes, &mut starts);
+        split_bytes(&bytes, &mut hashes, &mut starts, eol_blind);
         BaseLines {
             bytes,
             starts,
             hashes,
+            eol_blind,
         }
+    }
+
+    /// Whether `\r\n` and `\n` end a line alike.
+    pub fn eol_blind(&self) -> bool {
+        self.eol_blind
     }
 
     /// Number of lines.
@@ -272,7 +286,7 @@ impl LineMarkers {
         let n = rope_lines(text);
         self.rows.clear();
         self.rows.resize(n, 0);
-        hash_rope_lines(text, 0, &mut self.rows);
+        hash_rope_lines(text, 0, &mut self.rows, self.base.eol_blind);
         self.len_bytes = text.len();
         self.hunks.clear();
         histogram(&self.base.hashes, &self.rows, &mut self.hunks);
@@ -377,7 +391,12 @@ impl LineMarkers {
             self.rows.copy_within(old_end..old_n, new_end);
             self.rows.truncate((old_n as isize + grow) as usize);
         }
-        hash_rope_lines(text, first, &mut self.rows[first..new_end]);
+        hash_rope_lines(
+            text,
+            first,
+            &mut self.rows[first..new_end],
+            self.base.eol_blind,
+        );
     }
 
     /// Re-diffs the window around old rows `[first, old_end)` (now `[first, new_end)`).
