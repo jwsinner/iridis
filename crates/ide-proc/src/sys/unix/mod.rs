@@ -670,9 +670,12 @@ pub(crate) fn pty_runs_a_command(
 }
 
 /// Whether a process named `name` (Linux `comm`, cut at 15 bytes; macOS `pbi_name`, cut
-/// at 32) runs the program whose file name is `program`.
+/// at 32) runs the program whose file name is `program`. Nix's wrappers (`makeWrapper`,
+/// `wrapProgram`) `exec` the real binary as `.<program>-wrapped`: that is the program
+/// itself, not a command run in its place (ADR 1284).
 fn same_program(name: &[u8], program: &[u8]) -> bool {
-    name == program || (name.len() >= 15 && program.starts_with(name))
+    let named = |full: &[u8]| name == full || (name.len() >= 15 && full.starts_with(name));
+    named(program) || named(&[b".", program, b"-wrapped"].concat())
 }
 
 /// `RLIMIT_NOFILE`'s soft limit up to `want` (or the hard limit). See
@@ -716,5 +719,16 @@ mod program_name_tests {
         assert!(!same_program(b"sleep", b"bash"));
         assert!(same_program(b"a-very-long-she", b"a-very-long-shell-name"));
         assert!(!same_program(b"short", b"shorter"));
+    }
+
+    /// ADR 1284: a Nix wrapper's real binary is the program itself.
+    #[test]
+    fn a_nix_wrapped_binary_is_its_program() {
+        assert!(same_program(b".zsh-wrapped", b"zsh"));
+        // Cut at 15 bytes, as `comm` is.
+        assert!(same_program(b".nushell-wrappe", b"nushell"));
+        assert!(!same_program(b".zsh-wrapped", b"bash"));
+        assert!(!same_program(b"zsh-wrapped", b"zsh"));
+        assert!(!same_program(b".sleep-wrapped", b"zsh"));
     }
 }
