@@ -598,6 +598,18 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
         "y",
         "<CR>",
         "<Esc>",
+        // Hardening Z (ADRs 1270, 1272): an input method's commits (`⌨`, see below) of
+        // clusters of several characters, in Replace mode too, and next to matching text.
+        "R",
+        "⌨👨\u{200d}👩\u{200d}👧",
+        "⌨👍🏽",
+        "⌨🇩🇪",
+        "⌨e\u{301}",
+        "⌨漢字",
+        "⌨é",
+        "⌨a",
+        "Rx\u{301}<BS><Esc>",
+        "R🇫🇷<BS>",
     ];
     // An IDE edit (a format, a reload, a code action), in the file's own line ending as
     // those edits arrive.
@@ -635,6 +647,8 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                     let nl = if crlf { "\r\n" } else { "\n" };
                     let (r, t) = outside(k, &s.text.to_string(), s.cursor, nl);
                     s.outside_edit(r, &t);
+                } else if let Some(text) = k.strip_prefix('⌨') {
+                    s.commit_text(text);
                 } else {
                     s.keys(k);
                 }

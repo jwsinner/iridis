@@ -41,6 +41,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | V: findings of batch P's soak and the lead's checks (Refresh Project, focus, Expert cache) | ELS-10 (shared cache) and two unclassed findings | Merged (ADRs 1230–1232); verdicts below; Mac and Windows checks in the demo READMEs |
 | X: the other ways of leaving a folder, and two findings of the review of W and V | No catalogued class (data loss on leaving a folder) | Merged (ADRs 1250–1252); verdicts below; Mac and Windows checks in the demo READMEs |
 | Y: review of batches W and V (the Expert engine lock, engine failed, settings writes, focus on an undrawn view, `/proc` reads) | No catalogued class: five review findings and the lead's `new-project` failure | Merged (ADRs 1260–1264); verdicts below; Mac and Windows checks in the demo READMEs |
+| Z: review of batch U (Replace mode and clusters, own/skipped edit order, IME commit placement, input during sliced runs, Replace composition) | VIM-11, VIM-04, VIM-02 reopened by the review (5 findings), and one more its tests found | Merged (ADRs 1270–1274); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -244,6 +245,22 @@ branch's hooks) and passes now.
 | A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
 | Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
 
+### Batch Z verdicts
+A read-only review of batch U found 5 defects; writing their tests found one more. Each of the
+first four, and the sixth, was confirmed by a test that failed on main 148ed63 and passes now;
+the fifth is platform-only and was confirmed by reading gpui-fast's macOS input code. Tests are
+in `crates/ide-ui/src/vim/tests/hz.rs` unless named otherwise.
+
+| Class | Verdict after batch Z | Test (how it failed on main) |
+|---|---|---|
+| VIM-11, VIM-04 (Replace mode, input methods) | Exposed (a committed cluster of several characters replaced one character each; a typed combining mark too), fixed (ADR 1270) | `replace_mode_takes_a_cluster_of_several_characters_as_one` (main: 48 failed, `ef` for `abcdef` with the family then Backspace); `replace_mode_then_as_many_backspaces_gives_the_text_back` (main: every multi-character input failed) |
+| Marks (`:help mark-motions`), adapter event order | Exposed (`.` of `cw`: marks followed a collapse's undo; mark inside 漢, `` d`a `` panicked), fixed (ADR 1271) | `marks_after_dot_of_cw_in_a_file_with_a_collapse` (main: 4 panicked) |
+| VIM-07, VIM-04 (`.` after an input method's commit) | Exposed (a commit matching the text after the caret was narrowed right of it and dropped from `.` and counts), fixed (ADR 1272) | `dot_and_counts_after_a_commit_next_to_matching_text` (main: 36 of 44 failed, `xa¦bay` for `3i` of `ab`) |
+| VIM-07 (`.` after typing next to matching text; found here) | Exposed (`a` typed before `a` recorded as "replace one with `aa`", so `.` overwrote the next character), fixed (ADR 1272) | same test, "typed" cases (main: `.` on `xy` gave `aay`, not `axy`) |
+| VIM-02 (macros), sliced runs | Exposed (a click mid-run moved where the rest of the run edited; a commit in insert mode went ahead of the macro), fixed (ADR 1273) | journey `vim-mode` click step (main: "the macro went on at the clicked line 16") |
+| VIM-04 (composition in Replace mode) | Plausible on macOS (Enter during a composition reached Vim when no marked text was shown), confirmed by reading `gpui-fast-macos`; Windows and Linux route by their own composition state. Fixed (ADR 1274); Mac and Windows checks | founder steps "Vim Replace mode with an input method (hardening Z)" |
+| Standing defence | The fuzz test also commits clusters (ZWJ family, skin tone, flag, accent, CJK, `a`, `é`), in Replace mode too | `hr::random_keys_over_hard_texts_never_panic_or_split_a_cluster` |
+
 ### Batch U verdicts
 The review of batch R found 7 bugs; the Vim test simulator, made to send edits in the app's
 order (ADR 1220), found 4 more. Each was confirmed by a test that failed on main 49924b6
@@ -302,6 +319,7 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
   - On a German layout in Vim normal mode: `f{`, `di[`, `@a`, and the dead key `^`.
   - Option characters typed in IEx.
   - The Pinyin input method in normal mode.
+  - Vim Replace mode with Pinyin and with the Character Viewer: the composition shows while typing, a commit replaces one character per character it gives, Backspace gives the text back, and Enter during a composition only confirms it (batch Z, ADR 1274).
 - **System behaviour:**
   - Clipboard privacy set to "Ask", then `p`.
   - Sleep and wake with the app open.
@@ -321,6 +339,7 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
   - AltGr `{ [ @` in normal mode and in the terminal.
   - Alt+Shift+8 in the terminal (`cat -v` shows `^[*`) and Alt+Shift+8 in Vim normal mode with `nmap <M-*> dd` in keymap.txt (batch R, ADR 1197).
   - The Microsoft IME.
+  - Vim Replace mode with the Microsoft Pinyin IME and the emoji panel (Win+.): the composition shows while typing, a commit replaces one character per character it gives, and Backspace gives the text back (batch Z, ADR 1274).
 - **Files and git:**
   - A checkout with git `autocrlf=true`, then the Vim-mode journey and Enter.
   - With `autocrlf=true`, change two lines far apart and stage one hunk from CHANGES: one line staged (batch L, ADR 1120).

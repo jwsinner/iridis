@@ -840,6 +840,12 @@ impl Vim {
         });
     }
 
+    /// Whether a macro's, `.`'s or a mapping's keys are still queued (a run a click stops;
+    /// ADR 1273).
+    pub fn replay_queued(&self) -> bool {
+        self.queue.iter().any(|i| i.replay || i.mapped)
+    }
+
     /// Whether the engine takes this key in the mode it is in. Keys it leaves alone go to
     /// the IDE untouched: Cmd and Alt chords, function keys, the Ctrl keys normal mode does
     /// not use (Ctrl+S, Ctrl+P, Ctrl+Shift+P …), and Esc with nothing to cancel (the
@@ -1214,11 +1220,15 @@ impl Vim {
     /// The editor's caret moved by itself (a click, a jump, an undo): adopt it. Returns
     /// effects for the editor (a normal-mode cursor clamped off the line break).
     pub fn sync(&mut self, ctx: &Ctx) -> Vec<Effect> {
-        self.adopt(ctx);
+        self.adopt(ctx, false);
         std::mem::take(&mut self.out)
     }
 
-    fn adopt(&mut self, ctx: &Ctx) {
+    /// `mid_run`: between two keys of one run. There an insert's or Replace mode's own caret
+    /// may lie inside a cluster for a moment: the first half of a flag an input method commits
+    /// pairs with the regional indicator after it until the second half comes (hardening Z,
+    /// ADR 1270). When the keys have run, [`Vim::sync`] snaps it.
+    fn adopt(&mut self, ctx: &Ctx, mid_run: bool) {
         let len = ctx.text.len();
         self.cursor = self.cursor.min(len);
         let t = Text::new(ctx.text);
@@ -1226,7 +1236,11 @@ impl Vim {
         // there (an edit, a mouse click, an engine slip): it goes to the cluster's start
         // (hardening R, ADR 1190). Two byte reads for ASCII text.
         let at = ctx.cursor.min(len);
-        let snapped = if matches!(self.mode, Mode::Cmdline(_)) {
+        let own_typing = mid_run
+            && matches!(self.mode, Mode::Insert | Mode::Replace)
+            && self.expected == Some(ctx.cursor)
+            && ctx.text.is_char_boundary(at);
+        let snapped = if matches!(self.mode, Mode::Cmdline(_)) || own_typing {
             at
         } else {
             t.snap(at)
@@ -1402,7 +1416,7 @@ impl Vim {
         if self.queue.is_empty() && !inp.mapped {
             self.map_depth = 0;
         }
-        self.adopt(ctx);
+        self.adopt(ctx, true);
         // Macro recording takes the keys as typed, once.
         let mut inp = inp;
         if !inp.replay
@@ -3255,26 +3269,60 @@ pub fn visual_selections(
     }
 }
 
-/// The common prefix and suffix of two ropes: `(start, end in a, end in b)` of the part
-/// that differs.
 /// An edit the editor reported over the whole of `before` (gpui-base reports an input
 /// method's change so), narrowed to the span that changed; any other edit as it is. Marks,
 /// jumps and an insert session then follow the commit as they follow typing (hardening U,
 /// ADR 1229). One pass over the text, for whole-text edits only.
+///
+/// Where the change could lie in several places (`é` committed before `é`), it is put where
+/// it ends at `caret`, the editor's caret after the edit, or as near as it can be: that is
+/// where the input method typed. The longest common prefix alone put it right of the caret,
+/// so an insert session took it for an IDE edit after its typing and `.` lost it (hardening
+/// Z, ADR 1272).
 pub fn narrow_edit(
     before: &Rope,
     after: &Rope,
     start: usize,
     old_end: usize,
     new_end: usize,
+    caret: usize,
 ) -> (usize, usize, usize) {
     if start == 0 && old_end == before.len() && new_end == after.len() && old_end > 0 {
-        diff(before, after)
+        slide_left(before, after, diff(before, after), |_, _, eb| eb > caret)
     } else {
         (start, old_end, new_end)
     }
 }
 
+/// `(s, ea, eb)`, a change of `a[s..ea]` into `b[s..eb]` after a common prefix, moved left
+/// one character at a time while `go` holds and the moved change gives the same text: the
+/// character before it ends both spans (or a span is empty). [`diff`] puts a change as far
+/// right as it can; inserting `t` into `the tea` before `tea` is also inserting it after
+/// that `t`. O(1) per character moved (hardening Z, ADR 1272).
+pub(super) fn slide_left(
+    a: &Rope,
+    b: &Rope,
+    (mut s, mut ea, mut eb): (usize, usize, usize),
+    go: impl Fn(usize, usize, usize) -> bool,
+) -> (usize, usize, usize) {
+    while s > 0 && (ea > s || eb > s) && go(s, ea, eb) {
+        let Some(c) = a.chars_at(s).prev() else {
+            break;
+        };
+        let ends_with_c = |r: &Rope, e: usize| e == s || r.chars_at(e).prev() == Some(c);
+        if !ends_with_c(a, ea) || !ends_with_c(b, eb) {
+            break;
+        }
+        let n = c.len_utf8();
+        s -= n;
+        ea -= n;
+        eb -= n;
+    }
+    (s, ea, eb)
+}
+
+/// The common prefix and suffix of two ropes: `(start, end in a, end in b)` of the part
+/// that differs.
 pub fn diff(a: &Rope, b: &Rope) -> (usize, usize, usize) {
     let mut ia = a.bytes();
     let mut ib = b.bytes();

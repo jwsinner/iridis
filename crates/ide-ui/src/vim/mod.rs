@@ -4,6 +4,7 @@
 
 mod cmdline;
 pub mod engine;
+pub mod events;
 mod ex;
 mod indent;
 mod insert;

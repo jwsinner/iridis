@@ -93,10 +93,9 @@ struct Sim {
     bad_cursors: Vec<String>,
     /// Events and deferred keystrokes not yet delivered (ADR 1220).
     queued: VecDeque<Queued>,
-    /// The adapter's counters (`vim_keys::VimKeys`): edits applied from the engine's effects
-    /// whose events have not arrived, and events to pass over (a collapse's undos).
-    own_edits: usize,
-    skip_edits: usize,
+    /// The adapter's queue (`vim_keys::VimKeys`): the events still to come from the engine's
+    /// own edits and from a collapse's or the line-ending check's, in order (ADR 1271).
+    expect: super::events::Expect,
 }
 
 /// Whether `c` is a grapheme cluster boundary of `s` (UAX #29, extended clusters: `\r\n`
@@ -135,8 +134,7 @@ impl Sim {
             steps: 0,
             bad_cursors: Vec::new(),
             queued: VecDeque::new(),
-            own_edits: 0,
-            skip_edits: 0,
+            expect: Default::default(),
         }
     }
 
@@ -207,7 +205,7 @@ impl Sim {
     }
 
     /// The app's effect flush when an update ends: each editor event reaches the adapter
-    /// (`vim_keys::vim_observed`, with its counters) and then the line-ending check
+    /// (`vim_keys::vim_observed`, with its queue of expected events) and then the line-ending check
     /// (`Editors::on_edits`); a keystroke the adapter deferred reaches the editor in its turn.
     fn deliver(&mut self) {
         let mut n = 0;
@@ -217,16 +215,17 @@ impl Sim {
             match q {
                 Queued::Key(k) => self.type_native(k),
                 Queued::Edit(ev) => {
-                    if self.skip_edits > 0 {
-                        self.skip_edits -= 1;
-                    } else {
-                        let ours = self.own_edits > 0;
-                        if ours {
-                            self.own_edits -= 1;
-                        }
+                    let next = self.expect.next();
+                    if next != Some(super::events::Expected::Skip) {
+                        let ours = next == Some(super::events::Expected::Own);
                         // As the adapter narrows an input method's whole-text edit.
                         let (s, oe, ne) = crate::vim::narrow_edit(
-                            &ev.before, &ev.after, ev.start, ev.old_end, ev.new_end,
+                            &ev.before,
+                            &ev.after,
+                            ev.start,
+                            ev.old_end,
+                            ev.new_end,
+                            self.cursor,
                         );
                         self.vim.observed_edit(1, s, oe, ne, ours, &ev.after);
                     }
@@ -258,7 +257,7 @@ impl Sim {
             if self.text != ev.after {
                 self.redo_one();
                 if self.text == ev.after {
-                    self.skip_edits += 2;
+                    self.expect.skip(2);
                 }
             }
             self.cursor = caret;
@@ -270,7 +269,7 @@ impl Sim {
         let (range, text) = c.replacement(&ev.before, nl);
         self.edit_text(range, &text);
         self.cursor = crate::editor::map_offset(caret, c.s, c.eb, &fin, nl);
-        self.skip_edits += 2;
+        self.expect.skip(2);
         for at in crate::editor::conversion_fixes(&fin[c.s..c.eb], c.s, nl) {
             self.vim.observed_line_ending(1, at, true);
         }
@@ -366,6 +365,8 @@ impl Sim {
     }
 
     fn press(&mut self, k: Key) {
+        // As the adapter forgets events that never came when a key arrives (ADR 1271).
+        self.expect.clear();
         if self.native && self.vim.passthrough(k, &self.text) {
             // The editor types it, and its event arrives when the keystroke is over.
             self.type_native(k);
@@ -480,7 +481,7 @@ impl Sim {
                 }
                 self.push_undo();
                 self.typing = false;
-                self.own_edits += 1;
+                self.expect.own();
                 self.edit_text(range, &text);
             }
             Effect::Cursor(c) => {
@@ -519,7 +520,7 @@ impl Sim {
                     let (s, ea, eb) = diff(&before, &fin);
                     let new = fin.to_string()[s..eb].to_owned();
                     self.push_undo();
-                    self.skip_edits += n + 1;
+                    self.expect.skip(n + 1);
                     self.edit_text(s..ea, &new);
                     self.cursor = fin_cursor;
                 } else {
@@ -527,7 +528,7 @@ impl Sim {
                     for _ in 0..n {
                         self.redo_one();
                     }
-                    self.skip_edits += 2 * n;
+                    self.expect.skip(2 * n);
                 }
             }
             Effect::Undo(n) => {
@@ -1874,3 +1875,6 @@ mod hr;
 
 /// Hardening batch U (ADRs 1220-1229).
 mod hu;
+
+/// Hardening batch Z (ADRs 1270-1279).
+mod hz;

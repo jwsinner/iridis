@@ -1722,6 +1722,8 @@ impl Editors {
                 .min_h_0()
                 .relative()
                 .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    // A click stops a sliced Vim run first, where it was (ADR 1273).
+                    this.vim_pointer_down(window, cx);
                     let taken = match ev.button {
                         MouseButton::Left => this.gutter_press(ev, cx),
                         MouseButton::Right => {

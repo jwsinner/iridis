@@ -39,7 +39,15 @@ fn record_span(
     after: &Rope,
     start: usize,
 ) -> (InsertRecord, std::ops::Range<usize>) {
-    let (s, ea, eb) = super::engine::diff(before, after);
+    // A change that could lie in several places is taken where typing began: `a` typed
+    // before `a` is an insertion there, not a change of the `a` after it (hardening Z, ADR
+    // 1272).
+    let (s, ea, eb) = super::engine::slide_left(
+        before,
+        after,
+        super::engine::diff(before, after),
+        |s, _, _| s > start,
+    );
     if s == ea && s == eb {
         return (InsertRecord::default(), start..start);
     }
@@ -164,6 +172,26 @@ impl InsertSession {
         self.at_start = Some(now.clone());
         self.typed = Typed::at(self.start);
     }
+}
+
+/// How many grapheme clusters `text` adds when put in at `at`: its own, less one when its
+/// first character joins the cluster before `at` on the line (`e` then U+0301, 👍 then 🏽,
+/// 🇩 then 🇪). Replace mode keeps one entry per cluster to put back on Backspace, which
+/// takes a whole cluster (hardening Z, ADR 1270). A few bytes read; ASCII after ASCII
+/// never joins.
+pub(super) fn new_clusters(t: &Text, at: usize, text: &str) -> usize {
+    let own = super::text::str_clusters(text);
+    let l = t.line_of(at);
+    if at <= t.line_start(l) || text.is_empty() {
+        return own;
+    }
+    let p = t.prev(at);
+    if text.as_bytes()[0].is_ascii() && at - p == 1 {
+        return own;
+    }
+    let mut joined = t.slice(p..at);
+    joined.push_str(text);
+    super::text::str_clusters(&joined).saturating_sub(1)
 }
 
 /// An unmodified cursor key in insert mode: it starts a new undo step
@@ -424,7 +452,13 @@ impl Vim {
         let plain = !k.ctrl && !k.alt && !k.cmd;
         match k.code {
             Code::Char(c) if plain => {
-                if self.mode == Mode::Replace {
+                // A character that joins the cluster before the caret (a combining mark, a
+                // ZWJ, a skin tone, a flag's second half: an input method commits a cluster
+                // one character at a time) replaces nothing: that cluster's entry covers it
+                // (hardening Z, ADR 1270).
+                if self.mode == Mode::Replace
+                    && new_clusters(&t, self.cursor, c.encode_utf8(&mut [0; 4])) > 0
+                {
                     let l = t.line_of(self.cursor);
                     if self.cursor < t.line_end(l) {
                         let r = self.cursor..t.next(self.cursor);
@@ -557,13 +591,13 @@ impl Vim {
         if text.is_empty() {
             return;
         }
-        if self.mode == Mode::Replace
-            && let Some(s) = &mut self.insert
-        {
-            let n = super::text::str_clusters(text);
-            s.replaced.extend(std::iter::repeat_n(None, n));
-        }
         let at = self.cursor.min(ctx.text.len());
+        if self.mode == Mode::Replace {
+            let n = new_clusters(&Text::new(ctx.text), at, text);
+            if let Some(s) = &mut self.insert {
+                s.replaced.extend(std::iter::repeat_n(None, n));
+            }
+        }
         self.edit(ctx, at..at, text.to_owned());
         self.cursor = at + text.len();
         self.expected = Some(self.cursor);

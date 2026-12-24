@@ -17,7 +17,10 @@
 //!   the case for `false`), so with an input method on, `j` still moves on macOS.
 //!
 //! In Replace mode text an input method or a dead key commits goes to the engine as keys
-//! too, so it replaces characters as typed keys do (hardening U, ADR 1227). In insert mode
+//! too, so it replaces characters as typed keys do (hardening U, ADR 1227). Its composition
+//! is shown in the buffer as in insert mode, and taken out again when it is committed, so
+//! the platform knows text is being composed: macOS sends Enter to the input method, not to
+//! Vim, only while the editor reports marked text (hardening Z, ADR 1274). In insert mode
 //! it hands everything on unchanged (until the next frame drops it).
 
 use std::cell::Cell;
@@ -39,7 +42,7 @@ pub(super) enum TextRoute {
     #[default]
     Editor,
     /// Replace mode: committed text is keys for the engine, which replaces characters with
-    /// it; input methods compose as usual.
+    /// it; input methods compose as usual, the composition shown in the buffer until then.
     Replace,
     /// Normal or visual mode: keys for the engine; input methods after key handling.
     Keys,
@@ -58,6 +61,24 @@ pub(super) struct VimInput {
 impl VimInput {
     fn keys(&self) -> bool {
         self.route.get() != TextRoute::Editor
+    }
+
+    /// Takes a composition shown in the buffer out again, without an edit event (gpui-base
+    /// reports marked text to nobody; the text is as it was before the composition). Returns
+    /// the composed text.
+    fn drop_composition(&mut self, window: &mut Window, cx: &mut App) -> Option<String> {
+        let marked = self.inner.marked_text_range(window, cx)?;
+        let text = self.inner.text_for_range(marked, &mut None, window, cx);
+        self.inner
+            .replace_and_mark_text_in_range(None, "", None, window, cx);
+        self.inner.unmark_text(window, cx);
+        text
+    }
+
+    fn to_engine(&self, text: &str, window: &mut Window, cx: &mut App) {
+        if let Some(e) = self.editors.upgrade() {
+            e.update(cx, |e, cx| e.vim_text_input(text, window, cx));
+        }
     }
 }
 
@@ -99,9 +120,9 @@ impl InputHandler for VimInput {
                 .replace_text_in_range(replacement_range, text, window, cx);
             return;
         }
-        if let Some(e) = self.editors.upgrade() {
-            e.update(cx, |e, cx| e.vim_text_input(text, window, cx));
-        }
+        // Replace mode's composition goes before its commit replaces as keys (ADR 1274).
+        self.drop_composition(window, cx);
+        self.to_engine(text, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -112,9 +133,9 @@ impl InputHandler for VimInput {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.keys() {
-            // A composition outside insert mode: nothing in the buffer; its commit comes
-            // as keys.
+        if self.keys() && self.route.get() != TextRoute::Replace {
+            // A composition in normal mode or on the command line: nothing in the buffer;
+            // its commit comes as keys.
             return;
         }
         self.inner.replace_and_mark_text_in_range(
@@ -127,6 +148,17 @@ impl InputHandler for VimInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+        if self.route.get() == TextRoute::Replace {
+            // The platform ends a composition keeping its text (a click, a focus change):
+            // in Replace mode that text is committed, as keys (ADR 1274).
+            match self.drop_composition(window, cx) {
+                Some(text) if !text.is_empty() => self.to_engine(&text, window, cx),
+                Some(_) => {}
+                // A composition taken back to nothing still has its undo group to close.
+                None => self.inner.unmark_text(window, cx),
+            }
+            return;
+        }
         self.inner.unmark_text(window, cx);
     }
 

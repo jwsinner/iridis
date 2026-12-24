@@ -1198,7 +1198,7 @@ impl Editors {
             return;
         };
         // Vim's marks and insert session follow the edit; it reads the text before it.
-        self.vim_observed(state, &before, ev);
+        self.vim_observed(state, &before, ev, cx);
         let tab = &mut self.tabs[ix];
         let Some(doc) = self.store.get_mut(tab.doc) else {
             return;
