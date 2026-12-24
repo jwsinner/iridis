@@ -45,6 +45,7 @@ fn until(
     (false, seen)
 }
 
+#[cfg(unix)]
 fn has(rel: &'static str) -> impl Fn(&WorkspaceEvent) -> bool {
     move |e| matches!(e, WorkspaceEvent::Tree(t) if t.find_rel(rel).is_some())
 }
