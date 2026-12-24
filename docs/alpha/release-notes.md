@@ -187,7 +187,9 @@ before `mix deps.clean --unused`.
   Saves never hold up a test run, and nothing runs in a folder you haven't trusted.
   Iridis's own tool runs (Credo, Dialyzer, its Mix jobs, Expert) never leave an
   `erl_crash.dump` in your project, even if Iridis is closed or killed under them. Set
-  `ERL_CRASH_DUMP` yourself if you want their dumps.
+  `ERL_CRASH_DUMP` yourself if you want their dumps. Mix tasks you pick or type yourself
+  (tests, migrations, generators, `run`, your own tasks) keep the usual crash dump, as in a
+  terminal.
 - **Phoenix routes, HEEx and Ecto.** Phoenix: Show Routes lists every route with its verb,
   path, controller or LiveView, action and pipelines, read from your router. Enter opens
   the action, and Find Uses lists the `~p` paths that point at it. Check with

@@ -35,13 +35,15 @@ fn sandbox() -> Option<&'static str> {
     None
 }
 
-/// What [`sandbox_from`] looks at: files, their first bytes, environment variables.
+/// What [`sandbox_from`] looks at: files, their first bytes or text, environment variables.
 #[cfg(target_os = "linux")]
 trait Probe {
     fn exists(&self, path: &str) -> bool;
     fn var(&self, name: &str) -> Option<std::ffi::OsString>;
     /// The start of a small file (`/proc`), or `None` if unreadable.
     fn head(&self, path: &str) -> Option<Vec<u8>>;
+    /// A whole text file of `/proc` (at most 64 KiB), or `None` if unreadable.
+    fn text(&self, path: &str) -> Option<String>;
 }
 
 /// This machine.
@@ -66,6 +68,16 @@ impl Probe for Host {
             .ok()?;
         Some(b)
     }
+    fn text(&self, path: &str) -> Option<String> {
+        use std::io::Read as _;
+        let mut t = String::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(64 << 10)
+            .read_to_string(&mut t)
+            .ok()?;
+        Some(t)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -81,7 +93,64 @@ fn sandbox_from(p: &dyn Probe) -> Option<&'static str> {
             "Iridis runs in WSL, where programs on Windows can use the repository and Iridis cannot see them",
         );
     }
+    if proc_hides_others(p) {
+        return Some(
+            "this machine hides other users' programs from Iridis (/proc is mounted with hidepid), so a git run by another user or with sudo is not seen",
+        );
+    }
     None
+}
+
+/// `/proc` mounted with `hidepid` other than `0`/`off` (ADR 1243): `1`/`noaccess` makes other
+/// users' process folders unreadable, `2`/`invisible` hides them, `ptraceable` shows only
+/// those this process may trace. A git another user runs (a `sudo git`) is then not on the
+/// table the scan reads. Root sees every process, and so does a member of the mount's
+/// `gid=`. Unreadable files count as nothing hidden (as before).
+#[cfg(target_os = "linux")]
+fn proc_hides_others(p: &dyn Probe) -> bool {
+    let Some(mounts) = p.text("/proc/mounts") else {
+        return false;
+    };
+    // The last mount on /proc is the one in effect.
+    let Some(opts) = mounts
+        .lines()
+        .rev()
+        .filter_map(|l| {
+            let mut f = l.split_ascii_whitespace();
+            let (_, at, kind, opts) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            (at == "/proc" && kind == "proc").then_some(opts)
+        })
+        .next()
+    else {
+        return false;
+    };
+    let opt = |name: &str| {
+        opts.split(',')
+            .find_map(|o| o.strip_prefix(name)?.strip_prefix('='))
+    };
+    if !opt("hidepid").is_some_and(|v| v != "0" && v != "off") {
+        return false;
+    }
+    let status = p.text("/proc/self/status").unwrap_or_default();
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .map(|v| v.split_ascii_whitespace().collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    // Effective uid (the second field).
+    if field("Uid:").get(1) == Some(&"0") {
+        return false;
+    }
+    if let Some(gid) = opt("gid") {
+        let mut ours = field("Gid:");
+        ours.extend(field("Groups:"));
+        if ours.contains(&gid) {
+            return false;
+        }
+    }
+    true
 }
 
 /// WSL 1 or 2: Windows programs reach every file (a work tree on ext4 through `\\wsl$`,
@@ -99,8 +168,9 @@ fn wsl(p: &dyn Probe) -> bool {
 
 /// The Linux file system types whose files other machines (or another OS) can change:
 /// NFS, SMB/CIFS (three magics), FUSE (sshfs, rclone, virtiofs), 9P (WSL's Windows drives,
-/// VM shares), VirtualBox shared folders (`vboxsf`), Ceph, AFS, Coda, OCFS2, GFS2 and
-/// Lustre. WSL 1's `drvfs` needs no entry: Iridis in WSL is reported as such.
+/// VM shares), VirtualBox shared folders (`vboxsf`), Parallels shared folders (the old
+/// `prl_fs` module; newer Parallels Tools use FUSE), Ceph, AFS, Coda, OCFS2, GFS2 and
+/// Lustre. Magics as coreutils' `stat` lists them. WSL 1's `drvfs` needs no entry: Iridis in WSL is reported as such.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const SHARED_FS: &[(u64, &str)] = &[
     (0x6969, "NFS"),
@@ -110,6 +180,7 @@ const SHARED_FS: &[(u64, &str)] = &[
     (0x6573_5546, "FUSE"),
     (0x0102_1997, "9P"),
     (0x786F_4256, "VirtualBox shared folder"),
+    (0x7C7C_6673, "Parallels shared folder"),
     (0x00C3_6400, "Ceph"),
     (0x5346_414F, "AFS"),
     (0x7375_7245, "Coda"),
@@ -252,6 +323,12 @@ mod tests {
                 .find(|h| h.0 == path)
                 .map(|h| h.1.as_bytes().to_vec())
         }
+        fn text(&self, path: &str) -> Option<String> {
+            self.heads
+                .iter()
+                .find(|h| h.0 == path)
+                .map(|h| h.1.to_owned())
+        }
     }
 
     /// Hardening S (finding 5, ADR 1202): Iridis in WSL (1 or 2) can be sharing the
@@ -321,6 +398,68 @@ mod tests {
         // Sign-extended as some targets report f_type.
         assert_eq!(shared_kind(0xFFFF_FFFF_FF53_4D42), Some("SMB"));
         assert_eq!(shared_kind(0xEF53), None);
+    }
+
+    /// Hardening W (finding 5, ADR 1243): Parallels shared folders (the old `prl_fs`
+    /// module, magic 0x7C7C6673, "remote" in coreutils' `stat`) are the host's too. Missing
+    /// on main.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn parallels_shared_folders_are_shared() {
+        let got = shared_kind(0x7C7C_6673).expect("prl_fs");
+        assert!(got.contains("Parallels"), "{got}");
+    }
+
+    #[cfg(target_os = "linux")]
+    const MOUNTS: &str = "sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\n\
+        /dev/sda1 / ext4 rw,relatime 0 0\n";
+
+    #[cfg(target_os = "linux")]
+    fn mounts(proc_opts: &str) -> String {
+        [MOUNTS, "proc /proc proc ", proc_opts, " 0 0\n"].concat()
+    }
+
+    /// Hardening W (finding 5, ADR 1243): `/proc` mounted with `hidepid` (1, 2, or their
+    /// names `noaccess`, `invisible`, and `ptraceable`) hides other users' processes from
+    /// the scan, so a `sudo git` holding `index.lock` is not seen. Root, or a member of the
+    /// mount's `gid=`, still sees them. On main none of these was reported.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_hiding_other_users_processes_is_a_place_with_unseen_programs() {
+        let user = "Name:\tiridis\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nGroups:\t4 27 1000\n";
+        let root = "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t0\n";
+        let at = |opts: &str, status: &'static str| Fake {
+            heads: vec![
+                ("/proc/mounts", Box::leak(mounts(opts).into_boxed_str())),
+                ("/proc/self/status", status),
+            ],
+            ..Fake::default()
+        };
+        for opts in [
+            "rw,nosuid,nodev,noexec,relatime,hidepid=2",
+            "rw,relatime,hidepid=invisible",
+            "rw,relatime,hidepid=1",
+            "rw,relatime,hidepid=noaccess",
+            "rw,relatime,hidepid=ptraceable",
+            "rw,relatime,hidepid=invisible,gid=33",
+        ] {
+            let why =
+                sandbox_from(&at(opts, user)).unwrap_or_else(|| panic!("{opts}: not detected"));
+            assert!(why.contains("other users"), "{opts}: {why}");
+        }
+        for opts in [
+            "rw,nosuid,nodev,noexec,relatime",
+            "rw,relatime,hidepid=0",
+            "rw,relatime,hidepid=off",
+            "rw,relatime,subset=pid",
+        ] {
+            assert_eq!(sandbox_from(&at(opts, user)), None, "{opts}");
+        }
+        // Root sees every process; so does a member of the group the mount names.
+        assert_eq!(sandbox_from(&at("rw,hidepid=invisible", root)), None);
+        assert_eq!(sandbox_from(&at("rw,hidepid=2,gid=27", user)), None);
+        // Unreadable mounts: as before (nothing known to hide).
+        assert_eq!(sandbox_from(&Fake::default()), None);
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

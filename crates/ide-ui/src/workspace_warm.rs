@@ -584,9 +584,7 @@ impl Workspace {
         let mut s = self.warm.settings.clone().unwrap_or_default();
         f(&mut s);
         self.warm.settings = Some(s);
-        cx.background_executor()
-            .spawn(async move { crate::settings::Settings::update(|all| f(&mut all.warm)) })
-            .detach();
+        crate::settings::Settings::update(move |all| f(&mut all.warm));
         let Some(want) = self.warm_settings() else {
             return;
         };

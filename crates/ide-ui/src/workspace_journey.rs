@@ -171,6 +171,12 @@ impl Workspace {
                 "conflict": editors.active_disk_flags().is_some_and(|f| f.1),
             })
         });
+        let (in_flight, peak, started) = crate::editor::disk_reads_in_flight();
+        let disk_reads = serde_json::json!({
+            "in_flight": in_flight,
+            "peak": peak,
+            "started": started,
+        });
         let aux = self.aux.as_ref().map(|a| match a {
             Aux::Diff { .. } => "diff",
             Aux::Package { .. } => "package",
@@ -321,6 +327,7 @@ impl Workspace {
             "trash_undoable": self.trash_undoable(),
             "tree_files": self.tree.as_ref().map(|t| t.file_count()),
             "active": active,
+            "disk_reads": disk_reads,
             "aux": aux,
             "focus": focus,
             "tests_ready": tests.is_ready(),

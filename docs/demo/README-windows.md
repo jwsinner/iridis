@@ -2092,6 +2092,24 @@ fails, with a screenshot.
    (or the folder in `IRIDIS_DATA_DIR`). Press Ctrl+, in Iridis at once: the window keeps
    drawing, and the settings file opens when the 15 s are up.
 
+## Review of batches P and S (hardening W)
+
+Batch W fixed the review of batches P and S (ADRs 1240–1243). Report any check that fails,
+with a screenshot.
+
+1. **A file another program keeps rewriting.** Open a project and a file in it, say
+   `notes.txt` (a few thousand lines), and leave it unedited. In PowerShell, rewrite it
+   for 20 s:
+   `1..2000 | % { Set-Content notes.txt ((1..3000 | % { "line $_" }) + "rewrite $_"); Start-Sleep -Milliseconds 10 }`.
+   Iridis keeps drawing and typing in another tab stays smooth; Task Manager shows its
+   memory steady; when the loop ends the tab shows `rewrite 2000` at the end, not dirty.
+2. **Settings locked by another Iridis.** Hold the lock for 60 s as in "Review of batch Q"
+   step 3 (`Start-Sleep 60`). In Iridis press Ctrl+, about 20 times, then Ctrl+= eight
+   times and Ctrl+- four times. The window keeps drawing; after a second the status bar says
+   it is waiting for another Iridis to finish with the settings; a file changed by another
+   program meanwhile still reloads. When the lock is free the settings file opens once, and
+   it has `editor.font_size` 17 (the last zoom: 13 + 8 − 4). Ctrl+0 resets it.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

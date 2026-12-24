@@ -72,13 +72,9 @@ pub fn pending() -> bool {
     PENDING.load(Ordering::Relaxed)
 }
 
-/// Records this edition as seen, off the UI thread.
-fn mark_seen(cx: &mut App) {
-    cx.background_executor()
-        .spawn(async {
-            crate::settings::Settings::update(|s| s.whats_new_seen = Some(EDITION.to_owned()));
-        })
-        .detach();
+/// Records this edition as seen (written by the settings writer, off the UI thread).
+fn mark_seen() {
+    crate::settings::Settings::update(|s| s.whats_new_seen = Some(EDITION.to_owned()));
 }
 
 /// One headline feature.
@@ -224,7 +220,7 @@ pub(crate) fn keys_for(action: &dyn Action, cx: &App) -> Vec<SharedString> {
 /// Opens the sheet. From the startup path it also records the edition as seen.
 pub fn open(startup: bool, window: &mut Window, cx: &mut App) {
     if startup {
-        mark_seen(cx);
+        mark_seen();
     }
     // Labels are read once, when the sheet opens, not per frame.
     let keys: std::rc::Rc<Vec<(&'static str, Vec<SharedString>)>> = std::rc::Rc::new(

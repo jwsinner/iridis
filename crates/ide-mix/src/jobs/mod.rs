@@ -135,12 +135,51 @@ impl JobKind {
         self.compiles()
     }
 
+    /// True if the job is Iridis's tooling rather than the user's own program (ADR 1241):
+    /// the build (compile, deps, format), the linters, and the tasks whose output Iridis
+    /// reads for its own views (routes, the migrations list). Its VM writes no crash dump
+    /// (ADR 1200). Any other task is one the user picked or typed (a migration, a generator,
+    /// `run`, the server, `test`, their own task): it keeps OTP's default, as `mix` in a
+    /// terminal does.
+    pub fn is_tooling(&self) -> bool {
+        match self {
+            JobKind::Compile | JobKind::DepsGet | JobKind::DepsCompile | JobKind::Format => true,
+            JobKind::Test => false,
+            JobKind::Task(t) => tooling_task(t),
+        }
+    }
+
     fn default_env(&self) -> &'static str {
         match self {
             JobKind::Test => "test",
             _ => "dev",
         }
     }
+}
+
+/// Mix tasks that are Iridis's tooling (ADR 1241), matched exactly: Mix's build and
+/// dependency maintenance, the linters, and what Iridis's views list.
+const TOOLING_TASKS: &[&str] = &[
+    "compile",
+    "format",
+    "deps",
+    "deps.get",
+    "deps.compile",
+    "deps.update",
+    "deps.unlock",
+    "deps.clean",
+    "deps.tree",
+    "credo",
+    "dialyzer",
+    "phx.routes",
+    "ecto.migrations",
+];
+
+/// Task prefixes that are Hex's and Mix's own installers (`hex.outdated`, `local.hex`).
+const TOOLING_PREFIXES: &[&str] = &["hex.", "local."];
+
+fn tooling_task(task: &str) -> bool {
+    TOOLING_TASKS.contains(&task) || TOOLING_PREFIXES.iter().any(|p| task.starts_with(p))
 }
 
 /// One of a job's two output streams.
@@ -1090,9 +1129,10 @@ impl JobQueue {
         for (k, v) in &req.env {
             spec = spec.env(k, v);
         }
-        // Iridis's own jobs write no crash dump into the project (ADR 1200); a test run is
-        // the user's code and keeps OTP's default.
-        if req.kind != JobKind::Test {
+        // Iridis's own jobs write no crash dump into the project (ADR 1200); a task the
+        // user picked (a test run, a migration, a generator, their own) is their program
+        // and keeps OTP's default (ADR 1241).
+        if req.kind.is_tooling() {
             spec = crate::child_env::no_crash_dump(spec);
         }
         let mut argv = Vec::with_capacity(spec.get_args().len() + 1);

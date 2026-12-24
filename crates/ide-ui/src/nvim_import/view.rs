@@ -267,15 +267,18 @@ impl ImportView {
             .count();
         let turn_on = self.turn_on && !self.vim_on;
         let ws = self.ws.clone();
+        // On the settings writer (ADR 1242): it waits on `settings.lock`, which another
+        // Iridis may hold for as long as it likes; no background-executor thread waits.
+        let out = crate::settings::in_order(move || {
+            let path =
+                keymap_path().ok_or_else(|| "There is no app-data folder to save in".to_owned())?;
+            write_import(&path, existing, &block)
+        });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let out = cx
-                .background_executor()
-                .spawn(async move {
-                    let path = keymap_path()
-                        .ok_or_else(|| "There is no app-data folder to save in".to_owned())?;
-                    write_import(&path, existing, &block)
-                })
-                .await;
+            let out = out
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The settings writer stopped".to_owned()));
             match out {
                 Ok(text) => {
                     let lines = crate::keymap::vim_lines(&text);

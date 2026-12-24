@@ -23,7 +23,7 @@
 //! (JB-05, ADR 1076); changes from two processes are serialised by `settings.lock`.
 //! Nothing secret is ever stored here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "settings.txt";
 const HEADER: &str = "iridis-settings 1";
@@ -528,23 +528,126 @@ impl Settings {
     }
 
     /// Changes one setting in the file: reads it again, applies `f`, writes it through the
-    /// safe writer (`fsync`, a unique temporary file, a symlinked file kept), one writer at
-    /// a time, so two parts of the app, or two Iridis processes, never undo each other's
-    /// change. A file this build cannot read is never overwritten: it is copied to
-    /// `settings.txt.bak` and the change is not saved. Blocking file I/O: call it off the UI
-    /// thread.
-    pub fn update(f: impl FnOnce(&mut Settings)) {
-        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = WRITER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// safe writer (`fsync`, a unique temporary file, a symlinked file kept), under
+    /// `settings.lock`, so two parts of the app, or two Iridis processes, never undo each
+    /// other's change. A file this build cannot read is never overwritten: it is copied to
+    /// `settings.txt.bak` and the change is not saved.
+    ///
+    /// Never blocks (ADR 1242): the change goes to the settings writer, one thread that
+    /// makes the changes in the order they were asked for, so call it where the setting
+    /// changed (the UI thread), and quick changes (zoom steps, toggles) are written in order,
+    /// the last one last. Changes waiting together are written at once.
+    pub fn update(f: impl FnOnce(&mut Settings) + Send + 'static) {
         let Some(dir) = crate::paths::data_dir() else {
             return;
         };
-        if let Err(e) = update_in(&dir, f) {
-            log::warn!("settings not saved: {e}");
+        update_later(dir, f);
+    }
+}
+
+/// A piece of work for the settings writer.
+enum Job {
+    /// A change to `settings.txt` in the folder.
+    Update(PathBuf, Box<dyn FnOnce(&mut Settings) + Send>),
+    /// Anything else that takes `settings.lock` (Open Settings File, the Neovim import).
+    Run(Box<dyn FnOnce() + Send>),
+}
+
+/// The settings writer (ADR 1242): one thread, started on first use, for every piece of
+/// work that waits on `settings.lock`. Another Iridis can hold the lock as long as it likes
+/// (stopped in a debugger, a hung network home folder): only this thread waits, never the
+/// UI thread or a background-executor thread, and the work runs in the order it was asked.
+fn writer() -> Option<&'static std::sync::mpsc::Sender<Job>> {
+    static TX: std::sync::OnceLock<Option<std::sync::mpsc::Sender<Job>>> =
+        std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("settings-writer".into())
+            .spawn(move || write_loop(&rx))
+            .map_err(|e| log::error!("settings: no writer thread: {e}"))
+            .ok()?;
+        Some(tx)
+    })
+    .as_ref()
+}
+
+fn write_loop(rx: &std::sync::mpsc::Receiver<Job>) {
+    let mut next = None;
+    loop {
+        let job = match next.take() {
+            Some(j) => j,
+            None => match rx.recv() {
+                Ok(j) => j,
+                Err(_) => return,
+            },
+        };
+        let run = std::panic::AssertUnwindSafe(|| match job {
+            Job::Run(f) => f(),
+            Job::Update(dir, f) => {
+                // The changes queued behind it for the same folder (they came while the
+                // lock was held, or quicker than a write): one read and one write.
+                let mut fs = vec![f];
+                while let Ok(j) = rx.try_recv() {
+                    match j {
+                        Job::Update(d, g) if d == dir => fs.push(g),
+                        other => {
+                            next = Some(other);
+                            break;
+                        }
+                    }
+                }
+                let apply = |s: &mut Settings| fs.into_iter().for_each(|f| f(s));
+                if let Err(e) = update_in(&dir, apply) {
+                    log::warn!("settings not saved: {e}");
+                }
+            }
+        });
+        if std::panic::catch_unwind(run).is_err() {
+            log::error!("settings: a change panicked; the writer goes on");
         }
     }
+}
+
+/// [`Settings::update`] in `dir`: queued for the settings writer.
+pub(crate) fn update_later(dir: PathBuf, f: impl FnOnce(&mut Settings) + Send + 'static) {
+    match writer() {
+        Some(tx) => {
+            if tx.send(Job::Update(dir.clone(), Box::new(f))).is_err() {
+                log::warn!("settings not saved: the writer stopped");
+            }
+        }
+        // No thread to wait on: write here (the change is lost only if this fails too).
+        None => {
+            if let Err(e) = update_in(&dir, f) {
+                log::warn!("settings not saved: {e}");
+            }
+        }
+    }
+}
+
+/// Runs `f` on the settings writer, after the work asked for before it (ADR 1242): for work
+/// that takes `settings.lock` and may wait on another Iridis. The result comes back on the
+/// channel; await it on the UI thread. Never blocks.
+pub(crate) fn in_order<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> async_channel::Receiver<T> {
+    let (tx, rx) = async_channel::bounded(1);
+    let job = move || {
+        let _ = tx.try_send(f());
+    };
+    match writer() {
+        Some(w) => {
+            if let Err(std::sync::mpsc::SendError(Job::Run(job))) = w.send(Job::Run(Box::new(job)))
+            {
+                std::thread::spawn(job);
+            }
+        }
+        None => {
+            std::thread::spawn(job);
+        }
+    }
+    rx
 }
 
 /// Runs `f` holding the cross-process lock `settings.lock` in `dir` (made if needed). Every
@@ -674,6 +777,44 @@ mod tests {
             .filter(|n| n != super::FILE && n != super::LOCK)
             .collect();
         assert!(left.is_empty(), "left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Hardening W (findings 3 and 4, ADR 1242): with another holder keeping
+    /// `settings.lock` (another Iridis stopped in a debugger), 20 quick zoom steps and an
+    /// Open Settings File return at once, and nothing else waits; once the lock is free the
+    /// file holds the last step. On main each one parked a background-executor thread on
+    /// the lock, and the steps were written in whatever order those threads woke.
+    #[test]
+    fn changes_wait_for_the_lock_on_one_thread_and_land_in_order() {
+        let d = scratch("in-order");
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(d.join(super::LOCK))
+            .unwrap();
+        lock.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        for step in 1..=20u8 {
+            super::update_later(d.clone(), move |s| {
+                s.appearance.code_font_size = Some(f32::from(10 + step));
+            });
+        }
+        let dd = d.clone();
+        let opened = super::in_order(move || super::with_lock(&dd, || Ok(7)));
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(500),
+            "queueing waited for the lock: {:?}",
+            t0.elapsed()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(opened.try_recv().is_err(), "ran while the lock was held");
+        assert!(!d.join(super::FILE).exists());
+        drop(lock);
+        assert_eq!(opened.recv_blocking().unwrap(), Ok(7));
+        let s = Settings::parse(&std::fs::read_to_string(d.join(super::FILE)).unwrap());
+        assert_eq!(s.appearance.code_font_size, Some(30.));
         let _ = std::fs::remove_dir_all(&d);
     }
 

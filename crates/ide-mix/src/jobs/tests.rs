@@ -1181,4 +1181,71 @@ exit 0
             JobRequest::new(JobKind::Compile, &fx.project).env("ERL_CRASH_DUMP_SECONDS", "30");
         assert_eq!(seconds(mine), Some(Some("30".to_owned())));
     }
+
+    /// Hardening W (ADR 1241): the line between Iridis's tooling and the user's code, over
+    /// every job kind and the tasks Iridis runs. Iridis's own views and Mix's and Hex's
+    /// maintenance tasks write no crash dump; a task the user picks or types (a migration, a
+    /// generator, `run`, the server, their own task) is their program and keeps OTP's
+    /// default, as `mix` in a terminal does. On main every task but `test` had none.
+    #[test]
+    fn user_chosen_mix_tasks_keep_the_crash_dump_and_tooling_writes_none() {
+        if std::env::var_os("ERL_CRASH_DUMP").is_some()
+            || std::env::var_os("ERL_CRASH_DUMP_SECONDS").is_some()
+        {
+            return; // the user's own setting wins everywhere
+        }
+        let fx = fixture("jobs-crash-dump-line");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let seconds = |kind: JobKind| {
+            let job = q
+                .prepare(&fx.token, &fx.tc, &JobRequest::new(kind, &fx.project), true)
+                .unwrap();
+            job.spec
+                .unwrap()
+                .get_env("ERL_CRASH_DUMP_SECONDS")
+                .map(|v| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let zero = Some(Some("0".to_owned()));
+        for kind in [
+            JobKind::Compile,
+            JobKind::DepsGet,
+            JobKind::DepsCompile,
+            JobKind::Format,
+        ] {
+            assert!(kind.is_tooling(), "{kind:?}");
+        }
+        for t in [
+            "credo",
+            "dialyzer",
+            "phx.routes",
+            "ecto.migrations",
+            "compile",
+            "deps.update",
+            "deps.unlock",
+            "deps.clean",
+            "deps.tree",
+            "hex.outdated",
+            "local.hex",
+            "format",
+        ] {
+            assert_eq!(seconds(JobKind::Task(t.into())), zero, "{t}");
+        }
+        assert_eq!(seconds(JobKind::Test), None);
+        for t in [
+            "test",
+            "run",
+            "ecto.migrate",
+            "ecto.rollback",
+            "ecto.reset",
+            "ecto.setup",
+            "phx.server",
+            "phx.gen.live",
+            "phx.gen.auth",
+            "my_app.import_accounts",
+            "credo.gen.config",
+            "deps.compile.custom",
+        ] {
+            assert_eq!(seconds(JobKind::Task(t.into())), None, "{t}");
+        }
+    }
 }

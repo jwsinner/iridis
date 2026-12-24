@@ -644,9 +644,7 @@ impl TestsService {
         if self.stale.set_settings(stale_settings(&self.settings)) {
             self.cancel_job(self.stale_job);
         }
-        cx.background_executor()
-            .spawn(async move { crate::settings::Settings::update(|s| s.stale_on_save = on) })
-            .detach();
+        crate::settings::Settings::update(move |s| s.stale_on_save = on);
         cx.emit(TestsEvent::Changed { structure: false });
     }
 
