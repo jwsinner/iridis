@@ -1641,7 +1641,9 @@ impl Workspace {
         // the file back), never dropped either: shutdown keeps their text for the next start
         // (ADR 1180). They are counted and named when the question is asked.
         let parked = self.editors.update(cx, |e, _| e.parked_dirty());
-        if dirty == 0 {
+        // With recovery off their text cannot be kept: they are asked about like the rest.
+        let can_keep = self.editors.read(cx).can_keep();
+        if dirty == 0 && (parked.is_empty() || can_keep) {
             // Nothing unsaved in the tabs: drop the (clean) documents' snapshots, if any;
             // kept tabs' unsaved text is held, so there is nothing to ask.
             if !parked.is_empty() {
@@ -1659,18 +1661,26 @@ impl Workspace {
         } else {
             format!("You have {total} unsaved files.")
         };
+        let trash = ide_fs::delete::Trash::display_name();
         let detail = match parked.as_slice() {
             [] => "Save them before closing?".to_owned(),
+            [one] if !can_keep => format!(
+                "Save them before closing? {one} was moved to the {trash}: its unsaved text is \
+                 lost when Iridis closes, because recovery snapshots are off."
+            ),
+            more if !can_keep => format!(
+                "Save them before closing? {} files were moved to the {trash}: their unsaved \
+                 text is lost when Iridis closes, because recovery snapshots are off.",
+                more.len()
+            ),
             [one] => format!(
-                "Save them before closing? {one} was moved to the {}: its unsaved text is kept \
-                 and offered when Iridis next starts.",
-                ide_fs::delete::Trash::display_name()
+                "Save them before closing? {one} was moved to the {trash}: its unsaved text is \
+                 kept and offered when Iridis next starts."
             ),
             more => format!(
-                "Save them before closing? {} files were moved to the {}: their unsaved text \
-                 is kept and offered when Iridis next starts.",
-                more.len(),
-                ide_fs::delete::Trash::display_name()
+                "Save them before closing? {} files were moved to the {trash}: their unsaved \
+                 text is kept and offered when Iridis next starts.",
+                more.len()
             ),
         };
         let answer = window.prompt(

@@ -199,7 +199,10 @@ fn two_documents_of_one_path_keep_their_own_snapshots() {
     texts.sort();
     assert_eq!(
         texts,
-        ["# kept tab\ndefmodule A do\nend\n", "# open tab\ndefmodule A do\nend\n"],
+        [
+            "# kept tab\ndefmodule A do\nend\n",
+            "# open tab\ndefmodule A do\nend\n"
+        ],
         "one snapshot overwrote the other"
     );
     // The kept tab's Undo ends: the open tab's snapshot stays.
@@ -207,12 +210,41 @@ fn two_documents_of_one_path_keep_their_own_snapshots() {
     // Dropping the store waits for the snapshot writer; the open tab is still unsaved.
     drop(s);
     let left = recovery::scan(&dir).unwrap();
-    assert_eq!(left.len(), 1, "closing the kept tab deleted the open tab's snapshot");
+    assert_eq!(
+        left.len(),
+        1,
+        "closing the kept tab deleted the open tab's snapshot"
+    );
     assert_eq!(
         left[0].1.as_ref().unwrap().text,
         "# open tab\ndefmodule A do\nend\n"
     );
     assert_eq!(recovery::scan(&held).unwrap().len(), 1);
+}
+
+/// A kept text whose target cannot be written (here its folder is a file) is written to the
+/// store's own folder instead, under a name no document uses, so the next start offers it.
+/// Before, the write failed silently and the text, already out of the store, was gone.
+#[test]
+fn a_kept_text_survives_an_unwritable_target() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let file = tmp.path().join("a.ex");
+    fs::write(&file, "defmodule A do\nend\n").unwrap();
+    let blocked = tmp.path().join("held");
+    fs::write(&blocked, "not a folder").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let id = s.open(&file).unwrap();
+    // Typed just before the close: no snapshot of its own yet.
+    s.get_mut(id).unwrap().insert(0, "# just typed\n").unwrap();
+    s.close_keeping(id, blocked.join("kept-1.snap")).unwrap();
+    drop(s);
+    let found = recovery::scan(&dir).unwrap();
+    assert_eq!(found.len(), 1, "the kept text was lost");
+    assert_eq!(
+        found[0].1.as_ref().unwrap().text,
+        "# just typed\ndefmodule A do\nend\n"
+    );
 }
 
 #[test]

@@ -89,6 +89,11 @@ fn claim_with(root: &Path, between: &dyn Fn(&Path)) -> std::io::Result<(PathBuf,
             Ok(f) => f,
             // A triage took the folder (it looked dead) and removed it.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Windows: a triage removed the lock file while holding it open, which leaves it
+            // "delete pending" (without POSIX delete semantics: FAT, SMB, older NTFS), and
+            // opening it is refused. The folder is the triage's: try the next name.
+            #[cfg(windows)]
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => continue,
             Err(e) => return Err(e),
         };
         match f.try_lock() {

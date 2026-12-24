@@ -99,9 +99,15 @@ impl RecoveryWriter {
                             let _ = fs::remove_file(snapshot_path(&wdir, key));
                         }
                         Job::Keep { job, to } => {
-                            // If the write fails, the document's own snapshot (if any) stays
-                            // where it is, and the next start offers it instead.
-                            if write_snapshot_to(&job, &to).is_ok() {
+                            // The document has left the store: this write is its text's only
+                            // copy. If `to` cannot be written (its folder unwritable, a quota),
+                            // the text goes to this instance's folder under a name no document
+                            // uses; that folder outlives the session while it holds a
+                            // snapshot, and the next start's triage offers it. Only once the
+                            // text is on disk does the older snapshot go.
+                            let kept = write_snapshot_to(&job, &to).is_ok()
+                                || write_kept_fallback(&wdir, &job).is_ok();
+                            if kept {
                                 let _ = fs::remove_file(snapshot_path(&wdir, job.key));
                             }
                         }
@@ -245,6 +251,24 @@ fn write_snapshot(dir: &Path, j: &SnapshotJob) -> io::Result<()> {
     let target = snapshot_path(dir, j.key);
     let tmp = dir.join(file_name(j.key, ".snap.tmp"));
     write_snapshot_at(j, &target, &tmp)
+}
+
+/// [`Job::Keep`]'s fallback: `<dir>/kept-<key>-<n>.snap`, the first free `n`.
+fn write_kept_fallback(dir: &Path, j: &SnapshotJob) -> io::Result<()> {
+    let stem = file_name(j.key, "");
+    for n in 0u32..1000 {
+        let mut name = String::with_capacity(32);
+        name.push_str("kept-");
+        name.push_str(&stem);
+        name.push('-');
+        name.push_str(&n.to_string());
+        name.push_str(".snap");
+        let to = dir.join(name);
+        if !to.exists() {
+            return write_snapshot_to(j, &to);
+        }
+    }
+    Err(io::Error::other("no free name for a kept snapshot"))
 }
 
 /// A kept snapshot at `to` (its folder made if needed), through `<to>.tmp`.

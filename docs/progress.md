@@ -3604,3 +3604,12 @@ Running log of ticket work, decisions and deviations, newest first.
 
 - **Merge review:** I read the recovery changes (claim and triage locking, `hold`/`place`, `close_keeping`, quit and shutdown). The claim/triage race has no order in which both win. A held snapshot is never replaced. Shutdown's `drop(store)` waits for the kept-text writes.
 - **Found at the review, fixed (ADR 1189):** a snapshot's name is its path's hash, and the editor opens every tab as a new document. A tab kept after Move to Trash and a new tab of a file made again at that path shared one snapshot file: a crash kept one text, and closing the kept tab (Q's `close_keeping`, or `close` before) deleted the open tab's snapshot. A document whose path key is taken now gets a unique key. `ide-doc/tests/recovery.rs::two_documents_of_one_path_keep_their_own_snapshots` fails without the fix ("one snapshot overwrote the other") and passes with it.
+
+## 2026-12-24 — Lead: three fixes from the independent review of batch Q (ADR 1147)
+
+- **Review:** a read-only reviewer audited batch Q's code (d282c61..78a8f66). Its three most severe findings were confirmed by reading and fixed here; the rest go to hardening batch S.
+- **Fixed:**
+  - With recovery off (no data folder, or the claim failed), a kept tab's text was dropped while the app said "Kept…", and quit asked nothing. Now nothing claims to be kept without a snapshot writer: a dirty kept tab stays in memory until quit, which asks about it and says its text would be lost. `editor/parked.rs::tests::without_recovery_unsaved_text_is_not_reported_kept`.
+  - When `held/` could not be written, the keep job wrote nothing. It now falls back to the instance folder (`kept-<key>-<n>.snap`), which triage offers next start. `ide-doc/tests/recovery.rs::a_kept_text_survives_an_unwritable_target` fails without the fallback ("the kept text was lost").
+  - On Windows, opening a delete-pending `owner.lock` is refused with `PermissionDenied`, which aborted the claim (recovery off). The claim now moves to the next name. A founder check by nature.
+- **To batch S:** a reload that marks stale text clean after a save during the read; Open Settings blocking the UI thread on `settings.lock`; `place`'s check-then-rename without hard links; `unseen.rs` gaps (WSL2 interop, vboxsf, WSL1 drvfs); and the `mid-credo` crash-dump flake.

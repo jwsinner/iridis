@@ -44,7 +44,10 @@ impl Parked {
 /// Unsaved Changes… and at the next start. Returns whether text was kept.
 pub(super) fn close_keeping(store: &mut ide_doc::DocStore, doc: ide_doc::DocId) -> bool {
     let dirty = store.get_mut(doc).is_some_and(|d| d.refresh_dirty());
-    match crate::recovery::kept_path() {
+    // Without a snapshot writer (recovery off: no data folder, or its claim failed) nothing
+    // would be written: the caller must not say the text was kept.
+    let to = crate::recovery::kept_path().filter(|_| store.recovery_dir().is_some());
+    match to {
         Some(to) if dirty => {
             store.close_keeping(doc, to);
             true
@@ -172,10 +175,22 @@ impl Editors {
     /// (ADR 1180) and the user is told where.
     pub fn discard_parked(&mut self, ids: &[ParkId], cx: &mut Context<Self>) {
         let mut kept = Vec::new();
+        let mut held_open = Vec::new();
+        let can_keep = self.can_keep();
         for id in ids {
             let Some(pos) = self.parked.tabs.iter().position(|e| e.id == *id) else {
                 continue;
             };
+            // Recovery is off, so closing would drop the text: the document stays (out of
+            // sight) until quit, whose prompt counts it and says it would be lost.
+            let e = &mut self.parked.tabs[pos];
+            if let Some(d) = self.store.get_mut(e.tab.doc) {
+                e.tab.dirty = d.refresh_dirty();
+            }
+            if e.tab.dirty && !can_keep {
+                held_open.push(e.tab.title.clone());
+                continue;
+            }
             let e = self.parked.tabs.remove(pos);
             if e.tab.dirty {
                 cx.emit(EditorsEvent::EditsDiscarded(e.tab.path.clone()));
@@ -197,6 +212,25 @@ impl Editors {
                 format!("Kept {what}: Restore Unsaved Changes… brings them back").into(),
             ));
         }
+        if !held_open.is_empty() {
+            let what = match held_open.as_slice() {
+                [one] => format!("The unsaved changes to {one} are"),
+                more => format!("The unsaved changes to {} files are", more.len()),
+            };
+            log::warn!(
+                "recovery off: {} kept tab(s) stay open until quit",
+                held_open.len()
+            );
+            cx.emit(EditorsEvent::Notice(
+                format!("{what} kept until Iridis quits: recovery snapshots are off").into(),
+            ));
+        }
+    }
+
+    /// Whether a kept tab's unsaved text can be kept when it closes: the store has its
+    /// snapshot writer and there is a recovery folder (ADR 1180).
+    pub fn can_keep(&self) -> bool {
+        self.store.recovery_dir().is_some() && crate::recovery::kept_path().is_some()
     }
 
     /// Parked tabs with unsaved changes (re-checked against their saved text): counted by
@@ -258,8 +292,27 @@ fn moved_path(path: &Path, from: &Path, to: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::moved_path;
+    use super::{close_keeping, moved_path};
     use std::path::Path;
+
+    /// Without a snapshot writer nothing is written, so `close_keeping` must not report the
+    /// text kept (the caller would say "Kept…", and quit would ask nothing).
+    #[test]
+    fn without_recovery_unsaved_text_is_not_reported_kept() {
+        let dir = std::env::temp_dir().join(format!("iridis-parked-norec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.ex");
+        std::fs::write(&file, "defmodule A do\nend\n").unwrap();
+        let mut store = ide_doc::DocStore::new();
+        let id = store.open(&file).unwrap();
+        store.get_mut(id).unwrap().insert(0, "# unsaved\n").unwrap();
+        assert!(
+            !close_keeping(&mut store, id),
+            "reported kept with recovery off"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tabs_follow_a_restore_beside() {
