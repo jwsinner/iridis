@@ -16,6 +16,8 @@
 //! - `cargo xtask notices [--target <triple>] [--out <file>] [--check <file>]`: third-party
 //!   notices for ide-ui's dependency graph (ticket F-02, ADR 0281).
 //! - `cargo xtask demo macos`: build and package `Iridis.app` on a Mac (ADR 0374).
+//! - `cargo xtask demo linux`, `demo linux-smoke`: the Linux `.tar.gz` with an install
+//!   script, and its install tests in fresh containers (ADRs 1210-1213).
 //! - `cargo xtask check-macos`: type-check and clippy the workspace for macOS from Linux,
 //!   without Apple's SDK (ADR 0373).
 //! - `cargo xtask journeys|crash|soak`: scripted GUI journeys, crash recovery and the soak
@@ -283,6 +285,8 @@ const USAGE: &str = "usage: cargo xtask <command>
   demo shaders|windows|check [opts]
                              build the Windows demo zip on Linux (`cargo xtask demo help`)
   demo macos [opts]          on a Mac: build, sign and package Iridis.app
+  demo linux [opts]          build the Linux .tar.gz in an Ubuntu 22.04 container
+  demo linux-smoke [opts]    install and start it in fresh distribution containers
   check-macos [opts]         type-check + clippy for macOS from Linux, no Apple SDK
                              (`cargo xtask check-macos --help`)
   notices [--target <t>] [--out <f>] [--check <f>]
@@ -362,6 +366,8 @@ fn demo_cmd(sub: &str, mut a: Args) -> Res<()> {
         arch: a.value("--arch")?,
         runtime_shaders: a.flag("--runtime-shaders"),
         smoke: a.flag("--smoke"),
+        distros: a.value("--distros")?,
+        screenshot: path(a.value("--screenshots")?),
         rest: Vec::new(),
     };
     if let Some(bad) = a.rest.iter().find(|x| x.starts_with("--")) {
