@@ -715,7 +715,7 @@ pub(crate) fn preview(old: &str, new: &str, edits: &[TextEdit]) -> Preview {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
 mod safety_tests {
     use super::*;

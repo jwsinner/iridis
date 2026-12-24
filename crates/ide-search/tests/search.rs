@@ -453,6 +453,7 @@ fn replace_in_buffers_checks_the_version() {
 }
 
 /// Plans replacing `foo` with `with` in `file` (one file, searched from disk).
+#[cfg(unix)]
 fn plan_one(d: &TempDir, file: &std::path::Path, with: &str) -> ReplacePlan {
     let q = SearchQuery::literal("foo");
     let files = [file.to_path_buf()];

@@ -4,6 +4,8 @@
 //! one document never leave the older text on disk; a read caught mid-write is never
 //! stamped "unchanged".
 
+// Most cases need Unix permissions, links or rlimits; their helpers are unused elsewhere.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 #![allow(clippy::disallowed_macros, clippy::disallowed_types)] // HOT-OK: tests only
 
 mod common;

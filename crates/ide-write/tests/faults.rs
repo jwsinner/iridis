@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ide_write::fault::{self, Fault};
@@ -340,7 +340,7 @@ fn modes_groups_and_new_files() {
 }
 
 #[cfg(target_os = "linux")]
-fn xattr(p: &Path, name: &std::ffi::CStr, value: Option<&[u8]>) -> Option<Vec<u8>> {
+fn xattr(p: &std::path::Path, name: &std::ffi::CStr, value: Option<&[u8]>) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt as _;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
     // SAFETY: valid C strings and buffers.

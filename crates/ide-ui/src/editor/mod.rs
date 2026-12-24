@@ -2674,7 +2674,7 @@ fn hint(label: &'static str, keys: &'static str, cx: &App) -> impl IntoElement {
 
 #[cfg(test)]
 mod file_safety_tests {
-    use super::{LARGE_FILE, load, too_large_to_open};
+    use super::{LARGE_FILE, too_large_to_open};
 
     /// VSC-04: only files above the threshold ask before opening.
     #[test]
@@ -2696,9 +2696,9 @@ mod file_safety_tests {
         std::fs::write(&real, "defmodule R do\nend\n").unwrap();
         let link = d.join("link.ex");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let a = load(&real, None).unwrap();
-        let b = load(&link, None).unwrap();
-        let c = load(&d.join("lib/../lib/real.ex"), None).unwrap();
+        let a = super::load(&real, None).unwrap();
+        let b = super::load(&link, None).unwrap();
+        let c = super::load(&d.join("lib/../lib/real.ex"), None).unwrap();
         let _ = std::fs::remove_dir_all(&d);
         assert!(a.real.is_some());
         assert_eq!(a.real, b.real);
