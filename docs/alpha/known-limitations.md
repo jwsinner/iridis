@@ -41,6 +41,15 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ## Open items by feature
 
+### Session restore, watchers and conflicts [B-06]
+
+- Temporary files left by a crash mid-save (`.<name>.iridis-save-<pid>-<n>`) are not swept (JB-17). After a failed in-place write the kept file may be the only copy of the text, so a sweep needs a review step.
+- A file in a folder Iridis can't create files in is not saved (it would have to be written in place with no full copy elsewhere); Vim writes such files in place.
+- On macOS a file's ACL is not carried over by a save; on Windows its ACL, alternate data streams and hidden or system attribute are not either.
+- A settings change is not saved while `settings.txt` has a header this build can't read.
+- A file over 64 MiB opens whole after Open Anyway; there is no paged read-only view.
+- Two windows started at the same moment after a crash can both offer the same held snapshot.
+
 ### Debugger polish from DBG-05/07/10 [DBG-13]
 
 - In a short Watches panel, the empty state and the rows overlap the input. This was there before DBG-13.

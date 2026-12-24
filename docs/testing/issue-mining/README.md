@@ -22,7 +22,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 
 | Batch | Classes | Status |
 |---|---|---|
-| H: file safety | VSC-01–06, VSC-08, VSC-11, VSC-14; JB-01–05, JB-08, JB-11–13, JB-15–17; ZED-02 | In progress |
+| H: file safety | VSC-01–06, VSC-08, VSC-11, VSC-14; JB-01–05, JB-08, JB-11–13, JB-15–17; ZED-02 | Done on Linux (ADRs 1070–1079, [file-safety.md](../file-safety.md)), except JB-17 (no sweep of stale temporary files); Mac and Windows checks in the demo READMEs |
 | I: language server and Expert | EXP-01–07, EXP-09–11; ELS-01, ELS-02; JB-36; IEX-17 | In progress |
 | J: delete to trash, with Undo (founder's request) | JB-06, VSC-19 | In progress |
 | K: editor and Vim mode | ZED-01, JB-21 (reload keeps the cursor and undo); VIM-01–08; ZED-06 (HEEx comments); VSC-13, JB-14, VIM-05, ZED-10 (CRLF); VSC-07, JB-07, ZED-07 (long lines); VSC-25, JB-35 (encodings); VSC-17, VSC-26 | Queued after H |

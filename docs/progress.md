@@ -2879,3 +2879,51 @@ Running log of ticket work, decisions and deviations, newest first.
   - Vim macros don't stop on a failed motion, and a long run can't be undone.
   - Option and AltGr characters are broken in Vim normal mode and the terminal.
 - **Batches:** H (file safety), I (language server and Expert) and J (delete to trash with Undo, at the founder's request) are running. K (editor and Vim mode) and L (Mix, toolchain, processes and git) are queued. The checks for the founder's Mac and Windows are listed in the README.
+
+## 2026-12-24 — Hardening batch H: save-path integrity (ADRs 1070–1079)
+
+- **Classes closed.** These are from issue mining (ADR 1100). Each has a test that failed on main and passes now; `docs/testing/file-safety.md` lists what each test proves.
+  - **A failed save destroyed the file** (VSC-02, JB-01). Seven writers had their own "temp, fsync, rename", and five fell back to truncating the target after any error. Under a 32,768-byte size limit, an 88,000-byte file saved as 90,000 bytes became the first 32,768 bytes of the new text. For Replace in Files and `mix.exs` no buffer held the text.
+    - Now one crate, `ide-write` (ADR 1070), does every write: a unique temporary file, `fsync`, rename, folder `fsync`. It writes in place only from a synced full copy, when renaming would lose a hard link, an owner or an attribute, or the rename is refused (Windows sharing violations, after retries).
+    - A failed save keeps the tab dirty: "Couldn't save money.ex: the disk is full." and "Your edits are still in the editor."
+    - Moved to it: editor saves, conflict-checked writes, Replace in Files, Hex `mix.exs` edits, generators and refactorings, git discard, shell profiles, run configurations, settings, the keymap import.
+  - **Overlapping saves left the older text** (VSC-01, JB-02). Main had 596 bad results in 300 rounds.
+    - There is now one save in flight per document, through a gate in `ide-doc` (ADR 1073). An older save never lands last, repeated Ctrl+S presses coalesce, and a save never conflicts with the document's own last write.
+    - Ctrl+S then quit waits for the save, without asking about unsaved changes. A run after `:w` waits too.
+  - **Saving through a symlink replaced the link** (VSC-03, JB-08, ZED-02). The link's target is written now, and the link stays a link. A dangling link creates its target. On Linux and macOS, hard links, owner, group, mode and extended attributes (Linux ACLs, Finder tags) survive (ADR 1071).
+  - **Read-only files** (JB-15): the save is refused untouched, with **Make Writable and Save** and **Cancel**. Replace in Files lists them as "read-only: make it writable to replace".
+  - **Stamps** (VSC-06, JB-04; ADR 1072):
+    - They come from the bytes read through one handle (main stamped a 61,440-byte read as 0 bytes).
+    - Whole-second modification times (FAT, HFS+, SMB) no longer hide a same-length change.
+  - **Save All and the save before a run** happen off the UI thread (JB-12, ADR 1074). The run starts once every file is on disk.
+  - **A second Iridis took the first one's unsaved text** (VSC-05, JB-03). Recovery snapshots now go in one locked folder per running Iridis, and triage takes only folders whose owner is gone (ADR 1075).
+  - **Settings were reset** by a build that couldn't read them (JB-05). Now such a file is kept, copied to `settings.txt.bak`, and a notice says so at start. Changes take a cross-process lock (ADR 1076).
+  - **One file under two paths** gets one tab: a link, its target, `a/../b` (JB-13, VSC-11; ADR 1077).
+  - **Files over 64 MiB** ask before opening, with Open Anyway (VSC-04, ADR 1078).
+  - **Focus-in rechecks open files** off the UI thread (JB-11). A watch on a file outside the tree is re-armed after an atomic replace (VSC-08; main missed the second replace; ADR 1079).
+  - **Temporary file names** are unique per write and process (`.<name>.<tag>-<pid>-<seq>`, VSC-14).
+- **Tests:**
+  - `ide-write`: 12 fault tests and 2 unit tests. Full disk through `RLIMIT_FSIZE` in a child process, `StorageFull` and `QuotaExceeded`, a refused rename, an in-place write failing part-way, a hook before the rename, 8 concurrent writers, links (absolute, relative, dangling, a loop), hard links, a read-only file and folder, modes, groups, `user.*` attributes.
+  - `ide-doc` `save_safety.rs`: 14 tests. 11 failed on main, 1 is new (JB-04, fails without the fix), and 2 drive the new gate through a hook.
+  - Replace in Files: 3 tests, all failing on main.
+  - The other writers: 2 tests each.
+  - `ide-fs`: the watch re-arm (failing on main), JB-04, and a linked file listed in the tree.
+  - `ide-ui`: settings ×3, recovery ×1, editor ×2.
+  - ACL copying is untested here: this host has no `setfacl`. The attribute test checks the group and `user.*` attributes, and reports the skip.
+  - GUI: the journey `save-then-quit` (a symlinked file, Ctrl+S, then quit at once) and the crash case `mid-save` (`SIGKILL` right after Ctrl+S on a 16 MB file: old or new text, whole). Main writes this file by rename too, so `mid-save` guards against a regression rather than failing on main.
+- **Perf:**
+  - **`edit.input` is unchanged.** 8 order-swapped paired rounds of release builds, main 0f1d8de against this branch: the in-app driver, 10k lines, llvmpipe under Xvfb in `iridis-linux-run:spike`, load 3.0–25.5 (other batches were building). Work p95 median 0.42 against 0.38 frames, a paired median of −0.03 (IQR −0.14 to +0.02; threshold 1.0). Painted paired −0.02. There were 0 lost frames, and every run typed the same text.
+  - **Save latency** goes up by the folder `fsync`, off the UI thread. Release, ext4, two interleaved rounds at load 20, p50/p95:
+    - 10 KB: main 1.75/4.17 and 2.28/7.35 ms, branch 3.14/6.18 and 4.28/9.24 ms;
+    - 1 MB: main 4.67/5.91 and 7.74/12.48 ms, branch 6.10/8.49 and 9.75/15.52 ms.
+  - **Save All of 20 × 50 KB:** main blocked the UI thread for 44.2/50.8 and 65.9/77.9 ms. The branch's UI thread spends 0.006 ms making the jobs, and the worker takes 75–107 ms p50.
+- **ADRs:** 1070 (the safe writer), 1071 (links, hard links, owners, attributes, Windows), 1072 (stamps), 1073 (one save in flight), 1074 (Save All off the UI thread), 1075 (recovery per instance), 1076 (settings), 1077 (one tab per real file), 1078 (large files), 1079 (focus recheck and watch re-arm). There are no protected-file changes, and none are proposed.
+- **B-06 open items after hardening H** (saving and external changes):
+  - **Not done:**
+    - Temporary files left by a crash mid-save (`.<name>.iridis-save-<pid>-<n>`) are not swept (JB-17). After a failed in-place write the kept file may be the only copy of the text, so a sweep needs a review step.
+    - A file in a folder Iridis can't create files in is not saved (it would have to be written in place with no full copy elsewhere); Vim writes such files in place.
+    - On macOS a file's ACL is not carried over by a save; on Windows its ACL, alternate data streams and hidden or system attribute are not either.
+    - A settings change is not saved while `settings.txt` has a header this build can't read.
+    - A file over 64 MiB opens whole after Open Anyway; there is no paged read-only view.
+    - Two windows started at the same moment after a crash can both offer the same held snapshot.
+- **Mac and Windows checks for the founder:** "File safety" in `docs/demo/README-macos.md` (a symlinked file, a Finder tag, a case variant, iCloud Drive, read-only and locked files, a hard link, two windows) and `README-windows.md` (a file held by another program, the read-only attribute, a full drive, two windows, settings from a newer build).

@@ -1347,6 +1347,34 @@ Please check on your Mac:
     at the breakpoint in the new code;
   - `img/dbg09-restart-*.png`: the setting was off, **Restart with Debugging**.
 
+## File safety: saves never destroy a file (hardening H)
+
+Every save goes through one writer (ADRs 1070–1079). Each check takes a minute; report any
+that fails, with the file's path and what Finder or `ls -l@e` shows.
+
+1. **Symlinked file.** In Terminal: `mkdir -p ~/hh-dots && mv <project>/lib/<app>/x.ex
+   ~/hh-dots/ && ln -s ~/hh-dots/x.ex <project>/lib/<app>/x.ex`. Open `x.ex` from the tree,
+   type a line, ⌘S. `ls -l <project>/lib/<app>/x.ex` still shows `->`, and
+   `~/hh-dots/x.ex` has the line.
+2. **Finder tag and quarantine.** Give a file a Finder tag (right-click → Tags → Red),
+   open it in Iridis, edit, ⌘S. The tag is still there (`xattr -l` lists
+   `com.apple.metadata:_kMDItemUserTags`).
+3. **Case variant.** APFS is case-insensitive: open `lib/foo.ex` from the tree, then
+   ⌘P `lib/Foo.ex` or a stack-trace link with the other case. One tab, not two.
+4. **iCloud Drive.** Open a project inside iCloud Drive, edit, ⌘S several times quickly,
+   then quit at once. No "unsaved changes" question, and the file has the last text.
+5. **Read-only file.** `chmod a-w <file>`, then edit and ⌘S in Iridis. You get "… is
+   read-only" with **Make Writable and Save**. It saves, and `ls -l` shows `-rw-`. Then try
+   Finder's Get Info → Locked on another file: Make Writable doesn't clear that flag, so
+   the save should fail with a message, the tab staying modified and the file unchanged.
+   Tell us if it does anything else.
+6. **Hard link.** `ln <project>/lib/<app>/x.ex ~/hh-x.ex`. Edit and save in Iridis.
+   `cat ~/hh-x.ex` shows the edit, and `ls -li` shows one inode for both names.
+7. **Two windows.** Run `iridis <project>` twice. Type unsaved text in the first and wait
+   2 s. The second window offers no recovery.
+
+Remove `~/hh-dots`, `~/hh-x.ex` and the tag afterwards.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

@@ -1805,6 +1805,35 @@ For reference, on Linux (debug build, software renderer) the first frame comes a
 after start, and the project tree and outline at about 320 ms. See ADR 0030 for the full
 table.
 
+## File safety: saves never destroy a file (hardening H)
+
+Every save goes through one writer (ADRs 1070–1079). On Windows a save renames a new file
+over the old one. If another program holds the file (a virus scanner, an indexer, another
+editor), Iridis retries for about 150 ms and then writes the file in place from a complete
+copy. Each check takes a minute; report any that fails, with the file's path.
+
+1. **A file held by another program.** Open a project file in Notepad++ or Word (or run
+   `powershell -c "$f=[IO.File]::Open('<file>','Open','Read','Read'); Read-Host"` in a
+   terminal, which holds it without delete sharing). Edit and save it in Iridis. The save
+   succeeds, the file has the new text, and no `.<name>.iridis-save-*` file is left in the
+   folder. If the program blocks writes entirely, you get "… is in use by another program",
+   the tab stays modified, and the file is unchanged.
+2. **Read-only attribute.** Right-click → Properties → Read-only on a file, then edit and
+   save in Iridis. You get "… is read-only" with **Make Writable and Save**. It saves, and
+   the attribute is cleared.
+3. **Full drive.** On a small USB stick or a VHD near full, open a project, paste a large
+   block into a file and save. You get "Couldn't save …: the disk is full", the tab stays
+   modified, and the file on the stick is still its old text, not cut short.
+4. **Two windows.** Run `iridis.exe <project>` twice. Type unsaved text in the first and
+   wait 2 s. The second window offers no recovery.
+5. **Settings from a newer build.** Change the first line of
+   `%LOCALAPPDATA%\Iridis\settings.txt` to `iridis-settings 2`, start Iridis and toggle Vim
+   mode. A notice says the file can't be read, the file is unchanged, and `settings.txt.bak`
+   is next to it. Put the line back afterwards.
+
+Not carried on Windows (known limitations): the file's own ACL, alternate data streams,
+and the hidden and system attributes are those of a new file after a save by rename.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in
