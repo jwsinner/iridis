@@ -162,6 +162,10 @@
 -define(RESTORE_IDLE_MS, 5000).
 %% ExUnit's table of the running test processes (ExUnit.OnExitHandler, Elixir 1.18-1.20).
 -define(EXUNIT_TAB, 'Elixir.ExUnit.Server').
+%% A step started from a pause holds the tests like the pause did, for at most this long
+%% (ADR 1340): stepping the process a test waits for costs the test none of its wait, and
+%% a step that never reaches a line holds nothing for long.
+-define(STEP_HOLD_MS, 2000).
 %% A module instrumented for steps (no breakpoint of its own) is restored once no step has
 %% used it for this long: consecutive steps do not recompile it each time (ADR 0562).
 -define(STEP_LINGER_MS, 30000).
@@ -231,7 +235,9 @@
     %% A debug test run's test processes the agent suspended while some process is paused
     %% (hold_tests/1, ADR 1313), and the {paused, stepping} sizes they were chosen for
     held = [] :: [pid()],
-    held_for = {0, 0} :: {non_neg_integer(), non_neg_integer()}
+    held_for = {0, 0} :: {non_neg_integer(), non_neg_integer()} | resync,
+    %% Fires when the hold of the steps in flight runs out (?STEP_HOLD_MS, ADR 1340)
+    hold_timer = undefined :: reference() | undefined
 }).
 
 %% ---------------------------------------------------------------------------------------
@@ -425,9 +431,15 @@ handle_1({iridis_dbg_aux_done, A}, St) ->
     {continue, aux_done(A, St)};
 handle_1({timeout, Ref, tick}, #st{tick = Ref} = St) ->
     ok = fault(tick),
-    St1 = arm_tick(sync_hold(tick(all, St#st{tick = undefined}))),
+    %% The tests are re-held after the message (hold_tests/1 in loop/1, outside the try):
+    %% a raise later in this tick then loses no suspend it made (ADR 1341).
+    St1 = arm_tick(resync_hold(tick(all, St#st{tick = undefined}))),
+    ok = fault(tick_after_hold),
     ok = iridis_dbg_capture:reload_check(),
     {continue, sync_reload(St1#st{beam = iridis_dbg_beam:sync_raises(maps:keys(St1#st.mods), St1#st.beam)})};
+handle_1({timeout, Ref, hold}, #st{hold_timer = Ref} = St) ->
+    %% A step's hold ran out (ADR 1340): choose the held tests again.
+    {continue, resync_hold(St#st{hold_timer = undefined})};
 handle_1({iridis_dbg_reloaded, M, Bin, Alias}, St) ->
     %% A breakpoint module was just recompiled in this VM (the compiler tracer waits in the
     %% compiling process until this answer).
@@ -891,8 +903,10 @@ release_module(M, Prev, St0) ->
                                           #{module => M, op => restore, pids => Pids}, St),
                                     erlang:system_time(millisecond)
                             end,
+                    Tried = erlang:monotonic_time(millisecond),
                     {pending, arm_tick(St#st{pending = Pending#{M => #{op => restore, pids => Pids,
-                                                                     since => Since}},
+                                                                     since => Since,
+                                                                     tried => Tried}},
                                              waiting = Waiting})};
                 {error, _} ->
                     {false, St#st{mods = maps:remove(M, St#st.mods),
@@ -911,9 +925,10 @@ tick(Which, St0) ->
 
 tick_1(Which, St0) ->
     In = fun(M) -> Which =:= all orelse lists:member(M, Which) end,
+    Now = erlang:monotonic_time(millisecond),
     St1 = maps:fold(
             fun(M, #{op := restore} = Prev, St) when is_map_key(M, St#st.mods) ->
-                    case In(M) of
+                    case In(M) andalso restore_due(maps:get(M, St#st.mods), Prev, Now) of
                         false -> St;
                         true ->
                             {_, S} = release_module(M, Prev, St#st{pending = maps:remove(M, St#st.pending)}),
@@ -974,15 +989,18 @@ fault(Point) ->
     end.
 
 %% ---------------------------------------------------------------------------------------
-%% Test processes wait while something is paused (debug test runs, ADR 1313)
+%% Test processes wait while something is paused (debug test runs, ADRs 1313, 1340)
 %%
 %% A test that waits for a message (`assert_receive`, `refute_receive`, a written timeout,
 %% `GenServer.call`'s 5 s) from a process paused at a breakpoint would time out while the
-%% user looks around. While some process is paused, the agent suspends the run's test
-%% processes (ExUnit's table of them; the test's and setup_all's) that are not paused or
-%% stepping themselves; their `receive ... after` timers do not run while they are
-%% suspended. They are resumed when no process is paused, and at detach; if the agent dies,
-%% the VM undoes its suspends. Outside a debug test run the table does not exist.
+%% user looks around. While some process is paused, or a step started from a pause less
+%% than ?STEP_HOLD_MS ago, the agent suspends the run's test processes (ExUnit's table of
+%% them; the test's and setup_all's) other than that process and the paused ones; their
+%% `receive ... after` timers do not run while they are suspended. A stepping test is held
+%% too while another process is paused (it steps over or into a call to it). They are
+%% resumed when nothing holds them, and at detach once the paused processes are; if the
+%% agent dies, the VM undoes its suspends. Outside a debug test run the table does not
+%% exist.
 
 %% Whether this VM runs ExUnit tests whose processes the agent can hold (the formatter asks:
 %% without it, it raises `assert_receive`'s default wait instead, ADR 0985).
@@ -990,29 +1008,51 @@ fault(Point) ->
 holds_tests() ->
     ets:whereis(?EXUNIT_TAB) =/= undefined.
 
-%% After every message: re-chosen only when the number of paused or stepping processes
-%% changed (and each tick, sync_hold/1), so a burst of hits costs a map_size each.
+%% After every message, outside handle/2's try: re-chosen only when the number of paused or
+%% stepping processes changed, or a re-sync is due (each tick while something is held or
+%% paused, and when a step's hold runs out), so a burst of hits costs a map_size each.
 hold_tests(St) ->
     case {map_size(St#st.paused), map_size(St#st.steps)} of
         Key when Key =:= St#st.held_for -> St;
-        {0, _} = Key when St#st.held =:= [] -> St#st{held_for = Key};
+        {0, 0} = Key when St#st.held =:= [] -> St#st{held_for = Key};
         _ -> sync_hold(St)
     end.
 
-sync_hold(#st{held = [], paused = P} = St) when map_size(P) =:= 0 ->
+%% A re-sync is due at the next hold_tests/1 (ADR 1341: never inside the try).
+resync_hold(#st{held = [], paused = P, steps = S} = St)
+  when map_size(P) =:= 0, map_size(S) =:= 0 ->
     St;
+resync_hold(St) ->
+    St#st{held_for = resync}.
+
+%% Who holds the tests: every paused process, and every process whose step started from a
+%% pause less than ?STEP_HOLD_MS ago (ADR 1340). A test process is held when some *other*
+%% process holds the tests, so a test stepping over or into a call waits as long as the
+%% server it calls is paused, and a step alone never holds the stepping test itself.
 sync_hold(St) ->
-    Want = case map_size(St#st.paused) of
-               0 -> [];
-               _ -> [T || T <- test_pids(), not is_map_key(T, St#st.paused),
-                          not is_map_key(T, St#st.steps)]
+    Now = erlang:monotonic_time(millisecond),
+    Fresh = [P || P := #{hold_until := U} <- St#st.steps, U > Now],
+    Want = case maps:keys(St#st.paused) ++ Fresh of
+               [] -> [];
+               [Only] -> [T || T <- test_pids(), T =/= Only, not is_map_key(T, St#st.paused)];
+               _ -> [T || T <- test_pids(), not is_map_key(T, St#st.paused)]
            end,
     Held = St#st.held,
     _ = [?TRY(erlang:resume_process(T)) || T <- Held, not lists:member(T, Want)],
     New = [T || T <- Want, not lists:member(T, Held),
                 ?TRY(erlang:suspend_process(T, [asynchronous])) =:= true],
-    arm_tick(St#st{held = [T || T <- Held, lists:member(T, Want)] ++ New,
-                   held_for = {map_size(St#st.paused), map_size(St#st.steps)}}).
+    St1 = St#st{held = [T || T <- Held, lists:member(T, Want)] ++ New,
+                held_for = {map_size(St#st.paused), map_size(St#st.steps)}},
+    arm_tick(hold_timer(Fresh, Now, St1)).
+
+%% With nothing paused, the tests are held for the steps in flight only: choose again when
+%% the first of those holds runs out.
+hold_timer(Fresh, Now, #st{hold_timer = undefined, held = [_ | _]} = St)
+  when map_size(St#st.paused) =:= 0, Fresh =/= [] ->
+    Until = lists:min([maps:get(hold_until, maps:get(P, St#st.steps)) || P <- Fresh]),
+    St#st{hold_timer = erlang:start_timer(max(0, Until - Now), self(), hold)};
+hold_timer(_Fresh, _Now, St) ->
+    St.
 
 release_tests(St) ->
     _ = [?TRY(erlang:resume_process(T)) || T <- St#st.held],
@@ -1575,7 +1615,9 @@ start_step(Pid, #{over := Over, into := Into} = Step0, St0) ->
     Lines = maps:keys(maps:merge(Over, Into)),
     St1 = temp_add(Lines, St0),
     Mon = erlang:monitor(process, Pid),
-    Step = Step0#{lines => Lines, mon => Mon},
+    %% The tests stay held while this step runs, for at most ?STEP_HOLD_MS (ADR 1340).
+    Step = Step0#{lines => Lines, mon => Mon,
+                  hold_until => erlang:monotonic_time(millisecond) + ?STEP_HOLD_MS},
     St2 = St1#st{steps = (St1#st.steps)#{Pid => Step}},
     resume(Pid, step, #{step => maps:get(kind, Step)}, St2).
 
@@ -2319,8 +2361,7 @@ aux_down(A, St) ->
 %% ---------------------------------------------------------------------------------------
 %% Detach: lines off, everyone resumed, disk code back, slot freed.
 
-detach(St0) ->
-    St = release_tests(St0),
+detach(St) ->
     ok = iridis_dbg_beam:stop(St#st.beam),
     ok = iridis_dbg_capture:reload_watch([]),
     maps:foreach(fun(M, _) ->
@@ -2345,6 +2386,9 @@ detach(St0) ->
     after 2000 -> ok
     end,
     erlang:demonitor(GMon, [flush]),
+    %% The held tests run again only now that the paused processes are (ADR 1344): before,
+    %% a test with little of its wait left could time out in the gap.
+    _ = release_tests(St),
     Results = [{M, iridis_dbg_compile:restore(Info)} || M := Info <- St#st.mods],
     Left = [{Info, Pids} || {M, {pending, Pids}} <- Results, Info <- [maps:get(M, St#st.mods)]],
     ok = start_restorer(Left),
@@ -2369,66 +2413,105 @@ detach(St0) ->
 start_restorer([]) ->
     ok;
 start_restorer(Left) ->
-    case erlang:whereis(?RESTORER) of
-        undefined ->
-            Ref = make_ref(),
-            {Pid, MRef} = spawn_monitor(?MODULE, restorer, [{self(), Ref, Left}]),
-            receive
-                {Ref, ok} -> ok;
-                {'DOWN', MRef, process, Pid, _} -> ok
-            after 2000 -> ok
-            end,
+    hand_over(Left, 3).
+
+%% The modules go to the registered restorer, or to a new one, and it acknowledges them
+%% (ADR 1343). A restorer that exits without acknowledging (it was leaving: its list had
+%% just emptied, or another restorer won the name) is seen to go, and the hand-over is tried
+%% again, so no module is lost in the gap. One that is alive but busy past 2 s still has
+%% the modules in its mailbox.
+hand_over(Left, 0) ->
+    log(warning, "Iridis debugger: no restorer took ~p; they stay instrumented.",
+        [[name(M) || {#{module := M}, _} <- Left]]),
+    ok;
+hand_over(Left, N) ->
+    Pid = case erlang:whereis(?RESTORER) of
+              undefined -> spawn(?MODULE, restorer, [new]);
+              P -> P
+          end,
+    MRef = erlang:monitor(process, Pid),
+    Pid ! {iridis_dbg_restore, Left, self(), MRef},
+    receive
+        {MRef, ok} ->
             erlang:demonitor(MRef, [flush]),
             ok;
-        Pid ->
-            Pid ! {iridis_dbg_restore, Left},
+        {'DOWN', MRef, process, Pid, _} ->
+            hand_over(Left, N - 1)
+    after 2000 ->
+            erlang:demonitor(MRef, [flush]),
             ok
     end.
 
--spec restorer({pid(), reference(), [{map(), [pid()]}]}) -> ok.
-restorer({Parent, Ref, Left}) ->
+%% A new restorer: registered, or gone at once when another one has the name (the agent
+%% handing it modules sees it go and hands them to that one).
+-spec restorer(new) -> ok.
+restorer(new) ->
     case ?TRY(register(?RESTORER, self())) of
-        true ->
-            Parent ! {Ref, ok},
-            log_left(Left),
-            Now = erlang:monotonic_time(millisecond),
-            restore_loop([{I, P, Now} || {I, P} <- Left]);
-        _ ->
-            %% Another restorer started first: it takes these too.
-            case erlang:whereis(?RESTORER) of
-                Pid when is_pid(Pid) -> Pid ! {iridis_dbg_restore, Left};
-                undefined -> ok
-            end,
-            Parent ! {Ref, ok},
-            ok
+        true -> restore_loop([]);
+        _ -> ok
     end.
 
 %% Entries {Info, Pids that blocked the last try, when it was tried (ms)}.
-restore_loop([]) ->
-    ok;
 restore_loop(Entries) ->
     receive
-        {iridis_dbg_restore, More} ->
-            log_left(More),
-            Now = erlang:monotonic_time(millisecond),
-            restore_loop(Entries ++ [{I, P, Now} || {I, P} <- More]);
+        {iridis_dbg_restore, More, From, Ref} ->
+            restore_loop(Entries ++ accept(More, From, Ref));
         {iridis_dbg_take, From, Ref} ->
-            %% A new agent takes them over (ADR 1310); unregistered first, so a detach of
-            %% that agent starts a new restorer.
-            _ = ?TRY(unregister(?RESTORER)),
-            From ! {Ref, [I || {I, _, _} <- Entries]},
-            ok
+            take(From, Ref, Entries)
     after ?RESTORE_POLL_MS ->
             Now = erlang:monotonic_time(millisecond),
-            restore_loop(lists:filtermap(fun(E) -> restore_try(E, Now) end, Entries))
+            case lists:filtermap(fun(E) -> restore_try(E, Now) end, Entries) of
+                [] -> leave([]);
+                Left -> restore_loop(Left)
+            end
+    end.
+
+accept(More, From, Ref) ->
+    From ! {Ref, ok},
+    log_left(More),
+    Now = erlang:monotonic_time(millisecond),
+    [{I, P, Now} || {I, P} <- More].
+
+%% Done, or taken over: the name goes first. A hand-over already in the mailbox is taken
+%% (this restorer then goes on, unregistered, until it is done); one sent after that finds
+%% this process gone and is tried again (hand_over/2).
+leave(Entries) ->
+    _ = case erlang:whereis(?RESTORER) =:= self() of
+            true -> ?TRY(unregister(?RESTORER));
+            false -> ok
+        end,
+    receive
+        {iridis_dbg_restore, More, From, Ref} -> restore_loop(Entries ++ accept(More, From, Ref))
+    after 0 ->
+            case Entries of
+                [] -> ok;
+                _ -> restore_loop(Entries)
+            end
+    end.
+
+%% A new agent takes the modules over (ADR 1310). They are its own only once it says it
+%% got them (ADR 1343): one that gave up waiting (this restorer was slow) says so, or says
+%% nothing, and they stay here.
+take(From, Ref, Entries) ->
+    MRef = erlang:monitor(process, From),
+    From ! {Ref, [I || {I, _, _} <- Entries]},
+    receive
+        {Ref, taken} ->
+            erlang:demonitor(MRef, [flush]),
+            %% Unregistered, so a detach of that agent starts a new restorer.
+            leave([]);
+        {Ref, cancel} ->
+            erlang:demonitor(MRef, [flush]),
+            restore_loop(Entries);
+        {'DOWN', MRef, process, From, _} ->
+            restore_loop(Entries)
+    after 5000 ->
+            erlang:demonitor(MRef, [flush]),
+            restore_loop(Entries)
     end.
 
 restore_try({#{module := M} = Info, Pids, Tried} = E, Now) ->
-    Wait = case Pids of
-               [] -> Now - Tried < ?RESTORE_IDLE_MS;
-               _ -> Now - Tried < ?RESTORE_FULL_MS andalso iridis_dbg_compile:runs_old_code(M, Pids)
-           end,
-    case Wait of
+    case restore_wait(M, Pids, Tried, Now) of
         true ->
             {true, E};
         false ->
@@ -2444,6 +2527,24 @@ restore_try({#{module := M} = Info, Pids, Tried} = E, Now) ->
                     false
             end
     end.
+
+%% The restorer's rule, and the agent's tick's for its pending restores (ADR 1342): a
+%% restore (whose soft purge checks every process) waits while the processes that blocked
+%% the last try still run the old code (each one's own stack only), and is tried anyway every
+%% ?RESTORE_FULL_MS, or every ?RESTORE_IDLE_MS when no such process is known.
+restore_wait(M, Pids, Tried, Now) ->
+    case Pids of
+        [] -> Now - Tried < ?RESTORE_IDLE_MS;
+        _ -> Now - Tried < ?RESTORE_FULL_MS andalso iridis_dbg_compile:runs_old_code(M, Pids)
+    end.
+
+%% A pending restore in the tick: due by restore_wait/4, or at once when the module was
+%% reloaded by someone else (nothing to wait for: restore/1 then only forgets it).
+restore_due(Info, #{pids := Pids, tried := Tried}, Now) ->
+    not iridis_dbg_compile:is_current(Info)
+        orelse not restore_wait(maps:get(module, Info), Pids, Tried, Now);
+restore_due(_Info, _Prev, _Now) ->
+    true.
 
 log_left(Left) ->
     [log(notice, "Iridis debugger: ~ts stays instrumented after the debugger detached: "
@@ -2475,11 +2576,14 @@ take_restorer() ->
             receive
                 {Ref, Infos} ->
                     erlang:demonitor(MRef, [flush]),
+                    Pid ! {Ref, taken},
                     Infos;
                 {'DOWN', MRef, process, Pid, _} ->
                     []
             after 2000 ->
+                %% It keeps them, and restores them itself (ADR 1343).
                 erlang:demonitor(MRef, [flush]),
+                Pid ! {Ref, cancel},
                 []
             end
     end.
@@ -2488,6 +2592,7 @@ take_restorer() ->
 %% the loaded copy, and the tick retries the restore while none is set.
 adopt_restores(Infos, St0) ->
     Now = erlang:system_time(millisecond),
+    Tried = erlang:monotonic_time(millisecond),
     arm_tick(lists:foldl(
                fun(#{module := M, bin := Bin} = Info, St) ->
                        case iridis_dbg_compile:is_current(Info) of
@@ -2498,6 +2603,7 @@ adopt_restores(Infos, St0) ->
                                St#st{mods = (St#st.mods)#{M => Info},
                                      tables = (St#st.tables)#{M => iridis_dbg_table:build(M, Bin)},
                                      pending = (St#st.pending)#{M => #{op => restore, pids => Pids,
-                                                                       since => Now}}}
+                                                                       since => Now,
+                                                                       tried => Tried}}}
                        end
                end, St0, Infos)).

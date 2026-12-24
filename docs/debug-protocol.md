@@ -227,7 +227,8 @@ ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_cal
 
 - **Test processes wait while something is paused (ADR 1313).** In a VM running ExUnit
   (its `ExUnit.Server` table exists), while any process is paused the agent suspends the
-  test's and `setup_all`'s processes that are not paused or stepping themselves. Their
+  test's and `setup_all`'s processes that are not paused themselves (ADR 1340: see below
+  for steps). Their
   `receive … after` timers (`assert_receive`, written timeouts, `refute_receive`,
   `GenServer.call`) do not run meanwhile. They are resumed when no process is paused, and
   at detach. `iridis_dbg:holds_tests/0` says whether the VM has that table; the
@@ -240,8 +241,31 @@ ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_cal
   it checks the blocking processes once a second and logs at `notice`, domain
   `[iridis, debugger]`), and the next agent takes it over.
 - **Test-only fault hook (ADR 1312).** The persistent term `{iridis_dbg, fault}`, a list
-  of points, makes them raise (`tick`: the agent's 1 s tick). A tick that raised is armed
-  again.
+  of points, makes them raise (`tick`: the agent's 1 s tick; `tick_after_hold`: the same
+  tick after its test-hold work, ADR 1341). A tick that raised is armed again.
+
+### Holding tests while stepping, and the restorer's hand-over (hardening AG)
+
+- **Who holds the tests (ADR 1340).** Every paused process, and every process whose step
+  started less than 2 s ago (`?STEP_HOLD_MS`). A test process is held whenever some
+  *other* process holds the tests, so a test stepping over or into a `GenServer.call`
+  waits as long as the server is paused, and stepping the process a test waits for costs
+  the test none of its wait. A step never holds the stepping process itself, and a step
+  that runs longer than 2 s releases the tests until the next stop.
+- **Re-holding is outside the message's `try` (ADR 1341).** The tick only marks a re-sync
+  due; the suspends happen after the message, so a raise loses none of them.
+- **Pending restores in the agent (ADR 1342)** follow the restorer's rule: while the
+  processes that blocked the last try still run the old code (checked on their own
+  stacks), the restore, whose soft purge checks every process, waits; it is tried anyway
+  every 30 s, or every 5 s when no such process is known.
+- **Hand-over to the restorer (ADR 1343).** Detach sends the modules to
+  `iridis_dbg_restorer` with a monitor and waits for its acknowledgement; a restorer that
+  exits without one (it was leaving) is replaced and the hand-over tried again. A new
+  agent's take is acknowledged too (`{Ref, taken}`); one that gave up waiting sends
+  `{Ref, cancel}`, and the restorer keeps the modules. A restorer unregisters before it
+  leaves, and takes a hand-over that reached it first.
+- **Detach releases the tests last (ADR 1344):** after the guard has resumed the paused
+  processes and freed the debugger slot.
 
 ### Steps (DBG-04)
 

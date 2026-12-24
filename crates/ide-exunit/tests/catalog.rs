@@ -814,3 +814,74 @@ fn a_test_that_killed_the_vm_loses_its_earlier_pass() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Hardening AG, finding 6 (ADR 1345, amending 1311): test X passed; in run 2 X is running
+/// (an async test) when another test file fails to compile, and Mix shuts the suite down.
+/// The run ends `StartupFailed`: X's VM did not die because of X, so X keeps its earlier
+/// pass. Only a run whose VM died (`Interrupted`) or that lost a finish (`Incomplete`)
+/// replaces an earlier result with Interrupted.
+#[test]
+fn a_compile_failure_elsewhere_keeps_a_running_tests_earlier_result() {
+    let dir = std::env::temp_dir().join(format!("iridis-catalog-cf-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("test")).unwrap();
+    let app = AppEntry {
+        name: "demo".into(),
+        dir: dir.clone(),
+        test_dirs: vec![dir.join("test")],
+    };
+    let mut c = Catalog::new(&dir, false, vec![app]);
+    let mut d = Discoverer::new();
+    let file = dir.join("test/demo_test.exs");
+    let v1 = "defmodule DemoTest do\n  use ExUnit.Case, async: true\n  test \"x\", do: :ok\nend\n";
+    c.discover_file(&mut d, &file, v1.as_bytes());
+    let app = c.app_named("demo").unwrap();
+    let x = c.find_test(app, "DemoTest", "test x").unwrap();
+
+    let req = RunRequest::new(&dir, Vec::<String>::new());
+    let mut run = TestRun::new(1, req.clone());
+    let s1 = c.begin_run(1, &req, RunReason::User);
+    for e in [
+        suite(&dir, Some("demo"), 1),
+        finished("DemoTest", "test x", &file, Some(3), TestState::Passed),
+    ] {
+        run.apply(&e);
+        c.apply(s1, &run, &e);
+    }
+    run.finish(ExitInfo::Code(0), false);
+    c.finish_run(s1, &run);
+
+    let mut run2 = TestRun::new(2, req.clone());
+    let s2 = c.begin_run(2, &req, RunReason::User);
+    let module = ModuleInfo {
+        module: "DemoTest".into(),
+        file: Some(file.clone()),
+        setup_all: false,
+        test_count: 1,
+        tests: vec![DeclaredTest {
+            name: "test x".into(),
+            line: Some(3),
+            describe: None,
+        }],
+        truncated: false,
+        at_us: 0,
+    };
+    for e in [
+        suite(&dir, Some("demo"), 2),
+        Event::ModuleStarted(module),
+        Event::TestStarted(id_of_at("DemoTest", "test x", &file, 3)),
+        Event::SuiteAborted(":shutdown".into()),
+    ] {
+        run2.apply(&e);
+        c.apply(s2, &run2, &e);
+    }
+    let outcome = run2.finish(ExitInfo::Code(1), false);
+    assert_eq!(outcome, ide_exunit::Outcome::StartupFailed);
+    c.finish_run(s2, &run2);
+    let rx = c.node(x).result.as_ref().unwrap();
+    assert_eq!(
+        (rx.status, rx.run),
+        (ResultStatus::Passed, s1),
+        "a test running when another file failed to compile keeps its earlier pass"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

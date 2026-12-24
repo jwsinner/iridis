@@ -18,9 +18,10 @@
 //!   failed, invalid, skipped). An excluded or not-run report from a later run never
 //!   replaces it, and neither does an interrupted one from a cancelled run, so a cancelled
 //!   or blocked rerun keeps the prior failure (TE-03), and a cancelled run is never a pass.
-//!   A test running when a run that was not cancelled ended (its VM halted or crashed) is
-//!   interrupted, replacing its earlier result (ADR 1311). Failure data is shared with the
-//!   run model (`Arc`), not copied.
+//!   A test running when its VM halted or crashed (the run ended `Interrupted`, or
+//!   `Incomplete`) is interrupted, replacing its earlier result (ADR 1311); one running when
+//!   another test file failed to compile (`StartupFailed`) keeps it (ADR 1345). Failure
+//!   data is shared with the run model (`Arc`), not copied.
 //! - **Cost.** For a test the catalog already knows, [`Catalog::apply`] performs hash
 //!   lookups on interned IDs and allocates nothing.
 //! - Node IDs are never reused; removed nodes stay as tombstones ([`Node::alive`] false).
@@ -105,9 +106,10 @@ pub enum ResultStatus {
     Skipped,
     /// Excluded by a filter (only kept when the test has no earlier result).
     Excluded,
-    /// Was running when its run ended. From a cancelled run only kept when there is no
-    /// earlier result; otherwise its VM died while it ran, and it replaces the earlier
-    /// result (ADR 1311).
+    /// Was running when its run ended. When its VM died while it ran (the run ended
+    /// `Interrupted` or `Incomplete`) it replaces the earlier result (ADR 1311); from a
+    /// cancelled run or a startup failure it is only kept when there is no earlier result
+    /// (ADRs 0252, 1345).
     Interrupted,
     /// Announced but never started (only kept when there is no earlier result).
     NotRun,
@@ -890,13 +892,20 @@ impl Catalog {
 
     /// Ends run `seq`: `model` is the run's final model ([`crate::RunEvent::Finished`]).
     /// Tests the run never started keep their earlier result; those with none get
-    /// `NotRun`. A test still running at the end gets `Interrupted`: in a cancelled run only
-    /// when it has no earlier result (TE-03, ADR 0252), otherwise always, replacing an
-    /// earlier pass or failure, because its VM died while it ran (a `System.halt`, a crash)
-    /// and that earlier result is no longer what it does (ADR 1311).
+    /// `NotRun`. A test still running at the end gets `Interrupted`. It replaces an earlier
+    /// pass or failure when the run's VM died while the test ran (`Interrupted`: a
+    /// `System.halt`, a crash) or the run lost its finish (`Incomplete`), because that
+    /// earlier result is no longer what it does (ADR 1311). After a cancel (TE-03, ADR 0252)
+    /// or a startup failure (Mix shut the suite down because another test file failed to
+    /// compile, ADR 1345) it is kept only when there is no earlier result.
     pub fn finish_run(&mut self, seq: RunSeq, model: &TestRun) {
         self.runs[seq.0 as usize].outcome = model.outcome;
-        let cancelled = model.outcome == Some(crate::Outcome::Cancelled);
+        // A cancel, or a shutdown because another file failed to compile, says nothing
+        // about the test that was running.
+        let says_nothing = matches!(
+            model.outcome,
+            Some(crate::Outcome::Cancelled | crate::Outcome::StartupFailed)
+        );
         for (i, t) in model.tests().iter().enumerate() {
             let status = match t.status {
                 Status::Interrupted => ResultStatus::Interrupted,
@@ -914,7 +923,7 @@ impl Catalog {
             };
             let version = self.result_version(seq, id);
             let n = &mut self.nodes[id.0 as usize];
-            let replaces = status == ResultStatus::Interrupted && !cancelled;
+            let replaces = status == ResultStatus::Interrupted && !says_nothing;
             if n.result.is_none() || replaces {
                 n.result = Some(LastResult {
                     run: seq,

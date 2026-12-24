@@ -80,6 +80,40 @@ defmodule Rules.Loopy do
     z * 3
   end
 end
+
+defmodule Rules.LoopyB do
+  def start do
+    spawn(fn -> loop() end)
+  end
+
+  defp loop do
+    receive do
+      :stop -> :ok
+      _ -> loop()
+    end
+  end
+
+  def work_b(n) do
+    n + 20
+  end
+end
+
+defmodule Rules.LoopyC do
+  def start do
+    spawn(fn -> loop() end)
+  end
+
+  defp loop do
+    receive do
+      :stop -> :ok
+      _ -> loop()
+    end
+  end
+
+  def work_c(n) do
+    n + 30
+  end
+end
 "#;
 
 fn enabled() -> bool {
@@ -810,4 +844,215 @@ fn a_tick_that_raised_keeps_ticking() {
     vm.continue_stop(&stop);
     vm.result_becomes(200);
     vm.ok(BREAKPOINT_CLEAR, &bp_params("Elixir.Rules.Plain", at));
+}
+
+impl Vm {
+    fn atom(&mut self, cmd: &str, key: &str) -> String {
+        let s = self.cmd(cmd);
+        atom_at(&s, s.root(), key)
+    }
+
+    /// Waits up to `within` for `cmd`'s atom `key` to be `want`; returns the last value.
+    fn atom_becomes(&mut self, cmd: &str, key: &str, want: &str, within: Duration) -> String {
+        let deadline = Instant::now() + within;
+        loop {
+            let v = self.atom(cmd, key);
+            if v == want || Instant::now() >= deadline {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// `call`, and its stop at Rules.Plain's first line.
+    fn paused_call(&mut self) -> (i64, TermTree) {
+        let at = line_of(RULES, "y = x + 1");
+        let set = self.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Plain", at));
+        assert_eq!(verdict(&set).0, "verified");
+        self.cmd("call");
+        let stop = self.stopped(at, REQ).expect("the call stops");
+        (at, stop)
+    }
+
+    /// Breakpoints set and cleared in `modules` while their loops run the original code:
+    /// each restore is pending. Then detach: they go to the restorer.
+    fn leave_instrumented(&mut self, modules: &[(&str, &str)]) {
+        for (m, needle) in modules {
+            let bp = bp_params(m, line_of(RULES, needle));
+            assert_eq!(verdict(&self.ok(BREAKPOINT_SET, &bp)).0, "verified");
+            let clear = self.ok(BREAKPOINT_CLEAR, &bp);
+            assert_eq!(atom_at(&clear, clear.root(), "restored"), "pending", "{m}");
+        }
+        let detach = self.ok(DEBUG_DETACH, &empty());
+        assert_eq!(atoms_at(&detach, "pending").len(), modules.len());
+    }
+}
+
+/// Hardening AG, finding 2 (ADR 1341): a process is paused, and a test process appears in
+/// ExUnit's table; the tick that would hold it raises after its test-hold work (the
+/// test-only hook) for 2.5 s. When the paused process continues, the test runs again.
+/// Before, each failed tick had suspended it once more and the state that knew it was lost
+/// with the raise, so the one resume left it suspended until the agent exited.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_tick_that_raised_after_holding_a_test_leaves_it_resumable() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("hold-fault", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (_at, stop) = vm.paused_call();
+    vm.cmd("fault_after_hold");
+    vm.cmd("fake_test");
+    std::thread::sleep(Duration::from_millis(2500));
+    vm.cmd("fault_none");
+    let held = vm.atom_becomes("fake_status", "fake_status", "suspended", REQ);
+    assert_eq!(held, "suspended", "held while the call is paused");
+    vm.continue_stop(&stop);
+    let after = vm.atom_becomes(
+        "fake_status",
+        "fake_status",
+        "waiting",
+        Duration::from_secs(3),
+    );
+    println!("the test process after the continue: {after}");
+    vm.ok(DEBUG_DETACH, &empty());
+    let after_detach = vm.atom("fake_status", "fake_status");
+    assert_eq!(
+        after, "waiting",
+        "resumed when nothing is paused (after the detach: {after_detach})"
+    );
+}
+
+/// Hardening AG, finding 5 (ADR 1344): at detach the held test process runs again only
+/// after the guard has resumed the paused processes and freed the node's debugger slot.
+/// Before, the tests were released first, so a test with little time left on its wait ran
+/// (and timed out) while the process it waited for was still paused.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn detach_releases_the_tests_after_the_paused_processes() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("detach-order", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (_at, _stop) = vm.paused_call();
+    vm.cmd("fake_test");
+    let held = vm.atom_becomes("fake_status", "fake_status", "suspended", REQ);
+    assert_eq!(held, "suspended", "held while the call is paused");
+    vm.cmd("fake_probe");
+    vm.ok(DEBUG_DETACH, &empty());
+    let probed = vm.atom_becomes("fake_probed", "fake_probed", "free", Duration::from_secs(3));
+    println!("the held test ran with the debugger slot {probed}");
+    assert_eq!(
+        probed, "free",
+        "the test ran only after the paused process was resumed"
+    );
+    vm.result_becomes(20);
+}
+
+/// Hardening AG, finding 4 (ADR 1343): the restorer is slow to answer the next agent (here
+/// suspended for longer than the agent waits), so the agent gives up taking its modules.
+/// The restorer keeps them and restores them once the loop ends. Before, it answered into
+/// the void and exited, and the module stayed instrumented for the VM's life.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_restorer_too_slow_for_the_next_agent_keeps_its_modules() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("restorer-slow", None);
+    vm.cmd("loopy");
+    vm.ok(DEBUG_INFO, &empty());
+    vm.leave_instrumented(&[("Elixir.Rules.Loopy", "z = n + 2")]);
+    vm.cmd("suspend_restorer");
+    // The next agent asks the restorer for its modules and gives up after 2 s.
+    let info = vm.ok(DEBUG_INFO, &empty());
+    assert!(pending_restores(&info).is_empty(), "the take gave up");
+    vm.cmd("resume_restorer");
+    std::thread::sleep(Duration::from_millis(500));
+    vm.ok(DEBUG_DETACH, &empty());
+    vm.cmd("loopy_stop");
+    let t = Instant::now();
+    let back = vm.becomes_true("loopy_disk", "loopy_disk", Duration::from_secs(12));
+    println!(
+        "disk code back: {back} ({:?}); restorer registered: {}",
+        t.elapsed(),
+        vm.bool("restorer", "restorer")
+    );
+    assert!(back, "the restorer kept the module and restored it");
+}
+
+/// Hardening AG, finding 4 (ADR 1343): the registered restorer is leaving (its list just
+/// emptied) when a detach hands it a module. The detach sees it go without an answer and
+/// starts a new restorer, which restores the module once the loop ends. Before, the module
+/// was handed to the leaving restorer and lost.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_restorer_that_was_leaving_loses_no_module() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("restorer-leaving", None);
+    vm.cmd("loopy");
+    vm.ok(DEBUG_INFO, &empty());
+    let bp = bp_params("Elixir.Rules.Loopy", line_of(RULES, "z = n + 2"));
+    assert_eq!(verdict(&vm.ok(BREAKPOINT_SET, &bp)).0, "verified");
+    vm.ok(BREAKPOINT_CLEAR, &bp);
+    vm.cmd("fake_restorer");
+    let detach = vm.ok(DEBUG_DETACH, &empty());
+    assert_eq!(atoms_at(&detach, "pending"), ["Elixir.Rules.Loopy"]);
+    let registered = vm.bool("restorer", "restorer");
+    vm.cmd("loopy_stop");
+    let back = vm.becomes_true("loopy_disk", "loopy_disk", Duration::from_secs(5));
+    println!("a restorer after the detach: {registered}; disk code back: {back}");
+    assert!(back, "a new restorer took the module and restored it");
+}
+
+/// Hardening AG, finding 3 (ADR 1342): 100,000 idle processes and three modules the agent
+/// took over from the restorer, each kept by a loop. The agent's tick checks only the
+/// processes in the way, as the restorer does: no `code:soft_purge/1` (which checks every
+/// process) for 3 s. Before, each module cost a soft purge and a scan of every process each
+/// second. Prints the VM's CPU time over 10 s. When the loops end, the disk code is back.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn adopted_modules_are_not_purged_every_second() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("adopted-cost", None);
+    vm.cmd("idle 100000");
+    vm.cmd("loopy_all");
+    vm.ok(DEBUG_INFO, &empty());
+    vm.leave_instrumented(&[
+        ("Elixir.Rules.Loopy", "z = n + 2"),
+        ("Elixir.Rules.LoopyB", "n + 20"),
+        ("Elixir.Rules.LoopyC", "n + 30"),
+    ]);
+    let info = vm.ok(DEBUG_INFO, &empty());
+    assert_eq!(
+        pending_restores(&info).len(),
+        3,
+        "the next agent took them over"
+    );
+    let cpu = vm.int("runtime 10000", "runtime");
+    let purges = vm.int("purges 3000", "purges");
+    println!(
+        "adopted modules with 100k processes: CPU {cpu} ms in 10 s, {purges} soft purges in 3 s; load {}",
+        load()
+    );
+    vm.cmd("loopy_all_stop");
+    let back = vm.becomes_true("loopy_all_disk", "loopy_all_disk", Duration::from_secs(5));
+    vm.ok(DEBUG_DETACH, &empty());
+    assert_eq!(
+        purges, 0,
+        "no soft purge while the loops run the original code"
+    );
+    assert!(back, "the disk code is back once the loops ended");
+}
+
+fn load() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .unwrap_or_else(|_| "?".into())
 }
