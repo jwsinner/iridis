@@ -350,3 +350,213 @@ fn snapshot_all_waits_at_most_its_timeout() {
         "snapshot_all({timeout:?}) took {took:?}"
     );
 }
+
+/// Hardening batch AI (ADR 1360): a dirty document whose file was moved (a rename in the file
+/// tree, a module move) keeps its snapshot current: the snapshot names the new path, so the
+/// next start offers the text for the file where it now is. `set_path` changed the path but
+/// not the snapshot, which still named the old file: triage offered it as deleted since, and
+/// Restore made the old file again.
+#[test]
+fn a_moved_document_snapshot_names_its_new_path() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let from = tmp.path().join("a.ex");
+    let to = tmp.path().join("b.ex");
+    fs::write(&from, "defmodule A do\nend\n").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let id = s.open(&from).unwrap();
+    s.get_mut(id).unwrap().insert(0, "# unsaved\n").unwrap();
+    assert!(s.snapshot_all(WAIT));
+    fs::rename(&from, &to).unwrap();
+    s.get_mut(id).unwrap().set_path(Some(to.clone()));
+    // The next ticks (or a system end's snapshot_all) write the moved document again.
+    s.tick();
+    s.tick();
+    assert!(s.snapshot_all(WAIT));
+    drop(s);
+    let found = recovery::scan(&dir).unwrap();
+    assert_eq!(found.len(), 1, "one snapshot for the document: {found:?}");
+    let rec = found[0].1.as_ref().unwrap();
+    assert_eq!(
+        rec.path.as_deref(),
+        Some(to.as_path()),
+        "snapshot path after move = {:?} (doc now at {:?})",
+        rec.path,
+        to
+    );
+    assert_eq!(rec.text, "# unsaved\ndefmodule A do\nend\n");
+    assert!(
+        !rec.disk_changed().unwrap(),
+        "a rename keeps the file's stamp"
+    );
+}
+
+/// Hardening batch AI (ADR 1361): a save that finishes after the document's snapshot was
+/// written (a system end keeps the text first, then lets the save in flight finish) has the
+/// snapshot written again with the saved file's stamp. It kept the stamp from before the save,
+/// so the next start said the file changed on disk since, though only Iridis's own save had
+/// changed it.
+#[test]
+fn a_save_finished_after_the_snapshot_leaves_no_disk_change() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let file = tmp.path().join("a.ex");
+    fs::write(&file, "defmodule A do\nend\n").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let id = s.open(&file).unwrap();
+    s.get_mut(id).unwrap().insert(0, "# saved\n").unwrap();
+    // Ctrl+S: the save is captured here and runs later.
+    let job = s.get(id).unwrap().save_job().unwrap();
+    // Typing goes on while the save runs.
+    s.get_mut(id).unwrap().insert(0, "# typed after\n").unwrap();
+    // The system end keeps the text first...
+    assert!(s.snapshot_all(WAIT));
+    // ...then the save in flight finishes and is recorded...
+    let done = job.run().unwrap();
+    s.get_mut(id).unwrap().finish_save(done);
+    assert!(s.get(id).unwrap().is_dirty(), "typed after the save");
+    // ...and the snapshots are written again.
+    assert!(s.snapshot_all(WAIT));
+    drop(s);
+    let found = recovery::scan(&dir).unwrap();
+    assert_eq!(found.len(), 1);
+    let rec = found[0].1.as_ref().unwrap();
+    assert_eq!(rec.text, "# typed after\n# saved\ndefmodule A do\nend\n");
+    assert_eq!(
+        rec.disk_changed().ok(),
+        Some(false),
+        "disk_changed after Iridis's own save"
+    );
+}
+
+/// Hardening batch AI (ADR 1362): a snapshot write of an older version that failed just
+/// before `snapshot_all` (the folder briefly unwritable) does not stop the current version
+/// from being written. The failure was recorded per document, so the current text was never
+/// tried, and the system end logged it as not written.
+#[test]
+fn snapshot_all_retries_at_the_current_version_after_an_older_write_failed() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let a = s.create("a\n");
+    assert!(s.snapshot_all(WAIT));
+    let (_, first) = recovery::scan(&dir).unwrap().remove(0);
+    let name = first.unwrap().file;
+    // The next write fails: its temporary name is a folder.
+    let mut tmp_name = name.as_os_str().to_owned();
+    tmp_name.push(".tmp");
+    let blocker = std::path::PathBuf::from(tmp_name);
+    fs::create_dir(&blocker).unwrap();
+    s.get_mut(a).unwrap().insert(0, "older ").unwrap();
+    s.set_recovery_policy(RecoveryPolicy {
+        idle_ticks: 0,
+        max_ticks: 0,
+    });
+    s.tick(); // the older version's write is queued, and fails
+    std::thread::sleep(Duration::from_millis(500));
+    fs::remove_dir(&blocker).unwrap();
+    s.get_mut(a).unwrap().insert(0, "current ").unwrap();
+    let all = s.snapshot_all(WAIT);
+    drop(s);
+    let text = recovery::scan(&dir).unwrap().remove(0).1.unwrap().text;
+    assert_eq!(
+        (all, text.as_str()),
+        (true, "current older a\n"),
+        "the current version was not written after an older one failed"
+    );
+}
+
+/// Hardening batch AI (ADR 1364): a kept text (`close_keeping`) counts as kept only once the
+/// writer acknowledged it: one whose target and fallback cannot be written is reported as
+/// failed, and `snapshot_all` waits for those still queued. The system end counted a kept tab
+/// when it was queued.
+#[test]
+fn a_held_text_counts_only_once_written() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let file = tmp.path().join("a.ex");
+    fs::write(&file, "defmodule A do\nend\n").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let ok = s.open(&file).unwrap();
+    s.get_mut(ok).unwrap().insert(0, "# kept\n").unwrap();
+    let lost = s.create("no room for it\n");
+    s.close_keeping(ok, tmp.path().join("held/kept-1.snap"))
+        .unwrap();
+    assert!(s.snapshot_all(WAIT), "the kept text is waited for");
+    assert_eq!(
+        s.held(),
+        ide_doc::Held {
+            queued: 1,
+            written: 1,
+            failed: 0
+        }
+    );
+    // Neither the target (its folder is a file) nor the fallback (the store's own folder,
+    // gone) can be written.
+    let blocked = tmp.path().join("blocked");
+    fs::write(&blocked, "not a folder").unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    fs::write(&dir, "not a folder either").unwrap();
+    s.close_keeping(lost, blocked.join("kept-2.snap")).unwrap();
+    s.snapshot_all(WAIT);
+    assert_eq!(
+        s.held(),
+        ide_doc::Held {
+            queued: 2,
+            written: 1,
+            failed: 1
+        },
+        "a kept text that could not be written counted as kept"
+    );
+}
+
+/// A clean document closed at a system end never waits for room in the writer's queue (ADR
+/// 1363): with the writer stuck, `close_without_waiting` returns at once.
+#[cfg(unix)]
+#[test]
+fn close_without_waiting_does_not_wait_for_a_stuck_writer() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let stuck = s.create("stuck\n");
+    assert!(s.snapshot_all(WAIT));
+    let (_, first) = recovery::scan(&dir).unwrap().remove(0);
+    let mut fifo = first.unwrap().file.into_os_string();
+    fifo.push(".tmp");
+    let fifo = std::path::PathBuf::from(fifo);
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    s.get_mut(stuck).unwrap().insert(0, "more ").unwrap();
+    s.set_recovery_policy(RecoveryPolicy {
+        idle_ticks: 0,
+        max_ticks: 0,
+    });
+    s.tick(); // `stuck`'s write hangs on the FIFO
+    // More clean documents with snapshots than the queue (16) holds.
+    let mut clean = Vec::new();
+    for n in 0..40 {
+        let id = s.create(&format!("draft {n}\n"));
+        clean.push(id);
+    }
+    s.tick();
+    for id in &clean {
+        let d = s.get_mut(*id).unwrap();
+        let len = d.len();
+        d.replace(0..len, "").unwrap();
+        d.refresh_dirty();
+    }
+    let t0 = std::time::Instant::now();
+    for id in clean {
+        s.close_without_waiting(id);
+    }
+    let took = t0.elapsed();
+    let reader = std::thread::spawn(move || fs::read(&fifo));
+    drop(s);
+    let _ = reader.join();
+    assert!(took < Duration::from_secs(1), "closing took {took:?}");
+}

@@ -64,6 +64,8 @@ pub(crate) struct Ack {
     pub doc: DocId,
     pub version: Version,
     pub ok: bool,
+    /// The acknowledgement of a [`Job::Keep`] (its document has left the store).
+    pub held: bool,
 }
 
 /// The background writer: one thread, a bounded queue of jobs, acknowledgements back.
@@ -91,7 +93,13 @@ impl RecoveryWriter {
                             // Release the rope before acknowledging, so the next keystroke
                             // on the input thread finds its leaves unshared.
                             drop(j);
-                            if ack_tx.send(Ack { doc, version, ok }).is_err() {
+                            let ack = Ack {
+                                doc,
+                                version,
+                                ok,
+                                held: false,
+                            };
+                            if ack_tx.send(ack).is_err() {
                                 break;
                             }
                         }
@@ -109,6 +117,16 @@ impl RecoveryWriter {
                                 || write_kept_fallback(&wdir, &job).is_ok();
                             if kept {
                                 let _ = fs::remove_file(snapshot_path(&wdir, job.key));
+                            }
+                            let ack = Ack {
+                                doc: job.doc,
+                                version: job.version,
+                                ok: kept,
+                                held: true,
+                            };
+                            drop(job);
+                            if ack_tx.send(ack).is_err() {
+                                break;
                             }
                         }
                     }

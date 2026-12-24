@@ -166,6 +166,18 @@ pub(crate) struct RecoveryState {
     pub key: u64,
 }
 
+impl RecoveryState {
+    /// What the snapshot records besides the text (the path, the disk stamp) changed: the
+    /// snapshot of the current version is no longer current, and is written again at the
+    /// next tick or `snapshot_all` (ADRs 1360, 1361). A write in flight is not counted as
+    /// written when it lands (`DocStore::on_ack` checks `queued`); the file keeps its key, so
+    /// the new write replaces the old snapshot.
+    pub fn stale(&mut self) {
+        self.queued = None;
+        self.written = None;
+    }
+}
+
 /// An open document: the canonical text and everything known about it (spec §8.2, §8.6
 /// `SourceDocument`).
 ///
@@ -552,11 +564,18 @@ impl Document {
     /// Records that the file on disk is now `stamp` (after the user chose "keep mine", or
     /// for a touched file whose content is unchanged).
     pub fn set_disk_stamp(&mut self, stamp: Option<DiskStamp>) {
+        if self.disk != stamp {
+            self.recovery.stale();
+        }
         self.disk = stamp;
     }
 
-    /// Changes the document's path (save-as handles this itself).
+    /// Changes the document's path (save-as handles this itself): its file was moved there.
+    /// The recovery snapshot follows at the next tick (ADR 1360).
     pub fn set_path(&mut self, path: Option<PathBuf>) {
+        if self.path.as_deref() != path.as_deref() {
+            self.recovery.stale();
+        }
         self.path = path.map(Arc::from);
     }
 
@@ -910,6 +929,9 @@ impl Document {
         if !same_path {
             self.path = Some(Arc::from(done.path));
         }
+        // A snapshot of text typed during the save recorded the file before it: written
+        // again with the saved file's stamp (ADR 1361).
+        self.recovery.stale();
         self.disk = Some(done.stamp);
         self.dirty = done.version != self.version;
         self.saved = Some((done.version, done.rope));
