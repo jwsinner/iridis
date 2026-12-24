@@ -35,8 +35,9 @@ notice says what was done and where the files went.
 
 ## Consequences
 - **Tests:** `delete::sweep::tests::only_iridis_names_parse`,
-  `stale_copies_go_and_everything_else_stays` (Linux; a fake trash). The `mid_save` crash case
-  now backdates the `.big.txt.iridis-save-*` files the kill left, restarts, and checks they
-  are swept.
+  `stale_copies_go_and_everything_else_stays` (Linux; a fake trash). The `mid-save` crash
+  case plants two stale copies under a pid that has exited (one identical, one cut short)
+  and a look-alike user file, ages them 11 minutes, restarts, and checks that the identical
+  copy is removed, the cut-short one is in the run's scratch trash and the user's file stays.
 - **ZED-24:** saves already run on the background executor (`editor::save`, ADR 1074 for
   Save All). iCloud Drive stays a founder check.
