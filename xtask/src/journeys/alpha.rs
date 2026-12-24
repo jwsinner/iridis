@@ -6,6 +6,8 @@
 //!   Neovim by reading a scratch `init.lua`; the imported `jk` works at once. A long macro
 //!   runs in slices: the window answers while it runs and Esc stops it (hardening U, ADR
 //!   1228). Backspace after a move in Replace mode only moves (hardening AE, ADR 1320).
+//!   Insert mode's `<C-o>` at a line's end, with `:`, and with `o` (hardening AH, ADRs
+//!   1350, 1351, 1353).
 //! - `learn-elixir` (N-01): New Project → Learn Elixir; the progress strip; Run All Tests;
 //!   solve exercise 1; Keys for This View.
 //! - `editor-groups` (B-08): Split Right and Down, a mirror following every keystroke, one
@@ -525,8 +527,80 @@ fn vim_mode(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         wait_text(a, "u removed the opened line", &original)?;
         macro_slices(a, notes, &original)?;
         replace_after_a_move(a, notes, &original)?;
+        ctrl_o_line_end(a, notes, &original)?;
         Ok(())
     })
+}
+
+/// Hardening AH (ADRs 1350, 1351, 1353): insert mode's `<C-o>` with a command that ends at
+/// the line's end, with `:`, and with a command that starts its own insert (`:help
+/// i_CTRL-O`). On main `0iq<C-o>Dz` put `z` before `q`; after `<C-o>:s…<CR>` the engine stayed
+/// in normal mode under an `(INSERT)` badge; after `<C-o>o…<Esc>` the badge still said
+/// `(INSERT)` in normal mode.
+fn ctrl_o_line_end(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("<C-o> at the line's end, <C-o>: and <C-o>o");
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6 for <C-o>", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    let line6 = |st: &Value| active_text(st).lines().nth(5).unwrap_or("").to_owned();
+    vim_keys(a, "0iq")?;
+    wait_vim(a, "INSERT")?;
+    a.key("ctrl-o")?;
+    wait_vim(a, "(INSERT)")?;
+    vim_keys(a, "D")?;
+    wait_vim(a, "INSERT")?;
+    vim_keys(a, "z")?;
+    a.key("escape")?;
+    let st = wait_vim(a, "NORMAL")?;
+    let after_d = line6(&st);
+    if after_d != "qz" {
+        return Err(format!(
+            "0iq<C-o>Dz<Esc> left line 6 {after_d:?}, not \"qz\" (the insert starts after \
+             the last character when <C-o>'s command ends at the line's end)"
+        ));
+    }
+    // `<C-o>:` comes back to insert mode once the command has run.
+    vim_keys(a, "A")?;
+    wait_vim(a, "INSERT")?;
+    a.key("ctrl-o")?;
+    vim_keys(a, ":s/z/Z/")?;
+    a.wait_state("the command line shows :s/z/Z/", MIN, |st| {
+        st["status"]["vim_cmdline"] == ":s/z/Z/"
+    })?;
+    a.key("enter")?;
+    wait_vim(a, "INSERT")?;
+    vim_keys(a, "w")?;
+    a.key("escape")?;
+    let st = wait_vim(a, "NORMAL")?;
+    let after_s = line6(&st);
+    if after_s != "wqZ" {
+        return Err(format!(
+            "A<C-o>:s/z/Z/<CR>w<Esc> left line 6 {after_s:?}, not \"wqZ\""
+        ));
+    }
+    // `<C-o>o` starts an insert of its own; its Esc ends it, and the badge says NORMAL.
+    vim_keys(a, "A")?;
+    wait_vim(a, "INSERT")?;
+    a.key("ctrl-o")?;
+    vim_keys(a, "o")?;
+    wait_vim(a, "INSERT")?;
+    vim_keys(a, "x")?;
+    a.key("escape")?;
+    wait_vim(a, "NORMAL")?;
+    notes.push(format!(
+        "<C-o>: line 6 {after_d:?} after 0iq<C-o>Dz, {after_s:?} after A<C-o>:s/z/Z/<CR>w; \
+         NORMAL after <C-o>o x<Esc>"
+    ));
+    for _ in 0..10 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took the <C-o> changes back", original)?;
+    Ok(())
 }
 
 /// Hardening AE (ADR 1320): in Replace mode an arrow key or a click starts a new insert
