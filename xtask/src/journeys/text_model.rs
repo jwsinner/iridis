@@ -12,7 +12,9 @@
 //!   paste of lines copied from an LF file, and Vim's `o`, `O`, `A`, `J` and `yyp`; after
 //!   the save the file has no bare LF and each change is in it. Non-ASCII text (accents,
 //!   an emoji, CJK, a flag) typed with Vim off and on, with Enter between two of its
-//!   characters (hardening R, ADR 1190).
+//!   characters (hardening R, ADR 1190). `o` then `k.` opens a second line with the same
+//!   text, and Backspace past where an insert began then `.` on a copy of the line deletes
+//!   the character before the cursor again (hardening U, ADRs 1221, 1222).
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -219,6 +221,24 @@ pub fn reload_keeps_undo(
     })
 }
 
+/// Typed after `o`, then `k.` puts it on a line again (hardening U).
+const DOT_LINE: &str = "# vim dot";
+/// Typed after `o`; `yyp$i`, Backspace, `y` and Esc make the copy [`BS_DONE`], and `k$.`
+/// the line itself (hardening U).
+const BS_LINE: &str = "# bs-abc";
+const BS_DONE: &str = "# bs-ayc";
+
+/// Whether `text` has lines that are `want` after their indent, one after the other, each
+/// ending with `\r\n`.
+fn has_lines(text: &str, want: &[&str]) -> bool {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    lines.windows(want.len()).any(|w| {
+        w.iter()
+            .zip(want)
+            .all(|(l, x)| l.strip_suffix("\r\n").map(str::trim_start) == Some(*x))
+    })
+}
+
 /// The line `O`, `A`, `o`, `J` make (twice after `yyp`), indented as `o` indents it.
 const VIM_LINE: &str = "# vim O # A # vim o\r\n";
 
@@ -355,6 +375,34 @@ pub fn crlf_line_endings(
         vim_keys(a, "k$x")?;
         a.wait_state("the wide Vim line split, its flag gone", MIN, |st| {
             split_after(active_text(st), VIM_WIDE_HEAD, VIM_WIDE_TAIL)
+        })?;
+        // `o` then `k.`: the line again above it, both ending in CRLF (on main, a blank
+        // line and the next line joined to the text).
+        vim_keys(a, "o")?;
+        wait_vim(a, "INSERT")?;
+        type_q(a, DOT_LINE)?;
+        a.key("escape")?;
+        wait_vim(a, "NORMAL")?;
+        vim_keys(a, "k.")?;
+        a.wait_state("o then k. made two lines", MIN, |st| {
+            has_lines(active_text(st), &[DOT_LINE, DOT_LINE])
+        })?;
+        // Backspace past where the insert began, then `.` on a copy of the line (on main
+        // `.` deleted the character after the cursor: `-aby`).
+        vim_keys(a, "o")?;
+        wait_vim(a, "INSERT")?;
+        type_q(a, BS_LINE)?;
+        a.key("escape")?;
+        wait_vim(a, "NORMAL")?;
+        vim_keys(a, "yyp$i")?;
+        wait_vim(a, "INSERT")?;
+        a.key("backspace")?;
+        type_q(a, "y")?;
+        a.key("escape")?;
+        wait_vim(a, "NORMAL")?;
+        vim_keys(a, "k$.")?;
+        a.wait_state("Backspace then . on the line above", MIN, |st| {
+            has_lines(active_text(st), &[BS_DONE, BS_DONE])
         })?;
         a.palette("Toggle Vim Mode")?;
         a.frames(2)?;
