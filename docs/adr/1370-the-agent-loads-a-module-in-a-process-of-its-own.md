@@ -87,10 +87,22 @@ Gated, `ide-runtime/tests/debug_rules_elixir.rs` (OTP 29.2, `+D`):
   `code_server:call/1 ← code:ensure_loaded/1 ← iridis_dbg_compile:module_file/1 ←
   iridis_dbg_compile:module_code/1 ← iridis_dbg_compile:instrument/2 ←
   iridis_dbg:instrument/2 ← iridis_dbg:set_bp/5`, and the test stayed suspended.
+- `a_load_that_cannot_finish_does_not_block_the_agent`: a process that is not a test is
+  suspended by the lab in the same place, so the load cannot finish. The breakpoint is
+  answered `unverified`, `not_loaded`, in 1.0 s, the agent goes on answering, and once the
+  process is resumed the tick arms the breakpoint and it stops. **Main:** the breakpoint
+  request timed out (5 s).
+- Both 20 times in a row: 20 of 20 each.
+- The lab calls `Rules.Lazy` by a name made at run time: Elixir 1.20's compiler loads the
+  modules a script calls directly (for their types) when it compiles the script, so in a
+  test run most modules a test file calls are loaded before the first test, and first
+  loads during a test are of modules it reaches indirectly.
 
 ## Consequences
 - A breakpoint in a module that cannot load within 1 s (its `@on_load` is paused at a
-  breakpoint) is reported `not_loaded` instead of hanging the session.
+  breakpoint, or a process someone else suspended holds its load) is reported
+  `not_loaded` instead of hanging the session, with a `notice` log line ("… is still
+  loading after 1000 ms …"); the tick arms it once it is loaded.
 - `docs/debug-protocol.md` describes the first load.
 
 ## How to overrule

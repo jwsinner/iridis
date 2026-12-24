@@ -48,6 +48,10 @@
 #   fake_register  puts that process into ExUnit's table (it is a test process from now)
 #   steppy      what Rules.Steppy.run() stored (nil until it finished)
 #   agent_stack the debug agent's current stack, as text
+#   stuck_loader  a process that is not a test starts the first load of Rules.Lazy and is
+#               suspended by the lab between the code server's answer and its `load_ok`
+#   release_loader  resumes it, so the load finishes
+#   lazy / lazy_result  a new process calls Rules.Lazy.lazy(1); its recorded result
 
 Code.put_compiler_option(:ignore_module_conflict, true)
 Code.compile_string("defmodule Rules.Mocked do\n  def who, do: :mock\nend\n")
@@ -315,6 +319,79 @@ run = fn line ->
       :persistent_term.put(:fake_test, t)
       send(holder, {:fake_test, t})
       %{fake_loader: true}
+
+    ["stuck_loader"] ->
+      # A process that is not a test starts the first load of Rules.Lazy and is suspended
+      # (by the process below, not the agent) between the code server's answer and its
+      # `load_ok`: the load of Rules.Lazy cannot finish until `release_loader`.
+      :persistent_term.put(:loader_stuck, :none)
+      me = self()
+
+      wait = fn wait, t, n ->
+        case :erlang.process_info(t, :status) do
+          {:status, :waiting} ->
+            true
+
+          _ when n > 0 ->
+            receive do
+            after
+              10 -> wait.(wait, t, n - 1)
+            end
+
+          _ ->
+            false
+        end
+      end
+
+      w =
+        spawn(fn ->
+          cs = :erlang.whereis(:code_server)
+          true = :erlang.suspend_process(cs)
+
+          t =
+            spawn(fn ->
+              {:module, Rules.Lazy} = :code.ensure_loaded(Rules.Lazy)
+
+              receive do
+                :never -> :ok
+              end
+            end)
+
+          waited = wait.(wait, t, 500)
+          true = :erlang.suspend_process(t)
+          :erlang.resume_process(cs)
+          :persistent_term.put(:loader_stuck, waited)
+          send(me, :loader_stuck)
+
+          receive do
+            :release -> :erlang.resume_process(t)
+          end
+
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      receive do
+        :loader_stuck -> :ok
+      end
+
+      :persistent_term.put(:stuck_loader, w)
+      %{loader_stuck: :persistent_term.get(:loader_stuck)}
+
+    ["release_loader"] ->
+      send(:persistent_term.get(:stuck_loader), :release)
+      %{released: true}
+
+    ["lazy"] ->
+      # Called by a name made at run time: a direct call would make the compiler load
+      # Rules.Lazy (for its types) when this script is compiled, before any test runs.
+      lazy = String.to_existing_atom("Elixir.Rules.Lazy")
+      spawn(fn -> :persistent_term.put(:lazy_result, apply(lazy, :lazy, [1])) end)
+      %{lazy: true}
+
+    ["lazy_result"] ->
+      %{lazy_result: :persistent_term.get(:lazy_result, nil)}
 
     ["loader_held"] ->
       %{loader_held: :persistent_term.get(:loader_held, :none)}

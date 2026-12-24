@@ -1180,6 +1180,80 @@ fn a_test_held_while_it_loads_a_module_does_not_block_the_agent() {
     vm.ok(DEBUG_DETACH, &empty());
 }
 
+/// Hardening AJ, finding 1 (ADR 1370): a process that is not a test is suspended (by the
+/// lab) in the middle of the first load of Rules.Lazy, so that load cannot finish. A
+/// breakpoint there is now answered `unverified` (`not_loaded`) after about 1 s and the
+/// agent goes on answering; once the load can finish, the tick arms the breakpoint and it
+/// stops. Before, the agent waited in the code server until the load finished: the
+/// breakpoint request timed out.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_load_that_cannot_finish_does_not_block_the_agent() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("stuck-load", None);
+    vm.ok(DEBUG_INFO, &empty());
+    assert!(
+        !vm.bool("lazy_loaded", "lazy_loaded"),
+        "Rules.Lazy is not loaded yet"
+    );
+    let stuck = vm.atom("stuck_loader", "loader_stuck");
+    assert_eq!(
+        stuck, "true",
+        "the loader was suspended in the middle of its load"
+    );
+    let at = line_of(RULES, "w = x + 5");
+    let t = Instant::now();
+    let set = vm.try_ok(
+        BREAKPOINT_SET,
+        &bp_params("Elixir.Rules.Lazy", at),
+        Duration::from_secs(5),
+    );
+    let set_ms = t.elapsed().as_millis();
+    let set = set.map(|s| verdict(&s));
+    println!("breakpoint while the module's load cannot finish: {set:?} in {set_ms} ms");
+    let info = vm.try_ok(DEBUG_INFO, &empty(), Duration::from_secs(5));
+    vm.cmd("release_loader");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let armed = loop {
+        let info = vm.ok(DEBUG_INFO, &empty());
+        if atoms_at(&info, "modules")
+            .iter()
+            .any(|m| m == "Elixir.Rules.Lazy")
+        {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    println!("armed once the load could finish: {armed}");
+    let stopped = armed && {
+        vm.cmd("lazy");
+        match vm.stopped(at, REQ) {
+            Some(stop) => {
+                vm.continue_stop(&stop);
+                true
+            }
+            None => false,
+        }
+    };
+    assert_eq!(
+        set,
+        Ok(("unverified".to_owned(), "not_loaded".to_owned())),
+        "the breakpoint is answered while the load cannot finish"
+    );
+    assert!(set_ms < 3000, "answered in {set_ms} ms");
+    assert!(info.is_ok(), "the agent still answers: {info:?}");
+    assert!(
+        stopped,
+        "the tick armed the breakpoint once the module loaded"
+    );
+    vm.ok(DEBUG_DETACH, &empty());
+}
+
 /// Hardening AJ, finding 2 (ADR 1371): a process is paused (Rules.Plain), and a test
 /// process stopped at its own breakpoint steps over three lines: a match, a line that
 /// computes for a few milliseconds, and `Process.sleep(30)`. Each step reaches its next

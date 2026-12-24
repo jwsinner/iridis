@@ -802,13 +802,14 @@ first_load(M, St) ->
                     error ->
                         {loader(M), ?LOAD_WAIT_MS}
                 end,
-            await_load(M, Loader, Now + Wait, St#st{loads = maps:remove(M, St#st.loads)})
+            await_load(M, Loader, Now + Wait, Wait =:= ?LOAD_WAIT_MS,
+                       St#st{loads = maps:remove(M, St#st.loads)})
     end.
 
 loader(M) ->
     spawn_monitor(fun() -> exit({iridis_dbg_loaded, ?TRY(code:ensure_loaded(M))}) end).
 
-await_load(M, {Pid, Mon} = Loader, Until, St) ->
+await_load(M, {Pid, Mon} = Loader, Until, First, St) ->
     receive
         {'DOWN', Mon, process, Pid, {iridis_dbg_loaded, {module, M}}} ->
             {ok, St};
@@ -817,8 +818,13 @@ await_load(M, {Pid, Mon} = Loader, Until, St) ->
     after ?LOAD_POLL_MS ->
             St1 = let_loading_tests_go(St),
             case erlang:monotonic_time(millisecond) >= Until of
-                true -> {{error, not_loaded}, St1#st{loads = (St1#st.loads)#{M => Loader}}};
-                false -> await_load(M, Loader, Until, St1)
+                true ->
+                    _ = First andalso
+                        log(notice, "Iridis debugger: ~ts is still loading after ~b ms; its "
+                            "breakpoints arm once it is loaded.", [name(M), ?LOAD_WAIT_MS]),
+                    {{error, not_loaded}, St1#st{loads = (St1#st.loads)#{M => Loader}}};
+                false ->
+                    await_load(M, Loader, Until, First, St1)
             end
     end.
 
