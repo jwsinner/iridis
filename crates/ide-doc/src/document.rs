@@ -159,6 +159,9 @@ pub(crate) struct RecoveryState {
     pub seen_at_tick: Option<Version>,
     /// A snapshot exists on disk (or is queued) and must be deleted when clean.
     pub on_disk: bool,
+    /// Version of the last snapshot the writer acknowledged as written (`None` once it is
+    /// deleted): [`DocStore::snapshot_all`](crate::DocStore::snapshot_all) counts only these.
+    pub written: Option<Version>,
     /// Stable key naming the recovery file.
     pub key: u64,
 }

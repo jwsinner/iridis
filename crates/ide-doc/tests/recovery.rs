@@ -269,3 +269,84 @@ fn close_deletes_snapshot_and_snapshot_all() {
     assert_eq!(found.len(), 1);
     assert!(found[0].1.is_err());
 }
+
+/// Hardening batch AF (ADR 1331): more dirty documents than the writer's queue holds (a
+/// project-wide replace) are all written by one `snapshot_all`. It ran one tick, which queued
+/// 16 and left the rest for a tick that never came at a system end, and reported success.
+#[test]
+fn snapshot_all_writes_every_dirty_document_past_the_queue() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    for n in 0..40 {
+        s.create(&format!("draft {n}\n"));
+    }
+    let all = s.snapshot_all(WAIT);
+    let on_disk = recovery::scan(&dir).unwrap().len();
+    assert_eq!(
+        (all, on_disk),
+        (true, 40),
+        "snapshot_all said {all}; {on_disk} of 40 on disk"
+    );
+}
+
+/// A snapshot that cannot be written (its folder gone, a full disk) is not reported as
+/// written (ADR 1332): the system end would log the text as kept when it is not.
+#[test]
+fn snapshot_all_reports_a_write_that_failed() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    s.create("draft\n");
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        !s.snapshot_all(WAIT),
+        "snapshot_all said the text was written; on disk: {}",
+        dir.exists()
+    );
+}
+
+/// `snapshot_all` waits at most its timeout, however many writes are slow (ADR 1333): a
+/// write already in flight made it wait twice, once before and once after queueing the rest.
+#[cfg(unix)]
+#[test]
+fn snapshot_all_waits_at_most_its_timeout() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let a = s.create("a\n");
+    assert!(s.snapshot_all(WAIT));
+    let (_, first) = recovery::scan(&dir).unwrap().remove(0);
+    let name = first.unwrap().file;
+    // The next write of `a` hangs: its temporary name is a FIFO nobody reads yet.
+    let mut fifo = name.as_os_str().to_owned();
+    fifo.push(".tmp");
+    let fifo = std::path::PathBuf::from(fifo);
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    s.get_mut(a).unwrap().insert(0, "more ").unwrap();
+    s.set_recovery_policy(RecoveryPolicy {
+        idle_ticks: 0,
+        max_ticks: 0,
+    });
+    s.tick(); // `a`'s write is in flight, and hangs
+    s.create("b\n");
+    let timeout = Duration::from_millis(500);
+    let t0 = std::time::Instant::now();
+    let all = s.snapshot_all(timeout);
+    let took = t0.elapsed();
+    // Unblock the writer (a reader takes what it writes) so the store can be dropped.
+    let reader = std::thread::spawn(move || fs::read(&fifo));
+    drop(s);
+    let _ = reader.join();
+    assert!(!all, "a write still hanging is not written");
+    assert!(
+        took < Duration::from_millis(900),
+        "snapshot_all({timeout:?}) took {took:?}"
+    );
+}
