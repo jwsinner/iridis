@@ -363,11 +363,13 @@ pub fn comment_style_at(src: &str, at: usize, template: bool) -> CommentStyle {
 }
 
 /// [`toggle_line_comments`] in a given style. HEEx: every non-blank line is wrapped as
-/// `<%!-- line --%>` after its indentation, or unwrapped when every one already is.
-pub fn toggle_comments(lines: &str, style: CommentStyle, out: &mut String) {
+/// `<%!-- line --%>` after its indentation, or unwrapped when every one already is. HEEx
+/// comments don't nest, so a line that already is one stays as it is when the others are
+/// wrapped, and a line with a `--%>` inside it can't be wrapped at all: it is left alone.
+/// Returns how many lines were left alone for that (always 0 for `#`).
+pub fn toggle_comments(lines: &str, style: CommentStyle, out: &mut String) -> usize {
     if style == CommentStyle::Heex {
-        toggle_heex_comments(lines, out);
-        return;
+        return toggle_heex_comments(lines, out);
     }
     out.clear();
     out.reserve(lines.len() + 16);
@@ -388,7 +390,7 @@ pub fn toggle_comments(lines: &str, style: CommentStyle, out: &mut String) {
     }
     if !any {
         out.push_str(lines);
-        return;
+        return 0;
     }
     let mut first = true;
     for line in lines.split('\n') {
@@ -415,6 +417,7 @@ pub fn toggle_comments(lines: &str, style: CommentStyle, out: &mut String) {
         }
         out.push_str(cr);
     }
+    0
 }
 
 fn heex_commented(trimmed: &str) -> bool {
@@ -424,15 +427,23 @@ fn heex_commented(trimmed: &str) -> bool {
         && t.ends_with(HEEX_CLOSE)
 }
 
-fn toggle_heex_comments(lines: &str, out: &mut String) {
+fn toggle_heex_comments(lines: &str, out: &mut String) -> usize {
     out.clear();
     out.reserve(lines.len() + 32);
+    // A line with `--%>` that isn't one whole comment can't be wrapped (the comment would
+    // end there) and isn't a comment to unwrap: the toggle leaves it and decides by the rest.
+    let stuck = |trimmed: &str| !heex_commented(trimmed) && trimmed.contains(HEEX_CLOSE);
     let mut all_commented = true;
     let mut any = false;
+    let mut left = 0;
     for line in lines.split('\n') {
         let body = line.strip_suffix('\r').unwrap_or(line);
         let trimmed = body.trim_start_matches([' ', '\t']);
         if trimmed.is_empty() {
+            continue;
+        }
+        if stuck(trimmed) {
+            left += 1;
             continue;
         }
         any = true;
@@ -440,7 +451,7 @@ fn toggle_heex_comments(lines: &str, out: &mut String) {
     }
     if !any {
         out.push_str(lines);
-        return;
+        return left;
     }
     let mut first = true;
     for line in lines.split('\n') {
@@ -454,7 +465,7 @@ fn toggle_heex_comments(lines: &str, out: &mut String) {
         };
         let trimmed = body.trim_start_matches([' ', '\t']);
         let indent = &body[..body.len() - trimmed.len()];
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || stuck(trimmed) {
             out.push_str(body);
         } else if all_commented {
             let t = trimmed.trim_end();
@@ -463,6 +474,9 @@ fn toggle_heex_comments(lines: &str, out: &mut String) {
             let inner = inner.strip_suffix(' ').unwrap_or(inner);
             out.push_str(indent);
             out.push_str(inner);
+        } else if heex_commented(trimmed) {
+            // Already a comment: wrapping it again would nest.
+            out.push_str(body);
         } else {
             out.push_str(indent);
             out.push_str(HEEX_OPEN);
@@ -473,6 +487,7 @@ fn toggle_heex_comments(lines: &str, out: &mut String) {
         }
         out.push_str(cr);
     }
+    left
 }
 
 #[cfg(test)]
@@ -649,14 +664,29 @@ mod tests {
         );
         toggle_comments(&out, CommentStyle::Heex, &mut back);
         assert_eq!(back, lines);
-        // One line not commented: all are commented.
+        // One line not commented: the others are commented, and a line that already is
+        // stays as it is. HEEx comments don't nest: `<%!-- <%!-- a --%> --%>` would end
+        // at the first `--%>` and show the second (hardening R, ADR 1198).
         toggle_comments("<%!-- a --%>\nb", CommentStyle::Heex, &mut out);
-        assert_eq!(out, "<%!-- <%!-- a --%> --%>\n<%!-- b --%>");
-        // No spaces inside: still unwrapped. Overlapping markers are not a comment.
+        assert_eq!(out, "<%!-- a --%>\n<%!-- b --%>");
+        toggle_comments(&out, CommentStyle::Heex, &mut back);
+        assert_eq!(back, "a\nb");
+        // A line holding a comment inside it can't be wrapped either: it stays.
+        let left = toggle_comments("<p><%!-- x --%></p>\n  <b/>", CommentStyle::Heex, &mut out);
+        assert_eq!(
+            (out.as_str(), left),
+            ("<p><%!-- x --%></p>\n  <%!-- <b/> --%>", 1)
+        );
+        toggle_comments(&out, CommentStyle::Heex, &mut back);
+        assert_eq!(back, "<p><%!-- x --%></p>\n  <b/>");
+        let left = toggle_comments("<p>a --%> b</p>", CommentStyle::Heex, &mut out);
+        assert_eq!((out.as_str(), left), ("<p>a --%> b</p>", 1));
+        // No spaces inside: still unwrapped.
         toggle_comments("<%!--a--%>", CommentStyle::Heex, &mut out);
         assert_eq!(out, "a");
+        // Overlapping markers are not a comment, and their `--%>` would end one: left.
         toggle_comments("<%!--%>", CommentStyle::Heex, &mut out);
-        assert_eq!(out, "<%!-- <%!--%> --%>");
+        assert_eq!(out, "<%!--%>");
     }
 
     /// ZED-06: inside a `~H` sigil the style is HEEx; the Elixir around it keeps `#`.
