@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use crate::catalog::{AppId, Catalog, FileId, NodeId, NodeKind};
 use crate::model::{RunRequest, relative_slash};
-use crate::rerun::{MAX_EXPLICIT_LOCATIONS, display_mix_test};
+use crate::rerun::{MAX_EXPLICIT_LOCATIONS, RerunCommand, RerunKind, display_mix_test};
 
 /// What to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,17 +214,107 @@ impl Catalog {
                                 && o.name != node.name
                         })
                     });
+                let by_name = Pick::Filter {
+                    file: file.clone(),
+                    filter: format!("test:{}", self.str(node.name)),
+                };
                 match line {
                     Some(l) if single && !shared => (Pick::Location(format!("{file}:{l}")), None),
+                    _ if single => (by_name, None),
+                    // Several modules: a name filter is exact unless another module of the
+                    // file has a test of the same name (ELS-08, ADR 1141). Then the location
+                    // is exact if no other module has a test at or before it (Mix picks the
+                    // closest test before the line in each module).
+                    _ if !self.same_name_elsewhere(n, f) => (by_name, None),
+                    Some(l) if !shared && !self.other_module_test_at_or_before(n, f, l) => {
+                        (Pick::Location(format!("{file}:{l}")), None)
+                    }
                     _ => (
-                        Pick::Filter {
-                            file,
-                            filter: format!("test:{}", self.str(node.name)),
-                        },
-                        None,
+                        by_name,
+                        Some(
+                            "another module in this file has a test with the same name: both run"
+                                .to_owned(),
+                        ),
                     ),
                 }
             }
+        })
+    }
+
+    /// Whether a test of another module in file `f` has the name of test `n`.
+    fn same_name_elsewhere(&self, n: NodeId, f: FileId) -> bool {
+        let node = self.node(n);
+        self.nodes().iter().any(|o| {
+            o.alive
+                && o.is_test()
+                && o.file() == Some(f)
+                && o.name == node.name
+                && o.module != node.module
+        })
+    }
+
+    /// Whether a test of another module in file `f` is at or before line `l`.
+    fn other_module_test_at_or_before(&self, n: NodeId, f: FileId, l: u32) -> bool {
+        let node = self.node(n);
+        self.nodes().iter().any(|o| {
+            o.alive
+                && o.is_test()
+                && o.file() == Some(f)
+                && o.module != node.module
+                && o.line().is_some_and(|ol| ol <= l)
+        })
+    }
+
+    /// A **Rerun test** command of an earlier run ([`crate::TestRun::rerun_test`]) against
+    /// the sources as the catalog knows them now (JB-29, ADR 1141): when an edit moved the
+    /// test, the location follows it; when its line is now shared, it is selected by name.
+    /// The seed and configuration flags are kept. `Err(Gone)` when the test's file is in the
+    /// catalog but the test is not (renamed or removed): running the old location would
+    /// run some other test. Other commands, and tests the catalog cannot place (no file,
+    /// not discovered), are returned unchanged.
+    pub fn relocate(&self, cmd: &RerunCommand) -> Result<RerunCommand, TargetError> {
+        let (Some(key), RerunKind::Test) = (cmd.test.as_ref(), cmd.kind) else {
+            return Ok(cmd.clone());
+        };
+        let Some(app) = self.app_of(&cmd.request.cwd) else {
+            return Ok(cmd.clone());
+        };
+        let Some(n) = self.find_test(app, &key.module, &key.name) else {
+            let known = key
+                .file
+                .as_deref()
+                .and_then(|f| self.file_id(f))
+                .is_some_and(|f| self.test_modules_in(f) > 0);
+            return if known {
+                Err(TargetError::Gone)
+            } else {
+                Ok(cmd.clone())
+            };
+        };
+        if self.node(n).file().is_none() {
+            return Ok(cmd.clone());
+        }
+        let (pick, note) = self.pick(n, &cmd.request.cwd)?;
+        let mut args = match pick {
+            Pick::Location(l) => vec![l],
+            Pick::Filter { file, filter } => vec![file, "--only".to_owned(), filter],
+        };
+        let selection = args.len();
+        args.extend(
+            cmd.request
+                .args
+                .iter()
+                .skip(cmd.selection.min(cmd.request.args.len()))
+                .cloned(),
+        );
+        Ok(RerunCommand {
+            request: RunRequest {
+                cwd: cmd.request.cwd.clone(),
+                args,
+            },
+            note: note.or_else(|| cmd.note.clone()),
+            selection,
+            ..cmd.clone()
         })
     }
 
@@ -247,8 +337,11 @@ impl Catalog {
             (self.root().to_owned(), None)
         };
         let mut picks = Vec::with_capacity(failed.len());
+        let mut pick_note = None;
         for &n in &failed {
-            picks.push(self.pick(n, &cwd)?.0);
+            let (p, note) = self.pick(n, &cwd)?;
+            pick_note = pick_note.or(note);
+            picks.push(p);
         }
         let any_location = picks.iter().any(|p| matches!(p, Pick::Location(_)));
         let any_filter = picks.iter().any(|p| matches!(p, Pick::Filter { .. }));
@@ -310,7 +403,7 @@ impl Catalog {
             target: Target::FailedOnly,
             request: RunRequest { cwd, args },
             app,
-            note,
+            note: note.or(pick_note),
         })
     }
 }

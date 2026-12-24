@@ -48,6 +48,10 @@ pub struct Shared {
     pub undrawn_since: Option<Instant>,
     /// A run that ended and whose result was not yet drawn (`s2f.test`).
     pub ended_undrawn: Option<(RunSeq, RunReason)>,
+    /// Test-file texts waiting to be re-discovered (newest per file). A background task
+    /// takes them; a command built before it ran takes them first, so a run started right
+    /// after a save or an edit uses the lines as they are now (JB-29, ADR 1141).
+    pub pending: Vec<(std::path::PathBuf, String)>,
 }
 
 /// The shared state's handle.
@@ -69,6 +73,22 @@ impl Shared {
             generation: 0,
             undrawn_since: None,
             ended_undrawn: None,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Re-discovers the pending test-file texts; bumps the generation if the tree changed.
+    pub fn flush_pending(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let before = self.catalog.structure_version();
+        for (path, text) in std::mem::take(&mut self.pending) {
+            self.catalog
+                .discover_file(&mut self.discoverer, &path, text.as_bytes());
+        }
+        if self.catalog.structure_version() != before {
+            self.generation += 1;
         }
     }
 
@@ -190,6 +210,8 @@ pub fn outcome_label(o: Outcome) -> &'static str {
         Outcome::StartupFailed => "Did not start (compile or test_helper error)",
         Outcome::Interrupted => "Interrupted (the test VM stopped)",
         Outcome::NoEvents => "No results (the formatter did not report)",
+        Outcome::NothingRan => "No tests ran (the selection matched none)",
+        Outcome::Incomplete => "Results incomplete (see the console; not a pass)",
     }
 }
 

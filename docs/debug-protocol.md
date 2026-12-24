@@ -53,9 +53,12 @@ Common shapes:
 | `Result` (DBG-05) | `#{id, ok => true, expr, us, preview, value, masked, truncated, remaining}` (`value` bounded and masked as STATE's, ADR 0102; `id` names it for VALUE) or `#{ok => false, expr, us, kind, message}`; `kind` `syntax` \| `compile` \| `error` \| `exit` \| `throw` \| `timeout` \| `unreadable` \| `crashed` |
 
 Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
-`stale_beam` (the loaded code is not the `.beam` on disk), `otp_module`, `debugger_module`,
-`preloaded`, `cover_compiled`, `no_beam_file`, `no_debug_info`, `unreadable_beam`,
-`compile_failed`, `load_failed`. Pending reason: `old_code_in_use`.
+`stale_beam` (the loaded code is not the `.beam` on disk), `otp_module`, `elixir_module`
+(a module of Elixir's own applications: elixir, logger, eex, ex_unit, iex, mix; ADR 1143),
+`on_load` (the module has `-on_load` or `-nifs`: reloading it would re-run its on_load;
+ADR 1143), `debugger_module`, `preloaded`, `cover_compiled`, `no_beam_file`,
+`no_debug_info`, `unreadable_beam`, `compile_failed`, `load_failed`. Pending reason:
+`old_code_in_use`.
 
 ## Requests
 

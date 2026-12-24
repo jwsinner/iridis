@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 use ide_exunit::{
     Catalog, DebugRun, ExUnitRunner, FailureView, FormatterCache, FrameContext, JobOptions, Limits,
-    NodeId, Outcome, ResultStatus, RunOptions, RunReason, RunRequest, StaleDecision,
+    NodeId, Outcome, RerunCommand, ResultStatus, RunOptions, RunReason, RunRequest, StaleDecision,
     StaleScheduler, StaleSettings, Target, TargetCommand, TestJob, TestRecord, TestRun,
 };
 use ide_mix::jobs::{JobEvent, JobId};
@@ -346,10 +346,25 @@ impl TestsService {
 
     /// The command `target` runs, or why it has none.
     pub fn command(&self, target: Target) -> Result<TargetCommand, SharedString> {
-        lock(&self.shared)
-            .catalog
+        let mut s = lock(&self.shared);
+        s.flush_pending();
+        s.catalog
             .command(target)
             .map_err(|e| SharedString::from(e.to_string()))
+    }
+
+    /// A **Rerun test** command of an earlier result against the sources as they are now
+    /// ([`ide_exunit::Catalog::relocate`]): an edit that moved the test moves the location
+    /// with it; a renamed or removed test is refused rather than running another one.
+    pub fn relocate(&self, cmd: &RerunCommand) -> Result<RerunCommand, SharedString> {
+        let mut s = lock(&self.shared);
+        s.flush_pending();
+        s.catalog.relocate(cmd).map_err(|e| match e {
+            ide_exunit::TargetError::Gone => SharedString::new_static(
+                "This test is no longer in its file (renamed or removed): run the file instead",
+            ),
+            e => SharedString::from(e.to_string()),
+        })
     }
 
     /// Starts `target` (`title` names it in the dock). Returns why it could not, and then
@@ -586,19 +601,16 @@ impl TestsService {
         if !is_test_file(&path) || self.root.as_ref().is_none_or(|r| !path.starts_with(r)) {
             return;
         }
+        {
+            let mut s = lock(&self.shared);
+            s.pending.retain(|(p, _)| *p != path);
+            s.pending.push((path, text));
+        }
         let shared = self.shared.clone();
         let wake = self.wake_tx.clone();
         cx.background_executor()
             .spawn(async move {
-                let mut s = lock(&shared);
-                let s = &mut *s;
-                let before = s.catalog.structure_version();
-                s.catalog
-                    .discover_file(&mut s.discoverer, &path, text.as_bytes());
-                if s.catalog.structure_version() != before {
-                    s.generation += 1;
-                }
-                drop(text);
+                lock(&shared).flush_pending();
                 let _ = wake.try_send(());
             })
             .detach();
@@ -667,7 +679,9 @@ impl TestsService {
                 last.phase,
                 RunPhase::StartFailed(_)
                     | RunPhase::Finished(
-                        ide_exunit::Outcome::StartupFailed | ide_exunit::Outcome::Interrupted
+                        ide_exunit::Outcome::StartupFailed
+                            | ide_exunit::Outcome::Interrupted
+                            | ide_exunit::Outcome::Incomplete
                     )
             );
         Some((text.into(), failing))

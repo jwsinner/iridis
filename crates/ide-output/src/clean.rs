@@ -1,6 +1,12 @@
 //! Program output as clean lines: ANSI and OSC escapes dropped across chunk boundaries, a
 //! lone carriage return rewriting its line, tabs as four spaces (the console's rules, ADR
-//! 0342), so lines compare equal to what the console shows.
+//! 0342), so lines compare equal to what the console shows. Lines longer than [`LINE_CAP`]
+//! are cut.
+
+/// Longest line kept, in bytes: a program that never ends its line (progress dots, a
+/// binary dump) has it cut here into further lines, so neither memory nor the width of one
+/// row grows without bound (JB-31, ADR 1142).
+pub const LINE_CAP: usize = 64 << 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Lex {
@@ -83,6 +89,16 @@ impl Splitter {
                 c => self.line.push(c),
             }
         }
+        // Checked once per chunk, not per character: the open line is at most one chunk
+        // past the cap before it is cut, at a character boundary.
+        while self.line.len() >= LINE_CAP {
+            let mut at = LINE_CAP;
+            while !self.line.is_char_boundary(at) {
+                at -= 1;
+            }
+            out(&self.line[..at]);
+            self.line.drain(..at);
+        }
     }
 
     /// The open last line (no line break yet), if any text is in it.
@@ -121,5 +137,27 @@ mod tests {
         });
         assert_eq!(got, ["↳ at", "100%    x"]);
         assert_eq!(lines(b"a\nb"), ["a", "b"]);
+    }
+}
+
+#[cfg(test)]
+mod hardening_m {
+    use super::*;
+
+    /// JB-31: an endless line is handed out in pieces of at most [`LINE_CAP`] bytes.
+    #[test]
+    fn an_endless_line_is_cut_into_bounded_lines() {
+        let mut s = Splitter::new();
+        let mut longest = 0;
+        let mut n = 0;
+        let chunk = [b'.'; 64 << 10];
+        for _ in 0..64 {
+            s.push(&chunk, |l| {
+                longest = longest.max(l.len());
+                n += 1;
+            });
+        }
+        assert!(s.open_line().len() <= LINE_CAP);
+        assert!(longest <= LINE_CAP && n > 0, "{longest} {n}");
     }
 }

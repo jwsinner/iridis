@@ -3,11 +3,28 @@
 //!
 //! Appending costs what arrived (no re-split of the whole buffer); ANSI escapes are dropped
 //! (Logger colours) with a state machine that survives chunk boundaries; a carriage return
-//! without a line feed rewrites the current line (progress output). The text is bounded by
-//! [`LOG_CAP`]: past it the oldest half is dropped and counted.
+//! without a line feed rewrites the current line (progress output), and so do the
+//! redraws of multi-line progress: cursor up (`ESC [ n A`, `ESC [ n F`) rewrites the lines
+//! it moves over, column 1 (`ESC [ G`) and erase line (`ESC [ 2 K`) act as a carriage
+//! return (JB-31, ADR 1142). The text is bounded by [`LOG_CAP`]: past it the oldest half
+//! is dropped and counted; one line is bounded by [`LINE_CAP`] (a longer one continues on
+//! the next).
 
 /// Bytes of console text kept per run.
 pub const LOG_CAP: usize = 4 << 20;
+
+/// Longest line kept (bytes); a program that never ends its line continues on a new one.
+pub const LINE_CAP: usize = 64 << 10;
+
+/// Marks a cursor-up in the cleaned bytes (a raw SUB in the output is dropped).
+const UP: u8 = 0x1a;
+
+/// Most lines one cursor-up moves over.
+const MAX_UP: u32 = 1024;
+
+/// Height of the screen a redraw may reach, in lines: as in a terminal, the cursor stops at
+/// the top of the screen, so a line further up than this is never rewritten.
+const SCREEN: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Lex {
@@ -34,6 +51,10 @@ pub struct LogBuf {
     carry: Vec<u8>,
     /// A `\r` was seen: the next byte decides between CRLF and a line rewrite.
     cr: bool,
+    /// The numeric parameter of the CSI sequence being read.
+    csi_n: u32,
+    /// Index in `starts` of the top line of the screen: cursor-up stops there.
+    top: usize,
     dropped_lines: u64,
     scratch: Vec<u8>,
 }
@@ -102,20 +123,39 @@ impl LogBuf {
             match self.esc {
                 Lex::Text => match b {
                     0x1b => self.esc = Lex::Escape,
+                    UP => {}
                     _ => clean.push(b),
                 },
                 Lex::Escape => {
                     self.esc = match b {
-                        b'[' => Lex::Csi,
+                        b'[' => {
+                            self.csi_n = 0;
+                            Lex::Csi
+                        }
                         b']' => Lex::Osc,
                         _ => Lex::Text,
                     }
                 }
-                Lex::Csi => {
-                    if (0x40..=0x7e).contains(&b) {
+                Lex::Csi => match b {
+                    b';' => self.csi_n = 0,
+                    b'0'..=b'9' => {
+                        self.csi_n = (self.csi_n * 10 + u32::from(b - b'0')).min(MAX_UP);
+                    }
+                    b'A' | b'F' => {
+                        clean.extend(std::iter::repeat_n(UP, self.csi_n.max(1) as usize));
                         self.esc = Lex::Text;
                     }
-                }
+                    b'G' => {
+                        clean.push(b'\r');
+                        self.esc = Lex::Text;
+                    }
+                    b'K' if self.csi_n == 2 => {
+                        clean.push(b'\r');
+                        self.esc = Lex::Text;
+                    }
+                    0x40..=0x7e => self.esc = Lex::Text,
+                    _ => {}
+                },
                 Lex::Osc => match b {
                     0x07 => self.esc = Lex::Text,
                     0x1b => self.esc = Lex::OscEscape,
@@ -144,20 +184,59 @@ impl LogBuf {
             }
             match ch {
                 '\r' => self.cr = true,
-                '\n' => {
-                    self.text.push('\n');
-                    self.starts.push(self.text.len() as u32);
-                }
+                '\n' => self.newline(),
                 '\t' => self.text.push_str("    "),
+                '\u{1a}' => self.cursor_up(),
                 c if c.is_control() => {}
                 c => self.text.push(c),
             }
         }
         drop(s);
+        // Checked once per chunk, not per character: the open line is at most one chunk
+        // past the cap before it is cut.
+        self.cap_open_line();
         self.scratch = clean;
         if self.text.len() > LOG_CAP {
             self.trim();
         }
+    }
+
+    /// Cuts an open line longer than [`LINE_CAP`] into lines of at most that length (at a
+    /// character boundary); the rest stays open.
+    fn cap_open_line(&mut self) {
+        loop {
+            let open = *self.starts.last().unwrap_or(&0) as usize;
+            if self.text.len() - open < LINE_CAP {
+                return;
+            }
+            let mut at = open + LINE_CAP;
+            while !self.text.is_char_boundary(at) {
+                at -= 1;
+            }
+            self.text.insert(at, '\n');
+            self.starts.push(at as u32 + 1);
+            self.top = self.top.max(self.starts.len().saturating_sub(SCREEN));
+        }
+    }
+
+    fn newline(&mut self) {
+        self.text.push('\n');
+        self.starts.push(self.text.len() as u32);
+        self.top = self.top.max(self.starts.len().saturating_sub(SCREEN));
+    }
+
+    /// The cursor moves up a line: that line is rewritten from its start (the text below
+    /// it, about to be redrawn, goes). At the top of the screen the cursor stays where it
+    /// is and the open line is rewritten.
+    fn cursor_up(&mut self) {
+        if self.starts.len() <= self.top + 1 {
+            let open = *self.starts.last().unwrap_or(&0) as usize;
+            self.text.truncate(open);
+            return;
+        }
+        self.starts.pop();
+        let prev = *self.starts.last().unwrap_or(&0) as usize;
+        self.text.truncate(prev);
     }
 
     fn trim(&mut self) {
@@ -174,6 +253,7 @@ impl LogBuf {
             *s -= cut;
         }
         self.dropped_lines += k as u64;
+        self.top = self.top.saturating_sub(k);
     }
 }
 
@@ -214,5 +294,67 @@ mod tests {
         assert!(l.dropped_lines() > 0);
         assert_eq!(l.line(0).len(), 1023);
         assert_eq!(l.line(l.len() - 1).len(), 1023);
+    }
+}
+
+#[cfg(test)]
+mod hardening_m {
+    use super::*;
+
+    /// JB-31: a program that never ends its line (progress dots, a binary dump) stays
+    /// within the cap instead of growing one line without bound.
+    #[test]
+    fn an_endless_line_stays_bounded() {
+        let mut l = LogBuf::new();
+        let chunk = [b'.'; 64 << 10];
+        for _ in 0..(LOG_CAP / chunk.len() * 3) {
+            l.push(&chunk);
+        }
+        assert!(l.text().len() <= LOG_CAP, "{} bytes kept", l.text().len());
+        assert!(l.open_line().len() <= LINE_CAP);
+    }
+
+    /// JB-31: multi-line progress that moves the cursor up and redraws (`ESC [ n A`, erase
+    /// line, column 1) leaves the last frame, not one copy per redraw.
+    #[test]
+    fn cursor_up_redraws_replace_their_lines() {
+        let mut l = LogBuf::new();
+        l.push(b"Compiling\n");
+        for i in 0..1000 {
+            if i > 0 {
+                l.push(b"\x1b[2A");
+            }
+            l.push(format!("\x1b[2Kdep a {i}%\n\x1b[2Kdep b {i}%\n").as_bytes());
+        }
+        l.push(b"\x1b[1Gdone\n");
+        assert_eq!(l.len(), 4, "{:?}", l.text());
+        assert_eq!(l.line(0), "Compiling");
+        assert_eq!(l.line(1), "dep a 999%");
+        assert_eq!(l.line(2), "dep b 999%");
+        assert_eq!(l.line(3), "done");
+        // Moving up past the first line stops there.
+        l.push(b"\x1b[99Aagain\n");
+        assert_eq!(l.line(0), "again");
+        assert_eq!(l.len(), 1);
+        // A raw SUB byte in the output is dropped, not taken as a cursor move.
+        l.push(b"a\x1ab\n");
+        assert_eq!(l.line(1), "ab");
+
+        // As in a terminal, the cursor stops at the top of the screen: lines further up
+        // are never rewritten, however often a program moves up.
+        let mut l = LogBuf::new();
+        for i in 0..500 {
+            l.push(format!("line {i}\n").as_bytes());
+        }
+        for _ in 0..5 {
+            l.push(b"\x1b[1000A");
+        }
+        l.push(b"top\n");
+        assert_eq!(l.line(0), "line 0");
+        // The screen is the open line and the SCREEN - 1 lines above it.
+        let top = 500 + 1 - SCREEN;
+        assert_eq!(l.line(top), "top");
+        assert_eq!(l.line(top - 1), format!("line {}", top - 1));
+        assert_eq!(l.len(), top + 1);
     }
 }

@@ -249,7 +249,15 @@ pub fn unverified_reason(reason: &str) -> Cow<'static, str> {
             "The app is still starting; the breakpoint arms once its module is on the code path"
         }
         "stale_beam" => "The running code is older than the file: recompile to arm it",
-        "otp_module" => "Elixir and OTP modules cannot have breakpoints",
+        "otp_module" => "OTP's own modules cannot have breakpoints (the debugger uses them)",
+        // ADR 1143: Elixir's applications (Enum, Logger, Mix…) and modules that load code.
+        "elixir_module" => {
+            "Elixir's own modules cannot have breakpoints (the debugger and evaluation use them)"
+        }
+        "on_load" => {
+            "The module runs code when it loads (@on_load or a NIF): it is not reloaded for a \
+             breakpoint"
+        }
         "debugger_module" => "The debugger's own modules cannot have breakpoints",
         "preloaded" => "Preloaded VM modules cannot have breakpoints",
         "cover_compiled" => "The module is cover-compiled (a test coverage run)",

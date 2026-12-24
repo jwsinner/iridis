@@ -28,6 +28,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | K1: the text model | ZED-01, JB-21 (reload keeps the cursor and undo); ZED-44, ZED-26; VSC-13, JB-14, VIM-05, ZED-10 (CRLF); VSC-25, JB-35, ZED-42 (encodings); VSC-07, JB-07, ZED-07, VIM-14 (long lines); ZED-14, VSC-17, VSC-26; ZED-41 | Merged (ADRs 1110–1115) |
 | K2: Vim mode, keyboard decoding and HEEx comments | VIM-01–04, VIM-06–13, VIM-15–22; VSC-09, JB-09, ZED-05 (Option and AltGr); ZED-06 (HEEx comments); batch L's gutter item (ADR 1120) | Merged (ADRs 1130–1139) |
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
+| M: debugger, test runner and run output | IEX-02, IEX-03, IEX-08, IEX-11–16, IEX-19; ELS-04, ELS-08, ELS-09 (test routing); JB-29–31 | Merged (ADRs 1140–1146); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -107,6 +108,26 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | VSC-26 | Immune | no untitled tabs (ADR 0152) |
 | ZED-41 | Immune | the `mix format` fallback writes a file; LSP edits are structured |
 
+### Batch M verdicts
+| Class | Verdict after batch M | Test |
+|---|---|---|
+| IEX-16 | Exposed (a run where nothing ran was a pass), fixed (ADR 1140) | `rerun.rs` `a_finished_suite_where_nothing_ran_is_not_a_pass`; gated `ide-exunit/tests/truth.rs::nothing_ran_halts_exotic_failures_and_broken_setup_are_never_a_pass` |
+| IEX-15 | Exposed (unencodable failures lost the finish; the run passed), fixed (ADR 1140) | `rerun.rs` `lost_unknown_or_module_failures_are_never_a_pass`; gated `truth.rs` (9 exotic failures) |
+| JB-29 | Exposed (Rerun Test ran another test after an edit), fixed (ADR 1141) | `ide-exunit/tests/catalog.rs::rerun_test_follows_edits_and_refuses_a_renamed_test`; gated `truth.rs::every_target_and_rerun_selects_exactly_on_odd_names_and_shapes` |
+| ELS-08 | Exposed (two modules in one file: a wider selection without a note), fixed (ADR 1141) | `catalog.rs::several_modules_in_one_file_select_exactly_or_say_so`; gated `truth.rs` |
+| ELS-09 (test routing) | Covered, now tested | gated `truth.rs::umbrella_apps_with_a_shared_prefix_route_to_their_app` |
+| IEX-08 | Immune on Unix, now tested; Windows check | gated `truth.rs` (quotes, newline, Unicode, regex, interpolation, `--help`) |
+| JB-30 | Covered by design (spans marked not alone), now tested | `rerun.rs` `overlapping_tests_are_never_given_each_others_output_as_their_own` |
+| JB-31 | Exposed (an endless line unbounded; cursor-up redraws flooded), fixed (ADR 1142) | `runtime_ui/log.rs` `hardening_m::*`, `ide-output` `clean.rs` `hardening_m::an_endless_line_is_cut_into_bounded_lines` |
+| Stdin in pipe-mode runs | Immune (stdin is the null device), now tested | gated `ide-proc/tests/elixir.rs::a_pipe_mode_program_reading_stdin_sees_end_of_file_and_finishes` |
+| IEX-11 | Exposed (the form lost backslashes and apostrophes; IEx options mangled into Mix arguments), fixed (ADR 1146) | `terminal/run_ui.rs` `every_argument_survives_the_form_unchanged`, `iex_options_before_s_mix_are_refused_with_the_way_out` |
+| IEX-12 | Immune (no distribution), now tested on named nodes | gated `ide-runtime/tests/debug_rules_elixir.rs::named_nodes_with_their_own_epmd_debug_five_times_in_a_row` |
+| ELS-04 | Covered, now tested (five runs in a row; a node killed while paused fails at once) | gated `ide-debug/tests/session_elixir.rs::five_debug_runs_in_a_row_each_stop_on_phoenix`, `debug_rules_elixir.rs` |
+| IEX-13, IEX-03 | Exposed (Elixir's own modules were instrumented), fixed (ADR 1143); mocks Immune | gated `debug_rules_elixir.rs::what_is_instrumented_and_stale_state` |
+| IEX-02 | Exposed (`@on_load` ran again on reload), fixed (ADR 1143) | gated `debug_rules_elixir.rs::what_is_instrumented_and_stale_state` |
+| IEX-14 | Covered, now tested (a cleared breakpoint never stops; a recompile re-arms on new code) | gated `debug_rules_elixir.rs::what_is_instrumented_and_stale_state` |
+| IEX-19 | Covered; decided: once per stop, only while kept (ADR 1145) | `ide-debug/tests/values.rs::a_watch_runs_once_per_stop_and_only_while_it_exists` |
+
 ## Checks only the founder can run
 **Mac**
 - **Input:**
@@ -123,6 +144,7 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
   - A file named with decomposed Unicode reloads correctly.
   - A Finder tag survives a save.
 - **Launched from the Dock:** a Homebrew Neovim import works, and a mise-only `PATH` is found.
+- **Debugger (batch M):** with Homebrew's Elixir, a breakpoint in Elixir's own code (open `$(brew --prefix elixir)/lib/elixir/lib/enum.ex` and click the gutter inside `def count`) is refused as Elixir's own module; five debug runs of the Phoenix app in a row each stop, and Activity Monitor shows no `beam.smp` left.
 - **Case-only renames (batch L):** rename `école.ex` to `École.ex` and back in Files with the file open; then commit a case-only rename of a tracked file (git with `core.ignorecase=true` does not see it: use `git mv` in the terminal).
 
 **Windows**
@@ -134,6 +156,7 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
   - With `autocrlf=true`, change two lines far apart and stage one hunk from CHANGES: one line staged (batch L, ADR 1120).
   - Quit while `mix phx.server` runs in a run tab: no `erl.exe`, `esbuild.exe` or `node.exe` left, port 4000 free (batch L).
   - Renaming or deleting folders while a project is open.
+  - Test names with `%`, `^`, `&`, quotes and Unicode run exactly from the gutter and from Rerun Test through `mix.bat` (batch M).
   - Other editors' saves failing with error 1175.
 - **Terminal:** resize, and Ctrl+C.
 - **Display:**

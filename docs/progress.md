@@ -3289,3 +3289,76 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Decision for the founder to confirm:** on macOS, Option now types the layout's character, as Vim does by default (`'macmeta'` off). Imported `<A-…>`/`<M-…>` mappings (LazyVim's line moves, for example) no longer fire there.
   - An Option-as-Meta setting is recorded as a ticket under V-01's open items.
   - This matters for the alpha tester who uses Neovim, if they use a Mac.
+
+## 2026-12-24 — Hardening batch M: the debugger, the test runner and run output (ADRs 1140–1146)
+
+- **Hardening batch M done on Linux** (ADRs 1140–1146), on branch `ticket/hardening-m`. No new features (ADR 0711). Each class below has its verdict and test. "Failed on main" means the test was run against main's code (the formatter, helper beam or source file swapped back for the run), or the main behaviour was recorded by the same gated test.
+- **Fixed (the test failed on main):**
+  - IEX-16: `mix test file:line` that matched no test (stale after an edit) exits 0 with everything excluded, and the run showed as passed. It is now `NothingRan`, "No tests ran (the selection matched none)" (ADR 1140). `rerun.rs` `a_finished_suite_where_nothing_ran_is_not_a_pass`: on main `left: Passed`.
+  - IEX-15: failures the formatter could not encode (a hand-built stacktrace with a binary file, a location that is not a keyword list) lost the test's finish, and the run still passed. Frames are now encoded whatever their shape, and a finish that still cannot be encoded is sent with a note. A lost finish, an unknown state or a formatter error is `Incomplete`, and a failed `setup_all` with no tests is a failure (ADR 1140). `lost_unknown_or_module_failures_are_never_a_pass`: on main `left: Passed`. In the gated `truth.rs` with main's formatter, one exotic failure was interrupted, with `** (FunctionClauseError) no function clause matches`.
+  - JB-29: after lines were inserted above a test, Rerun Test ran the test now on the old line. With the old command, `Odd.FirstTest "test added 2"` ran. Rerun Test is now rebuilt from the catalog at click time, and a renamed test is refused. Pending re-discovery is applied before any command is built (ADR 1141). `catalog.rs::rerun_test_follows_edits_and_refuses_a_renamed_test`.
+  - ELS-08: with two test modules in one file, `file:line` also ran the other module's closest test, and nothing said so. A test is now selected by location only when that is unambiguous, else by name, with a note when names repeat (ADR 1141). `catalog.rs::several_modules_in_one_file_select_exactly_or_say_so`; gated `truth.rs`: 50 exact, 3 wider with a note.
+  - JB-31: an endless line grew without bound (on main 12 MiB of dots kept 12,582,912 bytes, three times the 4 MiB cap). Cursor-up redraws appended a copy per frame (on main 2,002 lines for 4). Lines are now capped at 64 KiB, and cursor-up rewrites its lines within a 100-line screen (ADR 1142). `runtime_ui/log.rs` `hardening_m::*`; `ide-output` `clean.rs` `hardening_m::an_endless_line_is_cut_into_bounded_lines`.
+  - IEX-11: the run form lost arguments. On main `C:\Users\me\.iex.exs` round-tripped to `C:Usersme.iex.exs`; an apostrophe swallowed the rest of the line; a typed `priv\seeds.exs` became `privseeds.exs`. IEx options before `-S mix` ran as a Mix task. Words are now quoted fully, backslashes are kept unless they escape, and IEx options are refused with the way out (a Custom configuration) (ADR 1146). `run_ui.rs` `every_argument_survives_the_form_unchanged`, `iex_options_before_s_mix_are_refused_with_the_way_out`; `workspace_tests.rs` `backslashes_are_kept_unless_they_escape`.
+  - IEX-13, IEX-03: breakpoints in Elixir's own modules were instrumented (on main `Elixir.Enum:716` and `Elixir.Logger:650` were verified). They are now refused as `elixir_module` (ADR 1143).
+  - IEX-02: setting a breakpoint reloaded an `@on_load` module and ran its on_load again (on main loads went to 2, `load_failed`). Such modules, and modules with NIFs, are now refused as `on_load` before any reload (ADR 1143). Gated `ide-runtime/tests/debug_rules_elixir.rs::what_is_instrumented_and_stale_state`.
+- **Immune or Covered, now with a test:**
+  - IEX-14: a cleared breakpoint never stops again; after a recompile and a reload, the breakpoint stops on the new code (result 200). Same gated test.
+  - Mocks (IEX-13): a module replaced in memory is `no_beam_file` and keeps answering `:mock`. Same gated test.
+  - IEX-12: Immune (no distribution). Gated `debug_rules_elixir.rs::named_nodes_with_their_own_epmd_debug_five_times_in_a_row`: `--sname`, a scratch cookie and an epmd of the test's own on a free port, never the host's. A node killed while paused fails the next request in 12–17 ms.
+  - ELS-04: gated `ide-debug/tests/session_elixir.rs::five_debug_runs_in_a_row_each_stop_on_phoenix`. Five Phoenix runs each stop, resume (HTTP 200) and leave no process; 9.4 s for the first (compiling), 0.6–0.7 s after (ADR 1144).
+  - IEX-19: decided, watches re-evaluate once per stop, only while the user keeps them (ADR 1145). `values.rs::a_watch_runs_once_per_stop_and_only_while_it_exists`.
+  - JB-30: `rerun.rs` `overlapping_tests_are_never_given_each_others_output_as_their_own`.
+  - Stdin in pipe-mode runs: gated `ide-proc/tests/elixir.rs::a_pipe_mode_program_reading_stdin_sees_end_of_file_and_finishes`.
+  - IEX-08: Immune on Unix; gated `truth.rs::every_target_and_rerun_selects_exactly_on_odd_names_and_shapes`. ELS-09 (test routing): gated `truth.rs::umbrella_apps_with_a_shared_prefix_route_to_their_app`.
+  - The protocol: `event.rs` `new_methods_states_and_keys_decode_without_loss_of_the_rest`.
+- **Perf, paired and alternating** (base 155032f against this branch; `perf-e2e --exe`, 5 runs and a warm-up per scenario, llvmpipe in the run container; load beside each):
+  - Pairs 1–2 (load 7.7–8.9): `s2f.test.ide` p50 base 166.6 / 162.8 ms, head 162.9 / 166.2 ms (budget 200). `debug.break_shown` p50 base 20.8 / 21.5 ms, head 26.7 / 21.6 ms. `debug.step_shown` p50 32.0 ms on both. `log.flood.latency` p95 base 56.9 / 57.0 ms, head 94.6 / 88.9 ms.
+  - These pairs found a regression. With a per-character line-cap check, `log.flood.frame` p95 was 10.8 / 4.5 ms on head against 4.6 / 1.5 ms on base (budget 8), and the append per 4 KiB chunk was 14–30 µs against 12.2 µs. On the flood sample, the check cost 14.7 % more instructions in `LogBuf` and 2.8 % in `Splitter` (`perf stat`, standalone builds of both versions). Checked once per chunk instead, `LogBuf` uses 4 % fewer instructions than base and `Splitter` 7 % fewer.
+  - Pairs 3–4, after the fix (load 28–36 from other sessions on the host; base and head over the flood budgets alike): `log.flood.frame` p95 base 8.5 / 4.4 ms, head 3.8 / 6.7 ms. `log.flood.latency` p95 base 126.0 / 128.9 ms, head 114.6 / 124.4 ms. Append p50 per chunk is level (base 20–28 µs, head 19–28 µs).
+  - `debug.idle_overhead` (gated `running_app_elixir.rs`, load 10–15): 0.941 x-floor (budget 1.05). The helper's new checks run only when a breakpoint is set.
+  - No budget changes are proposed.
+- **Checks:**
+  - fmt; `perf check-budgets` (46, valid); xtask tests (81); `check-hot`; `cargo deny`; `helper --check` (OTP 27 erlc, the rebuilt `iridis_dbg_compile.beam` committed); known-limitations and `--check`.
+  - Workspace tests without ide-ui: 1,248 passed, 0 failed, 143 ignored (main 1,240 and 136; the 7 new ignored are this batch's gated tests).
+  - ide-ui in Docker: clippy with and without `--features driver`; tests 315 passed, 2 ignored (main 310); journeys 15/15 and redaction; crash cases 10/10 and redaction.
+  - Gated suites (release, Elixir 1.20.5 / OTP 29.2, `HEX_OFFLINE=1`): ide-exunit 18, ide-output 1, ide-proc 10, ide-runtime 36, ide-debug 20, all passed. Two need a prepared environment and returned at once: the Phoenix process-tree test in `ide-proc/tests/elixir.rs` (`IRIDIS_PHOENIX_FIXTURE`) and `ide-runtime/tests/macro_elixir.rs`. Neither touches this batch's code.
+  - check-macos; Windows clippy (`cargo xwin clippy --all-targets`) for ide-exunit, ide-output, ide-runtime, ide-ui, ide-debug and ide-proc.
+- **O-01 open items after hardening M** (readable output):
+  - **Not done:**
+    - **Show Process** searches the process table by the crash's registered name. A crash of an unnamed process has no Show Process.
+    - The explanation card under an error is mouse-only. Its text is also in the problem popover and in TEST RESULTS.
+    - Test logs open in a readable tab in the editor area, not inline in TEST RESULTS.
+    - The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
+    - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
+    - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
+    - Multi-line progress that redraws with cursor movement shows each frame in the readable view (the run console keeps only the last frame). Its lines are bounded at 64 KiB.
+- **C-06 open items after hardening M** (run dock and configurations):
+  - **Not done:**
+    - An IEx configuration cannot keep IEx's own options (`--sname`, `--dot-iex`, `--erl`). Use a Custom configuration with the program `iex`; the form says so.
+    - In a run's console, a program that moves the cursor up to redraw and then down again (`ESC [ B`) to keep the lines below loses those lines. A cursor-up never reaches more than 100 lines above the end.
+- **D-02 open items after hardening M** (runner and reruns):
+  - **Not done:**
+    - Run Without Saving runs the file on disk while the selection comes from the editor's text. After an unsaved edit above a test, a location can select a neighbouring test.
+    - With two test modules in one file that both have a test of the same name, Run Test on one runs both. The note says so.
+- **DBG-02 open items after hardening M** (breakpoints):
+  - **Not done:**
+    - No line breakpoints in Elixir's own modules (Enum, Logger, ExUnit, IEx, Mix), or in modules with `@on_load` or NIFs. The breakpoint says why.
+- **Not done (batch M):**
+  - The call-history soak (200 Phoenix requests with history on, RSS bounded) was not run.
+  - Pausing a Phoenix request past its client's timeout is not tested.
+  - The Mac and Windows checks are the founder's ("Debugger, test runner and run output (hardening M)" in `docs/demo/README-macos.md` and `README-windows.md`), including `mix.bat` quoting of odd test names.
+
+## 2026-12-24 — Lead: hardening batch M merged
+
+- **Merged `ticket/hardening-m`** (ADRs 1140–1146) on top of K1, the long-line budgets and K2. Only docs conflicted; both sides were kept. M's code shares no file with K1 or K2.
+- **Checks on the combined tree, all pass:**
+  - fmt; check-budgets (48); xtask tests (81); check-hot; known-limitations `--check`; deny; helper `--check` (M's rebuilt `iridis_dbg_compile.beam`).
+  - Workspace tests without ide-ui: 1,264 passed, 0 failed, 143 ignored.
+  - ide-ui clippy, with and without `driver`: clean. ide-ui tests: 349 passed, 2 ignored.
+  - Journeys 17/17 and crash cases 11/11, redaction passing in both.
+- **Flaky test fixed (lead):** `recovery::tests::a_running_instance_keeps_its_snapshots` (batch H) failed once in the first full ide-ui run, then passed 8/8 alone and 3/3 in the suite.
+  - Cause: another test's process spawn holds a copy of the lock's descriptor between fork and exec. Close-on-exec closes it only at the exec.
+  - Fix: the test now retries the next start for up to 2 s. In the app a next start comes far later, and children never keep the lock past their exec.
+  - After the fix, 3/3 full runs pass.
+- M's gated Elixir suites (ide-exunit, ide-output, ide-proc, ide-runtime, ide-debug) are its own runs. K1 and K2 touched none of those crates.

@@ -1,0 +1,577 @@
+//! Hardening M (ADRs 1143, 1144): what the debug engine instruments, stale state, and
+//! connecting to named nodes, on a small Mix project with no dependencies, driven over the
+//! helper's channel with raw DEBUG requests (as `debug_elixir.rs`). Classes IEX-02, IEX-03,
+//! IEX-13, IEX-14, IEX-12 and ELS-04 (docs/testing/issue-mining/).
+//!
+//! ```sh
+//! . ~/.local/iridis-toolchains/env.sh   # OTP 29 for the debugger
+//! IRIDIS_ELIXIR_TESTS=1 HEX_OFFLINE=1 cargo test --release -p ide-runtime --test debug_rules_elixir -- --ignored --nocapture --test-threads=1
+//! ```
+//!
+//! Named nodes register with an epmd of their own on a free port (`ERL_EPMD_PORT`), never
+//! the host's, and that epmd is stopped at the end; cookies are scratch values.
+
+#![allow(clippy::disallowed_types, clippy::disallowed_macros, missing_docs)] // HOT-OK: tests
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
+
+use ide_mix::toolchain::{LoginShell, MethodConfig, Request, Trust, resolve};
+use ide_mix::{ToolKind, Toolchain, TrustedProject};
+use ide_proc::{CommandSpec, OwnedProcess, StdioMode, StopOptions, Supervisor};
+use ide_runtime::helper::term::EtfWriter;
+use ide_runtime::helper::{HelperDist, NodeId, RunOptions, RunState, RuntimeRun, TermTree};
+
+const T: Duration = Duration::from_secs(90);
+const REQ: Duration = Duration::from_secs(10);
+
+const DEBUG_INFO: u16 = 0x0301;
+const BREAKPOINT_SET: u16 = 0x0302;
+const BREAKPOINT_CLEAR: u16 = 0x0303;
+const CONTINUE: u16 = 0x0305;
+const EV_STOPPED: u16 = 0x0401;
+
+const RULES: &str = r#"defmodule Rules.LoadOnce do
+  @on_load :count
+
+  def count do
+    n = :persistent_term.get(:rules_loads, 0) + 1
+    :persistent_term.put(:rules_loads, n)
+    if n == 1, do: :ok, else: {:error, :upgrade_not_supported}
+  end
+
+  def value(x) do
+    x * 2
+  end
+end
+
+defmodule Rules.Plain do
+  def f(x) do
+    y = x + 1
+    y * 10
+  end
+end
+
+defmodule Rules.Mocked do
+  def who do
+    :real
+  end
+end
+"#;
+
+fn enabled() -> bool {
+    let on = std::env::var("IRIDIS_ELIXIR_TESTS").is_ok_and(|v| v == "1")
+        || std::env::var("IRIDIS_CELL").is_ok_and(|v| !v.is_empty());
+    if !on {
+        eprintln!("skipped: set IRIDIS_ELIXIR_TESTS=1 (or IRIDIS_CELL) with Elixir on PATH");
+    }
+    on
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn tmp() -> &'static Path {
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
+}
+
+struct Env {
+    sup: Supervisor,
+    tc: Toolchain,
+    dist: HelperDist,
+    otp_major: u32,
+}
+
+fn env() -> &'static Env {
+    static ENV: OnceLock<Env> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let sup = Supervisor::new();
+        let mut req = Request::new(None, Trust::NoProject);
+        req.method = MethodConfig::Inherited;
+        req.login_shell = LoginShell::Never;
+        let tc = resolve(&sup, &req);
+        assert!(tc.is_usable(), "{}", tc.diagnostic_text());
+        let otp = tc.versions.otp.clone().unwrap();
+        let otp_major = otp
+            .full
+            .split('.')
+            .next()
+            .and_then(|m| m.parse().ok())
+            .unwrap();
+        let dist = HelperDist::install(&tmp().join("dbg-rules-helper-cache")).unwrap();
+        Env {
+            sup,
+            tc,
+            dist,
+            otp_major,
+        }
+    })
+}
+
+fn read_all(p: &mut OwnedProcess) -> String {
+    let mut out = String::new();
+    if let Some(mut s) = p.take_stdout() {
+        let _ = s.read_to_string(&mut out);
+    }
+    if let Some(mut s) = p.take_stderr() {
+        let _ = s.read_to_string(&mut out);
+    }
+    out
+}
+
+fn mix(dir: &Path, args: &[&str]) {
+    let e = env();
+    let spec =
+        e.tc.command(ToolKind::Mix)
+            .unwrap()
+            .args(args.iter().copied())
+            .cwd(dir)
+            .env("MIX_ENV", "dev")
+            .env("HEX_OFFLINE", "1");
+    let mut p = e.sup.spawn(&spec).unwrap();
+    let out = read_all(&mut p);
+    assert_eq!(p.wait().unwrap(), ide_proc::ExitInfo::Code(0), "{out}");
+}
+
+struct Project {
+    dir: PathBuf,
+    trust: TrustedProject,
+}
+
+/// The compiled `rules` project.
+fn project() -> &'static Project {
+    static P: OnceLock<Project> = OnceLock::new();
+    P.get_or_init(|| {
+        let dir = tmp().join(format!("dbg-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(
+            dir.join("mix.exs"),
+            "defmodule Rules.MixProject do\n  use Mix.Project\n  def project, do: [app: :rules, version: \"0.1.0\", deps: []]\nend\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("lib/rules.ex"), RULES).unwrap();
+        mix(&dir, &["compile"]);
+        let trust = ide_mix::TrustStore::in_memory().trust(&dir, None).unwrap();
+        Project { dir, trust }
+    })
+}
+
+/// The 1-based line of the first line of `RULES` (or `text`) that contains `needle`.
+fn line_of(text: &str, needle: &str) -> i64 {
+    text.lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle:?}")) as i64
+        + 1
+}
+
+fn free_port() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+struct Vm {
+    run: RuntimeRun,
+    status: PathBuf,
+    cmd: PathBuf,
+    sent: i64,
+    events: VecDeque<(u16, TermTree)>,
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        let _ = self
+            .run
+            .stop(StopOptions::with_grace(Duration::from_secs(3)));
+    }
+}
+
+/// A named node: `--sname`, a scratch cookie, an epmd of its own on `epmd_port`.
+struct Named<'a> {
+    sname: &'a str,
+    cookie: &'a str,
+    epmd_port: u16,
+}
+
+fn launch(tag: &str, named: Option<&Named<'_>>) -> Vm {
+    let e = env();
+    let p = project();
+    let dir = tmp().join(format!(
+        "dbg-rules-run-{tag}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let status = dir.join("status.etf");
+    let cmd = dir.join("cmd.txt");
+    std::fs::write(&cmd, "").unwrap();
+    let script = repo().join("crates/ide-runtime/tests/support/rules_lab.exs");
+    let mut spec = match named {
+        None => e.tc.command(ToolKind::Mix).unwrap(),
+        Some(n) => {
+            e.tc.command(ToolKind::Elixir)
+                .unwrap()
+                .args(["--sname", n.sname, "--cookie", n.cookie, "-S", "mix"])
+                .env("ERL_EPMD_PORT", n.epmd_port.to_string())
+        }
+    }
+    .args(["run", "--no-halt", "--no-compile"])
+    .arg(&script)
+    .env("MIX_ENV", "dev")
+    .env("IRIDIS_STATUS", &status)
+    .env("IRIDIS_CMD", &cmd)
+    .env("ERL_AFLAGS", "+D")
+    .stdout(StdioMode::Null)
+    .stderr(StdioMode::Null);
+    spec = spec.cwd(&p.dir);
+    let mut run = RuntimeRun::start(
+        &e.sup,
+        &p.trust,
+        &p.dir,
+        spec,
+        &e.dist,
+        RunOptions {
+            attach_timeout: T,
+            ..RunOptions::default()
+        },
+    )
+    .unwrap();
+    let state = run.wait_attached(T).clone();
+    assert_eq!(state, RunState::Attached, "the helper attaches");
+    let deadline = Instant::now() + T;
+    while !status.exists() {
+        assert!(Instant::now() < deadline, "the lab did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Vm {
+        run,
+        status,
+        cmd,
+        sent: 0,
+        events: VecDeque::new(),
+    }
+}
+
+fn read_status(p: &Path) -> TermTree {
+    loop {
+        if let Ok(b) = std::fs::read(p)
+            && let Ok(t) = TermTree::decode(&b)
+        {
+            return t;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn get(t: &TermTree, n: NodeId, k: &str) -> NodeId {
+    t.map_get(n, k).unwrap_or_else(|| panic!("no key {k}"))
+}
+
+fn atom_at(t: &TermTree, n: NodeId, k: &str) -> String {
+    t.as_atom(get(t, n, k)).unwrap_or("?").to_owned()
+}
+
+fn int_at(t: &TermTree, n: NodeId, k: &str) -> i64 {
+    t.as_int(get(t, n, k)).unwrap()
+}
+
+fn bp_params(module: &str, line: i64) -> Vec<u8> {
+    let mut w = EtfWriter::new();
+    w.map(2);
+    w.atom("module").binary(module.as_bytes());
+    w.atom("line").int(line);
+    w.finish()
+}
+
+fn empty() -> Vec<u8> {
+    let mut w = EtfWriter::new();
+    w.map(0);
+    w.finish()
+}
+
+/// `(status, reason)` of a BREAKPOINT_SET answer.
+fn verdict(t: &TermTree) -> (String, String) {
+    let r = t.root();
+    let reason = t
+        .map_get(r, "reason")
+        .and_then(|n| t.as_atom(n))
+        .unwrap_or("")
+        .to_owned();
+    (atom_at(t, r, "status"), reason)
+}
+
+impl Vm {
+    fn ok(&self, method: u16, params: &[u8]) -> TermTree {
+        let client = self.run.client().expect("attached");
+        let raw = client
+            .debug_request(method, params, REQ)
+            .and_then(|r| r.wait())
+            .unwrap_or_else(|e| panic!("debug method {method:#06x} failed: {e}"));
+        TermTree::decode(&raw).expect("ETF answer")
+    }
+
+    fn pump(&mut self) {
+        for e in self
+            .run
+            .session_mut()
+            .expect("attached")
+            .take_debug_events()
+        {
+            let t = TermTree::decode(&e.payload).expect("ETF event");
+            self.events.push_back((e.method, t));
+        }
+    }
+
+    /// The next STOPPED event at `line` within `within`, if any.
+    fn stopped(&mut self, line: i64, within: Duration) -> Option<TermTree> {
+        let deadline = Instant::now() + within;
+        loop {
+            self.pump();
+            if let Some(i) = self
+                .events
+                .iter()
+                .position(|(m, t)| *m == EV_STOPPED && int_at(t, t.root(), "line") == line)
+            {
+                return self.events.remove(i).map(|e| e.1);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn continue_stop(&self, stop: &TermTree) {
+        let p = stop.as_pid(get(stop, stop.root(), "pid")).unwrap();
+        let mut w = EtfWriter::new();
+        w.map(1);
+        w.atom("pid");
+        w.pid(stop.atom(p.node), p.id, p.serial, p.creation);
+        self.ok(CONTINUE, &w.finish());
+    }
+
+    fn cmd(&mut self, line: &str) -> TermTree {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.cmd)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+        drop(f);
+        self.sent += 1;
+        let deadline = Instant::now() + T;
+        loop {
+            let s = read_status(&self.status);
+            if s.as_int(get(&s, s.root(), "done")).unwrap() >= self.sent {
+                return s;
+            }
+            assert!(Instant::now() < deadline, "command {line} not done");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn int(&mut self, cmd: &str, key: &str) -> i64 {
+        let s = self.cmd(cmd);
+        int_at(&s, s.root(), key)
+    }
+
+    /// `call`, then waits for the result to be `want`.
+    fn result_becomes(&mut self, want: i64) {
+        let deadline = Instant::now() + REQ;
+        loop {
+            let s = self.cmd("result");
+            if s.as_int(get(&s, s.root(), "result")) == Some(want) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "result never became {want}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// IEX-02, IEX-13, IEX-03, IEX-14: an `@on_load` module is refused without being reloaded
+/// (its on_load runs once); Elixir's own modules (Enum, Logger) are refused; a module
+/// replaced in memory (as Mimic and Mox do) keeps its replacement; a cleared breakpoint
+/// never stops again; after a recompile and a reload the breakpoint follows the new code.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn what_is_instrumented_and_stale_state() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("rules", None);
+    vm.ok(DEBUG_INFO, &empty());
+    assert_eq!(vm.int("loads", "loads"), 1);
+
+    // IEX-02: on_load.
+    let at = line_of(RULES, "x * 2");
+    let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.LoadOnce", at));
+    println!("on_load module: {:?}", verdict(&set));
+    assert_eq!(verdict(&set), ("unverified".into(), "on_load".into()));
+    assert_eq!(vm.int("loads", "loads"), 1, "its on_load never ran again");
+    vm.ok(BREAKPOINT_CLEAR, &bp_params("Elixir.Rules.LoadOnce", at));
+
+    // IEX-13, IEX-03: Elixir's own modules.
+    let s = vm.cmd("sources");
+    for (key, module) in [("enum", "Elixir.Enum"), ("logger", "Elixir.Logger")] {
+        let line = int_at(&s, s.root(), key);
+        assert!(line > 1, "{module}: no line found");
+        let set = vm.ok(BREAKPOINT_SET, &bp_params(module, line));
+        println!("{module}:{line}: {:?}", verdict(&set));
+        assert_eq!(verdict(&set), ("unverified".into(), "elixir_module".into()));
+        vm.ok(BREAKPOINT_CLEAR, &bp_params(module, line));
+    }
+
+    // IEX-13: a module replaced in memory keeps its replacement.
+    let at = line_of(RULES, ":real");
+    let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Mocked", at));
+    println!("replaced in memory: {:?}", verdict(&set));
+    assert_eq!(verdict(&set).0, "unverified");
+    let s = vm.cmd("mocked");
+    assert_eq!(atom_at(&s, s.root(), "mocked"), "mock");
+    vm.ok(BREAKPOINT_CLEAR, &bp_params("Elixir.Rules.Mocked", at));
+
+    // IEX-14: set, hit, continue, clear; a cleared breakpoint never stops again.
+    let at = line_of(RULES, "y = x + 1");
+    let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Plain", at));
+    assert_eq!(verdict(&set).0, "verified");
+    vm.cmd("call");
+    let stop = vm.stopped(at, REQ).expect("stops at the breakpoint");
+    vm.continue_stop(&stop);
+    vm.result_becomes(20);
+    vm.ok(BREAKPOINT_CLEAR, &bp_params("Elixir.Rules.Plain", at));
+    vm.cmd("call");
+    assert!(
+        vm.stopped(at, Duration::from_secs(2)).is_none(),
+        "a cleared breakpoint stopped"
+    );
+    vm.result_becomes(20);
+
+    // IEX-14: recompiled on disk and reloaded while a breakpoint is set: it follows the new
+    // code and stops there; the old instrumented code is never run.
+    let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Plain", at));
+    assert_eq!(verdict(&set).0, "verified");
+    let p = project();
+    std::fs::write(
+        p.dir.join("lib/rules.ex"),
+        RULES.replace("    y * 10", "    y * 100"),
+    )
+    .unwrap();
+    mix(&p.dir, &["compile"]);
+    vm.cmd("reload");
+    // The engine's tick notices the reload (at most a second) and re-instruments.
+    std::thread::sleep(Duration::from_millis(1500));
+    vm.cmd("call");
+    let stop = vm
+        .stopped(at, REQ)
+        .expect("stops in the reloaded code at the same line");
+    vm.continue_stop(&stop);
+    vm.result_becomes(200);
+    vm.ok(BREAKPOINT_CLEAR, &bp_params("Elixir.Rules.Plain", at));
+    std::fs::write(p.dir.join("lib/rules.ex"), RULES).unwrap();
+    mix(&p.dir, &["compile"]);
+}
+
+/// IEX-12, ELS-04: five debug sessions in a row on a node started with `--sname` and a
+/// scratch cookie, registered with an epmd of its own: each attaches, stops at the
+/// breakpoint and continues, and leaves no process behind. The last VM is killed while
+/// paused: requests fail promptly instead of hanging.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn named_nodes_with_their_own_epmd_debug_five_times_in_a_row() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let e = env();
+    let epmd_port = free_port();
+    let at = line_of(RULES, "y = x + 1");
+    let mut times = Vec::new();
+    for round in 0..5 {
+        let t0 = Instant::now();
+        let sname = format!("hm-dbg-{}-{round}", std::process::id());
+        let cookie = format!("hm-scratch-{}-{round}", std::process::id());
+        let named = Named {
+            sname: &sname,
+            cookie: &cookie,
+            epmd_port,
+        };
+        let mut vm = launch(&format!("named{round}"), Some(&named));
+        let info = vm.ok(DEBUG_INFO, &empty());
+        assert!(info.map_get(info.root(), "guard").is_some());
+        let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Plain", at));
+        assert_eq!(verdict(&set).0, "verified", "round {round}");
+        vm.cmd("call");
+        let stop = vm.stopped(at, REQ).expect("stops");
+        let p = stop.as_pid(get(&stop, stop.root(), "pid")).unwrap();
+        let node = stop.atom(p.node).to_owned();
+        assert!(node.starts_with(&sname), "a named node's pid: {node}");
+        if round < 4 {
+            vm.continue_stop(&stop);
+            vm.result_becomes(20);
+            let pid = vm.run.process().pid();
+            let report = vm.run.stop(StopOptions::with_grace(Duration::from_secs(3)));
+            assert!(report.is_ok(), "{report:?}");
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists() || !cfg!(target_os = "linux"),
+                "the VM is gone"
+            );
+            assert!(
+                vm.run
+                    .process()
+                    .live_processes()
+                    .unwrap_or_default()
+                    .is_empty(),
+                "nothing left of round {round}"
+            );
+        } else {
+            // The node goes away while paused.
+            let pid = vm.run.process().pid();
+            let _ = if cfg!(windows) {
+                std::process::Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .status()
+            } else {
+                std::process::Command::new("kill")
+                    .args(["-9", &pid.to_string()])
+                    .status()
+            };
+            let t = Instant::now();
+            let client = vm.run.client();
+            let r = client.map(|c| {
+                c.debug_request(DEBUG_INFO, &empty(), REQ)
+                    .and_then(|r| r.wait())
+            });
+            assert!(
+                !matches!(r, Some(Ok(_))),
+                "a request to a dead node answered"
+            );
+            assert!(
+                t.elapsed() < REQ + Duration::from_secs(1),
+                "{:?}",
+                t.elapsed()
+            );
+            println!("dead node: request failed in {:?}", t.elapsed());
+        }
+        times.push(t0.elapsed());
+    }
+    println!("five named sessions: {times:?}");
+    // Stop the epmd our nodes started (only ours: its own port).
+    // `epmd` sits beside `erl` in the OTP bin folder the toolchain resolved.
+    let erl = e.tc.erl.as_ref().map(|t| t.path.clone());
+    let epmd = CommandSpec::new(
+        erl.and_then(|p| p.parent().map(|d| d.join("epmd")))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("epmd")),
+    )
+    .args(["-port", &epmd_port.to_string(), "-kill"])
+    .env("ERL_EPMD_PORT", epmd_port.to_string());
+    if let Ok(mut p) = e.sup.spawn(&epmd) {
+        let _ = p.wait_timeout(Duration::from_secs(5));
+    }
+}

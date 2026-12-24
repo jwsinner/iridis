@@ -594,3 +594,127 @@ fn trust_granted_while_attached_turns_evaluation_on() {
     );
     drop(rs);
 }
+
+/// The watch batch the host sent for one stop: its pid and expressions. Answers it.
+fn watch_batch(f: &mut Fake) -> (u32, Vec<String>) {
+    let r = f.expect(method::EVALUATE);
+    let t = TermTree::decode(&r.payload).unwrap();
+    let pid = t.as_pid(get(&t, "pid")).unwrap().id;
+    let exprs: Vec<String> = t
+        .list(get(&t, "exprs"))
+        .iter()
+        .map(|&e| String::from_utf8(t.as_binary(e).unwrap().to_vec()).unwrap())
+        .collect();
+    let results = exprs
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            m(vec![
+                ("id", T::I(i as i64 + 1)),
+                ("ok", a("true")),
+                ("expr", b(e)),
+                ("us", T::I(10)),
+                ("preview", b(":ok")),
+                ("value", a("ok")),
+                ("masked", T::I(0)),
+                ("truncated", a("false")),
+                ("remaining", T::I(0)),
+            ])
+        })
+        .collect();
+    f.ok(r.id, &m(vec![("results", T::L(results))]));
+    (pid, exprs)
+}
+
+/// IEX-19 (ADR 1145): a watch runs only because the user added it, once per stop of a
+/// process, in that stop's top frame; never when a process resumes, never after it is
+/// removed, and a session starts with none (watches are not kept between sessions). A
+/// watch with a side effect (`send`, `Repo.insert!`) therefore runs once per stop, which
+/// the Watches tab's field says ("an expression for every stop").
+#[test]
+fn a_watch_runs_once_per_stop_and_only_while_it_exists() {
+    let dir = root("watch-once");
+    let mut store = ide_mix::TrustStore::in_memory();
+    let project = store.trust(&dir, None).unwrap();
+    let (mut rs, mut f) = attach();
+    let d = DebugSession::start(
+        SessionConfig {
+            trust: Some(project),
+            ..SessionConfig::default()
+        },
+        || {},
+    )
+    .unwrap();
+    d.bind_session(&mut rs).unwrap();
+    let r = f.expect(method::DEBUG_INFO);
+    f.ok(r.id, &debug_info(vec![]));
+    let r = f.expect(method::DEBUG_OPTIONS);
+    f.ok(r.id, &m(vec![("evaluate", a("true"))]));
+    let s = until(&d, "evaluation on", |s| s.evaluation == EvalGate::On);
+    assert!(s.watches.is_empty(), "a new session has no watches");
+
+    // A stop with no watch evaluates nothing.
+    f.event(event::STOPPED, &stopped(100, CTRL, 7, 1, 0));
+    until(&d, "paused", |s| s.paused.len() == 1);
+    assert!(f.req_within(Duration::from_millis(200)).is_none());
+
+    // Added while paused: evaluated once in the paused process, at once.
+    let w = d.add_watch("send(self(), :ping)").unwrap();
+    assert_eq!(
+        watch_batch(&mut f),
+        (100, vec!["send(self(), :ping)".into()])
+    );
+    let s = until(&d, "watch value", |s| {
+        s.paused[0]
+            .watch(w)
+            .is_some_and(|w| matches!(w, EvalState::Done(_)))
+    });
+    let h = s.paused[0].handle;
+    assert!(f.req_within(Duration::from_millis(200)).is_none());
+
+    // Three stops: three evaluations, one per stop; resuming evaluates nothing.
+    for stop in 0..3 {
+        d.resume(h).unwrap();
+        let r = f.expect(method::CONTINUE);
+        f.ok(r.id, &m(vec![("pid", T::P(100))]));
+        f.event(
+            event::RESUMED,
+            &m(vec![("pid", T::P(100)), ("reason", a("continue"))]),
+        );
+        until(&d, "resumed", |s| s.paused.is_empty());
+        assert!(
+            f.req_within(Duration::from_millis(200)).is_none(),
+            "stop {stop}"
+        );
+        f.event(event::STOPPED, &stopped(100, CTRL, 7, 1, 0));
+        assert_eq!(watch_batch(&mut f).0, 100, "stop {stop}");
+        until(&d, "paused again", |s| {
+            s.paused
+                .first()
+                .and_then(|p| p.watch(w))
+                .is_some_and(|w| matches!(w, EvalState::Done(_)))
+        });
+        assert!(
+            f.req_within(Duration::from_millis(200)).is_none(),
+            "stop {stop}"
+        );
+    }
+
+    // Removed: the next stop evaluates nothing.
+    d.remove_watch(w).unwrap();
+    until(&d, "removed", |s| s.watches.is_empty());
+    let h = d.snapshot().paused[0].handle;
+    d.resume(h).unwrap();
+    let r = f.expect(method::CONTINUE);
+    f.ok(r.id, &m(vec![("pid", T::P(100))]));
+    f.event(
+        event::RESUMED,
+        &m(vec![("pid", T::P(100)), ("reason", a("continue"))]),
+    );
+    until(&d, "resumed", |s| s.paused.is_empty());
+    f.event(event::STOPPED, &stopped(100, CTRL, 7, 1, 0));
+    until(&d, "paused without watches", |s| s.paused.len() == 1);
+    assert!(f.req_within(Duration::from_millis(300)).is_none());
+    drop(d);
+    drop(rs);
+}

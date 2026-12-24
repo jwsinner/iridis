@@ -211,6 +211,68 @@ defmodule Iridis.ExUnit.Event do
   end
 
   @doc false
+  # The finish of `t` when encode/1 raised on it: identity, state and duration, and for a
+  # failed test one failure saying what could not be encoded, plus ExUnit's own text when
+  # that can be made. Marked truncated, so the IDE shows the details were cut.
+  def test_finished_fallback(%ExUnit.Test{} = t, kind, reason) do
+    {state, failures, formatted} =
+      case t.state do
+        nil ->
+          {:passed, [], nil}
+
+        {:failed, failures} ->
+          note = "<iridis: this failure could not be encoded: #{banner(kind, reason)}>"
+
+          failure = %{
+            kind: "error",
+            exception: nil,
+            message: note,
+            assertion: nil,
+            stacktrace: []
+          }
+
+          formatted =
+            safe(fn -> ExUnit.Formatter.format_test_failure(t, failures, 1, 100, &plain/2) end)
+
+          {formatted, _} = bounded(formatted, @max_formatted, [], :formatted)
+          {:failed, [failure], formatted}
+
+        {:skipped, _} ->
+          {:skipped, [], nil}
+
+        {:excluded, _} ->
+          {:excluded, [], nil}
+
+        {:invalid, _} ->
+          {:invalid, [], nil}
+
+        _ ->
+          {:unknown, [], nil}
+      end
+
+    payload =
+      t
+      |> identity()
+      |> Map.merge(%{
+        at_us: now(),
+        state: state,
+        reason: nil,
+        time_us: t.time,
+        tags: [],
+        logs: "",
+        failures: failures,
+        formatted: formatted,
+        truncated: [:failures]
+      })
+
+    {@test_finished, payload}
+  end
+
+  defp banner(kind, reason) do
+    bounded_text(safe(fn -> Exception.format_banner(kind, reason) end), 512)
+  end
+
+  @doc false
   def formatter_error(kind, reason) do
     {@formatter_error,
      %{at_us: now(), message: bounded_text(Exception.format_banner(kind, reason), @max_message)}}
@@ -233,7 +295,7 @@ defmodule Iridis.ExUnit.Event do
   end
 
   defp failures(failures, truncated) do
-    {list, cut?} = take(failures, @max_failures)
+    {list, cut?} = take(List.wrap(failures), @max_failures)
     truncated = if cut?, do: [:failures | truncated], else: truncated
 
     Enum.map_reduce(list, truncated, fn {kind, reason, stack}, truncated ->
@@ -313,13 +375,16 @@ defmodule Iridis.ExUnit.Event do
     bounded(safe(fn -> inspect(value, @inspect_opts) end), @max_term, truncated, field)
   end
 
-  defp frame({module, function, arity_or_args, location}) when is_atom(module) do
+  # Frames as raised: stacktraces built by hand (`reraise e, [...]`) can carry a binary
+  # file, a missing location or other shapes; each becomes a frame, never a crash (IEX-15).
+  defp frame({module, function, arity_or_args, location})
+       when is_atom(module) and is_atom(function) do
     %{
       module: inspect(module),
       function: Atom.to_string(function),
       arity: arity(arity_or_args),
       file: location_file(location),
-      line: location[:line],
+      line: location_line(location),
       app: app(module)
     }
   end
@@ -330,7 +395,7 @@ defmodule Iridis.ExUnit.Event do
       function: inspect_small(fun),
       arity: arity(arity_or_args),
       file: location_file(location),
-      line: location[:line],
+      line: location_line(location),
       app: nil
     }
   end
@@ -341,12 +406,24 @@ defmodule Iridis.ExUnit.Event do
   defp arity(args) when is_list(args), do: length(args)
   defp arity(_), do: nil
 
-  defp location_file(location) do
-    case location[:file] do
-      nil -> nil
-      file -> List.to_string(file)
+  defp location_file(location) when is_list(location) do
+    case List.keyfind(location, :file, 0) do
+      {:file, file} when is_binary(file) -> valid_prefix(file)
+      {:file, file} when is_list(file) -> safe(fn -> List.to_string(file) end)
+      _ -> nil
     end
   end
+
+  defp location_file(_), do: nil
+
+  defp location_line(location) when is_list(location) do
+    case List.keyfind(location, :line, 0) do
+      {:line, line} when is_integer(line) -> line
+      _ -> nil
+    end
+  end
+
+  defp location_line(_), do: nil
 
   defp app(module) do
     case :application.get_application(module) do

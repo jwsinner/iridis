@@ -91,6 +91,12 @@ pub struct RerunCommand {
     /// Set when the command is less exact than the action promises, with the reason (e.g.
     /// `--failed` used because there were too many failures to list).
     pub note: Option<String>,
+    /// For [`RerunKind::Test`]: the test it reruns, so the command can be rebuilt against
+    /// the sources as they are now ([`crate::Catalog::relocate`]; JB-29, ADR 1141).
+    pub test: Option<TestKey>,
+    /// How many leading [`RunRequest::args`] select the tests; the rest are the original
+    /// configuration flags and the seed.
+    pub selection: usize,
 }
 
 impl RerunCommand {
@@ -208,25 +214,57 @@ fn has_switch(args: &[String], switch: &str) -> bool {
 }
 
 impl TestRun {
-    /// How to select exactly `t` (paths relative to `base`).
-    fn select_one(&self, t: &TestRecord, base: Option<&std::path::Path>) -> Option<Select> {
+    /// How to select exactly `t` (paths relative to `base`), with a note when the
+    /// selection is wider.
+    fn select_one(
+        &self,
+        t: &TestRecord,
+        base: Option<&std::path::Path>,
+    ) -> Option<(Select, Option<String>)> {
         let file = t.key.file.as_deref()?;
         let rel = relative_slash(file, base);
+        let in_file = |o: &&TestRecord| o.suite == t.suite && o.key.file == t.key.file;
         let shared = t.key.line.is_none()
-            || self.tests().iter().any(|o| {
-                o.suite == t.suite
-                    && o.key.file == t.key.file
-                    && o.key.line == t.key.line
-                    && o.key.name != t.key.name
-            });
+            || self
+                .tests()
+                .iter()
+                .filter(in_file)
+                .any(|o| o.key.line == t.key.line && o.key.name != t.key.name);
         let location = t.key.line.map(|l| format!("{rel}:{l}"));
+        // Several modules in the file (ELS-08, ADR 1141): Mix takes a line as "the closest
+        // test at or before it" in each module, so a location is exact only when no other
+        // module has a test at or before it; a name is exact when no other module has it.
+        let other = |o: &&TestRecord| o.key.module != t.key.module;
+        let modules = self.tests().iter().filter(in_file).any(|o| other(&o));
+        let same_name = modules
+            && self
+                .tests()
+                .iter()
+                .filter(in_file)
+                .filter(other)
+                .any(|o| o.key.name == t.key.name);
+        let before = modules
+            && self
+                .tests()
+                .iter()
+                .filter(in_file)
+                .filter(other)
+                .any(|o| matches!((o.key.line, t.key.line), (Some(ol), Some(tl)) if ol <= tl));
+        let by_name = |location| Select::ByName {
+            file: rel.clone(),
+            only: format!("test:{}", t.key.name),
+            location,
+        };
         Some(match location {
-            Some(location) if !shared => Select::Location(location),
-            location => Select::ByName {
-                file: rel,
-                only: format!("test:{}", t.key.name),
-                location,
-            },
+            Some(location) if !shared && !before => (Select::Location(location), None),
+            location if !same_name => (by_name(location), None),
+            location => (
+                by_name(location),
+                Some(
+                    "another module in this file has a test with the same name: both run"
+                        .to_owned(),
+                ),
+            ),
         })
     }
 
@@ -235,10 +273,12 @@ impl TestRun {
     pub fn rerun_test(&self, key: &TestKey) -> Option<RerunCommand> {
         let t = self.get(key)?;
         let suite = self.suites.get(t.suite)?;
-        let mut args = match self.select_one(t, Some(&suite.app_dir))? {
+        let (select, note) = self.select_one(t, Some(&suite.app_dir))?;
+        let mut args = match select {
             Select::Location(l) => vec![l],
             Select::ByName { file, only, .. } => vec![file, "--only".to_owned(), only],
         };
+        let selection = args.len();
         args.extend(configuration(&self.request.args));
         args.push("--seed".to_owned());
         args.push(suite.info.seed.to_string());
@@ -249,7 +289,9 @@ impl TestRun {
                 args,
             },
             seed: suite.info.seed,
-            note: None,
+            note,
+            test: Some(t.key.clone()),
+            selection,
         })
     }
 
@@ -312,6 +354,7 @@ impl TestRun {
         }
         args.push("--seed".to_owned());
         args.push(seed.to_string());
+        let selection = args.len() - 2;
         Some(RerunCommand {
             kind: RerunKind::Selection,
             request: RunRequest {
@@ -320,6 +363,8 @@ impl TestRun {
             },
             seed,
             note,
+            test: None,
+            selection,
         })
     }
 
@@ -349,9 +394,14 @@ impl TestRun {
                 failed.len()
             ));
         } else {
+            let mut select_note = None;
             let selects: Vec<Select> = failed
                 .iter()
                 .filter_map(|t| self.select_one(t, Some(&cwd)))
+                .map(|(s, n)| {
+                    select_note = select_note.take().or(n);
+                    s
+                })
                 .collect();
             let any_location = selects.iter().any(|s| matches!(s, Select::Location(_)));
             let mut only: Vec<String> = Vec::new();
@@ -384,7 +434,9 @@ impl TestRun {
                 args.push("--only".to_owned());
                 args.push(o);
             }
+            note = note.or(select_note);
         }
+        let selection = args.len();
         args.extend(configuration(&self.request.args));
         args.push("--seed".to_owned());
         args.push(seed.to_string());
@@ -393,6 +445,8 @@ impl TestRun {
             request: RunRequest { cwd, args },
             seed,
             note,
+            test: None,
+            selection,
         })
     }
 }
@@ -474,6 +528,8 @@ mod tests {
             request: RunRequest::new("/p", ["test/x_test.exs", "--only", "test:test a b"]),
             seed: 1,
             note: None,
+            test: None,
+            selection: 3,
         };
         let d = c.display();
         if cfg!(windows) {
@@ -726,5 +782,117 @@ mod model_tests {
             failed_start.finish(ExitInfo::Code(1), false),
             Outcome::StartupFailed
         );
+    }
+
+    /// A finished suite with one test: `state` for it, `extra` events before the suite's end.
+    fn one(state: Option<TestState>, extra: &[Event]) -> TestRun {
+        let a = root().join("a_test.exs");
+        let mut run = TestRun::new(1, RunRequest::new(root(), Vec::<String>::new()));
+        run.apply(&suite(1, &root()));
+        run.apply(&Event::TestStarted(id("ATest", "test a", &a, 1)));
+        if let Some(st) = state {
+            run.apply(&finished(id("ATest", "test a", &a, 1), st));
+        }
+        for e in extra {
+            run.apply(e);
+        }
+        run.apply(&Event::SuiteFinished(SuiteTimes::default()));
+        run
+    }
+
+    /// IEX-16, JB-29: `mix test file:line` whose line matches no test (stale after an edit)
+    /// exits 0 with every test excluded. Nothing ran: not a pass.
+    #[test]
+    fn a_finished_suite_where_nothing_ran_is_not_a_pass() {
+        let mut excluded = one(Some(TestState::Excluded("location".into())), &[]);
+        assert_eq!(
+            excluded.finish(ExitInfo::Code(0), false),
+            Outcome::NothingRan
+        );
+        let mut skipped = one(Some(TestState::Skipped("due to skip tag".into())), &[]);
+        assert_eq!(
+            skipped.finish(ExitInfo::Code(0), false),
+            Outcome::NothingRan
+        );
+        let mut empty = TestRun::new(1, RunRequest::new(root(), Vec::<String>::new()));
+        empty.apply(&suite(1, &root()));
+        empty.apply(&Event::SuiteFinished(SuiteTimes::default()));
+        assert_eq!(empty.finish(ExitInfo::Code(0), false), Outcome::NothingRan);
+    }
+
+    /// IEX-15, IEX-16: a test whose finish never arrived (the formatter could not encode it,
+    /// or the frame was dropped), a state this host does not know, or a module whose
+    /// `setup_all` failed with no test to mark invalid: the suite finished with status 0,
+    /// but the run is not known to have passed.
+    #[test]
+    fn lost_unknown_or_module_failures_are_never_a_pass() {
+        let mut lost = one(None, &[Event::FormatterError("boom".into())]);
+        assert_eq!(lost.finish(ExitInfo::Code(0), false), Outcome::Incomplete);
+        assert_eq!(lost.tests()[0].status, Status::Interrupted);
+
+        let mut dropped = one(Some(TestState::Passed), &[]);
+        dropped.lost_events = 1;
+        assert_eq!(
+            dropped.finish(ExitInfo::Code(0), false),
+            Outcome::Incomplete
+        );
+
+        let mut unknown = one(Some(TestState::Unknown("{:weird, 1}".into())), &[]);
+        assert_eq!(
+            unknown.finish(ExitInfo::Code(0), false),
+            Outcome::Incomplete
+        );
+
+        let mut setup_all = one(
+            Some(TestState::Passed),
+            &[Event::ModuleFinished(crate::event::ModuleResult {
+                module: "BTest".into(),
+                file: Some(root().join("b_test.exs")),
+                state: "failed".into(),
+                failures: vec![],
+                formatted: Some("setup_all failed".into()),
+                reason: None,
+                at_us: 0,
+            })],
+        );
+        assert_eq!(setup_all.finish(ExitInfo::Code(0), false), Outcome::Failed);
+
+        // A plain pass is still a pass.
+        let mut ok = one(Some(TestState::Passed), &[]);
+        assert_eq!(ok.finish(ExitInfo::Code(0), false), Outcome::Passed);
+    }
+
+    /// JB-30: a test's console span is exact only when no other test ran beside it. Async
+    /// tests that overlap are both marked not alone (the UI says the output may include
+    /// other tests'); a test that ran by itself afterwards keeps its exact span.
+    #[test]
+    fn overlapping_tests_are_never_given_each_others_output_as_their_own() {
+        let a = root().join("a_test.exs");
+        let mut run = TestRun::new(1, RunRequest::new(root(), Vec::<String>::new()));
+        run.apply(&suite(1, &root()));
+        run.apply(&Event::TestStarted(id("ATest", "test a", &a, 1)));
+        run.note_output(10);
+        run.apply(&Event::TestStarted(id("BTest", "test b", &a, 9)));
+        run.note_output(5);
+        run.apply(&finished(id("ATest", "test a", &a, 1), TestState::Passed));
+        run.note_output(3);
+        run.apply(&finished(id("BTest", "test b", &a, 9), TestState::Passed));
+        run.note_output(7);
+        run.apply(&Event::TestStarted(id("CTest", "test c", &a, 20)));
+        run.note_output(4);
+        run.apply(&finished(id("CTest", "test c", &a, 20), TestState::Passed));
+        let span = |name: &str| {
+            run.tests()
+                .iter()
+                .find(|t| t.key.name == name)
+                .and_then(|t| t.console)
+                .unwrap()
+        };
+        let (sa, sb, sc) = (span("test a"), span("test b"), span("test c"));
+        assert!(!sa.alone && !sb.alone, "{sa:?} {sb:?}");
+        assert_eq!((sa.start, sa.end), (0, Some(15)));
+        assert_eq!((sb.start, sb.end), (10, Some(18)));
+        assert!(sc.alone, "{sc:?}");
+        assert_eq!((sc.start, sc.end), (25, Some(29)));
     }
 }

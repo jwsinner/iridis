@@ -341,7 +341,17 @@ mod tests {
         // A crashes (store leaked, lock released by the "OS"): offered next time.
         std::mem::forget(store);
         drop(lock);
-        let offers = triage(&rdir);
+        // Another test spawning a process can hold a copy of the lock's descriptor between
+        // its fork and exec (close-on-exec closes it only at the exec), so the lock may stay
+        // taken for a moment under load. A real next start comes far later.
+        let mut offers = triage(&rdir);
+        for _ in 0..100 {
+            if !offers.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            offers = triage(&rdir);
+        }
         assert_eq!(offers.len(), 1);
         assert_eq!(offers[0].rec.text, "# A's unsaved\ndefmodule A do\nend\n");
         assert!(!mine.exists(), "the dead folder is cleaned up");

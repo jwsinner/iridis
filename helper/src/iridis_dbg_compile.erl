@@ -19,8 +19,10 @@
 %%     (iridis_dbg_capture), under the same MD5 rule, and those bytes are loaded back on
 %%     restore.
 %%
-%% Refused: OTP's own modules (the agent and the helper run them, and a breakpoint there could
-%% deadlock the debugger), the helper's modules, preloaded and cover-compiled modules.
+%% Refused: OTP's and Elixir's own modules (the agent and the helper run them, and a
+%% breakpoint there could deadlock the debugger), the helper's modules, preloaded and
+%% cover-compiled modules, and modules with `-on_load` or `-nifs` (reloading re-runs the
+%% on_load, which NIF libraries refuse; ADR 1143).
 %% Only called on OTP 29+ (iridis_dbg:available/0).
 -module(iridis_dbg_compile).
 
@@ -36,6 +38,7 @@
                                            {atom, element(2, C), is_beam_bif_info}}, []}]]).
 %% Pids listed for a pending load.
 -define(MAX_PIDS, 16).
+
 
 %% The record of an instrumented module, kept by the agent.
 %%   module      the module
@@ -70,8 +73,28 @@ allowed(M, File) ->
             case lists:prefix(filename:join(Root, "lib") ++ "/", File)
                  orelse lists:prefix(filename:join(Root, "erts"), File) of
                 true -> {error, otp_module};
-                false -> {ok, File}
+                false ->
+                    case elixir_lib() of
+                        {ok, Lib} ->
+                            case lists:prefix(Lib ++ "/", File) of
+                                true -> {error, elixir_module};
+                                false -> {ok, File}
+                            end;
+                        error ->
+                            {ok, File}
+                    end
             end
+    end.
+
+%% Elixir's own applications (elixir, logger, eex, ex_unit, iex, mix) live side by side
+%% under one directory, usually outside OTP's root. Their modules are refused like OTP's
+%% (ADR 1143): the agent's instrumenting, evaluation, previews and the helper run them, and
+%% every process that logs runs Logger's, so a breakpoint there could pause the debugger's
+%% own work or every process of the node (IEX-03, IEX-13).
+elixir_lib() ->
+    case code:lib_dir(elixir) of
+        Dir when is_list(Dir) -> {ok, filename:dirname(Dir)};
+        _ -> error
     end.
 
 %% Opts: extra compiler options (`beam_debug_stack` by default, so dead variables stay
@@ -211,7 +234,9 @@ recompile(M, Backend, Data, Source, Opts0) ->
     %% `no_iridis_lines` leaves out the line fidelity pass (DBG-06; for comparisons).
     Lines = not lists:member(no_iridis_lines, Opts0),
     Opts = Opts0 -- [no_iridis_lines],
-    try forms(M, Backend, Data) of
+    try checked_forms(M, Backend, Data) of
+        {error, on_load} ->
+            {error, on_load};
         {ok, Forms0, Names} ->
             Analysis0 = maps:merge(iridis_dbg_table:analyse(Forms0), Names),
             %% Pipeline stages, clause heads and literal bodies get their lines (DBG-06,
@@ -242,6 +267,20 @@ recompile(M, Backend, Data, Source, Opts0) ->
             {error, no_debug_info}
     catch
         _:_ -> {error, compile_failed}
+    end.
+
+%% forms/3, refusing a module with `-on_load` or `-nifs`: loading it again re-runs its
+%% on_load (and so `erlang:load_nif/2`), which NIF libraries refuse and which repeats its
+%% side effects, so it is never reloaded (IEX-02, ADR 1143).
+checked_forms(M, Backend, Data) ->
+    case forms(M, Backend, Data) of
+        {ok, Forms, _} = Ok ->
+            case [A || {attribute, _, A, _} <- Forms, A =:= on_load orelse A =:= nifs] of
+                [] -> Ok;
+                _ -> {error, on_load}
+            end;
+        Other ->
+            Other
     end.
 
 %% The module's Erlang forms, and for Elixir modules the names of what macros brought

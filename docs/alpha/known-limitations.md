@@ -75,10 +75,20 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - An engine start that times out leaves Expert's progress running for good ([expert-lsp/expert#1057](https://github.com/expert-lsp/expert/issues/1057)), and an incomplete `else do:` can send the indexer into a compile loop ([#1032](https://github.com/expert-lsp/expert/issues/1032)). Iridis now says "Expert looks stuck. Restart?" but cannot fix either.
 - A Mix project four or more levels below the opened folder is not offered; open it with Open Folder….
 
+### Run dock, IEx and terminal [C-06]
+
+- An IEx configuration cannot keep IEx's own options (`--sname`, `--dot-iex`, `--erl`). Use a Custom configuration with the program `iex`; the form says so.
+- In a run's console, a program that moves the cursor up to redraw and then down again (`ESC [ B`) to keep the lines below loses those lines. A cursor-up never reaches more than 100 lines above the end.
+
 ### Formatting [C-07]
 
 - Format on save reads `.formatter.exs` without running it: a computed `inputs` (built with `Path.wildcard`, say) formats every file on save, as before.
 - Formatter plugins that change words (Styler's rewrites) make Expert's edits look out of sync: those files are formatted by `mix format` instead, a little slower.
+
+### Runner and reruns [D-02]
+
+- Run Without Saving runs the file on disk while the selection comes from the editor's text. After an unsaved edit above a test, a location can select a neighbouring test.
+- With two test modules in one file that both have a test of the same name, Run Test on one runs both. The note says so.
 
 ### Debugger polish from DBG-05/07/10 [DBG-13]
 
@@ -131,6 +141,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
 - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
 - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
+- Multi-line progress that redraws with cursor movement shows each frame in the readable view (the run console keeps only the last frame). Its lines are bounded at 64 KiB.
 
 ### Actionable errors: jump to the suspect line, offer the fix [O-02]
 
@@ -183,6 +194,10 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
 - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+
+### Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
+
+- No line breakpoints in Elixir's own modules (Enum, Logger, ExUnit, IEx, Mix), or in modules with `@on_load` or NIFs. The breakpoint says why.
 
 ### Variables, evaluate in frame, watches, conditional and log breakpoints [DBG-05]
 

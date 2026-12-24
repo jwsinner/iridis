@@ -77,8 +77,23 @@ defmodule Iridis.ExUnitFormatter do
       end
     catch
       kind, reason ->
-        {method, payload} = Event.formatter_error(kind, reason)
+        # A test's finish must still arrive with its state (failed stays failed), even when
+        # some part of its failure could not be encoded (IEX-15, ADR 1140).
+        {method, payload} =
+          case event do
+            {:test_finished, %ExUnit.Test{} = t} -> fallback(t, kind, reason)
+            _ -> Event.formatter_error(kind, reason)
+          end
+
         pack(method, payload)
+    end
+  end
+
+  defp fallback(t, kind, reason) do
+    try do
+      Event.test_finished_fallback(t, kind, reason)
+    catch
+      kind2, reason2 -> Event.formatter_error(kind2, reason2)
     end
   end
 

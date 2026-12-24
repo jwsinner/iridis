@@ -1478,6 +1478,26 @@ with the layout's name.
    first character of the ligature. Report anything else, such as a block one cell off
    on a line with emoji or CJK text.
 
+## Debugger, test runner and run output (hardening M)
+
+Batch M checked that test results tell the truth, that run output stays bounded, and what
+the debugger instruments (ADRs 1140–1146). Linux runs everything below in tests; these
+checks need a Mac. Report any that fails, with what the status bar, TEST RESULTS or the
+debugger panel said.
+
+1. **Elixir's own modules.** With Homebrew's Elixir (or asdf or mise), start Debug on a
+   project. Open `$(brew --prefix elixir)/lib/elixir/lib/enum.ex` with File → Open, and
+   click the gutter on a line inside `def count`. The breakpoint is refused and says
+   "Elixir's own modules cannot have breakpoints". A breakpoint in your own code still
+   stops.
+2. **Five debug runs in a row.** Debug the Phoenix app, open a page that hits a
+   breakpoint, Continue, then stop the run. Do it five times. Each run stops at the
+   breakpoint. Afterwards Activity Monitor shows no `beam.smp` from the project, and
+   `lsof -i :4000` is empty.
+3. **Rerun after an edit.** Run a test file, add three lines above a test, save, then
+   use Rerun Test on that test in TEST RESULTS. Exactly that test runs. Rename the test,
+   save, and Rerun Test again: it says the test is no longer in its file.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

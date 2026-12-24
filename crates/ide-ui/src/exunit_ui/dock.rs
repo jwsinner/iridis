@@ -944,6 +944,7 @@ fn phase_icon(
         RunPhase::StartFailed(_) => (IconName::CircleX, danger),
         RunPhase::Finished(Outcome::Passed) => (IconName::CircleCheck, success),
         RunPhase::Finished(Outcome::Cancelled) => (IconName::CircleMinus, muted),
+        RunPhase::Finished(Outcome::NothingRan) => (IconName::CircleMinus, warn),
         RunPhase::Finished(_) => (IconName::CircleX, danger),
     }
 }

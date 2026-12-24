@@ -537,3 +537,59 @@ fn uint(t: &Term<'_>, key: &str) -> Option<u64> {
 fn at(t: &Term<'_>) -> i64 {
     t.get("at_us").and_then(Term::int).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn atom(s: &str) -> Vec<u8> {
+        let mut v = vec![119, s.len() as u8];
+        v.extend_from_slice(s.as_bytes());
+        v
+    }
+
+    fn bin(s: &[u8]) -> Vec<u8> {
+        let mut v = vec![109];
+        v.extend_from_slice(&(s.len() as u32).to_be_bytes());
+        v.extend_from_slice(s);
+        v
+    }
+
+    /// `term_to_binary(%{k => v, …})` with atom keys.
+    fn map(pairs: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut v = vec![131, 116];
+        v.extend_from_slice(&(pairs.len() as u32).to_be_bytes());
+        for (k, val) in pairs {
+            v.extend(atom(k));
+            v.extend_from_slice(val);
+        }
+        v
+    }
+
+    /// IEX-15: what a newer formatter or ExUnit may send. A method this host does not know
+    /// is `Unknown` (ignored), a new test state is `TestState::Unknown` (never a pass: ADR
+    /// 1140), extra keys are ignored, non-UTF-8 text is decoded lossily, and a malformed
+    /// payload is an error (counted as a lost event), never a panic.
+    #[test]
+    fn new_methods_states_and_keys_decode_without_loss_of_the_rest() {
+        let e = Event::decode(200, &map(&[("anything", atom("new"))])).unwrap();
+        assert_eq!(e, Event::Unknown(200));
+        let finished = map(&[
+            ("module", bin(b"ATest")),
+            ("name", bin(b"test \xff odd")),
+            ("state", atom("retried")),
+            ("brand_new_key", bin(b"x")),
+            ("time_us", vec![97, 7]),
+        ]);
+        let Event::TestFinished(r) = Event::decode(method::TEST_FINISHED, &finished).unwrap()
+        else {
+            panic!("not a finish");
+        };
+        assert_eq!(r.state, TestState::Unknown("retried".into()));
+        assert_eq!(r.id.name, "test \u{fffd} odd");
+        assert_eq!(r.time_us, 7);
+        let no_state = map(&[("module", bin(b"ATest")), ("name", bin(b"test x"))]);
+        assert!(Event::decode(method::TEST_FINISHED, &no_state).is_err());
+        assert!(Event::decode(method::TEST_FINISHED, &[131, 116, 0, 0]).is_err());
+    }
+}
