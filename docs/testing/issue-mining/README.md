@@ -255,6 +255,27 @@ branch's hooks) and passes now.
 | A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
 | Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
 
+### Batch AL verdicts (review of batch AH)
+A read-only review of batch AH found 7 items; the random-keys test, with batch AL's keys,
+found two panics from before (a counted `R` ending in a line break at the text's end, a
+block's keywords next to a wide character), and fixing finding 7 found that a mapped IDE
+action never ended `<C-o>`. Each defect was confirmed by a test that failed on main e655727
+(the branch's tests against main's `vim/engine.rs`, `vim/insert.rs`, `vim/ops.rs`,
+`vim/text.rs`, `vim/textobj.rs` and `editor/vim_keys.rs`) and passes now. Tests are in
+`crates/ide-ui/src/vim/tests/hal.rs` unless named otherwise.
+
+| Class | Verdict after batch AL | Test (how it failed on main) |
+|---|---|---|
+| VIM-11 (`.` of `R` on a shorter line) | Exposed (the line break and the next line were replaced), fixed (ADR 1390) | `dot_of_r_on_a_shorter_line_keeps_the_line_break_and_the_next_line` (main: 28 of 32, `Rabcd<Esc>j0.` on `wxyzw\nqr\nst` gave `abcdw\nabc¦dt`); property test `dot_of_any_replace_changes_only_its_own_line` (main: 52 runs); journey `vim-mode` step "<C-o> then a long macro, and . of R on a shorter line" (main: failed) |
+| VIM-07 (`u` after a change that came back to its start) | Exposed (text typed and deleted came back: `¦azabc`), fixed (ADR 1391) | `u_after_a_change_never_brings_back_text_it_typed_and_deleted` (main: 26 failed) |
+| VIM-07 (a multi-line put after `<C-o>`) | Exposed (the insert started after the text), fixed (ADR 1392) | `a_multi_line_put_after_ctrl_o_starts_the_insert_before_it` (main: 32 of 40); `hah::ctrl_o_commands_match_vim`, 30 more Vim results (main: 32 of 560) |
+| VIM-07 (`<C-o>` then a long macro: perf) | Exposed (quadratic: 54.8 s against 0.31 s alone), fixed (ADR 1393) | `ctrl_o_then_a_long_macro_takes_as_long_as_the_macro` (bound `plain × 4 + 2 s`); journey `vim-mode`, `<C-o>20000@a` timed beside `20000@a` |
+| VIM-07 (`'.`, `'^` after a counted insert or `R`) | Exposed (past the copies), fixed (ADR 1394) | `marks_after_a_counted_insert_or_r_are_where_vim_puts_them` (main: 80 failed) |
+| VIM-07 (`<C-o>@a` of a macro with `<C-o>` or an insert) | Exposed (keys lost, `QxaZbcd`; no insert after the macro's own), fixed (ADR 1393) | `ctrl_o_then_a_macro_with_inserts_of_its_own_comes_back_to_the_insert` (main: 14 failed); the random-keys test checks frames against markers after every key |
+| VIM-07 (`<C-o>` then a command that opens a tab; `<C-o>gd`) | Exposed (normal mode in the new tab: `Z` ran as a command; `<C-o>gd` never came back to insert), fixed (ADR 1395) | `ctrl_o_then_a_command_that_opens_another_tab_goes_on_inserting_there` (main: failed, `¦xyz\nwv` for `¦Zxyz\nwv`); founder step "Vim Ctrl-o (hardening AL)" |
+| VIM-11 (panics found by the random keys) | Exposed (an edit whose end came before its start; a slice inside `🇩`), fixed (ADR 1396) | `a_counted_r_ending_in_a_line_break_at_the_end_of_the_text` (main: 12 of 12 panicked); `a_keyword_block_next_to_a_wide_character_never_panics` (main: panicked) |
+| Known differences | Kept: `<C-r>` right after a change that came to nothing (gpui-base cannot drop redo); `u` after such a change one fewer than Vim; new: `'.` after `2iaé` | `docs/alpha/vim-mode.md` |
+
 ### Batch AH verdicts
 A read-only review of batch AE found 7 items; fixing them found two more (`<C-o>` then `.` or
 a macro, and a jump inside a character, by the random-keys test). Each defect was confirmed

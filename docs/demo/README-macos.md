@@ -1923,6 +1923,24 @@ code, which the journey cannot drive. Report any step that fails, with a screens
    (the input menu in the menu bar), type `ni` and pick 你: the line reads `ax你yz`. Esc, then `j0.`: the second
    line reads `你xyz` (not `axyz`). `u` twice takes both 你 back.
 
+## Vim Ctrl-o (hardening AL)
+
+Batch AL fixed the findings of a review of batch AH (ADRs 1390–1396). Linux runs them in
+tests and the `vim-mode` journey; going to another tab from insert mode runs through the
+language server and the window's own tab code on macOS, so try it there. Report any step
+that fails, with a screenshot.
+
+1. **Ctrl-o `:e` keeps inserting in the new tab.** In `lib/sample_bank/money.ex` of the
+   `library` sample, `0i`, Ctrl-o, then `:e mix.exs` and Enter. The badge reads INSERT in
+   the `mix.exs` tab; type `Z`: it goes in at the caret. Esc, `u`.
+2. **Ctrl-o `gd` keeps inserting where it lands.** Once Expert reads "ready", put the caret
+   on a call to a function of another module, `i`, Ctrl-o, `gd`. The definition opens with
+   the badge reading INSERT; type `Z`: it goes in there. Esc, `u`. On a function of the same
+   file the caret moves and the insert goes on there.
+3. **A long macro after Ctrl-o.** In normal mode `qajkq`, then `0i`, Ctrl-o, `20000@a`: the
+   badge is back to INSERT within a few seconds (as long as `20000@a` alone), and a typed
+   key goes in at the line's start.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

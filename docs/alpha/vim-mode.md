@@ -126,6 +126,8 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 - **Undo:** after a change that ends as it began (typing, then Backspace over all of it),
   `u` takes back the change before it; in Vim the first `u` takes back the empty change.
   `Ctrl-r` right after such a change can bring back its first step.
+- **Marks:** after a counted insert of text with accented or other non-ASCII characters
+  (`2iaé`), `'.` can be one character from where Vim puts it.
 - **Block cursor:** it does not show on an empty line. The mode badge still says NORMAL.
 - **Ctrl keys:** these stay the IDE's: `Ctrl-q`, `Ctrl-p`, `Ctrl-n`, `Ctrl-s`, `Ctrl-c`,
   `Ctrl-z`, the other Ctrl chords Vim mode does not take, and any Ctrl key you bind to an
