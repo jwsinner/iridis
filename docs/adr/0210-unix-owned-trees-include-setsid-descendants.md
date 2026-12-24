@@ -1,6 +1,6 @@
 # 0210 — Unix owned trees include `setsid` descendants: parent-PID ancestry, tracking, pidfds
 
-**Status:** accepted (implementing agent; lead reviews)  
+**Status:** accepted (implementing agent; lead reviews); see ADR 1200: a dump after the IDE dies comes from its closed pipes, not this order  
 **Date:** 2026-12-18 · **Decided by:** implementing agent for the A-07 follow-up, under spec §13.0 · **Tickets:** A-07 (used by C-05, C-06, RT-01) · **Revises:** ADR 0011 D2 (Unix), ADR 0171 ("those processes stay not owned")
 
 ## Context

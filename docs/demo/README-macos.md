@@ -1581,6 +1581,26 @@ Report any that fails, with a screenshot.
 4. **A long file name.** In Terminal, `touch "$(printf 'n%.0s' {1..240}).ex"` in a project.
    Open it, type, and press ⌘S: it saves. Nothing named `.nnn…~…` stays in the folder.
 
+## Review of batch Q (hardening S)
+
+Batch S fixed the rest of the review of batch Q (ADRs 1200–1204). Linux runs everything in
+tests and journeys; these checks need a Mac.
+
+1. **A killed Credo run leaves nothing in the project.** In a project with Credo, run
+   **Run Credo** and, while it runs, kill Iridis in Terminal (`kill -9 <pid>`, from
+   `pgrep -x iridis`). Within a few seconds no `beam.smp` is left (`pgrep beam.smp`), and
+   `ls` shows no new `erl_crash.dump` in the project. Do it five times. If a dump appears,
+   send its first three lines (`head -3 erl_crash.dump`).
+2. **Open Settings File while the settings are locked.** In Terminal, hold the lock for 15 s:
+   `python3 -c 'import fcntl,time; f=open("<data>/settings.lock","a"); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(15)'`
+   (`<data>` is `~/Library/Application Support/Iridis`, or `$IRIDIS_DATA_DIR`). Press ⌘, in
+   Iridis at once: the window keeps drawing (hover the tabs, scroll a file), and the settings
+   file opens when the 15 s are up.
+3. **Recovery on a disk without hard links.** Format a USB stick as ExFAT, start Iridis with
+   `IRIDIS_DATA_DIR=/Volumes/<stick>/iridis-data`, type in a file without saving and wait 5 s.
+   Kill Iridis (`kill -9`), start it again with the same variable: the recovery dialog offers
+   the text, and Restore puts it back.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:
