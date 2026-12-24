@@ -94,6 +94,16 @@ impl Key {
     /// The key from a GPUI keystroke: `key` (`a`, `escape`, `space`, `f5`), the typed
     /// character `key_char` (Shift and the keyboard layout applied) and the modifiers.
     pub fn from_gpui(key: &str, key_char: Option<&str>, m: Mods) -> Option<Key> {
+        Self::from_gpui_on(ide_term::keys::KeyOs::CURRENT, key, key_char, m)
+    }
+
+    /// [`Key::from_gpui`] for keystrokes as `os` reports them.
+    pub fn from_gpui_on(
+        os: ide_term::keys::KeyOs,
+        key: &str,
+        key_char: Option<&str>,
+        m: Mods,
+    ) -> Option<Key> {
         let mut k = Key {
             code: Code::Esc,
             ctrl: m.ctrl,
@@ -144,10 +154,20 @@ impl Key {
         // A character the layout made with Option (macOS) or AltGr (Windows reports it as
         // Ctrl+Alt) is that character: `{` on a German Mac is Option+8, `@` on a German PC
         // AltGr+Q (VIM-03, ADR 1132).
-        if let Some(c) = composed(key, key_char, m) {
+        if let Some(c) = composed_on(os, key, key_char, m) {
             return Some(Key::ch(c));
         }
-        let c = if m.ctrl || m.alt || m.cmd {
+        let meta_char = key_char
+            .filter(|_| m.alt && !m.ctrl && !m.cmd)
+            .and_then(|t| {
+                let mut it = t.chars();
+                let c = it.next()?;
+                (it.next().is_none() && !c.is_control() && c != ' ').then_some(c)
+            });
+        let c = if let Some(c) = meta_char {
+            // Alt as Meta: the shifted character it typed, `<M-*>` for Alt+Shift+8.
+            c
+        } else if m.ctrl || m.alt || m.cmd {
             // `ctrl-a` comes with key "a"; Shift with Ctrl gives the upper case letter.
             let mut it = key.chars();
             let c = it.next()?;
@@ -175,8 +195,15 @@ impl Key {
 /// (`:help 'macmeta'`): Option keys are interpreted by the keyboard layout and arrive as
 /// the characters they type. Alt used as Meta (Alt+j on Linux and Windows: key "j",
 /// `key_char` "j") stays `<M-j>` (ADR 1132).
-pub fn composed(key: &str, key_char: Option<&str>, m: Mods) -> Option<char> {
-    ide_term::keys::composed_char(
+/// Keystrokes as `os` reports them (Windows Alt alone is Meta: ADR 1197).
+fn composed_on(
+    os: ide_term::keys::KeyOs,
+    key: &str,
+    key_char: Option<&str>,
+    m: Mods,
+) -> Option<char> {
+    ide_term::keys::composed_char_on(
+        os,
         key,
         key_char,
         ide_term::keys::Mods {
@@ -426,6 +453,7 @@ mod tests {
     /// Alt used as Meta, and real Ctrl+Alt chords with no character, keep their modifiers.
     #[test]
     fn option_and_altgr_characters_are_characters() {
+        use ide_term::keys::KeyOs;
         let alt = Mods {
             alt: true,
             ..Mods::default()
@@ -470,18 +498,28 @@ mod tests {
             ),
         ];
         for (name, key, key_char, m, want) in cases {
+            let os = match name.split(' ').next() {
+                Some("mac") => KeyOs::Mac,
+                Some("win") => KeyOs::Windows,
+                _ => KeyOs::Linux,
+            };
             assert_eq!(
-                Key::from_gpui(key, *key_char, *m),
+                Key::from_gpui_on(os, key, *key_char, *m),
                 Some(Key::ch(*want)),
                 "{name}"
             );
         }
-        // Meta stays Meta.
-        let mj = Key::from_gpui("j", Some("j"), alt).unwrap();
-        assert!(mj.alt && mj.code == Code::Char('j'), "{mj}");
-        assert_eq!(to_notation(&[mj]), "<M-j>");
+        for os in [KeyOs::Windows, KeyOs::Linux] {
+            // Meta stays Meta.
+            let mj = Key::from_gpui_on(os, "j", Some("j"), alt).unwrap();
+            assert!(mj.alt && mj.code == Code::Char('j'), "{mj}");
+            assert_eq!(to_notation(&[mj]), "<M-j>");
+            // Alt+Shift+8 on a US layout is Meta on the shifted key (hardening R, ADR 1197).
+            let star = Key::from_gpui_on(os, "8", Some("*"), alt_shift).unwrap();
+            assert_eq!(to_notation(&[star]), "<M-*>", "{os:?}");
+        }
         // A Ctrl+Alt chord with no character keeps both.
-        let ca = Key::from_gpui("q", None, altgr).unwrap();
+        let ca = Key::from_gpui_on(KeyOs::Windows, "q", None, altgr).unwrap();
         assert!(ca.ctrl && ca.alt);
         // Cmd chords are never characters.
         let cmd_alt = Mods { cmd: true, ..alt };
