@@ -4794,10 +4794,15 @@ dependencies = [
  "ide-doc",
  "ide-perf",
  "ignore",
+ "libc",
  "notify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "rustix",
  "serde",
  "serde_json",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "xxhash-rust",
 ]
 

@@ -109,6 +109,8 @@ mod suspect_flow;
 mod terminal_flow;
 #[path = "workspace_tests.rs"]
 mod tests_flow;
+#[path = "workspace_trash.rs"]
+mod trash_flow;
 /// Command-line splitting, shared with the run configuration editor.
 pub(crate) use tests_flow::split_args;
 #[path = "workspace_toolchain.rs"]
@@ -271,6 +273,8 @@ pub struct Workspace {
     /// The open name dialog's input subscription.
     op_sub: Option<Subscription>,
     name_op: Option<file_ops::PendingName>,
+    /// Deletes to the trash and their Undo (ADR 1092).
+    trash: trash_flow::TrashUi,
     file_tree: Entity<FileTree>,
     outline: Entity<OutlineView>,
     /// The Application view's inputs and builds (C-03).
@@ -614,6 +618,7 @@ impl Workspace {
                     StatusEvent::Toolchain => this.open_toolchain(window, cx),
                     StatusEvent::Warm => this.warm_status_clicked(cx),
                     StatusEvent::Lint => this.show_problems(window, cx),
+                    StatusEvent::NoticeAction => this.undo_delete(window, cx),
                 },
             ),
             // Quitting: save the project tree for the next open (P-06: the folder's
@@ -697,6 +702,7 @@ impl Workspace {
             file_items_task: None,
             op_sub: None,
             name_op: None,
+            trash: trash_flow::TrashUi::new(),
             first_render: true,
             drawn_aux: None,
             dialog_refocus: false,
@@ -1462,7 +1468,8 @@ impl Workspace {
             M::NewFile => self.ask_name(file_ops::NameOp::NewFile, window, cx),
             M::NewFolder => self.ask_name(file_ops::NameOp::NewFolder, window, cx),
             M::Rename => self.ask_name(file_ops::NameOp::Rename, window, cx),
-            M::Delete => self.ask_delete(window, cx),
+            M::Delete => self.trash_entry(window, cx),
+            M::DeletePermanently => self.ask_delete(window, cx),
             M::RevealInFileManager => cx.reveal_path(&path),
             M::CopyPath => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
@@ -2435,7 +2442,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
                 this.ask_name(file_ops::NameOp::Rename, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| this.ask_delete(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &DeleteEntry, window, cx| this.trash_entry(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &DeletePermanently, window, cx| this.ask_delete(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &UndoDelete, window, cx| this.undo_delete(window, cx)))
             .on_action(cx.listener(|this, _: &OpenIex, window, cx| {
                 this.run_app(crate::runtime_ui::RunKind::Iex, window, cx)
             }))

@@ -449,12 +449,14 @@ impl Workspace {
             return;
         }
         let untracked = ops.iter().filter(|o| o.untracked).count();
+        let trash = ide_fs::delete::Trash::display_name();
+        // Untracked work goes to the trash (VSC-19; ADR 1093); git has the rest.
         let what = match (ops.as_slice(), untracked) {
-            ([o], 1) => format!("Delete the untracked {}?", name_of(&o.abs)),
+            ([o], 1) => format!("Move the untracked {} to the {trash}?", name_of(&o.abs)),
             ([o], _) => format!("Discard all changes to {}?", name_of(&o.abs)),
             (_, 0) => format!("Discard the changes to {} files?", ops.len()),
             (_, u) => format!(
-                "Discard the changes to {} files and delete {u} untracked?",
+                "Discard the changes to {} files and move {u} untracked to the {trash}?",
                 ops.len() - u
             ),
         };
@@ -477,28 +479,133 @@ impl Workspace {
 
     fn git_run_discard(&mut self, ops: Vec<PathOp>, window: &mut Window, cx: &mut Context<Self>) {
         let n = ops.len();
+        let trash = self.trash.trash();
         self.git_write(
             "Discarding…",
             move |cli, repo, cancel| {
                 let tracked: Vec<PathOp> = ops.iter().filter(|o| !o.untracked).cloned().collect();
                 let untracked: Vec<PathOp> = ops.iter().filter(|o| o.untracked).cloned().collect();
-                write::discard_paths(
+                write::discard_paths_to_trash(
                     cli,
                     &rels(repo, &tracked, false),
                     &rels(repo, &untracked, false),
+                    &trash,
                     cancel,
                 )
             },
-            move |this, r, _, cx| match r {
-                Ok(()) => this.git_notice(
-                    if n == 1 {
-                        "Discarded the changes to 1 file".to_owned()
-                    } else {
-                        format!("Discarded the changes to {n} files")
-                    },
-                    cx,
-                ),
+            move |this, r, window, cx| match r {
+                Ok(out) => this.git_discarded(n, out, window, cx),
                 Err(e) => this.git_failed(&e, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// After a Discard: the untracked items in the trash are one Undo (their tabs close and
+    /// are kept, as a Move to Trash's are); those that could not go are asked about.
+    fn git_discarded(
+        &mut self,
+        n: usize,
+        out: write::TrashedDiscard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut parked = Vec::new();
+        for item in &out.trashed {
+            let p = self
+                .editors
+                .update(cx, |e, cx| e.park_under(&item.original, window, cx));
+            parked.extend(p);
+        }
+        let moved = out.trashed.len();
+        let msg = if n == 1 && moved == 0 {
+            "Discarded the changes to 1 file".to_owned()
+        } else if moved == 0 {
+            format!("Discarded the changes to {n} files")
+        } else if n == moved && moved == 1 {
+            super::trash_flow::moved_message(&super::trash_flow::label_of(
+                &out.trashed[0].original,
+                out.trashed[0].is_dir,
+            ))
+        } else {
+            format!(
+                "Discarded the changes to {n} files ({moved} untracked moved to the {})",
+                ide_fs::delete::Trash::display_name()
+            )
+        };
+        if moved > 0 {
+            let label = if moved == 1 {
+                super::trash_flow::label_of(&out.trashed[0].original, out.trashed[0].is_dir)
+            } else {
+                format!("{moved} untracked items")
+            };
+            self.push_deleted(out.trashed, parked, label, cx);
+            self.status.update(cx, |s, cx| {
+                s.notice_with_action(msg.into(), "Undo".into(), cx)
+            });
+        } else {
+            self.git_notice(msg, cx);
+        }
+        if !out.not_trashed.is_empty() {
+            self.git_ask_clean(out.not_trashed, window, cx);
+        }
+    }
+
+    /// Untracked paths that could not go to the trash: delete them permanently (`git clean`)
+    /// only if the user says so.
+    fn git_ask_clean(
+        &mut self,
+        left: Vec<(ide_git::BString, ide_fs::delete::TrashError)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let why = left[0].1.to_string();
+        let what = if left.len() == 1 {
+            format!(
+                "The untracked {} cannot go to the {}: {why}. Delete it permanently? This \
+                 cannot be undone.",
+                left[0].0,
+                ide_fs::delete::Trash::display_name()
+            )
+        } else {
+            format!(
+                "{} untracked items cannot go to the {}: {why}. Delete them permanently? This \
+                 cannot be undone.",
+                left.len(),
+                ide_fs::delete::Trash::display_name()
+            )
+        };
+        let paths: Vec<ide_git::BString> = left.into_iter().map(|(p, _)| p).collect();
+        let paths = std::rc::Rc::new(std::cell::RefCell::new(Some(paths)));
+        let weak = cx.entity().downgrade();
+        self.git_confirm(
+            "Delete Permanently",
+            what,
+            "Delete Permanently",
+            move |window, cx| {
+                if let Some(paths) = paths.borrow_mut().take() {
+                    weak.update(cx, |this, cx| {
+                        let k = paths.len();
+                        this.git_write(
+                            "Deleting…",
+                            move |cli, _, cancel| write::discard_paths(cli, &[], &paths, cancel),
+                            move |this, r, _, cx| match r {
+                                Ok(()) => this.git_notice(
+                                    format!(
+                                        "Deleted {k} untracked item{} permanently",
+                                        if k == 1 { "" } else { "s" }
+                                    ),
+                                    cx,
+                                ),
+                                Err(e) => this.git_failed(&e, cx),
+                            },
+                            window,
+                            cx,
+                        )
+                    })
+                    .ok();
+                }
             },
             window,
             cx,

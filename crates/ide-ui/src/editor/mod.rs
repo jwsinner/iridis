@@ -34,6 +34,8 @@ mod lint_sync;
 mod live_marks;
 mod lsp_sync;
 mod macro_marks;
+mod parked;
+pub use parked::ParkId;
 mod refactored;
 mod session_view;
 mod split;
@@ -341,6 +343,8 @@ pub struct Editors {
     toggles: toggles::Toggles,
     /// `toggles` changed before the views were in a window: applied after the next frame.
     toggles_pending: bool,
+    /// Tabs a delete to the trash closed, kept for its Undo (ADR 1092).
+    parked: parked::Parked,
 }
 
 /// A bulk edit's reparse with what the worker derived from it (ADR 0431).
@@ -419,6 +423,7 @@ impl Editors {
             groups: split::Groups::new(),
             toggles: Default::default(),
             toggles_pending: false,
+            parked: Default::default(),
         }
     }
 
@@ -2079,6 +2084,10 @@ impl Editors {
         let mut store = std::mem::take(&mut self.store);
         for t in &self.tabs {
             store.close(t.doc);
+        }
+        // Tabs closed by a delete: their Undo ends with the session (ADR 1092).
+        for doc in self.parked.docs() {
+            store.close(doc);
         }
         drop(store);
     }

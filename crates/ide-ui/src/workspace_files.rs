@@ -1,6 +1,7 @@
 //! File operations from the Files navigator and the palette (B-03, `crates/ide-fs/README.md`
-//! step 3): new file, new folder, rename and delete through `ide_fs::ops` (no clobbering;
-//! deleting needs the confirmation built from `DeleteRequest`'s counts). The I/O runs off
+//! step 3): new file, new folder, rename and permanent delete through `ide_fs::ops` (no
+//! clobbering; a permanent delete needs the confirmation built from `DeleteRequest`'s
+//! counts). Move to Trash and its Undo are `workspace_trash.rs` (ADR 1092). The I/O runs off
 //! the UI thread; afterwards the folder is refreshed at once instead of waiting for the
 //! watcher's debounce, and open tabs follow the `Changes` event (moved / deleted).
 
@@ -35,7 +36,7 @@ pub enum NameOp {
 impl Workspace {
     /// The entry the operation applies to: the navigator's selection, else the active file,
     /// else the project root (`is_dir`).
-    fn op_target(&self, cx: &App) -> Option<(PathBuf, bool)> {
+    pub(super) fn op_target(&self, cx: &App) -> Option<(PathBuf, bool)> {
         if let Some(sel) = self.file_tree.read(cx).selected_path() {
             return Some(sel);
         }
@@ -214,7 +215,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Counts what would go, then asks.
+    /// Delete Permanently…: counts what would go, then asks.
     pub(super) fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -236,7 +237,7 @@ impl Workspace {
                 .spawn(async move { ide_fs::ops::request_delete(&path) })
                 .await;
             this.update_in(cx, |this, window, cx| match req {
-                Ok(req) => this.confirm_delete(req, rel, window, cx),
+                Ok(req) => this.confirm_delete(req, rel, None, window, cx),
                 Err(e) => this.status.update(cx, |s, cx| {
                     s.notice(format!("Cannot delete {rel}: {e}").into(), cx)
                 }),
@@ -246,34 +247,30 @@ impl Workspace {
         .detach();
     }
 
-    fn confirm_delete(
+    /// The "Delete Permanently?" dialog: from Delete Permanently…, or when the item cannot
+    /// go to the trash (`why`, said in the dialog).
+    pub(super) fn confirm_delete(
         &mut self,
         req: ide_fs::ops::DeleteRequest,
         rel: String,
+        why: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let what = if req.is_dir && !req.is_symlink {
-            let more = if req.more { "more than " } else { "" };
+        let what = delete_question(&req, &rel);
+        let why = why.map(|w| {
             format!(
-                "Delete {rel}/ ({more}{} file{}, {} folder{})?",
-                req.files,
-                if req.files == 1 { "" } else { "s" },
-                req.dirs,
-                if req.dirs == 1 { "" } else { "s" }
+                "It cannot go to the {}: {w}.",
+                ide_fs::delete::Trash::display_name()
             )
-        } else if req.is_symlink {
-            format!("Delete the link {rel}? (Its target is kept.)")
-        } else {
-            format!("Delete {rel}?")
-        };
+        });
         let weak = cx.entity().downgrade();
         let req = std::rc::Rc::new(std::cell::RefCell::new(Some(req)));
         window.open_dialog(cx, move |dialog: Dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             let (weak, req) = (weak.clone(), req.clone());
             dialog
-                .title("Delete")
+                .title("Delete Permanently")
                 .w(px(480.))
                 .child(
                     div()
@@ -281,6 +278,7 @@ impl Workspace {
                         .flex_col()
                         .gap_2()
                         .text_ui()
+                        .children(why.clone())
                         .child(what.clone())
                         .child(div().text_color(muted).child("This cannot be undone.")),
                 )
@@ -292,15 +290,20 @@ impl Workspace {
                                 .outline()
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(Button::new("delete-ok").label("Delete").danger().on_click(
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                if let Some(req) = req.borrow_mut().take() {
-                                    weak.update(cx, |this, cx| this.run_delete(req, window, cx))
+                        .child(
+                            Button::new("delete-ok")
+                                .label("Delete Permanently")
+                                .danger()
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    if let Some(req) = req.borrow_mut().take() {
+                                        weak.update(cx, |this, cx| {
+                                            this.run_delete(req, window, cx)
+                                        })
                                         .ok();
-                                }
-                            },
-                        )),
+                                    }
+                                }),
+                        ),
                 )
         });
     }
@@ -320,13 +323,13 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
-                .spawn(async move { req.confirm() })
+                .spawn(async move { req.delete_permanently() })
                 .await;
             this.update(cx, |this, cx| {
                 match r {
-                    Ok(()) => this
-                        .status
-                        .update(cx, |s, cx| s.notice(format!("Deleted {name}").into(), cx)),
+                    Ok(()) => this.status.update(cx, |s, cx| {
+                        s.notice(format!("Deleted {name} permanently").into(), cx)
+                    }),
                     Err(e) => this.status.update(cx, |s, cx| {
                         s.notice(format!("Could not delete {name}: {e}").into(), cx)
                     }),
@@ -345,6 +348,24 @@ impl Workspace {
                 fs.refresh(d.clone());
             }
         }
+    }
+}
+
+/// The permanent delete's question, with the counts of a folder.
+pub(super) fn delete_question(req: &ide_fs::ops::DeleteRequest, rel: &str) -> String {
+    if req.is_dir && !req.is_symlink {
+        let more = if req.more { "more than " } else { "" };
+        format!(
+            "Delete {rel}/ ({more}{} file{}, {} folder{}) permanently?",
+            req.files,
+            if req.files == 1 { "" } else { "s" },
+            req.dirs,
+            if req.dirs == 1 { "" } else { "s" }
+        )
+    } else if req.is_symlink {
+        format!("Delete the link {rel} permanently? (Its target is kept.)")
+    } else {
+        format!("Delete {rel} permanently?")
     }
 }
 
