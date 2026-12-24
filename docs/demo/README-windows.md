@@ -2320,6 +2320,23 @@ fails, with a screenshot and Iridis's log (Help → Open Log Folder).
 4. **An ordinary quit is unchanged.** Ctrl+Q with unsaved text asks, as before; Don't Save
    quits and the next start offers nothing.
 
+## Review of the system end (hardening AF)
+
+Batch AF (ADRs 1331–1333) keeps every unsaved file at the end of a session, however many,
+within one time limit. Linux runs it in `cargo xtask crash` (`sigterm-many-dirty`); the
+Windows end of a session runs the same code unseen (xwin clippy). Report any step that
+fails, with a screenshot and Iridis's log.
+
+1. **Many unsaved files.** Open a project, open 20 or more of its `.ex` files (Quick Open,
+   one by one), then Find in Project (Ctrl+Shift+F) a word they all have, type a
+   replacement, Preview Replace, then Replace. Without saving, sign out at once. Sign back
+   in and start Iridis: the question offers every one of those files ("Restore unsaved
+   changes to N files?"), and the previous log's "system end: N unsaved file(s) kept"
+   line has the same N.
+2. **A save in flight.** Type in a file on a slow or network drive, press Ctrl+S and sign
+   out at once. After signing back in: the file holds the saved text, or the next start
+   offers it; never neither.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in
