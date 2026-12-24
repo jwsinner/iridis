@@ -190,7 +190,7 @@ impl Workspace {
             Ok(b) => perf::repeat_to(b, perf::lines()),
             Err(e) => {
                 ::log::warn!("perf: log.flood: {}: {e}", file.display());
-                cx.quit();
+                crate::system_end::quit(cx);
                 return;
             }
         };
@@ -317,7 +317,7 @@ impl Workspace {
                     .timer(Duration::from_secs(hold))
                     .await;
             }
-            cx.update(|cx| cx.quit());
+            cx.update(crate::system_end::quit);
         })
         .detach();
         cx.notify();

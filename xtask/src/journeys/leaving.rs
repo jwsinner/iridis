@@ -35,14 +35,14 @@ fn terminal_tabs(st: &Value) -> usize {
 }
 
 /// The app's `sleep 600`, if it runs.
-fn sleeper(a: &App) -> Option<procs::Proc> {
+pub(super) fn sleeper(a: &App) -> Option<procs::Proc> {
     procs::descendants(a.pid)
         .into_iter()
         .find(|p| p.args == "sleep 600")
 }
 
 /// Show Terminal, `sleep 600` in it, and wait until it runs.
-fn sleep_in_terminal(a: &mut App) -> Res<procs::Proc> {
+pub(super) fn sleep_in_terminal(a: &mut App) -> Res<procs::Proc> {
     a.palette("Show Terminal")?;
     a.wait_state("one terminal tab", MIN, |st| terminal_tabs(st) == 1)?;
     std::thread::sleep(Duration::from_secs(2));

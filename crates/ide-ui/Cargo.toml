@@ -85,6 +85,14 @@ gpui_platform = { version = "=0.3.0", default-features = false }
 # A quit from the Dock or a logout asks first (ADR 1280): `applicationShouldTerminate:`
 # added to GPUI's app delegate; already in the tree through gpui-kit.
 objc2 = "0.6.5"
+# A quit from the Dock or a logout brings the asking window forward, un-minimized (ADR
+# 1301): its NSView; already in the tree through gpui.
+raw-window-handle = "0.6.2"
+
+[target.'cfg(unix)'.dependencies]
+# The system ends Iridis (ADR 1300): SIGTERM, SIGHUP and SIGINT through a self-pipe, and a
+# second signal exits at once; already in the tree through alacritty_terminal (ide-term).
+signal-hook = "0.4.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # glibc's malloc_trim after a folder's open, and mallinfo2 for the journey probe's live-heap

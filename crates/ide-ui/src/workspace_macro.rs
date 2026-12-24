@@ -771,7 +771,7 @@ impl Workspace {
                             log::error!("macro driver: write {}: {e}", out.display());
                         }
                         if !spec.hold {
-                            let _ = cx.update(|_, cx| cx.quit());
+                            let _ = cx.update(|_, cx| crate::system_end::quit(cx));
                         }
                     })
                     .detach();

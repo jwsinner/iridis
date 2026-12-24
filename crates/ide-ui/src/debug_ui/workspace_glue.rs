@@ -1122,7 +1122,7 @@ impl Workspace {
                     Ok(()) => log::info!("perf: debug timeline written to {}", out.display()),
                     Err(e) => log::warn!("perf: could not write {}: {e}", out.display()),
                 }
-                cx.quit();
+                crate::system_end::quit(cx);
             })
             .ok();
         })

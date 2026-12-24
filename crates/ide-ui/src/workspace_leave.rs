@@ -93,6 +93,25 @@ impl LeaveGuard {
         }
     }
 
+    /// Ends a way of leaving that is no longer under way although nothing ended it: a
+    /// question closed some way its buttons and `on_close` did not see (gpui-component
+    /// calls `on_close` for Esc, the backdrop and its own buttons, not for a
+    /// `close_dialog` or `close_all_dialogs` in code), or a count that never came back.
+    /// Returns its number: a quit from outside Iridis that waited on it must be answered.
+    pub(super) fn settle(&mut self, now: Instant, dialog_open: bool) -> Option<u64> {
+        let (token, _) = self.now?;
+        if self.busy(now, dialog_open) {
+            return None;
+        }
+        self.now = None;
+        Some(token)
+    }
+
+    /// The question `token` is open as far as the guard knows (Iridis's dialog).
+    pub(super) fn asking(&self, token: u64) -> bool {
+        self.now == Some((token, LeaveStage::Asking))
+    }
+
     /// Starts a way of leaving, unless one is under way (`None`: drop this one).
     pub(super) fn begin(&mut self, now: Instant, dialog_open: bool) -> Option<u64> {
         if self.busy(now, dialog_open) {
@@ -139,8 +158,10 @@ pub(crate) fn answer_os_quit(quit: bool) -> bool {
 
 /// Quits Iridis: lets a quit from outside that waits for the answer go ahead, or quits.
 pub(crate) fn quit_app(cx: &mut App) {
+    // Iridis's own quit, whichever way AppKit is told (ADR 1300).
+    crate::system_end::quit_requested();
     if !answer_os_quit(true) {
-        cx.quit();
+        crate::system_end::quit(cx);
     }
 }
 
@@ -157,9 +178,41 @@ impl Workspace {
     /// Whether a way of leaving is being counted or asked about (ADR 1283), for a quit
     /// from outside Iridis (macOS, ADR 1280).
     #[cfg(target_os = "macos")]
-    pub(crate) fn leave_under_way(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(crate) fn leave_under_way(&mut self, window: &mut Window, cx: &mut App) -> bool {
         let open = window.has_active_dialog(cx);
+        self.leave_settle(open, false);
         self.leave.busy(Instant::now(), open)
+    }
+
+    /// Ends a way of leaving no longer under way that nothing ended (ADR 1301). `answer`:
+    /// a quit from outside Iridis waiting now waited on it, and is told no, so AppKit does
+    /// not wait for ever (not when a new way of leaving starts: a quit waiting then is the
+    /// new one's).
+    fn leave_settle(&mut self, dialog_open: bool, answer: bool) {
+        if let Some(token) = self.leave.settle(Instant::now(), dialog_open) {
+            log::info!("leaving: question {token} closed unseen or lost: staying");
+            if answer {
+                answer_os_quit(false);
+            }
+        }
+    }
+
+    /// The system ends Iridis (ADR 1300): the fast part of quitting, nothing asked. The
+    /// session and the window's place are written, a save in flight finishes, every dirty
+    /// file's text goes to its recovery snapshot and is kept for the next start. Returns
+    /// how many files' text is kept and whether the snapshots were written in time.
+    pub(crate) fn keep_for_system_end(
+        &mut self,
+        snapshots: std::time::Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (usize, bool) {
+        self.write_session(true, cx);
+        crate::window_fit::save(window.window_bounds());
+        self.editors.update(cx, |e, cx| {
+            e.settle_saves_blocking(cx);
+            e.keep_for_system_end(snapshots)
+        })
     }
 
     /// Starts a way of leaving (`what` names it in the log); `None` when another is under
@@ -171,6 +224,7 @@ impl Workspace {
         cx: &mut App,
     ) -> Option<u64> {
         let open = window.has_active_dialog(cx);
+        self.leave_settle(open, false);
         let token = self.leave.begin(Instant::now(), open);
         if token.is_none() {
             log::info!("{what}: a question about leaving is already open: dropped");
@@ -295,8 +349,32 @@ impl Workspace {
                 )
                 .footer(footer)
         });
+        // A question closed in code skips `on_close` (ADR 1301): while it is open, look
+        // twice a second whether it is still there.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(UNSEEN_CLOSE_POLL).await;
+                let over = this.update_in(cx, |this, window, cx| {
+                    if !this.leave.asking(token) {
+                        return true;
+                    }
+                    if window.has_active_dialog(cx) {
+                        return false;
+                    }
+                    this.leave_settle(false, true);
+                    true
+                });
+                if over.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 }
+
+/// How often an open quit question checks that its dialog is still there (ADR 1301).
+const UNSEEN_CLOSE_POLL: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
 mod tests {
@@ -330,6 +408,31 @@ mod tests {
         assert!(g.begin(t0, false).is_some());
         // A count that never came back.
         assert!(g.begin(t0 + COUNT_STALE, false).is_some());
+    }
+
+    /// ADR 1301: a question closed in code (no `on_close`) is settled, and its number given
+    /// back so a quit from outside that waited on it is answered; an open one is not.
+    #[test]
+    fn a_question_closed_unseen_is_settled_once() {
+        let t0 = Instant::now();
+        let mut g = LeaveGuard::default();
+        assert_eq!(g.settle(t0, false), None, "nothing under way");
+        let q = g.begin(t0, false).unwrap();
+        g.stage(q, LeaveStage::Asking);
+        assert!(g.asking(q));
+        assert_eq!(g.settle(t0, true), None, "its dialog is open");
+        assert_eq!(g.settle(t0, false), Some(q), "its dialog went unseen");
+        assert!(!g.asking(q));
+        assert_eq!(g.settle(t0, false), None, "settled once");
+        // The platform's prompt answers through its own channel: never settled here.
+        let p = g.begin(t0, false).unwrap();
+        g.stage(p, LeaveStage::Prompting);
+        assert_eq!(g.settle(t0, false), None);
+        assert!(g.end(p));
+        // A count that never came back.
+        let c = g.begin(t0, false).unwrap();
+        assert_eq!(g.settle(t0, false), None);
+        assert_eq!(g.settle(t0 + COUNT_STALE, false), Some(c));
     }
 
     #[test]

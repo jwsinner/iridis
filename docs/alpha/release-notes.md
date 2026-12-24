@@ -81,6 +81,10 @@ they would cut something short: a terminal running a command (in the foreground,
 background, or `exec`ed in place of the shell), the app or IEx, a test run, the debugger or
 a dependency fetch. The question names what ends, and Cancel keeps it all; when you quit
 with unsaved files too, it is one question for both. With nothing running nothing is asked.
+A quit from the Dock brings Iridis forward first if it was hidden or minimized. When the
+system ends Iridis instead (logging out, shutting down, `kill`, `docker stop`, closing the
+terminal that started it), nothing is asked: the text you typed, up to the last keystroke,
+is kept and offered at the next start, and settings you just changed are saved.
 A file renamed while Iridis is rereading it is followed to its new name. When two
 windows start Expert together, the second waits for the first's engine build ("Expert:
 waiting for another window") instead of breaking it, for at most about 2 minutes if the

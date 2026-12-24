@@ -449,6 +449,21 @@ impl App {
         Ok(())
     }
 
+    /// Sends `sig` (`TERM`, `HUP`, `INT`) to this app, by its pid, as the system does when it
+    /// ends a session or the terminal that started it closes (Unix only).
+    pub fn signal(&mut self, sig: &str) -> Res<()> {
+        super::track_descendants(self.pid, &mut self.seen);
+        self.step(&format!("kill -{sig} {}", self.pid));
+        let st = Command::new("kill")
+            .args([format!("-{sig}"), self.pid.to_string()])
+            .status()
+            .map_err(|e| format!("kill -{sig}: {e}"))?;
+        if !st.success() {
+            return Err(format!("kill -{sig} {}: {st}", self.pid));
+        }
+        Ok(())
+    }
+
     /// A screenshot of the X screen (Linux under Xvfb, ImageMagick's `import`; best effort).
     pub fn screenshot(&mut self, display: Option<&str>, path: &Path) {
         let Some(d) = display else { return };

@@ -208,7 +208,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
 - Refresh Project and opening another folder still end the terminals (they ask first when one is running a command): their shells are not kept.
 - A shell whose prompt keeps a helper running (a zsh theme's `gitstatusd`) or that a wrapper `exec`s under another name counts as running a command, so leaving asks once more than needed.
-- A system shutdown or logout quits without asking about unsaved files or running work.
+- A logout or shutdown on Linux and Windows, `kill` and `docker stop` quit without asking about running work: the unsaved text is kept and offered at the next start, settings are saved, and the running work ends. On macOS a logout asks first.
 - An Expert started by another editor on the same cache folder does not take Iridis's engine lock, so the two can still race; Iridis then shows "Expert: engine failed. Restart?" instead of "ready".
 
 ### Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]

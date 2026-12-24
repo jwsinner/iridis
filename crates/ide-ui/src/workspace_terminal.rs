@@ -293,7 +293,7 @@ impl Workspace {
                 pct(95),
                 s.max_gap_us as f64 / 1e3,
             );
-            cx.quit();
+            crate::system_end::quit(cx);
         });
         self.terminal.driver = Driver::Running(std::time::Instant::now(), sub);
         session.send(line.into_bytes());

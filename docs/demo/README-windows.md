@@ -2297,6 +2297,29 @@ Report any step that fails, with a screenshot.
    `qcQ6GA!` Esc `q`, `u`, `300@c`: the run ends after about half a second with no "Macro
    interrupted", and the file has 300 more `!`. `u` takes them all back in one step.
 
+## When the system ends Iridis (hardening AC)
+
+Batch AC (ADR 1300) keeps the work when Windows ends Iridis at a sign-out, restart or
+shutdown: GPUI still answers the system's question itself, so nothing is asked, but every
+unsaved file's text is written to its recovery snapshot first, the session and settings are
+written, and then Iridis stops its processes. This replaces step 3 of the batch AA list
+above. Linux runs the same path in `cargo xtask crash` (`display-gone-mid-edit`: GPUI
+quitting by itself); Windows is built for it unseen (xwin clippy). Report any step that
+fails, with a screenshot and Iridis's log (Help → Open Log Folder).
+
+1. **Sign out with unsaved text.** Type a line in a file without saving and, within a
+   second, sign out (Start → your account → Sign out). Sign back in and start Iridis: the
+   unsaved text is offered, the last line included. Restore puts it back. The log of the
+   ended session (Help → Open Log Folder, the previous `iridis.log`) has a line
+   "system end: … kept for the next start".
+2. **Restart with work running.** With `ping -n 600 127.0.0.1` in an Iridis terminal, the
+   app running (Run) and unsaved text, restart Windows. After it comes back, Task Manager
+   shows no `ping`, `erl` or `beam.smp` left from Iridis, and the text is offered.
+3. **Settings just changed.** Press Ctrl+= (zoom in) and sign out at once. After signing
+   back in, Iridis starts at the larger size.
+4. **An ordinary quit is unchanged.** Ctrl+Q with unsaved text asks, as before; Don't Save
+   quits and the next start offers nothing.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in
