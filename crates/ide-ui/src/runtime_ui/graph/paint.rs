@@ -22,7 +22,8 @@ use ide_runtime::helper::model::ChildState;
 use super::layout::NONE;
 use super::model::{BUCKETS, Kind, STRIP, STRIP_NONE};
 use super::scene::{
-    self, CARD_H, CARD_W, CARD_ZOOM, Orientation, Pt, Raster, Rect, TEXT_ZOOM, Visible,
+    self, CARD_H, CARD_W, CARD_ZOOM, Corner, Orientation, Pt, Raster, Rect, TEXT_ZOOM, Visible,
+    minimap_corner,
 };
 use super::{CALLOUT, FLASH, GraphView, Target};
 use crate::design::Palette;
@@ -54,6 +55,8 @@ const MAX_LINES: usize = 6000;
 const MM_W: f32 = 196.;
 const MM_H: f32 = 128.;
 const MM_MARGIN: f32 = 12.;
+/// Kept free under the minimap in the bottom-left corner: the footer is there.
+const MM_FOOTER_CLEAR: f32 = 28.;
 const MM_PAD: f32 = 8.;
 const MM_DOT: f32 = 2.;
 /// Dimmed nodes: a scrim of the background over the card.
@@ -150,6 +153,9 @@ struct Minimap {
     scale: f32,
     /// Where it is on the canvas this frame (`None`: not drawn).
     rect: Option<Rect>,
+    /// The corner it sits in: one without cards under it, kept while it stays clear
+    /// (ADR 1169).
+    corner: Corner,
     stale: bool,
 }
 
@@ -1307,12 +1313,26 @@ impl GraphView {
             self.paint.mm.rect = None;
             return 0;
         }
-        let r = Rect {
-            x: bw - MM_W - MM_MARGIN,
-            y: bh - MM_H - MM_MARGIN,
-            w: MM_W,
-            h: MM_H,
-        };
+        // Out of the way of the cards in view (ADR 1169); the legend has the top left.
+        let size = Pt { x: bw, y: bh };
+        let mm = Pt { x: MM_W, y: MM_H };
+        let legend = self.metric != super::Metric::None;
+        self.paint.mm.corner = minimap_corner(
+            &self.shown,
+            &self.cam,
+            &self.paint.vis.cards,
+            size,
+            mm,
+            MM_MARGIN,
+            MM_FOOTER_CLEAR,
+            [true, true, true, !legend],
+            self.paint.mm.corner,
+        );
+        let r = self
+            .paint
+            .mm
+            .corner
+            .rect(size, mm, MM_MARGIN, MM_FOOTER_CLEAR);
         self.paint.mm.rect = Some(r);
         let at = |x: f32, y: f32| point(o.x + wpx(x), o.y + wpx(y));
         window.paint_quad(q(

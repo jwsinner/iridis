@@ -746,7 +746,7 @@ fn learn_elixir(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>)
         let st = a.wait_state("the keys sheet", MIN, |st| {
             st["shown"]["keys_sheet"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("Keys for"))
+                .is_some_and(|t| t.starts_with("Keys for") || t == "Keyboard Shortcuts")
                 && st["dialog"] == Value::Bool(true)
         })?;
         let sheet = st["shown"]["keys_sheet"].as_str().unwrap_or("").to_owned();
