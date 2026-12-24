@@ -590,7 +590,101 @@ fn macro_slices(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()>
         a.frames(2)?;
     }
     wait_text(a, "u took the interrupted run back", original)?;
+    macro_click(a, notes, original)
+}
+
+/// Hardening Z (ADR 1273): a click while a long macro runs stops it where it was. On main
+/// the rest of the run went on at the clicked line (`A!` appended there).
+fn macro_click(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("a click while a long macro runs stops it");
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6 for the click", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    let (x, y) = editor_top_line(a)?;
+    let reps = 20_000usize;
+    vim_keys(a, &format!("{reps}@"))?;
+    a.ok("type b")?;
+    a.frames(2)?;
+    a.ok(&format!("click {x:.0} {y:.0}"))?;
+    let t0 = Instant::now();
+    let st = a.wait_state("the click moved the caret", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(1)
+    })?;
+    let clicked = t0.elapsed();
+    let first = active_text(&st).lines().next().unwrap_or("").to_owned();
+    // A run going on would append to the clicked line within a few slices.
+    std::thread::sleep(Duration::from_millis(1500));
+    a.frames(2)?;
+    let now = text_now(a);
+    let first_now = now.lines().next().unwrap_or("").to_owned();
+    let line6 = now.lines().nth(5).unwrap_or("").to_owned();
+    let bangs = line6.len() - line6.trim_end_matches('!').len();
+    let first_orig = original.lines().next().unwrap_or("");
+    notes.push(format!(
+        "{reps}@a of A! then a click on line 1: the caret moved after {clicked:.2?}; \
+         {bangs} of {reps} appended on line 6; line 1 {}",
+        if first_now == first_orig {
+            "unchanged"
+        } else {
+            "changed"
+        }
+    ));
+    if first != first_orig || first_now != first_orig {
+        return Err(format!(
+            "the macro went on at the clicked line: line 1 is {first_now:?}, was {first_orig:?}"
+        ));
+    }
+    if bangs >= reps {
+        return Err(format!(
+            "the click did not stop a running macro: all {reps} runs were made"
+        ));
+    }
+    let later = text_now(a);
+    std::thread::sleep(Duration::from_millis(500));
+    a.frames(2)?;
+    if text_now(a) != later {
+        return Err("the macro still ran after the click".into());
+    }
+    wait_vim(a, "NORMAL")?;
+    for _ in 0..8 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took the clicked-off run back", original)?;
     Ok(())
+}
+
+/// A point on the first visible line of the focused editor's text, right of the gutter.
+fn editor_top_line(a: &mut App) -> Res<(f64, f64)> {
+    let mut found = Vec::new();
+    for role in ["multilinetextinput", "textinput"] {
+        found = a
+            .find(&format!("role:{role}"))?
+            .into_iter()
+            .filter(|e| e["visible"] == Value::Bool(true))
+            .collect();
+        if !found.is_empty() {
+            break;
+        }
+    }
+    let area = |e: &Value| {
+        e["bounds"]["width"].as_f64().unwrap_or(0.0) * e["bounds"]["height"].as_f64().unwrap_or(0.0)
+    };
+    let e = found
+        .iter()
+        .max_by(|a, b| area(a).total_cmp(&area(b)))
+        .ok_or("no visible editor element to click")?;
+    let b = &e["bounds"];
+    let (x, y, w) = (
+        b["x"].as_f64().unwrap_or(0.0),
+        b["y"].as_f64().unwrap_or(0.0),
+        b["width"].as_f64().unwrap_or(0.0),
+    );
+    Ok((x + w * 0.6, y + 8.0))
 }
 
 // ---- B-08 --------------------------------------------------------------------------------

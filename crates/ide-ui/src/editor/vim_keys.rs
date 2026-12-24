@@ -83,6 +83,8 @@ const SLICE_MAX: Duration = Duration::from_millis(100);
 const SLICE_PAUSE: Duration = Duration::from_millis(1);
 /// What the user is told when a macro reaches [`MAX_STEPS`] (ADR 1195).
 const RUNAWAY: &str = vim::RUNAWAY_MACRO;
+/// What the user is told when a click or a jump stops a sliced run (ADR 1273), as for Esc.
+const INTERRUPTED: &str = "Macro interrupted";
 
 /// Vim mode's state in the editor area.
 #[derive(Default)]
@@ -91,10 +93,9 @@ pub(super) struct VimKeys {
     intercept: Option<Subscription>,
     /// The editor the engine's state belongs to.
     buffer: Option<EntityId>,
-    /// Edits applied from effects whose editor events have not arrived yet.
-    own_edits: usize,
-    /// Editor events to ignore (a collapse's undos and redo).
-    skip_edits: usize,
+    /// The editor events still to come from edits the adapter made, in order: the engine's
+    /// own, and a collapse's or the line-ending check's to pass over (ADR 1271).
+    expect: vim::events::Expect,
     /// Engine steps since the queue was last empty: a run sliced over frames keeps its cap
     /// (ADR 1228).
     run_steps: usize,
@@ -102,6 +103,10 @@ pub(super) struct VimKeys {
     resume: bool,
     /// When the last slice paused, and the length of the next (zero: [`SLICE`]).
     paused: Option<Instant>,
+    /// Where the run left the caret at the pause, moved with edits made meanwhile (a format,
+    /// a reload): a caret anywhere else was moved by a click or a jump, which stops the run
+    /// (hardening Z, ADR 1273).
+    paused_caret: Option<usize>,
     slice: Duration,
     /// Keystrokes recently fed, to hand back unchanged.
     recent: VecDeque<(Key, Keystroke)>,
@@ -264,8 +269,10 @@ impl Editors {
         let Some(vim) = self.vim.vim.as_mut() else {
             return;
         };
-        if vim.mode() == Mode::Insert {
-            // The mode changed since the frame: the editor types it after all.
+        if vim.mode() == Mode::Insert && !self.vim.resume {
+            // The mode changed since the frame: the editor types it after all. While a run is
+            // sliced the text goes to the engine instead, after the run's keys, as typed keys
+            // do (ADR 1273).
             let state = self.tabs[ix].state.clone();
             state.update(cx, |s, cx| {
                 gpui_kit::EntityInputHandler::replace_text_in_range(s, None, text, window, cx)
@@ -285,7 +292,9 @@ impl Editors {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let vim = self.vim.vim.as_ref()?;
-        if route_for(vim.mode()) == TextRoute::Editor {
+        // Also in insert mode while a run is sliced: an input method's commit is then keys
+        // queued after the run, not text put in ahead of the rest of it (ADR 1273).
+        if route_for(vim.mode()) == TextRoute::Editor && !self.vim.resume {
             return None;
         }
         let state = state.clone();
@@ -321,6 +330,7 @@ impl Editors {
         if !state.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
+        self.vim_forget_stale_events();
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
         let mods = Mods {
@@ -362,6 +372,16 @@ impl Editors {
         self.vim_run(window, cx);
     }
 
+    /// The events of the adapter's edits all come when the update that made them ends: what
+    /// is still expected when new input starts never came (an undo with nothing to undo), and
+    /// would swallow the next edit's event (ADR 1271).
+    fn vim_forget_stale_events(&mut self) {
+        let n = self.vim.expect.clear();
+        if n > 0 {
+            log::debug!("vim: {n} expected editor event(s) never came");
+        }
+    }
+
     /// The active editor changed: the engine starts over in normal mode there.
     fn vim_switch(&mut self, id: EntityId) {
         self.vim.buffer = Some(id);
@@ -382,6 +402,7 @@ impl Editors {
         let Some(ix) = self.active else {
             return;
         };
+        self.vim_forget_stale_events();
         let state = self.tabs[ix].state.clone();
         let buffer = state.entity_id().as_u64();
         let t0 = Instant::now();
@@ -403,6 +424,7 @@ impl Editors {
                 self.vim_resume_later(window, cx);
                 self.vim_settle(&state, cx);
                 self.vim_after(&state, window, cx);
+                self.vim.paused_caret = Some(state.read(cx).cursor());
                 return;
             }
             let effects = {
@@ -462,8 +484,29 @@ impl Editors {
         }
         self.vim.run_steps = 0;
         self.vim.slice = Duration::ZERO;
+        self.vim.paused_caret = None;
         self.vim_settle(&state, cx);
         self.vim_after(&state, window, cx);
+    }
+
+    /// A mouse button went down in an editor (from the editor area's capture listener, so
+    /// before the editor moves the caret): a sliced run still going stops, as Esc stops it,
+    /// where it was; then the click lands. Vim reads a click as a key typed after the macro;
+    /// here the window is live while the run goes on, and the rest of a run going on at the
+    /// clicked place edits text the macro never pointed at (hardening Z, ADR 1273). Scrolling
+    /// is not a click and leaves the run alone.
+    pub(super) fn vim_pointer_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.vim.resume {
+            return;
+        }
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
+        if !vim.replay_queued() {
+            return;
+        }
+        vim.interrupt(INTERRUPTED);
+        self.vim_run(window, cx);
     }
 
     /// Runs the rest of a long run after a pause, once.
@@ -545,7 +588,7 @@ impl Editors {
                 if range.is_empty() && text.is_empty() {
                     return;
                 }
-                self.vim.own_edits += 1;
+                self.vim.expect.own();
                 state.update(cx, |s, cx| {
                     s.set_selected_range(range, cx);
                     s.replace(text, window, cx);
@@ -679,7 +722,7 @@ impl Editors {
         if *state.read(cx).text() == before {
             let (s, ea, eb) = vim::diff(&before, &fin);
             let new = fin.slice(s..eb).to_string();
-            self.vim.skip_edits += n + 1;
+            self.vim.expect.skip(n + 1);
             state.update(cx, |st, cx| {
                 st.set_selected_range(s..ea, cx);
                 st.replace(new, window, cx);
@@ -690,7 +733,7 @@ impl Editors {
             for _ in 0..n {
                 fh.dispatch_action(&Redo, window, cx);
             }
-            self.vim.skip_edits += 2 * n;
+            self.vim.expect.skip(2 * n);
         }
     }
 
@@ -770,26 +813,37 @@ impl Editors {
         state: &Entity<EditorState>,
         before: &Rope,
         ev: &InputEditsEvent,
+        cx: &App,
     ) {
         if self.vim.vim.is_none() || self.vim.buffer != Some(state.entity_id()) {
             return;
         }
-        if self.vim.skip_edits > 0 {
-            self.vim.skip_edits -= 1;
-            return;
-        }
-        let ours = self.vim.own_edits > 0;
-        if ours {
-            self.vim.own_edits -= 1;
-        }
+        let ours = match self.vim.expect.next() {
+            Some(vim::events::Expected::Skip) => return,
+            Some(vim::events::Expected::Own) => true,
+            None => false,
+        };
         let buffer = state.entity_id().as_u64();
+        // Where the editor's caret is after the edit: an input method typed there (ADR 1272).
+        let caret = state.read(cx).cursor();
         if let Some(v) = self.vim.vim.as_mut() {
             let mut prev = before;
             for (e, after) in ev.edits() {
                 // An input method's commit comes as one edit over the whole text (ADR 1229).
-                let (s, oe, ne) =
-                    vim::narrow_edit(prev, after, e.start_byte, e.old_end_byte, e.new_end_byte);
+                let (s, oe, ne) = vim::narrow_edit(
+                    prev,
+                    after,
+                    e.start_byte,
+                    e.old_end_byte,
+                    e.new_end_byte,
+                    caret,
+                );
                 v.observed_edit(buffer, s, oe, ne, ours, after);
+                if !ours && let Some(p) = &mut self.vim.paused_caret {
+                    // An edit between slices (a format, a reload) moves the caret with the
+                    // text; that is not a click (ADR 1273).
+                    *p = vim::events::follow(*p, s, oe, ne);
+                }
                 prev = after;
             }
         }
@@ -811,7 +865,7 @@ impl Editors {
         if self.vim.vim.is_none() || self.vim.buffer != Some(state.entity_id()) {
             return;
         }
-        self.vim.skip_edits += events;
+        self.vim.expect.skip(events);
         let buffer = state.entity_id().as_u64();
         if let Some(v) = self.vim.vim.as_mut() {
             for &at in fixes {
@@ -828,6 +882,16 @@ impl Editors {
         };
         if self.vim.buffer != Some(state.entity_id()) {
             return;
+        }
+        if self.vim.resume
+            && let Some(p) = self.vim.paused_caret
+            && state.read(cx).cursor() != p
+            && vim.replay_queued()
+        {
+            // Something moved the caret while a run was sliced (a jump from a panel; a click
+            // stopped it already): the run stops there, at its next slice (ADR 1273).
+            self.vim.paused_caret = None;
+            vim.interrupt(INTERRUPTED);
         }
         if matches!(vim.mode(), Mode::Insert | Mode::Replace | Mode::Cmdline(_)) {
             return;
@@ -924,7 +988,13 @@ impl Editors {
     /// The status bar's view, when it changed.
     fn vim_publish(&mut self, cx: &mut Context<Self>) {
         if let Some(v) = self.vim.vim.as_ref() {
-            self.vim.route.set(route_for(v.mode()));
+            // While a run is sliced, platform text is keys queued after it (ADR 1273).
+            let route = if self.vim.resume {
+                TextRoute::Keys
+            } else {
+                route_for(v.mode())
+            };
+            self.vim.route.set(route);
         }
         let status = self.vim.vim.as_ref().map(|v| v.status());
         if status != self.vim.status {
