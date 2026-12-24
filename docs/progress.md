@@ -3818,3 +3818,10 @@ Running log of ticket work, decisions and deviations, newest first.
   - In WSL, Remove Stale Index Lock never removes the lock, even when no Windows program uses the repository: the user deletes it.
   - Founder checks: on macOS, a killed Credo run, Open Settings File under a held lock, and recovery on ExFAT; on Windows, the WSL refusal, a killed Credo run, and Open Settings File under a held lock (steps in `docs/demo/README-macos.md` and `README-windows.md`, "Review of batch Q (hardening S)").
   - Upstream, worth filing (not filed): Elixir's CLI, when stdout and stderr are both closed, halts with `erl_crash.dump` ("Runtime terminating during boot", from printing the error to a closed `standard_error`) instead of exiting non-zero.
+
+## 2026-12-24 — Lead: LX-01 (01df280) and batch S (d57edee) merged
+
+- **LX-01 review:** `install.sh` and `uninstall.sh` read for safety: they never use sudo or write outside `$HOME`, validate the version name, delete only folders they marked as theirs, and never follow a link out of `~/.local/opt/iridis`. Publishing the package to `demo-latest` waits for the founder.
+- **Batch S review:** `place`'s no-hard-link fallback (`create_new`, `fsync`, then unlink) never replaces a held snapshot.
+- **Combined-tree checks:** fmt, check-budgets (51), xtask tests (105), check-hot, known-limitations `--check`, deny and helper `--check` pass. Workspace 1,336 passed, 0 failed, 146 ignored. ide-ui clippy, both, clean; ide-ui 388 passed, 2 ignored. Journeys 17/17, crash cases 11/11. Windows xwin clippy for ide-ui, ide-mix, ide-fs, ide-lsp, ide-hex, ide-exunit and xtask clean.
+- **Independent review of batches P and S** (read-only): one data bug, fixed next by the lead (Stage on an unreadable path staged a deletion); the rest go to hardening batch W (a reload re-read storm under a file that keeps changing; crash dumps turned off for user-chosen Mix tasks such as migrations; Open Settings parking an executor thread on a lock that never frees; Parallels `prl_fs` and `/proc` `hidepid`; unordered settings writes from quick zoom keys).
