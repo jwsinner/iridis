@@ -121,6 +121,9 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
 - An IDE edit that lands exactly at the cursor while typing (not before or after it) counts as typed, so `.` repeats it.
 - An IDE edit between slices of a long run is not held; the run goes on against the edited text.
+- The caret moved between slices of a long run by something that is not a click (a language server's answer to an earlier `gd`, the debugger stopping in this file) is where the next slice goes on.
+- An IDE action in a macro or mapping (keymap.txt `nmap Q input::MoveDown`, `]d`) runs after the keys that follow it in the same frame, so `Q6GA!` appends where `6G` went and can now and then put a `!` on another line.
+- `.` after an insert with `<C-o>u` in it (`Ac<C-o>ud<Esc>`) replaces text on the next line: the insert restarts where the caret was before the undo.
 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 
