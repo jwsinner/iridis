@@ -24,6 +24,11 @@
 //! - `go-to-suspect` (O-02): F4 on a failed test (the clause comparison), on a failed
 //!   recompile (the banner), preview, Apply, one undo.
 //!
+//! - `save-then-quit` (hardening batch H, ADRs 1070, 1073): a file reached through a
+//!   symbolic link (a dotfile manager's), typed in, Ctrl+S and quit at once. The app waits
+//!   for the save in flight, asks nothing, exits; the link's target has the last text, the
+//!   link is still a link and no temporary file is left.
+//!
 //! Crash cases for the same features are in [`crash_cases`]: a commit killed while its
 //! pre-commit hook runs, and a Credo run killed mid-run.
 
@@ -53,6 +58,7 @@ pub const NAMES: &[&str] = &[
     "credo",
     "phoenix-view",
     "go-to-suspect",
+    "save-then-quit",
 ];
 
 /// Runs journey `name` (one of [`NAMES`]).
@@ -72,6 +78,7 @@ pub fn run_one(
         "credo" => credo(env, steps, notes),
         "phoenix-view" => phoenix_view(env, steps, notes),
         "go-to-suspect" => go_to_suspect(env, steps, notes),
+        "save-then-quit" => save_then_quit(env, steps, notes),
         _ => Err(format!("no journey {name}")),
     }
 }
@@ -1877,6 +1884,74 @@ fn go_to_suspect(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>
         })?;
         Ok(())
     })
+}
+
+// ---- save-then-quit (hardening batch H) ----------------------------------------------------
+
+fn save_then_quit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = project_copy(env, "save-then-quit", "library")?;
+    // money.ex lives in a "dotfiles" folder outside the project; the project has a link.
+    let dots = env.work.join("save-then-quit").join("dotfiles");
+    std::fs::create_dir_all(&dots).map_err(|e| e.to_string())?;
+    let link = project.join("lib/sample_bank/money.ex");
+    let real = dots.join("money.ex");
+    std::fs::rename(&link, &real).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    std::fs::copy(&real, &link).map_err(|e| e.to_string())?;
+    let first = project.join("lib/sample_bank/account.ex");
+    let spec = env.spec("save-then-quit", vec![s(&project), s(&first)], &project);
+    let marker = "# batch H: saved, then quit at once";
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        wait_open(&mut a, &project)?;
+        // Through the tree's path (the link), not the command line's (canonical) one.
+        go_to_file(&mut a, "money.ex", "lib/sample_bank/money.ex")?;
+        insert_after(&mut a, "defmodule", marker)?;
+        a.step("Ctrl+S, then quit without waiting for the save");
+        a.key("secondary-s")?;
+        // An "unsaved changes" question would keep the app open: the quit would time out.
+        let st = a.quit(MIN)?;
+        notes.push(format!("exit: {st}"));
+        if !st.success() {
+            return Err(format!("the app exited with {st}"));
+        }
+        super::check_reaped(&a.seen, Duration::from_secs(10))
+    })();
+    if r.is_err() && a.running() {
+        a.screenshot(env.display.as_deref(), &spec.dir.join("failure-0.png"));
+        let _ = a.kill();
+    }
+    keep_steps(&a, steps);
+    r?;
+    let disk = std::fs::read_to_string(&real).map_err(|e| e.to_string())?;
+    if !disk.contains(marker) {
+        return Err("the link's target does not have the text saved just before quitting".into());
+    }
+    #[cfg(unix)]
+    {
+        let m = std::fs::symlink_metadata(&link).map_err(|e| e.to_string())?;
+        if !m.file_type().is_symlink() {
+            return Err("saving replaced the symbolic link with a regular file".into());
+        }
+        notes.push("the link is still a link; its target has the saved text".into());
+    }
+    for dir in [&dots, &project.join("lib/sample_bank")] {
+        let stray: Vec<String> = std::fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".iridis-"))
+            .collect();
+        if !stray.is_empty() {
+            return Err(format!(
+                "temporary files left in {}: {stray:?}",
+                dir.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
