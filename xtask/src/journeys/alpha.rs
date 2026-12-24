@@ -5,7 +5,7 @@
 //! - `vim-mode` (V-01, V-02): Toggle Vim Mode; `dd`, `u`, `A`, `.`, `/`, `:w`; Import from
 //!   Neovim by reading a scratch `init.lua`; the imported `jk` works at once. A long macro
 //!   runs in slices: the window answers while it runs and Esc stops it (hardening U, ADR
-//!   1228).
+//!   1228). Backspace after a move in Replace mode only moves (hardening AE, ADR 1320).
 //! - `learn-elixir` (N-01): New Project → Learn Elixir; the progress strip; Run All Tests;
 //!   solve exercise 1; Keys for This View.
 //! - `editor-groups` (B-08): Split Right and Down, a mirror following every keystroke, one
@@ -524,8 +524,79 @@ fn vim_mode(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         vim_keys(a, "u")?;
         wait_text(a, "u removed the opened line", &original)?;
         macro_slices(a, notes, &original)?;
+        replace_after_a_move(a, notes, &original)?;
         Ok(())
     })
+}
+
+/// Hardening AE (ADR 1320): in Replace mode an arrow key or a click starts a new insert
+/// point, and Backspace before it only moves (`:help Replace-mode`, `:help
+/// ins-special-special`). On main Backspace put a replaced character back over whatever
+/// stood before the caret after the move: `RXY`, Right, Backspace wrote line 6's second
+/// character over the third.
+fn replace_after_a_move(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("Backspace after a move in Replace mode only moves");
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6 for Replace mode", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    vim_keys(a, "0RXY")?;
+    wait_vim(a, "REPLACE")?;
+    let typed = a.wait_state("XY replaced the start of line 6", MIN, |st| {
+        active_text(st)
+            .lines()
+            .nth(5)
+            .is_some_and(|l| l.starts_with("XY"))
+    })?;
+    let typed = active_text(&typed).to_owned();
+    a.key("right")?;
+    a.key("backspace")?;
+    a.frames(2)?;
+    let after_arrow = text_now(a);
+    // A click on another line, then Backspace there.
+    let (x, y) = editor_point(a)?;
+    a.ok(&format!("click {x:.0} {y:.0}"))?;
+    a.wait_state("the click moved the caret off line 6", MIN, |st| {
+        st["active"]["cursor_line"]
+            .as_u64()
+            .is_some_and(|l| l != 6 && l > 0)
+    })?;
+    a.key("backspace")?;
+    a.frames(2)?;
+    let after_click = text_now(a);
+    let kept = |t: &str| {
+        if t == typed {
+            "kept the text"
+        } else {
+            "changed the text"
+        }
+    };
+    notes.push(format!(
+        "Replace mode: Backspace after Right {}, after a click {}",
+        kept(&after_arrow),
+        kept(&after_click)
+    ));
+    if after_arrow != typed || after_click != typed {
+        let line = |t: &str| t.lines().nth(5).unwrap_or("").to_owned();
+        return Err(format!(
+            "Backspace after a move in Replace mode changed the text: line 6 {:?} became {:?} \
+             after Right, {:?} after a click",
+            line(&typed),
+            line(&after_arrow),
+            line(&after_click)
+        ));
+    }
+    a.key("escape")?;
+    wait_vim(a, "NORMAL")?;
+    for _ in 0..4 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took the Replace typing back", original)?;
+    Ok(())
 }
 
 /// Hardening U (ADR 1228): a macro of thousands of steps runs in slices. Timed: `N@a` of

@@ -887,11 +887,10 @@ impl Editors {
         if self.vim.vim.is_none() || self.vim.buffer != Some(state.entity_id()) {
             return;
         }
-        let ours = match self.vim.expect.next() {
+        // The engine's own edit, its undo or redo (ADR 1291), or `None`: the IDE's.
+        let by = match self.vim.expect.next() {
             Some(vim::events::Expected::Skip) => return,
-            Some(vim::events::Expected::Own) => true,
-            // The engine's undo or redo, and the IDE's edits (ADR 1291).
-            Some(vim::events::Expected::History) | None => false,
+            by => by,
         };
         let buffer = state.entity_id().as_u64();
         // Where the editor's caret is after the edit: an input method typed there (ADR 1272).
@@ -908,7 +907,7 @@ impl Editors {
                     e.new_end_byte,
                     caret,
                 );
-                v.observed_edit(buffer, s, oe, ne, ours, after);
+                v.observed_edit(buffer, s, oe, ne, by, after);
                 prev = after;
             }
         }

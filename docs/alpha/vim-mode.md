@@ -15,7 +15,9 @@ mode the cursor is a block.
 ## What works
 
 - **Modes:** normal, insert, replace, and visual (charwise, linewise and block). `Esc` and
-  `Ctrl-[` leave insert mode.
+  `Ctrl-[` leave insert mode. In replace mode Backspace, `Ctrl-w` and `Ctrl-u` put back
+  what you replaced; after an arrow key, a click or `Ctrl-o` they only move over the text
+  before it.
 - **Motions:**
   - `h j k l`, `w b e ge W B E gE`, `0 ^ $ g_ |`, `gg G`, `{ }`, `%`;
   - `f t F T ; ,`, `H M L`, `Ctrl-d/u/f/b/e/y`, `zz zt zb`;
@@ -59,7 +61,9 @@ mode the cursor is a block.
 - **Characters and line breaks:** a letter with its accents, an emoji with its skin tone,
   a ZWJ sequence and a flag are one character for motions, `x`, `r`, `~`, `p` and Replace
   mode (also when an input method or the emoji picker puts one in, and for an accent typed
-  after a letter), and the cursor never rests inside one. In a CRLF file, `\r\n` is one line break.
+  after a letter), and the cursor never rests inside one, except in Replace mode just after
+  a flag's first half that joined the character after it. In a CRLF file, `\r\n` is one
+  line break.
 - **Ex commands:**
   - files and tabs: `:w :q :q! :wq :x :wa :qa :e <file> :e! :bn :bp :bd`;
   - `:<line>`, `:noh`, `:set`;
@@ -115,7 +119,9 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 - **Commands:** no `:normal`, `:g` or `:sort`.
 - **Folds:** `zR` and `zM` work. `za`, `zc` and `zo` do not.
 - **Command line:** you cannot move the cursor in it with Left and Right.
-- **Insert mode:** `Ctrl-o` splits that insert into two undo steps.
+- **Insert mode:** `Ctrl-o` at the end of a line leaves the cursor after the last
+  character, so a motion after it starts one character further right than in Vim. After an
+  arrow key or `Ctrl-o` in Replace mode, `.` replaces as `R` does; Vim's inserts.
 - **Block cursor:** it does not show on an empty line. The mode badge still says NORMAL.
 - **Ctrl keys:** these stay the IDE's: `Ctrl-q`, `Ctrl-p`, `Ctrl-n`, `Ctrl-s`, `Ctrl-c`,
   `Ctrl-z`, the other Ctrl chords Vim mode does not take, and any Ctrl key you bind to an

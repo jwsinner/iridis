@@ -4295,3 +4295,62 @@ Running log of ticket work, decisions and deviations, newest first.
 ## 2026-12-24 — Lead: batch AB merged
 
 - **Merge:** batch AB branched from 7104cd3; main had moved to 222f2fb (AA, WX-02 and the privacy-scan follow-up), so the lead reran every check on the merged tree: workspace 1,391 passed (146 ignored), ide-ui 421 passed (2 ignored), journeys 19/19, crash cases 11/11, xtask 135, `check-private` 2,579 files clean, budgets 51, `check-hot`, `known-limitations --check`, `cargo deny`, `helper --check`, Windows clippy for ide-ui and xtask, and `check-macos` all clean. Only docs conflicted (ADR index, demo READMEs, progress, issue-mining table); both sides kept.
+
+## 2026-12-24 — Hardening batch AE: Replace mode starts again where the caret moved; Replace mode's `<C-w>`/`<C-u>` put back what was replaced; `<C-o>` stops the insert and `.` after it repeats only what was typed after it (ADRs 1320–1324)
+
+- **Hardening batch AE done on Linux** (ADRs 1320–1324), on branch `ticket/hardening-ae`, from main f6cd33a. No new features (ADR 0711). It takes the five findings of the independent review of batch AB (Vim Replace mode). "Failed on main" means the branch's new tests were run against main's `vim/engine.rs`, `vim/insert.rs` and `editor/vim_keys.rs` (the simulator's one call adapted), and the journey step against a driver build of the same. The Vim tests cite the `:help` tags they follow, and their expected texts were checked against Vim 9.1 run as a binary (`vim -u NONE`; no Vim, Neovim, IdeaVim, Zed or VSCodeVim code was read or used). Per-class verdicts: `docs/testing/issue-mining/README.md` ("Batch AE verdicts").
+- **Fixed (the test failed on main):**
+  1. **Backspace in Replace mode after the caret moved wrote saved text over the user's** (findings 1 and 2). The stacks of replaced characters and of clusters a typed accent joined (ADR 1293) were kept across arrow keys, `<Home>`/`<End>`, `<C-o>`'s command, clicks and jumps; `<C-o>` also came back in insert mode. They are cleared wherever Replace mode starts again (and at an IDE edit before the caret), the engine's caret follows the line-ending check, and `<C-o>` comes back to Replace mode (ADR 1320). `vim::tests::hae::backspace_in_replace_mode_after_the_caret_moved_only_moves` (main: 76 of 88; `RX<Right><BS>` on `abcd` gave `Xacd`, an accent then `<Right><BS>` on `e¦abc` gave `éebc`, `a🇩¦bc` gave `a🇩🇩🇩c`, a click on the next line then `<BS>` gave `xez`); journey `vim-mode`, new step "Backspace after a move in Replace mode only moves" (main: line 6 `XYimport` became `XY mport` after Right and Backspace, in 4 of 4 runs).
+  2. **Replace mode's `<C-w>` and `<C-u>` deleted instead of putting back** (found while fixing 1): the replaced characters were gone and a later Backspace wrote a stale one over text. They now take back one Replace-mode Backspace at a time (ADR 1321). `ctrl_w_and_ctrl_u_in_replace_mode_put_back_what_was_replaced` (main: 28 of 28; `RXY<C-w>` on `xx abcd ef` gave `xx cd ef`, a Backspace after it `xxbcd ef`).
+  3. **`.` after `Ac<C-o>ud<Esc>` replaced the next line's text** (finding 3, ADR 1291's "found, not fixed"). The insert started again where the caret was before the undo, the undo's event was taken for typing, and `.` kept the command the insert began with. `<C-o>` now stops the insert as an arrow key does (its own undo step and `.` record), the insert starts again where the command left the caret at the next key, `.` after it is `i` (`R` in Replace mode), and the engine's undo and redo events no longer reach an insert session or a change (ADR 1322). `dot_after_an_insert_with_ctrl_o_repeats_only_what_was_typed_after_it` (main: 32 of 40; `wv` became `wd` and a line break; `RX<C-o>uY<Esc>j.` lost a line break; `iabc<C-o>u` undid only `c`); `dot_after_ctrl_o_never_deletes_text_the_insert_did_not_touch` (main: 242 of 648).
+- **Docs (finding 4):** `docs/alpha/vim-mode.md` says the cursor never rests inside a cluster except Replace mode's own caret after half a flag (ADR 1293), says what Backspace, `Ctrl-w` and `Ctrl-u` do in Replace mode, and drops "`Ctrl-o` splits that insert into two undo steps" (three steps are Vim's behaviour) for the end-of-line difference below. Release notes: one sentence on Replace mode and `Ctrl-o`.
+- **Kept (finding 5, ADR 1324):** on macOS the click that brings the window to the front still stops a running macro: gpui-fast-macos accepts the first mouse and nothing reads `first_mouse`, so that click moves the caret or acts like any other. Founder step added.
+- **Simulator (ADR 1323):** the simulator coalesced Backspace into the typing before it, making an undo step that changed nothing; a collapse then failed and lost text in the simulator only (gpui-base keeps typing and Backspace apart). Found by the random-keys test once its keys grew. The simulator also has a click (`Sim::click`).
+- **Fuzz extension:** the random-keys test moves the caret inside Replace sessions (`◀`: the four arrows, `<Home>`, `<End>`, `<C-o>l`, `<C-o>u`, a click) and checks that a Backspace right after leaves the text as it was (main: 32 of 384 runs failed it); it also types `<C-w>`, `<C-u>`, `RXY`, `R<C-o>l`, `Ac<C-o>ud<Esc>j.`, `RX<C-o>uY<Esc>j.` and a macro with `<C-o>x`. The oracle ran in 60 of the 384 runs.
+- **Perf:** the `vim-mode` journey, debug driver builds of main f6cd33a's engine and this branch, llvmpipe under Xvfb in `iridis-linux-run:spike`, alternating main/branch, four pairs at 1-minute load 5.1–19.1 (other agents building). The driver polls at about 96 ms. Medians (runs):
+
+  | | main f6cd33a | branch |
+  |---|---|---|
+  | `500@a` of `jk`: a key typed during it answered | 96.0 ms (80–96) | 95.9 ms (96–96) |
+  | `500@a`: the `x` typed after it landed | 282 ms (275–289) | 289 ms (274–489) |
+  | `50000@a` of `jk`: a key typed during it answered | 94.5 ms (73–100) | 92.1 ms (73–94) |
+  | `50000@a`: the `x` landed | 1.49 s (0.82–2.31) | 1.05 s (0.83–2.29) |
+  | `20000@b` of `A!`, then Esc: Esc answered | 227 ms (173–322) | 190 ms (181–265) |
+  | `300@c` of `Q6GA!<Esc>`: done | 456 ms (432–929) | 459 ms (448–899) |
+
+  The differences are within the load's spread. The new work: a flag test per key in `Vim::step` and `passthrough`, two `Vec::clear` per caret move in Replace mode, one compare per line-ending fix; a Replace-mode `<C-w>` makes one edit per cluster it takes back.
+- **Checks:**
+  - fmt; `perf check-budgets` (51, valid); xtask tests (135); `check-hot`; `check-private` (2,585 files clean); `cargo deny check`; known-limitations regenerated (the items below), then `--check`.
+  - Workspace tests without ide-ui: 1,391 passed, 0 failed, 146 ignored (as main); in one earlier run under load `xtask demo::tests::a_missing_windows_target_is_added_and_a_present_one_left` failed once and passed on its own 3 of 3 times and in the rerun (not touched here). No gated Elixir suite covers ide-ui or xtask.
+  - ide-ui in Docker: clippy with and without `--features driver`; tests 425 passed, 2 ignored (main 421); journeys 19/19 and redaction, crash cases 11/11 and redaction.
+  - `check-macos`; Windows clippy (`cargo xwin clippy --all-targets`) for ide-ui and xtask.
+- **ADRs:** 1320 (Replace mode starts again where the caret moved), 1321 (Replace mode's `<C-w>` and `<C-u>`), 1322 (`<C-o>` stops the insert; the insert starts again at the caret), 1323 (the simulator's typing and Backspace steps), 1324 (a focusing click stops a running macro). No protected files changed.
+- **Outside Vim:** the `vim-mode` journey (`xtask/src/journeys/alpha.rs`: one step). No other file outside `vim/`, `editor/vim_*.rs` and docs.
+- **V-01 open items after hardening AE** (Vim mode; batch AB's list, without "`<C-o>` splits that insert into two undo steps" (Vim's behaviour) and "`.` after an insert with `<C-o>u`" (fixed), plus three found here):
+  - **Not done:**
+    - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+    - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+    - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+    - No cursor movement inside the command line.
+    - `d%` backward from an `end` leaves part of the token.
+    - The block cursor does not show on an empty line, and covers only the first character of a ligature such as `|>` (VIM-10).
+    - No relative line numbers (VIM-10): gpui-kit draws absolute numbers only.
+    - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+    - On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
+    - With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
+    - On the command line an input method's composition is not drawn, and on macOS Enter during it runs the command.
+    - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
+    - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
+    - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
+    - A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
+    - An IDE edit that lands exactly at the cursor while typing (not before or after it) counts as typed, so `.` repeats it.
+    - An IDE edit between slices of a long run is not held; the run goes on against the edited text.
+    - The caret moved between slices of a long run by something that is not a click (a language server's answer to an earlier `gd`, the debugger stopping in this file) is where the next slice goes on.
+    - An IDE action in a macro or mapping (keymap.txt `nmap Q input::MoveDown`, `]d`) runs after the keys that follow it in the same frame, so `Q6GA!` appends where `6G` went and can now and then put a `!` on another line.
+    - `<C-o>` at the end of a line leaves the cursor after the last character, so a motion after it starts one character further right than in Vim (`Ac<C-o>hd` puts `d` before `c`).
+    - After an arrow key or `<C-o>` in Replace mode, `.` replaces as `R` does; Vim's puts the text in.
+    - In insert mode a click does not start a new undo step or `.` record (Vim's `i_<LeftMouse>` does), and during `<C-o>`'s command from Replace mode the status bar shows `(INSERT)`.
+- **Not done (batch AE):**
+  - The Mac and Windows checks are the founder's ("Vim macros and Replace mode (hardening AE)" in `docs/demo/README-macos.md`, "Vim Replace mode (hardening AE)" in `README-windows.md`).
+  - The three Vim differences above are listed, not changed: each changes what `.` or the caret does in cases that lose no text.
+  - Upstream issues worth filing (not filed; GitHub is read-only here): GPUI gives an edit event no origin and runs an action's undo synchronously while its event comes at the end of the update, so the adapter has to match events by order (as batch AB noted).

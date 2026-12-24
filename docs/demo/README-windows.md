@@ -2297,6 +2297,20 @@ Report any step that fails, with a screenshot.
    `qcQ6GA!` Esc `q`, `u`, `300@c`: the run ends after about half a second with no "Macro
    interrupted", and the file has 300 more `!`. `u` takes them all back in one step.
 
+## Vim Replace mode (hardening AE)
+
+Batch AE fixed the findings of a review of batch AB (ADRs 1320–1324). Linux runs them in
+tests and the `vim-mode` journey; the click and the input method go through Windows' own
+mouse and input code. Report any step that fails, with a screenshot.
+
+1. **Backspace after a click in Replace mode.** On a line `abcd` with a line `efgh` below,
+   `0R`, type `XY`, then click between `f` and `g` on the next line and press Backspace:
+   the caret moves left and no text changes. Type `Z`: it replaces `f`. Backspace: `f` comes
+   back. Esc, `u` takes it all back.
+2. **Replace mode with an input method, then Backspace.** Add Microsoft Pinyin (Settings →
+   Time & language → Language & region). On a line `abcdef`, `0R`, type `ni` and pick 你:
+   it replaces `a`. Backspace: `a` comes back, and nothing else changes. Esc.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

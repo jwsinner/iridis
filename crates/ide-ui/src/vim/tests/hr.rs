@@ -627,6 +627,25 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
         "⌨🇺",
         "⌨\u{301}",
         "R⌨",
+        // Hardening AE (ADRs 1320-1322): caret moves inside Replace sessions (`◀`: the move,
+        // then, in Replace mode, a Backspace that must only move; see below), Replace mode's
+        // `<C-w>` and `<C-u>`, and `<C-o>` with undo in insert and Replace mode, then `.`.
+        "◀<Right>",
+        "◀<Left>",
+        "◀<End>",
+        "◀<Home>",
+        "◀<Down>",
+        "◀<Up>",
+        "◀<C-o>l",
+        "◀<C-o>u",
+        "◀click",
+        "RXY",
+        "<C-w>",
+        "<C-u>",
+        "R<C-o>l",
+        "Ac<C-o>ud<Esc>j.",
+        "RX<C-o>uY<Esc>j.",
+        "qaiz<C-o>xy<Esc>q",
     ];
     // An IDE edit (a format, a reload, a code action), in the file's own line ending as
     // those edits arrive.
@@ -670,6 +689,32 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                     let nl = if crlf { "\r\n" } else { "\n" };
                     let (r, t) = outside(k, &s.text.to_string(), s.cursor, nl);
                     s.outside_edit(r, &t);
+                } else if let Some(mv) = k.strip_prefix('◀') {
+                    // A caret move; in Replace mode it starts a new insert point, before which
+                    // Backspace only moves (`:help ins-special-special`, ADR 1320).
+                    // Right after `<C-r>`, the move's key is the register's name instead.
+                    let replace =
+                        s.vim.mode() == Mode::Replace && (i == 0 || seq[i - 1] != "<C-r>");
+                    if mv == "click" {
+                        // A click at the start of the next line, or of the text.
+                        let t = s.text.to_string();
+                        let c = s.cursor.min(t.len());
+                        let at = t[c..].find('\n').map_or(0, |i| c + i + 1);
+                        s.click(if at >= t.len() { 0 } else { at });
+                    } else {
+                        s.keys(mv);
+                    }
+                    if replace && s.vim.mode() == Mode::Replace {
+                        let before = s.text.clone();
+                        s.keys("<BS>");
+                        if s.text != before {
+                            return Err(format!(
+                                "after key {i} {k:?}: Backspace after the move changed {:?} to {:?}",
+                                before.to_string(),
+                                s.text.to_string()
+                            ));
+                        }
+                    }
                 } else if let Some(text) = k.strip_prefix('⌨') {
                     s.commit_text(text);
                 } else if let Some(rest) = k.strip_prefix("R⌨") {
