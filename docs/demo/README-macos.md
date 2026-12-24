@@ -48,15 +48,10 @@ Elixir even when you start it from Finder. With asdf or mise it follows your pro
 
 **4. Build** (from a clone of the repository):
 
-The repository is private, so `git` needs your GitHub login. The simplest way is the
-GitHub CLI (`brew install gh`, then `gh auth login` once):
-
 ```sh
-gh repo clone jwsinner/iridis && cd iridis
+git clone https://github.com/jwsinner/iridis.git && cd iridis
 cargo xtask demo macos --smoke
 ```
-
-If you already clone over SSH, `git clone git@github.com:jwsinner/iridis.git` works too.
 
 The first build downloads crates and takes several minutes. Later builds are faster.
 `--smoke` starts the finished app once on the sample project, waits until a file is
@@ -65,9 +60,10 @@ The command stops early, with the exact fix, if Xcode, the Metal compiler or the
 toolchain is missing.
 
 Among the checks it prints, a line `WARNING privacy: the binary holds this Mac's home
-folder or user name` is expected for now: the macOS build does not yet replace your home
-folder's path in the source locations it records ([ADR 1211](../adr/1211-linux-binary-checks.md);
-the Linux package does). Please tell us if you see it, and keep the zip inside the alpha.
+folder or user name` should no longer appear: the build replaces your home folder's path in
+the source locations it records, as the Linux and Windows builds do
+([ADR 1211](../adr/1211-linux-binary-checks.md)). Please tell us if you see it, with the
+example it prints.
 
 The result is in `target/demo/`:
 

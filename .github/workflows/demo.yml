@@ -1,5 +1,6 @@
 # Builds the Windows demo package (ADR 0007) and publishes it as the `demo-latest`
-# prerelease on this private repository.
+# prerelease. GitHub Actions is off for this repository; the zip is built locally
+# (docs/demo/build-windows-locally.md).
 name: demo
 
 on:

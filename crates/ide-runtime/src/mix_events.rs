@@ -586,15 +586,15 @@ mod tests {
         // this build path.
         let key = "/tmp/claude-1000/s/780932467881/scratchpad/c10/phx/_build/dev";
         assert_eq!(base64url(&key_hash(key)), "-Jmg9DPNUNbN8Yv7Cjjlwg");
-        let dirs = subscription_dirs(Path::new("/tmp"), key, Some(1000), Some("sinner"));
+        let dirs = subscription_dirs(Path::new("/tmp"), key, Some(1000), Some("alice"));
         assert_eq!(
             dirs[0],
             Path::new("/tmp/mix_pubsub_user1000/-Jmg9DPNUNbN8Yv7Cjjlwg")
         );
-        // 1.18: base64url("sinner") = "c2lubmVy".
+        // 1.18: base64url("alice") = "YWxpY2U".
         assert_eq!(
             dirs[1],
-            Path::new("/tmp/mix_pubsub_c2lubmVy/-Jmg9DPNUNbN8Yv7Cjjlwg")
+            Path::new("/tmp/mix_pubsub_YWxpY2U/-Jmg9DPNUNbN8Yv7Cjjlwg")
         );
         assert_eq!(base64url(b"default"), "ZGVmYXVsdA");
         assert_eq!(base64url(b""), "");

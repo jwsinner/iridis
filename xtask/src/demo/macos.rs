@@ -370,6 +370,25 @@ fn build(o: &MacOpts, triple: &str) -> Res<PathBuf> {
             triple,
         ])
         .env("MACOSX_DEPLOYMENT_TARGET", MIN_MACOS);
+    // Build-machine paths → neutral ones, as the Linux and Windows builds do (ADR 1211), so
+    // the app holds no home folder or user name. The repo's cargo config sets no rustflags
+    // for these to replace.
+    let home = super::home()?;
+    let cargo_home = super::env_dir("CARGO_HOME", || Ok(home.join(".cargo")))?;
+    let rustup_home = super::env_dir("RUSTUP_HOME", || Ok(home.join(".rustup")))?;
+    let target = util::target_dir();
+    let maps = super::linux::remaps(&home, &cargo_home, &rustup_home, &root, &target);
+    let rustflags: Vec<String> = maps
+        .iter()
+        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+        .collect();
+    let cflags: Vec<String> = maps
+        .iter()
+        .map(|(from, to)| format!("-ffile-prefix-map={}={to}", from.display()))
+        .collect();
+    cmd.env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f"))
+        .env("CFLAGS", cflags.join(" "))
+        .env("CXXFLAGS", cflags.join(" "));
     if o.runtime_shaders {
         cmd.args(["--features", "macos-runtime-shaders"]);
     }
@@ -419,7 +438,8 @@ fn check_binary(exe: &Path, arch: Arch) -> Res<Vec<String>> {
         let (home, user) = super::linux::build_identity();
         let traces = super::linux::private_traces(&bytes, &home, &user);
         if !traces.is_empty() {
-            // A warning only: this build does not remap paths yet (ADR 1211).
+            // A warning only: the build remaps the paths it knows (ADR 1211); a trace here is
+            // one it missed.
             report.push(format!(
                 "WARNING privacy: the binary holds this Mac's home folder or user name \
                  ({} places, e.g. {})",
