@@ -2109,6 +2109,28 @@ with a screenshot.
    it is waiting for another Iridis to finish with the settings; a file changed by another
    program meanwhile still reloads. When the lock is free the settings file opens once, and
    it has `editor.font_size` 17 (the last zoom: 13 + 8 − 4). Ctrl+0 resets it.
+## Refresh, focus and two Expert windows (hardening V)
+
+Batch V made Refresh Project ask before it ends work, kept the focus on a file just opened
+from Go to File, and made two Experts take turns building their engine (ADRs 1230–1232).
+Linux runs these in the `new-project` journey and a gated Expert test; these need Windows.
+Report any step that fails, with a screenshot.
+
+1. **Refresh asks while a terminal works.** In a terminal tab run `ping -n 600 127.0.0.1`,
+   then Refresh Project (Command Palette). A dialog "Refresh Project?" says "Refresh
+   Project ends 1 terminal." Cancel: the ping goes on. Refresh Project again, Refresh: the
+   folder reopens and the tab is gone. With only an idle shell, Refresh Project reopens at
+   once, without a question. (On Windows the check is whether the terminal's job holds a
+   process besides the shell and console hosts.)
+2. **Refresh with the app running.** Run the project in IEx, then Refresh Project: the
+   question names "stops the IEx session". Cancel keeps IEx and its state.
+3. **Go to File after a fetch.** Add a dependency with the fetch panel, and while it
+   finishes press Ctrl+P, pick a file and type at once: the letters go into the file.
+4. **Two windows, one engine cache.** Quit Iridis, delete
+   `%LOCALAPPDATA%\expert\Cache\<version>` (Expert rebuilds it), then open two projects in
+   two windows within a few seconds of each other. The second window's status bar says
+   "Expert: waiting for another window" until the first's engine has started, then
+   "Expert: ready"; Go to Definition works in both.
 
 ## Third-party software
 

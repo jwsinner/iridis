@@ -36,6 +36,11 @@ pub(crate) trait Launch: Send + 'static {
     fn launch(&mut self) -> io::Result<Launched>;
     /// Gives download consent for the next `prepare`.
     fn grant_consent(&mut self) {}
+    /// Where this server's engine lock lives (ADR 1232): Expert's cache folder in the
+    /// server's environment. `None`: no lock.
+    fn engine_lock_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Expert, provisioned per [`ProvisionOptions`], run in the project root with the
@@ -170,6 +175,18 @@ impl Launch for ExpertLauncher {
 
     fn grant_consent(&mut self) {
         self.provision.consent = provision::DownloadConsent::Given;
+    }
+
+    fn engine_lock_dir(&self) -> Option<PathBuf> {
+        let env = &self.env;
+        let lookup = |name: &str| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .or_else(|| std::env::var_os(name))
+        };
+        crate::engine::cache_dir(&lookup)
     }
 }
 

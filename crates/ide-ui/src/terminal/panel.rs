@@ -89,7 +89,7 @@ enum TabKind {
     Git,
 }
 
-type PtySlot = Arc<Mutex<Option<PtyProcess>>>;
+pub type PtySlot = Arc<Mutex<Option<PtyProcess>>>;
 type ResSlot = Arc<Mutex<Option<Reservation>>>;
 
 struct Tab {
@@ -214,6 +214,19 @@ impl TerminalPanel {
     /// True while a tab's process runs.
     pub fn active_count(&self) -> usize {
         self.tabs.iter().filter(|t| t.exited.is_none()).count()
+    }
+
+    /// The tabs whose process still runs, for Refresh Project's question (ADR 1230): each
+    /// one's process and whether it is a shell (a shell counts as busy only while it runs a
+    /// command; a run configuration or git command always does). Starting runs count as
+    /// busy, with no process yet.
+    pub fn live_sessions(&self) -> Vec<(bool, Option<PtySlot>)> {
+        self.tabs
+            .iter()
+            .filter(|t| t.exited.is_none())
+            .map(|t| (t.kind == TabKind::Shell, Some(t.pty.clone())))
+            .chain(self.pending.iter().map(|_| (false, None)))
+            .collect()
     }
 
     /// True if there is no tab.

@@ -524,6 +524,8 @@ fn editor(a: &mut App, c: &mut Ctx) -> Res<()> {
         })?;
         // Refresh Project reopens the folder, which ends its terminals (ADRs 0192, 1084;
         // recorded in ADR 1171): the next terminal pass starts a new long-lived shell.
+        // Nothing runs here (the shells are idle, the test run is over), so it does not
+        // ask first (ADR 1230); a question would show as `dialog=true` in the timeout.
         a.wait_state("the reopened folder's terminals ended", MIN, |st| {
             tab_ids(st).is_empty()
         })?;

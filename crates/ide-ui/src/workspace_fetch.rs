@@ -509,6 +509,11 @@ impl Workspace {
     }
 
     /// Another folder: the panel and any offer go (nothing is written).
+    /// A dependency fetch is running (Refresh Project asks first; ADR 1230).
+    pub(super) fn fetch_running(&self) -> bool {
+        self.fetch.job.is_some()
+    }
+
     pub(super) fn fetch_reset(&mut self) {
         if let Some(j) = &self.fetch.job {
             j.cancel();

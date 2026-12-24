@@ -29,6 +29,25 @@ pub fn active() -> bool {
     path().is_some()
 }
 
+/// Journeys only (the driver build): with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK=1` the focus
+/// check after the editor area's view changes runs when the next file becomes active,
+/// before that file is drawn, instead of at the next frame. That is the order a loaded host
+/// gave it at random (the `new-project` journey's Go to File over the fetch panel; ADR
+/// 1231), made certain.
+#[cfg(feature = "driver")]
+pub fn late_focus_check() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("IRIDIS_JOURNEY_LATE_FOCUS_CHECK").is_some_and(|v| v == "1")
+    })
+}
+
+#[cfg(not(feature = "driver"))]
+#[inline]
+pub fn late_focus_check() -> bool {
+    false
+}
+
 /// The last notices shown in the status bar (they disappear after a few seconds; a
 /// journey that looks a moment later still sees them here).
 static NOTICES: Mutex<VecDeque<(u64, String)>> = Mutex::new(VecDeque::new());

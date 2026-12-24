@@ -86,6 +86,8 @@ struct FakeLauncher {
     cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
     /// A real process tree the session owns beside the fake connection (stop tests).
     process: Option<Arc<dyn Fn() -> ide_proc::OwnedProcess + Send + Sync>>,
+    /// The engine lock's folder (ADR 1232); `None`: no lock.
+    lock_dir: Option<PathBuf>,
 }
 
 impl Launch for FakeLauncher {
@@ -115,6 +117,10 @@ impl Launch for FakeLauncher {
             }),
         })
     }
+
+    fn engine_lock_dir(&self) -> Option<PathBuf> {
+        self.lock_dir.clone()
+    }
 }
 
 struct Harness {
@@ -134,6 +140,15 @@ fn harness_cpu(
     cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
     body: impl Fn(Conn, u32) + Send + Sync + 'static,
 ) -> Harness {
+    harness_with(opts, cpu, None, body)
+}
+
+fn harness_with(
+    opts: Options,
+    cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
+    lock_dir: Option<PathBuf>,
+    body: impl Fn(Conn, u32) + Send + Sync + 'static,
+) -> Harness {
     let log = Arc::new(Mutex::new(Vec::new()));
     let launches = Arc::new(AtomicU32::new(0));
     let root = std::env::temp_dir().join("ide-lsp-fake");
@@ -144,6 +159,7 @@ fn harness_cpu(
             log: log.clone(),
             cpu,
             process: None,
+            lock_dir,
         }),
         root.clone(),
         opts,
@@ -171,6 +187,7 @@ fn opts() -> Options {
         initialize_timeout: Duration::from_secs(5),
         waker: None,
         watchdog: crate::WatchdogPolicy::default(),
+        engine_lock: true,
     }
 }
 
@@ -1280,6 +1297,7 @@ fn stop_is_bounded_when_the_server_ignores_shutdown_and_sigterm() {
                 spawn_pid.store(p.pid(), Ordering::SeqCst);
                 p
             })),
+            lock_dir: None,
         }),
         std::env::temp_dir().join("ide-lsp-fake"),
         opts(),
@@ -1332,4 +1350,98 @@ fn stop_is_bounded_when_the_server_ignores_shutdown_and_sigterm() {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The progress Expert reports around its engine node's start (`[app] Starting engine
+/// node`), begun and ended by the fake server.
+fn engine_node_progress(c: &mut Conn, token: &str, done: bool) {
+    let value = if done {
+        json!({"kind": "end", "message": "Engine node started"})
+    } else {
+        json!({"kind": "begin", "title": "[app] Starting engine node"})
+    };
+    c.send(json!({"jsonrpc": "2.0", "method": "$/progress",
+                  "params": {"token": token, "value": value}}));
+}
+
+fn lock_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("ide-lsp-engine-lock-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// ADR 1232: two sessions on one Expert cache folder start their engines in turn. The
+/// second is not spawned (and says it waits) until the first's engine node has started.
+#[test]
+fn a_second_session_on_the_cache_folder_waits_for_the_first_engine() {
+    let dir = lock_dir("turns");
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    let first = harness_with(opts(), None, Some(dir.clone()), move |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        engine_node_progress(&mut c, "e1", false);
+        let _ = go_rx.lock().unwrap().recv_timeout(T);
+        engine_node_progress(&mut c, "e1", true);
+        while c.recv().is_some() {}
+    });
+    first.wait_ready();
+    let second = harness_with(opts(), None, Some(dir.clone()), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        while c.recv().is_some() {}
+    });
+    second.wait_for("the second session waits", |e| {
+        matches!(e, Event::EngineWaiting)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        second.launches.load(Ordering::SeqCst),
+        0,
+        "spawned while the first held the lock"
+    );
+    go_tx.send(()).unwrap();
+    second.wait_ready();
+    assert_eq!(second.launches.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR 1232: Expert's log says its engine failed: the session reports it (the status must
+/// not stay "ready"), once, and lets the lock go for the next session.
+#[test]
+fn an_engine_failure_in_the_log_is_reported_and_frees_the_lock() {
+    let dir = lock_dir("failed");
+    let first = harness_with(opts(), None, Some(dir.clone()), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        for _ in 0..2 {
+            c.send(json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {
+                "type": 1,
+                "message": "12:26:30.240 [error] Failed to start project node for app: {:shutdown, …}"
+            }}));
+        }
+        while c.recv().is_some() {}
+    });
+    first.wait_ready();
+    let e = first.wait_for("the engine failure", |e| {
+        matches!(e, Event::EngineFailed { .. })
+    });
+    let Event::EngineFailed { reason } = e else {
+        unreachable!()
+    };
+    assert!(
+        reason.contains("Failed to start project node for app"),
+        "{reason}"
+    );
+    let second = harness_with(opts(), None, Some(dir.clone()), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        while c.recv().is_some() {}
+    });
+    second.wait_ready();
+    // Reported once per process.
+    std::thread::sleep(Duration::from_millis(200));
+    let again = first
+        .events
+        .try_iter()
+        .filter(|e| matches!(e, Event::EngineFailed { .. }))
+        .count();
+    assert_eq!(again, 0);
+    let _ = std::fs::remove_dir_all(&dir);
 }

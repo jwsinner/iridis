@@ -646,6 +646,12 @@ pub(crate) fn pty_resize(master: &PtyMaster, _tree: &Tree, size: PtySize) -> io:
 
 pub(crate) fn pty_close(_master: &mut PtyMaster, _tree: &mut Tree) {}
 
+/// See [`crate::PtyProcess::runs_a_command`].
+pub(crate) fn pty_runs_a_command(master: &PtyMaster, _tree: &Tree, root: u32) -> io::Result<bool> {
+    let group = master.foreground_group()?;
+    Ok(group != 0 && group != root)
+}
+
 /// `RLIMIT_NOFILE`'s soft limit up to `want` (or the hard limit). See
 /// [`crate::raise_open_file_limit`].
 pub(crate) fn raise_open_file_limit(want: u64) -> Option<(u64, u64)> {

@@ -346,6 +346,8 @@ pub struct ProjectServices {
     crashed_at: Option<(Instant, SharedString, Duration)>,
     /// Why Expert's watchdog says it looks stuck, while it does (ADR 1082).
     stuck: Option<SharedString>,
+    /// Expert's engine failed (its log line) for the running process (ADR 1232).
+    no_engine: Option<SharedString>,
     /// The model from files (re-read before each re-probe; the file-mode fallback).
     provisional: Option<Arc<ProjectModel>>,
     /// The model shown: provisional, probed or file mode.
@@ -400,6 +402,7 @@ impl ProjectServices {
             progress: HashMap::new(),
             crashed_at: None,
             stuck: None,
+            no_engine: None,
             provisional: None,
             model: None,
             probing: false,
@@ -464,6 +467,7 @@ impl ProjectServices {
         self.semantic = false;
         self.crashed_at = None;
         self.stuck = None;
+        self.no_engine = None;
         self.progress.clear();
         self.set_expert(ExpertState::Starting, cx);
         true
@@ -481,6 +485,7 @@ impl ProjectServices {
         self.progress.clear();
         self.crashed_at = None;
         self.stuck = None;
+        self.no_engine = None;
         if let Some(mut session) = old {
             cx.background_executor()
                 .spawn(async move {
@@ -1230,6 +1235,7 @@ impl ProjectServices {
                     log::debug!("Expert: starting (attempt {attempt})");
                     self.crashed_at = None;
                     self.stuck = None;
+                    self.no_engine = None;
                     self.set_expert(ExpertState::Starting, cx);
                 }
                 Event::Status(Status::Stopped) => {
@@ -1289,6 +1295,22 @@ impl ProjectServices {
                         self.set_expert(s, cx);
                     }
                 }
+                Event::EngineWaiting => {
+                    log::info!("Expert: waiting for another window's engine start");
+                    self.expert_status = "waiting for another Expert's engine start".into();
+                    self.set_expert(ExpertState::WaitingForEngine, cx);
+                }
+                Event::EngineFailed { reason } => {
+                    log::warn!("Expert's engine failed: {reason}");
+                    self.expert_status = format!("engine failed: {reason}").into();
+                    self.no_engine = Some(reason.into());
+                    let s = self.busy_state();
+                    self.set_expert(s, cx);
+                    cx.emit(ServicesEvent::Notice(
+                        "Expert's engine did not start. Click its status item to restart it."
+                            .into(),
+                    ));
+                }
                 Event::Diagnostics(d) => cx.emit(ServicesEvent::Diagnostics(d)),
                 Event::Message { level, text } => {
                     log::info!("Expert: {text}");
@@ -1339,13 +1361,11 @@ impl ProjectServices {
 
     /// Ready, or busy with the most recent work in progress.
     fn busy_state(&self) -> ExpertState {
-        if let Some(why) = &self.stuck {
-            return ExpertState::Stuck(why.clone());
-        }
-        match self.progress.values().next() {
-            Some((t, p)) => ExpertState::Busy(t.clone(), *p),
-            None => ExpertState::Ready,
-        }
+        busy_state(
+            self.no_engine.as_ref(),
+            self.stuck.as_ref(),
+            self.progress.values().next(),
+        )
     }
 
     fn drive_probe(&mut self, cx: &mut Context<Self>) {
@@ -1474,5 +1494,55 @@ mod tests {
         let text = "# c\ndefmodule A.B do\n  def f, do: :ok\nend\n";
         assert_eq!(probe_position(text, &[]), Some(TextPos::new(1, 10)));
         assert_eq!(probe_position("x = 1\n", &[]), None);
+    }
+}
+
+/// The state of a running Expert: a failed engine first (it never says "ready" then; ADR
+/// 1232), then the watchdog's verdict, then its work in progress.
+fn busy_state(
+    no_engine: Option<&SharedString>,
+    stuck: Option<&SharedString>,
+    progress: Option<&(SharedString, Option<u32>)>,
+) -> ExpertState {
+    if let Some(why) = no_engine {
+        return ExpertState::NoEngine(why.clone());
+    }
+    if let Some(why) = stuck {
+        return ExpertState::Stuck(why.clone());
+    }
+    match progress {
+        Some((t, p)) => ExpertState::Busy(t.clone(), *p),
+        None => ExpertState::Ready,
+    }
+}
+
+#[cfg(test)]
+mod expert_state_tests {
+    use super::{ExpertState, busy_state};
+    use gpui_kit::SharedString;
+
+    #[test]
+    fn a_failed_engine_never_shows_as_ready() {
+        let why = SharedString::from("Failed to start project node for app");
+        let work = (SharedString::from("Building app"), None);
+        let s = busy_state(Some(&why), None, None);
+        assert_eq!(s, ExpertState::NoEngine(why.clone()));
+        assert_eq!(s.label().as_ref(), "Expert: engine failed. Restart?");
+        assert!(!s.accepts_requests());
+        // Over work in progress and the watchdog too.
+        let stuck = SharedString::from("no progress");
+        assert_eq!(
+            busy_state(Some(&why), Some(&stuck), Some(&work)),
+            ExpertState::NoEngine(why)
+        );
+        assert_eq!(busy_state(None, None, None), ExpertState::Ready);
+        assert_eq!(
+            busy_state(None, None, Some(&work)),
+            ExpertState::Busy("Building app".into(), None)
+        );
+        assert_eq!(
+            ExpertState::WaitingForEngine.label().as_ref(),
+            "Expert: waiting for another window"
+        );
     }
 }

@@ -64,6 +64,12 @@ pub enum ExpertState {
     },
     /// No server: provisioning, spawn or initialize failed, or it kept crashing.
     Failed(SharedString),
+    /// Another Iridis window is building or starting Expert's engine in the same cache
+    /// folder: this one starts once it is done (ADR 1232).
+    WaitingForEngine,
+    /// Expert runs, but its engine did not build or start (Expert's log line): no
+    /// definitions, completion or diagnostics until a restart (ADR 1232).
+    NoEngine(SharedString),
 }
 
 impl ExpertState {
@@ -90,6 +96,8 @@ impl ExpertState {
             .into(),
             Self::Crashed { .. } => "Expert crashed".into(),
             Self::Failed(_) => "Expert: failed".into(),
+            Self::WaitingForEngine => "Expert: waiting for another window".into(),
+            Self::NoEngine(_) => "Expert: engine failed. Restart?".into(),
         }
     }
 

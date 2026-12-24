@@ -746,6 +746,14 @@ pub(crate) fn pty_resize(_master: &PtyMaster, tree: &Tree, size: PtySize) -> io:
     }
 }
 
+/// See [`crate::PtyProcess::runs_a_command`].
+pub(crate) fn pty_runs_a_command(_master: &PtyMaster, tree: &Tree, root: u32) -> io::Result<bool> {
+    Ok(tree
+        .members()?
+        .iter()
+        .any(|m| m.pid != root && !m.console_host && !m.never_owned))
+}
+
 pub(crate) fn pty_close(_master: &mut PtyMaster, tree: &mut Tree) {
     if let Some(con) = tree.pty.take() {
         con.close_in_background();

@@ -97,6 +97,8 @@ mod phoenix_flow;
 mod readable_flow;
 #[path = "refactor/workspace_glue.rs"]
 mod refactor_flow;
+#[path = "workspace_refresh.rs"]
+mod refresh_flow;
 #[path = "workspace_remove.rs"]
 mod remove_flow;
 #[path = "workspace_runtime.rs"]
@@ -338,6 +340,9 @@ pub struct Workspace {
     first_render: bool,
     /// The editor-area view drawn last (ADR 0623: focus check when it changes).
     drawn_aux: Option<EntityId>,
+    /// Journeys only ([`crate::journey::late_focus_check`]): the focus check waiting for the
+    /// next active file, with what had focus when the view changed.
+    late_focus_check: Option<Option<FocusHandle>>,
     /// A palette command opened a dialog with a file open: when the dialog gives focus back
     /// to the workspace root, the editor takes it (ADR 0956).
     dialog_refocus: bool,
@@ -464,6 +469,9 @@ impl Workspace {
                 window,
                 |this, _, ev: &EditorsEvent, window, cx| match ev {
                     EditorsEvent::ActiveChanged => {
+                        if let Some(before) = this.late_focus_check.take() {
+                            this.refocus_if_lost(before, window, cx);
+                        }
                         this.macro_edited(window, cx);
                         this.sync_active(window, cx);
                         this.save_session(cx);
@@ -715,6 +723,7 @@ impl Workspace {
             trash: trash_flow::TrashUi::new(),
             first_render: true,
             drawn_aux: None,
+            late_focus_check: None,
             dialog_refocus: false,
             window: window.window_handle(),
             focus: cx.focus_handle(),
@@ -1475,6 +1484,28 @@ impl Workspace {
         }
     }
 
+    /// After the editor area's view changed: if the keyboard focus was left on a view no
+    /// longer drawn (or nowhere), it goes to what the editor area shows now: its view, the
+    /// active editor, or the workspace (ADRs 0623, 1231). `before`: what had focus when the
+    /// change was drawn. A handle focused since (a file just opened from Go to File, not
+    /// drawn yet) keeps it.
+    fn refocus_if_lost(
+        &mut self,
+        before: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = window.focused(cx);
+        let lost = focus_lost(
+            before.as_ref(),
+            now.as_ref().map(|f| (f, f.is_rendered(window))),
+        );
+        if lost {
+            log::debug!("focus: left on a view no longer drawn; back to the editor area");
+            self.focus_editor_area(window, cx);
+        }
+    }
+
     /// Escape in a sidebar or dock panel (ADR 1020): the keyboard goes back to what the
     /// editor area shows, the active editor or the view over it (Phoenix, the runtime, a
     /// diff…), or to the window when nothing is open.
@@ -2157,15 +2188,16 @@ impl Render for Workspace {
         let aux_now = self.aux.as_ref().map(Aux::entity_id);
         if aux_now != self.drawn_aux {
             self.drawn_aux = aux_now;
+            let before = window.focused(cx);
+            if aux_now.is_none() && crate::journey::late_focus_check() {
+                // Journeys only: the check also runs when the next file becomes active,
+                // before it is drawn (the order a loaded host can give it).
+                self.late_focus_check = Some(before.clone());
+            }
             let weak = cx.entity().downgrade();
             window.on_next_frame(move |window, cx| {
-                weak.update(cx, |this, cx| {
-                    let lost = window.focused(cx).is_none_or(|f| !f.is_rendered(window));
-                    if lost {
-                        window.focus(&this.focus.clone(), cx);
-                    }
-                })
-                .ok();
+                weak.update(cx, |this, cx| this.refocus_if_lost(before, window, cx))
+                    .ok();
             });
         }
         self.schedule_trust_dialog(window, cx);
@@ -2520,11 +2552,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &AddDependency, window, cx| this.show_packages(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &RefreshProject, window, cx| {
-                if let Some(root) = this.root.clone() {
-                    this.open_folder(root, window, cx);
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &RefreshProject, window, cx| {
+                    this.refresh_project(window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &AboutPerformance, window, cx| this.show_about(window, cx)),
             )
@@ -3104,11 +3136,43 @@ pub(crate) fn resident_memory_mib() -> Option<f64> {
     }
 }
 
+/// Whether the keyboard focus was lost when the editor area's view changed (ADRs 0623,
+/// 1231): nothing has it, or it is still on the handle that had it then (`before`) and that
+/// is no longer drawn. A handle focused since is not drawn yet only because the frame that
+/// draws it comes next: it keeps the focus.
+fn focus_lost<T: PartialEq>(before: Option<&T>, now: Option<(&T, bool)>) -> bool {
+    match now {
+        None => true,
+        Some((_, true)) => false,
+        Some((f, false)) => before == Some(f),
+    }
+}
+
 /// Whether the editor takes focus from the workspace root: a palette command opened a dialog
 /// with a file open (`pending`), the dialog has closed, no view covers the editor area and
 /// focus went back to the root, not somewhere the dialog sent it (ADR 0956).
 fn back_to_editor(pending: bool, dialog_open: bool, aux_open: bool, root_focused: bool) -> bool {
     pending && !dialog_open && !aux_open && root_focused
+}
+
+#[cfg(test)]
+mod focus_lost_tests {
+    use super::focus_lost;
+
+    #[test]
+    fn a_closing_view_never_takes_the_focus_from_an_editor_just_focused() {
+        // Go to File over the fetch panel (ADR 1231): the workspace had focus when the
+        // panel's close was drawn (1); the opened file's editor (2) took it and is drawn
+        // next frame. Main moved it back to the workspace.
+        assert!(!focus_lost(Some(&1), Some((&2, false))));
+        assert!(!focus_lost(None, Some((&2, false))));
+        // The view that had focus went away and nothing took it (ADR 0623).
+        assert!(focus_lost(Some(&3), Some((&3, false))));
+        assert!(focus_lost(Some(&3), None));
+        // Focus on something drawn is never lost.
+        assert!(!focus_lost(Some(&3), Some((&4, true))));
+        assert!(!focus_lost(Some(&3), Some((&3, true))));
+    }
 }
 
 #[cfg(test)]

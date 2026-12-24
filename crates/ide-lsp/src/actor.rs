@@ -41,6 +41,7 @@ pub(crate) struct Options {
     pub initialize_timeout: Duration,
     pub waker: Option<Waker>,
     pub watchdog: WatchdogPolicy,
+    pub engine_lock: bool,
 }
 
 impl From<&SessionConfig> for Options {
@@ -52,6 +53,7 @@ impl From<&SessionConfig> for Options {
             initialize_timeout: c.initialize_timeout,
             waker: c.waker.clone(),
             watchdog: c.watchdog,
+            engine_lock: c.engine_lock,
         }
     }
 }
@@ -228,6 +230,11 @@ struct Server {
     /// Stuck-or-looping detection for this process (ADR 1082).
     watch: Watch,
     cpu: Option<crate::launch::CpuProbe>,
+    /// Held from the spawn until the engine node has started or failed (ADR 1232), with
+    /// when it was taken. Dropped with the server.
+    engine: Option<(crate::engine::EngineLock, Instant)>,
+    /// The engine failure already reported for this process.
+    engine_failed: bool,
 }
 
 impl Server {
@@ -274,6 +281,7 @@ pub(crate) fn spawn(
                 encoding: PositionEncoding::Utf16,
                 progress: HashMap::new(),
                 priority: Priority::Normal,
+                lock_wait: None,
             }
             .run()
         })
@@ -309,6 +317,8 @@ struct Actor {
     /// Active progress tokens → title.
     progress: HashMap<String, String>,
     priority: Priority,
+    /// Waiting since then for another session's engine lock (ADR 1232).
+    lock_wait: Option<Instant>,
 }
 
 impl Actor {
@@ -451,6 +461,10 @@ impl Actor {
         if self.shared.stop.load(Ordering::Relaxed) {
             return;
         }
+        let Some(engine) = self.take_engine_lock() else {
+            self.restart_at = Some(Instant::now() + crate::engine::RETRY);
+            return;
+        };
         self.generation += 1;
         self.attempt += 1;
         let generation = self.generation;
@@ -502,11 +516,101 @@ impl Actor {
             semantic_reported: false,
             watch: Watch::new(self.opts.watchdog, Instant::now()),
             cpu,
+            engine: engine.map(|l| (l, Instant::now())),
+            engine_failed: false,
         });
         self.write_request(id, "initialize", self.initialize_params());
         self.emit(Event::Status(Status::Starting {
             attempt: self.attempt,
         }));
+    }
+
+    /// Expert's engine lock for the next spawn (ADR 1232): `Some(Some(lock))` taken,
+    /// `Some(None)` go ahead without one (off, no cache folder, an I/O error, or waited
+    /// [`crate::engine::WAIT_MAX`]), `None` another session holds it: try again shortly.
+    fn take_engine_lock(&mut self) -> Option<Option<crate::engine::EngineLock>> {
+        let dir = if self.opts.engine_lock {
+            self.launcher.engine_lock_dir()
+        } else {
+            None
+        };
+        let Some(dir) = dir else {
+            return Some(None);
+        };
+        match crate::engine::EngineLock::try_take(&dir) {
+            Ok(Some(l)) => {
+                if let Some(since) = self.lock_wait.take() {
+                    self.log(
+                        MessageLevel::Info,
+                        format!(
+                            "engine lock taken after waiting {:.1} s for another Expert's engine start",
+                            since.elapsed().as_secs_f64()
+                        ),
+                    );
+                }
+                Some(Some(l))
+            }
+            Ok(None) => {
+                let now = Instant::now();
+                let since = match self.lock_wait {
+                    Some(t) => t,
+                    None => {
+                        self.lock_wait = Some(now);
+                        self.emit(Event::EngineWaiting);
+                        now
+                    }
+                };
+                if now.duration_since(since) < crate::engine::WAIT_MAX {
+                    return None;
+                }
+                self.lock_wait = None;
+                self.log(
+                    MessageLevel::Warning,
+                    "another Expert held the engine lock too long; starting without it",
+                );
+                Some(None)
+            }
+            Err(e) => {
+                self.lock_wait = None;
+                self.log(
+                    MessageLevel::Warning,
+                    format!(
+                        "engine lock in {} not taken ({e}); starting without it",
+                        dir.display()
+                    ),
+                );
+                Some(None)
+            }
+        }
+    }
+
+    /// Lets the engine lock go (the engine started or failed, or it was held too long).
+    fn release_engine(&mut self, why: &str) {
+        if let Some(s) = &mut self.server
+            && let Some((_, at)) = s.engine.take()
+        {
+            let held = at.elapsed().as_secs_f64();
+            self.log(
+                MessageLevel::Info,
+                format!("engine lock released after {held:.1} s: {why}"),
+            );
+        }
+    }
+
+    /// An Expert message or log line (any level: Expert 0.2.6 logs these at error, and
+    /// shows "Engine build failed for …" as an error) that says its engine did not build or
+    /// start: reported once per process, and the lock goes.
+    fn check_engine_failure(&mut self, text: &str) {
+        let Some(line) = crate::engine::failure(text) else {
+            return;
+        };
+        let Some(s) = self.server.as_mut().filter(|s| !s.engine_failed) else {
+            return;
+        };
+        s.engine_failed = true;
+        let reason = line.chars().take(300).collect::<String>();
+        self.release_engine("the engine failed");
+        self.emit(Event::EngineFailed { reason });
     }
 
     fn initialize_params(&self) -> serde_json::Value {
@@ -730,6 +834,9 @@ impl Actor {
                 | Phase::Exiting { deadline } => min(deadline),
                 Phase::Ready { .. } => min(s.watch.next_check),
             }
+            if let Some((_, at)) = &s.engine {
+                min(*at + crate::engine::HOLD_MAX);
+            }
         }
         for p in self.pending.values() {
             min(p.deadline);
@@ -740,6 +847,14 @@ impl Actor {
     fn tick(&mut self, now: Instant) {
         if self.restart_at.is_some_and(|t| t <= now) && !self.stopping {
             self.start_server();
+        }
+        if self
+            .server
+            .as_ref()
+            .and_then(|s| s.engine.as_ref())
+            .is_some_and(|(_, at)| now.duration_since(*at) >= crate::engine::HOLD_MAX)
+        {
+            self.release_engine("held for the longest an engine start may take");
         }
         if let Some(s) = &self.server {
             match s.phase {
@@ -1483,7 +1598,13 @@ impl Actor {
                         done: false,
                     },
                     lsp::WorkDoneProgress::End(e) => Progress {
-                        title: self.progress.remove(&token).unwrap_or_default(),
+                        title: {
+                            let title = self.progress.remove(&token).unwrap_or_default();
+                            if crate::engine::started(&title) {
+                                self.release_engine("the engine node started");
+                            }
+                            title
+                        },
                         token,
                         message: e.message,
                         percentage: None,
@@ -1494,6 +1615,7 @@ impl Actor {
             }
             "window/logMessage" => {
                 if let Ok(p) = serde_json::from_str::<lsp::LogMessageParams>(params.get()) {
+                    self.check_engine_failure(&p.message);
                     self.emit(Event::Log {
                         level: level(p.typ),
                         text: p.message,
@@ -1502,6 +1624,7 @@ impl Actor {
             }
             "window/showMessage" => {
                 if let Ok(p) = serde_json::from_str::<lsp::ShowMessageParams>(params.get()) {
+                    self.check_engine_failure(&p.message);
                     self.emit(Event::Message {
                         level: level(p.typ),
                         text: p.message,

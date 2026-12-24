@@ -516,6 +516,37 @@ fn pty_shell_with_job_control_is_fully_stopped() {
     assert!(pty.process().live_processes().unwrap().is_empty());
 }
 
+/// Refresh Project asks first only while a terminal runs a command (ADR 1230): an idle
+/// shell's prompt is not one, a foreground `sleep` is, and after Ctrl+C the shell is idle
+/// again. A session whose root is the program itself is never "running a command".
+#[test]
+fn pty_says_when_its_shell_runs_a_command() {
+    let sup = Supervisor::new();
+    let spec = CommandSpec::new("/bin/sh").arg("-i").env("PS1", "$ ");
+    let mut pty = sup.spawn_pty(&spec, PtySize::default()).unwrap();
+    let mut out = Collector::new(pty.take_reader().unwrap());
+    let mut w = pty.writer().unwrap();
+    w.write_all(b"echo shell-up\n").unwrap();
+    let at = out.wait_for("shell-up", LONG);
+    assert!(eventually(LONG, || !pty.runs_a_command().unwrap()));
+    w.write_all(b"sleep 100\n").unwrap();
+    assert!(eventually(LONG, || pty.runs_a_command().unwrap()));
+    pty.interrupt().unwrap();
+    w.write_all(b"echo idle-$((1+2))\n").unwrap();
+    out.wait_for_from(at, "idle-3", LONG);
+    assert!(eventually(LONG, || !pty.runs_a_command().unwrap()));
+    pty.stop(StopOptions::with_grace(Duration::from_secs(2)))
+        .unwrap();
+
+    let mut bare = sup
+        .spawn_pty(&CommandSpec::new("sleep").arg("100"), PtySize::default())
+        .unwrap();
+    let _out = Collector::new(bare.take_reader().unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!bare.runs_a_command().unwrap());
+    bare.stop(StopOptions::default()).unwrap();
+}
+
 /// Child half of `pty_ctrl_c_works_when_ide_ignores_sigint`: runs with SIGINT ignored, as
 /// an IDE started by `nohup` or `cmd &` from a script does, and checks that Ctrl+C still
 /// ends `sleep` in a PTY shell and a bare PTY `sleep`. Does nothing unless started by that
