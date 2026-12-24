@@ -205,6 +205,18 @@ pub struct Tab {
     _subs: [Subscription; 1],
 }
 
+/// Files above this size ask before opening (VSC-04, ADR 1078): 64 MiB, about 2.5 million
+/// lines of code; a BEAM crash dump of a busy node is often larger.
+pub const LARGE_FILE: u64 = 64 << 20;
+
+/// Whether opening a file of `len` bytes asks first.
+pub fn too_large_to_open(len: u64) -> bool {
+    len > LARGE_FILE
+}
+
+/// The open was stopped to ask: the file is this many bytes.
+struct LargeFile(u64);
+
 /// A save in flight (VSC-01).
 struct InFlight {
     doc: DocId,
@@ -319,6 +331,8 @@ pub struct Editors {
     /// A save asked for while one was in flight: saved again, with the latest text, when it
     /// ends (coalesced: one entry per document).
     save_again: Vec<SaveAgain>,
+    /// The large file the user chose "Open Anyway" for (the next open of it skips the ask).
+    large_ok: Option<PathBuf>,
     recheck: Vec<DocId>,
     _tick: Task<()>,
     /// The language client (C-04), shared with the services.
@@ -399,7 +413,7 @@ impl Editors {
     /// No tabs. Starts the store (with recovery snapshots in the data directory) and its
     /// snapshot timer.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let store = match crate::recovery::dir() {
+        let store = match crate::recovery::instance_dir() {
             Some(dir) => DocStore::with_recovery(dir.clone()).unwrap_or_else(|e| {
                 log::warn!("recovery snapshots disabled ({}): {e}", dir.display());
                 DocStore::new()
@@ -428,6 +442,7 @@ impl Editors {
             scratch: String::new(),
             saving: Vec::new(),
             save_again: Vec::new(),
+            large_ok: None,
             recheck: Vec::new(),
             _tick: tick,
             lsp: None,
@@ -701,20 +716,61 @@ impl Editors {
             .pending_recovery
             .iter()
             .any(|r| r.path.as_deref() == Some(path.as_path()));
+        let large_ok = std::mem::take(&mut self.large_ok).is_some_and(|p| p == path);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    match load(&read_path, line) {
+                    // A huge file (an `erl_crash.dump`, a log) is read whole and copied once
+                    // more for the editor: ask first (VSC-04, ADR 1078).
+                    if !large_ok
+                        && let Ok(m) = std::fs::metadata(&read_path)
+                        && too_large_to_open(m.len())
+                    {
+                        return Err(LargeFile(m.len()));
+                    }
+                    Ok(match load(&read_path, line) {
                         // A recovered file deleted since: open it empty (saving recreates it).
                         Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => {
                             let f = LoadedFile::decode(Some(read_path.clone()), Vec::new(), None);
                             Ok(loaded(f, &read_path, line, Instant::now()))
                         }
                         r => r,
-                    }
+                    })
                 })
                 .await;
+            let result = match result {
+                Ok(r) => r,
+                Err(LargeFile(len)) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let msg = format!("{name} is {} MB.", len >> 20);
+                    let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &msg,
+                            Some(
+                                "Iridis reads a file whole into memory to edit it; a file this \
+                                 large takes a while and a lot of memory.",
+                            ),
+                            &["Open Anyway", "Cancel"],
+                            cx,
+                        )
+                    }) else {
+                        return;
+                    };
+                    if answer.await == Ok(0) {
+                        this.update_in(cx, |this, window, cx| {
+                            this.large_ok = Some(path.clone());
+                            this.open(path, line, window, cx);
+                        })
+                        .ok();
+                    }
+                    return;
+                }
+            };
             this.update_in(cx, |this, window, cx| match result {
                 Ok(loaded) => {
                     this.insert_tab(path, loaded, line, true, window, cx);
@@ -2355,6 +2411,7 @@ impl Editors {
             store.close(t.doc);
         }
         drop(store);
+        crate::recovery::release_instance_dir();
     }
 
     /// Perf driver: whether `path`'s tab has its whole-file parse (or is not Elixir).
@@ -2613,4 +2670,38 @@ fn hint(label: &'static str, keys: &'static str, cx: &App) -> impl IntoElement {
         .text_color(crate::design::colors(cx).text_muted)
         .child(label)
         .child(ui::kbd(crate::actions::shortcut_label(keys), cx))
+}
+
+#[cfg(test)]
+mod file_safety_tests {
+    use super::{LARGE_FILE, load, too_large_to_open};
+
+    /// VSC-04: only files above the threshold ask before opening.
+    #[test]
+    fn large_files_ask_before_opening() {
+        assert!(!too_large_to_open(0));
+        assert!(!too_large_to_open(LARGE_FILE));
+        assert!(too_large_to_open(LARGE_FILE + 1));
+    }
+
+    /// JB-13: a symbolic link and its target load with one real path, so the second open
+    /// finds the first tab.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_and_its_link_have_one_real_path() {
+        let d = std::env::temp_dir().join(format!("hh-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("lib")).unwrap();
+        let real = d.join("lib/real.ex");
+        std::fs::write(&real, "defmodule R do\nend\n").unwrap();
+        let link = d.join("link.ex");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let a = load(&real, None).unwrap();
+        let b = load(&link, None).unwrap();
+        let c = load(&d.join("lib/../lib/real.ex"), None).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(a.real.is_some());
+        assert_eq!(a.real, b.real);
+        assert_eq!(a.real, c.real);
+    }
 }
