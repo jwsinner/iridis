@@ -420,11 +420,15 @@ pub fn toggle_comments(lines: &str, style: CommentStyle, out: &mut String) -> us
     0
 }
 
+/// Whether the line is one whole HEEx comment: it opens with `<%!--`, and the first `--%>`
+/// after that ends the line. `<%!-- a --%> <p/> <%!-- b --%>` is two comments with markup
+/// between, not one (hardening U, ADR 1224).
 fn heex_commented(trimmed: &str) -> bool {
     let t = trimmed.trim_end();
     t.len() >= HEEX_OPEN.len() + HEEX_CLOSE.len()
         && t.starts_with(HEEX_OPEN)
-        && t.ends_with(HEEX_CLOSE)
+        && t[HEEX_OPEN.len()..].find(HEEX_CLOSE)
+            == Some(t.len() - HEEX_OPEN.len() - HEEX_CLOSE.len())
 }
 
 fn toggle_heex_comments(lines: &str, out: &mut String) -> usize {
@@ -687,6 +691,36 @@ mod tests {
         // Overlapping markers are not a comment, and their `--%>` would end one: left.
         toggle_comments("<%!--%>", CommentStyle::Heex, &mut out);
         assert_eq!(out, "<%!--%>");
+    }
+
+    /// Hardening U (ADR 1224): a line that starts with a comment and ends with another is
+    /// not one comment. Its first `--%>` ends the first, so unwrapping it as one gave
+    /// `a --%> <p>x</p> <%!-- b`, broken markup. Such a line holds a `--%>` that isn't its
+    /// end, so it is left alone, as a line with a comment inside is.
+    #[test]
+    fn two_comments_around_markup_are_not_one_comment() {
+        let mut out = String::new();
+        let line = "<%!-- a --%> <p>x</p> <%!-- b --%>";
+        let left = toggle_comments(line, CommentStyle::Heex, &mut out);
+        assert_eq!((out.as_str(), left), (line, 1));
+        // With a line to comment: that one is wrapped, the two-comment line stays.
+        let lines = format!("  {line}\r\n  <b/>");
+        let left = toggle_comments(&lines, CommentStyle::Heex, &mut out);
+        assert_eq!(
+            (out.as_str(), left),
+            (format!("  {line}\r\n  <%!-- <b/> --%>").as_str(), 1)
+        );
+        let mut back = String::new();
+        toggle_comments(&out, CommentStyle::Heex, &mut back);
+        assert_eq!(back, lines);
+        // One whole comment holding `<%!--` again (no nesting, so it ends at its end): a
+        // comment.
+        toggle_comments("<%!-- a <%!-- b --%>", CommentStyle::Heex, &mut out);
+        assert_eq!(out, "a <%!-- b");
+        // Two comments side by side, nothing between.
+        let two = "<%!-- a --%><%!-- b --%>";
+        let left = toggle_comments(two, CommentStyle::Heex, &mut out);
+        assert_eq!((out.as_str(), left), (two, 1));
     }
 
     /// ZED-06: inside a `~H` sigil the style is HEEx; the Elixir around it keeps `#`.
