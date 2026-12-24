@@ -747,7 +747,12 @@ pub(crate) fn pty_resize(_master: &PtyMaster, tree: &Tree, size: PtySize) -> io:
 }
 
 /// See [`crate::PtyProcess::runs_a_command`].
-pub(crate) fn pty_runs_a_command(_master: &PtyMaster, tree: &Tree, root: u32) -> io::Result<bool> {
+pub(crate) fn pty_runs_a_command(
+    _master: &PtyMaster,
+    tree: &Tree,
+    root: u32,
+    _program: &std::ffi::OsStr,
+) -> io::Result<bool> {
     Ok(tree
         .members()?
         .iter()

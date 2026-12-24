@@ -278,6 +278,10 @@ impl Supervisor {
                     },
                     master,
                     reader: reader.map(|inner| PtyReader { inner }),
+                    program: std::path::Path::new(&spec.program)
+                        .file_name()
+                        .map(std::ffi::OsStr::to_os_string)
+                        .unwrap_or_else(|| spec.program.clone()),
                 })
             }
             Err(e) => {
@@ -669,6 +673,9 @@ pub struct PtyProcess {
     process: OwnedProcess,
     master: sys::PtyMaster,
     reader: Option<PtyReader>,
+    /// The started program's file name (`sh` for `/bin/sh`): a root that runs another
+    /// program has `exec`ed it.
+    program: std::ffi::OsString,
 }
 
 impl std::fmt::Debug for PtyProcess {
@@ -735,13 +742,21 @@ impl PtyProcess {
     }
 
     /// Whether the session runs a program other than its root, so stopping it would end
-    /// that program too (Refresh Project asks first; ADR 1230). Unix: the terminal's
-    /// foreground process group is not the root's (a shell with job control runs a
-    /// command in its own group); one `tcgetpgrp` call. Windows: the job holds a process
-    /// besides the root and console hosts (one job query). A background job alone (`cmd &`)
-    /// does not count on Unix: the shell's prompt is in the foreground.
+    /// that program too (leaving the folder asks first; ADRs 1230, 1251). Unix: the
+    /// terminal's foreground process group is not the root's (a shell with job control
+    /// runs a command in its own group; one `tcgetpgrp`), or the tree holds a live process
+    /// besides the root (a background job `cmd &`, a command of a shell without job
+    /// control), or the root no longer runs the program it started (`exec cmd`); the tree
+    /// is one process-table scan. Windows: the job holds a process besides the root and
+    /// console hosts (one job query). A false "yes" costs a question; a false "no" ends
+    /// the user's work without one, so anything else running counts.
     pub fn runs_a_command(&self) -> io::Result<bool> {
-        sys::pty_runs_a_command(&self.master, &self.process.tree, self.process.pid())
+        sys::pty_runs_a_command(
+            &self.master,
+            &self.process.tree,
+            self.process.pid(),
+            &self.program,
+        )
     }
 
     /// Sends Ctrl+C: writes ETX (0x03) as typed input. The terminal turns it into SIGINT
