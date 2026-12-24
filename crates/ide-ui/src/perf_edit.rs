@@ -264,7 +264,7 @@ pub fn start(editors: Entity<Editors>, window: AnyWindowHandle, cx: &mut App) {
                     log::info!("perf-edit: done\n{report}");
                     cx.update(|_, cx| {
                         editors.update(cx, |e, _| e.shutdown());
-                        cx.quit();
+                        crate::system_end::quit(cx);
                     })
                     .ok();
                 })

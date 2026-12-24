@@ -58,6 +58,7 @@ mod services;
 mod settings;
 mod status;
 mod suspect;
+mod system_end;
 mod terminal;
 mod theme;
 mod toolchain_ui;
@@ -111,6 +112,10 @@ fn main() {
         );
     }
 
+    // A logout, `kill`, a container stop or the terminal closing: keep the work, then quit
+    // (ADR 1300).
+    let signals = system_end::install();
+
     let session = paths::Session::load();
     perf::mark(perf::Phase::SessionRead);
     let startup = paths::startup(args, session);
@@ -151,6 +156,8 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             perf::mark(perf::Phase::AppInit);
+            // First: its quit hook runs before the ones that stop processes.
+            system_end::init(signals, cx);
             gpui_kit::init(cx);
             languages::register();
             editor::elixir::init(cx);

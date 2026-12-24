@@ -80,7 +80,16 @@ fn quit_asking(from_os: bool, cx: &mut App) {
         crate::workspace::quit_app(cx);
         return;
     };
+    if from_os {
+        // The question must be seen (ADR 1301): Iridis may be hidden (Cmd+H), its window
+        // minimized or behind another app, and a Dock quit or a logout would then wait on
+        // a question nobody sees. Activating unhides the app.
+        cx.activate(true);
+    }
     let done = handle.update(cx, |_, window, cx| {
+        if from_os {
+            bring_forward(window);
+        }
         let ws = base::Root::read(window, cx)
             .view()
             .clone()
@@ -101,6 +110,28 @@ fn quit_asking(from_os: bool, cx: &mut App) {
     if done.is_err() {
         crate::workspace::quit_app(cx);
     }
+}
+
+/// Un-minimizes `window` and brings it to the front as the key window (ADR 1301).
+fn bring_forward(window: &mut Window) {
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    if let Ok(h) = window.window_handle()
+        && let RawWindowHandle::AppKit(h) = h.as_raw()
+    {
+        let view = h.ns_view.as_ptr().cast::<AnyObject>();
+        // SAFETY: `view` is this window's live NSView (the handle borrows the window), on
+        // the main thread; its window may be nil and is checked.
+        unsafe {
+            let w: *mut AnyObject = msg_send![view, window];
+            if !w.is_null() {
+                let mini: Bool = msg_send![w, isMiniaturized];
+                if mini.as_bool() {
+                    let _: () = msg_send![w, deminiaturize: std::ptr::null_mut::<AnyObject>()];
+                }
+            }
+        }
+    }
+    window.activate_window();
 }
 
 thread_local! {

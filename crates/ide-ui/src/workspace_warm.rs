@@ -369,7 +369,7 @@ impl Workspace {
             self.warm_driver_ready(cx);
         } else if perf::warm_driver().is_some() {
             log::error!("perf: the warm-up did not succeed; quitting without the first run");
-            cx.quit();
+            crate::system_end::quit(cx);
         }
     }
 
@@ -475,7 +475,7 @@ impl Workspace {
             }
             Err(e) => {
                 log::error!("perf: the first run was refused: {e}");
-                cx.quit();
+                crate::system_end::quit(cx);
             }
         }
     }

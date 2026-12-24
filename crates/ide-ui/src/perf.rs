@@ -155,7 +155,7 @@ pub fn reached(phase: Phase, cx: &mut gpui_kit::App) {
             "perf: {} reached; quitting (IRIDIS_TRACE_EXIT_AFTER)",
             phase.name()
         );
-        cx.quit();
+        crate::system_end::quit(cx);
     }
 }
 
@@ -188,7 +188,7 @@ pub fn first_frame(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 pub fn driver_done(cx: &mut gpui_kit::App) {
     if write_trace() {
         log::info!("perf: driver done; trace written, quitting");
-        cx.quit();
+        crate::system_end::quit(cx);
     }
 }
 
@@ -218,7 +218,7 @@ pub fn check_exit(phase: Phase, cx: &mut gpui_kit::App) {
             "perf: {} reached; quitting (IRIDIS_TRACE_EXIT_AFTER)",
             phase.name()
         );
-        cx.quit();
+        crate::system_end::quit(cx);
     }
 }
 
