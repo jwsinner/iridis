@@ -167,6 +167,50 @@ fn children(root: &Path, apps_path: &str, filter: &Lit<Vec<String>>) -> Vec<App>
         .collect()
 }
 
+/// What a `.formatter.exs` says about which files `mix format` formats, read statically
+/// (ADR 1086). `None`: the key is absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FormatterExs {
+    pub inputs: Option<Vec<String>>,
+    pub excludes: Option<Vec<String>>,
+    pub subdirectories: Option<Vec<String>>,
+}
+
+/// Reads `inputs`, `excludes` and `subdirectories` from a `.formatter.exs` whose value is
+/// a keyword list. `Err` names the first of them that is computed by code (or that the
+/// file's value is not a literal list): only evaluating the file would tell.
+pub(crate) fn formatter_exs(text: &str) -> Result<FormatterExs, String> {
+    let file = ParsedFile::new(text);
+    let src = text.as_bytes();
+    let mut cx = Cx {
+        src,
+        defs: Vec::new(),
+        attrs: Vec::new(),
+    };
+    let root = file.tree().root_node();
+    cx.collect(root);
+    let Some(value) = cx.kids(root).last().copied() else {
+        return Ok(FormatterExs::default());
+    };
+    let Some((items, true)) = cx.list(value, 0) else {
+        return Err("the file's value is computed".into());
+    };
+    let mut out = FormatterExs::default();
+    for (key, value) in items.iter().filter_map(|n| cx.pair(*n)) {
+        let slot = match key {
+            "inputs" => &mut out.inputs,
+            "excludes" => &mut out.excludes,
+            "subdirectories" => &mut out.subdirectories,
+            _ => continue,
+        };
+        match cx.paths(value) {
+            Lit::Value(Paths { list, exact: true }) => *slot = Some(list),
+            _ => return Err(format!("`{key}` is computed")),
+        }
+    }
+    Ok(out)
+}
+
 /// A statically read value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Lit<T> {

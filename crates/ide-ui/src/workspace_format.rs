@@ -17,7 +17,9 @@
 //! **On save** (Ctrl+S, setting off by default): format, apply, then save, so the file on
 //! disk is the formatted text and the save's consumers (stale tests on save, re-probe, Git)
 //! run once, on that text. If formatting fails or takes longer than [`ON_SAVE_DEADLINE`],
-//! the buffer is saved as it is and the notice says why.
+//! the buffer is saved as it is and the notice says why. A file the project's
+//! `.formatter.exs` `inputs` leave out (vendored, generated, `inputs: []`) is saved as it is
+//! (ADR 1086); Format Document still formats it, as `mix format <file>` does.
 
 use crate::design::{TypeScale as _, radius};
 use std::path::PathBuf;
@@ -82,6 +84,8 @@ impl Route {
 }
 
 enum Msg {
+    /// On save: the project's `.formatter.exs` (this one) leaves the file out.
+    Excluded(PathBuf),
     Expert(Result<Option<String>, LspError>),
     Hedge,
     Mix(Result<Formatted, FormatError>),
@@ -94,6 +98,26 @@ enum Failure {
     Changed,
     /// The formatter failed: one line, and the full output if there is one.
     Error(String, String),
+    /// On save: the project's `.formatter.exs` (this one) leaves the file out of `inputs`.
+    Excluded(PathBuf),
+}
+
+/// The `.formatter.exs` that leaves `file` out of what `mix format` formats, if one does
+/// (ADR 1086). Computed inputs (only running them would tell) format as before.
+fn excluded_by(root: &std::path::Path, file: &std::path::Path) -> Option<PathBuf> {
+    use ide_mix::format::inputs::{Verdict, check};
+    let dir = ide_mix::format::project_dir(root, file)?;
+    match check(&dir, file) {
+        Verdict::Excluded(f) => Some(f),
+        Verdict::Included => None,
+        Verdict::Unknown(why) => {
+            log::debug!(
+                "format on save: inputs of {} not read: {why}",
+                file.display()
+            );
+            None
+        }
+    }
 }
 
 impl Workspace {
@@ -283,16 +307,19 @@ impl Workspace {
 
         self.format.task = Some(cx.spawn_in(window, async move |this, cx| {
             let bg = cx.background_executor().clone();
-            let old: Arc<String> = Arc::new(
-                bg.spawn(async move {
+            // On save, a file the project's `.formatter.exs` `inputs` leave out is saved as
+            // it is (ELS-02, ADR 1086): a parse of small files, beside the copy.
+            let inputs_of = (!explicit).then(|| (token.root().to_owned(), path.clone()));
+            let (old, excluded) = bg
+                .spawn(async move {
                     let mut s = String::with_capacity(rope.len());
                     for c in rope.chunks() {
                         s.push_str(c);
                     }
-                    s
+                    (s, inputs_of.and_then(|(root, file)| excluded_by(&root, &file)))
                 })
-                .await,
-            );
+                .await;
+            let old: Arc<String> = Arc::new(old);
             let (tx, rx) = async_channel::unbounded::<Msg>();
             let t_asked = Instant::now();
             let start_mix = |tx: async_channel::Sender<Msg>| {
@@ -320,7 +347,9 @@ impl Workspace {
             // Dropped when the outcome is known: that drops Expert's ticket, which cancels
             // its request if it is still running (`Client::track`), and the timers.
             let mut waiting: Vec<Task<()>> = Vec::new();
-            if let Some(erx) = expert_rx {
+            if let Some(f) = excluded {
+                let _ = tx.try_send(Msg::Excluded(f));
+            } else if let Some(erx) = expert_rx {
                 expert_pending = true;
                 let t = tx.clone();
                 waiting.push(bg.spawn(async move {
@@ -355,6 +384,7 @@ impl Workspace {
                     break Err(Failure::Error("no formatter answered".into(), String::new()));
                 };
                 match msg {
+                    Msg::Excluded(f) => break Err(Failure::Excluded(f)),
                     Msg::Expert(Ok(Some(text))) => break Ok((Route::Expert, text)),
                     Msg::Expert(Err(LspError::Stale)) => break Err(Failure::Changed),
                     Msg::Expert(r) => {
@@ -489,6 +519,14 @@ impl Workspace {
                     }
                     Err(Failure::Changed) => {
                         "Not formatted: the file changed while it was being formatted".into()
+                    }
+                    Err(Failure::Excluded(f)) => {
+                        let f = f.file_name().map_or_else(
+                            || f.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        format!("Saved {name}, not formatted: {f} leaves it out of its inputs")
+                            .into()
                     }
                     Err(Failure::Error(line, output)) => {
                         let has_output = !output.trim().is_empty();

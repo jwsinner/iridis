@@ -14,6 +14,10 @@
 //! `.formatter.exs` or a newly fetched dependency applies at once.
 //!
 //! Trusted projects only (G9): the spawn goes through the [`TrustedProject`] token.
+//! [`inputs`] says, without running anything, whether `mix format` would format a file at
+//! all (its `.formatter.exs` `inputs`; format on save asks, ADR 1086).
+
+pub mod inputs;
 
 use std::fmt;
 use std::io;
