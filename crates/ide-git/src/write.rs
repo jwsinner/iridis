@@ -636,19 +636,57 @@ fn chunked(
 }
 
 /// Stages whole paths (new, changed and deleted files): `git add -A`.
+///
+/// The paths come from the last status, which can be a moment old: a file in it may be gone
+/// from the disk since. `git add` refuses the whole command when one path matches nothing
+/// (an untracked file deleted again: batch P's soak, Stage All just after a refactoring was
+/// undone; ADR 1173), so paths missing on disk go to `git rm --cached --ignore-unmatch`
+/// instead: a tracked one has its deletion staged, a vanished untracked one is skipped.
 pub fn stage_paths(cli: &GitCli, paths: &[BString], cancel: &Cancel) -> Result<(), GitError> {
     if paths.is_empty() {
         return Ok(());
     }
-    let args = literal(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]);
-    cli.run_ok(
-        Access::Write,
-        &args,
-        Some(&nul_paths(paths)),
-        WRITE_TIMEOUT,
-        cancel,
-    )?;
+    let (present, missing): (Vec<BString>, Vec<BString>) = paths
+        .iter()
+        .cloned()
+        .partition(|p| on_disk(cli.workdir(), p.as_bstr()));
+    if !present.is_empty() {
+        let args = literal(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+        cli.run_ok(
+            Access::Write,
+            &args,
+            Some(&nul_paths(&present)),
+            WRITE_TIMEOUT,
+            cancel,
+        )?;
+    }
+    if !missing.is_empty() {
+        let args = literal(&[
+            "rm",
+            "--cached",
+            "-q",
+            "--ignore-unmatch",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ]);
+        cli.run_ok(
+            Access::Write,
+            &args,
+            Some(&nul_paths(&missing)),
+            WRITE_TIMEOUT,
+            cancel,
+        )?;
+    }
     Ok(())
+}
+
+/// Whether `rel` (relative to the working tree) exists, a broken link included. A path
+/// that is not valid for this OS counts as present: `git add` judges it.
+fn on_disk(workdir: &Path, rel: &BStr) -> bool {
+    match rel.to_path() {
+        Ok(p) => workdir.join(p).symlink_metadata().is_ok(),
+        Err(_) => true,
+    }
 }
 
 /// Unstages whole paths (a staged rename needs both its paths): `git restore --staged`, or

@@ -383,6 +383,29 @@ unit = "MiB"
 threshold = 64.0
 note = "IDE anonymous RSS growth per hour after the warm-up (least squares), Linux only; cargo xtask soak (ADRs 0625, 1060)"
 
+[[budget]]
+metric = "soak.watches_slope"
+fixture = "phoenix-with-deps"
+os = "linux"
+unit = "count"
+threshold = 30.0
+note = "inotify watches growth per hour at cycle ends after the warm-up (least squares), both soak IDEs (the lab on a copy of library), Linux only; cargo xtask soak (ADR 1170)"
+
+[[budget]]
+metric = "soak.pty_slope"
+fixture = "phoenix-with-deps"
+os = "linux"
+unit = "count"
+threshold = 4.0
+note = "pty handles growth per hour at cycle ends after the warm-up (least squares), both soak IDEs, Linux only (ADR 1170)"
+
+[[budget]]
+metric = "soak.extra_of_a_kind"
+fixture = "phoenix-with-deps"
+unit = "count"
+threshold = 1.0
+note = "shells, BEAMs (not Expert) and Expert at a cycle's end, each above its count at the first cycle end after the warm-up, both soak IDEs (ADR 1170)"
+
 # Evaluate Selection (C-20; ADRs 0640, 0645, 0648): RuntimeClient::evaluate leaves the
 # IDE -> the decoded result (keeper made, first page of the value as a TermView). In the
 # running phoenix app (`mix phx.server` through the helper), the acceptance expression

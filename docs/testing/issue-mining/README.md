@@ -33,6 +33,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | O: follow-ups of batches L and M, and U-01 polish | JB-29 (Run Without Saving), JB-31 (cursor down), JB-25 (folders of nested repositories), ELS-10 (concurrent PLT builds) | Merged (ADRs 1160–1169); verdicts below; Mac and Windows checks in the demo READMEs |
 | Q: data-safety review (not issue-mined: nine findings of an independent review of batches H–O, named Q-1 to Q-9) | Q-1 kept tabs, Q-2 held snapshots, Q-3 failed Undo, Q-4 recovery claim, Q-5 long names, Q-6 hidden git and `index.lock`, Q-7 Windows hard links, Q-8 typing during a reload, Q-9 settings lock | Merged (ADRs 1180–1189, and 1147 from its review); verdicts below; Mac and Windows steps in the demo READMEs |
 | R: review of the text model, Vim, keyboard decoding and LSP positions | VIM-05, ZED-10, VIM-11, ZED-05, VSC-09, ZED-06, ZED-39 reopened by an independent review (13 findings) | Merged (ADRs 1190–1198); verdicts below; Mac and Windows checks in the demo READMEs |
+| P: the soak runs the whole IDE | ZED-15 (the gaps ADR 1158 listed) | Merged (ADRs 1170–1173); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -128,8 +129,16 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | ZED-37 | Covered on Linux; Windows and macOS branches now tested on Linux, more install places (ADR 1157) | `ide-nvim` `locate::tests::windows_and_macos_places` |
 | ZED-22 | Exposed (ide-fs's debounce thread woke every 100 ms), fixed (ADR 1158) | `ide-fs/tests/idle.rs::an_idle_workspace_does_not_wake_up` (main: 20 wakeups in 2 s); whole-app numbers in ADR 1158 |
 | ZED-31 | Measured, no regression (ADR 1158) | paired `edit.input` runs |
-| ZED-15 | Covered for what the soak does; its gaps listed (ADR 1158) | soak |
+| ZED-15 | Covered for what the soak did then; its gaps listed (ADR 1158). Batch P closed the gaps: see "Batch P, per class" | soak |
 | ZED-03, ZED-04, ZED-16, ZED-17, ZED-27, ZED-28, ZED-34, JB-20 | Unknown off Linux | founder checks |
+
+### Batch P, per class
+
+| Class | Verdict | Test (how it failed on main) |
+|---|---|---|
+| ZED-15 (memory and resources over a long session) | Covered on Linux for every area the soak runs (ADR 1170); allocator retention after tabs close and reloads, fixed (ADR 1172); no leak in Iridis found (ADR 1171) | the 2-hour soak (ADR 1171); `memory::tests::a_release_waits_for_quiet_but_not_for_ever` (new deadline); IME composition and multi-day runs are still Unknown |
+| ZED-15, the bell flood | Immune (the bell is one flag, `take_bell`), now soaked: 200,000 bells a cycle | soak `terminal` area |
+| Stage All after a file vanished (found by the soak) | Exposed, fixed (ADR 1173) | `ide-git/tests/writes.rs::paths_gone_since_the_status_still_stage_the_rest` (main: "fatal: pathspec 'lib/made.ex' did not match any files") |
 
 ### Batch K1, per class
 

@@ -50,16 +50,26 @@ spread is the host's load. Nothing in this batch touches the keystroke path; no 
 The soak (ADR 0625) edits, saves and undoes in a rotating file, runs and cancels tests,
 searches, goes to files and reloads the project, for hours, with Expert running. It judges
 the growth of memory, anonymous memory, handles, threads and child processes. It does
-**not** exercise:
-- terminals (long-lived shells, output floods, many tabs);
-- Vim mode, editor groups, many tabs opened and closed;
-- the debugger, the runtime views and the supervision graph, and IEx sessions;
-- generators, refactorings and the diff and blame views;
-- git operations (stage, commit, branch switches that rewrite many open files);
-- external changes in bulk (`git checkout` of another branch, `mix format` of the tree);
-- a watch limit reached, and sleep and wake.
+**not** exercise the items below. *Batch P (ADRs 1170–1173) made the soak run the whole
+IDE; each item says what covers it now.*
+- terminals (long-lived shells, output floods, many tabs): **covered**, the `terminal`
+  area (a long-lived shell, three tabs a cycle, 2.7 MB of output and 200,000 bells);
+- Vim mode, editor groups, many tabs opened and closed: **covered**, the `vim` and
+  `groups` areas (30 files a cycle across three groups);
+- the debugger, the runtime views and the supervision graph, and IEx sessions:
+  **covered**, the lab IDE's `debugger`, `runtime` and `iex` areas;
+- generators, refactorings and the diff and blame views: **covered**, the `generate`
+  area;
+- git operations (stage, commit, branch switches that rewrite many open files):
+  **covered**, the `git` area (40 files rewritten by a branch switch with 10 open);
+- external changes in bulk (`git checkout` of another branch, `mix format` of the tree):
+  **covered**, the `bulk` area (40 files rewritten from outside, then restored);
+- a watch limit reached, and sleep and wake: **still not covered**. Reaching the limit
+  means changing `fs.inotify.max_user_watches`, a system setting, and the run container
+  cannot sleep. ADR 1150's tests cover the limit; sleep and wake is a founder check.
 
-These are the places to look first if memory grows over days.
+These are the places to look first if memory grows over days. The soak now also judges
+ptys, inotify watches, and shells, BEAMs and Expert apiece (ADR 1170).
 
 ## Alternatives
 

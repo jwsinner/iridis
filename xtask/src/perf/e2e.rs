@@ -787,6 +787,12 @@ pub(crate) struct Xvfb {
 }
 
 impl Xvfb {
+    /// The server's pid (the soak samples its memory: the windows, pixmaps and glyphs the
+    /// IDE keeps in the X server; ADR 1170).
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn start() -> Res<Xvfb> {
         for n in 90..120u32 {
             let sock = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));

@@ -14,6 +14,10 @@ use super::{Aux, Workspace};
 /// length.
 const TEXT_LIMIT: usize = 256 << 10;
 
+/// Driver commands run so far and the last failure (ADR 1170).
+#[cfg(feature = "driver")]
+static DRIVER_CMDS: std::sync::Mutex<(u64, Option<String>)> = std::sync::Mutex::new((0, None));
+
 impl Workspace {
     /// Starts the probe loop when `IRIDIS_JOURNEY_STATE` is set (from `Workspace::new`).
     pub(super) fn start_journey_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -33,9 +37,11 @@ impl Workspace {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
-                let Ok(snap) =
-                    this.update_in(cx, |this, window, cx| this.journey_snapshot(window, cx))
-                else {
+                let Ok(snap) = this.update_in(cx, |this, window, cx| {
+                    #[cfg(feature = "driver")]
+                    this.journey_commands(window, cx);
+                    this.journey_snapshot(window, cx)
+                }) else {
                     return;
                 };
                 let body = snap.to_string();
@@ -57,6 +63,57 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Runs the harness's driver commands ([`crate::journey::take_commands`]; ADR 1170).
+    #[cfg(feature = "driver")]
+    fn journey_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for line in crate::journey::take_commands() {
+            let r = self.journey_command(&line, window, cx);
+            log::info!("journey: driver command {line:?}: {r:?}");
+            let mut d = DRIVER_CMDS.lock().unwrap_or_else(|e| e.into_inner());
+            d.0 += 1;
+            if let Err(e) = r {
+                d.1 = Some(format!("{line}: {e}"));
+            }
+        }
+    }
+
+    #[cfg(feature = "driver")]
+    fn journey_command(
+        &mut self,
+        line: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            // The gutter's Debug on the test marker of the cursor's line (DBG-08).
+            (Some("debug-test-at-cursor"), None) => {
+                let (path, line) = self
+                    .editors
+                    .read(cx)
+                    .cursor_line(cx)
+                    .ok_or("no active editor")?;
+                self.gutter_debug(path, line.saturating_sub(1) as usize, window, cx);
+                Ok(())
+            }
+            // A terminal tab's ×.
+            (Some("close-terminal"), Some(id)) => {
+                let id: u64 = id.parse().map_err(|_| format!("bad tab id {id:?}"))?;
+                if self.terminal.panel.update(cx, |p, cx| p.close_id(id, cx)) {
+                    Ok(())
+                } else {
+                    Err(format!("no terminal tab {id}"))
+                }
+            }
+            // The view in the editor area's close (the runtime view, a diff).
+            (Some("close-view"), None) => {
+                self.close_aux(window, cx);
+                Ok(())
+            }
+            _ => Err("unknown driver command".into()),
+        }
     }
 
     fn journey_snapshot(
@@ -202,6 +259,38 @@ impl Workspace {
             _ => None,
         };
         let changes = self.git.changes.read(cx).journey_json(cx);
+        // The soak's terminals and debugger (ADR 1170).
+        let terminal_focused = self
+            .terminal
+            .panel
+            .read(cx)
+            .focus_target(cx)
+            .contains_focused(window, cx);
+        let terminal = self.terminal.panel.read(cx).journey_json(terminal_focused);
+        let console_term_focused = self.runtime.console.read(cx).term_focused(window, cx);
+        let debug = {
+            let d = self.debug.service.read(cx);
+            let snap = &d.snap;
+            serde_json::json!({
+                "state": match &snap.state {
+                    ide_debug::model::LinkState::Attached { .. } => "attached".to_owned(),
+                    other => format!("{other:?}").to_lowercase(),
+                },
+                "breakpoints": snap.breakpoints.len(),
+                "paused": snap.paused.len(),
+                "stepping": snap.stepping.len(),
+                "execution": d.execution().map(|(f, l)| format!("{}:{l}", f.display())),
+                "test_run": d.test_run.as_ref().map(|t| t.to_string()),
+                "test_active": self.debug.test.active(),
+            })
+        };
+        #[cfg(feature = "driver")]
+        let driver_cmds = {
+            let d = DRIVER_CMDS.lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::json!({ "done": d.0, "error": d.1 })
+        };
+        #[cfg(not(feature = "driver"))]
+        let driver_cmds = serde_json::Value::Null;
         let test_results = self.tests_ui.results.read(cx).journey_json();
         let tests = self.tests_ui.service.read(cx);
         serde_json::json!({
@@ -216,6 +305,10 @@ impl Workspace {
             "run_dock": run_dock,
             "view": view,
             "changes": changes,
+            "terminal": terminal,
+            "console_term_focused": console_term_focused,
+            "debug": debug,
+            "driver_cmds": driver_cmds,
             "shown": crate::journey::shown_json(),
             "root": self.root,
             "trusted": self.trust_ui.trusted,

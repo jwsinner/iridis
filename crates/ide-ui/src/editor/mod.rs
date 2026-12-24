@@ -2392,6 +2392,8 @@ impl Editors {
                         // Edited when checked, undone since: read it now.
                         None => self.reload(ix, window, cx),
                     }
+                    // The old text and tree are freed: a branch switch reloads many (ADR 1172).
+                    crate::memory::release_soon(cx);
                     cx.emit(EditorsEvent::Notice(
                         format!("Reloaded {title}: it changed on disk").into(),
                     ));
@@ -2505,6 +2507,9 @@ impl Editors {
         // Closing deletes the document's recovery snapshot.
         self.store.close(tab.doc);
         drop(tab);
+        // Its text, syntax tree and highlights are freed: give the pages back once closing
+        // stops (ADR 1172).
+        crate::memory::release_soon(cx);
         self.active = self.focused_doc_ix();
         if self.active.is_some() {
             self.show_focused(window, cx);

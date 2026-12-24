@@ -7,13 +7,14 @@ user would see, and they also check the disk, git and the process table.
 |---|---|---|
 | `cargo xtask journeys` | Scripted user journeys (below) and a redaction scan | ~6 min |
 | `cargo xtask crash` | Kills the IDE, Expert or the app VM mid-work, restarts, checks | ~2 min |
-| `cargo xtask soak --hours 2` | Hours of edits, test runs, searches and refreshes against a leak threshold | as asked |
+| `cargo xtask soak --hours 2` | Hours of the whole IDE (editor, terminals, Vim, groups, generators, git, bulk changes, the debugger, runtime views, IEx) against leak thresholds | as asked |
 
 **Common options:**
 
 | Option | Effect |
 |---|---|
-| `--only a,b` | Run only the named journeys or cases |
+| `--only a,b` | Run only the named journeys, cases or soak areas |
+| `--skip a,b` | The soak only: run all areas but these |
 | `--exe <path>` | Skip the build. The binary must be a debug `iridis` built with `--features driver` |
 | `--no-xvfb` | Use the current display |
 | `--keep` | Keep the work directory: projects, data, logs, `state.json`, failure screenshots |
@@ -97,42 +98,99 @@ state. A failed journey also leaves `failure.png` (Linux, needs ImageMagick `imp
 
 ## The soak
 
-`cargo xtask soak --hours 2` is spec §9.1's two-hour session. Add `--minutes 25` for a
+`cargo xtask soak --hours 2` is spec §9.1's two-hour session. Add `--minutes 30` for a
 short proof.
 
-It opens phoenix-with-deps trusted and loops, about one cycle a minute:
+It runs two IDEs, each with its own Xvfb on Linux, on scratch copies (the fixtures are never
+touched):
 
-1. Edit a rotating file, save (the disk must equal the buffer), undo, save.
-2. Run that area's tests. Every third run is cancelled. Without PostgreSQL hex.pm's
-   tests fail to start, which still exercises the job queue and the results.
-3. Search the project.
-4. Every fifth cycle, Refresh Project.
+- **The main IDE** opens `phoenix-with-deps` (hex.pm's app) trusted, with Expert.
+- **The lab IDE** opens a copy of the `library` fixture with its dev-only dependencies
+  removed and one extra test (`test/soak_debug_test.exs`). It has its own cache folder
+  (`XDG_CACHE_HOME`), so its Expert builds its engine apart from the main IDE's. hex.pm's tests and app need
+  PostgreSQL, and its dev server installs esbuild and Tailwind from the network. The
+  debugger, the runtime views and IEx therefore run in the lab, offline and with no
+  database (ADR 1170).
 
-Every 30 s it samples, from outside:
+**One cycle** (about 3 minutes) runs each area once, in this order:
 
-- the IDE's RSS, open handles and threads;
-- the number and RSS of its descendants.
+| Area | IDE | What it does |
+|---|---|---|
+| `editor` | main | Edits a rotating file and saves (the disk must equal the buffer), undoes and saves. Runs that area's tests, cancelling every third run (without PostgreSQL they fail to start, which still exercises the job queue). Searches. Every fifth cycle, Refresh Project; that reopens the folder and ends its terminals, so the next pass starts a new long-lived shell. |
+| `terminal` | main | One long-lived shell answers each cycle. Three more tabs open; one prints ~2.7 MB (`seq 1 400000`). All three close again. |
+| `vim` | main | Vim mode on. Motions, a recorded macro played twice, `:s`, then undo step by step. Vim off. The file on disk is unchanged. |
+| `groups` | main | Split Right with 15 files, Split Down with 15 more. Tabs move between groups and close, and the groups are joined again. |
+| `generate` | main | A migration previewed, applied and undone. A module renamed across the project and undone. The diff view opened and closed. Blame toggled on and off. |
+| `git` | main | Stage and commit a change to `SOAK.md`. With 10 files open, switch to a branch that rewrites 40 files, and back. No tab may be left dirty. |
+| `bulk` | main | With 10 files open, 40 files are rewritten from outside (half replaced by rename, half in place), then restored by `git checkout`. |
+| `debugger` | lab | A breakpoint, Debug on a test, Step Over, Continue, Stop. |
+| `runtime` | lab | Run the app; the runtime view's tree, the supervision graph, Refresh, close; Stop App. |
+| `iex` | lab | Run in IEx, evaluate an expression that writes a file, Stop App. |
 
-The samples go to `samples.csv`. After a warm-up (20 % of the run, at least 5 minutes on
-a full run), it fits least-squares slopes and judges them against these thresholds
-(ADR 0625):
+`--only a,b` runs only the named areas; `--skip a,b` runs all but those. Without a lab
+area, the lab IDE is not started. An area that fails fails the run, and the report names
+the area and the cycle.
 
-| Series | Threshold |
-|---|---|
-| IDE RSS | ≤ 64 MiB/h |
-| IDE anonymous RSS (Linux; informational on macOS) | ≤ 64 MiB/h (ADR 1060) |
-| IDE open handles | ≤ 30 /h |
-| IDE threads | ≤ 10 /h |
-| Descendant processes at a cycle's end | ≤ warm-up count + 2 |
+Some steps use commands the driver build alone takes: Debug on the test at the cursor,
+closing a terminal tab by id, and closing the aux view. The harness writes them to
+`state.json.cmd`, and the probe runs them on the UI thread. Everything else goes through
+the GUI.
+
+**Samples.** Every 30 s a sampler thread reads both IDEs from outside:
+
+- RSS, anonymous RSS and the live heap (glibc);
+- open handles by kind: ptys, pipes, sockets, inotify, GPU devices, other anonymous, files;
+- inotify watches (from `fdinfo`);
+- threads by name, with trailing digits folded (`llvmpipe-0` to `llvmpipe-15` count as `llvmpipe-#`);
+- descendants by kind (shells, Expert, other BEAMs, git, other) and their memory;
+- anonymous memory by kind of mapping (`smaps`, below);
+- the memory of the IDE's own X server, for window resources (windows, presented
+  images, shared memory). Under Xvfb the renderer runs on Mesa's software driver inside
+  Iridis, so GPU textures and buffers are in Iridis's own anonymous memory.
+
+They go to `samples.csv` (main) and `samples-lab.csv`, with the area running at the time.
+Around each area the driving thread takes the same readings, after 15 s for children to
+be reaped, into `areas.csv`. Each cycle ends with 20 s idle and one more reading into
+`cycles.csv`.
+
+**Judged.** After a warm-up (20 % of the run, at least 5 minutes on a run of an hour or
+more), the soak fits least-squares slopes and judges them against these thresholds. Growth
+that settles, such as caches filling, therefore passes. Both IDEs are judged. Memory,
+handles and threads are judged on the 30 s samples. Watches and ptys are judged on the
+cycle-end readings, because a terminal pass holds a pty per open tab and a sample can land
+in one. A run with fewer than 3 cycle ends after the warm-up uses the samples instead.
+
+| Series | Threshold | Since |
+|---|---|---|
+| IDE RSS | ≤ 64 MiB/h | ADR 0625 |
+| IDE anonymous RSS (Linux; informational on macOS) | ≤ 64 MiB/h | ADR 1060 |
+| IDE open handles | ≤ 30 /h | ADR 0625 |
+| IDE threads | ≤ 10 /h | ADR 0625 |
+| inotify watches at cycle ends (Linux) | ≤ 30 /h | ADR 1170 |
+| pty handles at cycle ends (Linux) | ≤ 4 /h | ADR 1170 |
+| Descendant processes at a cycle's end | ≤ count at the first cycle end after the warm-up + 2 | ADR 0625 |
+| Shells, BEAMs and Expert at a cycle's end, each | ≤ its count then + 1 | ADR 1170 |
 
 The run also fails on:
 
 - a lost edit;
+- an area that failed;
 - a crash;
 - a failed quit;
 - owned processes left behind;
 - a dirty `git status` at the end;
 - a canary hit.
+
+**Informational** in the report:
+
+- each area's mean change per pass (anonymous memory, handles, ptys, watches, threads,
+  children) and the slopes of the readings taken after it;
+- the slopes of the second half of the run;
+- per hour, on a run of more than an hour;
+- the smaps kinds;
+- the thread names whose count grew.
+
+An area whose own readings rise pass after pass is the first place to look.
 
 **Full length.** On an idle machine:
 

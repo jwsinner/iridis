@@ -28,8 +28,10 @@ pub mod flows;
 pub mod hexrepo;
 pub mod procs;
 pub mod redact;
+pub mod resources;
 pub mod smaps;
 pub mod soak;
+pub mod soak_areas;
 pub mod text_model;
 pub mod trash;
 
@@ -45,8 +47,10 @@ use app::AppSpec;
 
 /// Options shared by the three commands.
 pub struct Opts {
-    /// Only these journeys or crash cases (all when empty).
+    /// Only these journeys or crash cases, or the soak's areas (all when empty).
     pub only: Vec<String>,
+    /// The soak's areas to leave out (ADR 1170).
+    pub skip: Vec<String>,
     /// A prebuilt app (debug, `--features driver`).
     pub exe: Option<PathBuf>,
     /// Never start Xvfb.
@@ -103,6 +107,11 @@ impl Env {
             hex: None,
             canaries: redact::Canaries::new(),
         })
+    }
+
+    /// Our private Xvfb's pid, when one was started (ADR 1170).
+    pub fn xvfb_pid(&self) -> Option<u32> {
+        self._xvfb.as_ref().map(Xvfb::pid)
     }
 
     /// The local Hex repository (built on first use).

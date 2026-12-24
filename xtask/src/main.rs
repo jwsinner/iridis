@@ -272,6 +272,8 @@ const USAGE: &str = "usage: cargo xtask <command>
   journeys [opts]            scripted GUI journeys (F-03a; docs/testing/journeys-and-soak.md)
   crash [opts]               crash recovery: kill the IDE/Expert/helper mid-work, restart, check
   soak [opts]                long run with a leak threshold (--hours <n> | --minutes <n>; default 2 h)
+      --only <area>[,<area>…] | --skip <area>[,<area>…]   the soak's areas (ADR 1170):
+                             editor terminal vim groups generate git bulk debugger runtime iex
       --only <name>[,<name>…]  --exe <debug iridis built with --features driver>
       --no-xvfb  --keep (keep projects and data)  --work <dir>
   perf check-budgets         validate perf/budgets.toml
@@ -515,8 +517,20 @@ fn journeys_cmd(mut a: Args, which: &str) -> Res<()> {
             .map_err(|_| format!("--minutes: bad number {m:?}"))?,
         (None, None) => 120.0,
     };
+    let skip: Vec<String> = a
+        .values("--skip")?
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if !skip.is_empty() && which != "soak" {
+        return Err("--skip is for the soak's areas".into());
+    }
     let opts = journeys::Opts {
         only,
+        skip,
         exe: a.value("--exe")?.map(PathBuf::from),
         no_xvfb: a.flag("--no-xvfb"),
         keep: a.flag("--keep"),

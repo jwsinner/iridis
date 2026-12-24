@@ -144,7 +144,8 @@ before `mix deps.clean --unused`.
   line-ending setting, and the gutter marks the same lines `git diff` shows. If a crashed git left `.git/index.lock` behind, the error says so,
   and Git: Remove Stale Index Lock clears it once no git is running. On a network drive, in
   WSL, with a dev container, or when Iridis itself runs in a Flatpak or a container, a git
-  Iridis can't see might hold the lock, so it keeps it and tells you which file to delete.
+  Iridis can't see might hold the lock, so it keeps it and tells you which file to delete. Stage All works when
+  a listed file was deleted a moment before.
 - **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or
   `editor.vim on` in settings. Normal, insert, visual and replace modes; motions,
   operators, counts, dot-repeat, registers, macros, marks, `/` search and `:s`; Elixir
