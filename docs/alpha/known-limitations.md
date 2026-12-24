@@ -41,6 +41,20 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ## Open items by feature
 
+### Language features [C-04]
+
+- Completion returns nothing when a non-ASCII character comes earlier on the line ([expert-lsp/expert#1068](https://github.com/expert-lsp/expert/issues/1068), fixed upstream in [#1069](https://github.com/expert-lsp/expert/pull/1069), not yet in a stable release).
+- Hover can fail in HEEx comments that mix alphabets ([expert-lsp/expert#1021](https://github.com/expert-lsp/expert/issues/1021)).
+- Expert offers no Hex package or version completion in `mix.exs`: it is kept off the network so that it cannot change `mix.lock` ([expert-lsp/expert#1066](https://github.com/expert-lsp/expert/issues/1066), fixed upstream in [PR 1067](https://github.com/expert-lsp/expert/pull/1067), not yet in a stable release).
+- Expert does not fetch dependencies: with unfetched dependencies it reports Mix's "unchecked dependencies" until you run Mix: Get Dependencies.
+- An engine start that times out leaves Expert's progress running for good ([expert-lsp/expert#1057](https://github.com/expert-lsp/expert/issues/1057)), and an incomplete `else do:` can send the indexer into a compile loop ([#1032](https://github.com/expert-lsp/expert/issues/1032)). Iridis now says "Expert looks stuck. Restart?" but cannot fix either.
+- A Mix project four or more levels below the opened folder is not offered; open it with Open Folder….
+
+### Formatting [C-07]
+
+- Format on save reads `.formatter.exs` without running it: a computed `inputs` (built with `Path.wildcard`, say) formats every file on save, as before.
+- Formatter plugins that change words (Styler's rewrites) make Expert's edits look out of sync: those files are formatted by `mix format` instead, a little slower.
+
 ### Debugger polish from DBG-05/07/10 [DBG-13]
 
 - In a short Watches panel, the empty state and the rows overlap the input. This was there before DBG-13.

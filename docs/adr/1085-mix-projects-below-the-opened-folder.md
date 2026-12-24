@@ -51,7 +51,7 @@ On main, Iridis had three problems here:
   the layouts reported.
 
 ## Consequences
-- A project four or more levels down is not offered. The user opens it with File › Open.
+- A project four or more levels down is not offered. The user opens it with Open Folder….
 - A folder of scripts beside a Mix project below gets no Expert until the user opens the
   project. Formatting through `mix format` and editing still work.
 - Tests:
