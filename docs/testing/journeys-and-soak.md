@@ -78,6 +78,8 @@ state. A failed journey also leaves `failure.png` (Linux, needs ImageMagick `imp
 | `credo` | lint_demo with deps from the Hex cache; save; Apply Suggested Fix; undo; delete the line; Run Credo | IoInspect in Problems at its line; the status names Credo's result; the fix inserts the disable comment and one undo removes it; the entry goes with the line; the project run ends with no issues |
 | `phoenix-view` | phoenix fixture, untrusted then trusted; Show Routes; filter; click a route; F12 on `<.header>`; an undefined attribute; Show Schemas; Roll Back One…; Cancel | routes from the source; the click opens the action; F12 opens `def header`; the attribute warning under Phoenix and gone after undo; the schema listed; the confirmation names `mix ecto.rollback --step 1` and Cancel runs nothing |
 | `go-to-suspect` | library fixture plus O-02's corpus files; Run Tests in Current File; F4; Run in IEx; delete an `end`; save; Recompile in IEx; F4; Enter; Apply; undo; redo | the FunctionClauseError card: certain, both clauses, Add a clause; the "Recompile failed" banner; Insert `end` first; the preview leaves the file alone; Apply restores it; one undo and one redo |
+| `reload-keeps-undo` | library fixture; the cursor on `subtract`; another program writes three header lines and changes line 3; Ctrl+Z; redo; type and undo; unsaved text; `touch`; the same bytes through a rename | the reload is one edit and the cursor stays on its code (three lines down); undo brings the old text back, dirty; redo is clean again, by content (ZED-44); a touch and an identical rewrite show no banner and keep the text (ZED-26; ADR 1110) |
+| `crlf-line-endings` | library fixture with `money.ex` made CRLF; Enter; two lines copied from LF `account.ex` and pasted; Vim `o`, `O`, `A`, `J`, `yyp`; save | the saved file has no bare LF and holds each change with CRLF (ADR 1112) |
 | `redaction` | scans every run's data directory and logs; the alpha journeys also read their views' text from the probe | no seeded canary anywhere (ADR 0624); no environment canary in Problems, the suspect card, CHANGES or the console (ADR 0954) |
 
 ## Crash cases
@@ -85,6 +87,7 @@ state. A failed journey also leaves `failure.png` (Linux, needs ImageMagick `imp
 | Case | Kill | Then |
 |---|---|---|
 | `mid-edit` | the IDE, 2.5 s after unsaved typing (the fixture's dependencies fetched first, offline, so Expert writes no `mix.lock` of its own; ADR 0959) | project unchanged; all owned processes reaped; the restart offers Restore; the text comes back unsaved; Save writes it |
+| `mid-edit-changed-on-disk` | the IDE, 2.5 s after unsaved typing; then another program adds a line to the file | Restore brings the text back with the changed-on-disk banner and a notice saying so; the file is not written; Keep mine and Save write the restored text (VSC-17; ADR 1115) |
 | `kill-expert` | Expert, while text is unsaved | text intact; Expert restarts with a new pid and is ready; Save works |
 | `kill-runtime-vm` | the app's `beam.smp`, which hosts the runtime helper | the run shows it exited; Run attaches again; Stop leaves nothing |
 | `mid-generate` | the IDE while `mix phx.gen.live` runs in the scratch copy | project byte-identical; reaped; after a restart Preview runs again and Apply writes the files |

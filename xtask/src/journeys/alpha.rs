@@ -29,6 +29,9 @@
 //!   for the save in flight, asks nothing, exits; the link's target has the last text, the
 //!   link is still a link and no temporary file is left.
 //!
+//! - `reload-keeps-undo` and `crlf-line-endings` (hardening batch K1, ADRs 1110–1112): see
+//!   [`super::text_model`].
+//!
 //! Crash cases for the same features are in [`crash_cases`]: a commit killed while its
 //! pre-commit hook runs, and a Credo run killed mid-run.
 
@@ -60,6 +63,8 @@ pub const NAMES: &[&str] = &[
     "go-to-suspect",
     "trash-undo",
     "save-then-quit",
+    "reload-keeps-undo",
+    "crlf-line-endings",
 ];
 
 /// Runs journey `name` (one of [`NAMES`]).
@@ -81,6 +86,8 @@ pub fn run_one(
         "go-to-suspect" => go_to_suspect(env, steps, notes),
         "trash-undo" => super::trash::trash_undo(env, steps, notes),
         "save-then-quit" => save_then_quit(env, steps, notes),
+        "reload-keeps-undo" => super::text_model::reload_keeps_undo(env, steps, notes),
+        "crlf-line-endings" => super::text_model::crlf_line_endings(env, steps, notes),
         _ => Err(format!("no journey {name}")),
     }
 }
@@ -110,7 +117,7 @@ pub(super) fn drive(
 }
 
 /// Types `keys` one driver `type` per character (Vim's normal mode reads each keystroke).
-fn vim_keys(a: &mut App, keys: &str) -> Res<()> {
+pub(super) fn vim_keys(a: &mut App, keys: &str) -> Res<()> {
     a.step(&format!("vim keys: {keys}"));
     for c in keys.chars() {
         a.ok(&format!("type {c}"))?;
@@ -158,7 +165,7 @@ fn cursor(a: &App) -> (u64, u64) {
 
 /// Types an Ex or search command line (`:5`, `/defmodule`), waits until the command line
 /// shows it, then presses Enter.
-fn vim_cmd(a: &mut App, line: &str) -> Res<()> {
+pub(super) fn vim_cmd(a: &mut App, line: &str) -> Res<()> {
     vim_keys(a, line)?;
     let want = line.to_owned();
     a.wait_state(&format!("the command line shows {line}"), MIN, move |st| {
@@ -168,7 +175,7 @@ fn vim_cmd(a: &mut App, line: &str) -> Res<()> {
 }
 
 /// Waits for Vim's status bar badge to read `mode`.
-fn wait_vim(a: &mut App, mode: &'static str) -> Res<Value> {
+pub(super) fn wait_vim(a: &mut App, mode: &'static str) -> Res<Value> {
     a.wait_state(&format!("Vim mode {mode}"), MIN, move |st| {
         st["status"]["vim"] == mode
     })

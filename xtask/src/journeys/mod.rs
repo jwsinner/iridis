@@ -30,6 +30,7 @@ pub mod procs;
 pub mod redact;
 pub mod smaps;
 pub mod soak;
+pub mod text_model;
 pub mod trash;
 
 use std::path::{Path, PathBuf};
