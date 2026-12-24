@@ -140,8 +140,7 @@ pub fn reload_keeps_undo(
             .and_then(|f| f.set_modified(SystemTime::now() + Duration::from_secs(5)))
             .map_err(|e| e.to_string())?;
         let st = settle(a)?;
-        if st["active"]["conflict"] != Value::Bool(false) || !active_text(&st).contains(" # mine")
-        {
+        if st["active"]["conflict"] != Value::Bool(false) || !active_text(&st).contains(" # mine") {
             return Err(format!(
                 "a touch read as a change: conflict {} notice {:?}",
                 st["active"]["conflict"], st["status"]["notice"]
@@ -173,6 +172,9 @@ pub fn reload_keeps_undo(
         Ok(())
     })
 }
+
+/// The line `O`, `A`, `o`, `J` make (twice after `yyp`), indented as `o` indents it.
+const VIM_LINE: &str = "# vim O # A # vim o\r\n";
 
 /// The bare LFs (`\n` without `\r`) in `t`.
 fn bare_lf(t: &str) -> usize {
@@ -261,8 +263,7 @@ pub fn crlf_line_endings(
         vim_keys(a, "J")?;
         vim_keys(a, "yyp")?;
         a.wait_state("the Vim changes are in", MIN, |st| {
-            let t = active_text(st);
-            t.contains("# vim O # A # vim o\r\n# vim O # A # vim o\r\n")
+            active_text(st).matches(VIM_LINE).count() == 2
         })?;
         a.palette("Toggle Vim Mode")?;
         a.frames(2)?;
@@ -281,16 +282,17 @@ pub fn crlf_line_endings(
                 .zip(disk.split_inclusive('\n'))
                 .find(|(_, raw)| !raw.ends_with("\r\n") && raw.ends_with('\n'))
                 .map(|(l, _)| l.to_owned());
-            return Err(format!("{bare} bare LF in the saved file; first: {first:?}"));
+            return Err(format!(
+                "{bare} bare LF in the saved file; first: {first:?}"
+            ));
         }
-        for want in [
-            "# after Enter\r\n".to_owned(),
-            format!("{c0}\r\n{c1}\r\n"),
-            "# vim O # A # vim o\r\n# vim O # A # vim o\r\n".to_owned(),
-        ] {
+        for want in ["# after Enter\r\n".to_owned(), format!("{c0}\r\n{c1}\r\n")] {
             if !disk.contains(&want) {
                 return Err(format!("the saved file lacks {want:?}"));
             }
+        }
+        if disk.matches(VIM_LINE).count() != 2 {
+            return Err(format!("the saved file lacks two {VIM_LINE:?}"));
         }
         Ok(())
     })

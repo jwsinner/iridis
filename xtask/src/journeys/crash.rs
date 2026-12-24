@@ -321,14 +321,18 @@ fn mid_edit_changed_on_disk(
         b.wait_find("id:recovery-restore", MIN)?;
         b.click_id("recovery-restore")?;
         let m = marker.to_owned();
-        let st = b.wait_state("restored, with the changed-on-disk banner", MIN, move |st| {
-            st["active"]["path"]
-                .as_str()
-                .is_some_and(|p| p.ends_with("money.ex"))
-                && st["active"]["dirty"] == Value::Bool(true)
-                && active_text(st).contains(&m)
-                && st["active"]["conflict"] == Value::Bool(true)
-        })?;
+        let st = b.wait_state(
+            "restored, with the changed-on-disk banner",
+            MIN,
+            move |st| {
+                st["active"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("money.ex"))
+                    && st["active"]["dirty"] == Value::Bool(true)
+                    && active_text(st).contains(&m)
+                    && st["active"]["conflict"] == Value::Bool(true)
+            },
+        )?;
         notes.push(format!("notice: {:?}", st["status"]["notice"]));
         if !st["status"]["notice"]
             .as_str()
