@@ -166,6 +166,17 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | JB-25 (folders of nested repositories) | Exposed (`.worktrees/b` where git lists `.worktrees/`), fixed (ADR 1162) | `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` |
 | ELS-10 (concurrent PLT builds) | Exposed (two first runs built the shared PLTs at once, into the same files), fixed for Iridis's own runs (ADR 1163); a terminal `mix dialyzer` is not covered | `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on`; gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once` |
 
+### Batch S verdicts (review of batch Q)
+Every finding was verified first and each was Exposed; each test below failed on main (main's code with only this branch's test hooks where the test needs them).
+
+| Finding | Verdict after batch S | Test |
+|---|---|---|
+| S-1 (a killed Credo run leaves `erl_crash.dump` in the project) | Exposed, cause found: not the kill order but the IDE's death closing the VM's output pipes before the reaper's SIGTERM lands; fixed for Iridis's tool VMs (ADR 1200) | crash case `mid-credo` under load (main 11 of 20 failed, branch 0 of 22); `jobs::tests::unix::tool_jobs_write_no_crash_dump_and_test_runs_keep_the_default` (main: `Task("credo")` had no `ERL_CRASH_DUMP_SECONDS`); gated `ide-mix/tests/lint.rs::credo_whose_output_closes_leaves_no_crash_dump` |
+| S-2 (Open Settings blocks the UI thread on `settings.lock`) | Exposed, fixed (ADR 1201) | journey `reload-keeps-undo` step 8 (main: "the window stopped answering while another holder had the settings lock (10381 ms)") |
+| S-3 (a reload older than a save puts stale text in the buffer, clean) | Exposed, fixed (ADR 1204) | journey `reload-keeps-undo` step 9 (without the fix: "the buffer is not the saved file: dirty false, has the other program's line true, has the saved line false") |
+| S-4 (a held snapshot replaced where hard links are not supported) | Exposed, fixed (ADR 1203) | `recovery::tests::without_hard_links_a_held_snapshot_taken_meanwhile_is_not_replaced` (main: "the other triage's snapshot was replaced") |
+| S-5 (WSL, VirtualBox shared folders and WSL 1 drvfs not seen as places with unseen programs) | Exposed, fixed (ADR 1202); WSL 1 drvfs is covered by the WSL check | `unseen::tests::wsl_is_a_place_with_unseen_programs`, `unseen::tests::virtualbox_shared_folders_are_shared` (main: "WSL_DISTRO_NAME: not detected", `vboxsf` unknown); Windows-with-WSL founder check |
+
 ### Batch Q verdicts
 Every finding was verified first: each was Exposed, and each test below failed on main (main's code swapped back for the run where the test needs this branch's hooks).
 

@@ -279,7 +279,7 @@ pub fn fetch_installed_docs(
         return Err(DocsError::Untrusted);
     }
     let elixir = toolchain
-        .command(ToolKind::Elixir)
+        .tool_command(ToolKind::Elixir)
         .ok_or(DocsError::NoElixir)?;
     let out = std::env::temp_dir().join(format!(
         "iridis-hex-docs-{}-{}.json",

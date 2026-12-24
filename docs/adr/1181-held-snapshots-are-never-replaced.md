@@ -1,6 +1,6 @@
 # 1181 — A held recovery snapshot is never replaced: each text gets its own name, and the newest of a file is offered first
 
-**Status:** accepted
+**Status:** accepted; amended by ADR 1203 (without hard links the snapshot is copied into a new file, never renamed)
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch Q, under spec §13.0 · **Tickets:** hardening Q (finding 2) · **Related:** ADRs 0123, 0152, 1075, 1115
 
 ## Context

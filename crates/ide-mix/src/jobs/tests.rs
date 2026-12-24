@@ -1140,4 +1140,45 @@ exit 0
         assert!(ra.stopped <= rw.started.unwrap());
         assert!(rw.stopped <= ru.started.unwrap());
     }
+
+    /// Hardening S (ADR 1200): Iridis's own Mix jobs (Credo, Dialyzer, compiles, deps,
+    /// format) run with `ERL_CRASH_DUMP_SECONDS=0`, so a VM whose output pipes close when
+    /// Iridis dies writes no `erl_crash.dump` into the project; a test run (the user's code)
+    /// keeps OTP's default, and a value the user set wins. On main the Credo job had none.
+    #[test]
+    fn tool_jobs_write_no_crash_dump_and_test_runs_keep_the_default() {
+        let fx = fixture("jobs-crash-dump");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let seconds = |req: JobRequest| {
+            let job = q.prepare(&fx.token, &fx.tc, &req, true).unwrap();
+            job.spec
+                .unwrap()
+                .get_env("ERL_CRASH_DUMP_SECONDS")
+                .map(|v| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let zero = Some(Some("0".to_owned()));
+        for kind in [
+            JobKind::Task("credo".into()),
+            JobKind::Task("dialyzer".into()),
+            JobKind::Compile,
+            JobKind::DepsGet,
+            JobKind::DepsCompile,
+            JobKind::Format,
+        ] {
+            let what = format!("{kind:?}");
+            assert_eq!(seconds(JobRequest::new(kind, &fx.project)), zero, "{what}");
+        }
+        if std::env::var_os("ERL_CRASH_DUMP").is_none()
+            && std::env::var_os("ERL_CRASH_DUMP_SECONDS").is_none()
+        {
+            assert_eq!(seconds(JobRequest::new(JobKind::Test, &fx.project)), None);
+        }
+        // The user's own choice, on the job, is kept.
+        let mine = JobRequest::new(JobKind::Task("credo".into()), &fx.project)
+            .env("ERL_CRASH_DUMP", "/elsewhere/dump");
+        assert_eq!(seconds(mine), None);
+        let mine =
+            JobRequest::new(JobKind::Compile, &fx.project).env("ERL_CRASH_DUMP_SECONDS", "30");
+        assert_eq!(seconds(mine), Some(Some("30".to_owned())));
+    }
 }

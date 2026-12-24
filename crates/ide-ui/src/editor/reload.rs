@@ -51,23 +51,32 @@ pub(super) struct Reread {
 /// Reads `path` and plans the edit from the buffer's text `rope` (the document at `base`).
 /// Blocking: run it off the UI thread.
 pub(super) fn reread(path: &Path, base: Version, rope: Rope) -> std::io::Result<Reread> {
-    journey_gate();
     let file = LoadedFile::read(path)?;
+    journey_gate();
     Ok(plan(file, base, &rope))
 }
 
 /// Journeys only (the driver build): while the file named by `IRIDIS_JOURNEY_RELOAD_GATE`
-/// exists, a reread waits (at most 30 s), so a journey can type while a reload reads
-/// (`reload-keeps-undo` step 7, ADR 1187).
+/// exists, a reread that has read the file waits (at most 30 s) before it is planned and
+/// applied, and says so with `<gate>.held`, so a journey can type, or type and save, while
+/// a reload reads (`reload-keeps-undo` steps 7 and 9, ADRs 1187 and 1204).
 #[cfg(feature = "driver")]
 fn journey_gate() {
     let Some(gate) = std::env::var_os("IRIDIS_JOURNEY_RELOAD_GATE") else {
         return;
     };
+    let gate = Path::new(&gate);
+    if !gate.exists() {
+        return;
+    }
+    let mut held = gate.as_os_str().to_owned();
+    held.push(".held");
+    let _ = std::fs::write(&held, "");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while Path::new(&gate).exists() && std::time::Instant::now() < until {
+    while gate.exists() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let _ = std::fs::remove_file(&held);
 }
 
 #[cfg(not(feature = "driver"))]

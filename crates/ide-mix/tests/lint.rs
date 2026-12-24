@@ -211,6 +211,49 @@ fn credo_reports_the_issue_and_a_fixed_save_clears_it() {
     assert_eq!(back.len(), 1);
 }
 
+/// Hardening S (ADR 1200): when Iridis dies, a running Credo's output pipes close; Credo
+/// then prints its result, the write fails, the error report fails too, and the VM halts
+/// with `erl_crash.dump` in the project (`mid-credo`, seen in 6 of 12 runs under load on
+/// main). The control run is the command as main ran it: the dump is written. Iridis's tool
+/// command writes none.
+#[test]
+#[ignore = "needs Elixir on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
+fn credo_whose_output_closes_leaves_no_crash_dump() {
+    if !enabled() {
+        return;
+    }
+    let e = env("crash-dump");
+    let dump = e.root.join("erl_crash.dump");
+    let _ = std::fs::remove_file(&dump);
+    let run = |spec: ide_proc::CommandSpec| {
+        let spec = spec
+            .args(["credo", "--format", "json", "--mute-exit-status"])
+            .cwd(&e.root)
+            .env("MIX_ENV", "dev")
+            .env("HEX_OFFLINE", "1");
+        let mut p = e.token.spawn(&e.sup, &spec).unwrap();
+        // As when Iridis dies: nobody reads the output any more.
+        drop(p.take_stdout());
+        drop(p.take_stderr());
+        p.wait().unwrap();
+        let made = dump.exists();
+        let _ = std::fs::remove_file(&dump);
+        made
+    };
+    if std::env::var_os("ERL_CRASH_DUMP").is_none()
+        && std::env::var_os("ERL_CRASH_DUMP_SECONDS").is_none()
+    {
+        assert!(
+            run(e.tc.command(ToolKind::Mix).unwrap()),
+            "control: the plain command should leave erl_crash.dump"
+        );
+    }
+    assert!(
+        !run(e.tc.tool_command(ToolKind::Mix).unwrap()),
+        "Iridis's tool command left erl_crash.dump in the project"
+    );
+}
+
 #[test]
 #[ignore = "needs Elixir on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
 fn credo_explanations_are_in_the_installed_check_docs() {

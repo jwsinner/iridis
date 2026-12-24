@@ -300,14 +300,69 @@ fn hold(file: &Path, rec: &Recovered, held: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("no free name in the held folder"))
 }
 
-/// Renames `from` to `to` without replacing what is there: a hard link (which fails if `to`
-/// exists) and an unlink, or a checked rename where links are not supported.
+/// Moves `from` to `to` without replacing what is there: a hard link (which fails if `to`
+/// exists) and an unlink; where links are not supported (FAT, exFAT, some network shares),
+/// a copy into a file made with `create_new` (which fails if `to` exists), `fsync`ed, then
+/// the unlink (ADR 1203). A checked rename would race a second triage taking the name, and
+/// `rename` replaces.
 fn place(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(from, to) {
+    match hard_link(from, to) {
         Ok(()) => std::fs::remove_file(from),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) if to.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
-        Err(_) => std::fs::rename(from, to),
+        Err(_) => copy_new(from, to),
+    }
+}
+
+/// Copies `from` into a new file `to` (never an existing one), then removes `from`. A copy
+/// that fails part way is removed: it is ours, made by `create_new`.
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let bytes = std::fs::read(from)?;
+    test_hooks::race();
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    if let Err(e) = f.write_all(&bytes).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    drop(f);
+    std::fs::remove_file(from)
+}
+
+fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    if test_hooks::no_links() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    std::fs::hard_link(from, to)
+}
+
+/// Seams for the tests of [`place`]: a file system without hard links, and another triage
+/// taking the name at the worst moment. No-ops outside tests.
+mod test_hooks {
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static RACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            std::cell::RefCell::new(None);
+    }
+
+    #[inline]
+    pub(super) fn no_links() -> bool {
+        #[cfg(test)]
+        return NO_LINKS.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
+    }
+
+    #[inline]
+    pub(super) fn race() {
+        #[cfg(test)]
+        if let Some(f) = RACE.with(|r| r.borrow_mut().take()) {
+            f();
+        }
     }
 }
 
@@ -377,6 +432,44 @@ fn same_as_disk(rec: &Recovered) -> bool {
 mod tests {
     use super::*;
     use ide_doc::DocStore;
+
+    /// Hardening S (finding 4, ADR 1203): on a file system without hard links (FAT, exFAT,
+    /// some network shares) a second triage can take the held name between the check and
+    /// the move; the move must then fail, never replace that snapshot. On main the fallback
+    /// was a rename, which replaced it.
+    #[test]
+    fn without_hard_links_a_held_snapshot_taken_meanwhile_is_not_replaced() {
+        let tmp = std::env::temp_dir().join(format!("hs-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let from = tmp.join("mine.snap");
+        let to = tmp.join("held.snap");
+        std::fs::write(&from, "mine").unwrap();
+        test_hooks::NO_LINKS.with(|n| n.set(true));
+        let theirs = to.clone();
+        test_hooks::RACE.with(|r| {
+            *r.borrow_mut() = Some(Box::new(move || std::fs::write(&theirs, "theirs").unwrap()))
+        });
+        let r = place(&from, &to);
+        assert_eq!(
+            std::fs::read_to_string(&to).unwrap(),
+            "theirs",
+            "the other triage's snapshot was replaced"
+        );
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read_to_string(&from).unwrap(),
+            "mine",
+            "ours is kept"
+        );
+        // A free name: moved (copied, then the original removed).
+        let free = tmp.join("free.snap");
+        place(&from, &free).unwrap();
+        assert_eq!(std::fs::read_to_string(&free).unwrap(), "mine");
+        assert!(!from.exists());
+        test_hooks::NO_LINKS.with(|n| n.set(false));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// A dirty document's snapshot survives a "crash" (the store is leaked, not closed), is
     /// held and offered; a document undone back to its saved text is not offered.

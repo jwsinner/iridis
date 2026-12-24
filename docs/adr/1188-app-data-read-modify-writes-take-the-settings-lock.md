@@ -1,6 +1,6 @@
 # 1188 — Every read-modify-write of `settings.txt` and `keymap.txt` takes `settings.lock`
 
-**Status:** accepted
+**Status:** accepted; amended by ADR 1201 (Open Settings File takes the lock off the UI thread)
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch Q, under spec §13.0 · **Tickets:** hardening Q (finding 9) · **Related:** ADRs 1023, 1070, 1076, 0749
 
 ## Context

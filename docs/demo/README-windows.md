@@ -2072,6 +2072,26 @@ Handles and Threads columns for `iridis.exe`. Report the numbers before and afte
 4. **A branch switch with many files open.** Open 30 files across two split groups, run
    `git checkout <another branch>` in a terminal, then back. No tab stays dirty.
 
+## Review of batch Q (hardening S)
+
+Batch S fixed the rest of the review of batch Q (ADRs 1200–1204). Report any check that
+fails, with a screenshot.
+
+1. **Iridis inside WSL keeps a stale `index.lock`.** Run the Linux build of Iridis inside
+   WSL 2 (WSLg), with a repository in your WSL home, and `touch .git/index.lock`. Commit:
+   it says the repository is locked. **Git: Remove Stale Index Lock** keeps the lock, and
+   the message says Iridis runs in WSL, where programs on Windows can use the repository.
+   Repeat with Iridis started as `env -u WSL_DISTRO_NAME iridis` (without the variable):
+   the same message.
+2. **A killed Credo run leaves nothing in the project.** Run **Run Credo** and, while it
+   runs, end Iridis in Task Manager (End task on `iridis.exe`). No `erl.exe` or
+   `beam.smp.exe` is left, and no `erl_crash.dump` appears in the project. Do it five times.
+3. **Open Settings File while the settings are locked.** In PowerShell, hold the lock for
+   15 s:
+   `$f=[IO.File]::Open("$env:LOCALAPPDATA\Iridis\settings.lock",'OpenOrCreate','ReadWrite','ReadWrite'); $f.Lock(0,1); Start-Sleep 15; $f.Close()`
+   (or the folder in `IRIDIS_DATA_DIR`). Press Ctrl+, in Iridis at once: the window keeps
+   drawing, and the settings file opens when the 15 s are up.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

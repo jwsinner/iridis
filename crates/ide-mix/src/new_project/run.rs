@@ -90,7 +90,8 @@ pub fn mix_spec(
     for (k, v) in env {
         spec = spec.env(k, v);
     }
-    Some(spec)
+    // Iridis's own work: no crash dump in the new project (ADR 1200).
+    Some(crate::child_env::no_crash_dump(spec))
 }
 
 /// Splits a stream into lines (`\n`, and `\r` for spinners and progress, keeping only the

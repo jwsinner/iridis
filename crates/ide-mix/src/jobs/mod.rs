@@ -1090,6 +1090,11 @@ impl JobQueue {
         for (k, v) in &req.env {
             spec = spec.env(k, v);
         }
+        // Iridis's own jobs write no crash dump into the project (ADR 1200); a test run is
+        // the user's code and keeps OTP's default.
+        if req.kind != JobKind::Test {
+            spec = crate::child_env::no_crash_dump(spec);
+        }
         let mut argv = Vec::with_capacity(spec.get_args().len() + 1);
         argv.push(spec.program().to_owned());
         argv.extend(spec.get_args().iter().cloned());

@@ -274,7 +274,7 @@ pub fn run(
         return Err(ProbeError::Untrusted);
     }
     let elixir = toolchain
-        .command(ToolKind::Elixir)
+        .tool_command(ToolKind::Elixir)
         .ok_or(ProbeError::NoElixir)?;
     let dir = match &opts.cache_dir {
         Some(d) => d.clone(),

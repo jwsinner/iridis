@@ -1,6 +1,6 @@
 # 1185 — An `index.lock` that a git Iridis cannot see may hold is never removed by Iridis
 
-**Status:** accepted
+**Status:** accepted; amended by ADR 1202 (Iridis in WSL, VirtualBox shared folders)
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch Q, under spec §13.0 · **Tickets:** hardening Q (finding 6) · **Related:** ADRs 1124, 1090
 
 ## Context

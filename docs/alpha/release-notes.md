@@ -147,9 +147,10 @@ before `mix deps.clean --unused`.
   Staging a hunk stages just that hunk under any `core.autocrlf` or `.gitattributes`
   line-ending setting, and the gutter marks the same lines `git diff` shows. If a crashed git left `.git/index.lock` behind, the error says so,
   and Git: Remove Stale Index Lock clears it once no git is running. On a network drive, in
-  WSL, with a dev container, or when Iridis itself runs in a Flatpak or a container, a git
-  Iridis can't see might hold the lock, so it keeps it and tells you which file to delete. Stage All works when
-  a listed file was deleted a moment before.
+  WSL (or with Iridis running inside WSL), on a VirtualBox shared folder, with a dev
+  container, or when Iridis itself runs in a Flatpak or a container, a git
+  Iridis can't see might hold the lock, so it keeps it and tells you which file to delete.
+  Stage All works when a listed file was deleted a moment before.
 - **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or
   `editor.vim on` in settings. Normal, insert, visual and replace modes; motions,
   operators, counts, dot-repeat, registers, macros, marks, `/` search and `:s`; Elixir
@@ -184,6 +185,9 @@ before `mix deps.clean --unused`.
   Two projects never build the shared PLTs at the same time: the second waits, and says
   so.
   Saves never hold up a test run, and nothing runs in a folder you haven't trusted.
+  Iridis's own tool runs (Credo, Dialyzer, its Mix jobs, Expert) never leave an
+  `erl_crash.dump` in your project, even if Iridis is closed or killed under them. Set
+  `ERL_CRASH_DUMP` yourself if you want their dumps.
 - **Phoenix routes, HEEx and Ecto.** Phoenix: Show Routes lists every route with its verb,
   path, controller or LiveView, action and pipelines, read from your router. Enter opens
   the action, and Find Uses lists the `~p` paths that point at it. Check with

@@ -1,6 +1,6 @@
 # 1187 — A reload never replaces text typed while it reads: the banner asks again
 
-**Status:** accepted
+**Status:** accepted; amended by ADR 1204 (a read older than the user's save is read again)
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch Q, under spec §13.0 · **Tickets:** hardening Q (finding 8) · **Related:** ADRs 0124, 1110, 1115
 
 ## Context
