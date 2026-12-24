@@ -24,6 +24,8 @@ proptest = "1.12"
 gungraun = "0.20.1"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 crop = "0.4.3"
+# Fault injection in the save-safety tests (RLIMIT_FSIZE, xattrs). Already in the graph.
+libc = "0.2.191"
 
 # Instruction counts: insert, delete, view sync, position conversion, snapshot, paste, open.
 [[bench]]

@@ -1,0 +1,388 @@
+//! Save-path integrity (hardening batch H, ADR 1070, 1071): a save that cannot finish leaves
+//! the file as it was; a save through a symbolic link writes the link's target; hard links,
+//! modes and extended attributes survive; a read-only file is refused; overlapping saves of
+//! one document never leave the older text on disk; a read caught mid-write is never
+//! stamped "unchanged".
+
+#![allow(clippy::disallowed_macros)] // HOT-OK: tests only
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use ide_doc::{DiskState, DocStore, LoadedFile, SaveError};
+
+/// Runs `body` in a child copy of this test binary (only test `name`, one thread), for
+/// process-wide state such as `RLIMIT_FSIZE` that must not leak into the other tests.
+#[cfg(unix)]
+fn in_child(name: &str, body: impl FnOnce()) {
+    const VAR: &str = "IDE_DOC_SAVE_SAFETY_CHILD";
+    if std::env::var(VAR).as_deref() == Ok(name) {
+        body();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(VAR, name)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "child failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "the child ran no test"
+    );
+}
+
+/// Limits the size of any file this process writes to `bytes` (a stand-in for a full disk
+/// or a quota that needs no privileges), with SIGXFSZ ignored so the write fails with EFBIG.
+#[cfg(unix)]
+fn limit_file_size(bytes: u64) {
+    // SAFETY: plain libc calls with valid arguments, in a single-threaded child process.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        let lim = libc::rlimit {
+            rlim_cur: bytes as libc::rlim_t,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &lim), 0);
+    }
+}
+
+fn open_and_edit(p: &Path, text: &str) -> (DocStore, ide_doc::DocId) {
+    let mut s = DocStore::new();
+    let id = s.open(p).unwrap();
+    let d = s.get_mut(id).unwrap();
+    let n = d.len();
+    d.replace(0..n, text).unwrap();
+    (s, id)
+}
+
+/// VSC-02 / JB-01: the probe shrank an 88,000-byte file to 32,768 bytes of the new text.
+#[cfg(unix)]
+#[test]
+fn a_save_that_does_not_fit_keeps_the_original() {
+    in_child("a_save_that_does_not_fit_keeps_the_original", || {
+        let dir = common::TempDir::new();
+        let p = dir.path().join("big.ex");
+        let original = "o".repeat(88_000);
+        fs::write(&p, &original).unwrap();
+        let (mut s, id) = open_and_edit(&p, &"n".repeat(90_000));
+        limit_file_size(32_768);
+        let r = s.get_mut(id).unwrap().save();
+        match &r {
+            Err(SaveError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::FileTooLarge),
+            other => panic!("expected an I/O error, got {other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&p).unwrap(), original, "original intact");
+        assert!(s.get(id).unwrap().is_dirty(), "the buffer stays dirty");
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file left behind");
+    });
+}
+
+/// VSC-03 / JB-08: saving through a link replaced the link with a regular file.
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_symlink_writes_the_target() {
+    let dir = common::TempDir::new();
+    let real_dir = dir.path().join("dotfiles");
+    fs::create_dir_all(&real_dir).unwrap();
+    let real = real_dir.join("real.exs");
+    let link = dir.path().join("link.exs");
+    fs::write(&real, "old\n").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (mut s, id) = open_and_edit(&link, "new\n");
+    s.get_mut(id).unwrap().save().unwrap();
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "new\n");
+    assert_eq!(s.get(id).unwrap().check_disk().unwrap(), Some(DiskState::Unchanged));
+    // A relative link, two hops.
+    let hop = dir.path().join("hop.exs");
+    std::os::unix::fs::symlink("link.exs", &hop).unwrap();
+    let (mut s, id) = open_and_edit(&hop, "newer\n");
+    s.get_mut(id).unwrap().save().unwrap();
+    assert!(fs::symlink_metadata(&hop).unwrap().file_type().is_symlink());
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "newer\n");
+}
+
+/// A dangling link: saving creates the target (as writing through the link would), and the
+/// link stays a link.
+#[cfg(unix)]
+#[test]
+fn a_save_as_through_a_dangling_symlink_creates_the_target() {
+    let dir = common::TempDir::new();
+    let real = dir.path().join("missing.exs");
+    let link = dir.path().join("link.exs");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut s = DocStore::new();
+    let id = s.create("made\n");
+    let d = s.get_mut(id).unwrap();
+    let done = d.save_as_job(&link).unwrap().force().run().unwrap();
+    d.finish_save(done);
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "made\n");
+}
+
+/// JB-16: a file with two names keeps both in step (written in place after a full copy
+/// proved the new text fits).
+#[cfg(unix)]
+#[test]
+fn a_hard_linked_file_keeps_every_name() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = common::TempDir::new();
+    let a = dir.path().join("a.ex");
+    let b = dir.path().join("b.ex");
+    fs::write(&a, "a long original text\n").unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let ino = fs::metadata(&a).unwrap().ino();
+    let (mut s, id) = open_and_edit(&a, "short\n");
+    s.get_mut(id).unwrap().save().unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "short\n");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "short\n");
+    assert_eq!(fs::metadata(&a).unwrap().ino(), ino, "same inode");
+    assert_eq!(fs::metadata(&a).unwrap().nlink(), 2);
+    assert_eq!(s.get(id).unwrap().check_disk().unwrap(), Some(DiskState::Unchanged));
+    let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(left.len(), 2, "no temporary file left behind");
+}
+
+/// The mode and a `user.*` extended attribute survive the rename.
+#[cfg(target_os = "linux")]
+#[test]
+fn mode_and_extended_attributes_survive_a_save() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = common::TempDir::new();
+    let p = dir.path().join("run.sh");
+    fs::write(&p, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o750)).unwrap();
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+    // SAFETY: valid C strings and buffer.
+    let set = unsafe {
+        libc::setxattr(
+            c.as_ptr(),
+            c"user.iridis-test".as_ptr(),
+            b"1".as_ptr().cast(),
+            1,
+            0,
+        )
+    };
+    let xattrs = set == 0;
+    let (mut s, id) = open_and_edit(&p, "#!/bin/sh\necho hi\n");
+    s.get_mut(id).unwrap().save().unwrap();
+    assert_eq!(
+        fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+        0o750
+    );
+    if xattrs {
+        let mut buf = [0u8; 8];
+        // SAFETY: valid C strings and buffer.
+        let n = unsafe {
+            libc::getxattr(
+                c.as_ptr(),
+                c"user.iridis-test".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        assert_eq!(n, 1, "the xattr survived");
+        assert_eq!(buf[0], b'1');
+    } else {
+        eprintln!("user xattrs not supported here: mode checked only");
+    }
+}
+
+/// JB-15: a write-protected file is refused, not replaced.
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_is_refused() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = common::TempDir::new();
+    let p = dir.path().join("ro.ex");
+    fs::write(&p, "ro\n").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o444)).unwrap();
+    let (mut s, id) = open_and_edit(&p, "changed\n");
+    match s.get_mut(id).unwrap().save() {
+        Err(SaveError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied),
+        other => panic!("expected a permission error, got {other:?}"),
+    }
+    assert_eq!(fs::read_to_string(&p).unwrap(), "ro\n");
+    assert!(s.get(id).unwrap().is_dirty());
+}
+
+/// A read-only folder: no temporary file can be made next to the file, so the save fails
+/// and the file is untouched (it is never rewritten in place without a full copy first).
+#[cfg(unix)]
+#[test]
+fn a_read_only_folder_fails_the_save_and_keeps_the_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = common::TempDir::new();
+    let sub = dir.path().join("locked");
+    fs::create_dir_all(&sub).unwrap();
+    let p = sub.join("a.ex");
+    fs::write(&p, "original\n").unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = sub.join("probe");
+    if fs::write(&probe, "").is_ok() {
+        // Running as root: permissions are not enforced, nothing to test.
+        let _ = fs::remove_file(&probe);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let (mut s, id) = open_and_edit(&p, "new\n");
+    let r = s.get_mut(id).unwrap().save();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(r, Err(SaveError::Io(_))), "{r:?}");
+    assert_eq!(fs::read_to_string(&p).unwrap(), "original\n");
+}
+
+/// VSC-01 P3: job A (Ctrl+S), typing, job B, then A runs and B runs. B used to fail with a
+/// false "changed on disk": A's write is the document's own.
+#[test]
+fn sequential_saves_captured_before_either_ran_do_not_conflict() {
+    let dir = common::TempDir::new();
+    let p = dir.path().join("a.ex");
+    fs::write(&p, "one\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&p).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.insert(0, "a").unwrap();
+    let a = d.save_job().unwrap();
+    d.insert(0, "b").unwrap();
+    let b = d.save_job().unwrap();
+    let done_a = a.run().unwrap();
+    let done_b = b.run().unwrap();
+    d.finish_save(done_a);
+    d.finish_save(done_b);
+    assert_eq!(fs::read_to_string(&p).unwrap(), "baone\n");
+    assert!(!d.is_dirty());
+    assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
+}
+
+/// VSC-01 P4 / JB-02, made deterministic: the newer save (B) ends first, then the older one
+/// (A) runs. A must not put the older text back, and finishing them in either order leaves
+/// the stamp on B.
+#[test]
+fn an_older_save_that_ends_last_does_not_overwrite_a_newer_one() {
+    let dir = common::TempDir::new();
+    let p = dir.path().join("a.ex");
+    fs::write(&p, "x\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&p).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.replace(0..1, "older").unwrap();
+    let a = d.save_job().unwrap();
+    d.replace(0..d.len(), "newer\n").unwrap();
+    let b = d.save_job().unwrap();
+    let done_b = b.run().unwrap();
+    let done_a = a.run().unwrap();
+    assert_eq!(fs::read_to_string(&p).unwrap(), "newer\n");
+    d.finish_save(done_b);
+    d.finish_save(done_a);
+    assert!(!d.is_dirty(), "the buffer is what is on disk");
+    assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
+}
+
+/// VSC-01 P4 / JB-02 stress: two saves of one document on two threads, 300 rounds with
+/// different sizes. The disk always ends with the newer text, both report success, and
+/// no temporary file is left.
+#[test]
+fn concurrent_saves_of_one_document_stress() {
+    let dir = common::TempDir::new();
+    let p = dir.path().join("race.ex");
+    let mut bad = Vec::new();
+    for i in 0..300 {
+        fs::write(&p, "x\n").unwrap();
+        let mut s = DocStore::new();
+        let id = s.open(&p).unwrap();
+        let d = s.get_mut(id).unwrap();
+        d.replace(0..1, &"A".repeat(200_000 + i)).unwrap();
+        let j1 = d.save_job().unwrap();
+        d.replace(0..d.len(), "B\n").unwrap();
+        let j2 = d.save_job().unwrap();
+        let go = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let g = go.clone();
+        let t1 = std::thread::spawn(move || {
+            g.wait();
+            j1.run()
+        });
+        go.wait();
+        let r2 = j2.run();
+        let r1 = t1.join().unwrap();
+        let disk = fs::read(&p).unwrap();
+        match (r1, r2) {
+            (Ok(a), Ok(b)) => {
+                d.finish_save(a);
+                d.finish_save(b);
+            }
+            (a, b) => bad.push(format!("round {i}: {:?} / {:?}", a.err(), b.err())),
+        }
+        if disk != b"B\n" {
+            bad.push(format!("round {i}: disk has {} bytes", disk.len()));
+        }
+        if d.is_dirty() || d.check_disk().unwrap() != Some(DiskState::Unchanged) {
+            bad.push(format!("round {i}: stamp out of step"));
+        }
+    }
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left.len(), 1, "temporary files left: {left:?}");
+    assert!(bad.is_empty(), "{} bad rounds: {:?}", bad.len(), &bad[..bad.len().min(5)]);
+}
+
+/// VSC-06: a file rewritten in place while it is read. Every read's stamp describes the
+/// bytes actually read, so a partial read is never "unchanged" once the writer is done.
+#[test]
+fn a_read_caught_mid_write_is_never_stamped_unchanged() {
+    let dir = common::TempDir::new();
+    let p = dir.path().join("big.ex");
+    let full = "x".repeat(8 << 20);
+    fs::write(&p, &full).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (p, stop, full) = (p.clone(), stop.clone(), full.clone());
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut f = fs::File::create(&p).unwrap(); // truncate, then write in chunks
+                for c in full.as_bytes().chunks(64 << 10) {
+                    f.write_all(c).unwrap();
+                }
+            }
+        })
+    };
+    let mut reads = Vec::new();
+    for _ in 0..200 {
+        if let Ok(f) = LoadedFile::read(&p) {
+            reads.push(f);
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+    // The writer is done: the file is complete and its mtime no longer moves.
+    let mut bad = 0;
+    let mut partial = 0;
+    for f in &reads {
+        let st = f.stamp().unwrap();
+        assert_eq!(st.len, f.text().len() as u64, "stamp length = bytes read");
+        assert_eq!(st.hash, ide_doc::content_hash(f.text().as_bytes()));
+        if f.text().len() != full.len() {
+            partial += 1;
+            if ide_doc::disk_state(&p, &st).unwrap() == DiskState::Unchanged {
+                bad += 1;
+            }
+        }
+    }
+    eprintln!("{} reads, {partial} partial", reads.len());
+    assert_eq!(bad, 0, "partial reads stamped unchanged");
+}

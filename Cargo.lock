@@ -4764,6 +4764,7 @@ dependencies = [
  "gungraun",
  "ide-perf",
  "imara-diff",
+ "libc",
  "memchr",
  "proptest",
  "ropey",
@@ -5039,6 +5040,15 @@ dependencies = [
  "regex",
  "serde_json",
  "tree-sitter-heex",
+]
+
+[[package]]
+name = "ide-write"
+version = "0.0.1"
+dependencies = [
+ "ide-write",
+ "libc",
+ "rustix",
 ]
 
 [[package]]
