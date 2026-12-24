@@ -517,6 +517,8 @@ mod tests {
             // Alt+Shift+8 on a US layout is Meta on the shifted key (hardening R, ADR 1197).
             let star = Key::from_gpui_on(os, "8", Some("*"), alt_shift).unwrap();
             assert_eq!(to_notation(&[star]), "<M-*>", "{os:?}");
+            // So `nmap <M-*> …` in keymap.txt matches it.
+            assert_eq!(parse("<M-*>", Key::ch(' ')).unwrap(), vec![star], "{os:?}");
         }
         // A Ctrl+Alt chord with no character keeps both.
         let ca = Key::from_gpui_on(KeyOs::Windows, "q", None, altgr).unwrap();

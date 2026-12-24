@@ -448,8 +448,9 @@ impl Rng {
 }
 
 /// Random Vim keys over texts with CRLF, lone CRs, combining marks, ZWJ sequences, flags, a
-/// 161-byte cluster and an empty buffer never panic, and every step leaves the caret on a
-/// grapheme boundary, never between `\r` and `\n` (hardening R, ADR 1194).
+/// 161-byte cluster and an empty buffer never panic; no step leaves the caret inside a
+/// character, and when the keys have run it is on a grapheme boundary, never between `\r`
+/// and `\n` (hardening R, ADR 1194).
 #[test]
 fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
     let long: String = std::iter::once('e')
