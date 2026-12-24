@@ -3,7 +3,9 @@
 //! views (ADR 0950) and the driver's elements, plus the disk, git and the process table.
 //!
 //! - `vim-mode` (V-01, V-02): Toggle Vim Mode; `dd`, `u`, `A`, `.`, `/`, `:w`; Import from
-//!   Neovim by reading a scratch `init.lua`; the imported `jk` works at once.
+//!   Neovim by reading a scratch `init.lua`; the imported `jk` works at once. A long macro
+//!   runs in slices: the window answers while it runs and Esc stops it (hardening U, ADR
+//!   1228).
 //! - `learn-elixir` (N-01): New Project → Learn Elixir; the progress strip; Run All Tests;
 //!   solve exercise 1; Keys for This View.
 //! - `editor-groups` (B-08): Split Right and Down, a mirror following every keystroke, one
@@ -509,8 +511,86 @@ fn vim_mode(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         }
         vim_keys(a, "u")?;
         wait_text(a, "u removed the opened line", &original)?;
+        macro_slices(a, notes, &original)?;
         Ok(())
     })
+}
+
+/// Hardening U (ADR 1228): a macro of thousands of steps runs in slices. Timed: `N@a` of
+/// `jk` with an `x` typed after it (it runs when the replay is done), for about 1,000 and
+/// 100,000 steps: when the key that starts it is answered, when a frame request sent next
+/// is, and when the `x` lands. Then `20000@a` of `A!<Esc>` with Esc typed at once: Esc must
+/// stop it (on main the run finished before Esc was read).
+fn macro_slices(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("a long macro: timings, and Esc stops it");
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    vim_keys(a, "0qajkq")?;
+    a.frames(2)?;
+    for reps in [500u32, 50_000] {
+        vim_keys(a, &format!("{reps}@"))?;
+        let t0 = Instant::now();
+        a.ok("type a")?;
+        let answered = t0.elapsed();
+        a.frames(1)?;
+        let framed = t0.elapsed();
+        a.ok("type x")?;
+        let want: String = {
+            let mut lines: Vec<&str> = original.lines().collect();
+            lines[5] = lines[5].get(1..).unwrap_or("");
+            lines.join("\n") + if original.ends_with('\n') { "\n" } else { "" }
+        };
+        let w = want.clone();
+        a.wait_state(
+            &format!("{reps}@a then x"),
+            Duration::from_secs(600),
+            move |st| active_text(st) == w,
+        )?;
+        let done = t0.elapsed();
+        notes.push(format!(
+            "{reps}@a of jk (~{} steps): the key answered after {answered:.2?}, a frame after \
+             {framed:.2?}, the x typed after it landed after {done:.2?}",
+            reps * 2
+        ));
+        vim_keys(a, "u")?;
+        wait_text(a, "u put the character back", original)?;
+    }
+    // Esc typed while a long macro runs stops it.
+    vim_keys(a, "qbA!")?;
+    a.key("escape")?;
+    vim_keys(a, "q")?;
+    wait_vim(a, "NORMAL")?;
+    vim_keys(a, "u")?;
+    wait_text(a, "u took the recorded change back", original)?;
+    let reps = 20_000usize;
+    vim_keys(a, &format!("{reps}@"))?;
+    let t0 = Instant::now();
+    a.ok("type b")?;
+    a.key("escape")?;
+    let esc = t0.elapsed();
+    a.frames(2)?;
+    let st = wait_vim(a, "NORMAL")?;
+    let line6 = active_text(&st).lines().nth(5).unwrap_or("").to_owned();
+    let bangs = line6.len() - line6.trim_end_matches('!').len();
+    notes.push(format!(
+        "{reps}@a of A! then Esc: Esc answered after {esc:.2?}; {bangs} of {reps} appended"
+    ));
+    if bangs >= reps {
+        return Err(format!(
+            "Esc did not stop a running macro: all {reps} runs were made before it was read"
+        ));
+    }
+    for _ in 0..8 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took the interrupted run back", original)?;
+    Ok(())
 }
 
 // ---- B-08 --------------------------------------------------------------------------------

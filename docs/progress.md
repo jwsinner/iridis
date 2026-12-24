@@ -3913,3 +3913,71 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Combined-tree checks:** fmt, check-budgets (51), xtask tests (105), check-hot, known-limitations `--check`, deny and helper `--check` pass. Workspace 1,347 passed, 0 failed, 146 ignored. ide-ui clippy, both, clean; ide-ui 394 passed, 2 ignored. Crash cases 11/11. Windows xwin clippy for ide-ui, ide-proc, ide-lsp, ide-mix and xtask clean.
 - **Journeys 16/17:** `new-project` failed once at load ~18: Go to File's file never became active (`active` mix.exs, `aux` fetch, `focus` "unrendered"). Alone it passed 3/3. The state matches the review's finding that ADR 1231's rule can leave focus on a view that is never drawn; batch Y has it, with this evidence.
 - **Independent review of W and V:** Refresh Project's "is the terminal busy" check misses background jobs, `exec`, and shells without job control (confirmed against a real bash), and a rename reported during a slow reread is dropped: both went to batch X. The rest (the per-user engine lock can hold other windows for 10 minutes; "engine failed" never clears; one panicking settings change loses those coalesced with it; focus on a never-drawn view; `/proc/mounts` read as UTF-8 only) went to batch Y.
+
+## 2026-12-24 — Hardening batch U: the Vim simulator in the app's order; the insert record, CRLF repeats, Replace mode, long macros and HEEx comments (ADRs 1220–1229)
+
+- **Hardening batch U done on Linux** (ADRs 1220–1229), on branch `ticket/hardening-u`, from main 49924b6. No new features (ADR 0711). It takes the seven findings the independent review of batch R left after the hotfix 49924b6, and four more the honest simulator found. "Failed on main" means the test was run against main's engine and editor code with the new simulator and test files. The Vim tests cite the `:help` tags they follow. No Vim, Neovim, IdeaVim, Zed or VSCodeVim code was used. Per-class verdicts: `docs/testing/issue-mining/README.md` ("Batch U verdicts").
+- **The simulator first (ADR 1220).** It now sends edits the way the app does: the editor's edit events and the keys handed back to the editor arrive after each run of keys (GPUI defers them), the line-ending check is an Undo and a replace, undo and redo replay a step's exact ranges, an input method's commit is one edit over the whole text, and IDE edits land mid-session through `outside_edit`. A test whose events never settle stops with a message. The fuzz test also types Backspace before the insert start then `.`, `o` then `.`, `3o`, Replace-mode Enter and Backspace, and IDE edits between keys (a line above, an indent, a shrink, a reload, the caret's line).
+- **Fixed (the test failed on main):**
+  1. **The insert start and its starting text moved apart** when an IDE edit landed mid-insert (a format of the line above, a reload), so `.` repeated the wrong text. An insert session keeps the span it typed: an edit clear of it is made to the starting text too (ADR 1221). `vim::tests::hu::an_ide_edit_mid_insert_leaves_what_dot_repeats` (main: 20 failed, `xy = 1\nxy¦zq`).
+  2. **`o` then `.` and `3o` in a CRLF file** gave a blank line and joined the next line: the check's undo moved the insert's start before the new break. Vim skips the check's two events and takes each fixed break instead, and a new line goes after the existing break (ADR 1222). `o_then_dot_and_a_counted_o_in_a_crlf_file` (main: 16 failed, `a\r\nx\r\n\r\n¦xx\r\nb`); the CRLF table rerun (main: 5 of 475); journey `crlf-line-endings` (main: "o then k. made two lines" not reached).
+  3. **Backspace past the insert start** moved the start back, so `.` deleted the character after the cursor. An edit touching the span is the session's typing (ADR 1221). `backspace_past_the_insert_start_then_dot` (main: 14 failed, `ayc\nab¦y`); journey `crlf-line-endings` (Backspace then `.`).
+  4. **HEEx `<%!-- a --%> <p>x</p> <%!-- b --%>`** was unwrapped into `a --%> <p>x</p> <%!-- b`. A line is one comment only when its first `--%>` is its last. A mixed selection toggled twice still uncomments it all, as VS Code and IntelliJ do (ADR 1224). `ide-index` `editing::tests::two_comments_around_markup_are_not_one_comment` (main: the broken line).
+  5. **After `.` or a macro of a block `$A`** the caret sat on the line break. It rests on the last character appended to the first line, as after Esc (ADR 1225). `dot_after_a_block_append_at_line_ends_leaves_the_caret_on_the_text` (main: 12 failed).
+  6. **A long macro froze the window**, and Esc typed meanwhile could not reach it. Keys run in slices; a slice is at least 8 ms and as long as the pause before it, up to 100 ms, and the cap counts the whole run (ADR 1228). Journey `vim-mode` (main: no reply to `type b` within 90 s during `20000@b` of `A!`; branch: Esc answered in 0.17–0.35 s, 63–95 of 20,000 appended).
+  7. **Replace mode:** Enter then Backspace put back an older character (`Rx<CR><BS>` on `abc` gave `xabc`), and an input method's text was inserted, not replacing or recorded. A break replaces nothing, and Replace mode's committed text goes to the engine as keys (ADR 1227). `replace_mode_enter_then_backspace` (main: 6 failed); `replace_mode_takes_an_input_methods_text_as_typed` (main: 10 failed, `¦漢abc`).
+- **Found by the honest simulator, fixed:**
+  - **An endless line-ending loop:** an edit putting back the same text in a file of mixed endings was undone and redone without end (the window froze). The check undoes only when it has a conversion (ADR 1223). `putting_back_the_same_text_in_a_mixed_file_settles` (main: never settled).
+  - **`u` after `dd` came back** in a mixed file: the check's undo had nothing to undo and its redo made the `dd` again. It redoes only what it undid (ADR 1223). `undo_bringing_back_a_bare_lf_line_stays_undone` (main: `b\r\nc`).
+  - **A held key typed after an arrow** (VIM-22 in the app's order): a key the engine hands back is typed by the engine when more keys wait (ADR 1226). `k2::mapping_counts_noremap_and_held_keys` (main: `j¦xab`).
+  - **An input method's commit sent marks to the file's start** (gpui-base reports it as one whole-text edit). Such an edit is narrowed to what changed (ADR 1229). `an_input_methods_commit_in_insert_mode_keeps_marks` (main: `gv` gave `¦漢ab\ncd\nef`).
+- **Perf (ADR 1228):** the `vim-mode` journey, debug driver builds of main 49924b6 and this branch, llvmpipe under Xvfb in `iridis-linux-run:spike`, alternating, three pairs with the final code at 1-minute load 14–41 (other agents building). The driver polls at about 96 ms.
+
+  | | main | branch |
+  |---|---|---|
+  | `500@a` of `jk` (1,000 steps): a key typed during it answered | 83–96 ms | 96–97 ms |
+  | `500@a`: time to finish (the `x` typed after it landed) | 274–458 ms | 275–476 ms |
+  | `50000@a` of `jk` (100,000 steps): a key typed during it answered | 958–1,070 ms | 85–120 ms |
+  | `50000@a`: time to finish | 1.32–1.47 s | 1.89–2.63 s |
+  | `20000@b` of `A!`, then Esc | no reply within 90 s | Esc answered in 199–347 ms |
+
+  A 1,000-step macro ends within one slice, so it is unchanged. A 100,000-step one takes up to twice its work time, by design, and the window stays live. Four earlier pairs with fixed 8 ms slices took 1.25–7.20 s to finish (main 0.99–1.43 s), so the slice now follows the pause. Typing with no run in progress takes no new code path besides one clock read per run; the insert span is O(1) per edit, and only a whole-text edit (an input method's commit) is diffed.
+- **Checks:**
+  - fmt; `perf check-budgets` (51, valid); xtask tests (89); `check-hot`; `cargo deny check`; known-limitations regenerated (one new line, Replace mode's composition, and the IDE edit at the cursor), then `--check`.
+  - Workspace tests without ide-ui: 1,317 passed, 0 failed, 145 ignored (main 1,316 and 145; the new one is the HEEx test).
+  - Gated: `ide-index`'s `corpus`, `incremental`, `reserved_end`, `scan_diff` and `workspace_merge` over the Elixir 1.20.5 sources (`IRIDIS_CORPUS`, release), 5 of 5 passed.
+  - ide-ui in Docker: clippy with and without `--features driver`; tests 397 passed, 2 ignored (main 387); journeys 17/17 and redaction (load 9.6–13.3); crash cases 11/11 and redaction.
+  - `check-macos`; Windows clippy (`cargo xwin clippy --all-targets`) for ide-ui, ide-index and xtask.
+- **ADRs:** 1220 (simulator), 1221 (insert span), 1222 (per-break line endings), 1223 (undo only a conversion), 1224 (HEEx two comments; mixed toggle), 1225 (block `$A` caret), 1226 (held keys), 1227 (Replace mode), 1228 (sliced runs), 1229 (whole-text edits narrowed). No protected files changed.
+- **Outside Vim:** `editor/line_endings.rs` (the check's order and its report to Vim), `editor/vim_input.rs` (the Replace route), `editor/mod.rs` `on_edits` (passes the text before the event) and test re-exports, `ide-index/src/editing.rs` (HEEx), and the `vim-mode` and `crlf-line-endings` journeys. None of batch S's reload, recovery or chrome code, and nothing of the Linux package ticket.
+- **V-01 open items after hardening U** (Vim mode; batch R's list, plus Replace mode's composition):
+  - **Not done:**
+    - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+    - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+    - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+    - No cursor movement inside the command line.
+    - `<C-o>` in insert mode splits that insert into two undo steps.
+    - `d%` backward from an `end` leaves part of the token.
+    - The block cursor does not show on an empty line, and covers only the first character of a ligature such as `|>` (VIM-10).
+    - No relative line numbers (VIM-10): gpui-kit draws absolute numbers only.
+    - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+    - On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
+    - With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
+    - In Replace mode an input method's composition is not drawn until it is committed.
+    - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
+    - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
+    - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
+    - A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
+    - An IDE edit that lands exactly at the cursor while typing (not before or after it) counts as typed, so `.` repeats it.
+- **Not done (batch U):**
+  - The Mac and Windows checks are the founder's ("Vim repeats, Replace mode and long macros (hardening U)" in `docs/demo/README-macos.md` and `README-windows.md`).
+  - A macro of edits runs at about 4–5 ms per `A!` in the debug driver build under load (63 runs in 0.25 s), so `20000@a` of it takes well over a minute; it no longer freezes the window and Esc stops it, but the per-edit cost was not looked into.
+  - `vim_keys`' two event counters (own edits, events to skip) are taken in order, so a run mixing engine edits with a collapse could count one as the other; no case was found, and none is tested.
+  - A second Toggle Comment of a HEEx selection mixing your comments with plain lines uncomments your comments too (ADR 1224, as other editors do).
+  - Upstream issues worth filing (not filed; GitHub is read-only here): gpui-base reports an input method's commit as one edit over the whole text; gpui-base's Undo with nothing to undo propagates without saying so.
+
+## 2026-12-24 — Lead: batch U merged
+
+- **Merge:** batch U branched from 49924b6, before batches LX-01, S, W and V. Its only shared code is `editor/mod.rs` `on_edits` (it now reads the text before the edit for Vim), which merged cleanly beside W's per-tab disk reads. `xtask/src/journeys/text_model.rs` had both W's and V's journey helpers and U's CRLF helpers at one spot; both were kept. The docs kept both sides, and known-limitations was regenerated.
+- **Combined-tree checks:** fmt, check-budgets (51), xtask tests (105), check-hot, known-limitations `--check`, deny and helper `--check` pass. Workspace 1,348 passed, 0 failed, 146 ignored. ide-ui clippy, both, clean; ide-ui 404 passed, 2 ignored. Journeys 17/17 (`new-project` passed this time) and crash cases 11/11, each with redaction. Windows xwin clippy for ide-ui, ide-index, ide-doc and xtask: clean.
+- **Next:** an independent read-only review of batch U's Vim changes, while batches X and Y run.

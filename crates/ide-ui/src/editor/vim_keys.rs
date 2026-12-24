@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
@@ -71,6 +71,16 @@ const MATCH_ALPHA: f32 = 0.35;
 const MAX_STEPS: usize = 200_000;
 /// The steps after the cap for the interrupted run to end what it was doing.
 const STOP_STEPS: usize = 64;
+/// While keys run, the clock is read every this many engine steps.
+const SLICE_CHECK: usize = 64;
+/// How long keys run in one go before the window takes the input typed meanwhile and paints
+/// (a long macro, a counted `.`; hardening U, ADR 1228). A short run ends well within it.
+const SLICE: Duration = Duration::from_millis(8);
+/// The longest slice: a slice is as long as the pause before it (a frame, the input), so a
+/// long run gets at least half the time on a loaded machine, up to this.
+const SLICE_MAX: Duration = Duration::from_millis(100);
+/// The pause before the next slice, so the input and a frame come first.
+const SLICE_PAUSE: Duration = Duration::from_millis(1);
 /// What the user is told when a macro reaches [`MAX_STEPS`] (ADR 1195).
 const RUNAWAY: &str = vim::RUNAWAY_MACRO;
 
@@ -85,6 +95,14 @@ pub(super) struct VimKeys {
     own_edits: usize,
     /// Editor events to ignore (a collapse's undos and redo).
     skip_edits: usize,
+    /// Engine steps since the queue was last empty: a run sliced over frames keeps its cap
+    /// (ADR 1228).
+    run_steps: usize,
+    /// The next slice of a long run is scheduled.
+    resume: bool,
+    /// When the last slice paused, and the length of the next (zero: [`SLICE`]).
+    paused: Option<Instant>,
+    slice: Duration,
     /// Keystrokes recently fed, to hand back unchanged.
     recent: VecDeque<(Key, Keystroke)>,
     timer: Option<Task<()>>,
@@ -102,10 +120,18 @@ pub(super) struct VimKeys {
 /// Where platform text input goes in `mode`.
 fn route_for(mode: Mode) -> TextRoute {
     match mode {
-        Mode::Insert | Mode::Replace => TextRoute::Editor,
+        Mode::Insert => TextRoute::Editor,
+        Mode::Replace => TextRoute::Replace,
         Mode::Cmdline(_) => TextRoute::Cmdline,
         Mode::Normal | Mode::Visual(_) => TextRoute::Keys,
     }
+}
+
+/// Whether text an input method commits in `mode` goes to the editor's own input handler
+/// (the Vim test simulator routes its input method's text the same way).
+#[cfg(test)]
+pub(crate) fn vim_text_to_editor(mode: Mode) -> bool {
+    route_for(mode) == TextRoute::Editor
 }
 
 /// The Ctrl keys keymap.txt binds to IDE actions with one keystroke (`ctrl-w CloseTab`;
@@ -238,7 +264,7 @@ impl Editors {
         let Some(vim) = self.vim.vim.as_mut() else {
             return;
         };
-        if matches!(vim.mode(), Mode::Insert | Mode::Replace) {
+        if vim.mode() == Mode::Insert {
             // The mode changed since the frame: the editor types it after all.
             let state = self.tabs[ix].state.clone();
             state.update(cx, |s, cx| {
@@ -339,6 +365,8 @@ impl Editors {
     /// The active editor changed: the engine starts over in normal mode there.
     fn vim_switch(&mut self, id: EntityId) {
         self.vim.buffer = Some(id);
+        self.vim.run_steps = 0;
+        self.vim.slice = Duration::ZERO;
         if let Some(v) = self.vim.vim.as_mut() {
             v.reset();
         }
@@ -346,20 +374,36 @@ impl Editors {
         self.vim.painted = None;
     }
 
-    /// Steps the engine until its queue is empty, applying each step's effects.
+    /// Steps the engine until its queue is empty, applying each step's effects. A run longer
+    /// than [`SLICE`] (a macro of thousands of steps) goes on in the next frame, so keys typed
+    /// meanwhile arrive (Esc and Ctrl+C interrupt it) and the window paints; the step cap
+    /// counts the whole run (hardening U, ADR 1228).
     fn vim_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active else {
             return;
         };
         let state = self.tabs[ix].state.clone();
         let buffer = state.entity_id().as_u64();
-        for step in 0..MAX_STEPS + STOP_STEPS {
+        let t0 = Instant::now();
+        let slice = self.vim.slice.max(SLICE);
+        let mut ran = 0;
+        loop {
+            let step = self.vim.run_steps;
+            if step >= MAX_STEPS + STOP_STEPS {
+                break;
+            }
             if step == MAX_STEPS
                 && let Some(vim) = self.vim.vim.as_mut()
             {
                 // A macro that never fails (`qaqqa…@aq@a`): end it, so the keys typed next
                 // run instead of queueing behind it (hardening R, ADR 1195).
                 vim.interrupt(RUNAWAY);
+            }
+            if ran > 0 && ran % SLICE_CHECK == 0 && t0.elapsed() >= slice {
+                self.vim_resume_later(window, cx);
+                self.vim_settle(&state, cx);
+                self.vim_after(&state, window, cx);
+                return;
             }
             let effects = {
                 let s = state.read(cx);
@@ -403,17 +447,48 @@ impl Editors {
             let Some(effects) = effects else {
                 break;
             };
+            ran += 1;
+            self.vim.run_steps += 1;
             for e in effects {
                 self.vim_apply(ix, &state, e, window, cx);
                 if self.active != Some(ix) {
                     // A command switched or closed the tab.
+                    self.vim.run_steps = 0;
+                    self.vim.slice = Duration::ZERO;
                     self.vim_refresh(cx);
                     return;
                 }
             }
         }
+        self.vim.run_steps = 0;
+        self.vim.slice = Duration::ZERO;
         self.vim_settle(&state, cx);
         self.vim_after(&state, window, cx);
+    }
+
+    /// Runs the rest of a long run after a pause, once.
+    fn vim_resume_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim.resume {
+            return;
+        }
+        self.vim.resume = true;
+        self.vim.paused = Some(Instant::now());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SLICE_PAUSE).await;
+            this.update_in(cx, |this, window, cx| {
+                this.vim.resume = false;
+                if let Some(at) = this.vim.paused.take() {
+                    this.vim.slice = at.elapsed().clamp(SLICE, SLICE_MAX);
+                }
+                // The run belongs to the editor Vim is in; a switch since started over.
+                let active = this.active.map(|ix| this.tabs[ix].state.entity_id());
+                if this.vim.vim.is_some() && active.is_some() && this.vim.buffer == active {
+                    this.vim_run(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// An edit can join clusters around the caret (deleting what stood between two
@@ -690,7 +765,12 @@ impl Editors {
 
     /// The editor reported an edit (from `on_edits`): marks follow it, and a change in
     /// progress counts it.
-    pub(super) fn vim_observed(&mut self, state: &Entity<EditorState>, ev: &InputEditsEvent) {
+    pub(super) fn vim_observed(
+        &mut self,
+        state: &Entity<EditorState>,
+        before: &Rope,
+        ev: &InputEditsEvent,
+    ) {
         if self.vim.vim.is_none() || self.vim.buffer != Some(state.entity_id()) {
             return;
         }
@@ -704,8 +784,38 @@ impl Editors {
         }
         let buffer = state.entity_id().as_u64();
         if let Some(v) = self.vim.vim.as_mut() {
-            for (e, _) in ev.edits() {
-                v.observed_edit(buffer, e.start_byte, e.old_end_byte, e.new_end_byte, ours);
+            let mut prev = before;
+            for (e, after) in ev.edits() {
+                // An input method's commit comes as one edit over the whole text (ADR 1229).
+                let (s, oe, ne) =
+                    vim::narrow_edit(prev, after, e.start_byte, e.old_end_byte, e.new_end_byte);
+                v.observed_edit(buffer, s, oe, ne, ours, after);
+                prev = after;
+            }
+        }
+    }
+
+    /// The line-ending check made the newest edit to `state` again converted, or undid and
+    /// redid something else: the `events` that come of its undo and redo are passed over, and
+    /// Vim takes the line breaks it fixed (`fixes`, each a `\r` added at that offset, or
+    /// taken from it when not `added`, once the ones before it are fixed). Its undo and
+    /// redo, taken as edits, moved an insert's start before the break `o` had just opened
+    /// (hardening U, ADR 1222).
+    pub(super) fn vim_line_endings_fixed(
+        &mut self,
+        state: &Entity<EditorState>,
+        fixes: &[usize],
+        added: bool,
+        events: usize,
+    ) {
+        if self.vim.vim.is_none() || self.vim.buffer != Some(state.entity_id()) {
+            return;
+        }
+        self.vim.skip_edits += events;
+        let buffer = state.entity_id().as_u64();
+        if let Some(v) = self.vim.vim.as_mut() {
+            for &at in fixes {
+                v.observed_line_ending(buffer, at, added);
             }
         }
     }
