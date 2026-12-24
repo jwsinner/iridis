@@ -2,7 +2,9 @@
 //! connecting to named nodes, on a small Mix project with no dependencies, driven over the
 //! helper's channel with raw DEBUG requests (as `debug_elixir.rs`). Classes IEX-02, IEX-03,
 //! IEX-13, IEX-14, IEX-12 and ELS-04 (docs/testing/issue-mining/). Hardening AD (ADRs 1310,
-//! 1312): a module left instrumented at detach, and a tick that raised.
+//! 1312): a module left instrumented at detach, and a tick that raised. Hardening AJ (ADRs
+//! 1370, 1371): a test held while it loads a module, and a test stepping while another
+//! process is paused.
 //!
 //! ```sh
 //! . ~/.local/iridis-toolchains/env.sh   # OTP 29 for the debugger
@@ -34,6 +36,7 @@ const BREAKPOINT_SET: u16 = 0x0302;
 const BREAKPOINT_CLEAR: u16 = 0x0303;
 const CONTINUE: u16 = 0x0305;
 const DEBUG_DETACH: u16 = 0x0308;
+const STEP: u16 = 0x030A;
 const EV_STOPPED: u16 = 0x0401;
 
 const RULES: &str = r#"defmodule Rules.LoadOnce do
@@ -112,6 +115,27 @@ defmodule Rules.LoopyC do
 
   def work_c(n) do
     n + 30
+  end
+end
+
+defmodule Rules.Lazy do
+  def lazy(x) do
+    w = x + 5
+    w * 2
+  end
+end
+
+defmodule Rules.Steppy do
+  def run do
+    s1 = 1
+    s2 = busy(s1)
+    Process.sleep(30)
+    s3 = s2 + 1
+    :persistent_term.put(:steppy, s3)
+  end
+
+  def busy(n) do
+    Enum.reduce(1..300_000, n, fn x, acc -> rem(acc + x, 1_000_003) end)
   end
 end
 "#;
@@ -1049,6 +1073,186 @@ fn adopted_modules_are_not_purged_every_second() {
         "no soft purge while the loops run the original code"
     );
     assert!(back, "the disk code is back once the loops ended");
+}
+
+impl Vm {
+    /// A request that may fail or time out (`within`): the error as text.
+    fn try_ok(&self, method: u16, params: &[u8], within: Duration) -> Result<TermTree, String> {
+        let client = self.run.client().expect("attached");
+        client
+            .debug_request(method, params, within)
+            .and_then(|r| r.wait())
+            .map(|raw| TermTree::decode(&raw).expect("ETF answer"))
+            .map_err(|e| e.to_string())
+    }
+
+    /// STEP (`kind`) for the process of `stop`.
+    fn step(&self, stop: &TermTree, kind: &str) {
+        let p = stop.as_pid(get(stop, stop.root(), "pid")).unwrap();
+        let mut w = EtfWriter::new();
+        w.map(2);
+        w.atom("pid");
+        w.pid(stop.atom(p.node), p.id, p.serial, p.creation);
+        w.atom("kind").atom(kind);
+        self.ok(STEP, &w.finish());
+    }
+}
+
+fn pid_params(stop: &TermTree) -> Vec<u8> {
+    let p = stop.as_pid(get(stop, stop.root(), "pid")).unwrap();
+    let mut w = EtfWriter::new();
+    w.map(1);
+    w.atom("pid");
+    w.pid(stop.atom(p.node), p.id, p.serial, p.creation);
+    w.finish()
+}
+
+/// Hardening AJ, finding 1 (ADR 1370): a process is paused, so the agent holds the test
+/// processes; one of them is held between the code server's answer to its first load of
+/// Rules.Lazy and its `load_ok`, so the module's loading slot stays its own. The user sets
+/// a breakpoint in Rules.Lazy: the agent's own load of it waits for that slot. Now the
+/// agent loads it in a process of its own and lets the held test finish its load: the
+/// breakpoint is verified, the test is held again, and continuing the paused call lets it
+/// run. Before, the agent waited in the code server for good: the breakpoint, the continue
+/// and the detach timed out, and the test stayed suspended.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_test_held_while_it_loads_a_module_does_not_block_the_agent() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("hold-load", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (_at, stop) = vm.paused_call();
+    assert!(
+        !vm.bool("lazy_loaded", "lazy_loaded"),
+        "Rules.Lazy is not loaded yet"
+    );
+    vm.cmd("fake_loader");
+    let held = vm.atom_becomes("loader_held", "loader_held", "true", REQ);
+    assert_eq!(
+        held, "true",
+        "the fake test was held in the middle of its load"
+    );
+    let at = line_of(RULES, "w = x + 5");
+    let wait = Duration::from_secs(5);
+    let t = Instant::now();
+    let set = vm.try_ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Lazy", at), wait);
+    let set_ms = t.elapsed().as_millis();
+    let set = set.map(|s| verdict(&s).0);
+    println!(
+        "breakpoint in the module being loaded: {set:?} in {set_ms} ms; load {}",
+        load()
+    );
+    let s = vm.cmd("agent_stack");
+    let stack = s
+        .map_get(s.root(), "agent_stack")
+        .and_then(|n| s.as_binary(n))
+        .map(|b| String::from_utf8_lossy(b).into_owned());
+    println!("the agent's stack then: {stack:?}");
+    let again = vm.atom("fake_status", "fake_status");
+    println!("the test process after the breakpoint was set: {again}");
+    let cont = vm.try_ok(CONTINUE, &pid_params(&stop), wait);
+    println!(
+        "continue the paused call: {:?}",
+        cont.as_ref().map(|_| "ok")
+    );
+    let after = vm.atom_becomes(
+        "fake_status",
+        "fake_status",
+        "waiting",
+        Duration::from_secs(3),
+    );
+    println!("the test process after the continue: {after}");
+    let loaded = vm.bool("lazy_loaded", "lazy_loaded");
+    assert_eq!(
+        set,
+        Ok("verified".to_owned()),
+        "the breakpoint is set while the test is held"
+    );
+    assert!(cont.is_ok(), "the continue is answered: {cont:?}");
+    assert_eq!(
+        after, "waiting",
+        "the test runs again once nothing is paused"
+    );
+    assert!(loaded, "the module was loaded");
+    vm.result_becomes(20);
+    vm.ok(DEBUG_DETACH, &empty());
+}
+
+/// Hardening AJ, finding 2 (ADR 1371): a process is paused (Rules.Plain), and a test
+/// process stopped at its own breakpoint steps over three lines: a match, a line that
+/// computes for a few milliseconds, and `Process.sleep(30)`. Each step reaches its next
+/// line; 20 rounds (a continued test is then held until the end, as ADR 1313 holds every
+/// test process while another is paused). Before, the stepping test was held too
+/// (suspended) while another process was paused, whatever it was stepping over, so a step
+/// often never reached its line until the other process was continued.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_test_stepping_while_another_process_is_paused_reaches_its_lines() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("step-held", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (plain, mut other) = vm.paused_call();
+    let lines = [
+        line_of(RULES, "s1 = 1"),
+        line_of(RULES, "s2 = busy(s1)"),
+        line_of(RULES, "Process.sleep(30)"),
+        line_of(RULES, "s3 = s2 + 1"),
+    ];
+    let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Steppy", lines[0]));
+    assert_eq!(verdict(&set).0, "verified");
+    let within = Duration::from_secs(3);
+    let mut hangs = Vec::new();
+    for round in 0..20 {
+        vm.cmd("fake_step_test");
+        let mut stop = vm
+            .stopped(lines[0], REQ)
+            .expect("the test stops at its breakpoint");
+        vm.cmd("fake_register");
+        for (i, next) in lines[1..].iter().enumerate() {
+            let t = Instant::now();
+            vm.step(&stop, "over");
+            match vm.stopped(*next, within) {
+                Some(s) => stop = s,
+                None => {
+                    let status = vm.atom("fake_status", "fake_status");
+                    hangs.push(format!("round {round}, step {} ({status})", i + 1));
+                    // Continue the other process: the test runs on to its line.
+                    vm.continue_stop(&other);
+                    stop = vm
+                        .stopped(*next, REQ)
+                        .expect("the step ends once nothing else is paused");
+                    vm.cmd("call");
+                    other = vm.stopped(plain, REQ).expect("the call stops again");
+                }
+            }
+            if i == 0 {
+                println!("round {round}: step over a match {:?}", t.elapsed());
+            }
+        }
+        // Continued, the test is held while the other process is paused (ADR 1313).
+        vm.continue_stop(&stop);
+    }
+    println!(
+        "steps that did not reach their line within {within:?}: {hangs:?}; load {}",
+        load()
+    );
+    vm.continue_stop(&other);
+    vm.result_becomes(20);
+    let deadline = Instant::now() + REQ;
+    loop {
+        let s = vm.cmd("steppy");
+        if s.as_int(get(&s, s.root(), "steppy")).is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the last test finished");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    vm.ok(DEBUG_DETACH, &empty());
+    assert!(hangs.is_empty(), "every step reached its line: {hangs:?}");
 }
 
 fn load() -> String {

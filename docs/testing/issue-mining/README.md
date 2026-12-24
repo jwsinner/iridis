@@ -372,6 +372,16 @@ test additions (the journeys' new steps, the tests' shortened engine times).
 | AA-5 (a second Quit, ×, or Open Folder while a leave question is open stacks another question and writes the session again) | Exposed, fixed (ADR 1283) | journey `leave-asks-first` part 3 (main: "2 more question(s) while the quit question was open"); `workspace_leave::tests::one_way_of_leaving_at_a_time` |
 | AA-6 (false "busy": prompt helpers, wrapped shells, `/bin/sh` → `dash`) | Partly exposed. A Nix `.<shell>-wrapped` root: fixed (ADR 1284). `/bin/sh` → `dash`: not on Linux (`comm` is `sh`, checked); on macOS `/bin/sh` `exec`s bash, not done. Prompt helpers (`gitstatusd` under zsh subshells, zsh-async workers): kept busy, as telling them from a real background job would guess | `ide-proc/tests/unix.rs::pty_a_wrapped_shell_at_its_prompt_is_idle` (main: "the wrapped shell at its prompt counted as running a command") |
 
+### Batch AJ verdicts (review of batch AG: the debugger holding test processes)
+Each finding was verified first. "Main" is main's code (4126357) with only this branch's
+test additions (main's `iridis_dbg.beam` in a test binary built from this tree).
+
+| Finding | Verdict after batch AJ | Test (how it failed on main) |
+|---|---|---|
+| AJ-1 (a test held between the code server's answer to its first load of a module and its `load_ok` keeps the module's loading slot; the agent's own load of that module, for a breakpoint or a step into, waits behind it for good: the session deadlocks) | Exposed (before AG too; AG made it likelier), fixed (ADR 1370): first loads run in a loader process; while the agent waits, held tests in the middle of a load are let go; after 1 s it answers `not_loaded` | gated `ide-runtime/tests/debug_rules_elixir.rs::a_test_held_while_it_loads_a_module_does_not_block_the_agent` (main: the breakpoint and the continue timed out, the agent stuck in `code_server:call/1 ← code:ensure_loaded/1 ← iridis_dbg_compile:module_file/1 ← … ← iridis_dbg:set_bp/5`, the test still suspended) |
+| AJ-2 (with another process paused, a test stepping over its own line is held too, so the step never reaches its line until the other process continues) | Exposed, a regression from AG; fixed (ADR 1371): a stepping test is held only while it waits (not in the breakpoint, not sleeping), let go when a message reaches it | gated `debug_rules_elixir.rs::a_test_stepping_while_another_process_is_paused_reaches_its_lines` (main: 60 of 60 steps `suspended`); gated `ide-debug/tests/test_run_elixir.rs::a_test_stepping_while_a_task_is_paused_runs_its_lines` (main: "no stop at line 41 within 3s") |
+| AG residual (a test suspended in the middle of an on-demand load) | Reproduced and fixed as AJ-1 | — |
+
 ### Batch AG verdicts (review of batch AD: holding test processes, the restorer)
 Each finding was verified first. "Main" is main's code (b7975ba) with only this branch's
 test additions; for AG-2, main's agent with only the test-only fault point added.

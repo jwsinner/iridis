@@ -267,6 +267,22 @@ ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_cal
 - **Detach releases the tests last (ADR 1344):** after the guard has resumed the paused
   processes and freed the debugger slot.
 
+### A test held in a load, and stepping tests (hardening AJ)
+
+- **First loads (ADR 1370).** A module the agent instruments (a breakpoint, a step into,
+  the line table) that is not loaded yet is loaded by a loader process, never by the
+  agent: the code server makes every load of a module wait while one process loads it,
+  and that process may be a held test. While the agent waits, it resumes the held tests
+  that are in the middle of a code load (they are held again after the message). After
+  1 s it stops waiting: the breakpoint is `unverified` with `not_loaded` and the tick tries
+  again (waiting 100 ms for the same loader).
+- **A stepping test (ADR 1371)** next to another stop is held only while it waits (status
+  `waiting`, not in `erts_internal:breakpoint/4`, `timer:sleep/1` or
+  `'Elixir.Process':sleep/1`): a step over its own lines or a sleep runs, a step over a
+  call to a paused server or `Task.await` on a paused task waits as long as the pause. It
+  is looked at every 10 ms while it runs, every 100 ms while it is held; a held one whose
+  message queue or function changed runs again.
+
 ### Steps (DBG-04)
 
 ADRs 0560–0566.

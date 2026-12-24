@@ -35,6 +35,19 @@
 #   loopy_all / loopy_all_stop / loopy_all_disk  the same for Rules.Loopy, LoopyB, LoopyC
 #   idle N      starts N idle processes (they wait forever)
 #   runtime N   the VM's CPU time (ms) in the next N ms
+#
+# Hardening AJ (ADRs 1370, 1371):
+#   lazy_loaded  whether Rules.Lazy is loaded
+#   fake_loader  a fake test process (in ExUnit's table) starts the first load of Rules.Lazy
+#               while the code server is held back; the code server goes on once the agent
+#               has suspended the fake test, so the module's loading slot is the held
+#               process's (as for a test held between the code server's answer and its
+#               `load_ok`)
+#   loader_held whether the fake test was suspended before the code server went on
+#   fake_step_test  a new process runs Rules.Steppy.run() (not yet a test process)
+#   fake_register  puts that process into ExUnit's table (it is a test process from now)
+#   steppy      what Rules.Steppy.run() stored (nil until it finished)
+#   agent_stack the debug agent's current stack, as text
 
 Code.put_compiler_option(:ignore_module_conflict, true)
 Code.compile_string("defmodule Rules.Mocked do\n  def who, do: :mock\nend\n")
@@ -239,6 +252,104 @@ run = fn line ->
       Process.sleep(String.to_integer(ms))
       {t1, _} = :erlang.statistics(:runtime)
       %{runtime: t1 - t0}
+
+    ["lazy_loaded"] ->
+      %{lazy_loaded: :erlang.module_loaded(Rules.Lazy)}
+
+    ["fake_loader"] ->
+      tab = :"Elixir.ExUnit.Server"
+
+      if :ets.whereis(tab) == :undefined do
+        :ets.new(tab, [:public, :named_table, read_concurrency: true])
+      end
+
+      :persistent_term.put(:loader_held, :none)
+      me = self()
+
+      wait = fn wait, t, n ->
+        case :erlang.process_info(t, :status) do
+          {:status, :suspended} ->
+            true
+
+          _ when n > 0 ->
+            receive do
+            after
+              10 -> wait.(wait, t, n - 1)
+            end
+
+          _ ->
+            false
+        end
+      end
+
+      # Only the process that suspended the code server can resume it. While it is
+      # suspended only BIFs and loaded code run here.
+      spawn(fn ->
+        cs = :erlang.whereis(:code_server)
+        true = :erlang.suspend_process(cs)
+        send(me, {:code_server_held, self()})
+
+        receive do
+          {:fake_test, t} ->
+            held = wait.(wait, t, 500)
+            :persistent_term.put(:loader_held, held)
+            :erlang.resume_process(cs)
+        end
+      end)
+
+      holder =
+        receive do
+          {:code_server_held, h} -> h
+        end
+
+      t =
+        spawn(fn ->
+          {:module, Rules.Lazy} = :code.ensure_loaded(Rules.Lazy)
+
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      :ets.insert(tab, {t, self(), []})
+      :persistent_term.put(:fake_test, t)
+      send(holder, {:fake_test, t})
+      %{fake_loader: true}
+
+    ["loader_held"] ->
+      %{loader_held: :persistent_term.get(:loader_held, :none)}
+
+    ["fake_step_test"] ->
+      :persistent_term.erase(:steppy)
+      t = spawn(fn -> Rules.Steppy.run() end)
+      :persistent_term.put(:fake_test, t)
+      %{fake_step_test: true}
+
+    ["fake_register"] ->
+      tab = :"Elixir.ExUnit.Server"
+
+      if :ets.whereis(tab) == :undefined do
+        :ets.new(tab, [:public, :named_table, read_concurrency: true])
+      end
+
+      :ets.insert(tab, {:persistent_term.get(:fake_test), self(), []})
+      %{registered: true}
+
+    ["agent_stack"] ->
+      stack =
+        case :erlang.whereis(:iridis_dbg) do
+          :undefined ->
+            "none"
+
+          a ->
+            {:current_stacktrace, st} = Process.info(a, :current_stacktrace)
+            Enum.map_join(st, " <- ", fn {m, f, ar, _} -> "#{inspect(m)}.#{f}/#{ar}" end)
+        end
+
+      %{agent_stack: stack}
+
+    ["steppy"] ->
+      %{steppy: :persistent_term.get(:steppy, nil)}
 
     ["sources"] ->
       # The line of the first expression of a function's first clause, from the module's
