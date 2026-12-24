@@ -301,6 +301,120 @@ pub fn provision(
     })
 }
 
+/// At most this many old version folders go per [`clean_old_versions`] call.
+const MAX_CLEAN: usize = 8;
+
+/// A `.part` file older than this is an abandoned download.
+const STALE_PART: Duration = Duration::from_secs(24 * 3600);
+
+/// What [`clean_old_versions`] removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CleanReport {
+    /// Folders and files removed.
+    pub removed: Vec<PathBuf>,
+    /// Their size in bytes.
+    pub bytes: u64,
+    /// Version folders left because they hold something Iridis did not put there.
+    pub kept: Vec<PathBuf>,
+}
+
+/// Removes what Iridis cached for Expert versions it no longer uses (EXP-08, ADR 1126): the
+/// `<cache root>/<version>/` folders of every version but the pin, and downloads abandoned
+/// for a day in the pin's folder. Bounded: at most [`MAX_CLEAN`] folders a call, only
+/// folders named like a version holding nothing but Expert's files (anything else is left
+/// and reported), never following a link. Expert's own unpacked releases are not touched:
+/// Burrito removes older versions of them itself. Blocking (a directory listing); call it
+/// off the UI thread.
+pub fn clean_old_versions(opts: &ProvisionOptions) -> CleanReport {
+    let mut report = CleanReport::default();
+    let Some(root) = opts.cache_root.clone().or_else(default_cache_root) else {
+        return report;
+    };
+    let Ok(entries) = fs::read_dir(&root) else {
+        return report;
+    };
+    let mut old: Vec<PathBuf> = Vec::new();
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        if !is_dir || !looks_like_version(name) {
+            continue;
+        }
+        if name == opts.pin.version {
+            clean_parts(&e.path(), &mut report);
+        } else {
+            old.push(e.path());
+        }
+    }
+    old.sort();
+    for dir in old.into_iter().take(MAX_CLEAN) {
+        match only_expert_files(&dir) {
+            Some(bytes) => {
+                if fs::remove_dir_all(&dir).is_ok() {
+                    report.bytes += bytes;
+                    report.removed.push(dir);
+                }
+            }
+            None => report.kept.push(dir),
+        }
+    }
+    report
+}
+
+/// `0.2.6`, `0.3.0-rc.1`: a digit first, then digits, letters, `.`, `-`, `+`.
+fn looks_like_version(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+}
+
+/// The total size if `dir` holds only regular files named like Expert's assets or their
+/// partial downloads (`expert*`, `.expert*.part`), else `None`.
+fn only_expert_files(dir: &Path) -> Option<u64> {
+    let mut bytes = 0;
+    for e in fs::read_dir(dir).ok()? {
+        let e = e.ok()?;
+        let name = e.file_name();
+        let name = name.to_str()?;
+        let m = fs::symlink_metadata(e.path()).ok()?;
+        let ours =
+            name.starts_with("expert") || (name.starts_with(".expert") && name.ends_with(".part"));
+        if !m.is_file() || !ours {
+            return None;
+        }
+        bytes += m.len();
+    }
+    Some(bytes)
+}
+
+/// Removes partial downloads in `dir` older than [`STALE_PART`].
+fn clean_parts(dir: &Path, report: &mut CleanReport) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let is_part = e
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with('.') && n.ends_with(".part"));
+        let Ok(m) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        let old = m
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= STALE_PART);
+        if is_part && m.is_file() && old && fs::remove_file(&p).is_ok() {
+            report.bytes += m.len();
+            report.removed.push(p);
+        }
+    }
+}
+
 /// Re-hashes `path` and compares with `sha256` (lowercase hex). For the doctor; normal
 /// startup relies on the cache invariant instead.
 pub fn verify_file(path: &Path, sha256: &str) -> io::Result<bool> {
@@ -584,6 +698,57 @@ mod tests {
         fs::write(&user, b"x").unwrap();
         let b = locate(&o2).unwrap().unwrap();
         assert_eq!((b.source, b.path), (BinarySource::User, user));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// EXP-08: an Expert bump leaves the old version's download (about 50 MB a version)
+    /// behind forever. Old version folders go, the pin's stays, abandoned downloads go,
+    /// and anything Iridis did not put there is left alone.
+    #[test]
+    fn old_versions_are_cleaned_and_the_pin_kept() {
+        let d = tmp("clean");
+        let opts = ProvisionOptions {
+            cache_root: Some(d.clone()),
+            ..ProvisionOptions::default()
+        };
+        let pin = ide_mix::EXPERT.version;
+        let write = |rel: &str, n: usize| {
+            let p = d.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, vec![1u8; n]).unwrap();
+            p
+        };
+        let current = write(&format!("{pin}/expert_linux_amd64"), 10);
+        let fresh_part = write(&format!("{pin}/.expert_linux_amd64.77.part"), 3);
+        let stale_part = write(&format!("{pin}/.expert_linux_amd64.66.part"), 4);
+        fs::File::options()
+            .write(true)
+            .open(&stale_part)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 3600))
+            .unwrap();
+        write("0.2.4/expert_linux_amd64", 100);
+        write("0.2.5/expert_darwin_arm64", 200);
+        write("0.2.5/.expert_darwin_arm64.12.part", 5);
+        write("0.1.0/expert_linux_amd64", 1);
+        write("0.1.0/notes.txt", 1);
+        write("iridis-inetrc", 1);
+        write("not-a-version/expert", 1);
+
+        let r = clean_old_versions(&opts);
+        assert!(current.exists() && fresh_part.exists());
+        assert!(!stale_part.exists());
+        assert!(!d.join("0.2.4").exists() && !d.join("0.2.5").exists());
+        assert!(
+            d.join("0.1.0/notes.txt").exists(),
+            "a folder with other files stays"
+        );
+        assert_eq!(r.kept, [d.join("0.1.0")]);
+        assert!(d.join("iridis-inetrc").exists() && d.join("not-a-version/expert").exists());
+        assert_eq!(r.bytes, 4 + 100 + 200 + 5);
+        assert_eq!(r.removed.len(), 3);
+        // Nothing left to do: a second call removes nothing.
+        assert!(clean_old_versions(&opts).removed.is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 

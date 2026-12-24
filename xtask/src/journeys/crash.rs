@@ -34,6 +34,7 @@ pub const NAMES: &[&str] = &[
     "mid-credo",
     "mid-credo-deps",
     "mid-save",
+    "phoenix-orphans",
 ];
 
 /// `cargo xtask crash`.
@@ -55,6 +56,7 @@ pub fn run(opts: &Opts) -> Res<()> {
             "mid-credo" => mid_credo(&mut env, steps, notes),
             "mid-credo-deps" => mid_credo_deps(&mut env, steps, notes),
             "mid-save" => mid_save(&mut env, steps, notes),
+            "phoenix-orphans" => phoenix_orphans(&mut env, steps, notes),
             _ => unreachable!(),
         }));
     }
@@ -1143,5 +1145,162 @@ fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
             quit_clean(&mut b, notes)
         });
     keep(env, &mut b, steps, "restart");
+    r
+}
+
+/// A stand-in for esbuild's and tailwind's watchers (hardening L: ZED-43, ELS-07, JB-27,
+/// ZED-09): answers the version checks, then ignores SIGTERM, SIGHUP, SIGINT and its
+/// closed stdin, as a Node watcher stuck in a busy loop does. Only SIGKILL ends it.
+const STUBBORN_WATCHER: &str = "#!/bin/sh\n\
+    case \"$1\" in --version) echo 0.25.4; exit 0;; --help) echo 'tailwindcss v4.1.7'; exit 0;; esac\n\
+    trap '' TERM HUP INT\n\
+    while :; do sleep 1; done\n";
+
+fn port_open(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(300),
+    )
+    .is_ok()
+}
+
+/// A port nothing listens on: 4000 (Phoenix's) when free, else the next free one.
+fn free_port() -> u16 {
+    (4000..4100).find(|p| !port_open(*p)).unwrap_or(4000)
+}
+
+/// Phoenix with its watchers, then the IDE killed with SIGKILL, then (second start) quit:
+/// - after the kill, no process the IDE started outlives it (`mix phx.server`'s BEAM, the
+///   watchers that ignore SIGTERM and EOF, the ports), and the HTTP port is free again;
+/// - the quit finishes in bounded time with the same stubborn watchers running, and leaves
+///   nothing behind either.
+fn phoenix_orphans(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = copy_fixture(env, "phoenix-orphans", "phoenix")?;
+    super::alpha::mix_offline(&project, &["deps.get"])?;
+    super::alpha::mix_offline(&project, &["compile"])?;
+    // Where esbuild's and tailwind's packages look for their binaries.
+    let out = Command::new("mix")
+        .args([
+            "run",
+            "--no-start",
+            "--no-compile",
+            "-e",
+            "IO.puts(Esbuild.bin_path()); IO.puts(Tailwind.bin_path())",
+        ])
+        .current_dir(&project)
+        .env("HEX_OFFLINE", "1")
+        .env("MIX_ENV", "dev")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let bins: Vec<PathBuf> = text
+        .lines()
+        .filter(|l| l.starts_with('/'))
+        .map(PathBuf::from)
+        .collect();
+    if bins.len() != 2 {
+        return Err(format!("no esbuild/tailwind paths from mix: {text}"));
+    }
+    for b in &bins {
+        if let Some(d) = b.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(b, STUBBORN_WATCHER).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(b, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let names: Vec<String> = bins
+        .iter()
+        .filter_map(|b| b.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let port = free_port();
+    notes.push(format!("HTTP port {port}; watchers {names:?}"));
+    let mut spec = env.spec("phoenix-orphans", vec![s(&project)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    spec.env.push(("HEX_OFFLINE".into(), "1".into()));
+    spec.env.push(("PORT".into(), port.to_string()));
+
+    // Starts the app with Run and waits for the server and both watchers.
+    let serve = |a: &mut App| -> Res<()> {
+        let root = s(&project);
+        a.wait_state("open and trusted", 2 * MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str())
+                && st["trusted"] == Value::Bool(true)
+                && st["status"]["toolchain"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Found"))
+        })?;
+        a.palette("Run")?;
+        a.step(&format!("wait for 127.0.0.1:{port} and the watchers"));
+        let deadline = std::time::Instant::now() + 3 * MIN;
+        loop {
+            super::track_descendants(a.pid, &mut a.seen);
+            let watchers = names
+                .iter()
+                .filter(|n| {
+                    a.seen
+                        .iter()
+                        .any(|p| p.args.contains(n.as_str()) && procs::alive(p))
+                })
+                .count();
+            if port_open(port) && watchers == names.len() {
+                return Ok(());
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(format!(
+                    "the server or its watchers did not start (port open: {}, watchers: {watchers})",
+                    port_open(port)
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    };
+
+    // 1. SIGKILL.
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        serve(&mut a)?;
+        a.kill()?;
+        reaped(&a, notes)?;
+        let t0 = std::time::Instant::now();
+        while port_open(port) {
+            if t0.elapsed() > Duration::from_secs(15) {
+                return Err(format!("port {port} is still held after the kill"));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        notes.push(format!("after the kill: nothing left, port {port} free"));
+        Ok(())
+    })();
+    keep(env, &mut a, steps, "kill");
+    r?;
+
+    // 2. Quit with the same stubborn watchers: bounded, and nothing left.
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        serve(&mut b)?;
+        let n = b.seen.iter().filter(|p| !procs::is_epmd(&p.args)).count();
+        let t0 = std::time::Instant::now();
+        let st = b.quit(MIN)?;
+        let took = t0.elapsed();
+        notes.push(format!(
+            "quit with {n} owned process(es) took {:.1} s ({st})",
+            took.as_secs_f64()
+        ));
+        check_reaped(&b.seen, Duration::from_secs(10))?;
+        if took > Duration::from_secs(20) {
+            return Err(format!("the quit took {:.1} s", took.as_secs_f64()));
+        }
+        if port_open(port) {
+            return Err(format!("port {port} is still held after the quit"));
+        }
+        Ok(())
+    })();
+    keep(env, &mut b, steps, "quit");
     r
 }
