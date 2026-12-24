@@ -3122,7 +3122,10 @@ Running log of ticket work, decisions and deviations, newest first.
   - Workspace tests without ide-ui: 1,229 passed, 0 failed, 132 ignored (main 1,218).
   - Gated Elixir suites: `ide-refactor --test mix` (4) and `ide-mix --test generators` (3).
   - ide-ui clippy, with and without the driver feature, and tests in Docker: 319 passed, 2 ignored (main 310).
-  - Journeys and crash cases, `check-macos`, and Windows xwin clippy: see the batch report.
+  - Journeys 17/17 (with `reload-keeps-undo` and `crlf-line-endings`), at load 6.5–8.2. In an earlier full run, `new-project` timed out waiting for the editor's focus after Go to File while release builds ran beside it; alone it passed 2 of 2.
+  - Crash cases 10/10 (with `mid-edit-changed-on-disk`). Redaction passes in both.
+  - The three text-model GUI checks, `vim-mode` and `mid-edit` ran again on the final binary.
+  - `check-macos`, and Windows xwin clippy with `--all-targets` for ide-doc, ide-search, ide-refactor, ide-mix, ide-ui and xtask.
 - **ADRs:** 1110 (reload as an edit), 1112 (line endings), 1113 (encodings), 1114 (long lines; budget and fixture proposed), 1115 (restore over a changed file). 1111 is unused. No protected files changed.
 - **B-02 open items after hardening K1** (the text model):
   - **Not done:**
