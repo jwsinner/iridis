@@ -33,29 +33,35 @@ use super::Editors;
 /// Whether `ev`'s inserted bytes hold a line break `nl` would convert (the bytes around
 /// each insertion included, so a `\n` typed after an existing `\r` is not taken for bare).
 pub(super) fn needs_converting(nl: LineEnding, ev: &InputEditsEvent) -> bool {
-    ev.edits().iter().any(|(e, after)| {
-        if e.new_end_byte <= e.start_byte {
-            return false;
-        }
-        let from = e.start_byte.saturating_sub(1);
-        let to = (e.new_end_byte + 1).min(after.len());
-        let slice = after.slice(from..to);
-        // Typing: one chunk, no line break (the common case).
-        if slice.chunks().all(|c| !c.as_bytes().contains(&b'\n')) {
-            return false;
-        }
-        let s = slice.to_string();
-        // Only breaks whose `\n` was inserted count.
-        let inner = e.start_byte - from;
-        let len = e.new_end_byte - e.start_byte;
-        let b = s.as_bytes();
-        (inner..inner + len).any(|i| {
-            b[i] == b'\n'
-                && match nl {
-                    LineEnding::CrLf => i == 0 || b[i - 1] != b'\r',
-                    LineEnding::Lf => i > inner && b[i - 1] == b'\r',
-                }
-        })
+    ev.edits()
+        .iter()
+        .any(|(e, after)| inserted_break_to_convert(nl, e.start_byte, e.new_end_byte, after))
+}
+
+/// [`needs_converting`] for one edit that put `start..new_end` of `after` in.
+fn inserted_break_to_convert(nl: LineEnding, start: usize, new_end: usize, after: &Rope) -> bool {
+    if new_end <= start {
+        return false;
+    }
+    // One byte either side, widened to whole characters: ropey's byte slices panic inside
+    // a character (typing next to `é`). A neighbour's last byte is never `\r`.
+    let from = after.floor_char_boundary(start.saturating_sub(1));
+    let to = after.ceil_char_boundary((new_end + 1).min(after.len()));
+    let slice = after.slice(from..to);
+    // Typing: one chunk, no line break (the common case).
+    if slice.chunks().all(|c| !c.as_bytes().contains(&b'\n')) {
+        return false;
+    }
+    let s = slice.to_string();
+    // Only breaks whose `\n` was inserted count.
+    let inner = start - from;
+    let b = s.as_bytes();
+    (inner..inner + (new_end - start)).any(|i| {
+        b[i] == b'\n'
+            && match nl {
+                LineEnding::CrLf => i == 0 || b[i - 1] != b'\r',
+                LineEnding::Lf => i > inner && b[i - 1] == b'\r',
+            }
     })
 }
 
@@ -142,7 +148,9 @@ impl Editors {
 
 #[cfg(test)]
 mod tests {
-    use super::map_offset;
+    use super::{inserted_break_to_convert, map_offset};
+
+    use ide_doc::Rope;
 
     use ide_doc::LineEnding;
 
@@ -161,5 +169,36 @@ mod tests {
         let fin = "a\r\nb";
         assert_eq!(map_offset(3, 1, 3, fin, LineEnding::Lf), 2);
         assert_eq!(map_offset(4, 1, 3, fin, LineEnding::Lf), 3);
+    }
+
+    /// Typing next to a multi-byte character must not slice inside it (a review found
+    /// ropey's byte slice panicking for "x" typed after `é`).
+    #[test]
+    fn edits_next_to_multi_byte_characters_are_checked_without_panicking() {
+        let cases: &[(&str, usize, usize, bool, bool)] = &[
+            // (text after the edit, start, new_end, converts for CRLF, converts for LF)
+            ("éx", 2, 3, false, false),
+            ("xé", 0, 1, false, false),
+            ("é\n", 2, 3, true, false),
+            ("\né", 0, 1, true, false),
+            ("👍x👍", 4, 5, false, false),
+            ("中\n文", 3, 4, true, false),
+            ("é\r\n", 2, 4, false, true),
+            ("é\r\n", 3, 4, false, false),
+            ("a\r\nü", 1, 3, false, true),
+        ];
+        for &(text, start, end, crlf, lf) in cases {
+            let r = Rope::from_str(text);
+            assert_eq!(
+                inserted_break_to_convert(LineEnding::CrLf, start, end, &r),
+                crlf,
+                "{text:?} CRLF"
+            );
+            assert_eq!(
+                inserted_break_to_convert(LineEnding::Lf, start, end, &r),
+                lf,
+                "{text:?} LF"
+            );
+        }
     }
 }

@@ -3556,3 +3556,13 @@ Running log of ticket work, decisions and deviations, newest first.
   - Journeys 17/17 and crash cases 11/11, redaction passing in both.
   - Windows xwin clippy `--all-targets` for ide-ui, ide-mix, ide-git and ide-exunit: clean.
 - Commit `f42274c`'s message says the readable view shows "only a redraw's last frame". It shows the first frame and the last; ADR 1161 has it right.
+
+## 2026-12-24 — Lead: hotfix, typing next to a multi-byte character crashed the editor
+
+- **Found by an independent read-only review** of the code since 0f1d8de.
+- **The bug:** `editor/line_endings.rs` `needs_converting` runs on every edit of an editable file. It sliced the rope one byte either side of the insertion, and ropey 2's byte slices panic inside a character. Typing next to `é`, an emoji or CJK, or pressing Enter there, crashed the editor in any file, Vim on or off.
+  - It came in with batch K1 (ADR 1112), merged as f2725a5.
+  - The journeys type only ASCII.
+- **Fix:** the window is widened to whole characters (`floor_char_boundary` / `ceil_char_boundary`). A neighbour's last byte is never `\r`, so the line-break logic is unchanged.
+- **Test:** `line_endings::tests::edits_next_to_multi_byte_characters_are_checked_without_panicking`. Without the fix it panics with "byte index is not on a char boundary"; with it, it passes. ide-ui clippy (both) clean; ide-ui tests 365 passed, 2 ignored.
+- The review's other text-model and Vim findings go to a hardening batch. They include more CRLF corruption from Vim commands, two Vim engine panics on grapheme clusters, and an LSP desync when an edit splits `\r\n`.
