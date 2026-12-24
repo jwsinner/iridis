@@ -118,12 +118,13 @@ impl TestsUi {
                         this.open_file(path.clone(), Some(line.saturating_sub(1)), window, cx)
                     }
                     ResultsEvent::Rerun(cmd, title) => {
-                        let (req, title) = (cmd.request.clone(), title.clone());
+                        let (cmd, title) = (cmd.clone(), title.clone());
                         this.with_saved(window, cx, move |this, _, cx| {
-                            let r = this
-                                .tests_ui
-                                .service
-                                .update(cx, |t, cx| t.run_request(req, title, cx));
+                            // After the save: the test's line as it is now (JB-29).
+                            let r = this.tests_ui.service.update(cx, |t, cx| {
+                                let cmd = t.relocate(&cmd)?;
+                                t.run_request(cmd.request, title, cx)
+                            });
                             if let Err(why) = r {
                                 this.status.update(cx, |s, cx| s.notice(why, cx));
                             }

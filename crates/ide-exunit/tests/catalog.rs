@@ -556,3 +556,100 @@ fn library_targets_describe_and_doctest() {
 fn suite_ev(cwd: &Path, app: &str) -> Event {
     suite(cwd, Some(app), 77)
 }
+
+// ---- Hardening M: reruns after edits, several modules per file ----------------------------
+
+fn demo(tag: &str) -> (PathBuf, Catalog) {
+    let dir = std::env::temp_dir().join(format!("iridis-catalog-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("test")).unwrap();
+    let app = AppEntry {
+        name: "demo".into(),
+        dir: dir.clone(),
+        test_dirs: vec![dir.join("test")],
+    };
+    let c = Catalog::new(&dir, false, vec![app]);
+    (dir, c)
+}
+
+/// JB-29: **Rerun test** from the result of an earlier run, after an edit moved the test,
+/// runs that test at its new line (not whatever is now at the old one); after a rename
+/// or removal it is refused, and the seed and flags are kept (ADR 1141).
+#[test]
+fn rerun_test_follows_edits_and_refuses_a_renamed_test() {
+    let (dir, mut c) = demo("relocate");
+    let mut d = Discoverer::new();
+    let file = dir.join("test/demo_test.exs");
+    let v1 = "defmodule DemoTest do\n  use ExUnit.Case\n  test \"a\", do: :ok\n  test \"b\", do: assert false\nend\n";
+    c.discover_file(&mut d, &file, v1.as_bytes());
+    let req = RunRequest::new(&dir, ["--trace"]);
+    let mut run = TestRun::new(1, req.clone());
+    for e in [
+        suite(&dir, Some("demo"), 7),
+        finished("DemoTest", "test a", &file, Some(3), TestState::Passed),
+        finished("DemoTest", "test b", &file, Some(4), TestState::Failed),
+        Event::SuiteFinished(SuiteTimes::default()),
+    ] {
+        run.apply(&e);
+    }
+    run.finish(ExitInfo::Code(2), false);
+    let b = run.tests().iter().find(|t| t.key.name == "test b").unwrap();
+    let cmd = run.rerun_test(&b.key).unwrap();
+    assert_eq!(
+        cmd.request.args,
+        ["test/demo_test.exs:4", "--trace", "--seed", "7"]
+    );
+
+    // Three lines inserted above: line 4 is now "test a"'s neighbour, "b" is at 7.
+    let v2 = "defmodule DemoTest do\n  use ExUnit.Case\n  # one\n  # two\n  # three\n  test \"a\", do: :ok\n  test \"b\", do: assert false\nend\n";
+    c.discover_file(&mut d, &file, v2.as_bytes());
+    let now = c.relocate(&cmd).unwrap();
+    assert_eq!(
+        now.request.args,
+        ["test/demo_test.exs:7", "--trace", "--seed", "7"]
+    );
+    assert_eq!(now.request.cwd, cmd.request.cwd);
+    assert_eq!(now.selection, 1);
+
+    // Renamed: the failed test is gone; the old location would run "a".
+    let v3 = v2.replace("test \"b\"", "test \"b renamed\"");
+    c.discover_file(&mut d, &file, v3.as_bytes());
+    assert_eq!(c.relocate(&cmd), Err(ide_exunit::TargetError::Gone));
+
+    // Other commands are kept as they are.
+    let sel = run.rerun_selection().unwrap();
+    assert_eq!(c.relocate(&sel).unwrap(), sel);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ELS-08: several test modules in one file. A test is selected by name when its name is
+/// unique in the file; with a same-named test in another module, by its location when no
+/// other module has a test at or before it, and otherwise by name with a note.
+#[test]
+fn several_modules_in_one_file_select_exactly_or_say_so() {
+    let (dir, mut c) = demo("modules");
+    let mut d = Discoverer::new();
+    let file = dir.join("test/two_test.exs");
+    let src = "defmodule FirstTest do\n  use ExUnit.Case\n  test \"same\", do: :ok\n  test \"only first\", do: :ok\nend\n\ndefmodule SecondTest do\n  use ExUnit.Case\n  test \"same\", do: :ok\n  test \"only second\", do: :ok\nend\n";
+    c.discover_file(&mut d, &file, src.as_bytes());
+    let app = c.app_named("demo").unwrap();
+    let cmd = |name: &str, module: &str| {
+        let n = c.find_test(app, module, name).unwrap();
+        c.command(ide_exunit::Target::Node(n)).unwrap()
+    };
+    let first_same = cmd("test same", "FirstTest");
+    assert_eq!(first_same.request.args, ["test/two_test.exs:3"]);
+    assert!(first_same.note.is_none());
+    let second_same = cmd("test same", "SecondTest");
+    assert_eq!(
+        second_same.request.args,
+        ["test/two_test.exs", "--only", "test:test same"]
+    );
+    assert!(second_same.note.unwrap().contains("same name"));
+    let only_second = cmd("test only second", "SecondTest");
+    assert_eq!(
+        only_second.request.args,
+        ["test/two_test.exs", "--only", "test:test only second"]
+    );
+    assert!(only_second.note.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

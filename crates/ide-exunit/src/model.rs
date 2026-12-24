@@ -5,8 +5,11 @@
 //! - A test is identified by suite, module and name (ExUnit names are unique per module);
 //!   its [`TestKey`] adds file and line for reconciliation with the structural index (D-01).
 //! - The run's [`Outcome`] is [`Outcome::Passed`] only if the run was not cancelled, at
-//!   least one suite started, every suite finished, no test failed or was invalid, and
-//!   `mix test` exited with status 0. A cancelled run is never reported as passed (TE-02).
+//!   least one suite started, every suite finished, no test failed or was invalid, no
+//!   module's `setup_all` failed, at least one test passed, no test's result was lost or
+//!   unknown, and `mix test` exited with status 0. A cancelled run is never reported as
+//!   passed (TE-02); a run where nothing ran or results were lost is never a pass either
+//!   (ADR 1140).
 //! - Tests still running when the run ends become [`Status::Interrupted`]; tests announced
 //!   by their module but never started become [`Status::NotRun`].
 
@@ -161,6 +164,15 @@ pub enum Outcome {
     /// `mix test` exited 0 without the formatter ever reporting (it was not loaded);
     /// results unknown, not a pass.
     NoEvents,
+    /// Every suite finished with status 0, but no test passed or failed: every test was
+    /// excluded, skipped or not run (a `file:line` that no longer matches a test after an
+    /// edit, a filter that selects nothing). Not a pass.
+    NothingRan,
+    /// Every suite finished with status 0, but the IDE's results are incomplete: a test's
+    /// finish was lost ([`TestRun::lost_events`], [`TestRun::formatter_errors`]), so it ended
+    /// [`Status::Interrupted`], or a test ended in a state this host does not know. Not a
+    /// pass; the console has what ExUnit printed.
+    Incomplete,
 }
 
 /// Counts by status.
@@ -182,6 +194,8 @@ pub struct Counts {
     pub not_run: u32,
     /// Still pending or running (non-zero only before the run ends).
     pub in_progress: u32,
+    /// Ended in a state this host does not know.
+    pub unknown: u32,
 }
 
 /// The model of one test run. Feed it with [`TestRun::apply`] and finish it with
@@ -286,7 +300,8 @@ impl TestRun {
                 Status::Invalid(_) => c.invalid += 1,
                 Status::Interrupted => c.interrupted += 1,
                 Status::NotRun => c.not_run += 1,
-                Status::Pending | Status::Running | Status::Unknown(_) => c.in_progress += 1,
+                Status::Pending | Status::Running => c.in_progress += 1,
+                Status::Unknown(_) => c.unknown += 1,
             }
         }
         c
@@ -476,8 +491,22 @@ impl TestRun {
             } else {
                 Outcome::Interrupted
             }
-        } else if c.failed > 0 || c.invalid > 0 || !exit_ok(exit) {
+        } else if c.failed > 0
+            || c.invalid > 0
+            || !exit_ok(exit)
+            || self.module_failures.iter().any(|m| m.state == "failed")
+        {
             Outcome::Failed
+        } else if c.interrupted > 0
+            || c.unknown > 0
+            || self.lost_events > 0
+            || !self.formatter_errors.is_empty()
+        {
+            // A finish that never arrived is not a pass (IEX-15, ADR 1140).
+            Outcome::Incomplete
+        } else if c.passed == 0 {
+            // Every test excluded, skipped or not run (IEX-16, JB-29, ADR 1140).
+            Outcome::NothingRan
         } else {
             Outcome::Passed
         };
