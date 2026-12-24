@@ -36,6 +36,13 @@ fn refuse(mut plan: Plan, msg: impl Into<String>) -> Plan {
 }
 
 fn finish(mut plan: Plan, rel: &str, src: &Source, edits: Edits, t0: Instant) -> Plan {
+    // The cursor target moves with the `\r`s a CRLF file's new lines get (ADR 1112).
+    if let Some(f) = plan.focus.as_mut()
+        && f.rel == rel
+    {
+        f.range = edits.map_converted(&src.text, f.range.start)
+            ..edits.map_converted(&src.text, f.range.end);
+    }
     if let Some(fe) = file_edit(rel, src, edits, None, &mut plan) {
         plan.files.push(fe);
     }
@@ -1395,6 +1402,35 @@ mod tests {
         assert_eq!(
             after,
             "defmodule A do\n  def f(a, b) do\n    {c, d} = sum_and_double(a, b)\n    {c, d}\n  end\n\n  defp sum_and_double(a, b) do\n    c = a + b\n    d = c * 2\n    {c, d}\n  end\n\n  def g, do: 1\nend\n"
+        );
+        let focus = plan.focus.unwrap();
+        assert_eq!(&after[focus.range], "sum_and_double");
+    }
+
+    /// JB-14 (ADR 1112): Extract Function in a CRLF file writes CRLF lines only, and the
+    /// cursor still lands on the new function's name.
+    #[test]
+    fn extract_function_in_a_crlf_file_keeps_crlf() {
+        let lf = "defmodule A do\n  def f(a, b) do\n    c = a + b\n    d = c * 2\n    {c, d}\n  end\n\n  def g, do: 1\nend\n";
+        let src = lf.replace('\n', "\r\n");
+        let t = T::new(&[("lib/a.ex", src.as_str())]);
+        let p = t.project();
+        let s = src.find("c = a").unwrap();
+        let e = src.find("d = c * 2").unwrap() + "d = c * 2".len();
+        let plan = extract_function(
+            &ExtractFunction {
+                rel: "lib/a.ex".into(),
+                range: s..e,
+                name: "sum_and_double".into(),
+            },
+            &p,
+        );
+        assert!(!plan.is_blocked(), "{:?}", plan.conflicts);
+        let after = &*plan.files[0].after;
+        assert_eq!(
+            after,
+            "defmodule A do\n  def f(a, b) do\n    {c, d} = sum_and_double(a, b)\n    {c, d}\n  end\n\n  defp sum_and_double(a, b) do\n    c = a + b\n    d = c * 2\n    {c, d}\n  end\n\n  def g, do: 1\nend\n"
+                .replace('\n', "\r\n")
         );
         let focus = plan.focus.unwrap();
         assert_eq!(&after[focus.range], "sum_and_double");

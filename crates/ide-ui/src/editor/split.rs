@@ -173,7 +173,7 @@ struct Plan {
 }
 
 /// A view's cursor, scroll and folds, moved between two views of one file.
-struct ViewState {
+pub(super) struct ViewState {
     sels: Vec<(Range<usize>, bool)>,
     x: Pixels,
     y: f64,
@@ -181,7 +181,7 @@ struct ViewState {
 }
 
 impl ViewState {
-    fn of(s: &EditorState) -> ViewState {
+    pub(super) fn of(s: &EditorState) -> ViewState {
         ViewState {
             sels: s.selections(),
             x: s.scroll_offset().x,
@@ -195,7 +195,7 @@ impl ViewState {
         }
     }
 
-    fn apply(self, s: &mut EditorState, cx: &mut Context<EditorState>) {
+    pub(super) fn apply(self, s: &mut EditorState, cx: &mut Context<EditorState>) {
         s.unfold_all(cx);
         for line in self.folds {
             s.set_folded(line, true, cx);

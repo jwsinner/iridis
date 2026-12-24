@@ -1925,8 +1925,9 @@ impl Vim {
                 let mut b = from;
                 for _ in 0..n {
                     b = t.prev(b);
-                    if t.char_at(b) == Some('\n') && b > 0 && t.char_at(b - 1) != Some('\n') {
-                        b = t.prev(b);
+                    // Onto the line break of the line above: its last character instead.
+                    if t.char_at(b) == Some('\n') {
+                        b = t.last_char(t.line_of(b));
                     }
                 }
                 Target::excl(b)
@@ -1935,8 +1936,8 @@ impl Vim {
                 let mut b = from;
                 for _ in 0..n {
                     let nb = t.next(b);
-                    b = if t.char_at(nb) == Some('\n') && !t.line_empty(t.line_of(nb)) {
-                        t.next(nb)
+                    b = if t.at_line_break(nb) && !t.line_empty(t.line_of(nb)) {
+                        t.line_end_incl(t.line_of(nb))
                     } else {
                         nb
                     };

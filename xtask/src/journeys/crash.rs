@@ -26,6 +26,7 @@ const MIN: Duration = Duration::from_secs(60);
 /// others run with the user's own Hex configuration).
 pub const NAMES: &[&str] = &[
     "mid-edit",
+    "mid-edit-changed-on-disk",
     "kill-expert",
     "kill-runtime-vm",
     "mid-generate",
@@ -48,6 +49,7 @@ pub fn run(opts: &Opts) -> Res<()> {
     for name in NAMES.iter().copied().filter(|n| want(n)) {
         outcomes.push(run_case(name, |steps, notes| match name {
             "mid-edit" => mid_edit(&mut env, steps, notes),
+            "mid-edit-changed-on-disk" => mid_edit_changed_on_disk(&mut env, steps, notes),
             "kill-expert" => kill_expert(&mut env, steps, notes),
             "kill-runtime-vm" => kill_runtime_vm(&mut env, steps, notes),
             "mid-generate" => mid_generate(&mut env, steps, notes),
@@ -271,6 +273,95 @@ fn mid_edit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
             return Err(format!(
                 "{left} held snapshot(s) left after Restore and save"
             ));
+        }
+        Ok(())
+    })();
+    let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(env, &mut b, steps, "restart");
+    r
+}
+
+/// Kill mid-edit, then another program changes the file before the next start (VSC-17,
+/// ADR 1115): Restore puts the unsaved text back but never over the change unseen. The tab
+/// shows the changed-on-disk banner (Compare, Reload, Keep mine) and the notice says so;
+/// nothing is written until the user picks Keep mine and saves.
+fn mid_edit_changed_on_disk(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    let project = copy_fixture(env, "mid-edit-changed-on-disk", "library")?;
+    let file = project.join("lib/sample_bank/money.ex");
+    let mut spec = env.spec(
+        "mid-edit-changed-on-disk",
+        vec![s(&project), s(&file)],
+        &project,
+    );
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let marker = "# k1 unsaved line, file changed while closed";
+    let root = s(&project);
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        let root = root.clone();
+        a.wait_state("open, file visible", MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str()) && st["ttw_s1"] == Value::Bool(true)
+        })?;
+        type_unsaved(&mut a, "defmodule SampleBank.Money do", marker)?;
+        // ide-doc snapshots dirty documents about once a second (ADR 0123).
+        std::thread::sleep(Duration::from_millis(2500));
+        a.kill()?;
+        reaped(&a, notes)
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    // Another program (a `git pull`, a teammate's sync) changes the file meanwhile.
+    let saved = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let theirs = format!("# changed while Iridis was closed\n{saved}");
+    std::fs::write(&file, &theirs).map_err(|e| e.to_string())?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        b.wait_find("id:recovery-restore", MIN)?;
+        b.click_id("recovery-restore")?;
+        let m = marker.to_owned();
+        let st = b.wait_state(
+            "restored, with the changed-on-disk banner",
+            MIN,
+            move |st| {
+                st["active"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("money.ex"))
+                    && st["active"]["dirty"] == Value::Bool(true)
+                    && active_text(st).contains(&m)
+                    && st["active"]["conflict"] == Value::Bool(true)
+            },
+        )?;
+        notes.push(format!("notice: {:?}", st["status"]["notice"]));
+        if !st["status"]["notice"]
+            .as_str()
+            .is_some_and(|n| n.contains("changed on disk since"))
+        {
+            return Err(format!(
+                "the restore did not say the file changed: {:?}",
+                st["status"]["notice"]
+            ));
+        }
+        b.wait_find("id:conflict-compare", MIN)?;
+        std::thread::sleep(Duration::from_millis(1500));
+        if std::fs::read_to_string(&file).map_err(|e| e.to_string())? != theirs {
+            return Err("the restore wrote over the file changed on disk".into());
+        }
+        // The user's choice: keep the restored text, and save it.
+        b.click_id("conflict-keep")?;
+        b.wait_state("Keep mine", MIN, |st| {
+            st["active"]["conflict"] == Value::Bool(false)
+        })?;
+        b.key("secondary-s")?;
+        b.wait_state("saved", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(false)
+        })?;
+        let disk = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        if !disk.contains(marker) {
+            return Err("Keep mine and save did not write the restored text".into());
         }
         Ok(())
     })();

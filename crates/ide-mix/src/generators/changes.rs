@@ -140,6 +140,36 @@ pub struct ChangeSet {
     pub skipped: Vec<String>,
 }
 
+/// A generator's edit of a file whose line breaks are all CRLF, with the lines it added
+/// made CRLF too (JB-14, ADR 1112): generators insert `\n` lines, and a file of mixed
+/// line endings is what Windows users then commit. Only text (UTF-8) is touched, and a
+/// file that already mixes them is left as the generator wrote it.
+fn keep_crlf(before: &[u8], after: Vec<u8>) -> Vec<u8> {
+    let bare = |b: &[u8]| {
+        b.iter()
+            .enumerate()
+            .filter(|&(i, &c)| c == b'\n' && (i == 0 || b[i - 1] != b'\r'))
+            .count()
+    };
+    let crlf = before.contains(&b'\n') && bare(before) == 0;
+    let added = bare(&after);
+    if !crlf
+        || added == 0
+        || std::str::from_utf8(before).is_err()
+        || std::str::from_utf8(&after).is_err()
+    {
+        return after;
+    }
+    let mut out = Vec::with_capacity(after.len() + added);
+    for (i, &c) in after.iter().enumerate() {
+        if c == b'\n' && (i == 0 || after[i - 1] != b'\r') {
+            out.push(b'\r');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn read_opt(p: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(p) {
         Ok(b) => Ok(Some(b)),
@@ -210,8 +240,8 @@ impl ChangeSet {
                         Some(before) => set.files.push(FileChange {
                             rel: rel.clone(),
                             kind: ChangeKind::Modified,
+                            after: Some(keep_crlf(&before, after).into()),
                             before: Some(before.into()),
-                            after: Some(after.into()),
                             executable: false,
                         }),
                         None => set.stale.push(rel.clone()),
@@ -653,6 +683,56 @@ mod tests {
         // Rewritten with the same bytes: not a change.
         fs::write(w.join("config/config.exs"), "config\n").unwrap();
         (p, s)
+    }
+
+    /// JB-14 (ADR 1112): a generator that adds `\n` lines to a CRLF file (as most
+    /// injectors do) is shown and applied with CRLF lines; LF and mixed files, new files and
+    /// non-text are kept as the generator wrote them.
+    #[test]
+    fn a_generator_edit_of_a_crlf_file_adds_crlf_lines() {
+        let d = TempDir::new("changes-crlf");
+        d.write("p/mix.exs", "mix\n");
+        d.write("p/lib/router.ex", "scope do\r\n  get :a\r\nend\r\n");
+        d.write("p/lib/lf.ex", "scope do\n  get :a\nend\n");
+        d.write("p/lib/mixed.ex", "scope do\r\n  get :a\nend\r\n");
+        let p = d.path().join("p");
+        let s = Scratch::prepare(&p, &d.path().join("cache"), "dev").unwrap();
+        let w = s.dir();
+        fs::write(
+            w.join("lib/router.ex"),
+            "scope do\r\n  get :a\r\n  get :b\n  get :c\nend\r\n",
+        )
+        .unwrap();
+        fs::write(w.join("lib/lf.ex"), "scope do\n  get :a\n  get :b\nend\n").unwrap();
+        fs::write(
+            w.join("lib/mixed.ex"),
+            "scope do\r\n  get :a\n  get :b\nend\r\n",
+        )
+        .unwrap();
+        fs::write(w.join("lib/new.ex"), "new\n").unwrap();
+        let set = ChangeSet::capture(&s).unwrap();
+        let after = |rel: &str| {
+            String::from_utf8(set.get(rel).unwrap().after.as_deref().unwrap().to_vec()).unwrap()
+        };
+        assert_eq!(
+            after("lib/router.ex"),
+            "scope do\r\n  get :a\r\n  get :b\r\n  get :c\r\nend\r\n"
+        );
+        assert_eq!(after("lib/lf.ex"), "scope do\n  get :a\n  get :b\nend\n");
+        assert_eq!(
+            after("lib/mixed.ex"),
+            "scope do\r\n  get :a\n  get :b\nend\r\n"
+        );
+        assert_eq!(after("lib/new.ex"), "new\n");
+        assert_eq!(
+            keep_crlf(b"a\r\n\xff", b"a\r\nb\n\xff".to_vec()),
+            b"a\r\nb\n\xff"
+        );
+        set.apply(&BTreeSet::new()).unwrap();
+        assert_eq!(
+            fs::read_to_string(p.join("lib/router.ex")).unwrap(),
+            "scope do\r\n  get :a\r\n  get :b\r\n  get :c\r\nend\r\n"
+        );
     }
 
     #[test]

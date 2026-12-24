@@ -309,10 +309,13 @@ impl Edits {
         self.list.is_empty()
     }
 
-    /// The new text, and the usages; `Err` when two different edits overlap.
+    /// The new text, and the usages; `Err` when two different edits overlap. In a file
+    /// whose line breaks are mostly CRLF, the edits' line breaks become CRLF too (JB-14,
+    /// ADR 1112): the refactorings build their text with `\n`.
     pub fn apply(mut self, src: &str) -> Result<(String, Vec<Usage>), Range<usize>> {
         self.list.sort_by_key(|a| (a.0.start, a.0.end));
         self.list.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1);
+        let crlf = crlf(src);
         let mut out = String::with_capacity(src.len() + 64);
         let mut usages = Vec::with_capacity(self.list.len());
         let mut at = 0usize;
@@ -321,7 +324,11 @@ impl Edits {
                 return Err(r.clone());
             }
             out.push_str(&src[at..r.start]);
-            out.push_str(t);
+            if crlf {
+                out.push_str(&to_crlf(t));
+            } else {
+                out.push_str(t);
+            }
             at = r.end;
             let (line, col) = syntax::line_col(src, r.start);
             usages.push(Usage {
@@ -334,6 +341,68 @@ impl Edits {
         out.push_str(&src[at..]);
         Ok((out, usages))
     }
+}
+
+impl Edits {
+    /// Where offset `o` of the text [`apply`](Self::apply) would give without converting
+    /// line breaks is in the text it gives: the same, unless `src` is a CRLF file and edits
+    /// before `o` hold `\n`s (a refactoring's cursor target, computed with `\n`s).
+    pub fn map_converted(&self, src: &str, o: usize) -> usize {
+        if !crlf(src) {
+            return o;
+        }
+        let mut list = self.list.clone();
+        list.sort_by_key(|a| (a.0.start, a.0.end));
+        list.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1);
+        let mut shift: isize = 0;
+        let mut added = 0;
+        for (r, t, _) in &list {
+            let start = (r.start as isize + shift) as usize;
+            if o < start {
+                break;
+            }
+            let end = start + t.len();
+            added += bare_lf(&t[..o.min(end) - start]);
+            if o <= end {
+                break;
+            }
+            shift += t.len() as isize - r.len() as isize;
+        }
+        o + added
+    }
+}
+
+/// Whether `src`'s line breaks are mostly CRLF pairs (more CRLF than bare LF).
+pub(crate) fn crlf(src: &str) -> bool {
+    let b = src.as_bytes();
+    let all = memchr::memchr_iter(b'\n', b).count();
+    let pairs = memchr::memmem::find_iter(b, b"\r\n").count();
+    pairs > all - pairs
+}
+
+/// The `\n`s of `t` not preceded by `\r`.
+fn bare_lf(t: &str) -> usize {
+    let b = t.as_bytes();
+    memchr::memchr_iter(b'\n', b)
+        .filter(|&i| i == 0 || b[i - 1] != b'\r')
+        .count()
+}
+
+/// `t` with each bare `\n` made `\r\n`.
+fn to_crlf(t: &str) -> std::borrow::Cow<'_, str> {
+    if bare_lf(t) == 0 {
+        return std::borrow::Cow::Borrowed(t);
+    }
+    let mut out = String::with_capacity(t.len() + 16);
+    let mut prev = '\0';
+    for c in t.chars() {
+        if c == '\n' && prev != '\r' {
+            out.push('\r');
+        }
+        out.push(c);
+        prev = c;
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Builds a file's edit (`None`: nothing changed and not moved).
@@ -376,4 +445,34 @@ pub(crate) fn single(project: &Project, rel: &str) -> Result<Source, String> {
     project
         .read(rel)
         .ok_or_else(|| format!("{rel} cannot be read as UTF-8 text"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// JB-14 (ADR 1112): a multi-line edit in a CRLF file adds CRLF lines, and offsets
+    /// computed with `\n`s move with the added `\r`s.
+    #[test]
+    fn edits_in_a_crlf_file_add_crlf_lines() {
+        let src = "defmodule A do\r\n  def f, do: 1\r\nend\r\n";
+        let at = src.find("end").unwrap();
+        let mut e = Edits::default();
+        e.push(at..at, "  def g do\n    2\n  end\n", UsageKind::Code);
+        e.push(0..0, "# a\n", UsageKind::Code);
+        let o = 4 + at + "  def g do\n    ".len();
+        let mapped = e.map_converted(src, o);
+        let (after, _) = e.apply(src).unwrap();
+        assert_eq!(
+            after,
+            "# a\r\ndefmodule A do\r\n  def f, do: 1\r\n  def g do\r\n    2\r\n  end\r\nend\r\n"
+        );
+        assert_eq!(&after[mapped..mapped + 1], "2");
+        // An LF file is left as it is, and so are offsets.
+        let lf = src.replace("\r\n", "\n");
+        let mut e = Edits::default();
+        e.push(0..0, "# a\n", UsageKind::Code);
+        assert_eq!(e.map_converted(&lf, 9), 9);
+        assert_eq!(e.apply(&lf).unwrap().0, format!("# a\n{lf}"));
+    }
 }

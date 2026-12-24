@@ -65,7 +65,7 @@ fn cls(t: &Text, b: usize, big: bool, extra: &str) -> Class {
 
 /// Whether `b` is the start of an empty line.
 fn empty_line_at(t: &Text, b: usize) -> bool {
-    t.char_at(b) == Some('\n') && (b == 0 || t.char_at(b - 1) == Some('\n'))
+    t.at_line_break(b) && b == t.line_start(t.line_of(b))
 }
 
 /// `w` / `W`: the start of the next word. An empty line counts as a word.

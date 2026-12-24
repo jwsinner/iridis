@@ -46,6 +46,16 @@ tabs come back with any unsaved changes. Git Discard sends untracked files to th
 the same way. Where there is no trash, such as a network drive, Iridis asks before
 deleting permanently.
 
+When another program changes an open file (`mix format` in the terminal, `git checkout`,
+a generator), the editor takes the change as one edit. Your cursor stays on its code, and
+Ctrl/Cmd+Z brings back the text from before. Files with Windows (CRLF) line endings keep
+them: Enter, paste, snippets, Vim's `o`, `p` and `J`, refactorings, Replace in Files and
+generators all add CRLF lines. After a crash, Restore puts your unsaved text back. If the
+file changed on disk since, the tab says so and offers Compare, Reload and Keep mine before
+anything is saved. Files that aren't UTF-8 text open read-only, and the status bar says
+what they are (UTF-16, binary). A diff with lines over 10,000 characters shows them
+shortened, so minified files no longer freeze the view.
+
 ### Headline features
 
 - **A debugger built for the BEAM.** Breakpoints, stepping (over, into, out, run to cursor)

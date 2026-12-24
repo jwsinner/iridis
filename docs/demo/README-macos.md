@@ -1428,6 +1428,24 @@ with what the status bar or CHANGES said.
    then stage a file in CHANGES. The message names `index.lock`. Run **Git: Remove Stale
    Index Lock** from the palette, then stage again: it works.
 
+## Line endings, reloads and recovery (hardening K1)
+
+Linux runs these as GUI journeys (`reload-keeps-undo`, `crlf-line-endings`, the crash case
+`mid-edit-changed-on-disk`; ADRs 1110–1115). On the Mac, check the keys and the Finder side.
+Report any that fails.
+
+1. **Reload keeps your place.** Open a file, put the cursor on line 40, then in Terminal
+   add three lines at the top (`printf '# a\n# b\n# c\n' | cat - f.ex > t && mv t f.ex`).
+   The cursor stays on the same code (now line 43). Cmd+Z brings the old text back (the
+   tab shows unsaved changes); Cmd+Shift+Z puts the reloaded text back and the tab is clean.
+2. **CRLF file.** `printf 'defmodule A do\r\n  def a, do: 1\r\nend\r\n' > lib/crlf.ex`, open
+   it, press Return after `do` and type, paste two lines from TextEdit, save. `file
+   lib/crlf.ex` says "with CRLF line terminators" and `grep -c $'[^\r]$' lib/crlf.ex` is 0.
+3. **Restore over a changed file.** Type unsaved text in a file, Force Quit Iridis (⌥⌘⎋),
+   add a line to the same file in TextEdit and save, then start Iridis and choose Restore.
+   The tab shows "changed on disk" with Compare, Reload and Keep mine; the file keeps
+   TextEdit's line until you choose Keep mine and save.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

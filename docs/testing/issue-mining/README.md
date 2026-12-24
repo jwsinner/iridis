@@ -25,7 +25,8 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | H: file safety | VSC-01–06, VSC-08, VSC-11, VSC-14; JB-01–05, JB-08, JB-11–13, JB-15–17; ZED-02 | Done on Linux (ADRs 1070–1079, [file-safety.md](../file-safety.md)), except JB-17 (no sweep of stale temporary files); Mac and Windows checks in the demo READMEs |
 | I: language server and Expert | EXP-01–07, EXP-09–11; ELS-01, ELS-02; JB-36; IEX-17 | Merged (ADRs 1080–1086) |
 | J: delete to trash, with Undo (founder's request) | JB-06, VSC-19 | Merged (ADRs 1090–1093) |
-| K: editor and Vim mode | ZED-01, JB-21 (reload keeps the cursor and undo); VIM-01–08; ZED-06 (HEEx comments); VSC-13, JB-14, VIM-05, ZED-10 (CRLF); VSC-07, JB-07, ZED-07 (long lines); VSC-25, JB-35 (encodings); VSC-17, VSC-26 | Next |
+| K1: the text model | ZED-01, JB-21 (reload keeps the cursor and undo); ZED-44, ZED-26; VSC-13, JB-14, VIM-05, ZED-10 (CRLF); VSC-25, JB-35, ZED-42 (encodings); VSC-07, JB-07, ZED-07, VIM-14 (long lines); ZED-14, VSC-17, VSC-26; ZED-41 | Merged (ADRs 1110–1115) |
+| K2: Vim mode | VIM-01–04, VIM-06–08; ZED-06 (HEEx comments) | Next |
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
@@ -60,6 +61,23 @@ Each batch records, per class, the test that failed on main and passes after the
 | ZED-36 | Exposed, fixed (ADR 1123) | `ide-term/tests/env.rs::terminal_children_start_without_shlvl_or_ide_settings` |
 | ZED-38 | Covered; Mac check | `launch_env` `finder_launch_gets_homebrew_paths_d_and_a_locale` |
 | EXP-08 | Exposed, fixed (ADR 1126) | `provision::tests::old_versions_are_cleaned_and_the_pin_kept` |
+
+### Batch K1, per class
+
+| Class | Verdict | Test (how it failed on main) |
+|---|---|---|
+| ZED-01, JB-21 | Exposed, fixed (ADR 1110) | journey `reload-keeps-undo` (main: "the reload moved the cursor: line Some(1), want 33"); unit tests in `ide-ui` `editor/reload.rs` |
+| ZED-44 | Covered | `ide-doc/tests/edits.rs::undo_back_to_saved_text_is_clean_after_refresh`; the journey's step 4 |
+| ZED-26 | Covered | `ide-doc` `saves_refuse_to_overwrite_external_changes` (touch); the journey's steps 5–6 (touch, identical rewrite by rename) |
+| VSC-13, JB-14, ZED-10 | Exposed, fixed (ADR 1112) | journey `crlf-line-endings` (main: the pasted lines stayed LF); `ide-search` `a_multi_line_replacement_takes_each_files_line_ending`; `ide-refactor` `extract_function_in_a_crlf_file_keeps_crlf`; `ide-mix` `a_generator_edit_of_a_crlf_file_adds_crlf_lines` (each left bare LFs on main) |
+| VIM-05 | Exposed, fixed (ADR 1112) | `ide-ui` `vim::tests::crlf_files_keep_their_line_endings` (main: ≥ 47 of 84 runs wrong, e.g. `$x` deleted the `\r`) |
+| VSC-25, JB-35, ZED-42 | Immune or Covered for data loss; notice added (ADR 1113) | `ide-doc/tests/encodings.rs` (5 tests; pass on main except the new `NotText` API) |
+| VSC-07, JB-07, ZED-07 | Exposed in the diff view, fixed with a cap; editor typing linear in the line (ADR 1114) | perf-edit `IRIDIS_PERF_EDIT_LONG` (main: Compare on a 2 MB line stalled the UI thread 1.7 s); `ide-ui` `diff_view::tests::long_lines_are_shortened_in_the_view_only` |
+| VIM-14 | Covered | perf-edit Vim runs with a 1 MB line: same cost as Vim off |
+| VSC-17 | Exposed, fixed (ADR 1115) | crash case `mid-edit-changed-on-disk` (main: no conflict, a save would overwrite) |
+| ZED-14 | Covered | `ide-doc/tests/encodings.rs::a_snapshot_from_the_first_release_format_is_read` |
+| VSC-26 | Immune | no untitled tabs (ADR 0152) |
+| ZED-41 | Immune | the `mix format` fallback writes a file; LSP edits are structured |
 
 ## Checks only the founder can run
 **Mac**

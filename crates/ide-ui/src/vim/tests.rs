@@ -46,6 +46,9 @@ struct Sim {
     natives: Vec<Key>,
     completion: Vec<i8>,
     failed_collapses: usize,
+    /// The file is CRLF: after each step, line breaks the step inserted take `\r\n`, as
+    /// the editor's line-ending check does after an edit (ADR 1112).
+    crlf: bool,
 }
 
 impl Sim {
@@ -70,7 +73,32 @@ impl Sim {
             natives: Vec::new(),
             completion: Vec::new(),
             failed_collapses: 0,
+            crlf: false,
         }
+    }
+
+    fn crlf(mut self) -> Self {
+        self.crlf = true;
+        self
+    }
+
+    /// The editor's line-ending check (`editor::line_endings`): the text changed from
+    /// `before`; bare `\n`s in the changed span become `\r\n`, the caret moving with them.
+    fn match_line_endings(&mut self, before: &Rope) {
+        if !self.crlf || self.text == *before {
+            return;
+        }
+        let (s, _, eb) = diff(before, &self.text);
+        let fin = self.text.to_string();
+        let nl = ide_doc::LineEnding::CrLf;
+        let std::borrow::Cow::Owned(conv) = nl.convert(&fin[s..eb]) else {
+            return;
+        };
+        self.cursor = crate::editor::map_offset(self.cursor, s, eb, &fin, nl);
+        let mut t = fin.clone();
+        t.replace_range(s..eb, &conv);
+        self.text = Rope::from(t.as_str());
+        self.vim.observed_edit(1, s, eb, s + conv.len(), false);
     }
 
     fn native(mut self) -> Self {
@@ -119,7 +147,9 @@ impl Sim {
 
     fn press(&mut self, k: Key) {
         if self.native && self.vim.passthrough(k, &self.text) {
+            let before = self.text.clone();
             self.type_native(k);
+            self.match_line_endings(&before);
             return;
         }
         self.vim.feed(k);
@@ -159,9 +189,11 @@ impl Sim {
             let Some(effects) = effects else {
                 break;
             };
+            let before = self.text.clone();
             for e in effects {
                 self.apply(e);
             }
+            self.match_line_endings(&before);
         }
         // As the editor reports a caret it moved itself (an undo).
         let clip = &self.clip;
@@ -1464,4 +1496,86 @@ fn unknown_keys_go_to_the_ide() {
     s.press(f5);
     s.keys("<Esc>");
     assert_eq!(s.natives, [f5, Key::ESC]);
+}
+
+/// VIM-05 and ZED-10 (ADR 1112): in a CRLF file each command does what it does in an LF
+/// file, with every `\n` a `\r\n`: no line ends in a bare `\n`, no `\r` is left inside a
+/// line, and the caret is on the same character. Each case runs on the LF text and on the
+/// CRLF one, and the two results must match.
+#[test]
+fn crlf_files_keep_their_line_endings() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("o", "a¦bc\ndef\n", "oX<Esc>"),
+        ("o in insert", "a¦bc\ndef\n", "oX"),
+        ("O", "abc\nd¦ef\n", "OX<Esc>"),
+        ("o on a last line without a break", "abc\nd¦ef", "oX<Esc>"),
+        ("J", "a¦bc\n  def\nghi\n", "J"),
+        ("3J", "a¦bc\ndef\nghi\njkl\n", "3J"),
+        ("gJ", "a¦bc\n  def\n", "gJ"),
+        ("$", "a¦bc\ndef\n", "$"),
+        ("$x", "a¦bc\ndef\n", "$x"),
+        ("A", "a¦bc\ndef\n", "A!<Esc>"),
+        ("x at a line's end", "ab¦c\ndef\n", "x"),
+        ("x on the last character twice", "ab¦c\ndef\n", "xx"),
+        ("dd", "abc\nd¦ef\nghi\n", "dd"),
+        ("ddp", "a¦bc\ndef\nghi\n", "ddp"),
+        ("yyp", "a¦bc\ndef\n", "yyp"),
+        ("yyP", "abc\nd¦ef\n", "yyP"),
+        ("dj then P", "a¦bc\ndef\nghi\n", "djP"),
+        ("cc", "abc\n  d¦ef\nghi\n", "ccX<Esc>"),
+        ("C", "a¦bc\ndef\n", "CX<Esc>"),
+        ("D", "a¦bc\ndef\n", "D"),
+        (">>", "a¦bc\ndef\n", ">>"),
+        ("Vj>", "a¦bc\ndef\nghi\n", "Vj>"),
+        (":s/$/;/", "a¦bc\ndef\n", ":s/$/;/<CR>"),
+        (":%s/$/;/", "a¦bc\ndef\n", ":%s/$/;/<CR>"),
+        ("Enter in insert", "ab¦c\ndef\n", "i<CR>X<Esc>"),
+        ("w crosses the line break", "ab¦c\ndef\n", "w"),
+        ("e", "a¦bc\ndef\n", "ee"),
+        ("j keeps the column", "ab¦cd\nefgh\n", "j"),
+        ("$ then j", "a¦bc\ndefgh\n", "$j"),
+        ("diw on the last word", "abc d¦ef\nx\n", "diw"),
+        ("o then u", "a¦bc\ndef\n", "oX<Esc>u"),
+        ("o, ., u", "a¦bc\ndef\n", "oX<Esc>.u"),
+        ("l stops at the line's end", "a¦bc\ndef\n", "lll"),
+        ("h after j", "abc\n¦def\n", "kh"),
+        ("space wraps", "ab¦c\ndef\n", "<Space>"),
+        ("backspace wraps", "abc\n¦def\n", "<BS>"),
+        ("} over a blank line", "a¦bc\n\ndef\n", "}"),
+        ("di( over lines", "f(\n  a¦,\n  b\n)\n", "di("),
+        ("p of a linewise register at the end", "abc\nd¦ef", "yyjp"),
+        ("ci\"", "x = \"a¦b\"\ny\n", "ci\"Z<Esc>"),
+        ("r<CR>", "ab¦c\ndef\n", "r<CR>"),
+        ("~ to the end", "a¦bc\ndef\n", "v$~"),
+    ];
+    let mut failures = Vec::new();
+    for native in [false, true] {
+        for (name, before, keys) in cases {
+            let setup = |s: Sim| if native { s.native() } else { s };
+            let mut lf = setup(Sim::new(before));
+            lf.keys(keys);
+            let want = lf.state().replace('\n', "\r\n");
+            let mut crlf = setup(Sim::new(&before.replace('\n', "\r\n"))).crlf();
+            crlf.keys(keys);
+            let got = crlf.state();
+            let text = crlf.text.to_string();
+            let bare = text
+                .match_indices('\n')
+                .any(|(i, _)| i == 0 || text.as_bytes()[i - 1] != b'\r');
+            let mid = text
+                .match_indices('\r')
+                .any(|(i, _)| text.as_bytes().get(i + 1) != Some(&b'\n'));
+            if got != want || bare || mid {
+                failures.push(format!(
+                    "{name} (native {native}): {keys:?}\n    want {want:?}\n    got  {got:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} CRLF cases failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

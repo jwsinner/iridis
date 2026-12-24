@@ -69,7 +69,13 @@ impl Editors {
             return Adopted::Dirty;
         }
         if self.tabs[ix].read_only || file.is_lossy() {
-            self.apply_reload(ix, Ok(file), window, cx);
+            let base = doc.version();
+            let read = super::reload::Reread {
+                file,
+                base,
+                plan: super::reload::Plan::Whole,
+            };
+            self.apply_reload(ix, Ok(read), window, cx);
             return Adopted::Reloaded;
         }
         let old = doc.text_string();
@@ -85,6 +91,7 @@ impl Editors {
         }
         let (span, repl) = changed_span(&old, file.text());
         let repl = repl.to_owned();
+        self.tabs[ix].file_text_edits += 1;
         state.update(cx, |s, cx| {
             let keep = s.selected_range();
             s.set_selected_range(span.clone(), cx);

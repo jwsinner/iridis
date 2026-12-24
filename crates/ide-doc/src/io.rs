@@ -143,7 +143,66 @@ pub struct LoadedFile {
     pub(crate) encoding: Encoding,
     pub(crate) line_endings: LineEndings,
     pub(crate) lossy: bool,
+    pub(crate) not_text: Option<NotText>,
     pub(crate) stamp: Option<DiskStamp>,
+}
+
+/// What a file that is not plain UTF-8 text looks like, for the editor's notice (VSC-25,
+/// JB-35, ADR 1113). Only UTF-8 (with or without a BOM) is ever edited and saved; the
+/// others open read-only, except [`NotText::Nul`], whose bytes are valid UTF-8 and so round
+/// trip exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotText {
+    /// Starts with the UTF-16 little-endian byte order mark `FF FE`.
+    Utf16Le,
+    /// Starts with the UTF-16 big-endian byte order mark `FE FF`.
+    Utf16Be,
+    /// Starts with the UTF-32 little-endian byte order mark `FF FE 00 00`.
+    Utf32Le,
+    /// Starts with the UTF-32 big-endian byte order mark `00 00 FE FF`.
+    Utf32Be,
+    /// Valid UTF-8 with NUL bytes in its first 8,000 bytes (git's test for binary): likely
+    /// binary, or UTF-16 without a byte order mark. Editable: the bytes round trip.
+    Nul,
+    /// Not valid UTF-8, no known byte order mark: an 8-bit encoding (Latin-1, Windows-1252,
+    /// Shift JIS) or binary data.
+    Invalid,
+}
+
+impl NotText {
+    /// The kind of `bytes` (the whole file, byte order mark included); `None` for UTF-8
+    /// text. `valid`: the bytes after any UTF-8 byte order mark are valid UTF-8.
+    fn of(bytes: &[u8], valid: bool) -> Option<NotText> {
+        if bytes.starts_with(b"\xFF\xFE\x00\x00") {
+            Some(NotText::Utf32Le)
+        } else if bytes.starts_with(b"\x00\x00\xFE\xFF") {
+            Some(NotText::Utf32Be)
+        } else if bytes.starts_with(b"\xFF\xFE") {
+            Some(NotText::Utf16Le)
+        } else if bytes.starts_with(b"\xFE\xFF") {
+            Some(NotText::Utf16Be)
+        } else if !valid {
+            Some(NotText::Invalid)
+        } else if memchr::memchr(0, &bytes[..bytes.len().min(8000)]).is_some() {
+            Some(NotText::Nul)
+        } else {
+            None
+        }
+    }
+
+    /// The editor's notice when a file of this kind is opened.
+    pub fn notice(self) -> &'static str {
+        match self {
+            NotText::Utf16Le | NotText::Utf16Be => {
+                "File is UTF-16, not UTF-8: opened read-only so it is never saved garbled"
+            }
+            NotText::Utf32Le | NotText::Utf32Be => {
+                "File is UTF-32, not UTF-8: opened read-only so it is never saved garbled"
+            }
+            NotText::Nul => "File contains NUL bytes: it may be binary",
+            NotText::Invalid => "File is not valid UTF-8: opened read-only",
+        }
+    }
 }
 
 impl LoadedFile {
@@ -168,9 +227,23 @@ impl LoadedFile {
         };
         let line_endings = LineEndings::detect(&bytes);
         // One validation pass; invalid files fall back to a lossy (read-only) decode.
-        let (text, lossy) = match String::from_utf8(bytes) {
-            Ok(s) => (s, false),
-            Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+        let (text, lossy, not_text) = match String::from_utf8(bytes) {
+            Ok(s) => {
+                let not_text = if bom {
+                    None
+                } else {
+                    NotText::of(s.as_bytes(), true)
+                };
+                (s, false, not_text)
+            }
+            Err(e) => {
+                let not_text = NotText::of(e.as_bytes(), false);
+                (
+                    String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                    true,
+                    not_text,
+                )
+            }
         };
         LoadedFile {
             path,
@@ -178,6 +251,7 @@ impl LoadedFile {
             encoding,
             line_endings,
             lossy,
+            not_text,
             stamp,
         }
     }
@@ -191,6 +265,7 @@ impl LoadedFile {
             text,
             encoding: Encoding::Utf8,
             lossy: false,
+            not_text: None,
             stamp: None,
         }
     }
@@ -218,6 +293,11 @@ impl LoadedFile {
     /// The file was not valid UTF-8: the text is a lossy decode and must not be saved.
     pub fn is_lossy(&self) -> bool {
         self.lossy
+    }
+
+    /// What the file is when it is not plain UTF-8 text (UTF-16, binary): for the notice.
+    pub fn not_text(&self) -> Option<NotText> {
+        self.not_text
     }
 
     /// Stamp of the bytes read.
@@ -454,5 +534,33 @@ mod tests {
         let f = LoadedFile::decode(None, b"\xEF\xBB\xBF\xFF".to_vec(), None);
         assert!(f.is_lossy());
         assert_eq!(f.encoding(), Encoding::Utf8Bom);
+    }
+
+    #[test]
+    fn files_that_are_not_utf8_text_are_named() {
+        let kind = |b: &[u8]| LoadedFile::decode(None, b.to_vec(), None).not_text();
+        assert_eq!(kind(b"\xFF\xFEa\x00b\x00"), Some(NotText::Utf16Le));
+        assert_eq!(kind(b"\xFE\xFF\x00a\x00b"), Some(NotText::Utf16Be));
+        assert_eq!(
+            kind(b"\xFF\xFE\x00\x00a\x00\x00\x00"),
+            Some(NotText::Utf32Le)
+        );
+        assert_eq!(
+            kind(b"\x00\x00\xFE\xFF\x00\x00\x00a"),
+            Some(NotText::Utf32Be)
+        );
+        assert_eq!(kind(b"caf\xE9"), Some(NotText::Invalid));
+        // UTF-16 without a byte order mark of ASCII text is valid UTF-8 with NULs.
+        assert_eq!(kind(b"a\x00b\x00"), Some(NotText::Nul));
+        assert_eq!(kind("défi\r\n".as_bytes()), None);
+        assert_eq!(kind(b"\xEF\xBB\xBFx"), None);
+        assert_eq!(kind(b""), None);
+        for b in [&b"\xFF\xFEa\x00"[..], b"\xFE\xFF\x00a", b"caf\xE9"] {
+            assert!(
+                LoadedFile::decode(None, b.to_vec(), None).is_lossy(),
+                "{b:?}"
+            );
+        }
+        assert!(!LoadedFile::decode(None, b"a\x00".to_vec(), None).is_lossy());
     }
 }
