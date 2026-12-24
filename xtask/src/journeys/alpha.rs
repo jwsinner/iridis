@@ -1911,6 +1911,13 @@ fn save_then_quit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String
     std::fs::copy(&real, &link).map_err(|e| e.to_string())?;
     let first = project.join("lib/sample_bank/account.ex");
     let spec = env.spec("save-then-quit", vec![s(&project), s(&first)], &project);
+    // ZED-18: fonts that are not installed fall back; the app starts, edits and saves.
+    std::fs::create_dir_all(spec.data_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(
+        spec.data_dir().join("settings.txt"),
+        "iridis-settings 1\nui.font_family No Such Font\neditor.font_family No Such Mono\n",
+    )
+    .map_err(|e| e.to_string())?;
     let marker = "# batch H: saved, then quit at once";
     let mut a = App::start(&spec, 0)?;
     let r = (|| -> Res<()> {
@@ -1943,6 +1950,15 @@ fn save_then_quit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String
     }
     keep_steps(&a, steps);
     r?;
+    let log = a.log_text();
+    for f in ["No Such Font", "No Such Mono"] {
+        if !log.contains(&format!(
+            "font family {f:?} is not installed; using the default"
+        )) {
+            return Err(format!("no fallback was logged for the font {f:?}"));
+        }
+    }
+    notes.push("fonts that are not installed fell back to the default".into());
     let disk = std::fs::read_to_string(&real).map_err(|e| e.to_string())?;
     if !disk.contains(marker) {
         return Err("the link's target does not have the text saved just before quitting".into());

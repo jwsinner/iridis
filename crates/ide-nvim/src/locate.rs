@@ -9,11 +9,21 @@ use std::path::{Path, PathBuf};
 /// The executable's file name.
 pub const EXE: &str = if cfg!(windows) { "nvim.exe" } else { "nvim" };
 
-/// Places Neovim is installed that a GUI app's PATH often lacks (Homebrew, bob, Scoop,
-/// the Windows installer), under `home` where they are per user.
+/// Places Neovim is installed that a GUI app's PATH often lacks (Homebrew, MacPorts, Nix,
+/// bob, Scoop, winget, Chocolatey, the Windows installer), under `home` where they are per
+/// user.
 pub fn usual_dirs(home: Option<&Path>, local_app_data: Option<&Path>) -> Vec<PathBuf> {
+    usual_dirs_for(cfg!(windows), home, local_app_data)
+}
+
+/// [`usual_dirs`] for Windows or not, so both are tested everywhere (ZED-37).
+fn usual_dirs_for(
+    windows: bool,
+    home: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = Vec::new();
-    if cfg!(windows) {
+    if windows {
         v.push(PathBuf::from(r"C:\Program Files\Neovim\bin"));
         if let Some(l) = local_app_data {
             v.push(l.join(r"Programs\Neovim\bin"));
@@ -23,11 +33,15 @@ pub fn usual_dirs(home: Option<&Path>, local_app_data: Option<&Path>) -> Vec<Pat
             v.push(h.join(r"scoop\shims"));
             v.push(h.join(r"AppData\Local\bob\nvim-bin"));
         }
+        v.push(PathBuf::from(r"C:\ProgramData\scoop\shims"));
+        v.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin"));
     } else {
         v.push(PathBuf::from("/opt/homebrew/bin"));
         v.push(PathBuf::from("/usr/local/bin"));
+        v.push(PathBuf::from("/opt/local/bin"));
         v.push(PathBuf::from("/usr/bin"));
         v.push(PathBuf::from("/snap/bin"));
+        v.push(PathBuf::from("/run/current-system/sw/bin"));
         if let Some(h) = home {
             v.push(h.join(".local/bin"));
             v.push(h.join(".local/share/bob/nvim-bin"));
@@ -48,8 +62,27 @@ pub fn find_nvim(path: Option<&OsStr>, extra: &[PathBuf]) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Neovim's config directory for this user (whether or not it exists).
+/// Neovim's config directory for this user (whether or not it exists): `stdpath('config')`.
 pub fn config_dir(
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+    local_app_data: Option<&Path>,
+    appname: Option<&str>,
+) -> Option<PathBuf> {
+    config_dir_for(
+        cfg!(windows),
+        xdg_config_home,
+        home,
+        local_app_data,
+        appname,
+    )
+}
+
+/// [`config_dir`] for Windows or not. Neovim uses `$XDG_CONFIG_HOME` everywhere when set;
+/// otherwise `%LOCALAPPDATA%` on Windows and `~/.config` elsewhere, macOS included (not
+/// `~/Library`).
+fn config_dir_for(
+    windows: bool,
     xdg_config_home: Option<&Path>,
     home: Option<&Path>,
     local_app_data: Option<&Path>,
@@ -59,7 +92,7 @@ pub fn config_dir(
     if let Some(x) = xdg_config_home.filter(|x| x.is_absolute()) {
         return Some(x.join(name));
     }
-    if cfg!(windows) {
+    if windows {
         return local_app_data.map(|l| l.join(name));
     }
     home.map(|h| h.join(".config").join(name))
@@ -130,6 +163,48 @@ mod tests {
                 ),
                 Some(PathBuf::from(r"C:\Users\u\AppData\Local\nvim"))
             );
+        }
+    }
+
+    /// ZED-37: on Windows the config is `%LOCALAPPDATA%\nvim` (not under the home folder),
+    /// and a GUI launch still looks where winget, Scoop, Chocolatey and the installer put
+    /// `nvim.exe`; on macOS the config is `~/.config/nvim` and Homebrew, MacPorts and Nix
+    /// are searched.
+    #[test]
+    fn windows_and_macos_places() {
+        let lad = Path::new("/w/AppData/Local");
+        let home = Path::new("/w");
+        assert_eq!(
+            config_dir_for(true, None, Some(home), Some(lad), None),
+            Some(lad.join("nvim"))
+        );
+        assert_eq!(
+            config_dir_for(true, None, Some(home), Some(lad), Some("astro")),
+            Some(lad.join("astro"))
+        );
+        assert_eq!(config_dir_for(true, None, Some(home), None, None), None);
+        assert_eq!(
+            config_dir_for(false, None, Some(Path::new("/Users/u")), None, None),
+            Some(PathBuf::from("/Users/u/.config/nvim"))
+        );
+        let win = usual_dirs_for(true, Some(home), Some(lad));
+        for want in [
+            PathBuf::from(r"C:\Program Files\Neovim\bin"),
+            lad.join(r"Microsoft\WinGet\Links"),
+            home.join(r"scoop\shims"),
+            PathBuf::from(r"C:\ProgramData\chocolatey\bin"),
+        ] {
+            assert!(win.contains(&want), "{want:?} missing from {win:?}");
+        }
+        let mac = usual_dirs_for(false, Some(Path::new("/Users/u")), None);
+        for want in [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/opt/local/bin",
+            "/run/current-system/sw/bin",
+            "/Users/u/.nix-profile/bin",
+        ] {
+            assert!(mac.contains(&PathBuf::from(want)), "{want} missing");
         }
     }
 

@@ -1622,8 +1622,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // The session as it is at quit (B-06; synchronous, a few hundred bytes).
+        // The session as it is at quit (B-06; synchronous, a few hundred bytes), and the
+        // window's place (ZED-20, ADR 1157).
         self.write_session(true, cx);
+        crate::window_fit::save(window.window_bounds());
         // Ctrl+S then quit: the save in flight finishes and is recorded first, so its file
         // is not left half-done and is not counted as unsaved (VSC-01).
         self.editors.update(cx, |e, cx| e.settle_saves_blocking(cx));
