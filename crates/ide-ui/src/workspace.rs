@@ -1341,6 +1341,13 @@ impl Workspace {
                     } else if o.disk_changed {
                         detail.push_str(" · the file changed on disk since");
                     }
+                    // Several sessions left text for this file (ADR 1181): the newest is
+                    // offered, the others wait for the next start or Restore Unsaved Changes….
+                    match o.older {
+                        0 => {}
+                        1 => detail.push_str(" · 1 older version kept for later"),
+                        n => detail.push_str(&format!(" · {n} older versions kept for later")),
+                    }
                     (SharedString::from(shown), SharedString::from(detail), warn)
                 })
                 .collect(),
