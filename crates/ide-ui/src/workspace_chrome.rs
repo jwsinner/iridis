@@ -16,6 +16,8 @@ use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::Workspace;
 use crate::actions::{self, *};
 use crate::design::{self, TypeScale as _, icon, radius, size, space, ui};
@@ -382,6 +384,15 @@ fn make_user_file(dir: &std::path::Path, name: &'static str) -> Result<(), Strin
     })
 }
 
+/// Open Settings File or Open Keymap File is waiting for `settings.lock` (ADR 1242).
+static OPENING_USER_FILE: AtomicBool = AtomicBool::new(false);
+
+/// After this long waiting for the lock, the status bar says why nothing opened yet.
+const LOCK_WAIT_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+const LOCK_WAIT_NOTICE: &str =
+    "Waiting for another Iridis to finish with the settings: the file opens when it is done";
+
 impl Workspace {
     /// Opens `settings.txt` or `keymap.txt` from the app-data directory in an editor tab,
     /// writing a commented starting file first if there is none (one small write, on a
@@ -396,13 +407,35 @@ impl Workspace {
             return;
         };
         let path = dir.join(name);
-        // Off the UI thread (ADR 1201): the lock waits for whoever holds it, another Iridis
-        // or this one's import, across its fsync.
-        let work = cx
-            .background_executor()
-            .spawn(async move { make_user_file(&dir, name) });
+        // One at a time (ADR 1242): another click while the lock is held waits with it.
+        if OPENING_USER_FILE.swap(true, Ordering::AcqRel) {
+            self.status
+                .update(cx, |s, cx| s.notice(LOCK_WAIT_NOTICE.into(), cx));
+            return;
+        }
+        // On the settings writer (ADRs 1201, 1242): the lock waits for whoever holds it,
+        // another Iridis or this one's import, across its fsync, on that one thread only,
+        // never on the UI thread or a background-executor thread.
+        let made = crate::settings::in_order(move || make_user_file(&dir, name));
+        // Still waiting after a moment: say why nothing opens yet.
+        let waiting = std::rc::Rc::new(std::cell::Cell::new(true));
+        let still = waiting.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOCK_WAIT_NOTICE_AFTER).await;
+            if still.get() {
+                this.update(cx, |this, cx| {
+                    this.status
+                        .update(cx, |s, cx| s.notice(LOCK_WAIT_NOTICE.into(), cx));
+                })
+                .ok();
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let made = work.await;
+            let made = made.recv().await;
+            waiting.set(false);
+            OPENING_USER_FILE.store(false, Ordering::Release);
+            let Ok(made) = made else { return };
             this.update_in(cx, |this, window, cx| {
                 if let Err(e) = made {
                     let msg = format!("Could not create {}: {e}", path.display());

@@ -154,11 +154,7 @@ impl Workspace {
     ) {
         self.editors
             .update(cx, |e, _| e.set_completion_accept(accept));
-        cx.background_executor()
-            .spawn(
-                async move { crate::settings::Settings::update(|s| s.completion_accept = accept) },
-            )
-            .detach();
+        crate::settings::Settings::update(move |s| s.completion_accept = accept);
         self.notice(format!("Completions insert with {}", accept.label()), cx);
     }
 
@@ -204,9 +200,7 @@ impl Workspace {
     pub(super) fn toggle_format_on_save(&mut self, cx: &mut Context<Self>) {
         let on = !self.format.on_save;
         self.format.on_save = on;
-        cx.background_executor()
-            .spawn(async move { crate::settings::Settings::update(|s| s.format_on_save = on) })
-            .detach();
+        crate::settings::Settings::update(move |s| s.format_on_save = on);
         let msg = match (on, self.services.read(cx).trusted()) {
             (true, true) => "Format on save: on (Elixir and HEEx files)",
             (true, false) => "Format on save: on (applies once the folder is trusted)",
@@ -609,7 +603,5 @@ impl Workspace {
 /// first-run sheet).
 pub fn set_vim_setting(on: bool, cx: &mut App) {
     cx.set_global(crate::editor::VimSetting(on));
-    cx.background_executor()
-        .spawn(async move { crate::settings::Settings::update(|s| s.vim = on) })
-        .detach();
+    crate::settings::Settings::update(move |s| s.vim = on);
 }

@@ -212,11 +212,46 @@ pub struct Tab {
     /// A reload applied to the editor as an edit, waiting for that edit to reach the
     /// document (ADR 1110): then the document takes the file's metadata and is clean.
     reloading: Option<PendingReload>,
+    /// This tab's disk check or reread in flight (ADR 1240).
+    disk_read: DiskRead,
     /// Edits on their way that put a file's own text in the editor (a generator's or a
     /// refactoring's write, adopted): their line breaks are the file's, never converted
     /// (ADR 1112).
     file_text_edits: u8,
     _subs: [Subscription; 1],
+}
+
+/// A tab's disk checks and rereads (ADR 1240): at most one in flight, so a file another
+/// program keeps rewriting (a log during `phx.server`) never piles reads up, each holding
+/// the file's bytes, a copy of the buffer and a plan, on the background executor. A check
+/// asked for while one is in flight runs once it lands, and reads the file as it is then.
+#[derive(Default)]
+struct DiskRead {
+    /// The number of the newest started; the result of an older one is dropped (a newer
+    /// read of the file is on its way).
+    newest: u64,
+    /// When the newest started, while it is in flight.
+    since: Option<Instant>,
+    /// A disk check was asked for while one was in flight.
+    again: bool,
+}
+
+/// A read in flight longer than this no longer holds the next check back (a hung network
+/// mount): a new one starts, and the old one's result is dropped if it ever lands.
+const DISK_READ_STUCK: Duration = Duration::from_secs(60);
+
+impl DiskRead {
+    fn busy(&self, now: Instant) -> bool {
+        self.since
+            .is_some_and(|t| now.saturating_duration_since(t) < DISK_READ_STUCK)
+    }
+
+    /// A read starts: its number.
+    fn start(&mut self, now: Instant) -> u64 {
+        self.newest += 1;
+        self.since = Some(now);
+        self.newest
+    }
 }
 
 /// A reload's edit on its way to the document (see [`Tab::reloading`]).
@@ -238,6 +273,8 @@ pub const LARGE_FILE: u64 = 64 << 20;
 pub fn too_large_to_open(len: u64) -> bool {
     len > LARGE_FILE
 }
+
+pub use reload::in_flight as disk_reads_in_flight;
 
 /// The open was stopped to ask: the file is this many bytes.
 struct LargeFile(u64);
@@ -437,6 +474,8 @@ struct DiskCheck {
     base: ide_doc::Version,
     rope: ide_doc::Rope,
     clean: bool,
+    /// Its number among the tab's reads ([`DiskRead`]), set when it starts.
+    nth: u64,
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -1084,6 +1123,7 @@ impl Editors {
             mirrors: Vec::new(),
             heex_task: None,
             reloading: None,
+            disk_read: DiskRead::default(),
             file_text_edits: 0,
             _subs: [sub],
         };
@@ -1985,15 +2025,24 @@ impl Editors {
         else {
             return;
         };
+        // A reload always reads (the user asked, or a read found the buffer moved on): a
+        // check in flight is superseded, its result dropped.
+        let nth = self.tabs[ix].disk_read.start(Instant::now());
+        let token = reload::InFlight::start();
         cx.spawn_in(window, async move |this, cx| {
+            let _token = token;
             let read = cx
                 .background_executor()
                 .spawn(async move { reload::reread(&path, base, rope) })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                if !this.disk_read_landed(doc, nth) {
+                    return;
+                }
                 if let Some(ix) = this.tabs.iter().position(|t| t.doc == doc) {
                     this.apply_reload(ix, read, window, cx);
                 }
+                this.disk_read_again(doc, window, cx);
             })
             .ok();
         })
@@ -2308,16 +2357,34 @@ impl Editors {
                     base: d.version(),
                     rope: d.rope().clone(),
                     clean: !d.is_dirty(),
+                    nth: 0,
                 })
             })
             .collect()
     }
 
     fn check_disk(&mut self, checks: Vec<DiskCheck>, window: &mut Window, cx: &mut Context<Self>) {
+        // One read per tab in flight (ADR 1240): a tab being read gets this check once its
+        // read lands.
+        let now = Instant::now();
+        let checks: Vec<DiskCheck> = checks
+            .into_iter()
+            .filter_map(|mut c| {
+                let tab = self.tabs.iter_mut().find(|t| t.doc == c.doc)?;
+                if tab.disk_read.busy(now) {
+                    tab.disk_read.again = true;
+                    return None;
+                }
+                c.nth = tab.disk_read.start(now);
+                Some(c)
+            })
+            .collect();
         if checks.is_empty() {
             return;
         }
+        let tokens: Vec<_> = checks.iter().map(|_| reload::InFlight::start()).collect();
         cx.spawn_in(window, async move |this, cx| {
+            let _tokens = tokens;
             let results = cx
                 .background_executor()
                 .spawn(async move {
@@ -2349,6 +2416,61 @@ impl Editors {
     }
 
     fn apply_disk_state(
+        &mut self,
+        c: DiskCheck,
+        state: std::io::Result<DiskState>,
+        file: Option<std::io::Result<reload::Reread>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = c.doc;
+        if !self.disk_read_landed(doc, c.nth) {
+            return;
+        }
+        self.apply_disk_state_now(c, state, file, window, cx);
+        self.disk_read_again(doc, window, cx);
+    }
+
+    /// A disk check or reread of `doc` numbered `nth` landed (ADR 1240): it is no longer in
+    /// flight. False if a newer one started since (its result is dropped: the newer one
+    /// reads the file as it is now) or the tab is gone.
+    fn disk_read_landed(&mut self, doc: DocId, nth: u64) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.doc == doc) else {
+            return false;
+        };
+        if tab.disk_read.newest != nth {
+            log::debug!("{}: an older disk read landed: dropped", tab.path.display());
+            return false;
+        }
+        tab.disk_read.since = None;
+        true
+    }
+
+    /// After a read of `doc` was dealt with: a check asked for meanwhile runs now, unless
+    /// another read of the tab started (that one reads the file as it is). Deferred, so a
+    /// reload's edit has reached the document first.
+    fn disk_read_again(&mut self, doc: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.doc == doc) else {
+            return;
+        };
+        if tab.disk_read.since.is_some() || !tab.disk_read.again {
+            return;
+        }
+        tab.disk_read.again = false;
+        cx.defer_in(window, move |this, window, cx| {
+            if this.is_saving(doc) {
+                // Checked when the save ends.
+                if !this.recheck.contains(&doc) {
+                    this.recheck.push(doc);
+                }
+                return;
+            }
+            let checks = this.checks_for(|t| t.doc == doc, None);
+            this.check_disk(checks, window, cx);
+        });
+    }
+
+    fn apply_disk_state_now(
         &mut self,
         c: DiskCheck,
         state: std::io::Result<DiskState>,

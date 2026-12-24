@@ -15,8 +15,44 @@
 //! whole as before, keeping each view's cursor and scroll but not the undo history.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use ide_doc::{LoadedFile, Reformat, Rope, Version};
+
+/// Disk checks and rereads started and not yet landed, over all tabs; the most at once; and
+/// how many were started (ADR 1240). Each holds the file's bytes, a copy of the buffer and a
+/// plan until it lands. The journey probe shows them.
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+/// One disk check or reread on its way: counted in [`in_flight`] until dropped (when its
+/// result has been dealt with, or its task is dropped).
+pub(super) struct InFlight(());
+
+impl InFlight {
+    pub(super) fn start() -> Self {
+        let now = IN_FLIGHT.fetch_add(1, Ordering::Relaxed) + 1;
+        PEAK.fetch_max(now, Ordering::Relaxed);
+        STARTED.fetch_add(1, Ordering::Relaxed);
+        InFlight(())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Disk checks and rereads in flight now, the most at once so far, and how many started.
+pub fn in_flight() -> (usize, usize, u64) {
+    (
+        IN_FLIGHT.load(Ordering::Relaxed),
+        PEAK.load(Ordering::Relaxed),
+        STARTED.load(Ordering::Relaxed),
+    )
+}
 
 /// Above this many bytes of old and new text together, a reload replaces the text whole
 /// instead of diffing (the diff and the undo entry's copy of both texts grow with the file).
@@ -62,6 +98,7 @@ pub(super) fn reread(path: &Path, base: Version, rope: Rope) -> std::io::Result<
 /// a reload reads (`reload-keeps-undo` steps 7 and 9, ADRs 1187 and 1204).
 #[cfg(feature = "driver")]
 fn journey_gate() {
+    slow_read();
     let Some(gate) = std::env::var_os("IRIDIS_JOURNEY_RELOAD_GATE") else {
         return;
     };
@@ -77,6 +114,16 @@ fn journey_gate() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let _ = std::fs::remove_file(&held);
+}
+
+/// Journeys only: while the file named by `IRIDIS_JOURNEY_SLOW_READ` exists, a reread takes
+/// 400 ms longer, as reading and planning a multi-megabyte file does (`reload-keeps-undo`
+/// step 10, ADR 1240).
+#[cfg(feature = "driver")]
+fn slow_read() {
+    if std::env::var_os("IRIDIS_JOURNEY_SLOW_READ").is_some_and(|p| Path::new(&p).exists()) {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
 }
 
 #[cfg(not(feature = "driver"))]

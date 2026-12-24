@@ -100,11 +100,7 @@ impl Workspace {
     pub(super) fn debug_toggle_on_launch(&mut self, cx: &mut Context<Self>) {
         let on = !self.runtime.service.read(cx).debug_on_launch;
         self.debug_set_on_launch(on, cx);
-        cx.background_executor()
-            .spawn(
-                async move { crate::settings::Settings::update(|s| s.debug.enable_on_launch = on) },
-            )
-            .detach();
+        crate::settings::Settings::update(move |s| s.debug.enable_on_launch = on);
         let running = self.runtime.service.read(cx).active();
         let msg = match (on, running) {
             (true, false) => "Debugger on launch: on (Debug attaches to a running app, OTP 29+)",

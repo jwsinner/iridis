@@ -127,11 +127,7 @@ pub fn set_pref(pref: ThemePref, cx: &mut App) {
     cx.global_mut::<Design>().appearance.theme = Some(pref);
     let mode = mode_for(pref, cx);
     set_mode(mode, cx);
-    cx.background_executor()
-        .spawn(
-            async move { crate::settings::Settings::update(|s| s.appearance.theme = Some(pref)) },
-        )
-        .detach();
+    crate::settings::Settings::update(move |s| s.appearance.theme = Some(pref));
 }
 
 /// The OS appearance changed: follow it if the preference is System.
@@ -185,14 +181,11 @@ pub fn zoom(step: f32, cx: &mut App) {
     a.ui_font_size = ui;
     a.code_font_size = code;
     apply_fonts(cx);
-    cx.background_executor()
-        .spawn(async move {
-            crate::settings::Settings::update(|s| {
-                s.appearance.ui_font_size = ui;
-                s.appearance.code_font_size = code;
-            })
-        })
-        .detach();
+    // In the order the steps came (ADR 1242): the last one is what the file keeps.
+    crate::settings::Settings::update(move |s| {
+        s.appearance.ui_font_size = ui;
+        s.appearance.code_font_size = code;
+    });
 }
 
 /// Applies the font families and sizes: the OS defaults, or the user's (ADR 0452).

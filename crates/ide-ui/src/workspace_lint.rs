@@ -481,9 +481,7 @@ impl Workspace {
         {
             h.cancel();
         }
-        cx.background_executor()
-            .spawn(async move { crate::settings::Settings::update(|s| s.lint.credo_on_save = on) })
-            .detach();
+        crate::settings::Settings::update(move |s| s.lint.credo_on_save = on);
         let msg = match (on, self.lint.linters.credo.is_some()) {
             (true, true) => "Credo on save: on",
             (true, false) => "Credo on save: on (for projects that depend on credo)",

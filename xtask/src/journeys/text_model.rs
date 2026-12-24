@@ -10,7 +10,8 @@
 //!   keys typed while the file is read: kept, and the banner asks again. Then (hardening S):
 //!   Open Settings File while another holder has the settings lock keeps the window
 //!   answering (ADR 1201), and a reread older than the user's save leaves the saved text,
-//!   clean (ADR 1204).
+//!   clean (ADR 1204). Then (hardening W): a clean file rewritten every 10 ms for 5 s, its
+//!   rereads slow, keeps at most one disk read in flight and ends as the file (ADR 1240).
 //! - `crlf-line-endings` (VSC-13, JB-14, ZED-10, VIM-05): a CRLF `money.ex`; Enter, a
 //!   paste of lines copied from an LF file, and Vim's `o`, `O`, `A`, `J` and `yyp`; after
 //!   the save the file has no bare LF and each change is in it. Non-ASCII text (accents,
@@ -78,6 +79,12 @@ pub fn reload_keeps_undo(
     let gate = spec.dir.join("reload-gate");
     spec.env
         .push(("IRIDIS_JOURNEY_RELOAD_GATE".into(), s(&gate)));
+    // Step 10: rereads take 400 ms longer while this file exists (driver builds only).
+    let slow = spec.dir.join("slow-read");
+    spec.env.push(("IRIDIS_JOURNEY_SLOW_READ".into(), s(&slow)));
+    let storm = project.join("notes/storm.txt");
+    std::fs::create_dir_all(project.join("notes")).map_err(|e| e.to_string())?;
+    std::fs::write(&storm, storm_text(0)).map_err(|e| e.to_string())?;
     let settings_dir = spec.data_dir();
     drive(env, &spec, 0, steps, notes, |a, notes| {
         wait_open(a, &project)?;
@@ -223,7 +230,7 @@ pub fn reload_keeps_undo(
         // 8. Hardening S (finding 2, ADR 1201): Open Settings File while another holder
         // (another Iridis, an import) has the settings lock: the window keeps answering,
         // and the file opens once the lock is free. On main the UI thread waited.
-        settings_lock_does_not_block(a, &settings_dir, notes)?;
+        settings_lock_does_not_block(a, &settings_dir, &money, &third, notes)?;
         go_to_file(a, "money.ex", "lib/sample_bank/money.ex")?;
 
         // 9. Hardening S (finding 3, ADR 1204): a reload that read the file before the
@@ -273,14 +280,112 @@ pub fn reload_keeps_undo(
             ));
         }
         notes.push("a reread older than the user's save: the saved text stays, clean".into());
-        Ok(())
+
+        // 10. Hardening W (finding 1, ADR 1240): a clean file another program rewrites every
+        // 10 ms for 5 s (a log during `phx.server`), each read and plan taking longer than
+        // the watcher's batches come (a multi-megabyte file). At most one disk check or
+        // reread per tab is in flight (2 with a user's Reload), and the buffer ends as the
+        // file. On main each check that lost the race read again, and they piled up.
+        reread_storm(a, &storm, &slow, notes)
     })
+}
+
+/// The text of `notes/storm.txt` after `n` rewrites: 2,000 lines, the last one counting.
+fn storm_text(n: u32) -> String {
+    let mut t: String = (0..2000)
+        .map(|i| format!("{i:05} [info] GET /accounts/{i} 200 in 1ms\n"))
+        .collect();
+    t.push_str(&format!("rewrite {n}\n"));
+    t
+}
+
+/// The process's resident memory in KiB (Linux; `None` elsewhere).
+fn rss_kib(pid: u32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Step 10 of `reload-keeps-undo`.
+fn reread_storm(a: &mut App, storm: &Path, slow: &Path, notes: &mut Vec<String>) -> Res<()> {
+    go_to_file(a, "storm.txt", "notes/storm.txt")?;
+    let want = storm_text(0);
+    a.wait_state("storm.txt open, clean", MIN, move |st| {
+        active_text(st) == want && clean(st)
+    })?;
+    let reads = |st: &Value, k: &str| st["disk_reads"][k].as_u64().unwrap_or(0);
+    let before = a.state().ok_or("no probe state")?;
+    let rss0 = rss_kib(a.pid);
+    a.step("rewrite storm.txt every 10 ms for 5 s, each reread 400 ms slower");
+    std::fs::write(slow, "").map_err(|e| e.to_string())?;
+    let t0 = std::time::Instant::now();
+    let (mut n, mut most, mut rss_most) = (0u32, 0u64, rss0.unwrap_or(0));
+    let mut next_sample = t0;
+    while t0.elapsed() < Duration::from_secs(5) {
+        n += 1;
+        std::fs::write(storm, storm_text(n)).map_err(|e| e.to_string())?;
+        if std::time::Instant::now() >= next_sample {
+            next_sample += Duration::from_millis(100);
+            if let Some(st) = a.state() {
+                most = most.max(reads(&st, "in_flight"));
+            }
+            rss_most = rss_most.max(rss_kib(a.pid).unwrap_or(0));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_file(slow);
+    let last = storm_text(n);
+    let want = last.clone();
+    let st = a.wait_state("the buffer is the last rewrite, clean", MIN, move |st| {
+        active_text(st) == want && clean(st) && st["active"]["conflict"] == Value::Bool(false)
+    });
+    let st = match st {
+        Ok(st) => st,
+        Err(e) => {
+            let now = a.state().unwrap_or_default();
+            return Err(format!(
+                "{e}; disk reads in flight {}, most seen {most}",
+                reads(&now, "in_flight")
+            ));
+        }
+    };
+    let settled = a.wait_state("no disk read in flight", MIN, |st| {
+        st["disk_reads"]["in_flight"] == 0
+    })?;
+    let started = reads(&settled, "started") - reads(&before, "started");
+    notes.push(format!(
+        "{n} rewrites in 5 s: {started} disk checks and rereads started, at most {most} in flight \
+         (peak {} over the journey), resident memory {} KiB before, at most {rss_most} KiB during",
+        reads(&st, "peak"),
+        rss0.map_or_else(|| "?".to_owned(), |k| k.to_string()),
+    ));
+    if most > 2 {
+        return Err(format!(
+            "disk checks and rereads piled up under a file rewritten every 10 ms: {most} in flight at once"
+        ));
+    }
+    if read(storm)? != last {
+        return Err("storm.txt changed after the last rewrite".into());
+    }
+    Ok(())
 }
 
 /// Step 8 of `reload-keeps-undo`: Open Settings File while this harness holds
 /// `settings.lock`. The command's round trip and a frame must come back while the lock is
 /// held (well under the 10 s the holder keeps it), and `settings.txt` opens once it is free.
-fn settings_lock_does_not_block(a: &mut App, dir: &Path, notes: &mut Vec<String>) -> Res<()> {
+///
+/// Hardening W (findings 3 and 4, ADRs 1242): Open Settings File again, more times than the
+/// background executor has threads, and 20 quick zoom steps, all while the lock is held.
+/// Background work must go on (another program's change to `money.ex` reloads), and once
+/// the lock is free the file holds the last zoom. On main each click and each zoom step
+/// parked an executor thread on the lock, and the zoom steps were written in any order.
+fn settings_lock_does_not_block(
+    a: &mut App,
+    dir: &Path,
+    money: &Path,
+    text: &str,
+    notes: &mut Vec<String>,
+) -> Res<()> {
     a.step("Open Settings File while another holder has the settings lock");
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let lock = std::fs::File::options()
@@ -293,9 +398,13 @@ fn settings_lock_does_not_block(a: &mut App, dir: &Path, notes: &mut Vec<String>
         .map_err(|e| format!("cannot take the settings lock: {e}"))?;
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
-        let _ = rx.recv_timeout(Duration::from_secs(10));
+        let _ = rx.recv_timeout(Duration::from_secs(120));
         drop(lock);
     });
+    let release = move || {
+        let _ = tx.send(());
+        let _ = holder.join();
+    };
     let t0 = std::time::Instant::now();
     let r = a.palette("Open Settings File").and_then(|()| a.frames(2));
     let took = t0.elapsed();
@@ -303,9 +412,51 @@ fn settings_lock_does_not_block(a: &mut App, dir: &Path, notes: &mut Vec<String>
         .state()
         .and_then(|st| st["active"]["path"].as_str().map(str::to_owned))
         .is_some_and(|p| p.ends_with("settings.txt"));
-    let _ = tx.send(());
-    let _ = holder.join();
-    r?;
+    let r = r.and_then(|()| {
+        let size = |v: &str| v.trim().parse::<f32>().ok();
+        let before = std::fs::read_to_string(dir.join("settings.txt")).unwrap_or_default();
+        let start = |key: &str| {
+            before
+                .lines()
+                .find_map(|l| l.strip_prefix(key).and_then(size))
+                .unwrap_or(13.)
+        };
+        let (mut ui, mut code) = (start("ui.font_size "), start("editor.font_size "));
+        let clicks = std::thread::available_parallelism().map_or(4, |n| n.get()) + 2;
+        a.step(&format!("Open Settings File {clicks} more times, the lock still held"));
+        for _ in 0..clicks {
+            a.palette("Open Settings File")?;
+        }
+        a.step("20 quick zoom steps, the lock still held");
+        for k in std::iter::repeat_n(1., 8)
+            .chain(std::iter::repeat_n(-1., 8))
+            .chain(std::iter::repeat_n(1., 4))
+        {
+            a.key(if k > 0. { "secondary-=" } else { "secondary--" })?;
+            ui = (ui + k).clamp(10., 22.);
+            code = (code + k).clamp(8., 32.);
+        }
+        a.step("another program changes money.ex while all of that waits");
+        let changed = format!("# while settings wait\n{text}");
+        std::fs::write(money, &changed).map_err(|e| e.to_string())?;
+        let want = changed.clone();
+        a.wait_state(
+            "money.ex reloaded: background work goes on",
+            Duration::from_secs(30),
+            move |st| active_text(st) == want && clean(st),
+        )
+        .map_err(|e| {
+            format!("background work stopped while Open Settings File and zoom waited for the settings lock: {e}")
+        })?;
+        std::fs::write(money, text).map_err(|e| e.to_string())?;
+        let want = text.to_owned();
+        a.wait_state("money.ex back, reloaded", MIN, move |st| {
+            active_text(st) == want && clean(st)
+        })?;
+        Ok((ui, code))
+    });
+    release();
+    let (ui, code) = r?;
     notes.push(format!(
         "Open Settings File with the settings lock held: the window answered in {} ms",
         took.as_millis()
@@ -324,6 +475,31 @@ fn settings_lock_does_not_block(a: &mut App, dir: &Path, notes: &mut Vec<String>
             .as_str()
             .is_some_and(|p| p.ends_with("settings.txt"))
     })?;
+    // The zoom steps are written once the lock is free, the last one last.
+    let want = (
+        format!("ui.font_size {ui}\n"),
+        format!("editor.font_size {code}\n"),
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = std::fs::read_to_string(dir.join("settings.txt")).unwrap_or_default();
+        if now.contains(&want.0) && now.contains(&want.1) {
+            break;
+        }
+        if std::time::Instant::now() > until {
+            let got: Vec<&str> = now.lines().filter(|l| l.contains("font_size")).collect();
+            return Err(format!(
+                "after 20 quick zoom steps the settings hold {got:?}, not the last step ({} and {})",
+                want.0.trim(),
+                want.1.trim()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    notes.push(format!(
+        "20 zoom steps while the settings lock was held: the file has the last ({ui} and {code})"
+    ));
+    a.key("secondary-0")?;
     Ok(())
 }
 

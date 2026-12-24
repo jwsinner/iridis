@@ -68,8 +68,6 @@ fn toggle<A: Action>(
             e.toggle(t, window, cx);
             e.toggles()
         });
-        cx.background_executor()
-            .spawn(async move { crate::settings::Settings::update(|s| s.toggles = toggles) })
-            .detach();
+        crate::settings::Settings::update(move |s| s.toggles = toggles);
     }))
 }
