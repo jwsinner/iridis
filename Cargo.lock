@@ -5065,6 +5065,7 @@ dependencies = [
  "ide-write",
  "libc",
  "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

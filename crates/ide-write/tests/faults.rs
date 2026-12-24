@@ -235,10 +235,11 @@ fn symlinks_are_followed_and_kept() {
     assert_eq!(fs::read_dir(d.join("stow")).unwrap().count(), 2);
 }
 
-#[cfg(unix)]
+/// Also on Windows (hardening Q, finding 7): there the link count comes from the file's
+/// handle (`GetFileInformationByHandle`). On main the Windows writer always renamed, so `b`
+/// kept the old text.
 #[test]
 fn hard_links_stay_one_file() {
-    use std::os::unix::fs::MetadataExt as _;
     let d = Dir::new("hard");
     let a = d.join("a");
     fs::write(&a, "a long original text").unwrap();
@@ -246,7 +247,11 @@ fn hard_links_stay_one_file() {
     let w = ide_write::write(&a, b"short", &OPTS).unwrap();
     assert_eq!(w.how, How::InPlace(InPlace::HardLinks));
     assert_eq!(fs::read_to_string(d.join("b")).unwrap(), "short");
-    assert_eq!(fs::metadata(&a).unwrap().nlink(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!(fs::metadata(&a).unwrap().nlink(), 2);
+    }
     assert_eq!(d.names(), ["a", "b"]);
     // If the in-place write fails, the full copy replaces the file (links split, text safe).
     fault::inject(&a, Fault::InPlaceFailsAfter(2, io::ErrorKind::Other));

@@ -512,10 +512,43 @@ fn carry_metadata(orig: &fs::Metadata, target: &Path, tmp: &File) -> Option<InPl
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn carry_metadata(orig: &fs::Metadata, target: &Path, tmp: &File) -> Option<InPlace> {
+    // A rename would split hard links, as on Unix (ADR 1071; the count from the handle,
+    // ADR 1186).
+    if link_count(target) > 1 {
+        return Some(InPlace::HardLinks);
+    }
+    // The read-only attribute was refused above; other attributes, ACLs and alternate data
+    // streams are not carried (ADR 1071).
+    let _ = tmp.set_permissions(orig.permissions());
+    None
+}
+
+/// The number of hard links to `path` (NTFS), from its handle; 1 when it cannot be read
+/// (FAT has no links, and a file that cannot be opened is written as before).
+#[cfg(windows)]
+fn link_count(path: &Path) -> u32 {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // No access rights are needed to read a file's information; share everything so an
+    // editor or scanner holding the file is not disturbed.
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        OpenOptions::new().access_mode(0).share_mode(7).open(path)
+    };
+    let Ok(f) = f else { return 1 };
+    // SAFETY: a zeroed plain-data struct, filled by the call below.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `f` is an open file for the whole call, and `info` is the struct it expects.
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
+    if ok == 0 { 1 } else { info.nNumberOfLinks }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn carry_metadata(orig: &fs::Metadata, _: &Path, tmp: &File) -> Option<InPlace> {
-    // Windows: the read-only attribute was refused above; other attributes, ACLs and
-    // alternate data streams are not carried (ADR 1071).
     let _ = tmp.set_permissions(orig.permissions());
     None
 }
