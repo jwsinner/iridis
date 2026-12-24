@@ -386,6 +386,76 @@ fn whole_files_stage_unstage_and_discard() {
     assert!(!p.join("dir").exists());
 }
 
+/// VSC-19 (ADR 1093): discarding untracked work moves it to the trash, exactly what `git
+/// clean -f -d` would have removed, and it can be restored. A scratch trash, never the
+/// user's.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn discard_moves_untracked_work_to_the_trash() {
+    use ide_fs::delete::{RestoreTo, Trash};
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("vsc19-trash");
+    let p = sb.repo("r", &[(".gitignore", "*.log\n"), ("mod.txt", "m\n")]);
+    write_file(&p, "mod.txt", "M\n");
+    write_file(&p, "new \"q\".txt", "q\n");
+    write_file(&p, "wip/a.ex", "a\n");
+    write_file(&p, "wip/deep/b.ex", "b\n");
+    write_file(&p, "mixed/c.ex", "c\n");
+    write_file(&p, "mixed/keep.log", "ignored\n");
+    // A nested repository: git clean -d leaves it alone, so the trash does too.
+    write_file(&p, "nested/f.txt", "f\n");
+    sb.git(&p.join("nested"), &["init", "-q"]);
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    let trash = Trash::at(sb.path().join("xdg-data/Trash"));
+    let out = write::discard_paths_to_trash(
+        &cli,
+        &["mod.txt".into()],
+        &[
+            "new \"q\".txt".into(),
+            "wip/".into(),
+            "mixed/".into(),
+            "nested/".into(),
+        ],
+        &trash,
+        &cancel,
+    )
+    .unwrap();
+    assert!(out.not_trashed.is_empty(), "{:?}", out.not_trashed);
+    let mut went: Vec<PathBuf> = out
+        .trashed
+        .iter()
+        .map(|i| i.original.strip_prefix(&p).unwrap().to_path_buf())
+        .collect();
+    went.sort();
+    assert_eq!(
+        went,
+        [
+            PathBuf::from("mixed/c.ex"),
+            PathBuf::from("new \"q\".txt"),
+            PathBuf::from("wip"),
+        ]
+    );
+    assert_eq!(std::fs::read_to_string(p.join("mod.txt")).unwrap(), "m\n");
+    assert!(!p.join("wip").exists());
+    assert!(p.join("mixed/keep.log").exists(), "ignored files stay");
+    assert!(p.join("nested/f.txt").exists(), "nested repositories stay");
+    for item in &out.trashed {
+        trash.restore(item, RestoreTo::Original).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(p.join("wip/deep/b.ex")).unwrap(),
+        "b\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.join("new \"q\".txt")).unwrap(),
+        "q\n"
+    );
+}
+
 #[test]
 fn unstage_before_the_first_commit() {
     if !git_available() {

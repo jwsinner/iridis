@@ -48,8 +48,10 @@ pub enum MenuCommand {
     NewFolder,
     /// Rename…
     Rename,
-    /// Delete…
+    /// Move to Trash
     Delete,
+    /// Delete Permanently…
+    DeletePermanently,
     /// Show it in the system file manager.
     RevealInFileManager,
     /// Copy the absolute path.
@@ -120,12 +122,30 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Open, ctx),
         KeyBinding::new("f2", crate::actions::RenameEntry, ctx),
         KeyBinding::new("delete", crate::actions::DeleteEntry, ctx),
+        KeyBinding::new("shift-delete", crate::actions::DeletePermanently, ctx),
+        // Undo of a delete while the tree has focus, as in Finder and VS Code: the editor's
+        // Ctrl/Cmd+Z is bound in its own context and never sees this one (ADR 1092).
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+            crate::actions::UndoDelete,
+            ctx,
+        ),
     ];
-    // Finder's Move to Trash shortcut; Mac keyboards have no forward-delete key (ADR 0372).
+    // Finder's Move to Trash and Delete Immediately; Mac keyboards have no forward-delete
+    // key (ADR 0372).
     if cfg!(target_os = "macos") {
         out.push(KeyBinding::new(
             "cmd-backspace",
             crate::actions::DeleteEntry,
+            ctx,
+        ));
+        out.push(KeyBinding::new(
+            "cmd-alt-backspace",
+            crate::actions::DeletePermanently,
             ctx,
         ));
     }
@@ -601,7 +621,8 @@ impl FileTree {
                                 .submenu("New", window, cx, sub)
                                 .separator()
                                 .item(item("Rename…", MenuCommand::Rename))
-                                .item(item("Delete…", MenuCommand::Delete))
+                                .item(item("Move to Trash", MenuCommand::Delete))
+                                .item(item("Delete Permanently…", MenuCommand::DeletePermanently))
                                 .separator()
                                 .item(item(
                                     "Reveal in File Manager",
@@ -680,6 +701,10 @@ impl Render for FileTree {
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_open))
+            // Edit → Undo (macOS menu) with the tree focused undoes its last delete.
+            .on_action(|_: &gpui_kit::component::input::Undo, window, cx| {
+                window.dispatch_action(Box::new(crate::actions::UndoDelete), cx)
+            })
             .size_full()
             .child(body)
     }

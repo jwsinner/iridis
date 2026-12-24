@@ -77,6 +77,8 @@ impl Workspace {
                     .map(|t| t.state.read(cx).focus_handle(cx));
                 if editor.is_some_and(|e| e.contains_focused(window, cx)) {
                     "editor"
+                } else if self.file_tree.read(cx).focus_handle().is_focused(window) {
+                    "files"
                 } else if f == self.focus {
                     "workspace"
                 } else if self.focus.contains_focused(window, cx) {
@@ -89,6 +91,11 @@ impl Workspace {
         let editors = self.editors.read(cx);
         let tabs: Vec<serde_json::Value> = editors
             .journey_tabs()
+            .into_iter()
+            .map(|(p, dirty)| serde_json::json!({ "path": p, "dirty": dirty }))
+            .collect();
+        let parked: Vec<serde_json::Value> = editors
+            .parked_tabs()
             .into_iter()
             .map(|(p, dirty)| serde_json::json!({ "path": p, "dirty": dirty }))
             .collect();
@@ -214,6 +221,9 @@ impl Workspace {
             "dialog": dialog,
             "status": self.status.read(cx).journey_json(),
             "tabs": tabs,
+            // Tabs a Move to Trash closed, kept for its Undo (ADR 1092).
+            "parked": parked,
+            "trash_undoable": self.trash_undoable(),
             "active": active,
             "aux": aux,
             "focus": focus,

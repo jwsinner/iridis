@@ -90,6 +90,9 @@ actions!(
         NewFolder,
         RenameEntry,
         DeleteEntry,
+        // Delete to the trash and its Undo; permanent delete, asked first (ADR 1092).
+        DeletePermanently,
+        UndoDelete,
         OpenIex,
         Recompile,
         GoToDefinition,
@@ -575,6 +578,8 @@ pub fn shortcut_label(s: &'static str) -> SharedString {
 fn mac_label(s: &str) -> String {
     match s {
         "Alt+Left" => return "⌃-".to_owned(),
+        // Finder's Delete Immediately (ADR 1092).
+        "Shift+Del (in Files)" => return "⌥⌘⌫ (in Files)".to_owned(),
         "Ctrl+Shift+Enter" => return "⇧⌘↩".to_owned(),
         "" => return String::new(),
         _ => {}
@@ -1559,10 +1564,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         action: || Box::new(RenameEntry),
     },
     CommandSpec {
-        name: "Delete…",
-        aliases: "delete remove trash file folder rm",
+        name: "Move to Trash",
+        aliases: "delete remove trash recycle bin file folder rm",
         shortcut: "Del (in Files)",
         action: || Box::new(DeleteEntry),
+    },
+    CommandSpec {
+        name: "Delete Permanently…",
+        aliases: "delete remove forever rm -rf file folder skip trash recycle bin",
+        shortcut: "Shift+Del (in Files)",
+        action: || Box::new(DeletePermanently),
+    },
+    CommandSpec {
+        name: "Undo Move to Trash",
+        aliases: "undo delete restore trash recycle bin put back file folder",
+        shortcut: "Ctrl+Z (in Files)",
+        action: || Box::new(UndoDelete),
     },
     CommandSpec {
         name: "Trust This Folder",
@@ -1976,6 +1993,37 @@ mod tests {
         }
     }
 
+    /// Ctrl/Cmd+Z undoes a delete only while Files has the keyboard; in the editor it stays
+    /// the editor's own text undo (ADR 1092): no binding outside the tree's context takes
+    /// the key, and Undo Move to Trash is bound nowhere else.
+    #[test]
+    fn undo_in_files_and_undo_in_the_editor_never_cross() {
+        let mut bindings = default_bindings();
+        bindings.extend(crate::file_tree::bindings());
+        let keys = |b: &gpui_kit::KeyBinding| crate::keymap::format_keys(b.keystrokes(), false);
+        let ctx = |b: &gpui_kit::KeyBinding| b.predicate().map(|p| p.to_string());
+        let undo: Vec<_> = bindings
+            .iter()
+            .filter(|b| b.action().name() == "iridis::UndoDelete")
+            .map(|b| (keys(b), ctx(b)))
+            .collect();
+        assert_eq!(undo, [("Ctrl+Z".to_owned(), Some("FileTree".to_owned()))]);
+        let takers: Vec<_> = bindings
+            .iter()
+            .filter(|b| keys(b) == "Ctrl+Z" && ctx(b).as_deref() != Some("FileTree"))
+            .map(|b| (b.action().name(), ctx(b)))
+            .collect();
+        assert!(takers.is_empty(), "Ctrl+Z bound outside Files: {takers:?}");
+        // Delete Permanently is a separate, deliberate key.
+        assert!(
+            bindings
+                .iter()
+                .any(|b| b.action().name() == "iridis::DeletePermanently"
+                    && keys(b) == "Shift+Del"
+                    && ctx(b).as_deref() == Some("FileTree"))
+        );
+    }
+
     /// No two default bindings of one context share keys (a later one would shadow).
     #[test]
     fn default_bindings_do_not_collide() {
@@ -2004,6 +2052,8 @@ mod tests {
             ("Shift+Alt+F5", "⌥⇧F5"),
             ("Alt+Left", "⌃-"),
             ("Del (in Files)", "⌘⌫ (in Files)"),
+            ("Shift+Del (in Files)", "⌥⌘⌫ (in Files)"),
+            ("Ctrl+Z (in Files)", "⌘Z (in Files)"),
             ("F12", "F12"),
             ("Ctrl+/", "⌘/"),
             // Xcode's debugger keys (ADR 0555).

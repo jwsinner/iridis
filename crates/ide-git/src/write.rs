@@ -602,6 +602,141 @@ pub fn discard_paths(
     Ok(())
 }
 
+/// Discarding with untracked paths moved to the system trash (VSC-19; ADR 1093): what
+/// went, and what could not go (left in place; the caller asks before deleting it).
+#[derive(Debug, Default)]
+pub struct TrashedDiscard {
+    /// Untracked files and folders now in the trash.
+    pub trashed: Vec<ide_fs::delete::TrashedItem>,
+    /// Untracked paths (repository-relative) that could not go to the trash, and why.
+    pub not_trashed: Vec<(BString, ide_fs::delete::TrashError)>,
+}
+
+/// [`discard_paths`], except that the untracked files and folders are moved to the trash
+/// instead of deleted: exactly what `git clean -f -d` would remove ([`clean_candidates`]:
+/// ignored files and nested repositories stay). Tracked paths are restored from the index
+/// as before; git has their content.
+pub fn discard_paths_to_trash(
+    cli: &GitCli,
+    tracked: &[BString],
+    untracked: &[BString],
+    trash: &ide_fs::delete::Trash,
+    cancel: &Cancel,
+) -> Result<TrashedDiscard, GitError> {
+    let cli = &cli.prepare(cancel)?;
+    discard_paths(cli, tracked, &[], cancel)?;
+    let mut out = TrashedDiscard::default();
+    if untracked.is_empty() {
+        return Ok(out);
+    }
+    for rel in clean_candidates(cli, untracked, cancel)? {
+        let Ok(rel_path) = gix::path::from_bstr(rel.as_bstr()) else {
+            out.not_trashed.push((
+                rel,
+                ide_fs::delete::TrashError::Unavailable("its name is not a valid path".into()),
+            ));
+            continue;
+        };
+        let abs = cli.workdir().join(rel_path);
+        match trash.put(&abs) {
+            Ok(item) => out.trashed.push(item),
+            Err(ide_fs::delete::TrashError::Gone) => {}
+            Err(e) => out.not_trashed.push((rel, e)),
+        }
+    }
+    Ok(out)
+}
+
+/// What `git clean -f -d` would remove for these untracked paths (its dry run, `-n`),
+/// repository-relative, folders without their trailing `/`.
+pub fn clean_candidates(
+    cli: &GitCli,
+    untracked: &[BString],
+    cancel: &Cancel,
+) -> Result<Vec<BString>, GitError> {
+    const MAX: usize = 24 * 1024;
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < untracked.len() {
+        let mut len = 0;
+        let mut end = at;
+        while end < untracked.len() && (end == at || len + untracked[end].len() + 1 < MAX) {
+            len += untracked[end].len() + 1;
+            end += 1;
+        }
+        let strs: Vec<String> = untracked[at..end]
+            .iter()
+            .map(|p| p.to_str_lossy().into_owned())
+            .collect();
+        let mut v: Vec<&OsStr> = literal(&["clean", "-n", "-d"]);
+        v.push(OsStr::new("--"));
+        v.extend(strs.iter().map(OsStr::new));
+        let out = cli.run_ok(Access::Read, &v, None, WRITE_TIMEOUT, cancel)?;
+        for line in out.stdout.lines() {
+            if let Some(p) = line.strip_prefix(b"Would remove ") {
+                let mut p = unquote(p);
+                if p.ends_with(b"/") {
+                    p.pop();
+                }
+                if !p.is_empty() {
+                    found.push(p);
+                }
+            }
+        }
+        at = end;
+    }
+    Ok(found)
+}
+
+/// A path as git prints it: as is, or in double quotes with C escapes (`\"`, `\\`,
+/// `\t`, `\n`, octal bytes) when it has unusual characters.
+fn unquote(p: &[u8]) -> BString {
+    let Some(inner) = p.strip_prefix(b"\"").and_then(|q| q.strip_suffix(b"\"")) else {
+        return BString::from(p);
+    };
+    let mut out = Vec::with_capacity(inner.len());
+    let mut i = 0;
+    while i < inner.len() {
+        let c = inner[i];
+        if c != b'\\' || i + 1 >= inner.len() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let e = inner[i + 1];
+        let simple = match e {
+            b'a' => Some(7),
+            b'b' => Some(8),
+            b't' => Some(b'\t'),
+            b'n' => Some(b'\n'),
+            b'v' => Some(11),
+            b'f' => Some(12),
+            b'r' => Some(b'\r'),
+            b'"' => Some(b'"'),
+            b'\\' => Some(b'\\'),
+            _ => None,
+        };
+        if let Some(b) = simple {
+            out.push(b);
+            i += 2;
+        } else if i + 3 < inner.len()
+            && inner[i + 1..i + 4]
+                .iter()
+                .all(|d| (b'0'..=b'7').contains(d))
+        {
+            let v = (inner[i + 1] - b'0') as u32 * 64
+                + (inner[i + 2] - b'0') as u32 * 8
+                + (inner[i + 3] - b'0') as u32;
+            out.push(v as u8);
+            i += 4;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    BString::from(out)
+}
+
 #[cfg(test)]
 #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
 mod tests {
@@ -621,6 +756,14 @@ mod tests {
 
     fn m(diff: &FileDiff, sel: &LineSelection, invert: bool) -> String {
         String::from_utf8(merge(diff, sel, invert)).unwrap()
+    }
+
+    #[test]
+    fn clean_output_paths_unquote() {
+        assert_eq!(unquote(b"lib/a b.ex"), "lib/a b.ex");
+        assert_eq!(unquote(br#""u/sp ace\"q""#), "u/sp ace\"q");
+        assert_eq!(unquote(br#""a\tb\\c""#), "a\tb\\c");
+        assert_eq!(unquote(br#""na\303\257ve""#), "naïve");
     }
 
     #[test]

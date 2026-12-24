@@ -58,6 +58,8 @@ pub enum StatusEvent {
     Warm,
     /// The Credo/Dialyzer item was clicked (opens Problems; C-22).
     Lint,
+    /// The notice's action was clicked ("Undo" after a delete; ADR 1092).
+    NoticeAction,
 }
 
 /// How the warm-up item is drawn (C-08; ADR 0401).
@@ -80,6 +82,8 @@ pub struct StatusBar {
     editor: Option<Entity<EditorState>>,
     toolchain: Toolchain,
     notice: Option<SharedString>,
+    /// The notice's action label ("Undo"), clicked: [`StatusEvent::NoticeAction`].
+    notice_action: Option<SharedString>,
     notice_task: Option<Task<()>>,
     _editor_sub: Option<Subscription>,
     expert: ExpertState,
@@ -117,6 +121,7 @@ impl StatusBar {
             editor: None,
             toolchain: Toolchain::NoProject,
             notice: None,
+            notice_action: None,
             notice_task: None,
             _editor_sub: None,
             expert: ExpertState::Off("folder not trusted".into()),
@@ -241,6 +246,7 @@ impl StatusBar {
             "path": self.path.as_ref(),
             "toolchain": toolchain,
             "notice": self.notice.as_ref().map(|n| n.to_string()),
+            "notice_action": self.notice_action.as_ref().map(|n| n.to_string()),
             "expert": self.expert.label().as_ref(),
             "expert_state": format!("{:?}", self.expert),
             "problems": { "errors": self.problems.errors, "warnings": self.problems.warnings },
@@ -261,14 +267,37 @@ impl StatusBar {
 
     /// Show `msg` for a few seconds.
     pub fn notice(&mut self, msg: SharedString, cx: &mut Context<Self>) {
+        self.show_notice(msg, None, NOTICE_SECS, cx);
+    }
+
+    /// Show `msg` with a clickable `action` after it ("Moved user.ex to the Trash · Undo"),
+    /// longer than a plain notice so there is time to click.
+    pub fn notice_with_action(
+        &mut self,
+        msg: SharedString,
+        action: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_notice(msg, Some(action), ACTION_NOTICE_SECS, cx);
+    }
+
+    fn show_notice(
+        &mut self,
+        msg: SharedString,
+        action: Option<SharedString>,
+        secs: u64,
+        cx: &mut Context<Self>,
+    ) {
         crate::journey::notice(&msg);
         self.notice = Some(msg);
+        self.notice_action = action;
         self.notice_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_secs(4))
+                .timer(std::time::Duration::from_secs(secs))
                 .await;
             this.update(cx, |this, cx| {
                 this.notice = None;
+                this.notice_action = None;
                 cx.notify();
             })
             .ok();
@@ -278,6 +307,10 @@ impl StatusBar {
 }
 
 impl EventEmitter<StatusEvent> for StatusBar {}
+
+/// How long a notice shows, and one with an action (time to reach for it).
+const NOTICE_SECS: u64 = 4;
+const ACTION_NOTICE_SECS: u64 = 10;
 
 /// The mode badge's fill (its text is the full colour).
 const VIM_BADGE_ALPHA: f32 = 0.18;
@@ -482,6 +515,13 @@ impl Render for StatusBar {
                     .clone()
                     .map(|n| div().px(space::S1_5).text_color(fg).truncate().child(n)),
             )
+            .children(self.notice_action.clone().map(|a| {
+                item("status-notice-action")
+                    .text_color(p.accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(a)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::NoticeAction)))
+            }))
             .child(div().flex_1())
             .children(pos.map(|p| text(p.into())))
             .when(!self.language.is_empty(), |d| {
