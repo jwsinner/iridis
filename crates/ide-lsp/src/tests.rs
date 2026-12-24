@@ -736,3 +736,256 @@ fn _assert_send(s: Session, p: Pending<Vec<Location>>) {
     let _ = Path::new("");
     let _ = std::io::sink().flush();
 }
+
+/// EXP-05: one malformed item (a negative column, a `null` range, an unknown field type)
+/// drops that item only, with a log line; the rest of the message is delivered. On main a
+/// bad diagnostic dropped the whole publish (the file kept its previous, fixed
+/// diagnostics) and a bad completion item failed the whole list.
+#[test]
+fn one_malformed_item_drops_only_itself() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "completionProvider": {}, "definitionProvider": true, "codeActionProvider": true}));
+        let r = |l: i64, c0: i64, c1: i64| json!({"start": {"line": l, "character": c0}, "end": {"line": l, "character": c1}});
+        while let Some(m) = c.recv() {
+            let uri = m["params"]["textDocument"]["uri"].clone();
+            match m["method"].as_str() {
+                Some("textDocument/didOpen") => {
+                    // The old set, then a new one with one bad item.
+                    c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 1, "diagnostics": [
+                        {"range": r(1, 0, 1), "message": "old, fixed since", "severity": 1}]}}));
+                    c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 1, "diagnostics": [
+                        {"range": r(0, 0, 1), "message": "first", "severity": 2},
+                        {"range": r(0, -1, 1), "message": "bad column", "severity": 2},
+                        {"range": r(1, 0, 1), "message": "third", "severity": 1}]}}));
+                }
+                Some("textDocument/completion") => c.reply(&m, json!({"isIncomplete": false, "items": [
+                    {"label": "random/0", "kind": 3},
+                    {"label": "bad", "textEdit": {"range": r(0, -1, 0), "newText": "bad"}},
+                    {"label": "reduce/3", "kind": 3}]})),
+                Some("textDocument/definition") => c.reply(&m, json!([
+                    {"uri": uri, "range": r(1, 0, 1)},
+                    {"uri": uri, "range": null},
+                ])),
+                Some("textDocument/codeAction") => c.reply(&m, json!([
+                    {"title": "Good", "kind": "quickfix", "edit": {"changes": {uri.as_str().unwrap(): [{"range": r(0, 0, 0), "newText": "#"}]}}},
+                    {"title": 7},
+                ])),
+                _ => {}
+            }
+        }
+    });
+    let p = h.path("m.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    h.wait_for(
+        "the old set",
+        |e| matches!(e, Event::Diagnostics(d) if d.diagnostics.len() == 1),
+    );
+    match h.wait_for("the new set", |e| {
+        matches!(e, Event::Diagnostics(_) | Event::Log { .. })
+            && !matches!(e, Event::Log { text, .. } if !text.contains("publishDiagnostics"))
+    }) {
+        Event::Log { text, .. } => {
+            assert!(text.contains("1 malformed item"), "{text}");
+            match h.wait_for("diagnostics", |e| matches!(e, Event::Diagnostics(_))) {
+                Event::Diagnostics(d) => {
+                    let msgs: Vec<_> = d.diagnostics.iter().map(|x| x.message.as_str()).collect();
+                    assert_eq!(msgs, ["first", "third"]);
+                }
+                _ => unreachable!(),
+            }
+        }
+        other => panic!("expected the dropped item's log line first, got {other:?}"),
+    }
+    let c = h
+        .session
+        .completion(&p, 1, TextPos::new(0, 0), CompletionTrigger::Invoked)
+        .wait(T)
+        .unwrap();
+    let labels: Vec<_> = c.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["random/0", "reduce/3"]);
+    let d = h
+        .session
+        .definition(&p, 1, TextPos::new(0, 0))
+        .wait(T)
+        .unwrap();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].range.start, TextPos::new(1, 0));
+    let range = TextRange {
+        start: TextPos::new(0, 0),
+        end: TextPos::new(0, 0),
+    };
+    let a = h.session.code_actions(&p, 1, range).wait(T).unwrap();
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].title, "Good");
+}
+
+/// EXP-09: after a crash, every open document is replayed with its current version and
+/// text, including changes made while the server was down.
+#[test]
+fn restart_replays_documents_at_their_current_version() {
+    let (tx, rx) = mpsc::channel::<()>();
+    let tx = Mutex::new(Some(tx));
+    let mut h = harness(opts(), move |mut c, n| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}}));
+        if n == 1 {
+            // Crash once both documents are open, and hold the restart until the test has
+            // edited one of them while no server runs.
+            let mut opened = 0;
+            while let Some(m) = c.recv() {
+                if m["method"] == "textDocument/didOpen" {
+                    opened += 1;
+                    if opened == 2 {
+                        break;
+                    }
+                }
+            }
+            drop(c);
+            if let Some(t) = tx.lock().unwrap().take() {
+                let _ = t.send(());
+            }
+            return;
+        }
+        while c.recv().is_some() {}
+    });
+    let a = h.path("a.ex");
+    let b = h.path("b.ex");
+    h.session.open(&a, 1, "a = 1\n");
+    h.session.open(&b, 4, "b = 1\n");
+    h.wait_ready();
+    rx.recv_timeout(T).unwrap();
+    h.wait_for("crash", |e| {
+        matches!(e, Event::Status(Status::Crashed { .. }))
+    });
+    h.session
+        .change(&b, 5, vec![TextChange::insert(0, "# edited while down\n")]);
+    h.wait_for("restart", |e| {
+        matches!(e, Event::Status(Status::Starting { attempt: 2 }))
+    });
+    h.wait_ready();
+    assert!(h.session.stop_and_wait(T));
+    let opens = h.sent("textDocument/didOpen");
+    assert_eq!(opens.len(), 4, "{opens:?}");
+    let replay: Vec<(String, i64, String)> = opens[2..]
+        .iter()
+        .map(|o| {
+            let d = &o["params"]["textDocument"];
+            (
+                d["uri"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+                d["version"].as_i64().unwrap(),
+                d["text"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        replay,
+        [
+            ("a.ex".to_owned(), 1, "a = 1\n".to_owned()),
+            (
+                "b.ex".to_owned(),
+                5,
+                "# edited while down\nb = 1\n".to_owned()
+            )
+        ]
+    );
+}
+
+/// EXP-10: a publish for an older version than the document's is dropped; the next one at
+/// the current version replaces the set, an empty one clears it.
+#[test]
+fn diagnostics_for_an_older_version_are_dropped() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}}));
+        let mut uri = Value::Null;
+        while let Some(m) = c.recv() {
+            match m["method"].as_str() {
+                Some("textDocument/didOpen") => uri = m["params"]["textDocument"]["uri"].clone(),
+                Some("textDocument/didChange") => {
+                    let v = m["params"]["textDocument"]["version"].as_i64().unwrap();
+                    if v == 3 {
+                        let d = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "computed at v2", "severity": 1}]);
+                        c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 2, "diagnostics": d}}));
+                        c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 3, "diagnostics": []}}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    let p = h.path("v.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    h.session.change(&p, 2, vec![TextChange::insert(0, "#\n")]);
+    h.session.change(&p, 3, vec![TextChange::insert(0, "#\n")]);
+    match h.wait_for("diagnostics", |e| matches!(e, Event::Diagnostics(_))) {
+        Event::Diagnostics(d) => {
+            assert_eq!(d.server_version, Some(3), "the v2 publish was delivered");
+            assert!(d.diagnostics.is_empty());
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// EXP-11: requests from the server are answered from the session thread, before and after
+/// `initialize` is answered, with numeric and string ids, and never block what follows:
+/// a server that waits for its `workspace/configuration` answer before it answers
+/// `initialize` still starts.
+#[test]
+fn server_requests_are_answered_and_never_block() {
+    let h = harness(opts(), |mut c, _| {
+        let init = c.until("initialize").unwrap();
+        c.send(json!({"jsonrpc": "2.0", "id": "cfg", "method": "workspace/configuration", "params": {"items": [{"section": "expert"}]}}));
+        c.send(json!({"jsonrpc": "2.0", "id": 41, "method": "window/workDoneProgress/create", "params": {"token": "t"}}));
+        // Blocks until both are answered (a server that waits for them).
+        let mut answered = 0;
+        while answered < 2 {
+            let m = c.recv().unwrap();
+            if m.get("method").is_none() && (m["id"] == "cfg" || m["id"] == 41) {
+                answered += 1;
+            }
+        }
+        c.reply(&init, json!({"capabilities": {"textDocumentSync": 1}}));
+        c.until("initialized").unwrap();
+        c.send(json!({"jsonrpc": "2.0", "id": 42, "method": "client/registerCapability", "params": {"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles"}]}}));
+        c.send(json!({"jsonrpc": "2.0", "id": 43, "method": "client/unregisterCapability", "params": {"unregisterations": []}}));
+        c.send(json!({"jsonrpc": "2.0", "id": 44, "method": "workspace/workspaceFolders", "params": null}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let deadline = Instant::now() + T;
+    loop {
+        let log = h.log.lock().unwrap();
+        let answer = |id: Value| {
+            log.iter()
+                .find(|m| m["id"] == id && m.get("method").is_none())
+                .cloned()
+        };
+        if let (Some(cfg), Some(_), Some(_), Some(_), Some(f)) = (
+            answer(json!("cfg")),
+            answer(json!(41)),
+            answer(json!(42)),
+            answer(json!(43)),
+            answer(json!(44)),
+        ) {
+            assert_eq!(cfg["result"], json!([{"compileOnType": false}]));
+            assert!(
+                f["result"][0]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("file://")
+            );
+            break;
+        }
+        drop(log);
+        assert!(Instant::now() < deadline, "server requests not answered");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Settings are sent once, after `initialized`, even though the server also asked.
+    assert_eq!(h.sent("workspace/didChangeConfiguration").len(), 1);
+}

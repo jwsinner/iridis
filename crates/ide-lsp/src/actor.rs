@@ -185,6 +185,19 @@ enum Kind {
     CodeActions,
 }
 
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Definition => "definition",
+            Kind::Hover => "hover",
+            Kind::Completion => "completion",
+            Kind::References => "references",
+            Kind::Formatting => "formatting",
+            Kind::CodeActions => "code actions",
+        }
+    }
+}
+
 struct PendingReq {
     ticket: u64,
     /// Document and version the request was made at.
@@ -336,6 +349,21 @@ impl Actor {
             level,
             text: text.into(),
         });
+    }
+
+    /// Logs the items of one message that were dropped as malformed (EXP-05).
+    fn log_dropped(&self, what: &str, dropped: Vec<String>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let n = dropped.len();
+        self.log(
+            MessageLevel::Warning,
+            format!(
+                "{what}: {n} malformed item(s) from the server dropped, the rest kept: {}",
+                dropped.join("; ")
+            ),
+        );
     }
 
     fn write(&self, v: &serde_json::Value) {
@@ -1186,6 +1214,7 @@ impl Actor {
         let null = RawValue::NULL;
         let raw = result.unwrap_or(null);
         let doc_path = p.doc.as_ref().map(|(p, _)| p.clone()).unwrap_or_default();
+        let what = p.kind.map_or("answer", Kind::name);
         let mut ctx = Ctx::new(self.encoding, &self.docs);
         let mut semantic = false;
         match p.reply {
@@ -1220,6 +1249,8 @@ impl Actor {
                 );
             }
         }
+        let dropped = std::mem::take(&mut ctx.dropped);
+        self.log_dropped(what, dropped);
         self.wake();
         if semantic
             && let Some(s) = &mut self.server
@@ -1279,9 +1310,36 @@ impl Actor {
         match method {
             "textDocument/publishDiagnostics" => {
                 let received = Instant::now();
-                let Ok(p) = serde_json::from_str::<lsp::PublishDiagnosticsParams>(params.get())
-                else {
-                    return;
+                // Each diagnostic decoded on its own: one malformed item must not drop the
+                // whole set and leave the file's previous diagnostics showing (EXP-05).
+                #[derive(serde::Deserialize)]
+                struct Publish {
+                    uri: String,
+                    #[serde(default)]
+                    version: Option<i32>,
+                    #[serde(default)]
+                    diagnostics: Vec<Box<RawValue>>,
+                }
+                let p = match serde_json::from_str::<Publish>(params.get()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return self.log(
+                            MessageLevel::Warning,
+                            format!("publishDiagnostics ignored: {e}"),
+                        );
+                    }
+                };
+                let mut dropped = Vec::new();
+                let diagnostics: Vec<lsp::Diagnostic> =
+                    convert::lenient(p.diagnostics, "diagnostic", &mut dropped);
+                self.log_dropped("publishDiagnostics", dropped);
+                let p = lsp::PublishDiagnosticsParams {
+                    uri: match p.uri.parse() {
+                        Ok(u) => u,
+                        Err(_) => return,
+                    },
+                    version: p.version,
+                    diagnostics,
                 };
                 let Some(path) = uri::uri_to_path(p.uri.as_str()) else {
                     return;

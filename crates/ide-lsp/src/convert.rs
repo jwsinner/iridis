@@ -40,6 +40,9 @@ pub(crate) struct Ctx<'a> {
     pub encoding: PositionEncoding,
     pub docs: &'a HashMap<PathBuf, Doc>,
     files: HashMap<PathBuf, Option<(String, LineIndex)>>,
+    /// Items of a list answer that did not decode, and why: dropped one by one, so the
+    /// rest of the answer still arrives (EXP-05). The session logs them.
+    pub dropped: Vec<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -48,6 +51,7 @@ impl<'a> Ctx<'a> {
             encoding,
             docs,
             files: HashMap::new(),
+            dropped: Vec::new(),
         }
     }
 
@@ -84,27 +88,85 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T, LspError> 
     serde_json::from_str(raw.get()).map_err(|e| LspError::Decode(e.to_string()))
 }
 
+/// Decodes each item of a list on its own: a malformed one (a negative position, a `null`
+/// where an object belongs, an unknown enum value) is dropped and recorded in
+/// `ctx.dropped` instead of failing the whole answer (EXP-05).
+pub(crate) fn lenient<T: serde::de::DeserializeOwned>(
+    items: Vec<Box<RawValue>>,
+    what: &str,
+    dropped: &mut Vec<String>,
+) -> Vec<T> {
+    items
+        .into_iter()
+        .filter_map(|r| match serde_json::from_str::<T>(r.get()) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let item: String = r.get().chars().take(160).collect();
+                dropped.push(format!("{what}: {e}: {item}"));
+                None
+            }
+        })
+        .collect()
+}
+
+/// Like [`lenient`], for items already parsed as JSON values.
+fn lenient_values<T: serde::de::DeserializeOwned>(
+    items: Vec<serde_json::Value>,
+    what: &str,
+    dropped: &mut Vec<String>,
+) -> Vec<T> {
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let item = || v.to_string().chars().take(160).collect::<String>();
+            match T::deserialize(&v) {
+                Ok(x) => Some(x),
+                Err(e) => {
+                    dropped.push(format!("{what}: {e}: {}", item()));
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// The items of `T[] | null` (or a single `T`), decoded leniently. Anything else (a number,
+/// a string) is a decode error.
+fn lenient_list<T: serde::de::DeserializeOwned>(
+    raw: &RawValue,
+    what: &str,
+    dropped: &mut Vec<String>,
+) -> Result<Vec<T>, LspError> {
+    match parse::<serde_json::Value>(raw)? {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Array(items) => Ok(lenient_values(items, what, dropped)),
+        v @ serde_json::Value::Object(_) => Ok(lenient_values(vec![v], what, dropped)),
+        other => Err(LspError::Decode(format!("expected a list, got {other}"))),
+    }
+}
+
+/// A `Location` or a `LocationLink` (definition answers may mix neither, but each item is
+/// decoded on its own).
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum AnyLocation {
+    Link(lsp::LocationLink),
+    Plain(lsp::Location),
+}
+
 pub(crate) fn definition(raw: &RawValue, ctx: &mut Ctx<'_>) -> Result<Vec<Location>, LspError> {
-    let r: Option<lsp::GotoDefinitionResponse> = parse(raw)?;
+    let mut dropped = std::mem::take(&mut ctx.dropped);
+    let items: Vec<AnyLocation> = lenient_list(raw, "location", &mut dropped)?;
+    ctx.dropped = dropped;
     let mut out = Vec::new();
-    let mut push = |u: &lsp::Uri, range: lsp::Range, ctx: &mut Ctx<'_>| {
+    for l in items {
+        let (u, range) = match l {
+            AnyLocation::Plain(l) => (l.uri, l.range),
+            AnyLocation::Link(l) => (l.target_uri, l.target_selection_range),
+        };
         if let Some(path) = uri::uri_to_path(u.as_str()) {
             let range = ctx.range(&path, range);
             out.push(Location { path, range });
-        }
-    };
-    match r {
-        None => {}
-        Some(lsp::GotoDefinitionResponse::Scalar(l)) => push(&l.uri, l.range, ctx),
-        Some(lsp::GotoDefinitionResponse::Array(ls)) => {
-            for l in ls {
-                push(&l.uri, l.range, ctx);
-            }
-        }
-        Some(lsp::GotoDefinitionResponse::Link(ls)) => {
-            for l in ls {
-                push(&l.target_uri, l.target_selection_range, ctx);
-            }
         }
     }
     Ok(out)
@@ -150,12 +212,26 @@ pub(crate) fn completion(
     path: &Path,
     ctx: &mut Ctx<'_>,
 ) -> Result<CompletionList, LspError> {
-    let r: Option<lsp::CompletionResponse> = parse(raw)?;
-    let (is_incomplete, items) = match r {
-        None => (false, Vec::new()),
-        Some(lsp::CompletionResponse::Array(a)) => (false, a),
-        Some(lsp::CompletionResponse::List(l)) => (l.is_incomplete, l.items),
+    let (is_incomplete, items) = match parse::<serde_json::Value>(raw)? {
+        serde_json::Value::Null => (false, Vec::new()),
+        serde_json::Value::Array(a) => (false, a),
+        serde_json::Value::Object(mut o) => {
+            let inc = o
+                .get("isIncomplete")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            match o.remove("items") {
+                Some(serde_json::Value::Array(a)) => (inc, a),
+                None | Some(serde_json::Value::Null) => (inc, Vec::new()),
+                Some(other) => {
+                    return Err(LspError::Decode(format!("completion items: {other}")));
+                }
+            }
+        }
+        other => return Err(LspError::Decode(format!("completion: {other}"))),
     };
+    let items: Vec<lsp::CompletionItem> =
+        lenient_values(items, "completion item", &mut ctx.dropped);
     let items = items
         .into_iter()
         .map(|i| {
@@ -290,9 +366,11 @@ pub(crate) fn code_actions(
     ctx: &mut Ctx<'_>,
 ) -> Result<Vec<crate::types::CodeAction>, LspError> {
     use crate::types::{CodeAction, FileEdits, TextEdit};
-    let r: Option<Vec<lsp::CodeActionOrCommand>> = parse(raw)?;
+    let mut dropped = std::mem::take(&mut ctx.dropped);
+    let r: Vec<lsp::CodeActionOrCommand> = lenient_list(raw, "code action", &mut dropped)?;
+    ctx.dropped = dropped;
     let mut out = Vec::new();
-    for a in r.unwrap_or_default() {
+    for a in r {
         let lsp::CodeActionOrCommand::CodeAction(a) = a else {
             continue;
         };
