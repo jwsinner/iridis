@@ -189,19 +189,101 @@ impl<F: FnMut(PathBuf, bool)> Sink for F {
     }
 }
 
-/// [`list_sources`] order, streamed to `out`.
+/// [`list_sources`] order, streamed to `out`. Under `deps/`, only the dependencies the
+/// project uses ([`deps_in_use`]) when that is known.
 fn walk(root: &Path, include_deps: bool, out: &mut impl Sink) -> io::Result<()> {
     let mut dir = root.to_path_buf();
     let mut scratch = Vec::new();
-    walk_dir(
-        &mut dir,
-        true,
-        false,
-        false,
+    let used = if include_deps {
+        deps_in_use(root)
+    } else {
+        None
+    };
+    let mut w = Walk {
         include_deps,
-        &mut scratch,
-        out,
-    )
+        used: used.as_ref(),
+        scratch: &mut scratch,
+    };
+    w.dir(&mut dir, true, false, false, out)
+}
+
+/// The dependencies `root` uses (IEX-04, ADR 1155): the deps its `mix.exs` (and an
+/// umbrella's `apps/*/mix.exs`) declare, and theirs in turn, from `mix.lock`'s entries or
+/// a Git dependency's own `mix.exs`. Mix keeps a removed dependency in `deps/` and in
+/// `mix.lock` until `mix deps.clean --unlock --unused`, so neither alone says what is used.
+/// `None` when that can't be known from the files (no `mix.lock`, a `deps/0` built by
+/// code, a declared dependency found nowhere): then every folder in `deps/` is indexed, as
+/// before. Reads files only, so it is safe in untrusted projects.
+pub fn deps_in_use(root: &Path) -> Option<std::collections::BTreeSet<String>> {
+    use ide_mixlock::{MixLock, Source};
+    let lock = MixLock::read(&root.join("mix.lock")).ok()?;
+    let mut indexer = FileIndexer::new();
+    // The names a mix.exs declares; `None` if it can't be read or isn't a literal list.
+    let mut declared = |mix: &Path| -> Option<Vec<String>> {
+        let src = fs::read(mix).ok()?;
+        let syms = indexer.index(&src);
+        match syms.deps_decl {
+            crate::extract::DepsDecl::Absent => Some(Vec::new()),
+            crate::extract::DepsDecl::NotLiteral { .. } => None,
+            crate::extract::DepsDecl::Literal { .. } => syms
+                .deps
+                .iter()
+                .map(|d| {
+                    let n = d.name?;
+                    std::str::from_utf8(src.get(n.bytes())?)
+                        .ok()
+                        .map(str::to_owned)
+                })
+                .collect(),
+        }
+    };
+    let mut queue = declared(&root.join("mix.exs"))?;
+    if let Ok(rd) = fs::read_dir(root.join("apps")) {
+        for e in rd.flatten() {
+            let mix = e.path().join("mix.exs");
+            if mix.is_file() {
+                queue.extend(declared(&mix)?);
+            }
+        }
+    }
+    let mut used = std::collections::BTreeSet::new();
+    while let Some(app) = queue.pop() {
+        if !used.insert(app.clone()) {
+            continue;
+        }
+        match lock.get(&app) {
+            Some(e) if matches!(e.source, Source::Hex { .. }) => {
+                queue.extend(e.deps.iter().map(|d| d.app.clone()));
+            }
+            // Git and other sources record no deps in the lock: the checkout's own mix.exs.
+            // A checkout that is no Mix project (`app: false` assets such as heroicons) has
+            // none; a rebar one's deps are unknown.
+            Some(_) => {
+                let dir = root.join("deps").join(&app);
+                if dir.join("mix.exs").is_file() {
+                    queue.extend(declared(&dir.join("mix.exs"))?);
+                } else if dir.join("rebar.config").is_file() {
+                    return None;
+                }
+            }
+            // Not locked: an umbrella sibling (`in_umbrella`) or a path dependency, neither
+            // of which lives in `deps/`. Unless it is a sibling, its deps are unknown.
+            None => {
+                let sibling = root.join("apps").join(&app).join("mix.exs");
+                if !sibling.is_file() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(used)
+}
+
+/// One walk's fixed state.
+struct Walk<'a> {
+    include_deps: bool,
+    used: Option<&'a std::collections::BTreeSet<String>>,
+    scratch: &'a mut Vec<(std::ffi::OsString, bool)>,
 }
 
 /// Lists one dependency directory's sources in [`list_sources`] order (all flagged as
@@ -209,72 +291,75 @@ fn walk(root: &Path, include_deps: bool, out: &mut impl Sink) -> io::Result<()> 
 pub(crate) fn walk_dep(dir: &Path, out: &mut impl Sink) {
     let mut d = dir.to_path_buf();
     let mut scratch = Vec::new();
-    let _ = walk_dir(&mut d, false, true, false, true, &mut scratch, out);
+    let mut w = Walk {
+        include_deps: true,
+        used: None,
+        scratch: &mut scratch,
+    };
+    let _ = w.dir(&mut d, false, true, false, out);
 }
 
-fn walk_dir(
-    dir: &mut PathBuf,
-    at_root: bool,
-    is_dep: bool,
-    deps_level: bool,
-    include_deps: bool,
-    scratch: &mut Vec<(std::ffi::OsString, bool)>,
-    out: &mut impl Sink,
-) -> io::Result<()> {
-    let rd = match fs::read_dir(&*dir) {
-        Ok(rd) => rd,
-        Err(e) if at_root => return Err(e),
-        Err(_) => return Ok(()),
-    };
-    let base = scratch.len();
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        let name = entry.file_name();
-        let b = name.as_encoded_bytes();
-        if ft.is_dir() {
-            if SKIP_DIRS.iter().any(|d| d.as_bytes() == b) {
-                continue;
-            }
-            if !include_deps && (is_dep || (at_root && b == b"deps")) {
-                continue;
-            }
-            scratch.push((name, true));
-        } else if ft.is_file() && (b.ends_with(b".ex") || b.ends_with(b".exs")) {
-            scratch.push((name, false));
-        }
-    }
-    scratch[base..].sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let mut i = base;
-    while i < scratch.len() {
-        let (name, is_dir) = std::mem::take(&mut scratch[i]);
-        i += 1;
-        if is_dir {
-            let child_deps_level = at_root && name.as_encoded_bytes() == b"deps";
-            let child_dep = is_dep || child_deps_level;
-            dir.push(&name);
-            if deps_level {
-                if !out.dep_dir(dir) {
-                    walk_dir(dir, false, true, false, include_deps, scratch, out)?;
-                    out.dep_left();
+impl Walk<'_> {
+    fn dir(
+        &mut self,
+        dir: &mut PathBuf,
+        at_root: bool,
+        is_dep: bool,
+        deps_level: bool,
+        out: &mut impl Sink,
+    ) -> io::Result<()> {
+        let include_deps = self.include_deps;
+        let rd = match fs::read_dir(&*dir) {
+            Ok(rd) => rd,
+            Err(e) if at_root => return Err(e),
+            Err(_) => return Ok(()),
+        };
+        let base = self.scratch.len();
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            let name = entry.file_name();
+            let b = name.as_encoded_bytes();
+            if ft.is_dir() {
+                if SKIP_DIRS.iter().any(|d| d.as_bytes() == b) {
+                    continue;
                 }
-            } else {
-                walk_dir(
-                    dir,
-                    false,
-                    child_dep,
-                    child_deps_level,
-                    include_deps,
-                    scratch,
-                    out,
-                )?;
+                if !include_deps && (is_dep || (at_root && b == b"deps")) {
+                    continue;
+                }
+                self.scratch.push((name, true));
+            } else if ft.is_file() && (b.ends_with(b".ex") || b.ends_with(b".exs")) {
+                self.scratch.push((name, false));
             }
-            dir.pop();
-        } else {
-            out.file(dir.join(&name), is_dep);
         }
+        self.scratch[base..].sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut i = base;
+        while i < self.scratch.len() {
+            let (name, is_dir) = std::mem::take(&mut self.scratch[i]);
+            i += 1;
+            if is_dir {
+                let child_deps_level = at_root && name.as_encoded_bytes() == b"deps";
+                let child_dep = is_dep || child_deps_level;
+                dir.push(&name);
+                if deps_level {
+                    // A dependency the project no longer uses (IEX-04) is not indexed.
+                    let unused = self
+                        .used
+                        .is_some_and(|u| name.to_str().is_none_or(|n| !u.contains(n)));
+                    if !unused && !out.dep_dir(dir) {
+                        self.dir(dir, false, true, false, out)?;
+                        out.dep_left();
+                    }
+                } else {
+                    self.dir(dir, false, child_dep, child_deps_level, out)?;
+                }
+                dir.pop();
+            } else {
+                out.file(dir.join(&name), is_dep);
+            }
+        }
+        self.scratch.truncate(base);
+        Ok(())
     }
-    scratch.truncate(base);
-    Ok(())
 }
 
 /// A worker's extractor: one per thread, buffers reused across files.

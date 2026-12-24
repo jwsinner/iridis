@@ -544,6 +544,11 @@ impl Editors {
         }
     }
 
+    /// Puts the cursor at `at` when `path`'s tab opens (a restore that is under way).
+    pub fn jump_when_opened(&mut self, path: PathBuf, at: TextPos) {
+        self.pending_jump = Some((path, at));
+    }
+
     /// After a tab for a pending jump opened: the exact column.
     pub(super) fn finish_pending_jump(
         &mut self,

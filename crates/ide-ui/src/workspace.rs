@@ -831,7 +831,14 @@ impl Workspace {
                 entries = s.entries;
                 groups_layout = layout.clone();
             }
-            self.editors.update(cx, |e, _| e.set_restore_views(s.views));
+            let goto = s.goto.clone();
+            self.editors.update(cx, |e, _| {
+                e.set_restore_views(s.views);
+                // A command line's `file:line:col` (ZED-32): placed once the tab is open.
+                if let Some((p, line, col)) = goto {
+                    e.jump_when_opened(p, ide_lsp::TextPos { line, col });
+                }
+            });
         }
         self.editors
             .update(cx, |e, _| e.set_root(Some(root.clone())));

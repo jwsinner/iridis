@@ -50,7 +50,7 @@ pub use span::{LineIndex, Pos, Span};
 pub use table::{Candidate, CandidateKind, FileId, FileInfo, SymbolTable};
 pub use workspace::{
     FILES_PER_WORKER, FileIndexer, IndexEngine, IndexOptions, IndexStats, SKIP_DIRS,
-    WorkspaceIndex, index_workspace, list_sources,
+    WorkspaceIndex, deps_in_use, index_workspace, list_sources,
 };
 
 /// The tree-sitter Elixir language, for callers that need raw trees (tests, tools).

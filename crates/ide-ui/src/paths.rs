@@ -74,6 +74,9 @@ pub struct Session {
     pub entries: Vec<(PathBuf, String)>,
     /// The workspace's layout lines (`Workspace::layout_string`).
     pub layout: String,
+    /// A command line's `file:line[:column]` (ZED-32): the cursor goes there once the file
+    /// is open (zero-based line, UTF-8 byte column).
+    pub goto: Option<(PathBuf, u32, u32)>,
 }
 
 impl Session {
@@ -106,6 +109,7 @@ impl Session {
             views,
             entries,
             layout: s.layout,
+            goto: None,
         }
     }
 
@@ -257,6 +261,8 @@ fn sample_candidates(exe: &Path) -> Vec<PathBuf> {
 pub fn startup(args: impl Iterator<Item = OsString>, session: Session) -> Startup {
     let mut folder = None;
     let mut files = Vec::new();
+    let mut goto = None;
+    let mut session = session;
     for arg in args {
         if arg.to_str().is_some_and(|s| s.starts_with('-')) {
             continue;
@@ -268,6 +274,11 @@ pub fn startup(args: impl Iterator<Item = OsString>, session: Session) -> Startu
             if folder.is_none() {
                 folder = Some(canonical(&p));
             }
+        } else if let Some((f, line, col)) = split_position(&p).filter(|(f, ..)| f.is_file()) {
+            // `lib/x.ex:12:3`, as compilers and stack traces print it (ZED-32).
+            let f = canonical(&f);
+            files.push(f.clone());
+            goto = Some((f, line, col));
         } else {
             log::warn!("ignoring argument {p:?}: not a file or folder");
         }
@@ -282,11 +293,48 @@ pub fn startup(args: impl Iterator<Item = OsString>, session: Session) -> Startu
         .or_else(sample_next_to_exe)
         .or_else(|| session.folder.clone().filter(|f| f.is_dir()))
         .map(|p| canonical(&p));
+    if let Some(g) = goto {
+        // The position travels with the startup session, which applies to the startup
+        // folder only: another folder's session would not have been used anyway.
+        if session.folder != folder {
+            session = Session {
+                folder: folder.clone(),
+                ..Session::default()
+            };
+        }
+        session.goto = Some(g);
+    }
     Startup {
         folder,
         files,
         session,
     }
+}
+
+/// `path:line` or `path:line:column` (1-based, as printed by compilers) as the path, a
+/// zero-based line and a zero-based column; `None` without a numeric suffix. A Windows
+/// drive's colon (`C:\x.ex:5`) is part of the path.
+pub fn split_position(arg: &Path) -> Option<(PathBuf, u32, u32)> {
+    let s = arg.to_str()?;
+    let num = |t: &str| -> Option<u32> {
+        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let (head, last) = s.rsplit_once(':')?;
+    let last = num(last)?;
+    let (path, line, col) = match head.rsplit_once(':').and_then(|(h, l)| Some((h, num(l)?))) {
+        Some((h, line)) if !h.is_empty() => (h, line, Some(last)),
+        _ => (head, last, None),
+    };
+    if path.is_empty() {
+        return None;
+    }
+    Some((
+        PathBuf::from(path),
+        line.saturating_sub(1),
+        col.map_or(0, |c| c.saturating_sub(1)),
+    ))
 }
 
 /// Canonicalize without the `\\?\` prefix Windows adds (it confuses display and child tools).
@@ -307,6 +355,49 @@ pub fn canonical(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ZED-32: names with spaces, brackets, `#` and a `:line[:col]` suffix from the command
+    /// line. On main `x.ex:12` was ignored ("not a file or folder") and nothing opened.
+    #[cfg(unix)] // `a:b.ex` is no name on Windows
+    #[test]
+    fn command_line_names_and_positions_open() {
+        let d = std::env::temp_dir().join(format!("iridis-paths-{}", std::process::id()));
+        let lib = d.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let names = ["test (1).ex", "[id].ex", "notes#2.ex", "a:b.ex", "café.ex"];
+        for n in names {
+            std::fs::write(lib.join(n), "x\ny\n").unwrap();
+        }
+        let os = |p: PathBuf| std::ffi::OsString::from(p);
+        for n in names {
+            let st = startup([os(lib.join(n))].into_iter(), Session::default());
+            assert_eq!(st.files, [canonical(&lib.join(n))], "{n}");
+            assert_eq!(st.session.goto, None, "{n}");
+        }
+        let arg = |s: &str| std::ffi::OsString::from(format!("{}{s}", lib.display()));
+        let st = startup([arg("/test (1).ex:12:3")].into_iter(), Session::default());
+        let f = canonical(&lib.join("test (1).ex"));
+        assert_eq!(st.files, std::slice::from_ref(&f));
+        assert_eq!(st.folder, Some(canonical(&lib)));
+        assert_eq!(st.session.folder, Some(canonical(&lib)));
+        assert_eq!(st.session.goto, Some((f, 11, 2)));
+        // A real name with a colon wins over a position.
+        let st = startup([arg("/a:b.ex")].into_iter(), Session::default());
+        assert_eq!(st.session.goto, None);
+        let st = startup([arg("/a:b.ex:2")].into_iter(), Session::default());
+        assert_eq!(
+            st.session.goto,
+            Some((canonical(&lib.join("a:b.ex")), 1, 0))
+        );
+        assert_eq!(
+            split_position(Path::new(r"C:\p\x.ex:5")),
+            Some((PathBuf::from(r"C:\p\x.ex"), 4, 0))
+        );
+        assert_eq!(split_position(Path::new("x.ex")), None);
+        assert_eq!(split_position(Path::new("x.ex:")), None);
+        assert_eq!(split_position(Path::new(":5")), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn session_round_trips_through_the_store() {

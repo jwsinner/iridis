@@ -107,6 +107,40 @@ fn symlinks_resolve_to_the_target() {
     assert!(!s.is_trusted(&link));
 }
 
+/// VSC-24, JB-32: trust is decided on the real path, so links can't carry it out of a
+/// trusted folder or into an untrusted one. A link inside a trusted folder pointing outside
+/// it is untrusted; a link elsewhere to a trusted folder is trusted; revoking through a link
+/// revokes the target, for every path that reaches it; a token never covers a path that a
+/// link inside the trusted folder leads out of. Main trusted a path that did not exist yet
+/// below such a link (`trusted/vendor/sub`): it fell back to the path as written.
+#[cfg(unix)]
+#[test]
+fn links_never_carry_trust_across_folders() {
+    use std::os::unix::fs::symlink;
+    let t = TempDir::new("trust-links-out");
+    let trusted = t.mkdir("trusted");
+    let evil = t.mkdir("evil");
+    symlink(&evil, trusted.join("vendor")).unwrap();
+    symlink(&trusted, t.path().join("alias")).unwrap();
+    let mut s = TrustStore::in_memory();
+    let tok = s.trust(&trusted, None).unwrap();
+    // Out through a link: untrusted, and not covered by the token.
+    assert!(!s.is_trusted(&trusted.join("vendor")));
+    assert!(!s.is_trusted(&trusted.join("vendor/sub")));
+    assert!(s.get(&trusted.join("vendor")).is_none());
+    assert!(!tok.covers(&trusted.join("vendor")));
+    // Into the trusted folder through a link: trusted.
+    assert!(s.is_trusted(&t.path().join("alias")));
+    // `..` out of the trusted folder: untrusted, through a missing folder too.
+    assert!(!s.is_trusted(&trusted.join("../evil")));
+    assert!(!s.is_trusted(&trusted.join("missing/../../evil/x")));
+    assert!(s.is_trusted(&trusted.join("missing/new")));
+    // Revoking through the alias revokes the folder itself.
+    assert!(s.revoke(&t.path().join("alias")).unwrap().is_some());
+    assert!(!s.is_trusted(&trusted));
+    assert!(!s.is_trusted(&t.path().join("alias")));
+}
+
 #[test]
 fn rejects_files_and_missing_paths() {
     let t = TempDir::new("trust-bad");
