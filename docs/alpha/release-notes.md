@@ -56,6 +56,17 @@ anything is saved. Files that aren't UTF-8 text open read-only, and the status b
 what they are (UTF-16, binary). A diff with lines over 10,000 characters shows them
 shortened, so minified files no longer freeze the view.
 
+The window opens where you left it, fitted to the screens you have now. `iridis
+lib/app.ex:42` opens the file at line 42. On Linux, when the system's file-watch limit is
+reached, the status bar says **File watching limited**. Changes in the folders it could not
+watch show when the window regains focus, and a click copies the command that raises the
+limit. A project folder that was deleted and made again is watched again. Changes to a
+linked file outside the project reload its tab. Temporary files left by a save that a crash
+cut short are cleaned up at the next open: copies identical to the file are removed, and
+anything else goes to the trash. Find in Files says how many files it skipped (binary or
+UTF-16, too large, unreadable). Removed dependencies leave Go to Symbol and completion, even
+before `mix deps.clean --unused`.
+
 ### Headline features
 
 - **A debugger built for the BEAM.** Breakpoints, stepping (over, into, out, run to cursor)

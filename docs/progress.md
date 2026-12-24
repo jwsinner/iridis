@@ -3212,3 +3212,72 @@ Running log of ticket work, decisions and deviations, newest first.
 - check-macos and Windows clippy are the two batches' own runs. The code they touched does not overlap.
 - The first K1 commit, `1ddd11b`, keeps its "WIP hardening K1" title, and it builds. It holds the reload, ide-doc, Vim and editor line-ending work.
 - **Lead: long-line budgets applied** (ADR 1114's proposal): `edit.input` on `long-line-1mb` at 1.5 frames and `diff.open_stall` on `long-line-1mb` at 100 ms. Budgets are now 48. The fixture entry is kind `harness` because the benchmark builds it in memory. xtask tests: 81 passed.
+
+## 2026-12-24 — Hardening batch N: files and watching, index and search, language-server edges, terminal output, platforms, resource use (ADRs 1150–1159)
+
+- **Branch** `ticket/hardening-n` from main c14d264. Per-class verdicts: `docs/testing/issue-mining/README.md` ("Batch N, per class").
+- **Files and watching** (ADRs 1150–1154):
+  - A watch limit (inotify watches or instances, open files) is a lasting state: the status item **File watching limited**, a rescan when the window gains focus, and a click that copies the `sysctl` command. Iridis never changes system settings itself.
+  - A root that is deleted and made again is watched again.
+  - A kept link to a file outside the project reports changes to its target, and a linked folder loads when opened.
+  - Stale temp files of interrupted saves are swept once their name, age and dead pid prove them Iridis's. Identical copies are removed; others go to the trash.
+  - The session and pin files go through the safe writer.
+  - The soft open-file limit is raised to 10,240.
+  - A home-folder root opens with `Library`, `Downloads`, caches and the like unloaded.
+  - A file that comes back on disk clears its "deleted" mark.
+  - The idle debounce thread blocks instead of polling.
+- **Trust and links:** trust is decided on the real path, even below a link to a path that does not exist yet.
+- **Odd names (ZED-32):** terminal links take spaces, brackets and `#`, and stay linear. `iridis path:line[:col]` opens at the position.
+- **Index and search** (ADR 1155):
+  - Dependencies the project no longer uses leave the index.
+  - Pathological source has fixed-seed tests (all linear, on a 512 KiB stack).
+  - `~H` templates over 64 KiB keep the sigil's colouring: 3.2 ms per keystroke at 10,000 lines, was 35 ms.
+  - Find in Files counts binary or UTF-16, too-large and unreadable files in its status line.
+- **Language server (ZED-39, ADR 1156):** editor rows and LSP lines are translated separately, so a lone CR no longer shifts every later position sent to Expert. Expert's encoding (UTF-16, by default) was checked against its `Forge.Document.LineParser`.
+- **Terminal output (ADR 1159):** flood and grapheme tests. A 32 MiB random flood parses at 43.7 MiB/s with the worst 16 KiB slice at 1.5 ms.
+- **Platforms (ADR 1157):**
+  - The window's place is remembered at close and clamped to the screens there are at start. Without screen information the first window is 1280 × 720.
+  - Fonts that are not installed fall back (journey `save-then-quit`).
+  - Clipboard reads happen only on an explicit paste. GPUI's X11 read can block for up to 4 s; that is upstream.
+  - Neovim's Windows and macOS places are tested on Linux, with more install folders.
+- **Failing on main, passing now:**
+  - Idle test: main "ide-fs threads woke 20 times in 2 s".
+  - Remount: main "a file created in the returned root was not seen".
+  - Link target: main "change 1 of the real file was not reported for the link".
+  - Concurrent session saves: main 445 of 800 failed.
+  - Linked folder: main "loading the link did not walk it".
+  - Terminal odd names: main failed at the first case.
+  - Removed dependency: main "the removed dependency is indexed".
+  - Trust below a link: main trusted `trusted/vendor/sub`.
+  - Lone CR: main gave `TextPos { line: 2 }` for row 1.
+  - The watch-limit state, `rescan`, the open-file limit, the window place and `file:line` are new APIs, so their tests cannot run on main.
+- **Perf** (release, llvmpipe under Xvfb, paired and alternating, load 9–24 from other work on the host):
+  - `edit.input` 10k: `input_work_frames_p95` main 0.39 / 0.42 / 0.26, branch 0.21 / 0.19 / 0.42. No regression.
+  - Idle with `phoenix-with-deps` open: wakeups 92.0 / 91.8 / 90.0 per second on main, 69.8 / 70.1 / 71.9 on the branch. 64 per second are GPUI's X11 refresh loop (upstream). CPU 3–10 ticks per 20 s on both; 0 bytes written.
+- **ADRs:** 1150 (watch limits, remount, open files, home root), 1151 (temp sweep), 1152 (links and trust), 1153 (odd names, `file:line`), 1154 (state files through the safe writer), 1155 (index, templates, search counts), 1156 (rows and LSP lines), 1157 (window place, platform checks), 1158 (idle, typing, soak coverage), 1159 (terminal output). No protected files changed.
+- **B-06 open items after hardening N** (watchers, saving and external changes; batch H's items carried over, JB-17's sweep now done):
+  - **Not done:**
+    - Changes in folders past the watch limit show only when the window regains focus.
+    - X11 with several monitors: the window is clamped to the whole root window, not to one monitor. GPUI reports one display.
+    - A file in a folder Iridis can't create files in is not saved (it would have to be written in place with no full copy elsewhere); Vim writes such files in place.
+    - On macOS a file's ACL is not carried over by a save; on Windows its ACL, alternate data streams and hidden or system attribute are not either.
+    - A settings change is not saved while `settings.txt` has a header this build can't read.
+    - A file over 64 MiB opens whole after Open Anyway; there is no paged read-only view.
+    - Two windows started at the same moment after a crash can both offer the same held snapshot.
+- **B-02 open items after hardening N** (the editor; batch K1's items carried over):
+  - **Not done:**
+    - `~H` templates over 64 KiB are coloured as a string, without tag colours. An incremental HEEx reparse would lift the cap.
+    - Emoji ZWJ sequences in the terminal draw as their parts, in the cells `wcwidth` gives them.
+    - Typing at the end of a line of 2 MB or more takes a little over a frame. gpui-base re-indexes the whole line on each edit to it.
+    - In the diff view, a change past the 10,000th character of a line isn't visible; Copy as Patch has it.
+    - There is no command to change a file's line endings, and no line-ending indicator in the status bar.
+    - Files that aren't UTF-8 open read-only; there is no Reopen with Encoding. A UTF-16 file without a BOM opens editable, as text with NUL bytes, with a "may be binary" notice.
+    - A reload of a file over 32 MiB (old and new text together) replaces the text whole: Undo can't go back past it.
+- **B-05 open items after hardening N** (search):
+  - **Not done:** UTF-16 files are counted as skipped, not searched.
+- **Upstream, worth filing (not filed):**
+  - GPUI X11: the refresh loop wakes the UI thread at the display rate while nothing is dirty.
+  - GPUI X11: the clipboard read blocks the UI thread for up to 4 s.
+- **Mac and Windows checks for the founder:**
+  - `README-macos.md`, "Files, windows and idle use (hardening N)": `~` prompts, the open-file limit, iCloud saves, linked configs, window place across displays, sleep and wake, idle energy, clipboard privacy, variable fonts, Neovim from the Dock, scaled displays.
+  - `README-windows.md`, "Files, windows and the terminal (hardening N)": folder renames and error 1175, ConPTY (first key, `cls`, resize, Ctrl+C), a binary flood, window place, mixed DPI, minimise and Remote Desktop, fonts, Neovim, long paths.

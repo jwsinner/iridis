@@ -22,11 +22,12 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 
 | Batch | Classes | Status |
 |---|---|---|
-| H: file safety | VSC-01–06, VSC-08, VSC-11, VSC-14; JB-01–05, JB-08, JB-11–13, JB-15–17; ZED-02 | Done on Linux (ADRs 1070–1079, [file-safety.md](../file-safety.md)), except JB-17 (no sweep of stale temporary files); Mac and Windows checks in the demo READMEs |
+| H: file safety | VSC-01–06, VSC-08, VSC-11, VSC-14; JB-01–05, JB-08, JB-11–13, JB-15–17; ZED-02 | Done on Linux (ADRs 1070–1079, [file-safety.md](../file-safety.md)); JB-17 done in batch N (ADR 1151); Mac and Windows checks in the demo READMEs |
 | I: language server and Expert | EXP-01–07, EXP-09–11; ELS-01, ELS-02; JB-36; IEX-17 | Merged (ADRs 1080–1086) |
 | J: delete to trash, with Undo (founder's request) | JB-06, VSC-19 | Merged (ADRs 1090–1093) |
 | K1: the text model | ZED-01, JB-21 (reload keeps the cursor and undo); ZED-44, ZED-26; VSC-13, JB-14, VIM-05, ZED-10 (CRLF); VSC-25, JB-35, ZED-42 (encodings); VSC-07, JB-07, ZED-07, VIM-14 (long lines); ZED-14, VSC-17, VSC-26; ZED-41 | Merged (ADRs 1110–1115) |
 | K2: Vim mode | VIM-01–04, VIM-06–08; ZED-06 (HEEx comments) | Next |
+| N: files, index, language server edges, terminal output, platforms, resource use | VSC-12, VSC-15, VSC-16, VSC-20–22, VSC-24; ZED-03, ZED-04, ZED-08 (clipboard stall), ZED-12, ZED-13 (output), ZED-15–18, ZED-20–25, ZED-27–29, ZED-31, ZED-32, ZED-34, ZED-35, ZED-37, ZED-39, ZED-40; JB-17, JB-19, JB-20, JB-32–34; IEX-04, IEX-05, IEX-07 | Done on Linux (ADRs 1150–1159); verdicts below; Mac and Windows checks in the demo READMEs |
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
@@ -61,6 +62,42 @@ Each batch records, per class, the test that failed on main and passes after the
 | ZED-36 | Exposed, fixed (ADR 1123) | `ide-term/tests/env.rs::terminal_children_start_without_shlvl_or_ide_settings` |
 | ZED-38 | Covered; Mac check | `launch_env` `finder_launch_gets_homebrew_paths_d_and_a_locale` |
 | EXP-08 | Exposed, fixed (ADR 1126) | `provision::tests::old_versions_are_cleaned_and_the_pin_kept` |
+
+### Batch N, per class
+
+| Class | Verdict | Test (how it failed on main) |
+|---|---|---|
+| VSC-12 | Exposed (a limit was logged once, then changes were silently missed), fixed (ADR 1150) | `ide-fs/tests/edges.rs::past_the_watch_limit_the_state_lasts_and_a_rescan_catches_up` (new API: the limit state, `rescan`) |
+| VSC-16 | Exposed, fixed (ADR 1150) | `edges.rs::a_root_that_comes_back_as_a_new_folder_is_watched_again` (main: "a file created in the returned root was not seen"); `editor::disk_mark_tests` (a file back on disk clears its deleted mark) |
+| ZED-23 | Exposed (open-file limit 256 on macOS; `~` walked whole), fixed (ADR 1150); macOS prompts: Mac check | `ide-proc/tests/nofile.rs::a_low_open_file_limit_is_raised_but_never_lowered`; `fsws::tests::a_home_folder_starts_with_its_big_and_private_folders_unloaded` |
+| ZED-24 | Covered (saves run on the background executor; ADR 1074); stray temp files now swept (ADR 1151); iCloud: Mac check | crash case `mid-save` (temp files backdated, then swept on restart) |
+| JB-17 | Exposed, fixed (ADR 1151) | `delete::sweep::tests::stale_copies_go_and_everything_else_stays`, `only_iridis_names_parse` |
+| ZED-25 | Exposed (a link's target outside the project was not watched), fixed (ADR 1152) | `edges.rs::a_kept_link_to_a_file_outside_reports_its_changes` (main: "change 1 of the real file was not reported for the link") |
+| JB-19 | Exposed, fixed (ADR 1152) | `edges.rs::a_symlinked_folder_is_listed_loads_on_request_and_is_watched` (main: "loading the link did not walk it") |
+| VSC-24, JB-32 | Exposed (a path not yet created below a link out of a trusted folder was trusted), fixed (ADR 1152) | `ide-mix` `trust::tests::links_never_carry_trust_across_folders` (main: `!is_trusted(trusted/vendor/sub)` failed) |
+| ZED-32 | Exposed (terminal links stopped at `(`, `[`, `#` and spaces; `file:line` refused on the command line), fixed (ADR 1153) | `ide-term` `links::tests::odd_file_names_link_and_resolve` (main: failed at its first case); `paths::tests::command_line_names_and_positions_open` |
+| VSC-15 | Exposed (one fixed temp name for the session file), fixed (ADR 1154) | `ide-fs` `session::tests::concurrent_saves_each_land_whole` (main: 445 of 800 saves failed) |
+| ZED-12 | Immune on our side (notify opens folders with all share flags; std opens files with all share flags; reads close their handles); Windows check | review; demo README |
+| IEX-04 | Exposed, fixed (ADR 1155) | `ide-index/tests/deps_in_use.rs::a_removed_dependency_leaves_the_index_and_transitive_ones_stay` (main: "the removed dependency is indexed: […"C"…]") |
+| IEX-05 | Exposed (the whole template reparsed per keystroke: 35 ms at 10,000 lines), capped at 64 KiB (ADR 1155) | `ide-index/tests/pathological.rs::large_heex_templates_highlight_in_linear_time` |
+| IEX-07 | Immune, now tested: every case linear on a 512 KiB stack | `pathological.rs` (5 more tests, fixed seeds) |
+| JB-33 | Covered | `depcache.rs::corrupt_or_partial_entries_are_discarded_and_rewritten`, `warm_open.rs::damaged_or_foreign_files_are_not_trusted` |
+| JB-34 | Covered | `ide-search/tests/search.rs` (16 tests) |
+| VSC-20 | Covered for results; the counts were not shown, now they are (ADR 1155) | `search.rs::utf16_deleted_and_very_long_paths_are_counted_or_found`; `search_panel::tests::the_status_line_counts_files_left_out` |
+| ZED-39 | Exposed (a lone CR shifted every later line sent to Expert), fixed (ADR 1156) | `ide-lsp` `pos::tests::a_lone_cr_ends_an_lsp_line_but_not_a_row` (main: `TextPos { line: 2 }` for row 1) |
+| ZED-40 | Covered | `ide-lsp` `crash_mid_request_restarts_and_reopens`; crash case `kill-expert` |
+| VSC-21 | Covered, now measured (ADR 1159) | `ide-term/tests/flood.rs` (32 MiB: 43.7 MiB/s, worst slice 1.5 ms) |
+| ZED-29 | Immune for output (linear scanner); key repeat is batch K2's | `links::tests::pathological_lines_scan_in_linear_time` |
+| ZED-35 | Covered: accents join their cell, ZWJ emoji take their parts' cells (wcwidth) | `conformance.rs::graphemes_keep_their_text_and_the_cursor_agrees` |
+| VSC-22, ZED-13 | Unknown (Windows); output side reviewed | Windows check |
+| ZED-20, ZED-21 | Exposed (nothing remembered; 1360 × 860 with no display info), fixed (ADR 1157); X11 multi-monitor: one root rectangle (upstream) | `window_fit::tests` (4 new) |
+| ZED-18 | Covered (falls back and logs); now end to end | journey `save-then-quit` (starts with missing UI and code fonts) |
+| ZED-08 | Likely, upstream: GPUI's X11 read can block up to 4 s; Iridis reads only on an explicit paste | review (ADR 1157); Linux X11 check |
+| ZED-37 | Covered on Linux; Windows and macOS branches now tested on Linux, more install places (ADR 1157) | `ide-nvim` `locate::tests::windows_and_macos_places` |
+| ZED-22 | Exposed (ide-fs's debounce thread woke every 100 ms), fixed (ADR 1158) | `ide-fs/tests/idle.rs::an_idle_workspace_does_not_wake_up` (main: 20 wakeups in 2 s); whole-app numbers in ADR 1158 |
+| ZED-31 | Measured, no regression (ADR 1158) | paired `edit.input` runs |
+| ZED-15 | Covered for what the soak does; its gaps listed (ADR 1158) | soak |
+| ZED-03, ZED-04, ZED-16, ZED-17, ZED-27, ZED-28, ZED-34, JB-20 | Unknown off Linux | founder checks |
 
 ### Batch K1, per class
 
