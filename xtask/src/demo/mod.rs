@@ -1331,15 +1331,35 @@ mod tests {
         script
     }
 
+    /// `ensure_target` with a script this process has just written. While another test
+    /// thread forks, its child holds the script's write handle until it execs, and exec
+    /// of the script then fails with "Text file busy" (ETXTBSY): wait and try again.
+    #[cfg(unix)]
+    fn ensure_target_retrying(rustup: &Path, root: &Path) -> Res<bool> {
+        let mut tries = 0;
+        loop {
+            match ensure_target(rustup.as_os_str(), root) {
+                Err(e) if e.contains("Text file busy") && tries < 50 => {
+                    tries += 1;
+                    // A `list` that ran before a busy `add` must not count twice.
+                    let _ = fs::remove_file(rustup.with_file_name("log"));
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                r => return r,
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_missing_windows_target_is_added_and_a_present_one_left() {
-        let dir = util::target_dir().join("xtask-test-fake-rustup");
+        // One folder per process: two `cargo test` runs on one target folder never share it.
+        let dir = util::target_dir().join(format!("xtask-test-fake-rustup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let root = util::root();
         let rustup = fake_rustup(&dir, "x86_64-unknown-linux-gnu\\n");
-        assert!(ensure_target(rustup.as_os_str(), &root).unwrap());
+        assert!(ensure_target_retrying(&rustup, &root).unwrap());
         let log = fs::read_to_string(dir.join("log")).unwrap();
         assert_eq!(
             log,
@@ -1347,7 +1367,7 @@ mod tests {
         );
         fs::remove_file(dir.join("log")).unwrap();
         let rustup = fake_rustup(&dir, &format!("x86_64-unknown-linux-gnu\\n{TARGET}\\n"));
-        assert!(!ensure_target(rustup.as_os_str(), &root).unwrap());
+        assert!(!ensure_target_retrying(&rustup, &root).unwrap());
         let log = fs::read_to_string(dir.join("log")).unwrap();
         assert_eq!(log, "target list --installed\n", "no add when present");
         // No rustup at all: the error says what is needed.

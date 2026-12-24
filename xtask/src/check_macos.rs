@@ -242,10 +242,34 @@ mod tests {
         assert_eq!(get("MACOSX_DEPLOYMENT_TARGET").as_deref(), Some(MIN_MACOS));
     }
 
+    /// `status()` of a stub this process has just written. While another test thread
+    /// forks, its child holds the stub's write handle until it execs, and exec of the stub
+    /// then fails with "Text file busy" (ETXTBSY): wait and try again.
+    #[cfg(unix)]
+    trait BusyRetry {
+        fn status_retrying(&mut self) -> std::process::ExitStatus;
+    }
+
+    #[cfg(unix)]
+    impl BusyRetry for Command {
+        fn status_retrying(&mut self) -> std::process::ExitStatus {
+            let mut tries = 0;
+            loop {
+                match self.status() {
+                    Err(e) if e.raw_os_error() == Some(26) && tries < 50 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    r => return r.unwrap(),
+                }
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn stubs_write_empty_outputs_and_read_nothing() {
-        let dir = util::target_dir().join("xtask-test-check-macos");
+        let dir = util::target_dir().join(format!("xtask-test-check-macos-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         write_stubs(&dir).unwrap();
         // The "source" does not exist: the stub must not read it.
@@ -253,8 +277,7 @@ mod tests {
         let st = Command::new(dir.join("cc"))
             .args(["-O2", "-arch", "arm64", "-c", "/nonexistent/lib.c", "-o"])
             .arg(&obj)
-            .status()
-            .unwrap();
+            .status_retrying();
         assert!(st.success());
         assert_eq!(fs::read(&obj).unwrap(), b"");
         let joined = dir.join("joined.o");
@@ -263,8 +286,7 @@ mod tests {
         assert!(
             Command::new(dir.join("cc"))
                 .arg(flag)
-                .status()
-                .unwrap()
+                .status_retrying()
                 .success()
         );
         assert!(joined.is_file());
@@ -273,8 +295,7 @@ mod tests {
             .args(["cq"])
             .arg(&lib)
             .arg(&obj)
-            .status()
-            .unwrap();
+            .status_retrying();
         assert!(st.success());
         assert_eq!(fs::read(&lib).unwrap(), b"!<arch>\n");
         // The wrapper creates the shader placeholders for gpui_platform_apple only.
@@ -284,8 +305,7 @@ mod tests {
             .env("OUT_DIR", &out)
             .env("CARGO_PKG_NAME", "gpui_platform_apple")
             .env_remove("IRIDIS_CHECK_MACOS_INNER_WRAPPER")
-            .status()
-            .unwrap();
+            .status_retrying();
         assert!(st.success());
         assert!(out.join("shaders.metallib").is_file());
         assert!(out.join("stitched_shaders.metal").is_file());
@@ -294,8 +314,7 @@ mod tests {
             .arg("true")
             .env("OUT_DIR", &other)
             .env("CARGO_PKG_NAME", "tree-sitter")
-            .status()
-            .unwrap();
+            .status_retrying();
         assert!(!other.exists());
         let _ = fs::remove_dir_all(&dir);
     }
