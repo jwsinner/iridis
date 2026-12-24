@@ -3923,7 +3923,7 @@ Running log of ticket work, decisions and deviations, newest first.
   - ide-ui clippy, with and without `driver`: clean. ide-ui tests: 396 passed, 2 ignored (main about 394).
   - Journeys 17/17 and crash cases 11/11, redaction passing in both (load 19–51). `new-project --only` five more times: 5 of 5 (load 13–29).
   - Gated ide-lsp suites (release, `HEX_OFFLINE=1`, Expert 0.2.6 from the local cache): `--test expert` with `IRIDIS_EXPERT_TESTS=1` 8 passed, `two_experts_build_one_engine_cache_in_turn` included (4 rounds, and once more alone: 4 of 4); `--test format --ignored` 1 passed. ide-fs has no gated suites.
-  - Windows xwin clippy `--all-targets` for ide-lsp, ide-fs, ide-ui and xtask, and `check-macos`: see the batch report.
+  - Windows xwin clippy `--all-targets` for ide-lsp, ide-fs, ide-ui and xtask: clean. `check-macos`: type-checks and clippy-clean.
 - **Not done (batch Y):**
   - Without CPU times (macOS, Windows), an engine start that is silent for over 2 minutes (a very slow cold build) lets the lock go: that start can race as before ADR 1232.
   - An Iridis whose whole process is frozen (SIGSTOP, a debugger) keeps its engine lock; other windows wait up to `WAIT_MAX` (10 min). A heartbeat in the lock file (ADR 1260 option D) was not taken.
